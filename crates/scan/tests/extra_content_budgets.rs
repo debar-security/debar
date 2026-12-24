@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, ExtentFound, FormatModule, HeaderCheck, ModuleContext,
-    ModuleError, Object, PartSource, Stage, ZIP_ARCHIVES,
+    AccountsForItself, AfterTheEntry, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
+    ModuleContext, ModuleError, Object, PartSource, Stage, ZIP_ARCHIVES,
 };
 use debar_image::{
     Category, Digest, FoundBy, HashPurpose, HashSignature, HashedSize, Image, Indicator,
@@ -783,6 +783,12 @@ impl FormatModule for ExtentsUnestablishedAndCounted {
 
     fn stage(&self) -> Stage {
         TEST_CONTAINER_MODULE.stage()
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

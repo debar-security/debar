@@ -5,6 +5,7 @@ mod numbers;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::cpio::entries::Entries;
 use crate::cpio::header::Layout;
@@ -40,6 +41,10 @@ impl FormatModule for CpioArchives {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "cpio" }
     }
 
     fn open<'o>(

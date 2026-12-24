@@ -102,6 +102,7 @@ pub enum Filter {
     Ascii85,
     Flate,
     Lzw,
+    LzwLeftEncoded,
     RunLength,
     Fax,
     Dct,

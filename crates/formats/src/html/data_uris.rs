@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, write_within};
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::{ModuleContext, PageReading, PartOutcome};
 use crate::html::data_uri_files::FileBytes;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
@@ -29,15 +29,9 @@ struct OpenFile {
 }
 
 impl<'o> DataUrisOfAPage<'o> {
-    pub fn new(page: Object<'o>, decoding_allowance: Option<u64>) -> Self {
+    pub fn new(page: Object<'o>, reading: PageReading) -> Self {
         Self {
-            chunks: PageInChunks::new(
-                page,
-                Output::new(),
-                Output::new(),
-                Output::new(),
-                decoding_allowance,
-            ),
+            chunks: PageInChunks::new(page, Output::new(), Output::new(), Output::new(), reading),
             written: VecDeque::new(),
             a_file_handed_on: false,
         }

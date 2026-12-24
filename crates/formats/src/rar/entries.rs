@@ -105,7 +105,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
         }
         loop {
             if let Some(output) = self.pending.pop_front() {
-                self.awaiting_a_part = matches!(output, ModuleOutput::Part(_));
+                self.awaiting_a_part = output.hands_a_part_on();
                 return Ok(Some(output));
             }
             if let Some(file) = self.tested.take() {

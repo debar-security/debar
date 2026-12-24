@@ -1,17 +1,17 @@
 use debar_formats::{
-    AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch, FormatModule,
-    HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput, Object, Part,
-    PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage, StoreError,
-    StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
+    AccountsForItself, AfterTheEntry, ContainerEntry, EncryptedContent, Fact, FeatureSwitch,
+    FormatModule, HeaderCheck, Limit, MacroLanguage, ModuleContext, ModuleError, ModuleOutput,
+    Object, Part, PartBytes, PartOutcome, PartRole, PartSource, Regenerable, Residence, Stage,
+    StoreError, StoreFault, TrustJudged, TrustJudgement, bytes_held_by, nothing_left_unopened,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, BuildError, ByteSet, CERTIFICATE_KEY_IDENTIFIER_LENGTH,
     Category, CertificateRule, CertificateTrust, Comparison, ContentSubsignature, EmbeddedObject,
     EngineAlert, EngineFeature, Expression, FoundAtAnOffset, FoundBy, GlobalSpan, HeldStarts,
-    HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OffsetsRecorded, Operand,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    HookRules, HostCall, Hosts, ImageBuilder, Indicator, KindDescription, LogicalConditions,
+    LogicalOutcome, LogicalSignature, MagicTable, MaskedByte, NameClasses, ObjectKind,
+    OffsetsRecorded, Operand, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
     ProgramKind, ProgramRules, RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram,
     Subsignature, TypeFinding, TypingRules, Width, X86InstructionRecord,
 };
@@ -124,6 +124,12 @@ impl FormatModule for TestContainer {
 
     fn stage(&self) -> Stage {
         self.stage
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -1242,6 +1248,7 @@ fn add_triggered_program(
     trigger: &[u8],
 ) -> Result<(), BuildError> {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: PROGRAM_GLOBALS,
             first_buffer: 8,
@@ -1356,7 +1363,10 @@ pub fn describe_a_test_container_found_by_debar_alone(
 
 pub fn signed_test_container_image_builder() -> Result<ImageBuilder, BuildError> {
     let mut builder = test_container_image_builder()?;
-    builder.set_engine_features(&[EngineFeature::ExecutableCertificates]);
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveXar,
+        EngineFeature::ExecutableCertificates,
+    ]);
     builder.add_certificate_rule(CertificateRule {
         reported_name: "Test.Trust".to_owned(),
         indicator: Indicator::Strong,

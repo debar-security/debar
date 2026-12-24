@@ -5,6 +5,7 @@ use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
 use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -60,6 +61,56 @@ pub struct ModuleContext<'s> {
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
+    accounts: Option<Accounts>,
+    hook_points: HookPoints,
+    content_switches: ContentSwitches,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentSwitches {
+    pub character_references: CharacterReferences,
+    pub page_scripts: PageScripts,
+    pub lzw_streams: LzwStreams,
+    pub normalised_text: NormalisedText,
+}
+
+impl ContentSwitches {
+    pub const EVERY_ONE_ON: Self = Self {
+        character_references: CharacterReferences::NamedAndNumeric,
+        page_scripts: PageScripts::Normalised,
+        lzw_streams: LzwStreams::Decoded,
+        normalised_text: NormalisedText::Matched,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScripts {
+    Normalised,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalisedText {
+    Matched,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzwStreams {
+    Decoded,
+    LeftEncoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageReading {
+    pub most_decoded_script_bytes: Option<u64>,
+    pub character_references: CharacterReferences,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterReferences {
+    NamedAndNumeric,
+    NumericAlone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -223,6 +274,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPoints {
+    Passed,
+    Given,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinksInMail {
     Checked,
     NotChecked,
@@ -249,6 +306,7 @@ pub enum PartOutcome {
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
+    StoppedByAProgram,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -301,13 +359,27 @@ impl<'s> ModuleContext<'s> {
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
+            accounts: None,
+            hook_points: HookPoints::Passed,
+            content_switches: ContentSwitches::EVERY_ONE_ON,
         }
+    }
+
+    #[must_use]
+    pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
+        self.accounts = accounts;
+        self
     }
 
     #[must_use]
     pub const fn checking_links(mut self, links_in_mail: LinksInMail) -> Self {
         self.links_in_mail = links_in_mail;
         self
+    }
+
+    #[must_use]
+    pub const fn accounts(&self) -> Option<&Accounts> {
+        self.accounts.as_ref()
     }
 
     #[must_use]
@@ -319,6 +391,36 @@ impl<'s> ModuleContext<'s> {
     pub const fn unpacking_with(mut self, switched_on: UnpackersSwitchedOn) -> Self {
         self.unpackers_switched_on = switched_on;
         self
+    }
+
+    #[must_use]
+    pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
+        self.hook_points = hook_points;
+        self
+    }
+
+    #[must_use]
+    pub const fn following(mut self, switches: ContentSwitches) -> Self {
+        self.content_switches = switches;
+        self
+    }
+
+    #[must_use]
+    pub fn gives_its_hook_points(&self) -> bool {
+        self.hook_points == HookPoints::Given
+    }
+
+    #[must_use]
+    pub const fn content_switches(&self) -> ContentSwitches {
+        self.content_switches
+    }
+
+    #[must_use]
+    pub const fn page_reading(&self) -> PageReading {
+        PageReading {
+            most_decoded_script_bytes: self.most_decoded_script_bytes,
+            character_references: self.content_switches.character_references,
+        }
     }
 
     #[must_use]
@@ -607,6 +709,15 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::DecliningTrust(limit));
     }
 
+    pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
+        self.refusals.iter().any(|reached| match reached {
+            Reached::Alerting(recorded)
+            | Reached::Silently(recorded)
+            | Reached::BeyondTheReference(recorded) => *recorded == limit,
+            Reached::DecliningTrust(_) => false,
+        })
+    }
+
     fn record(&mut self, reached: Reached) {
         if !self.refusals.contains(&reached) {
             self.refusals.push(reached);
@@ -673,6 +784,14 @@ impl<'s> ModuleContext<'s> {
         match self.admit(needed) {
             Ok(()) | Err(_) => {}
         }
+    }
+
+    #[must_use]
+    pub(crate) fn length_past_which_every_length_is_refused_alike(&self) -> u64 {
+        let room = self.room();
+        room.scan_bytes_left
+            .or(room.largest_file)
+            .unwrap_or(u64::MAX)
     }
 
     #[must_use]

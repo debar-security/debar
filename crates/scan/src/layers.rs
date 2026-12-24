@@ -2,13 +2,15 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
-use debar_image::ObjectKind;
-use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
+use debar_image::{ObjectKind, SignatureProgramId};
+use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
+use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::program_runs::BlocksRead;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
@@ -30,12 +32,30 @@ pub(crate) enum Arrival {
 }
 
 impl Arrival {
+    const fn taken_up(self) -> SetupWork {
+        match self {
+            Self::View => SetupWork::ViewTakenUp,
+            Self::TopLevel
+            | Self::Part
+            | Self::OwnBytesOnly
+            | Self::NormalisedPart
+            | Self::Embedded(_)
+            | Self::Retyped => SetupWork::ObjectTakenUp,
+        }
+    }
+
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
             Self::Part | Self::OwnBytesOnly | Self::NormalisedPart | Self::View => true,
             Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Naming {
+    NothingYet,
+    SomethingLeftOut,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +71,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
+    pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -66,8 +87,11 @@ pub(crate) struct Layer<'o> {
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
+    pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) naming: Naming,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
+    pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -105,6 +129,7 @@ impl<'o> Layer<'o> {
             arrival,
             kind: None,
             hooks_reached_as: None,
+            programs_waiting_at_its_hook_points: Vec::new(),
             bytes,
             evidence: Evidence::default(),
             trusted: false,
@@ -120,8 +145,11 @@ impl<'o> Layer<'o> {
             objects_its_search_found: Vec::new(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
+            account: None,
+            naming: Naming::NothingYet,
             place: None,
             program_executable: ProgramExecutable::NotRead,
+            blocks_programs_read: None,
         }
     }
 
@@ -158,6 +186,7 @@ pub(crate) struct Layers<'o> {
 
 impl<'o> Layers<'o> {
     pub(crate) fn with_top_level(bytes: &'o dyn ObjectBytes, work: WorkMeter) -> Self {
+        work.charge_setup(Arrival::TopLevel.taken_up());
         Self {
             top_level: Layer::new(
                 LayerId(0),
@@ -183,10 +212,10 @@ impl<'o> Layers<'o> {
         self.nested.last_mut().unwrap_or(&mut self.top_level)
     }
 
-    pub(crate) fn push(&mut self, arrival: Arrival, bytes: Object<'o>) {
+    pub(crate) fn push(&mut self, arrival: Arrival, bytes: Object<'o>, work: &WorkMeter) {
         self.pushed = self.pushed.saturating_add(1);
         let child = Layer::new(LayerId(self.pushed), Some(self.current()), arrival, bytes);
-        self.nested.push(child);
+        self.take_up(child, work);
     }
 
     pub(crate) fn push_in_its_place(
@@ -194,12 +223,18 @@ impl<'o> Layers<'o> {
         arrival: Arrival,
         bytes: Object<'o>,
         place: Rc<PlaceInTheTree>,
+        work: &WorkMeter,
     ) {
         self.pushed = self.pushed.saturating_add(1);
         let mut child = Layer::new(LayerId(self.pushed), None, arrival, bytes);
         child.parent = Some(place.parent);
         child.depth = place.parent_depth.saturating_add(1);
         child.place = Some(place);
+        self.take_up(child, work);
+    }
+
+    fn take_up(&mut self, child: Layer<'o>, work: &WorkMeter) {
+        work.charge_setup(child.arrival.taken_up());
         self.nested.push(child);
     }
 
@@ -296,6 +331,16 @@ impl<'o> Layers<'o> {
         Chain {
             top_level: &self.top_level,
             nested: &self.nested,
+        }
+    }
+
+    pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
+        if let Some(owner) = self
+            .each_from_the_current_up()
+            .find(|layer| layer.arrival != Arrival::View)
+            && !owner.programs_waiting_at_its_hook_points.contains(&program)
+        {
+            owner.programs_waiting_at_its_hook_points.push(program);
         }
     }
 

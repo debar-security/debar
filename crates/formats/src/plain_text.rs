@@ -3,7 +3,9 @@ mod normalised_text;
 use debar_image::ObjectKind;
 use debar_platform::input::ObjectBytes;
 
-use crate::context::{ModuleContext, ViewSizeBound};
+use crate::accounts::AccountsForItself;
+use crate::context::{ModuleContext, NormalisedText, ViewSizeBound};
+use crate::facts::LeftByASwitch;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
@@ -36,6 +38,12 @@ impl FormatModule for PlainText {
         Stage::AfterOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "plain text",
+        }
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -56,6 +64,12 @@ impl FormatModule for ScriptText {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "script",
+        }
     }
 
     fn open<'o>(
@@ -97,6 +111,11 @@ impl<'o> PartSource<'o> for TextView<'o> {
             }
             TextView::Finished => return Ok(None),
         };
+        if context.content_switches().normalised_text == NormalisedText::LeftOut {
+            return Ok(Some(ModuleOutput::SwitchedOff(
+                LeftByASwitch::NormalisedText,
+            )));
+        }
         let Some(piece) = context
             .text_normalised_in_pieces_of()
             .and_then(PieceLength::of_raw_bytes)

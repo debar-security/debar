@@ -1,6 +1,7 @@
 use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{DecodingEnd, Named};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoded_window::DecodedWindow;
@@ -14,6 +15,12 @@ const DECODED_WINDOW_BYTES: usize = 64 * 1024;
 
 const OUTPUT_BUFFER_BYTES: u64 = 8192;
 
+pub struct InflatedStream {
+    pub inflation: Inflation,
+    pub extent: Extent,
+    pub read: u64,
+}
+
 pub enum Inflation {
     Failed,
     InPart,
@@ -21,20 +28,26 @@ pub enum Inflation {
 }
 
 impl Inflation {
-    pub fn left_something_once_its_damage_is_named(
+    pub const fn end(&self) -> DecodingEnd {
+        match self {
+            Self::Whole => DecodingEnd::WhereTheFormatEndsIt,
+            Self::Failed | Self::InPart => DecodingEnd::BeforeIt,
+        }
+    }
+
+    pub fn left_something_or_named_its_damage(
         &self,
         found_by: FoundBy,
         context: &mut ModuleContext,
-    ) -> bool {
-        let (damaged, left_something) = match self {
-            Self::Failed => (true, false),
-            Self::InPart => (true, true),
-            Self::Whole => (false, true),
-        };
-        if damaged {
-            context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+    ) -> Result<(), Named> {
+        match self {
+            Self::Whole => Ok(()),
+            Self::InPart => {
+                context.reached_silently_where_found(found_by, Limit::DamagedStructure);
+                Ok(())
+            }
+            Self::Failed => Err(context.left_out_where_found(found_by, Limit::DamagedStructure)),
         }
-        left_something
     }
 }
 
@@ -42,7 +55,7 @@ pub fn inflate(
     compressed: &Object<'_>,
     largest_file: Option<u64>,
     production: &mut dyn Production,
-) -> Result<(Inflation, Extent), ModuleError> {
+) -> Result<InflatedStream, ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -72,7 +85,11 @@ pub fn inflate(
         window.grow_if_filled(produced);
     }
     if stream.failed && stream.produced == 0 {
-        return Ok((Inflation::Failed, Extent::Whole));
+        return Ok(InflatedStream {
+            inflation: Inflation::Failed,
+            extent: Extent::Whole,
+            read: stream.decoder.total_in(),
+        });
     }
     let extent = match largest_file {
         Some(largest) if stream.produced > largest => Extent::Cut {
@@ -88,7 +105,11 @@ pub fn inflate(
     } else {
         Inflation::Whole
     };
-    Ok((inflation, extent))
+    Ok(InflatedStream {
+        inflation,
+        extent,
+        read: stream.decoder.total_in(),
+    })
 }
 
 struct Stream<'o> {
@@ -280,7 +301,7 @@ mod tests {
             ),
         ] {
             let compressed = Object::held(stream.to_vec(), WorkMeter::unlimited());
-            let (inflation, _) =
+            let InflatedStream { inflation, .. } =
                 inflate(&compressed, None, &mut ProducedInMemory::default()).unwrap();
             assert_eq!(matches!(inflation, Inflation::Whole), whole, "{case}");
         }

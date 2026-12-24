@@ -6,7 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+    AccountsForItself, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage,
 };
 use debar_image::{Image, ObjectKind};
 use debar_platform::input::InputError;
@@ -42,6 +43,12 @@ impl FormatModule for SpendingTheScanBudget {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

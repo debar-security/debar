@@ -5,14 +5,15 @@
 mod x86_instruction_form;
 
 use debar_formats::{
-    ExecutableFacts, ExecutableSectionFacts, ProgramBounds, ProgramBuffersInMemory, ProgramHost,
-    ScanTimeCharge, TriggerFacts, run_program_charged,
+    ContentCollected, ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ProgramBounds,
+    ProgramBuffersInMemory, ProgramHost, ScanTimeCharge, TriggerFacts, run_program_charged,
 };
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, Indicator, NameClasses, Operand, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, SectionRecord,
-    Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width, build_program_section,
+    GlobalSpan, HookRules, HostCall, Indicator, NameClasses, Operand, PointerNumbering,
+    ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules,
+    SectionRecord, Shift, SignatureProgram, SignatureProgramId, SignaturePrograms, Width,
+    build_program_section,
 };
 use debar_matching::WorkMeter;
 use x86_instruction_form::form;
@@ -50,7 +51,7 @@ const COMPARISONS: [Comparison; 4] = [
     Comparison::SignedGreaterOrEqual,
 ];
 const SHIFTS: [Shift; 3] = [Shift::Left, Shift::RightLogical, Shift::RightArithmetic];
-const HOST_CALLS: [HostCall; 13] = [
+const HOST_CALLS: [HostCall; 17] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -64,6 +65,10 @@ const HOST_CALLS: [HostCall; 13] = [
     HostCall::FindInMemory,
     HostCall::ExecutableSection,
     HostCall::DecodeInstruction,
+    HostCall::WriteContent,
+    HostCall::HandBackContent,
+    HostCall::ExecutableOffsetOfAnAddress,
+    HostCall::DescribeHost,
 ];
 
 struct Bytes<'b>(&'b [u8]);
@@ -256,6 +261,7 @@ fn function(bytes: &mut Bytes<'_>) -> Option<ProgramFunction> {
 
 fn rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -349,6 +355,7 @@ fn fuzzed(data: &[u8]) {
         section_count: 2,
         header_bytes: 0x200,
         header_offset: 0,
+        headers: Some(ExecutableHeaders::default()),
         sections: vec![
             ExecutableSectionFacts {
                 virtual_address: 0x1000,
@@ -361,6 +368,7 @@ fn fuzzed(data: &[u8]) {
     };
     let buffers = ProgramBuffersInMemory::bounded_by(Some(BUFFER_BYTES));
     let meter = WorkMeter::unlimited();
+    let mut content = ContentCollected::default();
     if let Ok(run) = run_program_charged(
         index.rules(),
         code,
@@ -375,11 +383,12 @@ fn fuzzed(data: &[u8]) {
         },
         ScanTimeCharge {
             meter: &meter,
-            program_work_in_a_unit: 1,
+            units_for_program_work: 1,
         },
         ProgramHost {
             executable: Some(&executable),
             buffers: &buffers,
+            content: &mut content,
         },
     ) {
         assert!(run.work <= MOST_WORK);

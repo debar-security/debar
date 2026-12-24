@@ -7,8 +7,9 @@ mod tokens;
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -37,6 +38,10 @@ impl FormatModule for RtfDocuments {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "RTF" }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
@@ -407,8 +412,8 @@ enum ObjectOutcome<'o> {
     },
 }
 
-fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(signed(object)?.then_some(Unsupported::RtfDocument))
+fn rtf_document_left_unopened(object: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(signed(object)?.then_some(LeftByASwitch::RtfDocument))
 }
 
 fn signed(object: &Object<'_>) -> Result<bool, InputError> {

@@ -1,8 +1,7 @@
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use debar_matching::WorkMeter;
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
@@ -10,21 +9,28 @@ use crate::charged_list::ChargedList;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
 use crate::module::ModuleError;
-use crate::ole2::codepages::{ConversionCheck, Converter};
+use crate::ole2::codepages::{Codepage, Converter, Decoding, Losses, work_of_converting};
 use crate::ole2::compressed_container::{Decompressed, Decompression, StreamedContainer};
 use crate::ole2::normalised_source::SourceNormaliser;
 use crate::ole2::project_text::{ModuleSource, ProjectSegment, ProjectText};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
+use crate::ole2::stream_texts::{Check, Checking, SourceDamage, TextAt, TextsChecked, Verdict};
 use crate::pulled::{Pull, Reading};
 
 const UNDECODABLE_SOURCE: &[u8] = b"\n<Error decoding module data>\n";
 const MAP_ENTRY_BYTES: u64 = 128;
+const ONE_TEXT_LOOKED_UP: SetupWork = SetupWork::DocumentWalk {
+    objects_read: 1,
+    bytes_examined: 0,
+    searches: 0,
+};
 
 #[derive(Debug, Clone)]
 struct ConvertedModule {
     chain: StreamChain,
     offset: u32,
+    codepage: Codepage,
     converter: Converter,
     kept: u64,
 }
@@ -54,27 +60,43 @@ pub trait ModuleStreams {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct LeftOutOfTheText {
     pub cut_by_the_module_size: bool,
-    pub damaged: bool,
+    pub damage: SourceDamage,
     pub read_too_often: bool,
 }
 
-type ModuleKey = (String, u32, u16);
+type ModuleKey = (String, TextAt);
+
+fn key_of(source: &ModuleSource) -> ModuleKey {
+    (source.stream_name.clone(), text_at(source))
+}
+
+const fn text_at(source: &ModuleSource) -> TextAt {
+    TextAt {
+        offset: source.offset,
+        codepage: source.codepage,
+    }
+}
 
 pub struct ProjectSources<'o> {
     sectors: Rc<Sectors<'o>>,
     work: WorkMeter,
-    streams: BTreeMap<StreamChain, ChainedStream<'o>>,
+    memory: BoundedMemory,
+    modules: BTreeSet<ModuleKey>,
+    checked: BTreeMap<String, BTreeMap<StreamChain, Option<TextsChecked>>>,
     given: BTreeMap<ModuleKey, Option<usize>>,
     room_for_the_given: GrowingRoom,
     texts: ChargedList<SourceText>,
     sources: ChargedList<SourceAt>,
     largest_module: u64,
     left_out: LeftOutOfTheText,
+    decoding: Decoding,
+    losses: Losses,
 }
 
 impl<'o> ProjectSources<'o> {
     pub fn within(
         sectors: &Rc<Sectors<'o>>,
+        decoding: Decoding,
         largest_module: Option<u64>,
         work: WorkMeter,
         memory: &BoundedMemory,
@@ -82,18 +104,114 @@ impl<'o> ProjectSources<'o> {
         Self {
             sectors: Rc::clone(sectors),
             work,
-            streams: BTreeMap::new(),
+            memory: memory.clone(),
+            modules: BTreeSet::new(),
+            checked: BTreeMap::new(),
             given: BTreeMap::new(),
             room_for_the_given: memory.growing_room(),
             texts: ChargedList::within(memory),
             sources: ChargedList::within(memory),
             largest_module: largest_module.unwrap_or(u64::MAX),
             left_out: LeftOutOfTheText::default(),
+            decoding,
+            losses: Losses::default(),
         }
     }
 
     pub const fn left_out(&self) -> LeftOutOfTheText {
         self.left_out
+    }
+
+    pub const fn losses(&self) -> Losses {
+        self.losses
+    }
+
+    pub const fn note_a_module_not_found(&mut self) {
+        self.left_out.damage = SourceDamage::LeavesSourceUnread;
+    }
+
+    pub fn expect(&mut self, source: &ModuleSource) -> Result<(), ModuleError> {
+        let key = key_of(source);
+        if self.modules.contains(&key) {
+            return Ok(());
+        }
+        self.hold_the_name(&key.0)?;
+        self.modules.insert(key);
+        Ok(())
+    }
+
+    fn hold_the_name(&mut self, name: &String) -> Result<(), ModuleError> {
+        let bytes = u64::try_from(name.capacity()).unwrap_or(u64::MAX);
+        if self
+            .room_for_the_given
+            .grown_by(bytes.saturating_add(MAP_ENTRY_BYTES))
+        {
+            Ok(())
+        } else {
+            Err(without_memory())
+        }
+    }
+
+    fn checked(
+        &mut self,
+        chain: StreamChain,
+        source: &ModuleSource,
+    ) -> Result<Option<Check>, ModuleError> {
+        self.work
+            .charge_setup_within_the_budget(ONE_TEXT_LOOKED_UP)?;
+        let name = &source.stream_name;
+        let known = |checked: &BTreeMap<String, BTreeMap<_, _>>| {
+            checked
+                .get(name)
+                .is_some_and(|streams| streams.contains_key(&chain))
+        };
+        if !known(&self.checked) {
+            self.hold_the_name(name)?;
+            let texts = self.texts_checked(chain, name)?;
+            self.checked
+                .entry(name.clone())
+                .or_default()
+                .insert(chain, texts);
+        }
+        Ok(self
+            .checked
+            .get(name)
+            .and_then(|streams| streams.get(&chain))
+            .and_then(Option::as_ref)
+            .and_then(|texts| texts.at(text_at(source)))
+            .cloned())
+    }
+
+    fn texts_checked(
+        &self,
+        chain: StreamChain,
+        name: &str,
+    ) -> Result<Option<TextsChecked>, ModuleError> {
+        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+            return Ok(None);
+        };
+        let mut texts = ChargedList::within(&self.memory);
+        let from = (name.to_owned(), TextAt::FIRST_IN_ORDER);
+        for (_, text) in self
+            .modules
+            .range(from..)
+            .take_while(|(module, _)| module == name)
+        {
+            if !texts.pushed(*text) {
+                return Err(without_memory());
+            }
+        }
+        let checking = Checking {
+            decoding: self.decoding,
+            largest_text: self.largest_module,
+            stream_length: stream.length(),
+            work: &self.work,
+            memory: &self.memory,
+        };
+        match checking.texts_of(&stream, texts.as_slice())? {
+            Some(checked) => Ok(Some(checked)),
+            None => Err(without_memory()),
+        }
     }
 
     pub fn note(
@@ -102,7 +220,7 @@ impl<'o> ProjectSources<'o> {
         source: &ModuleSource,
         beside_it: &mut dyn ModuleStreams,
     ) -> Result<(), ModuleError> {
-        let key = (source.stream_name.clone(), source.offset, source.codepage.0);
+        let key = key_of(source);
         if let Some(text) = self.given.get(&key) {
             return match *text {
                 Some(text) => self.note_a_text(SourceAt { record, text }),
@@ -118,13 +236,7 @@ impl<'o> ProjectSources<'o> {
                 self.first_that_converts(record, source, &chains)?
             }
         };
-        let bytes = u64::try_from(key.0.capacity()).unwrap_or(u64::MAX);
-        if !self
-            .room_for_the_given
-            .grown_by(bytes.saturating_add(MAP_ENTRY_BYTES))
-        {
-            return Err(without_memory());
-        }
+        self.hold_the_name(&key.0)?;
         self.given.insert(key, text);
         Ok(())
     }
@@ -135,18 +247,15 @@ impl<'o> ProjectSources<'o> {
         source: &ModuleSource,
         chains: &[StreamChain],
     ) -> Result<Option<usize>, ModuleError> {
-        let mut damaged = false;
         for chain in chains {
-            let Some(stream) = measured(&mut self.streams, &self.sectors, *chain)? else {
+            let Some(check) = self.checked(*chain, source)? else {
                 return Ok(None);
             };
-            let check = checked(stream, source, self.largest_module, &self.work)?;
-            damaged |= check.is_damaged();
+            self.left_out.damage = self.left_out.damage.max(check.damage());
             if let Some(text) = self.text_of(*chain, source, check) {
                 return self.text_kept(record, text).map(Some);
             }
         }
-        self.left_out.damaged |= damaged;
         Ok(None)
     }
 
@@ -157,8 +266,6 @@ impl<'o> ProjectSources<'o> {
         chains: &[StreamChain],
         beside_it: &mut dyn ModuleStreams,
     ) -> Result<(), ModuleError> {
-        let mut damaged = false;
-        let mut converted = false;
         for chain in chains {
             let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), *chain)? else {
                 continue;
@@ -168,14 +275,14 @@ impl<'o> ProjectSources<'o> {
                 self.left_out.read_too_often = true;
                 break;
             }
-            let check = checked(&stream, source, self.largest_module, &self.work)?;
-            damaged |= check.is_damaged();
+            let Some(check) = self.checked(*chain, source)? else {
+                continue;
+            };
+            self.left_out.damage = self.left_out.damage.max(check.damage());
             if let Some(text) = self.text_of(*chain, source, check) {
-                converted = true;
                 self.text_kept(record, text)?;
             }
         }
-        self.left_out.damaged |= damaged && !converted;
         Ok(())
     }
 
@@ -185,6 +292,7 @@ impl<'o> ProjectSources<'o> {
         source: &ModuleSource,
         check: Check,
     ) -> Option<SourceText> {
+        self.losses = self.losses.and(check.losses);
         self.left_out.cut_by_the_module_size |= check.cut_by_the_module_size;
         match check.verdict {
             Verdict::Damaged | Verdict::Empty => None,
@@ -192,6 +300,7 @@ impl<'o> ProjectSources<'o> {
             Verdict::Converts(converter) => Some(SourceText::Converts(ConvertedModule {
                 chain,
                 offset: source.offset,
+                codepage: source.codepage,
                 converter,
                 kept: check.kept,
             })),
@@ -220,101 +329,6 @@ fn without_memory() -> ModuleError {
     StoreError::Refused(Limit::RegeneratedReadingMemory).into()
 }
 
-fn measured<'s, 'o>(
-    streams: &'s mut BTreeMap<StreamChain, ChainedStream<'o>>,
-    sectors: &Rc<Sectors<'o>>,
-    chain: StreamChain,
-) -> Result<Option<&'s ChainedStream<'o>>, InputError> {
-    Ok(match streams.entry(chain) {
-        Entry::Occupied(measured) => Some(measured.into_mut()),
-        Entry::Vacant(unmeasured) => ChainedStream::measured(Rc::clone(sectors), chain)?
-            .map(|stream| &*unmeasured.insert(stream)),
-    })
-}
-
-struct Check {
-    verdict: Verdict,
-    kept: u64,
-    cut_by_the_module_size: bool,
-}
-
-impl Check {
-    const fn is_damaged(&self) -> bool {
-        matches!(self.verdict, Verdict::Damaged)
-    }
-}
-
-enum Verdict {
-    Damaged,
-    Empty,
-    Undecodable,
-    Converts(Converter),
-}
-
-fn checked(
-    stream: &ChainedStream<'_>,
-    source: &ModuleSource,
-    largest_module: u64,
-    work: &WorkMeter,
-) -> Result<Check, InputError> {
-    let without_text = |verdict, cut_by_the_module_size| Check {
-        verdict,
-        kept: 0,
-        cut_by_the_module_size,
-    };
-    let mut container = StreamedContainer::new(stream, Reading::First);
-    let mut decompression = Decompression::from(u64::from(source.offset), work.clone());
-    let mut check = ConversionCheck::new(source.codepage);
-    let mut kept = 0u64;
-    let mut past_the_largest = false;
-    loop {
-        match decompression.next(&mut container)? {
-            Decompressed::Chunk(window) => {
-                if past_the_largest {
-                    continue;
-                }
-                let after = kept.saturating_add(window.length());
-                if after > largest_module {
-                    past_the_largest = true;
-                    decompression.keep_positions_only();
-                    continue;
-                }
-                check.take(window);
-                kept = after;
-            }
-            Decompressed::End(tail) => {
-                let after = kept.saturating_add(tail.length());
-                if past_the_largest || after > largest_module {
-                    if !tail.is_empty() {
-                        return Ok(without_text(Verdict::Empty, true));
-                    }
-                } else {
-                    check.take(tail);
-                    kept = after;
-                }
-                break;
-            }
-            Decompressed::Damaged => return Ok(without_text(Verdict::Damaged, false)),
-        }
-    }
-    if kept == 0 {
-        return Ok(without_text(Verdict::Empty, past_the_largest));
-    }
-    let converts_within = check.allocates_within(largest_module);
-    let verdict = if converts_within {
-        check
-            .finish()
-            .map_or(Verdict::Undecodable, Verdict::Converts)
-    } else {
-        Verdict::Undecodable
-    };
-    Ok(Check {
-        verdict,
-        kept,
-        cut_by_the_module_size: past_the_largest || !converts_within,
-    })
-}
-
 pub struct ProjectTextReading<'s, 'd, 'o> {
     text: ProjectText<'d>,
     sources: &'s ProjectSources<'o>,
@@ -326,7 +340,7 @@ pub struct ProjectTextReading<'s, 'd, 'o> {
 impl<'s, 'd, 'o> ProjectTextReading<'s, 'd, 'o> {
     pub fn new(records: &'d [u8], sources: &'s ProjectSources<'o>) -> Self {
         Self {
-            text: ProjectText::of(records),
+            text: ProjectText::of(records, sources.decoding, sources.work.clone()),
             sources,
             records: 0,
             next_source: 0,
@@ -382,12 +396,14 @@ impl Pull for ProjectTextReading<'_, '_, '_> {
 struct ModuleReading<'o> {
     container: StreamedContainer<ChainedStream<'o>>,
     decompression: Decompression,
+    codepage: Codepage,
     converter: Converter,
     normaliser: SourceNormaliser,
     converted: Vec<u8>,
     kept: u64,
     read: u64,
     ended: bool,
+    work: WorkMeter,
 }
 
 impl<'o> ModuleReading<'o> {
@@ -402,7 +418,9 @@ impl<'o> ModuleReading<'o> {
         Ok(Some(Self {
             container: StreamedContainer::new(stream, Reading::Again),
             decompression: Decompression::from(u64::from(module.offset), work.clone()),
+            codepage: module.codepage,
             converter: module.converter.clone(),
+            work: work.clone(),
             normaliser: SourceNormaliser::new(),
             converted: Vec::new(),
             kept: module.kept,
@@ -427,8 +445,17 @@ impl<'o> ModuleReading<'o> {
         };
         let piece = piece.get(..left).unwrap_or(piece);
         self.read = self.read.saturating_add(piece.length());
+        self.work
+            .charge_setup_within_the_budget(work_of_converting(piece, self.codepage))?;
         self.converter.convert(piece, &mut self.converted);
         self.ended |= self.read >= self.kept;
+        if self.ended {
+            self.converter.finish(&mut self.converted);
+        }
+        self.work
+            .charge_setup_within_the_budget(SetupWork::SourceNormalised {
+                bytes: self.converted.len(),
+            })?;
         self.normaliser.take(&self.converted, into);
         if self.ended {
             self.normaliser.finish(into);
