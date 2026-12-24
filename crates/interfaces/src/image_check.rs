@@ -1,8 +1,8 @@
 use std::path::Path;
 
-use debar_image::SignaturesLeftOut;
 use debar_platform::mapped_file::{MappedFile, MappingRules};
 use debar_scan::{Completion, ScanSettings, Unobserved, Verdict, scan};
+use debar_updater::CheckedImage;
 
 use crate::comparison_report::ready_image;
 
@@ -10,7 +10,7 @@ pub fn check_image_as_a_scanner_would(
     image_path: &Path,
     test_object: &[u8],
     mapping_rules: &MappingRules<'_>,
-) -> Result<Vec<SignaturesLeftOut>, String> {
+) -> Result<CheckedImage, String> {
     let mapped = MappedFile::open(image_path, mapping_rules).map_err(|error| error.to_string())?;
     let image = ready_image(&mapped).map_err(|error| error.to_string())?;
     image
@@ -26,9 +26,12 @@ pub fn check_image_as_a_scanner_would(
         return Err("the scan of the test object did not complete".to_owned());
     }
     match report.verdict {
-        Verdict::StrongIndicator | Verdict::PotentiallyUnwanted => image
-            .signatures_left_out()
-            .map_err(|error| error.to_string()),
+        Verdict::StrongIndicator | Verdict::PotentiallyUnwanted => Ok(CheckedImage {
+            signatures_left_out: image
+                .signatures_left_out()
+                .map_err(|error| error.to_string())?,
+            switched_off: image.switched_off().map_err(|error| error.to_string())?,
+        }),
         Verdict::NothingFound | Verdict::NotWhollyScanned | Verdict::Trusted => {
             Err("the format's test object is not detected".to_owned())
         }

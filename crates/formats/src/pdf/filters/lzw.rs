@@ -232,4 +232,8 @@ impl Inflater for LzwInflater {
             }
         }
     }
+
+    fn ran_out_inside_its_data(&self) -> bool {
+        false
+    }
 }

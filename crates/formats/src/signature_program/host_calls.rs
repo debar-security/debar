@@ -1,14 +1,17 @@
 use std::ops::Range;
 
 use debar_image::{
-    Argument, Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, Operand,
-    Width,
+    Arguments, HostCall, LARGEST_SECTION_RECORD, LARGEST_X86_INSTRUCTION_RECORD, Operand, Width,
 };
 
 use crate::instruction_decoding::{LONGEST_INSTRUCTION, instruction_record};
 
+use crate::program_content::{Admitted, HandedBack};
+
 use super::memory::Pointer;
-use super::{ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed};
+use super::{
+    ByteWork, FactSources, ProgramFault, Run, RunStop, fill_fields, malformed, stopped_by_the_store,
+};
 
 const FAILED: u32 = u32::MAX;
 const SEARCH_CHUNK: u64 = 4_096;
@@ -21,6 +24,8 @@ const OBJECT_READ_PIECE: usize = 4096;
 const MEMORY_SEARCH_PIECE: u32 = 4096;
 const MEMORY_SEARCH_PIECE_BYTES: usize = 4096;
 const INSTRUCTION_DECODING_WORK: u64 = 8;
+const CONTENT_WRITE_WORK: u64 = 4;
+const OBJECT_READ_WORK: u64 = 2;
 const NULL_POINTER: u64 = 0;
 const OBJECT_READ_PIECE_WORD: u32 = 4096;
 
@@ -69,16 +74,7 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
             let limit = integer(run, arguments, 2)?.cast_signed();
             find(run, needle, length, limit)
         }
-        HostCall::ObjectByteAt => {
-            let offset = u64::from(integer(run, arguments, 0)?);
-            if offset >= run.object_length {
-                return Ok(u64::from(FAILED));
-            }
-            run.charge_work(1)?;
-            let mut byte = [0u8; 1];
-            run.object.read_at(offset, &mut byte)?;
-            Ok(u32::from(byte[0]))
-        }
+        HostCall::ObjectByteAt => return object_byte_at(run, arguments),
         HostCall::ReadNumber => {
             let radix = integer(run, arguments, 0)?;
             read_number(run, radix)
@@ -124,19 +120,35 @@ pub fn call(run: &mut Run<'_>, call: HostCall, arguments: Arguments<'_>) -> Resu
         HostCall::FindInMemory => find_in_memory(run, arguments),
         HostCall::ExecutableSection => executable_section(run, arguments),
         HostCall::DecodeInstruction => decode_instruction(run, arguments),
+        HostCall::WriteContent => write_content(run, arguments),
+        HostCall::HandBackContent => hand_back_content(run),
+        HostCall::ExecutableOffsetOfAnAddress => executable_offset_of(run, arguments),
+        HostCall::DescribeHost => describe_host(run, arguments),
     })
+}
+
+fn object_byte_at(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u64, RunStop> {
+    let offset = run.value(operand(arguments, 0)?, Width::Word)?;
+    if offset >= run.object_length {
+        return Ok(u64::from(FAILED));
+    }
+    run.charge_work(1)?;
+    let mut byte = [0u8; 1];
+    run.object.read_at(offset, &mut byte)?;
+    Ok(u64::from(byte[0]))
 }
 
 fn word_result(result: Result<u32, RunStop>) -> Result<u64, RunStop> {
     result.map(u64::from)
 }
 
-fn nth(arguments: Arguments<'_>, index: usize) -> Result<Argument, RunStop> {
-    arguments.get(index).map_err(|_| malformed())
+#[inline]
+fn operand(arguments: Arguments<'_>, index: usize) -> Result<Operand, RunStop> {
+    arguments.value(index).ok_or_else(malformed)
 }
 
 fn integer(run: &Run<'_>, arguments: Arguments<'_>, index: usize) -> Result<u32, RunStop> {
-    let value = run.value(nth(arguments, index)?.value, Width::Word)?;
+    let value = run.value(operand(arguments, index)?, Width::Word)?;
     Ok(u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0))
 }
 
@@ -147,10 +159,10 @@ fn checked_pointer(
     length: u32,
     check: PointerCheck,
 ) -> Result<Pointer, RunStop> {
-    let operand = nth(arguments, index)?.value;
-    let pointer = run.pointer(operand)?;
+    let given = operand(arguments, index)?;
+    let pointer = run.pointer(given)?;
     let memory = &run.memory;
-    match (check, operand) {
+    match (check, given) {
         (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
             memory.check_start(pointer)?;
         }
@@ -170,6 +182,7 @@ fn read_object(run: &mut Run<'_>, buffer: Pointer, size: u32) -> Result<u32, Run
         return Ok(0);
     }
     run.memory.check(buffer, count)?;
+    run.charge_work(OBJECT_READ_WORK)?;
     run.charge_bytes(ByteWork::ObjectRead, u64::from(count))?;
     let (object, position) = (run.object, run.position);
     if let Some(into) = run.memory.held_bytes_mut(buffer, count)? {
@@ -220,9 +233,9 @@ fn checked_needle(
     length: u32,
     check: PointerCheck,
 ) -> Result<CheckedNeedle, RunStop> {
-    let operand = nth(arguments, 0)?.value;
-    let pointer = run.pointer(operand)?;
-    let held = match (check, operand) {
+    let given = operand(arguments, 0)?;
+    let pointer = run.pointer(given)?;
+    let held = match (check, given) {
         (PointerCheck::LengthUnlessFrameVariable, Operand::FrameAddress(_)) => {
             run.memory.check_start(pointer)?;
             None
@@ -613,5 +626,91 @@ fn executable_section(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32
         &FactSources::of_a_section(run.object_length, section),
     );
     run.memory.write(record, bytes)?;
+    Ok(0)
+}
+
+fn write_content(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    let bytes = checked_pointer(
+        run,
+        arguments,
+        0,
+        length,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    if length.cast_signed() < 0 {
+        return Ok(FAILED);
+    }
+    if length == 0 {
+        return Ok(0);
+    }
+    run.memory.check(bytes, length)?;
+    if run.content.admits(u64::from(length))? == Admitted::PastALimit {
+        return Ok(FAILED);
+    }
+    run.charge_work(CONTENT_WRITE_WORK)?;
+    run.charge_bytes(ByteWork::Copy, u64::from(length))?;
+    let mut piece = [0u8; OBJECT_READ_PIECE];
+    let mut moved = 0u32;
+    while moved < length {
+        let taken = length.saturating_sub(moved).min(OBJECT_READ_PIECE_WORD);
+        let held = piece
+            .get_mut(..usize::try_from(taken).map_err(|_| malformed())?)
+            .ok_or_else(malformed)?;
+        run.memory
+            .read(bytes.moved_within_region(moved.cast_signed()), held)?;
+        run.content.write(held).map_err(stopped_by_the_store)?;
+        moved = moved.saturating_add(taken);
+    }
+    Ok(length)
+}
+
+fn hand_back_content(run: &mut Run<'_>) -> Result<u32, RunStop> {
+    let answers = run.rules.hooks.hand_back_answers;
+    Ok(match run.content.hand_back(run.memory.held_bytes())? {
+        HandedBack::NothingWritten => 0,
+        HandedBack::KeptForALimit => FAILED,
+        HandedBack::Scanned => answers.scanned,
+        HandedBack::TooDeep => answers.too_deep,
+    })
+}
+
+fn executable_offset_of(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let address = integer(run, arguments, 0)?;
+    let Some(executable) = run.executable else {
+        return Ok(FAILED);
+    };
+    if address < executable.header_bytes {
+        let is_inside = u64::from(address) < run.object_length;
+        return Ok(if is_inside { address } else { FAILED });
+    }
+    for section in executable.sections.iter().rev() {
+        run.charge_work(1)?;
+        if let Some(within) = address.checked_sub(section.virtual_address)
+            && within < section.length
+        {
+            return Ok(within.wrapping_add(section.start));
+        }
+    }
+    Ok(FAILED)
+}
+
+fn describe_host(run: &mut Run<'_>, arguments: Arguments<'_>) -> Result<u32, RunStop> {
+    let length = integer(run, arguments, 1)?;
+    let record = checked_pointer(
+        run,
+        arguments,
+        0,
+        length,
+        PointerCheck::LengthUnlessFrameVariable,
+    )?;
+    let described = usize::try_from(length)
+        .ok()
+        .and_then(|length| run.rules.hooks.host_description.get(..length));
+    let Some(described) = described else {
+        return Ok(FAILED);
+    };
+    run.charge_bytes(ByteWork::Copy, u64::from(length))?;
+    run.memory.write(record, described)?;
     Ok(0)
 }
