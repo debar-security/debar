@@ -184,6 +184,11 @@ impl JpegFrame {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn takes_the_luma_where_no_channel_is_clamped(&self) -> bool {
+        self.grey_from == GreyFrom::TheLumaWhereNoChannelIsClamped
+    }
+
     pub(crate) const fn output(&self) -> PixelLayout {
         self.output
     }

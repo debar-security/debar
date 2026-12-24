@@ -14,6 +14,19 @@ use crate::pixel_colours::{PixelLayout, grey_in_place};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
 
+#[cfg(test)]
+mod held_decoder_planes;
+#[cfg(test)]
+mod payment_for_scans;
+#[cfg(test)]
+mod planes_of_built_jpegs;
+#[cfg(test)]
+mod planes_of_random_jpegs;
+#[cfg(test)]
+mod random_jpegs;
+#[cfg(test)]
+mod written_jpegs;
+
 const MOST_COMPONENTS: u64 = 4;
 const BLOCK_SIDE: u64 = 8;
 const LARGEST_PADDING: u64 = 31;
