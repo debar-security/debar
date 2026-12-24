@@ -149,6 +149,7 @@ pub enum PartitionMalformed {
     Entries,
 }
 
+#[derive(Clone, Copy)]
 pub struct HashPartition<'m> {
     digest_length: usize,
     fences: &'m [U32],
@@ -157,6 +158,11 @@ pub struct HashPartition<'m> {
     filter: FilterView<'m>,
     exact_entries: &'m [u8],
     any_size_entries: &'m [u8],
+}
+
+pub struct HeldHashPartition<'m> {
+    pub key: PartitionKey,
+    pub table: HashPartition<'m>,
 }
 
 impl<'m> HashPartition<'m> {

@@ -86,17 +86,32 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 
 ## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
 
-- Decoding compressed content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
-- Decoding counts one unit of the limit's work for each 256 bytes it writes out, and digesting one for each 256 bytes each digest takes in.
-- A filter of a PDF stream that reads more than it writes counts one unit for each 256 bytes it reads, so a stream that decodes to nothing still counts.
+- Reading scanned content, producing decoded content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
+- Content a decoder produces counts one unit for each 256 bytes, and content a digest takes in one unit for each 256 bytes.
+- A PDF stream's filter counts one unit for each 256 bytes it reads, even when it produces nothing.
 - Each read of scanned content, and each block, member or chunk a decoder sets up, counts at least a fixed share of the limit however few bytes it moves, so a file of many tiny steps reaches the limit.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
 
-## Decompressing A Flash File Or Extracting A ZIP's Members Never Costs More Than It Is Charged
+## No Format's Content Costs More Than Twice What It Is Charged
 
-- The instructions spent scanning such a file, beyond a small clean file, are at most the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
-- This holds for zlib-compressed Flash files of 15-bit literal codes, of 1-bit literal codes, of ordinary text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
-- This holds for ZIPs of many empty Deflate members, of many empty stored members, and of many one-byte stored members.
+- The instructions spent scanning a file, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the 35 instructions a unit stands for.
+- This holds for the inputs listed here, most of them built to repeat what costs a decoder most as often as their bytes allow.
+- Flash files compressed with zlib: of 15-bit literal codes, of 1-bit literal codes, of text at best compression, of one stored stream, of one-byte stored blocks, of empty fixed blocks, of fixed blocks of one literal, and of empty dynamic blocks whose headers use the longest code-length codes, the shortest, or runs.
+- ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
+- gzip files of many empty members, or of a member of empty dynamic blocks.
+- PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
+- Cabinets of MSZIP empty fixed or empty dynamic blocks, of one-byte LZX verbatim or uncompressed blocks, and of Quantum literals.
+- RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
+- A bzip2 file of one-byte blocks.
+- xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
+- It is not shown for LZMA or LZMA2 content of many literals or short repeats, PPMd-coded RAR 3.x or 7z content, BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
+
+## Taking Up The Objects A File Holds Never Costs More Than Twice What It Is Charged
+
+- With the official databases, the instructions spent scanning a file of many small objects, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- This holds for members of ZIP, tar, cpio, 7z, CAB and RAR archives, attachments and text parts of a mail message, streams of a PDF, streams of an OLE2 document, packages of an RTF document and files carried in the addresses of a web page.
+- It holds for objects of plain text, wide text, random bytes, web pages, mail messages, scripts, compressed files, archives, PDFs, RTF documents, pictures, Windows programs and Linux programs, and for members with the longest names.
+- It holds for a file repeating the mark of an archive, an installer, a PDF or a Windows program, whether or not a whole one follows it.
 
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 
@@ -109,6 +124,12 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Script text that `limits.file-size` or `limits.scan-size` would refuse is not written out beyond about the length of its object.
 - The instructions spent scanning such a PDF, beyond a small clean file, are at most the work units it is charged beyond that file, at the instructions a unit stands for.
 - This holds for names with a script and without one, for strings that end and strings that do not, and for names and references within a comment.
+
+## Testing An Archive's Entries Against Container Signatures Never Costs More Than Twice What It Is Charged
+
+- Twice as many entries add at most twice the instructions that the work units they add to `limits.scan-time` stand for.
+- This holds for the entries of ZIP, TAR, cpio, CAB, 7z, RAR 4 and RAR 5 archives, and of ZIPs found inside another file.
+- This holds for entries with names of 4,000 bytes, for names that keep little and names that keep most of a signature's regular expression in play, for names that match a container signature and names that nearly do, and for 2,000 container signatures of an operator's own.
 
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
