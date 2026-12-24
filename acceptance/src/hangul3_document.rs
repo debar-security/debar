@@ -104,45 +104,111 @@ pub fn end_of_the_blocks() -> Vec<u8> {
     vec![0; 8]
 }
 
+#[derive(Clone, Default)]
+pub struct Characters {
+    pub bytes: Vec<u8>,
+    pub count: usize,
+}
+
+impl Characters {
+    #[must_use]
+    pub fn of(all: &[Self]) -> Self {
+        Self {
+            bytes: all.iter().flat_map(|each| each.bytes.clone()).collect(),
+            count: all.iter().map(|each| each.count).sum(),
+        }
+    }
+}
+
+impl From<&[u8]> for Characters {
+    fn from(ordinary: &[u8]) -> Self {
+        Self {
+            bytes: ordinary.to_vec(),
+            count: ordinary.len() / 2,
+        }
+    }
+}
+
+impl<const N: usize> From<&[u8; N]> for Characters {
+    fn from(ordinary: &[u8; N]) -> Self {
+        Self::from(ordinary.as_slice())
+    }
+}
+
+impl From<&Vec<u8>> for Characters {
+    fn from(ordinary: &Vec<u8>) -> Self {
+        Self::from(ordinary.as_slice())
+    }
+}
+
 #[must_use]
-pub fn paragraph(characters: &[u8]) -> Vec<u8> {
-    let [low, high] = 1u16.to_le_bytes();
-    let mut paragraph = vec![1, low, high, low, high];
+pub fn paragraph(characters: impl Into<Characters>) -> Vec<u8> {
+    let Characters { bytes, count } = characters.into();
+    let [low, high] = u16::try_from(count.saturating_add(1))
+        .unwrap_or(u16::MAX)
+        .to_le_bytes();
+    let mut paragraph = vec![1, low, high, 1, 0];
     paragraph.resize(PARAGRAPH_BYTES + LINE_BYTES, 0);
-    paragraph.extend(characters);
+    paragraph.extend(bytes);
     paragraph.extend(END_OF_A_PARAGRAPH.to_le_bytes());
     paragraph
 }
 
 #[must_use]
-pub fn special_character(character: u16, bytes_behind_it: &[u8]) -> Vec<u8> {
-    [&character.to_le_bytes()[..], bytes_behind_it].concat()
+pub fn special_character(character: u16, bytes_behind_it: &[u8]) -> Characters {
+    let code = character.to_le_bytes();
+    let count = characters_counted_for(character);
+    let mut bytes = [&code[..], bytes_behind_it].concat();
+    let closing = count.saturating_sub(1).saturating_mul(code.len());
+    if let Some(closing) = bytes.get_mut(closing..).and_then(<[u8]>::first_chunk_mut) {
+        *closing = code;
+    }
+    Characters { bytes, count }
+}
+
+const fn characters_counted_for(character: u16) -> usize {
+    match character {
+        7 => 42,
+        8 => 48,
+        22 => 12,
+        23 => 5,
+        24 | 25 => 3,
+        26 => 123,
+        28 => 32,
+        30 | 31 => 2,
+        _ => 4,
+    }
 }
 
 #[must_use]
-pub fn text_box(cells: &[Vec<u8>]) -> Vec<u8> {
+pub fn text_box(cells: &[Vec<u8>]) -> Characters {
     let count = u16::try_from(cells.len()).unwrap_or(u16::MAX).to_le_bytes();
     let mut text_box = special_character(BOX, &[0; 6 + BOX_BYTES_BEFORE_ITS_CELLS]);
-    text_box.extend(count);
-    text_box.extend([0; 2]);
+    let bytes = &mut text_box.bytes;
+    bytes.extend(count);
+    bytes.extend([0; 2]);
     for _ in cells {
-        text_box.extend([0; CELL_BYTES]);
+        bytes.extend([0; CELL_BYTES]);
     }
     for cell in cells {
-        text_box.extend(cell);
-        text_box.extend(end_of_a_list());
+        bytes.extend(cell);
+        bytes.extend(end_of_a_list());
     }
-    text_box.extend(end_of_a_list());
+    bytes.extend(end_of_a_list());
     text_box
 }
 
 #[must_use]
-pub fn drawing(data: &[u8]) -> Vec<u8> {
+pub fn drawing(data: &[u8]) -> Characters {
     let mut drawing = special_character(DRAWING, &[0; 6]);
-    drawing.extend(length_of(data));
-    drawing.extend([0; DRAWING_BYTES_BEHIND_ITS_LENGTH]);
-    drawing.extend(data);
-    drawing.extend(end_of_a_list());
+    for part in [
+        &length_of(data)[..],
+        &[0; DRAWING_BYTES_BEHIND_ITS_LENGTH],
+        data,
+        &end_of_a_list(),
+    ] {
+        drawing.bytes.extend(part);
+    }
     drawing
 }
 

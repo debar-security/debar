@@ -5,6 +5,7 @@ use crate::object::Object;
 const BYTES_READ_AT_ONCE: u64 = 4096;
 const BYTES_OF_A_CHARACTER: usize = 2;
 const CHARACTERS_FOR_A_UNIT: u64 = 3;
+const ZEROS_FOR_A_UNIT: u64 = 16;
 const FIRST_ORDINARY_CHARACTER: u16 = 32;
 
 pub struct ReadingAhead<'o> {
@@ -74,6 +75,21 @@ impl<'o> ReadingAhead<'o> {
                 });
             }
         }
+    }
+
+    pub fn holds_only_zeros_from(&mut self, from: u64) -> Result<bool, InputError> {
+        let mut at = from;
+        while at < self.length() {
+            let held = self.held_from(at, 1)?;
+            let bytes = held.length();
+            let only_zeros = held.iter().all(|byte| *byte == 0);
+            self.work_on_a_step(bytes.div_ceil(ZEROS_FOR_A_UNIT))?;
+            if !only_zeros {
+                return Ok(false);
+            }
+            at = at.saturating_add(bytes);
+        }
+        Ok(true)
     }
 
     pub fn bytes_at<const N: usize>(&mut self, at: u64) -> Result<Option<[u8; N]>, InputError> {

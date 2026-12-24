@@ -155,7 +155,7 @@ fn a_part_of_a_hangul_3_document_a_module_forgets_is_named_whichever_it_is() {
     let link = text(2, LINK_MACRO_BYTES).try_into().unwrap();
     let whole = [
         body(
-            &[paragraph(&drawing(&text(3, 90)))],
+            &[paragraph(drawing(&text(3, 90)))],
             &[
                 picture(&text(4, 700)),
                 block(OLE2_BLOCK, &text(1, 900)),
@@ -164,7 +164,7 @@ fn a_part_of_a_hangul_3_document_a_module_forgets_is_named_whichever_it_is() {
                 background_picture(&text(6, 90)),
             ],
         ),
-        text(7, 60),
+        vec![0; 60],
     ]
     .concat();
     let document = Hangul3Document {

@@ -88,7 +88,7 @@ fn documents() -> Vec<Shape> {
     let text = letters(1_000_000);
     let booking = BOOKING_BLOCK.to_le_bytes();
     let nested = (0..15).fold(paragraph(b"d e e p "), |within, _| {
-        paragraph(&text_box(&[within]))
+        paragraph(text_box(&[within]))
     });
     let preview = block(PREVIEW_PICTURE_BLOCK, b"some text of a preview");
     vec![
@@ -107,7 +107,7 @@ fn documents() -> Vec<Shape> {
         shape(
             "special characters",
             false,
-            body(&[paragraph(&[30, 0, 0, 0].repeat(200_000))], &[]),
+            body(&[paragraph(&[30, 0, 30, 0].repeat(200_000))], &[]),
         ),
         shape(
             "characters each with a shape",
@@ -121,7 +121,7 @@ fn documents() -> Vec<Shape> {
         shape(
             "a box of many cells",
             false,
-            body(&[paragraph(&text_box(&vec![vec![]; 20_000]))], &[]),
+            body(&[paragraph(text_box(&vec![vec![]; 20_000]))], &[]),
         ),
         shape(
             "blocks of nothing",
@@ -146,7 +146,7 @@ fn documents() -> Vec<Shape> {
             "many drawings",
             b"some text of a drawing",
             body(
-                &vec![paragraph(&drawing(b"some text of a drawing")); PARTS],
+                &vec![paragraph(drawing(b"some text of a drawing")); PARTS],
                 &[],
             ),
         ),

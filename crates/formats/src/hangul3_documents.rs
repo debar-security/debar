@@ -95,6 +95,15 @@ const fn onward_from(offset: u64, end: u64) -> ObjectWindow {
     }
 }
 
+fn read_otherwise(
+    blocks: &InformationBlocks,
+    context: &ModuleContext,
+) -> Option<InformationBlocks> {
+    context
+        .beyond_the_reference()
+        .and_then(|_| blocks.the_reference_reads_otherwise())
+}
+
 struct DocumentParts<'o> {
     file: Object<'o>,
     step: Step<'o>,
@@ -184,22 +193,16 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                 Step::Blocks(body, blocks) => self.blocks(body, blocks, context)?,
                 Step::Links(body, blocks, mut links) => match links.next() {
                     Some(link) => {
-                        self.hand_on_from_the_body(&body, link, FoundBy::TheReference, context);
+                        let found_by = blocks.found_by(FoundBy::TheReference);
+                        self.hand_on_from_the_body(&body, link, found_by, context);
                         Step::Links(body, blocks, links)
                     }
                     None => Step::Blocks(body, blocks),
                 },
-                Step::BehindTheText(mut body, mut blocks) => {
-                    match blocks.next_found(&mut body.reading)? {
-                        Some(block) => {
-                            self.hand_on_from_the_body(&body, block, FoundBy::DebarAlone, context);
-                            Step::BehindTheText(body, blocks)
-                        }
-                        None => self.behind_the_body(&body, context)?,
-                    }
-                }
+                Step::BehindTheText(body, blocks) => self.behind_the_text(body, blocks, context)?,
                 Step::BehindTheBody(mut behind, mut blocks) => {
                     let Some(block) = blocks.next_found(&mut behind.reading)? else {
+                        Self::name_what_is_no_block(&mut behind.reading, &blocks, context)?;
                         return Ok(None);
                     };
                     self.hand_on_as_extra(
@@ -427,7 +430,13 @@ impl<'o> DocumentParts<'o> {
                 self.hand_on_from_the_body(&body, data, FoundBy::DebarAlone, context);
                 Ok(Step::Paragraphs(body, paragraphs))
             }
-            Found::TheEnd { at } => Ok(Step::Blocks(body, InformationBlocks { at })),
+            Found::TheEnd { at } => {
+                if !paragraphs.are_as_stated() && context.beyond_the_reference().is_some() {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+                let blocks = InformationBlocks::as_the_reference_reads_them(at);
+                Ok(Step::Blocks(body, blocks))
+            }
             Found::NotAsTheFormatSays => self.not_as_the_format_says(&body, context),
         }
     }
@@ -454,11 +463,49 @@ impl<'o> DocumentParts<'o> {
                     );
                     let behind = onward_from(at, body.reading.length());
                     self.hand_on_from_the_body(&body, behind, FoundBy::DebarAlone, context);
+                    body.whole_still_to_hand_on = false;
                 }
-                Ok(Step::BehindTheText(body, BlocksBehindTheText { at }))
+                if let Some(as_the_format_states) = read_otherwise(&blocks, context) {
+                    return Ok(Step::Blocks(body, as_the_format_states));
+                }
+                Ok(Step::BehindTheText(body, BlocksBehindTheText::from(at)))
             }
-            Block::NotAsTheFormatSays => self.not_as_the_format_says(&body, context),
+            Block::NotAsTheFormatSays => {
+                let Some(as_the_format_states) = read_otherwise(&blocks, context) else {
+                    return self.not_as_the_format_says(&body, context);
+                };
+                if std::mem::take(&mut body.whole_still_to_hand_on) {
+                    let whole = body.whole();
+                    self.hand_on_from_the_body(&body, whole, FoundBy::DebarAlone, context);
+                }
+                Ok(Step::Blocks(body, as_the_format_states))
+            }
         }
+    }
+
+    fn behind_the_text(
+        &mut self,
+        mut body: Body<'o>,
+        mut blocks: BlocksBehindTheText,
+        context: &mut ModuleContext,
+    ) -> Result<Step<'o>, ModuleError> {
+        if let Some(block) = blocks.next_found(&mut body.reading)? {
+            self.hand_on_from_the_body(&body, block, FoundBy::DebarAlone, context);
+            return Ok(Step::BehindTheText(body, blocks));
+        }
+        Self::name_what_is_no_block(&mut body.reading, &blocks, context)?;
+        self.behind_the_body(&body, context)
+    }
+
+    fn name_what_is_no_block(
+        reading: &mut ReadingAhead<'o>,
+        blocks: &BlocksBehindTheText,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        if context.beyond_the_reference().is_some() && !blocks.leave_nothing_unread(reading)? {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        Ok(())
     }
 
     fn not_as_the_format_says(
@@ -499,7 +546,7 @@ impl<'o> DocumentParts<'o> {
                 starts_at: *ends_at,
                 reading,
             },
-            BlocksBehindTheText { at },
+            BlocksBehindTheText::from(at),
         ))
     }
 }

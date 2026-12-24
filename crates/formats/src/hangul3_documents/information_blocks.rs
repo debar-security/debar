@@ -19,7 +19,9 @@ const LINKS_MACRO_AT: u64 = 288;
 const LINKS_MACRO_BYTES: u64 = 325;
 const NUMBER_BYTES: u64 = 4;
 const UNITS_FOR_A_BLOCK: u64 = 8;
-const BEHIND_THE_TEXT: u32 = 0x8000_0000;
+const END_BEHIND_THE_TEXT: u32 = 0x8000_0000;
+const BYTES_OF_THE_END_BEHIND_THE_TEXT: u64 = 4;
+const BLOCK_HEADER_BYTES: u64 = 8;
 
 pub enum Block {
     Data(ObjectWindow, FoundBy),
@@ -28,19 +30,52 @@ pub enum Block {
     NotAsTheFormatSays,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Read {
+    AsTheReferenceDoes,
+    AsTheFormatStates,
+}
+
 pub struct InformationBlocks {
-    pub at: u64,
+    at: u64,
+    read: Read,
+    booking_at: Option<u64>,
 }
 
 impl InformationBlocks {
+    pub const fn as_the_reference_reads_them(at: u64) -> Self {
+        Self {
+            at,
+            read: Read::AsTheReferenceDoes,
+            booking_at: None,
+        }
+    }
+
+    pub fn the_reference_reads_otherwise(&self) -> Option<Self> {
+        self.booking_at.map(|at| Self {
+            at,
+            read: Read::AsTheFormatStates,
+            booking_at: None,
+        })
+    }
+
+    pub fn found_by(&self, of_this_kind: FoundBy) -> FoundBy {
+        match self.read {
+            Read::AsTheReferenceDoes => of_this_kind,
+            Read::AsTheFormatStates => FoundBy::DebarAlone,
+        }
+    }
+
     pub fn next_found(&mut self, body: &mut ReadingAhead<'_>) -> Result<Block, InputError> {
         loop {
             body.work_on_a_step(UNITS_FOR_A_BLOCK)?;
-            let Some(id) = body.u32_at(self.at)? else {
+            let starts_at = self.at;
+            let Some(id) = body.u32_at(starts_at)? else {
                 return Ok(Block::NotAsTheFormatSays);
             };
-            self.at = self.at.saturating_add(NUMBER_BYTES);
-            if id == BOOKING {
+            self.at = starts_at.saturating_add(NUMBER_BYTES);
+            if id == BOOKING && self.read == Read::AsTheReferenceDoes {
+                self.booking_at.get_or_insert(starts_at);
                 continue;
             }
             let Some(block) = block_of_a_stated_length(self.at, body)? else {
@@ -71,7 +106,7 @@ impl InformationBlocks {
                 _ => (Some(block), FoundBy::TheReference),
             };
             if let Some(data) = data {
-                return Ok(Block::Data(data, found_by));
+                return Ok(Block::Data(data, self.found_by(found_by)));
             }
         }
     }
@@ -124,25 +159,44 @@ impl Iterator for Links {
 }
 
 pub struct BlocksBehindTheText {
-    pub at: u64,
+    at: u64,
 }
 
 impl BlocksBehindTheText {
+    pub const fn from(at: u64) -> Self {
+        Self { at }
+    }
+
+    pub fn leave_nothing_unread(&self, from: &mut ReadingAhead<'_>) -> Result<bool, InputError> {
+        let left = from.length().saturating_sub(self.at);
+        Ok(left < BLOCK_HEADER_BYTES || from.holds_only_zeros_from(self.at)?)
+    }
+
     pub fn next_found(
         &mut self,
         from: &mut ReadingAhead<'_>,
     ) -> Result<Option<ObjectWindow>, InputError> {
         loop {
             from.work_on_a_step(UNITS_FOR_A_BLOCK)?;
-            let id = from.u32_at(self.at)?;
-            if id.is_none_or(|id| id <= BEHIND_THE_TEXT) {
+            let Some(id) = from.u32_at(self.at)?.filter(|id| *id != END) else {
                 return Ok(None);
-            }
+            };
             let Some(block) = block_of_a_stated_length(self.at.saturating_add(NUMBER_BYTES), from)?
             else {
                 return Ok(None);
             };
+            let most = match id {
+                ..END_BEHIND_THE_TEXT => 0,
+                END_BEHIND_THE_TEXT => BYTES_OF_THE_END_BEHIND_THE_TEXT,
+                _ => u64::MAX,
+            };
+            if block.length > most {
+                return Ok(None);
+            }
             self.at = block.end();
+            if id == END_BEHIND_THE_TEXT {
+                return Ok(None);
+            }
             if block.length > 0 {
                 return Ok(Some(block));
             }

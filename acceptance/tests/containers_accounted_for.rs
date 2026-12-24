@@ -159,7 +159,7 @@ fn planted_hangul_3_document() -> Planted {
         behind_the_body: starting_with(fifth),
         ..Hangul3Document::compressed(body(
             &[
-                paragraph(&drawing(&starting_with(first))),
+                paragraph(drawing(&starting_with(first))),
                 paragraph(b"m o r e "),
             ],
             &[picture(&starting_with(third)), block(OLE2_BLOCK, &ole2)],

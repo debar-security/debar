@@ -5,6 +5,7 @@ use crate::module::ObjectWindow;
 
 const FONT_LISTS: u8 = 7;
 const COUNT_BYTES: u64 = 2;
+const BYTES_OF_A_CHARACTER: u64 = 2;
 const FONT_BYTES: u64 = 40;
 const STYLE_BYTES: u64 = 238;
 const DEEPEST_PARAGRAPH: usize = 16;
@@ -51,7 +52,20 @@ enum Special {
 pub struct Paragraphs {
     at: u64,
     next: Next,
-    lists_left_at_each_depth: Vec<u32>,
+    characters: Characters,
+    enclosing: Vec<Enclosing>,
+    are_as_stated: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Characters {
+    stated: u64,
+    read: u64,
+}
+
+struct Enclosing {
+    lists_left: u32,
+    characters: Characters,
 }
 
 impl Paragraphs {
@@ -75,8 +89,14 @@ impl Paragraphs {
         Ok(Some(Self {
             at,
             next: Next::Paragraph,
-            lists_left_at_each_depth: Vec::new(),
+            characters: Characters::default(),
+            enclosing: Vec::new(),
+            are_as_stated: true,
         }))
+    }
+
+    pub const fn are_as_stated(&self) -> bool {
+        self.are_as_stated
     }
 
     pub fn next_found(&mut self, body: &mut ReadingAhead<'_>) -> Result<Found, InputError> {
@@ -96,7 +116,7 @@ impl Paragraphs {
         body: &mut ReadingAhead<'_>,
     ) -> Result<Option<Found>, InputError> {
         body.work_on_a_step(UNITS_FOR_A_PARAGRAPH)?;
-        if self.lists_left_at_each_depth.len() >= DEEPEST_PARAGRAPH {
+        if self.enclosing.len() >= DEEPEST_PARAGRAPH {
             return Ok(Some(Found::NotAsTheFormatSays));
         }
         let Some(
@@ -132,17 +152,22 @@ impl Paragraphs {
         if shapes != 0 && !self.past_the_shapes_of(characters, body)? {
             return Ok(Some(Found::NotAsTheFormatSays));
         }
+        self.characters = Characters {
+            stated: u64::from(characters),
+            read: 0,
+        };
         self.next = Next::Characters;
         Ok(None)
     }
 
     fn end_of_a_list(&mut self) -> Option<Found> {
-        let Some(lists_left) = self.lists_left_at_each_depth.last_mut() else {
+        let Some(enclosing) = self.enclosing.last_mut() else {
             return Some(Found::TheEnd { at: self.at });
         };
-        *lists_left = lists_left.saturating_sub(1);
-        if *lists_left == 0 {
-            self.lists_left_at_each_depth.pop();
+        enclosing.lists_left = enclosing.lists_left.saturating_sub(1);
+        if enclosing.lists_left == 0 {
+            self.characters = enclosing.characters;
+            self.enclosing.pop();
             self.next = Next::Characters;
         }
         None
@@ -174,6 +199,11 @@ impl Paragraphs {
             return Ok(None);
         }
         let ordinary = body.past_ordinary_characters(self.at)?;
+        let passed = ordinary.end_at.saturating_sub(self.at);
+        self.characters.read = self
+            .characters
+            .read
+            .saturating_add(passed / BYTES_OF_A_CHARACTER);
         self.at = ordinary.end_at;
         let Some(special) = ordinary.ended_by else {
             if self.at >= body.length() {
@@ -183,6 +213,7 @@ impl Paragraphs {
             return Ok(Some(Found::NotAsTheFormatSays));
         };
         body.work_on_a_step(UNITS_FOR_A_SPECIAL_CHARACTER)?;
+        self.note_whether_as_stated(special, body)?;
         let data = match self.special(special, body)? {
             None => return Ok(Some(Found::NotAsTheFormatSays)),
             Some(Special::EndOfTheParagraph) => {
@@ -200,12 +231,33 @@ impl Paragraphs {
             }
             Some(Special::HoldsLists { from, lists, data }) => {
                 self.at = from;
-                self.lists_left_at_each_depth.push(lists);
+                self.enclosing.push(Enclosing {
+                    lists_left: lists,
+                    characters: self.characters,
+                });
                 self.next = Next::Paragraph;
                 data
             }
         };
         Ok((data.length > 0).then_some(Found::Data(data)))
+    }
+
+    fn note_whether_as_stated(
+        &mut self,
+        special: u16,
+        body: &mut ReadingAhead<'_>,
+    ) -> Result<(), InputError> {
+        let characters = characters_a_special_one_counts_for(special);
+        self.characters.read = self.characters.read.saturating_add(characters);
+        self.are_as_stated &= if special == END_OF_THE_PARAGRAPH {
+            self.characters.read == self.characters.stated
+        } else {
+            let closing = characters
+                .saturating_sub(1)
+                .saturating_mul(BYTES_OF_A_CHARACTER);
+            body.u16_at(self.at.saturating_add(closing))? == Some(special)
+        };
+        Ok(())
     }
 
     fn special(
@@ -289,6 +341,21 @@ impl Paragraphs {
             30 | 31 => passed(4),
             _ => return Ok(None),
         }))
+    }
+}
+
+const fn characters_a_special_one_counts_for(special: u16) -> u64 {
+    match special {
+        END_OF_THE_PARAGRAPH => 1,
+        7 => 42,
+        8 => 48,
+        22 => 12,
+        23 => 5,
+        24 | 25 => 3,
+        26 => 123,
+        28 => 32,
+        30 | 31 => 2,
+        _ => 4,
     }
 }
 

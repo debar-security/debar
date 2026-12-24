@@ -9,10 +9,10 @@ mod hangul_scan;
 
 use acceptance::hangul_document::raw_deflate;
 use acceptance::hangul3_document::{
-    BOOKING_BLOCK, HEADERS_END_AT, Hangul3Document, LINK_MACRO_BYTES, OLE2_BLOCK,
-    PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK, SIGNATURE, background_picture, block, body,
-    checksum_and_length, drawing, end_of_a_list, links, paragraph, picture, special_character,
-    text_box,
+    BOOKING_BLOCK, Characters, HEADERS_END_AT, Hangul3Document, LINK_MACRO_BYTES, LINKS_BLOCK,
+    OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK, SIGNATURE, background_picture, block,
+    body, checksum_and_length, drawing, end_of_a_list, links, paragraph, picture,
+    special_character, text_box,
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use hangul_scan::{Scanned, hashes, noise, text};
@@ -26,6 +26,12 @@ const MOST_TIMES_THE_WORK_FOR_TWICE_THE_FILE: f64 = 2.5;
 const TABLE_BLOCK: u32 = 0x100;
 const PRESS_BLOCK: u32 = 0x101;
 const UNKNOWN_BLOCK: u32 = 0x200;
+const END_BEHIND_THE_BODY: u32 = 0x8000_0000;
+const BOOKING_BYTES: usize = 476;
+const BOOKING_ENDS_FOR_THE_REFERENCE: [u8; 20] = [
+    5, 0, 0, 0, 0xdc, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+];
+const CODE_OF_A_DATE: u16 = 7;
 const FIELD: u16 = 5;
 const DEEPEST_BOXES: usize = 15;
 const BYTES_BEFORE_THE_BLOCKS_OF_AN_EMPTY_BODY: usize = 59;
@@ -34,8 +40,8 @@ fn macro_named(name: &str) -> [u8; LINK_MACRO_BYTES] {
     text(name, LINK_MACRO_BYTES).try_into().unwrap()
 }
 
-fn every_special_character_of_a_fixed_length() -> Vec<u8> {
-    [
+fn every_special_character_of_a_fixed_length() -> Characters {
+    let characters: Vec<Characters> = [
         (6, 42),
         (7, 84),
         (8, 96),
@@ -58,31 +64,34 @@ fn every_special_character_of_a_fixed_length() -> Vec<u8> {
     .flat_map(|(character, length)| {
         [
             special_character(character, &vec![0; length - 2]),
-            b"a ".to_vec(),
+            Characters::from(b"a "),
         ]
-        .concat()
     })
-    .collect()
+    .collect();
+    Characters::of(&characters)
 }
 
-fn note(character: u16, bytes: usize) -> Vec<u8> {
-    [
-        special_character(character, &vec![0; bytes - 2]),
-        paragraph(b"n o t e "),
-        end_of_a_list(),
-    ]
-    .concat()
+fn note(character: u16, bytes: usize) -> Characters {
+    let mut note = special_character(character, &vec![0; bytes - 2]);
+    note.bytes.extend(paragraph(b"n o t e "));
+    note.bytes.extend(end_of_a_list());
+    note
 }
 
 fn varied_text() -> Vec<Vec<u8>> {
     let table = text_box(&[
         paragraph(b"i n  a  c e l l "),
-        paragraph(&text_box(&[vec![], paragraph(b"d e e p ")])),
+        paragraph(text_box(&[vec![], paragraph(b"d e e p ")])),
     ]);
     vec![
         paragraph(b"t e x t "),
-        paragraph(&every_special_character_of_a_fixed_length()),
-        paragraph(&[table, note(15, 16), note(16, 18), note(17, 22)].concat()),
+        paragraph(every_special_character_of_a_fixed_length()),
+        paragraph(Characters::of(&[
+            table,
+            note(15, 16),
+            note(16, 18),
+            note(17, 22),
+        ])),
     ]
 }
 
@@ -96,7 +105,6 @@ fn what_an_hwp_3_document_holds_is_scanned_as_objects_of_their_own() {
     let [first, second] = ["first link", "second link"].map(macro_named);
     let blocks = [
         picture(&photo),
-        BOOKING_BLOCK.to_le_bytes().to_vec(),
         block(OLE2_BLOCK, &ole2),
         links(&[first, second]),
         block(PRESENTATION_BLOCK, &noise("a presentation", 50)),
@@ -127,6 +135,18 @@ fn what_an_hwp_3_document_holds_is_scanned_as_objects_of_their_own() {
         }
     }
 
+    what_the_reference_makes_of_odd_blocks(&scanned, REQUIREMENT);
+    let without_the_last_block = [
+        Hangul3Document::compressed(vec![]).headers(),
+        stored_blocks(&whole),
+    ]
+    .concat();
+    assert_eq!(
+        scanned.children(&without_the_last_block, &[]),
+        of_the_reference.map(hash),
+        "{REQUIREMENT}: compressed data without its last block"
+    );
+
     let stored = raw_deflate(&whole);
     let undamaged = whole.len() / 2;
     let mut damaged_midway = stored_blocks(&whole[..undamaged]);
@@ -142,6 +162,48 @@ fn what_an_hwp_3_document_holds_is_scanned_as_objects_of_their_own() {
         hashes(&[&whole[..undamaged]]),
         "{REQUIREMENT}"
     );
+}
+
+fn what_the_reference_makes_of_odd_blocks(scanned: &Scanned, requirement: &str) {
+    let mut of_another_shape = paragraph(b"t e x t ");
+    of_another_shape[5] = 1;
+    of_another_shape.splice(57..57, [1, 1, 1, 1, 2]);
+    let wrapping = special_character(FIELD, &(u32::MAX - 3).to_le_bytes());
+    let holds = |blocks: &[Vec<u8>]| body(&[paragraph(b"t e x t ")], blocks);
+    let of_no_picture = holds(&[picture(b"")]);
+    let wrapped = body(&[paragraph(wrapping)], &[]);
+    let odd: [(&str, Vec<u8>, Vec<&[u8]>); 5] = [
+        (
+            "a picture block of no picture",
+            of_no_picture.clone(),
+            vec![&[0; 8], &of_no_picture],
+        ),
+        ("a length that wraps", wrapped.clone(), vec![&wrapped]),
+        (
+            "links of another length",
+            holds(&[block(LINKS_BLOCK, &[0; 618])]),
+            vec![],
+        ),
+        (
+            "an end with a length",
+            holds(&[block(0, b"no end")]),
+            vec![],
+        ),
+        (
+            "a character of an unknown shape",
+            body(&[of_another_shape], &[]),
+            vec![],
+        ),
+    ];
+    for (what, contents, objects) in odd {
+        let file = Hangul3Document {
+            body: contents,
+            ..Hangul3Document::default()
+        }
+        .file();
+        let found: Vec<String> = objects.into_iter().map(hash).collect();
+        assert_eq!(scanned.children(&file, &[]), found, "{requirement}: {what}");
+    }
 }
 
 fn stored_blocks(contents: &[u8]) -> Vec<u8> {
@@ -201,8 +263,8 @@ fn everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode() {
     ];
     let parsed = body(
         &[
-            paragraph(&field_character),
-            paragraph(&drawing(&drawn)),
+            paragraph(field_character),
+            paragraph(drawing(&drawn)),
             paragraph(b"t e x t "),
         ],
         &blocks,
@@ -238,11 +300,7 @@ fn everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode() {
         ]),
         "{EVERYTHING}"
     );
-    assert_eq!(
-        scanned.findings(&file),
-        Vec::<String>::new(),
-        "{EVERYTHING}"
-    );
+    assert_eq!(scanned.findings(&file), [DAMAGED], "{EVERYTHING}");
 
     let cut_short = &file[..HEADERS_END_AT + first_block.len() + 300];
     let without_a_body = &document.headers()[..];
@@ -254,6 +312,159 @@ fn everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode() {
     }
     a_body_not_as_the_format_says_is_scanned_whole_and_named(&scanned);
     a_whole_body_is_whole_wherever_its_last_copy_ends(&scanned);
+    blocks_behind_a_booking_are_objects_too(&scanned);
+    what_no_reader_of_the_format_passes_over_is_named(&scanned);
+    what_real_documents_hold_behind_their_ends_names_nothing(&scanned);
+}
+
+fn blocks_behind_a_booking_are_objects_too(scanned: &Scanned) {
+    let [photo, back] = ["a picture", "a background"].map(|name| noise(name, 700));
+    let ole2 = ole2_document(&[Node::stream("Contents", &text("the object", 500))]);
+    let link = macro_named("a link");
+    let booking = block(BOOKING_BLOCK, &[0; BOOKING_BYTES]);
+    let whole = body(
+        &[paragraph(b"t e x t ")],
+        &[
+            picture(&photo),
+            booking.clone(),
+            block(OLE2_BLOCK, &ole2),
+            links(&[link]),
+            booking,
+            background_picture(&back),
+        ],
+    );
+    for compressed in [true, false] {
+        let file = Hangul3Document {
+            compressed,
+            body: whole.clone(),
+            ..Hangul3Document::default()
+        }
+        .file();
+        let found = scanned.natively(&file);
+        for behind in [&photo, &ole2, &link[..], &back] {
+            assert!(found.contains(&hash(behind)), "{EVERYTHING}: a booking");
+        }
+        assert_eq!(
+            scanned.findings(&file),
+            Vec::<String>::new(),
+            "{EVERYTHING}: a booking"
+        );
+        assert!(
+            scanned.detects(&holding_a_marked_object(compressed)),
+            "{EVERYTHING}: a booking"
+        );
+        let ends_at = whole
+            .windows(BOOKING_ENDS_FOR_THE_REFERENCE.len())
+            .position(|window| window == BOOKING_ENDS_FOR_THE_REFERENCE)
+            .unwrap()
+            + BOOKING_ENDS_FOR_THE_REFERENCE.len();
+        assert_eq!(
+            scanned.children(&file, &[]),
+            [&photo[..], &whole[..ends_at]].map(hash),
+            "{EVERYTHING}: a booking in a comparison report"
+        );
+    }
+}
+
+fn holding_a_marked_object(compressed: bool) -> Vec<u8> {
+    let marked = ole2_document(&[Node::stream("Contents", b"BODYTOFIND")]);
+    Hangul3Document {
+        compressed,
+        body: body(
+            &[],
+            &[
+                block(BOOKING_BLOCK, &[0; BOOKING_BYTES]),
+                block(OLE2_BLOCK, &marked),
+            ],
+        ),
+        ..Hangul3Document::default()
+    }
+    .file()
+}
+
+fn what_no_reader_of_the_format_passes_over_is_named(scanned: &Scanned) {
+    let mut too_few = paragraph(b"t e x t ");
+    too_few[1] -= 1;
+    let mut too_many = paragraph(b"t e x t ");
+    too_many[1] += 1;
+    let mut around_a_box = paragraph(text_box(&[paragraph(b"c e l l ")]));
+    around_a_box[1] += 1;
+    let mut not_closed = special_character(CODE_OF_A_DATE, &[0; 82]);
+    not_closed.bytes[82] ^= 1;
+    let text = paragraph(b"t e x t ");
+    let bodies = [
+        ("fewer characters stated", body(&[too_few], &[])),
+        ("more characters stated", body(&[too_many], &[])),
+        ("around a box", body(&[around_a_box], &[])),
+        (
+            "a character not closed",
+            body(&[paragraph(not_closed)], &[]),
+        ),
+        (
+            "a block behind the end",
+            [
+                body(std::slice::from_ref(&text), &[]),
+                block(OLE2_BLOCK, b"an object"),
+            ]
+            .concat(),
+        ),
+        (
+            "a booking without its length",
+            body(
+                std::slice::from_ref(&text),
+                &[BOOKING_BLOCK.to_le_bytes().to_vec(), picture(b"a picture")],
+            ),
+        ),
+    ];
+    for (what, contents) in bodies {
+        let file = Hangul3Document::compressed(contents).file();
+        assert_eq!(scanned.findings(&file), [DAMAGED], "{EVERYTHING}: {what}");
+    }
+    let whole = body(&[text], &[]);
+    let mut past_the_end = block(PREVIEW_PICTURE_BLOCK, b"a preview");
+    past_the_end[4] += 1;
+    for behind in [
+        past_the_end,
+        block(END_BEHIND_THE_BODY, b"a preview"),
+        block(PREVIEW_PICTURE_BLOCK - 3, b"a preview"),
+    ] {
+        let file = Hangul3Document {
+            behind_the_body: [checksum_and_length(&whole), behind].concat(),
+            ..Hangul3Document::compressed(whole.clone())
+        }
+        .file();
+        assert_eq!(
+            scanned.findings(&file),
+            [DAMAGED],
+            "{EVERYTHING}: behind the body"
+        );
+    }
+}
+
+fn what_real_documents_hold_behind_their_ends_names_nothing(scanned: &Scanned) {
+    let whole = [
+        body(&[paragraph(b"t e x t ")], &[]),
+        block(TABLE_BLOCK, &[]),
+        vec![0; 24],
+    ]
+    .concat();
+    let preview = block(PREVIEW_PICTURE_BLOCK, b"a preview");
+    for behind in [
+        [preview.clone(), block(END_BEHIND_THE_BODY, &[1; 4])].concat(),
+        [preview, block(END_BEHIND_THE_BODY, &[]), b"\r\n".to_vec()].concat(),
+        vec![0; 40],
+    ] {
+        let file = Hangul3Document {
+            behind_the_body: [checksum_and_length(&whole), behind].concat(),
+            ..Hangul3Document::compressed(whole.clone())
+        }
+        .file();
+        assert_eq!(
+            scanned.findings(&file),
+            Vec::<String>::new(),
+            "{EVERYTHING}: behind the ends"
+        );
+    }
 }
 
 fn a_whole_body_is_whole_wherever_its_last_copy_ends(scanned: &Scanned) {
@@ -319,7 +530,7 @@ fn a_body_not_as_the_format_says_is_scanned_whole_and_named(scanned: &Scanned) {
 
 fn nested_boxes(depth: usize) -> Vec<u8> {
     (0..depth).fold(paragraph(b"d e e p "), |within, _| {
-        paragraph(&text_box(&[within]))
+        paragraph(text_box(&[within]))
     })
 }
 
@@ -351,13 +562,13 @@ fn bodies_that_multiply_work() -> [(&'static str, BodyOf); 8] {
             body(&vec![paragraph(&[]); 5_000 * scale], &[])
         }),
         ("special characters", |scale| {
-            body(&[paragraph(&[30, 0, 0, 0].repeat(50_000 * scale))], &[])
+            body(&[paragraph(&[30, 0, 30, 0].repeat(50_000 * scale))], &[])
         }),
         ("boxes in boxes", |scale| {
             body(&vec![nested_boxes(DEEPEST_BOXES); 50 * scale], &[])
         }),
         ("boxes of many cells", |scale| {
-            body(&[paragraph(&text_box(&vec![vec![]; 5_000 * scale]))], &[])
+            body(&[paragraph(text_box(&vec![vec![]; 5_000 * scale]))], &[])
         }),
         ("blocks of nothing", |scale| {
             body(&[], &vec![block(UNKNOWN_BLOCK, &[]); 20_000 * scale])

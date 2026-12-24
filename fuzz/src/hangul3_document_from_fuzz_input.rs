@@ -25,13 +25,13 @@ impl Chosen {
             0 => self.first_block.extend_from_slice(contents),
             1 => self.paragraphs.push(contents.to_vec()),
             2 => self.paragraphs.push(paragraph(contents)),
-            3 => self.paragraphs.push(paragraph(&drawing(contents))),
+            3 => self.paragraphs.push(paragraph(drawing(contents))),
             4 => self
                 .paragraphs
-                .push(paragraph(&text_box(&[paragraph(contents)]))),
+                .push(paragraph(text_box(&[paragraph(contents)]))),
             5 => self
                 .paragraphs
-                .push(paragraph(&special_character(u16::from(kind), contents))),
+                .push(paragraph(special_character(u16::from(kind), contents))),
             6 => self.blocks.push(block(id, contents)),
             7 => self.blocks.push(picture(contents)),
             8 => self.blocks.push(background_picture(contents)),
