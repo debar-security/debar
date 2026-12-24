@@ -15,7 +15,8 @@ use debar_image::{
     LogicalConditions, LogicalOutcome, LogicalSignature, LookDirection, MaskedByte, ObjectKind,
     OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, RegularExpressionSubsignature, ReportWindows, SignatureGroup,
-    SignatureProgramId, SizeCondition, Subsignature, TreeRepetition, ValueComparison, compile_text,
+    SignatureProgramId, SizeCondition, Subsignature, TreeRepetition, ValueComparison,
+    WithItsOptionsSwitchedOff, compile_text,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
@@ -76,6 +77,7 @@ fn regular(pattern: &str) -> RegularExpressionSubsignature {
         anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
         matches: ExpressionMatches::First,
         bounded_by_shift: false,
+        with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
     }
 }
 
@@ -1232,6 +1234,7 @@ fn backtracking(tree: ExpressionTree) -> RegularExpressionSubsignature {
         anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
         matches: ExpressionMatches::First,
         bounded_by_shift: false,
+        with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
     }
 }
 

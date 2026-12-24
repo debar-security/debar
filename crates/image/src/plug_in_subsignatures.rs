@@ -2,6 +2,7 @@ use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::backtracking_program::{BacktrackingNotCompiled, compile_backtracking};
+use crate::engine_features::EngineFeature;
 use crate::expression_automata::{AUTOMATON_ALIGNMENT, CompiledExpression, ExpressionNotCompiled};
 use crate::logical_expression::{
     ExpressionMalformed, ExpressionNotCompiled as TriggerNotCompiled, ExpressionStep,
@@ -11,6 +12,7 @@ use crate::logical_group::{LogicalSignatureId, StepEntry, step_entry, step_of};
 use crate::model::{
     ByteComparison, ByteEncoding, ByteOrder, ExpressionAnchoring, ExpressionForm,
     ExpressionMatches, Placement, RegularExpressionSubsignature, ValueComparison,
+    WithItsOptionsSwitchedOff,
 };
 use crate::pattern_group::{placement_fields, placement_of};
 use crate::required_run::RequiredRun;
@@ -167,14 +169,57 @@ impl PendingPlugIns {
     pub fn is_empty(&self) -> bool {
         self.expressions.is_empty() && self.comparisons.is_empty() && self.image_hashes.is_empty()
     }
+
+    pub fn follow_the_switches(
+        &mut self,
+        enabled: &[EngineFeature],
+    ) -> Result<(), PlugInsNotBuilt> {
+        if !enabled.contains(&EngineFeature::RegularExpressionSupport) {
+            self.expressions.clear();
+        }
+        let options_hold = enabled.contains(&EngineFeature::RegularExpressionOptions);
+        let every_match_counts = enabled.contains(&EngineFeature::RegularExpressionGlobal);
+        for PendingExpression { expression, .. } in &mut self.expressions {
+            if !options_hold {
+                expression.switch_its_options_off()?;
+            }
+            if !every_match_counts {
+                expression.matches = ExpressionMatches::First;
+            }
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlugInsNotBuilt {
+    ExpressionNeedsItsOptions,
     BeyondThirtyTwoBits,
     Trigger(TriggerNotCompiled),
     Expression(ExpressionNotCompiled),
     Backtracking(BacktrackingNotCompiled),
+}
+
+impl RegularExpressionSubsignature {
+    fn switch_its_options_off(&mut self) -> Result<(), PlugInsNotBuilt> {
+        match std::mem::replace(
+            &mut self.with_its_options_switched_off,
+            WithItsOptionsSwitchedOff::TheSame,
+        ) {
+            WithItsOptionsSwitchedOff::TheSame => {}
+            WithItsOptionsSwitchedOff::Otherwise {
+                expression,
+                anchoring,
+            } => {
+                self.expression = expression;
+                self.anchoring = anchoring;
+            }
+            WithItsOptionsSwitchedOff::CannotBeCompiled => {
+                return Err(PlugInsNotBuilt::ExpressionNeedsItsOptions);
+            }
+        }
+        Ok(())
+    }
 }
 
 fn too_large<T>(_: T) -> PlugInsNotBuilt {
