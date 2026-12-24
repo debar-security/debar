@@ -21,7 +21,7 @@ use debar_matching::{
     BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
     ContainerEntryError, ContainerSignatureTests, ExecutableLayout, GroupSelection, MatchedGroups,
     MatchingBounds, ObjectBytes, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
-    PatternSettings, ScanEnd, UnwantedCategories, WholeObjectEnd, WorkMeter,
+    PatternScanError, PatternSettings, ScanEnd, UnwantedCategories, WholeObjectEnd, WorkMeter,
     largest_matching_state_bytes, scan_object, scan_object_within,
 };
 use debar_platform::input::InputError;
@@ -1837,12 +1837,27 @@ fn matched_whole_and_charged(
     bytes: Vec<u8>,
     whole_object_bytes: Option<u64>,
 ) -> (Vec<String>, u64) {
-    let image = Image::open(image).unwrap();
     let object = EveryReadCountedAndCharged {
         bytes,
         work: WorkMeter::unlimited(),
         bytes_read: Cell::new(0),
     };
+    let before = Cell::new(0);
+    let found = matched_whole(
+        (image, whole_object_bytes),
+        (&object, &object.bytes, &object.work),
+        || before.set(object.work.spent()),
+    )
+    .unwrap();
+    (found, object.work.spent() - before.get())
+}
+
+fn matched_whole(
+    (image, whole_object_bytes): (&[u8], Option<u64>),
+    (object, bytes, work): (&impl ChargedObjectBytes, &[u8], &WorkMeter),
+    once_fed: impl FnOnce(),
+) -> Result<Vec<String>, PatternScanError> {
+    let image = Image::open(image).unwrap();
     let bounds = MatchingBounds {
         whole_object_bytes,
         ..MatchingBounds::DEFAULT
@@ -1862,17 +1877,16 @@ fn matched_whole_and_charged(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut work = object.work.clone();
     let mut scan = PatternScan::reusing_with_layout_for(
         &image,
         request,
-        &object.bytes[..],
+        bytes,
         |_| Ok(None),
         &MatchedGroups::default(),
-        &work,
+        work,
     )
     .unwrap();
-    for chunk in object.bytes.chunks(128 * 1024) {
+    for chunk in bytes.chunks(128 * 1024) {
         scan.feed(chunk).unwrap();
     }
     let waiting = match scan.finish().unwrap() {
@@ -1880,21 +1894,17 @@ fn matched_whole_and_charged(
         ScanEnd::Complete(_) | ScanEnd::OutOfWork(_) | ScanEnd::SecondPassNeeded(_) => None,
     }
     .unwrap();
-    let before = work.spent();
-    let outcomes = match waiting
-        .match_whole_object_within(&object, &mut work)
-        .unwrap()
-    {
+    once_fed();
+    let outcomes = match waiting.match_whole_object_within(object, &mut work.clone())? {
         WholeObjectEnd::Complete(outcomes) => Some(outcomes),
         WholeObjectEnd::OutOfWork(_) => None,
     }
     .unwrap();
-    let found = outcomes
+    Ok(outcomes
         .logical
         .detections()
         .map(|detection| detection.name.clone())
-        .collect();
-    (found, work.spent() - before)
+        .collect())
 }
 
 #[test]
@@ -1910,6 +1920,68 @@ fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
         assert!(short > 1_000, "{whole_object_bytes:?}: {short} units");
         assert!(long > 4 * short, "{whole_object_bytes:?}: {long} units");
     }
+}
+
+struct NoLongerReadableFrom {
+    bytes: Vec<u8>,
+    unreadable_from: Cell<u64>,
+    work: WorkMeter,
+}
+
+impl ObjectBytes for NoLongerReadableFrom {
+    fn length(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if offset + into.len() as u64 > self.unreadable_from.get() {
+            return Err(InputError::StreamTooLarge {
+                largest: 0,
+                length_read: offset,
+            });
+        }
+        self.bytes.as_slice().read_at(offset, into)
+    }
+}
+
+impl ChargedObjectBytes for NoLongerReadableFrom {
+    fn meter_each_read_charges(&self) -> &WorkMeter {
+        &self.work
+    }
+}
+
+#[test]
+fn a_read_that_fails_in_a_search_with_a_backreference_is_not_taken_for_no_match() {
+    let repeated_word = backtracking(ExpressionTree::Concat(vec![
+        ExpressionTree::Capture {
+            group: 1,
+            item: Box::new(word_run()),
+        },
+        ExpressionTree::literal(b"="),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]));
+    let image = image_of(&[with_expression(leaf(1), repeated_word)], None);
+    let bytes = [b"MARK ".to_vec(), b" ".repeat(1 << 20), b"abc=abc".to_vec()].concat();
+    let ended = |unreadable_from| {
+        let object = NoLongerReadableFrom {
+            unreadable_from: Cell::new(u64::MAX),
+            work: WorkMeter::unlimited(),
+            bytes: bytes.clone(),
+        };
+        matched_whole(
+            (&image, Some(0)),
+            (&object, &object.bytes, &object.work),
+            || object.unreadable_from.set(unreadable_from),
+        )
+    };
+    assert_eq!(ended(u64::MAX).unwrap(), ["Test.Regular"]);
+    assert!(matches!(
+        ended(600_000),
+        Err(PatternScanError::Input(InputError::StreamTooLarge { .. }))
+    ));
 }
 
 #[test]

@@ -44,8 +44,11 @@ impl WasteAllowance {
     }
 
     pub(crate) const fn is_spent_at(&self) -> u64 {
-        self.parts_counted
-            .saturating_add(self.parts_allowed.saturating_sub(self.parts_wasted))
+        self.parts_counted.saturating_add(self.parts_left())
+    }
+
+    pub(crate) const fn parts_left(&self) -> u64 {
+        self.parts_allowed.saturating_sub(self.parts_wasted)
     }
 
     pub(crate) const fn is_spent(&self) -> bool {

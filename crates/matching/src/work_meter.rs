@@ -75,6 +75,7 @@ const INSTRUCTIONS_FOR_A_POSITION_OF_THREADS: u64 = 80;
 const INSTRUCTIONS_FOR_A_THREAD_VISITED: u64 = 60;
 const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
+const INSTRUCTIONS_FOR_A_BYTE_OF_AN_EXPRESSION_PARSED: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
 const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
@@ -584,6 +585,9 @@ pub(crate) enum ExpressionWork {
     AutomatonCopied {
         bytes: usize,
     },
+    TextParsed {
+        bytes: usize,
+    },
     TextCompiled {
         states: u32,
     },
@@ -657,6 +661,9 @@ impl ExpressionWork {
             Self::AutomatonOpened => INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED,
             Self::AutomatonCopied { bytes } => {
                 as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON)
+            }
+            Self::TextParsed { bytes } => {
+                as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_AN_EXPRESSION_PARSED)
             }
             Self::TextCompiled { states } => {
                 u64::from(states).saturating_mul(INSTRUCTIONS_FOR_A_STATE_COMPILED)

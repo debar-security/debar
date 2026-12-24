@@ -6,33 +6,22 @@ use crate::expression_search::{
     search_by_threads, search_lazily,
 };
 use crate::searched_work::SearchedWork;
-use crate::starts_around_texts::StartsAroundTexts;
-use crate::starts_tried::StartsTried;
-use crate::waste_allowance::WasteAllowance;
-use crate::work_meter::ExpressionWork;
-
-const SHORTCUTS: u64 = 2;
+use crate::shortcuts::{ObjectWithShortcuts, Shortcuts};
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
     cache: Option<LazyExpressionCache>,
     anchored: Anchored,
-    around_text: Option<StartsAroundTexts<'a>>,
-    at_each_start: Option<StartsTried<'a>>,
-    for_starts: WasteAllowance,
-    for_the_text: WasteAllowance,
+    shortcuts: Option<Shortcuts<'a>>,
 }
 
 impl<'a> CompiledTextSearch<'a> {
-    pub(crate) fn of(expression: &'a LazyExpression, anchored: Anchored) -> Self {
+    pub(crate) const fn of(expression: &'a LazyExpression, anchored: Anchored) -> Self {
         Self {
             expression,
             cache: None,
             anchored,
-            around_text: None,
-            at_each_start: None,
-            for_starts: WasteAllowance::of(0),
-            for_the_text: WasteAllowance::of(0),
+            shortcuts: None,
         }
     }
 
@@ -40,16 +29,8 @@ impl<'a> CompiledTextSearch<'a> {
         if self.anchored != Anchored::No || ends_only_at_the_end(self.expression) {
             return self;
         }
-        let states = self.expression.forward().get_nfa().states().len();
-        let parts_compiling_it = ExpressionWork::TextCompiled {
-            states: u32::try_from(states).unwrap_or(u32::MAX),
-        }
-        .parts();
         Self {
-            around_text: Some(StartsAroundTexts::of(texts, object)),
-            at_each_start: Some(StartsTried::of(self.expression, (object, &texts.first))),
-            for_starts: WasteAllowance::of(parts_compiling_it / SHORTCUTS),
-            for_the_text: WasteAllowance::of(parts_compiling_it / SHORTCUTS),
+            shortcuts: Some(Shortcuts::of(self.expression, object, texts)),
             ..self
         }
     }
@@ -60,121 +41,43 @@ impl<'a> CompiledTextSearch<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-        let from = match self.first_match_by_shortcuts(from, searched)? {
+        let expression = self.expression;
+        let anchored = self.anchored;
+        let Some(shortcuts) = &mut self.shortcuts else {
+            let cache = self
+                .cache
+                .get_or_insert_with(|| LazyExpressionCache::of(expression));
+            return match search_lazily(expression, cache, subject, from, anchored, searched)? {
+                FirstMatch::Known(found) => Ok(found),
+                FirstMatch::NoneBefore(start) => {
+                    search_by_threads(expression, cache, subject, start, anchored, searched)
+                }
+            };
+        };
+        let from = match shortcuts.first_match_from(from, searched)? {
             FirstMatch::Known(found) => return Ok(found),
             FirstMatch::NoneBefore(start) => start,
         };
-        let charged_before = searched.charged_parts();
-        let lazily = search_lazily(
-            self.expression,
-            cache_of(&mut self.cache, self.expression),
-            subject,
-            from,
-            self.anchored,
-            searched,
-        )?;
-        self.went_without_shortcuts_since(charged_before, searched);
-        if let FirstMatch::Known(found) = lazily {
-            return Ok(found);
-        }
-        match self.first_match_by_shortcuts(from, searched)? {
-            FirstMatch::Known(found) => Ok(found),
-            FirstMatch::NoneBefore(start) => self.first_match_by_threads(subject, start, searched),
-        }
-    }
-
-    fn first_match_by_shortcuts(
-        &mut self,
-        from: usize,
-        searched: &SearchedWork<'_>,
-    ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        let mut text_is_first = false;
-        if let Some(around_text) = &mut self.around_text {
-            if !around_text.texts_are_ahead_of(from, searched)? {
-                return Ok(FirstMatch::Known(None));
-            }
-            text_is_first = around_text.go_first(from, searched)?;
-        }
-        let shortcuts = if text_is_first {
-            [Self::around_the_text, Self::at_each_start]
-        } else {
-            [Self::at_each_start, Self::around_the_text]
+        let cache = self.cache.get_or_insert_with(|| {
+            LazyExpressionCache::of(expression).sharing_steps_with(shortcuts.cache())
+        });
+        let mut object = ObjectWithShortcuts::of(shortcuts, searched);
+        let lazily = object.unless_a_shortcut_is_first(from, |object, from| {
+            search_lazily(expression, cache, object, from, anchored, searched)
+        })?;
+        let from = match lazily {
+            FirstMatch::Known(found) => return Ok(found),
+            FirstMatch::NoneBefore(start) => start,
         };
-        let mut from = from;
-        for first_match_by in shortcuts {
-            let ended = first_match_by(self, from, searched)?;
-            searched.may_cost(u64::MAX);
-            match ended {
-                FirstMatch::NoneBefore(start) => from = start,
-                known @ FirstMatch::Known(_) => return Ok(known),
-            }
-        }
-        Ok(FirstMatch::NoneBefore(from))
-    }
-
-    fn first_match_by_threads(
-        &mut self,
-        subject: &mut impl SearchedBytes,
-        from: usize,
-        searched: &SearchedWork<'_>,
-    ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-        let charged_before = searched.charged_parts();
-        let found = search_by_threads(
-            self.expression,
-            cache_of(&mut self.cache, self.expression),
-            subject,
-            from,
-            self.anchored,
-            searched,
-        )?;
-        self.went_without_shortcuts_since(charged_before, searched);
-        Ok(found)
-    }
-
-    fn went_without_shortcuts_since(&mut self, charged_before: u64, searched: &SearchedWork<'_>) {
-        let parts = searched.charged_parts().saturating_sub(charged_before);
-        self.for_starts.went_without_for(parts);
-        self.for_the_text.went_without_for(parts);
-    }
-
-    fn around_the_text(
-        &mut self,
-        from: usize,
-        searched: &SearchedWork<'_>,
-    ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        match &mut self.around_text {
-            Some(starts) => starts.first_match_from(
-                (self.expression, cache_of(&mut self.cache, self.expression)),
-                &mut self.for_the_text,
-                from,
-                searched,
-            ),
-            None => Ok(FirstMatch::NoneBefore(from)),
+        let by_threads = object.unless_a_shortcut_is_first(from, |object, from| {
+            search_by_threads(expression, cache, object, from, anchored, searched)
+                .map(FirstMatch::Known)
+        })?;
+        match by_threads {
+            FirstMatch::Known(found) => Ok(found),
+            FirstMatch::NoneBefore(_) => Err(ExpressionSearchFailure::Unsearchable),
         }
     }
-
-    fn at_each_start(
-        &mut self,
-        from: usize,
-        searched: &SearchedWork<'_>,
-    ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        match &self.at_each_start {
-            Some(starts) => starts.first_match_from(
-                (self.expression, cache_of(&mut self.cache, self.expression)),
-                &mut self.for_starts,
-                from,
-                searched,
-            ),
-            None => Ok(FirstMatch::NoneBefore(from)),
-        }
-    }
-}
-
-fn cache_of<'c>(
-    cache: &'c mut Option<LazyExpressionCache>,
-    expression: &LazyExpression,
-) -> &'c mut LazyExpressionCache {
-    cache.get_or_insert_with(|| LazyExpressionCache::of(expression))
 }
 
 #[cfg(test)]
@@ -185,7 +88,8 @@ mod tests {
 
     use super::CompiledTextSearch;
     use crate::expression_search::{
-        HeldSubject, LazyExpressionCache, MatchEnd, end_of_the_match_starting_at, search_by_threads,
+        HeldSubject, LazyExpressionCache, MatchEnd, OneStartCache, end_of_the_match_starting_at,
+        search_by_threads,
     };
     use crate::searched_work::SearchedWork;
     use crate::work_meter::{ExpressionWork, PARTS_OF_A_LAZY_STEP, PARTS_OF_A_UNIT, WorkMeter};
@@ -270,7 +174,7 @@ mod tests {
                 searched.may_cost(most_parts);
                 let ended = end_of_the_match_starting_at(
                     &lazy,
-                    &mut LazyExpressionCache::of(&lazy),
+                    &mut OneStartCache::default(),
                     &mut HeldSubject(&object),
                     2,
                     &searched,
@@ -404,5 +308,22 @@ mod tests {
         let (found_without, units_without) = found_and_units(EXPRESSION, &object, false);
         assert_eq!(found, found_without);
         assert!(2 * units < units_without, "{units} against {units_without}");
+    }
+
+    #[test]
+    fn a_shortcut_that_ran_out_early_is_taken_up_again_while_the_whole_search_goes_on() {
+        let words = [
+            "the ", "scan ", "reads ", "an ", "object ", "of ", "many ", "words ",
+        ];
+        let mut object = drawn(&words, 800_000).concat().into_bytes();
+        for place in object.iter_mut().skip(700).step_by(1_300) {
+            *place = b'#';
+        }
+        object.extend_from_slice(b" a rare # that reads7");
+        let expression = r"[a-m][a-z ]{29,900}#[^\n]{0,300}reads[0-9]";
+        let (found, units) = found_and_units(expression, &object, true);
+        assert_eq!(found, found_by_the_library(expression, &object));
+        assert_eq!(found.len(), 1);
+        assert!(units < 200_000_000, "{units}");
     }
 }

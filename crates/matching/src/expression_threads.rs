@@ -1,5 +1,7 @@
+use std::cell::OnceCell;
 use std::collections::BTreeSet;
 use std::ops::ControlFlow;
+use std::rc::Rc;
 
 use debar_image::ByteSet;
 use debar_platform::input::InputError;
@@ -219,8 +221,11 @@ fn as_index(number: u32) -> usize {
     usize::try_from(number).unwrap_or(usize::MAX)
 }
 
+#[derive(Clone, Default)]
+pub(crate) struct StepsShared(Rc<OnceCell<Rc<Steps>>>);
+
 pub(crate) struct ThreadSearch {
-    steps: Steps,
+    steps: Rc<Steps>,
     begins_at: u32,
     only_at_the_start: bool,
     waiting: Vec<Thread>,
@@ -258,7 +263,11 @@ impl Walk {
 
 impl ThreadSearch {
     pub(crate) fn of(expression: &NFA) -> Self {
-        let steps = Steps::of(expression);
+        Self::sharing(&StepsShared::default(), expression)
+    }
+
+    pub(crate) fn sharing(shared: &StepsShared, expression: &NFA) -> Self {
+        let steps = Rc::clone(shared.0.get_or_init(|| Rc::new(Steps::of(expression))));
         let begins_at = expression.start_anchored();
         Self {
             may_start: bytes_a_match_may_start_with(expression),

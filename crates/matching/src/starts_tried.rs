@@ -1,7 +1,7 @@
 use debar_image::LazyExpression;
 
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatch, HeldSubject, LazyExpressionCache, MatchEnd,
+    ExpressionSearchFailure, FirstMatch, HeldSubject, MatchEnd, OneStartCache,
     end_of_the_match_starting_at,
 };
 use crate::expression_threads::bytes_a_match_may_start_with;
@@ -33,7 +33,7 @@ impl<'a> StartsTried<'a> {
 
     pub(crate) fn first_match_from(
         &self,
-        (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
+        (expression, cache): (&LazyExpression, &mut OneStartCache),
         allowance: &mut WasteAllowance,
         from: usize,
         searched: &SearchedWork<'_>,
@@ -57,12 +57,14 @@ impl<'a> StartsTried<'a> {
                 start,
                 searched,
             )?;
+            if !matches!(end, MatchEnd::At(_)) {
+                allowance.wasted_up_to(searched.charged_parts());
+            }
             match end {
                 MatchEnd::At(end) => return Ok(FirstMatch::Known(Some((start, end)))),
                 MatchEnd::NotKnown => return Ok(FirstMatch::NoneBefore(start)),
                 MatchEnd::Nowhere => from = start.saturating_add(1),
             }
-            allowance.wasted_up_to(searched.charged_parts());
         }
         Ok(FirstMatch::NoneBefore(from))
     }
@@ -102,7 +104,7 @@ mod tests {
     use regex_automata::Input;
 
     use super::StartsTried;
-    use crate::expression_search::{FirstMatch, LazyExpressionCache};
+    use crate::expression_search::{FirstMatch, OneStartCache};
     use crate::searched_work::SearchedWork;
     use crate::waste_allowance::WasteAllowance;
     use crate::work_meter::WorkMeter;
@@ -129,7 +131,7 @@ mod tests {
                 for parts_allowed in [1, 40_000, u64::MAX] {
                     let starts = StartsTried::of(&lazy, (&object, &first));
                     let mut allowance = WasteAllowance::of(parts_allowed);
-                    let mut cache = LazyExpressionCache::of(&lazy);
+                    let mut cache = OneStartCache::default();
                     let work = WorkMeter::unlimited();
                     let ended = starts
                         .first_match_from(

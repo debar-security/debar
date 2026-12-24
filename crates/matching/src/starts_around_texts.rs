@@ -1,7 +1,7 @@
 use debar_image::{ExpressionTexts, LazyExpression};
 use debar_platform::input::InputError;
 
-use crate::expression_search::{ExpressionSearchFailure, FirstMatch, LazyExpressionCache};
+use crate::expression_search::{ExpressionSearchFailure, FirstMatch, OneStartCache};
 use crate::searched_work::SearchedWork;
 use crate::starts_before_text::StartsBeforeText;
 use crate::texts_ahead::TextsAhead;
@@ -61,7 +61,7 @@ impl<'a> StartsAroundTexts<'a> {
 
     pub(crate) fn first_match_from(
         &mut self,
-        (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
+        (expression, cache): (&LazyExpression, &mut OneStartCache),
         allowance: &mut WasteAllowance,
         from: usize,
         searched: &SearchedWork<'_>,
@@ -76,10 +76,12 @@ impl<'a> StartsAroundTexts<'a> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use debar_image::texts_of;
+    use debar_image::{compile_text_lazily, texts_of};
 
     use super::StartsAroundTexts;
+    use crate::expression_search::{FirstMatch, OneStartCache};
     use crate::searched_work::SearchedWork;
+    use crate::waste_allowance::WasteAllowance;
     use crate::work_meter::WorkMeter;
 
     #[test]
@@ -119,5 +121,26 @@ mod tests {
                 "{expression}"
             );
         }
+    }
+
+    #[test]
+    fn a_text_at_the_very_place_the_search_begins_is_met() {
+        let expression = "[a-z ]{0,900}Zonce[a-z ]{0,900}[0-9]";
+        let object = b"Zonce the scan reads 7";
+        let texts = texts_of(expression).unwrap();
+        let compiled = compile_text_lazily(expression).unwrap();
+        let mut around = StartsAroundTexts::of(&texts, object);
+        let work = WorkMeter::unlimited();
+        let searched = SearchedWork::charging(&work);
+        around.go_first(0, &searched).unwrap();
+        let found = around
+            .first_match_from(
+                (&compiled, &mut OneStartCache::default()),
+                &mut WasteAllowance::of(u64::MAX),
+                0,
+                &searched,
+            )
+            .unwrap();
+        assert_eq!(found, FirstMatch::Known(Some((0, object.len()))));
     }
 }

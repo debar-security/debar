@@ -839,9 +839,15 @@ fn compiled_text_starts<'m>(
         states: record.states,
     })
     .map_err(ExpressionFailure::Input)?;
-    let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let parsed = ExpressionWork::TextParsed { bytes: text.len() };
+    work.charge_expression_within_the_budget(parsed)
+        .map_err(ExpressionFailure::Input)?;
+    let expression = compile_text_lazily(text)?;
     let texts = if anchored == Anchored::No && held.is_some() {
-        Some(texts_of(record.text().map_err(|_| AutomatonMalformed)?)?)
+        work.charge_expression_within_the_budget(parsed)
+            .map_err(ExpressionFailure::Input)?;
+        Some(texts_of(text)?)
     } else {
         None
     };

@@ -1380,13 +1380,15 @@ mod tests {
     }
 
     #[test]
-    fn every_match_has_all_the_steps_one_start_may_take() {
+    fn every_match_has_all_that_one_start_may_take() {
         let compiled = compile_backtracking(&letters_up_to(b"1")).unwrap();
         let program = BacktrackingProgram::read(&compiled).unwrap();
         let object = b"abcdefgh1".repeat(1_000);
         let mut subject = object.as_slice();
         let bounds = BacktrackingBounds {
             steps_per_start: Some(20),
+            live_choices: Some(4),
+            stack_entries: 8,
             ..BacktrackingBounds::default()
         };
         let mut machine = Machine::new(&program, &mut subject, bounds).unwrap();

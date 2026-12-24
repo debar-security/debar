@@ -1,7 +1,7 @@
 use debar_image::{InnerText, LazyExpression};
 
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatch, HeldSubject, LazyExpressionCache, MatchEnd,
+    ExpressionSearchFailure, FirstMatch, HeldSubject, MatchEnd, OneStartCache,
     end_of_the_match_starting_at, start_furthest_back_from,
 };
 use crate::measured_cache::MeasuredCache;
@@ -14,7 +14,7 @@ use crate::work_meter::ExpressionWork;
 enum EarliestStart {
     Nowhere,
     At(usize),
-    NotKnown,
+    NoEarlierThan(usize),
 }
 
 #[derive(Clone, Copy)]
@@ -55,7 +55,7 @@ impl<'a> StartsBeforeText<'a> {
 
     pub(crate) fn first_match_from(
         &mut self,
-        (expression, cache): (&LazyExpression, &mut LazyExpressionCache),
+        (expression, cache): (&LazyExpression, &mut OneStartCache),
         allowance: &mut WasteAllowance,
         from: usize,
         searched: &SearchedWork<'_>,
@@ -70,7 +70,7 @@ impl<'a> StartsBeforeText<'a> {
         loop {
             let start = match self.earliest_from(from, allowance, searched)? {
                 EarliestStart::Nowhere => return Ok(FirstMatch::Known(None)),
-                EarliestStart::NotKnown => return Ok(FirstMatch::NoneBefore(from)),
+                EarliestStart::NoEarlierThan(start) => return Ok(FirstMatch::NoneBefore(start)),
                 EarliestStart::At(start) => start,
             };
             searched.may_cost(allowance.is_spent_at());
@@ -81,6 +81,9 @@ impl<'a> StartsBeforeText<'a> {
                 start,
                 searched,
             )?;
+            if !matches!(end, MatchEnd::At(_)) {
+                self.wasted_up_to_now(allowance, searched);
+            }
             match end {
                 MatchEnd::At(end) => return Ok(FirstMatch::Known(Some((start, end)))),
                 MatchEnd::NotKnown => return Ok(FirstMatch::NoneBefore(start)),
@@ -112,10 +115,25 @@ impl<'a> StartsBeforeText<'a> {
         texts_gone_over(number.saturating_sub(first), searched)?;
         self.wasted_up_to_now(allowance, searched);
         Ok(match earliest {
-            _ if self.gave_up => EarliestStart::NotKnown,
+            _ if self.gave_up => {
+                EarliestStart::NoEarlierThan(self.no_start_before(number, earliest).max(from))
+            }
             Some(start) => EarliestStart::At(start),
             None => EarliestStart::Nowhere,
         })
+    }
+
+    fn no_start_before(&self, first_text_not_known: usize, earliest: Option<usize>) -> usize {
+        let text = match self.met.get(first_text_not_known) {
+            Some(text) => Some(text.at),
+            None => self.text_ahead,
+        };
+        let from_there_on = match (text, self.inner.longest_before) {
+            (Some(at), Some(longest)) => at.saturating_sub(longest),
+            (Some(_), None) => 0,
+            (None, _) => self.object.len(),
+        };
+        earliest.map_or(from_there_on, |earliest| earliest.min(from_there_on))
     }
 
     fn no_match_starts_at(
@@ -161,7 +179,7 @@ impl<'a> StartsBeforeText<'a> {
             let furthest_back = match self.furthest_back((from, at), allowance, searched)? {
                 EarliestStart::At(start) => Some(start),
                 EarliestStart::Nowhere => None,
-                EarliestStart::NotKnown => return Ok(None),
+                EarliestStart::NoEarlierThan(_) => return Ok(None),
             };
             self.text_ahead = None;
             self.met.push(TextMet { at, furthest_back });
@@ -175,7 +193,7 @@ impl<'a> StartsBeforeText<'a> {
         let furthest_back = match self.furthest_back((from, text.at), allowance, searched)? {
             EarliestStart::At(start) => Some(start),
             EarliestStart::Nowhere => None,
-            EarliestStart::NotKnown => return Ok(None),
+            EarliestStart::NoEarlierThan(_) => return Ok(None),
         };
         let again = TextMet {
             furthest_back,
@@ -203,7 +221,7 @@ impl<'a> StartsBeforeText<'a> {
         );
         self.wasted_up_to_now(allowance, searched);
         if self.gave_up {
-            return Ok(EarliestStart::NotKnown);
+            return Ok(EarliestStart::NoEarlierThan(from));
         }
         Ok(start?.map_or(EarliestStart::Nowhere, EarliestStart::At))
     }
@@ -244,7 +262,7 @@ mod tests {
     use regex_automata::Input;
 
     use super::StartsBeforeText;
-    use crate::expression_search::{FirstMatch, LazyExpressionCache};
+    use crate::expression_search::{FirstMatch, OneStartCache};
     use crate::searched_work::SearchedWork;
     use crate::text_finder::TextFinder;
     use crate::waste_allowance::WasteAllowance;
@@ -294,7 +312,7 @@ mod tests {
             {
                 let letters = LETTERS.get(round % LETTERS.len()).unwrap();
                 let object = drawn(letters, round % 40, &mut seed);
-                let mut cache = LazyExpressionCache::of(&lazy);
+                let mut cache = OneStartCache::default();
                 let before = |object| {
                     let finder = TextFinder::of(&inner.one_of).unwrap();
                     StartsBeforeText::of(texts.before(inner).unwrap(), finder, object, 0)

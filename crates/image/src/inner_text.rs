@@ -152,14 +152,12 @@ fn texts_starting_with(first: &Hir, after: &[Hir]) -> Option<Vec<Text>> {
                     held: vec![byte],
                     is_over: false,
                 };
-                after.iter().fold(start, Text::followed_by)
+                start.followed_by_each(after)
             });
             Some(texts.collect())
         }
         _ => Some(vec![
-            after
-                .iter()
-                .fold(Text::default().followed_by(first), Text::followed_by),
+            Text::default().followed_by(first).followed_by_each(after),
         ]),
     }
 }
@@ -184,6 +182,16 @@ struct Text {
 }
 
 impl Text {
+    fn followed_by_each(mut self, parts: &[Hir]) -> Self {
+        for part in parts {
+            if self.is_over {
+                break;
+            }
+            self = self.followed_by(part);
+        }
+        self
+    }
+
     fn followed_by(mut self, part: &Hir) -> Self {
         if self.is_over {
             return self;
@@ -199,7 +207,7 @@ impl Text {
                 None => self.is_over = true,
             },
             HirKind::Capture(capture) => self = self.followed_by(&capture.sub),
-            HirKind::Concat(parts) => self = parts.iter().fold(self, Self::followed_by),
+            HirKind::Concat(parts) => self = self.followed_by_each(parts),
             HirKind::Repetition(repetition) if repetition.min > 0 => {
                 self = self.followed_by(&repetition.sub);
                 self.is_over = true;

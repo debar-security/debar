@@ -177,6 +177,12 @@ mod tests {
         far.extend_from_slice(b"eval(");
         assert_eq!(places(&["eval("], &far), [200_000]);
         assert_eq!(places(&["eval("], b"val("), Vec::<usize>::new());
+        let long = "abcdefghijklmnopqrstuvwxyz012345";
+        let but_its_last = long.replace('5', "6");
+        assert_eq!(
+            places(&[long], [&but_its_last, long].concat().as_bytes()),
+            [32]
+        );
     }
 
     #[test]

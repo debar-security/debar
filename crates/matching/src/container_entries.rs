@@ -271,6 +271,7 @@ fn compiled_text_matches(
     let text = expression
         .text()
         .map_err(|_| ImageError::ContainerSignaturesMalformed)?;
+    work.charge_expression_within_the_budget(ExpressionWork::TextParsed { bytes: text.len() })?;
     Ok(matches_lazily(
         &compile_text_for_one_search(text)?,
         &mut HeldSubject(name),

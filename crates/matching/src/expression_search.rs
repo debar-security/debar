@@ -10,7 +10,7 @@ use regex_automata::util::primitives::StateID;
 use regex_automata::util::start;
 
 use crate::backtracking_search::SubjectBytes;
-use crate::expression_threads::ThreadSearch;
+use crate::expression_threads::{StepsShared, ThreadSearch};
 use crate::measured_cache::{MeasuredCache, StateReached};
 use crate::searched_work::SearchedWork;
 use crate::whole_object::{ObjectPages, PagedSubject};
@@ -444,16 +444,28 @@ pub(crate) fn search_by_threads(
     anchored: Anchored,
     searched: &SearchedWork<'_>,
 ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-    cache
-        .threads
-        .get_or_insert_with(|| ThreadSearch::of(expression.forward().get_nfa()))
-        .search(
-            subject,
-            from,
-            anchored,
-            SearchedFor::WhereTheMatchEnds,
-            searched,
-        )
+    threads_of(&mut cache.threads, &cache.steps, expression).search(
+        subject,
+        from,
+        anchored,
+        SearchedFor::WhereTheMatchEnds,
+        searched,
+    )
+}
+
+fn threads_of<'c>(
+    threads: &'c mut Option<ThreadSearch>,
+    steps: &StepsShared,
+    expression: &LazyExpression,
+) -> &'c mut ThreadSearch {
+    threads.get_or_insert_with(|| ThreadSearch::sharing(steps, expression.forward().get_nfa()))
+}
+
+#[derive(Default)]
+pub(crate) struct OneStartCache {
+    lazily: Option<MeasuredCache>,
+    threads: Option<ThreadSearch>,
+    steps: StepsShared,
 }
 
 pub(crate) enum MatchEnd {
@@ -464,13 +476,13 @@ pub(crate) enum MatchEnd {
 
 pub(crate) fn end_of_the_match_starting_at(
     expression: &LazyExpression,
-    cache: &mut LazyExpressionCache,
+    cache: &mut OneStartCache,
     subject: &mut impl SearchedBytes,
     from: usize,
     searched: &SearchedWork<'_>,
 ) -> Result<MatchEnd, ExpressionSearchFailure> {
     let lazily = cache
-        .from_one_start
+        .lazily
         .get_or_insert_with(|| MeasuredCache::of(expression.forward()));
     lazily.search_begun();
     if !lazily.gave_up() {
@@ -489,7 +501,13 @@ pub(crate) fn end_of_the_match_starting_at(
     if searched.costs_more_than_it_may() {
         return Ok(MatchEnd::NotKnown);
     }
-    let found = search_by_threads(expression, cache, subject, from, Anchored::Yes, searched)?;
+    let found = threads_of(&mut cache.threads, &cache.steps, expression).search(
+        subject,
+        from,
+        Anchored::Yes,
+        SearchedFor::WhereTheMatchEnds,
+        searched,
+    )?;
     if searched.costs_more_than_it_may() {
         return Ok(MatchEnd::NotKnown);
     }
@@ -562,8 +580,8 @@ pub(crate) enum FirstMatch {
 pub(crate) struct LazyExpressionCache {
     forward: MeasuredCache,
     reverse: MeasuredCache,
-    from_one_start: Option<MeasuredCache>,
     threads: Option<ThreadSearch>,
+    steps: StepsShared,
 }
 
 impl LazyExpressionCache {
@@ -571,8 +589,15 @@ impl LazyExpressionCache {
         Self {
             forward: MeasuredCache::of(expression.forward()),
             reverse: MeasuredCache::of(expression.reverse()),
-            from_one_start: None,
             threads: None,
+            steps: StepsShared::default(),
+        }
+    }
+
+    pub(crate) fn sharing_steps_with(self, one_start: &OneStartCache) -> Self {
+        Self {
+            steps: one_start.steps.clone(),
+            ..self
         }
     }
 
