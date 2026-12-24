@@ -282,6 +282,13 @@ impl Stepping for LazyStepping<'_, '_> {
     }
 
     fn start(&mut self, look_behind: Option<u8>, anchored: Anchored) -> Option<LazyStateID> {
+        self.refused = self
+            .searched
+            .expression_worked(ExpressionWork::LazySearchStarted)
+            .err();
+        if self.refused.is_some() {
+            return None;
+        }
         let reached = self.cache.start(
             self.automaton,
             &start::Config::new()
@@ -399,7 +406,6 @@ pub(crate) fn search_lazily(
     anchored: Anchored,
     searched: &SearchedWork<'_>,
 ) -> Result<FirstMatch, ExpressionSearchFailure> {
-    searched.expression_worked(ExpressionWork::LazySearchStarted)?;
     cache.forward.search_begun();
     cache.reverse.search_begun();
     let states = expression.forward().get_nfa();
@@ -463,7 +469,6 @@ pub(crate) fn end_of_the_match_starting_at(
     from: usize,
     searched: &SearchedWork<'_>,
 ) -> Result<MatchEnd, ExpressionSearchFailure> {
-    searched.expression_worked(ExpressionWork::LazySearchStarted)?;
     let lazily = cache
         .from_one_start
         .get_or_insert_with(|| MeasuredCache::of(expression.forward()));
@@ -1021,13 +1026,13 @@ mod tests {
         ExpressionSearchFailure, FirstMatch, FirstMatchEnd, HeldSubject, LazyExpressionCache,
         SearchedBytes, SearchedFor, SharedSearch, first_end_in_place,
         first_match_ends_sharing_one_read, search_by_threads, search_lazily,
-        start_of_the_match_ending_at, starts_where_it_is_searched_from,
+        start_furthest_back_from, start_of_the_match_ending_at, starts_where_it_is_searched_from,
     };
     use crate::backtracking_search::{BacktrackingBounds, backtracking_search, search_subject};
     use crate::expression_threads::ThreadSearch;
     use crate::searched_work::SearchedWork;
     use crate::whole_object::ObjectPages;
-    use crate::work_meter::WorkMeter;
+    use crate::work_meter::{ExpressionWork, WorkMeter};
 
     const PATTERNS: [&str; 14] = [
         "ab",
@@ -1502,6 +1507,39 @@ mod tests {
         assert!(cache.threads.is_some());
         assert!(found.len() > 2);
         assert_eq!(found, found_by_the_compiled_text(EXPRESSION, &object));
+    }
+
+    #[test]
+    fn every_walk_of_a_lazy_automaton_is_charged_for_its_start() {
+        let expression = compile_text_lazily("ab").unwrap();
+        let start = ExpressionWork::LazySearchStarted.parts();
+        let object = b"ab";
+        let mut cache = LazyExpressionCache::of(&expression);
+        let work = WorkMeter::unlimited();
+        for walks_known in [false, true] {
+            let searched = SearchedWork::charging(&work);
+            search_lazily(
+                &expression,
+                &mut cache,
+                &mut HeldSubject(object),
+                0,
+                Anchored::No,
+                &searched,
+            )
+            .unwrap();
+            assert!(searched.charged_parts() > 2 * start, "{walks_known}");
+
+            let searched = SearchedWork::charging(&work);
+            let back = start_furthest_back_from(
+                expression.reverse(),
+                &mut cache.reverse,
+                &mut HeldSubject(object),
+                (0, 2),
+                &searched,
+            );
+            assert_eq!(back.unwrap(), Some(0));
+            assert!(searched.charged_parts() > start, "{walks_known}");
+        }
     }
 
     #[test]
