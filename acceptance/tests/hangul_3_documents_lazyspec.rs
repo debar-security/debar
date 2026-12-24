@@ -494,7 +494,12 @@ fn what_no_reader_of_the_format_passes_over_is_named(scanned: &Scanned) {
         ),
         (
             "far behind the end",
-            [body(&[text.clone()], &[]), vec![0; 20_000], vec![1]].concat(),
+            [
+                body(std::slice::from_ref(&text), &[]),
+                vec![0; 20_000],
+                vec![1],
+            ]
+            .concat(),
         ),
         (
             "a booking without its length",
