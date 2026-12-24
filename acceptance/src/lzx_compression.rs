@@ -132,6 +132,25 @@ pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> Option<LzxCoded> {
 }
 
 #[must_use]
+pub fn lzx_frame_in_blocks_of(
+    contents: &[u8],
+    settings: LzxSettings,
+    block_bytes: usize,
+) -> Option<Vec<u8>> {
+    if contents.len() > FRAME_BYTES || block_bytes == 0 {
+        return None;
+    }
+    let mut encoder = Encoder::new(settings);
+    encoder.out.bits(0, 1);
+    for start in (0..contents.len()).step_by(block_bytes) {
+        let length = block_bytes.min(contents.len().wrapping_sub(start));
+        encoder.block(contents, start, length)?;
+    }
+    encoder.out.align();
+    Some(encoder.out.bytes)
+}
+
+#[must_use]
 pub fn position_slots(window_bits: u32) -> usize {
     POSITION_SLOTS_FROM_THE_SMALLEST_WINDOW
         .get(usize::try_from(window_bits.saturating_sub(SMALLEST_WINDOW_BITS)).unwrap_or(0))

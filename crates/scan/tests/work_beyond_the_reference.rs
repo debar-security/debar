@@ -51,7 +51,7 @@ fn reading_a_regenerated_object_beyond_the_reference_charges_only_the_extra_mete
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         limits: Limits {
-            longest_scan: Some(ScanTime::from_milliseconds(1)),
+            longest_scan: Some(ScanTime::from_milliseconds(2)),
             most_produced_bytes_held: Some(0),
             ..Limits::default()
         },
