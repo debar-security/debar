@@ -261,18 +261,14 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
         most_work_to_start: u64,
     ) -> Result<Doublings, CostNotMeasured> {
         let most = aim.saturating_mul(LARGEST_WRITTEN_OVER_THE_AIM);
-        let mut scale = wanted.min(LEAST_SCALE);
+        let mut scale = if recipe.assembly.decodes_far_more_than_is_written() {
+            self.affordable(recipe, wanted, most, most_work_to_start)?
+        } else {
+            wanted
+        };
         let mut first = self.cost_of(recipe, scale, most)?;
-        let affordable = most_work_to_start
-            .checked_div(first.instructions)
-            .and_then(|times| u32::try_from(times).ok())
-            .map_or(wanted, |times| scale.saturating_mul(times));
-        if affordable > scale && wanted > scale {
-            scale = wanted.min(affordable);
-            first = self.cost_of(recipe, scale, most)?;
-        }
-        while first.instructions > most_work_to_start && scale > 1 {
-            scale = (scale >> 2).max(1);
+        while first.instructions > most_work_to_start && scale > LEAST_SCALE {
+            scale = (scale >> 2).max(LEAST_SCALE);
             first = self.cost_of(recipe, scale, most)?;
         }
         let second = self.cost_of(recipe, scale.saturating_mul(2), most)?;
@@ -281,6 +277,23 @@ impl<'m, M: RecipeMeter> Search<'m, M> {
             scale,
             costs: [first, second, third],
         })
+    }
+
+    fn affordable(
+        &mut self,
+        recipe: &Recipe,
+        wanted: u32,
+        most_bytes: usize,
+        most_work: u64,
+    ) -> Result<u32, CostNotMeasured> {
+        let once = self.cost_of(recipe, 1, most_bytes)?.instructions;
+        let twice = self.cost_of(recipe, 2, most_bytes)?.instructions;
+        let copies = most_work
+            .saturating_sub(once)
+            .checked_div(twice.saturating_sub(once))
+            .and_then(|copies| u32::try_from(copies).ok())
+            .unwrap_or(wanted);
+        Ok(copies.clamp(1, wanted.max(1)))
     }
 
     fn proved(&mut self, recipe: &Recipe, start: Doublings) -> Result<Finding, CostNotMeasured> {

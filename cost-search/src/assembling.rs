@@ -62,6 +62,11 @@ pub const EVERY_ASSEMBLY: [Assembly; 17] = [
 
 impl Assembly {
     #[must_use]
+    pub const fn decodes_far_more_than_is_written(self) -> bool {
+        matches!(self, Self::HelpFileOfIntervals)
+    }
+
+    #[must_use]
     pub fn file(self, parts: &[FilePart]) -> Vec<u8> {
         match self {
             Self::OneFile | Self::SignaturesAndAnObject => parts
