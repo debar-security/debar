@@ -8,17 +8,16 @@ use crate::object::Object;
 use crate::zip::directories::{
     CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
     LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
-    WideEndRecord, ZIP64_END_LOCATOR_LENGTH, central_record_length, charge_a_structure,
-    holds_the_magic, last_end_record, wide_end_records_a_locator_leads_to,
+    central_record_length, charge_a_structure, holds_the_magic, last_end_record,
 };
 use crate::zip::headers::{DeclaredSizes, alike_but_for_separators, holds_nothing_as_told};
 use crate::zip::listed_sizes::told_by_a_central_record;
 use crate::zip::marks::MarksOf;
 use crate::zip::read_in_pieces::ReadInPieces;
+use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
 
 const ENCRYPTED: u16 = 0x0001;
 const STORED: u16 = 0;
-const COUNT_IN_A_ZIP64_RECORD: u16 = 0xffff;
 const SIGNATURE_MAGIC: &[u8] = b"PK\x05\x05";
 const SIGNATURE_HEADER_LENGTH: u64 = 6;
 const START_OF_EVERY_MAGIC: &[u8] = b"PK";
@@ -103,7 +102,8 @@ impl Directory {
 
 struct Statement {
     end_record: EndRecord,
-    wide: Vec<WideEndRecord>,
+    zip64: Zip64Records,
+    lists_nothing: bool,
     leads_to: LeadsTo,
 }
 
@@ -116,12 +116,8 @@ enum LeadsTo {
 impl Statement {
     fn of(archive: &Object<'_>, end_record: EndRecord) -> Result<Self, InputError> {
         charge_a_structure(archive)?;
-        let led_to = wide_end_records_a_locator_leads_to(archive, end_record.at)?;
-        let its_locator_leads_nowhere = led_to.as_ref().is_some_and(Vec::is_empty);
-        let tells_of_it_in_zip64_records = led_to.is_some()
-            || end_record.directory_said_to_start_at == SIZE_IN_A_ZIP64_FIELD
-            || end_record.directory_length == SIZE_IN_A_ZIP64_FIELD;
-        let wide = led_to.unwrap_or_default();
+        let zip64 = Zip64Records::before(archive, end_record.at)?;
+        let wide = &zip64.found;
         let told_in_four_bytes =
             |value: u32| (value != SIZE_IN_A_ZIP64_FIELD || wide.is_empty()).then_some(value);
         let mut starts: Vec<u64> = told_in_four_bytes(end_record.directory_said_to_start_at)
@@ -168,16 +164,17 @@ impl Statement {
         let ends_at = ends().next().unwrap_or(end_record.at);
         let counts_agree =
             end_record.volume > 0 || end_record.lists_in_this_volume == end_record.lists;
+        let lists_nothing = zip64.and_the_end_record_list_nothing(&end_record);
+        let tells_of_one_in_zip64_records = !lists_nothing && zip64.hold_a_field_of(&end_record);
         let leads_to = match (
             directories.as_slice(),
             starts.as_slice(),
             lengths.as_slice(),
         ) {
-            ([], _, _) if !tells_of_it_in_zip64_records => LeadsTo::NoDirectory,
+            ([], _, _) if !tells_of_one_in_zip64_records => LeadsTo::NoDirectory,
             ([directory], [_], [length])
                 if counts_agree
-                    && !its_locator_leads_nowhere
-                    && wide_records_end_where_the_locator_begins(&wide, end_record.at)
+                    && zip64.are_sound
                     && directory.starts_at.checked_add(*length) == Some(ends_at) =>
             {
                 LeadsTo::OneDirectory {
@@ -189,24 +186,23 @@ impl Statement {
         };
         Ok(Self {
             end_record,
-            wide,
+            zip64,
+            lists_nothing,
             leads_to,
         })
     }
 
     fn lists_as_many_as(&self, counted: u64) -> bool {
         let in_two_bytes = self.end_record.lists;
-        let told_elsewhere = in_two_bytes == COUNT_IN_A_ZIP64_RECORD && !self.wide.is_empty();
+        let told_elsewhere =
+            in_two_bytes == COUNT_IN_A_ZIP64_RECORD && !self.zip64.found.is_empty();
         (told_elsewhere || u64::from(in_two_bytes) == counted & u64::from(u16::MAX))
-            && self.wide.iter().all(|wide| wide.lists == counted)
-    }
-
-    const fn tells_of_a_directory(&self) -> bool {
-        self.end_record.lists > 0 || self.end_record.directory_length > 0
+            && self.zip64.found.iter().all(|wide| wide.lists == counted)
     }
 
     fn leaves_room_for_its_directory(&self) -> bool {
-        !self.wide.is_empty() || u64::from(self.end_record.directory_length) <= self.end_record.at
+        !self.zip64.found.is_empty()
+            || u64::from(self.end_record.directory_length) <= self.end_record.at
     }
 
     fn is_read_alike_from_either_end(&self, archive: &Object<'_>) -> bool {
@@ -674,7 +670,7 @@ impl Settling<'_, '_> {
         let leads_to_none = matches!(last.leads_to, LeadsTo::NoDirectory);
         let ends_the_object = last.end_record.ends_at() >= self.archive.length();
         if leads_to_none
-            && last.tells_of_a_directory()
+            && !last.lists_nothing
             && (self.read.is_the_archives_own_module()
                 || (ends_the_object && last.leaves_room_for_its_directory()))
         {
@@ -735,14 +731,6 @@ enum AboutItsOwnMember {
     ReadWithIt,
     ReadOnlyBesideIt,
     No,
-}
-
-fn wide_records_end_where_the_locator_begins(wide: &[WideEndRecord], end_record_at: u64) -> bool {
-    match wide {
-        [] => true,
-        [record] => record.ends_at.checked_add(ZIP64_END_LOCATOR_LENGTH) == Some(end_record_at),
-        _ => false,
-    }
 }
 
 const NOTHING: DeclaredSizes = DeclaredSizes {

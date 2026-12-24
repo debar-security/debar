@@ -14,6 +14,7 @@ mod office_open;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;
+mod zip64_records;
 
 use debar_image::ObjectKind;
 

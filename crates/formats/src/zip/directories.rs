@@ -8,7 +8,6 @@ pub const END_RECORD_MAGIC: &[u8] = b"PK\x05\x06";
 pub const END_RECORD_LENGTH: u64 = 22;
 pub const ZIP64_END_RECORD_MAGIC: &[u8] = b"PK\x06\x06";
 pub const ZIP64_END_RECORD_LENGTH: u64 = 56;
-const LENGTH_A_ZIP64_RECORD_DOES_NOT_COUNT: u64 = 12;
 pub const ZIP64_END_LOCATOR_MAGIC: &[u8] = b"PK\x06\x07";
 pub const ZIP64_END_LOCATOR_LENGTH: u64 = 20;
 pub const CENTRAL_RECORD_MAGIC: &[u8] = b"PK\x01\x02";
@@ -29,15 +28,6 @@ pub struct EndRecord {
     pub lists: u16,
     pub directory_said_to_start_at: u32,
     pub directory_length: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WideEndRecord {
-    pub at: u64,
-    pub ends_at: u64,
-    pub lists: u64,
-    pub directory_said_to_start_at: u64,
-    pub directory_length: u64,
 }
 
 impl EndRecord {
@@ -119,41 +109,6 @@ pub fn last_end_record(archive: &Object<'_>) -> Result<Option<EndRecord>, InputE
         end = start.saturating_add(mark_length).saturating_sub(1);
     }
     Ok(None)
-}
-
-pub fn wide_end_records_a_locator_leads_to(
-    archive: &Object<'_>,
-    end_record_at: u64,
-) -> Result<Option<Vec<WideEndRecord>>, InputError> {
-    let mut found: Vec<WideEndRecord> = Vec::new();
-    let Some(locator_at) = end_record_at.checked_sub(ZIP64_END_LOCATOR_LENGTH) else {
-        return Ok(None);
-    };
-    let locator = read_within(archive, locator_at, ZIP64_END_LOCATOR_LENGTH)?.unwrap_or_default();
-    if !locator.starts_with(ZIP64_END_LOCATOR_MAGIC) {
-        return Ok(None);
-    }
-    let said_to_be_at = Fields::of(&locator).u64_at(8);
-    let right_before = locator_at.checked_sub(ZIP64_END_RECORD_LENGTH);
-    for at in [Some(said_to_be_at), right_before].into_iter().flatten() {
-        if found.iter().any(|found| found.at == at) {
-            continue;
-        }
-        let record = read_within(archive, at, ZIP64_END_RECORD_LENGTH)?.unwrap_or_default();
-        if record.starts_with(ZIP64_END_RECORD_MAGIC) {
-            let fields = Fields::of(&record);
-            found.push(WideEndRecord {
-                at,
-                ends_at: at
-                    .saturating_add(LENGTH_A_ZIP64_RECORD_DOES_NOT_COUNT)
-                    .saturating_add(fields.u64_at(4)),
-                lists: fields.u64_at(32),
-                directory_said_to_start_at: fields.u64_at(48),
-                directory_length: fields.u64_at(40),
-            });
-        }
-    }
-    Ok(Some(found))
 }
 
 pub fn holds_the_magic(archive: &Object<'_>, at: u64, magic: &[u8]) -> Result<bool, InputError> {

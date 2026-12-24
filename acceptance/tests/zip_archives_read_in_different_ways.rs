@@ -602,6 +602,107 @@ fn an_archive_whose_zip64_records_do_not_lead_to_one_directory_is_named() {
     );
 }
 
+fn told_by_zip64_records_in_the_last_comment(change: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let both = hiding.of_both();
+    let both_at = hiding.bytes.len() + hiding.of_the_first.len();
+    let mut told = zip64_ends(2, both.len(), both_at, both_at + both.len());
+    told.truncate(76);
+    change(&mut told);
+    let comment = [both, told].concat();
+    let mut listed = hiding.of_the_first.clone();
+    listed[32..34].copy_from_slice(&u16::try_from(comment.len()).unwrap().to_le_bytes());
+    listed.extend_from_slice(&comment);
+    let end = end_of(1, listed.len(), hiding.bytes.len(), b"");
+    hiding.ended_by(&listed, &end)
+}
+
+fn listing_nothing_in_zip64_records(host: &[u8]) -> Vec<u8> {
+    [host, &zip64_ends(0, 0, 0, 0)].concat()
+}
+
+#[test]
+fn zip64_records_only_some_programs_follow_are_named() {
+    let lose_the_marks = |told: &mut Vec<u8>| {
+        told[..4].copy_from_slice(b"XXXX");
+        told[56..60].copy_from_slice(b"XXXX");
+    };
+    check_each(
+        "zip-zip64-records-some-programs-follow",
+        &[
+            case(
+                "in a comment",
+                told_by_zip64_records_in_the_last_comment(|_| ()),
+                &[DAMAGED],
+            ),
+            case(
+                "in a comment, their marks lost",
+                told_by_zip64_records_in_the_last_comment(lose_the_marks),
+                &[DAMAGED],
+            ),
+            case(
+                "in a comment, the locator four bytes off",
+                told_by_zip64_records_in_the_last_comment(|told| told.extend([0; 4])),
+                &[DAMAGED],
+            ),
+            case(
+                "in a comment, the locator seventeen bytes off",
+                told_by_zip64_records_in_the_last_comment(|told| told.extend([0; 17])),
+                &[DAMAGED],
+            ),
+            case(
+                "their marks lost, the end record leading nowhere",
+                told_by_zip64_records_behind_a_host(
+                    |ends| {
+                        lose_the_marks(ends);
+                        let led_to = u64::from_le_bytes(ends[64..72].try_into().unwrap());
+                        let start = u64::from_le_bytes(ends[48..56].try_into().unwrap());
+                        let host = u64::try_from(HOST.len()).unwrap();
+                        ends[64..72].copy_from_slice(&(led_to + host).to_le_bytes());
+                        ends[48..56].copy_from_slice(&(start + host).to_le_bytes());
+                        ends[92] = 0xfe;
+                    },
+                    b"more bytes",
+                ),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_archive_that_holds_nothing_names_nothing() {
+    let start_in_a_zip64_record = {
+        let mut end = end_of(0, 0, 0, b"");
+        end[16..20].fill(0xff);
+        end
+    };
+    let mut one_listed = listing_nothing_in_zip64_records(b"");
+    one_listed[32] = 1;
+    check_each(
+        "zip-archives-that-hold-nothing",
+        &[
+            case("an end record alone", end_of(0, 0, 0, b""), &[]),
+            case(
+                "its start left to a ZIP64 record",
+                start_in_a_zip64_record,
+                &[],
+            ),
+            case(
+                "in ZIP64 records",
+                listing_nothing_in_zip64_records(b""),
+                &[],
+            ),
+            case(
+                "in ZIP64 records behind a file",
+                listing_nothing_in_zip64_records(HOST),
+                &[],
+            ),
+            case("one member told of", one_listed, &[DAMAGED]),
+        ],
+    );
+}
+
 fn starting_inside_a_member_it_does_not_list(volume: u16) -> Vec<u8> {
     let bytes = [&first().local_record()[9..], &second().local_record()].concat();
     let second_at = first().local_record().len() - 9;
