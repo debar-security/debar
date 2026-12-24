@@ -10,6 +10,9 @@ use crate::object::Object;
 use crate::strided_bytes::Strided;
 
 const VERSION_OF_THE_WRITER: &[u8] = b"MKI ";
+const DATE_BEFORE_THE_WRITER: &[u8] = b"INFO ";
+const WRITER_BEHIND_A_DATE: &[u8] = b"libarchive ";
+const WRITER_BEHIND_A_DATE_AT: usize = 30;
 const CHECKSUM_TAG: &[u8] = b"libisofs_";
 const CHECKSUM_TAG_OF_THE_WHOLE: &[u8] = b"libisofs_checksum_tag_v1 ";
 const PLACE_OF_THIS_TAG: &[u8] = b" pos=";
@@ -85,7 +88,7 @@ impl DescriptorsRead {
             let Some(note) = Descriptor::read(object, &self.volume, sector)? else {
                 return Ok(());
             };
-            if note.0.starts_with(VERSION_OF_THE_WRITER) {
+            if names_the_version_of_its_writer(&note.0) {
                 left.push(self.sectors(sector, 1));
                 return Ok(());
             }
@@ -167,6 +170,13 @@ pub fn second_partition_table_of(object: &Object<'_>) -> Result<Vec<Strided>, In
         tables.push(Strided::contiguous(entries));
     }
     Ok(tables)
+}
+
+fn names_the_version_of_its_writer(sector: &[u8; DESCRIPTOR_BYTES]) -> bool {
+    let is_dated = sector.starts_with(DATE_BEFORE_THE_WRITER);
+    let behind_the_date = sector.get(WRITER_BEHIND_A_DATE_AT..).unwrap_or_default();
+    sector.starts_with(VERSION_OF_THE_WRITER)
+        || is_dated && behind_the_date.starts_with(WRITER_BEHIND_A_DATE)
 }
 
 fn begins_like_a_directory(sector: &[u8; DESCRIPTOR_BYTES]) -> bool {

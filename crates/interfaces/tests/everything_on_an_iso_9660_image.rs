@@ -232,17 +232,40 @@ fn a_directory_where_only_boot_code_belongs_is_named() {
 
 #[test]
 fn the_version_a_writer_leaves_is_scanned_beside_the_files() {
-    let version = b"MKI Thu Jan  1 00:00:00 1970";
-    let disc = with_only_the_first_file().with(DESCRIPTORS + 2, version);
+    let versions: [&[u8]; 4] = [
+        b"MKI Thu Jan  1 00:00:00 1970",
+        b"INFO Thu Jan  1 00:00:00 1970\nlibarchive 3.0.3",
+        b"INFO Thu Dec 24 03:58:35 2026\nlibarchive 3.8.1",
+        b"INFO Thu Dec 24 03:58:35 2026\nlibarchive 3.7.2 joliet=long,!pad,volume-id=\"A\"",
+    ];
+    for version in versions {
+        let disc = with_only_the_first_file().with(DESCRIPTORS + 2, version);
 
-    let found = names_nothing(&disc);
+        let found = names_nothing(&disc);
 
-    assert!(
-        found
-            .handed_on
-            .iter()
-            .any(|part| part.contents.starts_with(version))
-    );
+        assert!(
+            found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.starts_with(version))
+        );
+    }
+}
+
+#[test]
+fn a_text_that_only_begins_like_a_writers_version_is_named() {
+    let texts: [&[u8]; 3] = [
+        b"INFO",
+        b"INFO Thu Jan  1 00:00:00 1970\nanother writer 3.0.3",
+        b"INFO libarchive 3.0.3",
+    ];
+    for text in texts {
+        let disc = with_only_the_first_file().with(DESCRIPTORS + 2, text);
+        assert_eq!(scanned(&disc.0).left(), [NOT_ACCOUNTED_FOR]);
+    }
+    let elsewhere =
+        with_only_the_first_file().with(SECOND, b"INFO Thu Jan  1 00:00:00 1970\nlibarchive 3.0.3");
+    assert_eq!(scanned(&elsewhere.0).left(), [NOT_ACCOUNTED_FOR]);
 }
 
 fn tag(kind: &str, at: usize, next: usize) -> Vec<u8> {
