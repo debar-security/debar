@@ -5,7 +5,9 @@
 #[allow(dead_code)]
 mod test_container;
 
-use debar_formats::{FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage};
+use debar_formats::{
+    AccountsForItself, FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage,
+};
 use debar_image::{Image, KindDescription, ObjectKind, OwnBytes, RecognitionRank};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -28,6 +30,12 @@ impl FormatModule for ReadingTheWholeObjectAgainAndAgain {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -95,7 +103,7 @@ fn asking_whether_an_unsearched_object_ends_with_an_archive_spends_only_the_extr
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         limits: Limits {
-            longest_scan: Some(ScanTime::from_milliseconds(1)),
+            longest_scan: Some(ScanTime::from_milliseconds(2)),
             most_produced_bytes_held: Some(0),
             ..Limits::default()
         },

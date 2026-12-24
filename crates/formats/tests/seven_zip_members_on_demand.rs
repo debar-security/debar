@@ -223,7 +223,10 @@ fn context<'s>(
 }
 
 fn read_whole(bytes: &PartBytes<'_>) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
-    let (PartBytes::Kept(kept) | PartBytes::KeptCopy { kept, .. }) = bytes else {
+    let (PartBytes::Kept(kept)
+    | PartBytes::KeptCopy { kept, .. }
+    | PartBytes::Decoded { kept, .. }) = bytes
+    else {
         return Err("a decoded 7z file is kept".into());
     };
     let mut read = vec![0; usize::try_from(kept.length())?];

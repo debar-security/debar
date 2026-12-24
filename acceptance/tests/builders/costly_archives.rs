@@ -2,6 +2,7 @@ use acceptance::cabinet::{
     BLOCK_BYTES, Compression, File, Folder, LARGEST_PACKED_BLOCK_BYTES, cabinet_listing,
 };
 use acceptance::lzx_compression::LzxBlocks;
+use acceptance::quantum_compression::{QUANTUM_WINDOW_BITS, QuantumMatches};
 
 use super::rar_archive::{Entry, Format, rar_archive};
 use super::{rar3_compression, rar3_ppmd_encoding, rar5_compression, rar20_compression};
@@ -43,6 +44,12 @@ const LARGER_DICTIONARY_SHIFT: u64 = 8;
 const MAIN_SYMBOLS_OF_RAR3: usize = 299;
 const LONGEST_RAR_CODE_BITS: u8 = 15;
 
+const QUANTUM_CONTENT: usize = 256 * 1024;
+const WORDS_REPEATED: usize = 64;
+const WORD_BYTES: usize = 3;
+const BYTES_JOINED: usize = 8000;
+const FILES_OF_THE_BYTES_JOINED: usize = 1000;
+
 fn noise(length: usize) -> Vec<u8> {
     (0..length)
         .map(|at| u8::try_from(at.wrapping_mul(2_654_435_761) >> 13 & 0xff).unwrap())
@@ -67,6 +74,30 @@ pub fn cabinet_of_the_last_byte_of_mszip_content() -> Vec<u8> {
     last_byte_of(Compression::Mszip, &noise(DECODED_BLOCKS * BLOCK_BYTES))
 }
 
+fn quantum() -> Compression {
+    Compression::quantum(*QUANTUM_WINDOW_BITS.end(), QuantumMatches::WithinTheWindow)
+}
+
+pub fn cabinet_of_the_last_byte_of_quantum_literals() -> Vec<u8> {
+    last_byte_of(quantum(), &noise(QUANTUM_CONTENT))
+}
+
+pub fn cabinet_of_the_last_byte_of_short_quantum_matches() -> Vec<u8> {
+    let words = noise(WORDS_REPEATED * WORD_BYTES);
+    let contents: Vec<u8> = noise(QUANTUM_CONTENT / WORD_BYTES)
+        .into_iter()
+        .flat_map(|chosen| {
+            let start = usize::from(chosen) % WORDS_REPEATED * WORD_BYTES;
+            words[start..start + WORD_BYTES].to_vec()
+        })
+        .collect();
+    last_byte_of(quantum(), &contents)
+}
+
+pub fn cabinet_of_the_last_byte_of_long_quantum_matches() -> Vec<u8> {
+    last_byte_of(quantum(), &vec![b'A'; 8 * QUANTUM_CONTENT])
+}
+
 pub fn cabinet_of_the_last_byte_of_lzx_content() -> Vec<u8> {
     last_byte_of(lzx(), &noise(DECODED_BLOCKS * BLOCK_BYTES))
 }
@@ -82,6 +113,25 @@ pub fn cabinet_of_files_each_before_the_last() -> Vec<u8> {
     files.extend(ends.iter().map(|byte| File::new("one", &[*byte])));
     let listing: Vec<_> = (1..files.len()).rev().map(|file| (0, file)).collect();
     listed(&[Folder::of(Compression::Mszip, files)], &listing)
+}
+
+pub fn cabinet_of_a_file_joined_from_the_bytes_of_others() -> Vec<u8> {
+    let read_by_each = File::new("same", &noise(BYTES_JOINED));
+    let stored = Folder::of(Compression::Stored, vec![read_by_each]);
+    let joined = listed(&[stored], &vec![(0, 0); FILES_OF_THE_BYTES_JOINED]);
+    let (before, bytes_joined) = joined.split_at(joined.len() - BYTES_JOINED);
+    let mut files = vec![File::new("before", before)];
+    files.extend(bytes_joined.iter().map(|byte| File::new("one", &[*byte])));
+    let whole = (0, 0);
+    let listing: Vec<_> = (0..files.len())
+        .map(|file| (0, file))
+        .chain([whole])
+        .collect();
+    let mut built = cabinet_listing(&[Folder::of(lzx(), files)], &listing).unwrap();
+    let length_at = *built.layout.file_entries_at.last().unwrap();
+    let length = u32::try_from(joined.len()).unwrap().to_le_bytes();
+    built.bytes[length_at..length_at + length.len()].copy_from_slice(&length);
+    built.bytes
 }
 
 pub fn cabinet_of_mszip_blocks_without_a_mark() -> Vec<u8> {

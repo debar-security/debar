@@ -3,6 +3,7 @@ use std::rc::{Rc, Weak};
 use debar_matching::{ByteWork, ChargedObjectBytes, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
 
 pub trait Regenerable: ObjectBytes {
@@ -21,6 +22,10 @@ pub trait Regenerable: ObjectBytes {
 
     fn waits_holding_only_its_place(&self) -> bool {
         false
+    }
+
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
+        None
     }
 }
 
@@ -299,7 +304,7 @@ impl ObjectBytes for Object<'_> {
     }
 
     fn start_over(&self) {
-        self.whole.start_over();
+        self.whole_started_over();
     }
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
@@ -354,8 +359,21 @@ impl Object<'_> {
     #[cold]
     #[inline(never)]
     fn started_over_after(&self, error: InputError) -> InputError {
-        self.whole.start_over();
+        self.whole_started_over();
         error
+    }
+
+    fn whole_started_over(&self) {
+        self.work.charge_decoding(DecodingWork::KeptStretchesRead {
+            stretches: self.whole.pieces_a_read_crosses(0, self.whole.length()),
+        });
+        self.whole.start_over();
+    }
+
+    #[must_use]
+    pub(crate) fn pieces_read_uncharged(&self, offset: u64, length: u64) -> u64 {
+        self.whole
+            .pieces_a_read_crosses(self.start.saturating_add(offset), length)
     }
 
     fn charged_read_within_the_whole(&self, offset: u64, wanted: usize) -> Result<u64, InputError> {
@@ -364,6 +382,13 @@ impl Object<'_> {
             .min(self.length.saturating_sub(offset));
         self.work
             .charge_bytes_within_the_budget(ByteWork::Read, wanted_within)?;
+        let pieces = self.pieces_read_uncharged(offset, wanted_within);
+        if pieces > 0 {
+            self.work
+                .charge_decoding_within_the_budget(DecodingWork::KeptStretchesRead {
+                    stretches: pieces,
+                })?;
+        }
         self.within_the_whole(offset, wanted)
     }
 
@@ -429,6 +454,10 @@ impl ObjectBytes for ReadAgain<'_> {
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.read_again_at(offset, into)
+    }
+
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        self.0.pieces_a_read_crosses(offset, length)
     }
 
     fn start_over(&self) {

@@ -33,7 +33,12 @@ impl FolderKept {
         self.end = self.end.saturating_add(length);
     }
 
-    pub fn read(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+    #[cfg(test)]
+    pub const fn stretches(&self) -> usize {
+        self.stretches.len()
+    }
+
+    pub fn read(&self, offset: u64, into: &mut [u8], work: &WorkMeter) -> Result<(), InputError> {
         let wanted = into.length();
         if offset.checked_add(wanted).is_none_or(|end| end > self.end) {
             return Err(InputError::BeyondTheEnd {
@@ -45,6 +50,12 @@ impl FolderKept {
         let first = self
             .stretches
             .partition_point(|stretch| stretch.end() <= offset);
+        let beyond = self
+            .stretches
+            .partition_point(|stretch| stretch.start < offset.saturating_add(wanted));
+        work.charge_decoding_within_the_budget(DecodingWork::KeptStretchesRead {
+            stretches: u64::try_from(beyond.saturating_sub(first)).unwrap_or(u64::MAX),
+        })?;
         let mut at = offset;
         let mut filled = 0usize;
         for stretch in self.stretches.get(first..).unwrap_or_default() {
@@ -191,6 +202,14 @@ impl ObjectBytes for JoinedWindows {
         self.each_part(offset, into, KeptWindow::read_again_at)
     }
 
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        let first = self.ends.partition_point(|end| *end <= offset);
+        let last = self
+            .ends
+            .partition_point(|end| *end < offset.saturating_add(length));
+        u64::try_from(last.saturating_sub(first).saturating_add(1)).unwrap_or(u64::MAX)
+    }
+
     fn start_over(&self) {
         for window in &self.windows {
             window.start_over();
@@ -205,10 +224,11 @@ mod tests {
     use std::rc::Rc;
 
     use debar_matching::WorkMeter;
-    use debar_platform::input::ObjectBytes;
+    use debar_platform::input::{InputError, ObjectBytes};
 
     use super::FolderKept;
     use crate::byte_store::{ProducedInMemory, Production as _};
+    use crate::object::Object;
 
     fn unit(bytes: &[u8]) -> Rc<dyn ObjectBytes> {
         let mut production = Box::new(ProducedInMemory::default());
@@ -241,9 +261,9 @@ mod tests {
         assert!(kept.window(8, 3, &WorkMeter::unlimited()).is_none());
 
         let mut read = [0u8; 6];
-        kept.read(3, &mut read).unwrap();
+        kept.read(3, &mut read, &WorkMeter::unlimited()).unwrap();
         assert_eq!(&read, b"345678");
-        assert!(kept.read(5, &mut read).is_err());
+        assert!(kept.read(5, &mut read, &WorkMeter::unlimited()).is_err());
     }
 
     #[test]
@@ -283,5 +303,86 @@ mod tests {
         };
         assert!(charged(1) > 0);
         assert!(charged(UNITS) > charged(1) * (UNITS - 1));
+    }
+
+    #[test]
+    fn every_read_is_charged_for_each_unit_it_crosses_and_stops_when_the_work_runs_out() {
+        let kept = kept_in(UNITS);
+        let work = WorkMeter::unlimited();
+        let joined = joined_from(&kept, &work);
+        let mut whole = vec![0; usize::try_from(UNITS).unwrap() * 2];
+        let within_one = charged_to(&work, || joined.read_at(8, &mut [0; 2]).unwrap());
+        assert!(within_one > 0);
+        for read in [
+            charged_to(&work, || joined.read_at(0, &mut whole).unwrap()),
+            charged_to(&work, || joined.read_again_at(0, &mut whole).unwrap()),
+            charged_to(&work, || joined.start_over()),
+            charged_to(&work, || kept.read(0, &mut whole, &work).unwrap()),
+        ] {
+            assert!(read > UNITS * 3, "{read}");
+        }
+
+        let opening = WorkMeter::unlimited();
+        joined_from(&kept, &opening);
+        let little = WorkMeter::allowing(opening.spent() + UNITS);
+        assert!(matches!(
+            joined_from(&kept, &little).read_at(0, &mut whole),
+            Err(InputError::WorkSpent)
+        ));
+    }
+
+    #[test]
+    fn units_joined_are_charged_to_whoever_reads_them() {
+        let kept = kept_in(UNITS);
+        let opening = WorkMeter::unlimited();
+        let joined = joined_from(&kept, &opening);
+        let opened = opening.spent();
+        let mut whole = vec![0; usize::try_from(UNITS).unwrap() * 2];
+        for reading in [
+            |joined: &Object<'static>, work| joined.read_again_on(work),
+            |joined: &Object<'static>, work| joined.clone().read_again_and_metered_by(work),
+        ] {
+            let reader = WorkMeter::unlimited();
+            let read_by = reading(&joined, reader.clone());
+            read_by.read_at(0, &mut whole).unwrap();
+            read_by.start_over();
+            assert_eq!(opening.spent(), opened);
+            assert!(reader.spent() > UNITS * 6, "{}", reader.spent());
+        }
+    }
+
+    #[test]
+    fn a_part_of_a_joined_file_is_charged_for_the_units_it_lies_in_alone() {
+        let mut kept = kept_in(UNITS);
+        kept.extended_by(unit(&[b'A'; 400]));
+        let work = WorkMeter::unlimited();
+        let joined = joined_from(&kept, &work);
+        let of_one_unit = joined.window(UNITS * 2, 400).unwrap();
+        let of_every_unit = joined.window(0, UNITS * 2).unwrap();
+        let mut read = [0; 400];
+        let one = charged_to(&work, || of_one_unit.read_at(0, &mut read).unwrap());
+        let every = charged_to(&work, || of_every_unit.read_at(0, &mut read).unwrap());
+        assert!(one < 20, "{one}");
+        assert!(every > UNITS * 3, "{every}");
+    }
+
+    const UNITS: u64 = 200;
+
+    fn kept_in(units: u64) -> FolderKept {
+        let mut kept = FolderKept::default();
+        for _ in 0..units {
+            kept.extended_by(unit(b"01"));
+        }
+        kept
+    }
+
+    fn joined_from(kept: &FolderKept, work: &WorkMeter) -> Object<'static> {
+        Object::kept(kept.window(0, kept.end(), work).unwrap(), work.clone())
+    }
+
+    fn charged_to(work: &WorkMeter, read: impl FnOnce()) -> u64 {
+        let before = work.spent();
+        read();
+        work.spent() - before
     }
 }

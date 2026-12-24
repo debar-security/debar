@@ -100,11 +100,12 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
-- Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
-- Cabinets whose content is decoded and not kept: of the last byte of a folder of MSZIP or LZX content, or of LZX matches, of files each before the one listed ahead of it, of MSZIP blocks without a mark, and of files of two MSZIP or two LZX folders in turn.
+- Cabinets of MSZIP empty fixed or empty dynamic blocks, of one-byte LZX verbatim or uncompressed blocks, and of Quantum literals.
+- Cabinets whose content is decoded and not kept: of the last byte of a folder of MSZIP or LZX content, of LZX matches, or of Quantum literals, short matches or long matches, of files each before the one listed ahead of it, of MSZIP blocks without a mark, and of files of two MSZIP or two LZX folders in turn.
 - Cabinets of LZX literals of the shortest or longest codes, of LZX repeats of two or eight bytes, of LZX far matches of few, aligned or many offset bits, or of LZX calls that are translated, all decoded and not kept.
 - Cabinets of MSZIP literals of the shortest or longest codes, of MSZIP repeats of three or eight bytes or of the longest codes, or of MSZIP near or far matches of the longest codes, all decoded and not kept.
 - Cabinets of files that each hold the start of one LZX folder, each a byte longer.
+- Cabinets of a file joined from thousands of files of one byte, itself a cabinet whose files are read through all of them.
 - RAR archives of repeats or of matches of the longest codes in RAR 2.0, and of repeats of six bytes, literals of short codes or prefixes no code covers in RAR 3.x.
 - RAR5 archives of repeats of two or six bytes, of matches of an old distance, of far matches of short or of the longest codes, or of x86 or delta filters over small blocks or single bytes.
 - RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
@@ -114,6 +115,13 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - A bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
 - It is not shown for LZMA or LZMA2 content of many literals or short repeats, PPMd-coded or BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
+
+## Taking Up The Objects A File Holds Never Costs More Than Twice What It Is Charged
+
+- With the official databases, the instructions spent scanning a file of many small objects, beyond a small clean file, are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the instructions a unit stands for.
+- This holds for members of ZIP, tar, cpio, 7z, CAB and RAR archives, attachments and text parts of a mail message, streams of a PDF, streams of an OLE2 document, packages of an RTF document and files carried in the addresses of a web page.
+- It holds for objects of plain text, wide text, random bytes, web pages, mail messages, scripts, compressed files, archives, PDFs, RTF documents, pictures, Windows programs and Linux programs, and for members with the longest names.
+- It holds for a file repeating the mark of an archive, an installer, a PDF or a Windows program, whether or not a whole one follows it.
 
 ## Reading A PDF Of Many Small Objects Never Costs More Than It Is Charged
 

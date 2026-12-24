@@ -2846,6 +2846,15 @@ pub fn tiff_of_one_jpeg_strip(side: u16) -> Vec<u8> {
     jpeg_picture(BLACK_IS_ZERO, 1, &jpegs::grey(side, side)).encoded()
 }
 
+pub fn tiff_of_a_jpeg_strip_with_segments(segments: &[u8]) -> Vec<u8> {
+    let chunk = jpegs::with_segments(
+        &jpegs::grey(16, 16).encoded(),
+        segments,
+        &jpegs::SegmentsPlace::BeforeTheFrame,
+    );
+    strips_sharing_one_chunk(16, 1, JPEG, &chunk).encoded()
+}
+
 pub fn tiff_of_a_jpeg_strip_declaring_a_second_frame(
     first_width: u16,
     second_side: u16,
