@@ -522,24 +522,34 @@ impl<'m> BacktrackingProgram<'m> {
     }
 
     #[must_use]
-    pub fn may_start_with(&self, byte: u8) -> bool {
-        self.header.flags & FILTERS_START_BYTES == 0
-            || ByteSet(self.header.start_bytes).contains(byte)
+    pub fn start_bytes(&self) -> Option<ByteSet> {
+        (self.header.flags & FILTERS_START_BYTES != 0).then_some(ByteSet(self.header.start_bytes))
     }
 
-    #[must_use]
-    pub fn filters_start_bytes(&self) -> bool {
-        self.header.flags & FILTERS_START_BYTES != 0
-    }
-
-    pub fn set_contains(&self, set: u32, byte: u8) -> Result<bool, BacktrackingProgramMalformed> {
-        let set = usize::try_from(set)
+    pub fn set(&self, set: u32) -> Result<ByteSet, BacktrackingProgramMalformed> {
+        usize::try_from(set)
             .ok()
             .and_then(|set| self.sets.get(set))
-            .ok_or(BacktrackingProgramMalformed)?;
-        Ok(ByteSet(*set).contains(byte))
+            .map(|set| ByteSet(*set))
+            .ok_or(BacktrackingProgramMalformed)
     }
 
+    #[inline]
+    pub fn set_contains(&self, set: u32, byte: u8) -> Result<bool, BacktrackingProgramMalformed> {
+        Ok(self.set(set)?.contains(byte))
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn set_of_a_byte_instruction(&self, pc: u32) -> Option<&'m [u8; 32]> {
+        let entry = self.instructions.get(usize::try_from(pc).ok()?)?;
+        if entry.op != OP_BYTE {
+            return None;
+        }
+        self.sets.get(usize::try_from(entry.a.get()).ok()?)
+    }
+
+    #[inline]
     pub fn instruction(&self, pc: u32) -> Result<Instruction, BacktrackingProgramMalformed> {
         let entry = usize::try_from(pc)
             .ok()
