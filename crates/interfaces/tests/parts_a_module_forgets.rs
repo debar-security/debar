@@ -21,9 +21,11 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
-use ole2_document::{Node, ole2_document};
+use ole2_document::{Node, directory_entry_offset, ole2_document_with_layout, sector_offset};
 use scans_by_one_module::scanned_by;
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
+
+const END_OF_CHAIN: u32 = 0xffff_fffe;
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -89,6 +91,32 @@ fn text(name: u32, length: usize) -> Vec<u8> {
         .collect()
 }
 
+const START_AT: usize = 116;
+const LENGTHS: [usize; 7] = [70, 6_000, 512, 4_096, 9_001, 64, 130];
+const FIRST_LARGE_STREAM: usize = 2;
+
+fn number_at(document: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(document[at..at + 4].try_into().unwrap())
+}
+
+fn document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() -> [Vec<u8>; 2] {
+    let streams: Vec<Node> = (0u32..)
+        .zip(LENGTHS)
+        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
+        .collect();
+    let (document, layout) = ole2_document_with_layout(&streams);
+    let start_of = |entry| number_at(&document, directory_entry_offset(layout, entry) + START_AT);
+    let next_of =
+        |sector: u32| sector_offset(layout.first_fat_sector) + usize::try_from(sector).unwrap() * 4;
+    let mut last = start_of(0);
+    while number_at(&document, next_of(last)) != END_OF_CHAIN {
+        last = number_at(&document, next_of(last));
+    }
+    let mut runs_on = document.clone();
+    runs_on[next_of(last)..][..4].copy_from_slice(&start_of(FIRST_LARGE_STREAM).to_le_bytes());
+    [document, runs_on]
+}
+
 fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], parts: usize) {
     let scanned = |the_part| -> ScanReport { scanned_by(&Forgetting { by, the_part }, file, None) };
     let whole = scanned(None);
@@ -114,12 +142,9 @@ fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], part
 
 #[test]
 fn a_stream_a_module_forgets_is_named_whichever_it_is() {
-    let lengths = [70, 6_000, 512, 4_096, 9_001, 64, 130];
-    let streams: Vec<Node> = (0u32..)
-        .zip(lengths)
-        .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
-        .collect();
-    each_part_forgotten_is_named(&OLE2_DOCUMENTS, &ole2_document(&streams), lengths.len());
+    for document in document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() {
+        each_part_forgotten_is_named(&OLE2_DOCUMENTS, &document, LENGTHS.len());
+    }
 }
 
 #[test]
