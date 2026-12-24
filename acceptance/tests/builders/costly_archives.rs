@@ -28,6 +28,8 @@ const PPMD_MEGABYTES_PAST_THE_FIRST: u8 = 7;
 const PPMD_CONTENT: usize = 64 * 1024;
 const PPMD_LETTERS: usize = 200 * 1024;
 const PPMD_LETTERS_DECLARED: u64 = 10;
+const PPMD_ESCAPE_AT_THE_START: u8 = 2;
+const PPMD_ESCAPE_BYTES: usize = 200 * 1024;
 const PPMD_RUNS: usize = 16 * 1024;
 const SHORTEST_PPMD_RUN: usize = 4;
 const PPMD_RESTARTS: usize = 1000;
@@ -315,6 +317,11 @@ pub fn rar3_ppmd_of_letters_past_the_declared_size() -> Vec<u8> {
         .collect();
     let entry = rar3_ppmd_entry(&contents, |encoder| encoder.text(&contents));
     rar_archive(Format::Rar4, &[entry.declaring(PPMD_LETTERS_DECLARED)])
+}
+
+pub fn rar3_ppmd_of_the_escape_byte() -> Vec<u8> {
+    let contents = vec![PPMD_ESCAPE_AT_THE_START; PPMD_ESCAPE_BYTES];
+    rar3_ppmd(&contents, |encoder| encoder.text(&contents))
 }
 
 pub fn rar3_ppmd_of_the_shortest_runs() -> Vec<u8> {

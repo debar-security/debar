@@ -24,6 +24,7 @@ const ORDER_THAT_FAILS: u32 = 1;
 const MEGABYTE_SHIFT: u32 = 20;
 const ORDER_AFTER_AN_ERROR: u32 = 2;
 const MEMORY_AFTER_AN_ERROR: u32 = 1 << MEGABYTE_SHIFT;
+const STEPS_FOR_A_RUN_STARTED: u32 = 40;
 const STEPS_CHARGED_TOGETHER: u32 = 4096;
 pub const ESCAPE_AT_THE_START: u8 = 2;
 
@@ -280,7 +281,7 @@ impl<'c, 'o> Charging<'c, 'o> {
     const fn new(packed: &'c Object<'o>) -> Self {
         Self {
             packed,
-            uncharged: 0,
+            uncharged: STEPS_FOR_A_RUN_STARTED,
             refused: None,
         }
     }
