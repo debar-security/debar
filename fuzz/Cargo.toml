@@ -316,6 +316,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "lzfse_stream"
+path = "../crates/formats/fuzz_targets/lzfse_stream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "xz_files"
 path = "../crates/formats/fuzz_targets/xz_files.rs"
 test = false
@@ -423,6 +430,13 @@ bench = false
 [[bin]]
 name = "cabinet_archives"
 path = "../crates/formats/fuzz_targets/cabinet_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "apple_disk_images"
+path = "../crates/formats/fuzz_targets/apple_disk_images.rs"
 test = false
 doc = false
 bench = false

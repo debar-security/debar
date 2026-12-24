@@ -12,6 +12,174 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/apple_disk_image/encoding_names.rs",
+        name: "LONGEST_ENCODING_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "DEEPEST_ENTITY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "MOST_REFERENCES_TO_NO_ENTITY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "MOST_REFERENCES_FOR_EACH_BYTE_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "LONGEST_VALUE_OF_ANY_AMPLITUDE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/input.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/input.rs",
+        name: "LONGEST_SYSTEM_LITERAL",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/input.rs",
+        name: "LONGEST_PUBLIC_LITERAL",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/markup.rs",
+        name: "DEEPEST_ELEMENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/markup.rs",
+        name: "DEEPEST_ENTITY_READ_AS_CONTENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/parser.rs",
+        name: "MOST_BYTES_WAITING",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/subset.rs",
+        name: "MOST_OPEN_PARAMETERS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/subset.rs",
+        name: "DEEPEST_GROUP",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
+        name: "LARGEST_RUN_KEPT",
+        basis: Basis::Security {
+            risk: "a decoded block is kept in memory between reads, two at a time, so a setting would let a scan hold more than the memory counted for a disk image; a larger block is decoded again when it is read backwards, and that work is charged",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
+        name: "MOST_RUNS_KEPT",
+        basis: Basis::Security {
+            risk: "the decoded blocks kept in memory between reads are counted as this many of the largest kept, so a setting would let a scan hold more than the memory counted for a disk image; a block no longer kept is decoded again, and that work is charged",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
+        name: "LARGEST_BZIP2_BLOCK",
+        basis: Basis::Format {
+            fact: "a bzip2 stream states its block size as one digit of 100,000 bytes, and the largest digit is 9",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/listed_data.rs",
+        name: "DEEPEST_ELEMENT_THE_REFERENCE_READS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/trailer.rs",
+        name: "LONGEST_PROPERTY_LIST",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/unpacked_by_the_reference.rs",
+        name: "MOST_SECTORS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/order_of_equal_runs.rs",
+        name: "LONGEST_SORTED_BY_INSERTION",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/order_of_equal_runs.rs",
+        name: "LONGEST_SPLIT_AT_ITS_MIDDLE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/order_of_equal_runs.rs",
+        name: "LONGEST_SPLIT_AT_A_MEDIAN_OF_THREE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/property_list.rs",
+        name: "LONGEST_NAME_KEPT",
+        basis: Basis::Format {
+            fact: "of the names and values a property list is read for, the longest is `WINDOWS-125`, the start of an encoding's name, and a longer one is told apart by its length",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/property_list.rs",
+        name: "MOST_PREFIXES_KEPT",
+        basis: Basis::Security {
+            risk: "each element's prefix is looked for among those declared, so a setting would let a scanned file set the work of every tag in it; while so many are declared every prefix counts as declared, so no element is passed over",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/html/links.rs",
         name: "MOST_SHOWN_BYTES",
         basis: Basis::Observed {
@@ -58,6 +226,48 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LONGEST_DIGEST",
         basis: Basis::Format {
             fact: "SHA-512, the longest digest Authenticode names that Debar supports, is 64 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/block_header.rs",
+        name: "LONGEST_PACKED_WEIGHT_BITS",
+        basis: Basis::Format {
+            fact: "the longest code of a weight in a bvx2 header has 14 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/block_header.rs",
+        name: "MOST_PACKED_WEIGHT_BYTES",
+        basis: Basis::Format {
+            fact: "a bvx2 header holds 360 weights of at most 14 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_LITERALS",
+        basis: Basis::Format {
+            fact: "an LZFSE block holds at most 40,000 literals",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_MATCHES",
+        basis: Basis::Format {
+            fact: "an LZFSE block holds at most 10,000 matches",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_BITS_FOR_A_MATCH",
+        basis: Basis::Format {
+            fact: "an LZFSE match takes at most 14 bits for its literal run, 17 for its length and 23 for its distance",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lzfse/coded_matches.rs",
+        name: "MOST_PAYLOAD_BYTES",
+        basis: Basis::Format {
+            fact: "10,000 matches of 54 bits take 67,500 bytes, and one more byte may hold unused bits",
         },
     },
     RecordedBound {

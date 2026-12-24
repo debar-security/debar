@@ -6,8 +6,24 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 2] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 6] = [
     ("lha/members.rs", "a member of no bytes"),
+    (
+        "apple_disk_image.rs",
+        "a block table the property list holds as well",
+    ),
+    (
+        "apple_disk_image.rs",
+        "a resource of an image that was handed on before",
+    ),
+    (
+        "apple_disk_image.rs",
+        "a block table whose runs hold no bytes",
+    ),
+    (
+        "apple_disk_image.rs",
+        "a resource of an image's property list that is empty",
+    ),
     (
         "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",

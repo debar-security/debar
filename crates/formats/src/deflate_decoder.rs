@@ -3,7 +3,7 @@ mod lookup_table;
 
 use std::sync::LazyLock;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 
 use crate::deflate_decoder::history::{
     HISTORY_BYTES, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
@@ -332,9 +332,16 @@ impl DeflateDecoder {
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
         let mut used = 0usize;
-        self.adler_from = output.len();
-        let stop = self.decode_into(input, &mut used, output, room);
+        let held_before = output.len();
+        self.adler_from = held_before;
+        let mut stop = self.decode_into(input, &mut used, output, room);
         self.adler_caught_up(output);
+        let made = DecodingWork::MadeByDeflateSymbols {
+            bytes: as_count(output.len().saturating_sub(held_before)),
+        };
+        if self.work.charge_decoding_within_the_budget(made).is_err() {
+            stop = self.stop(DeflateStop::WorkSpent);
+        }
         DeflateDecoded { used, stop }
     }
 

@@ -1,4 +1,5 @@
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
+use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -109,6 +110,7 @@ pub enum SetupWork {
     LzmaModel {
         literal_coders: u64,
     },
+    Lzfse(LzfseWork),
     PpmdModel,
     FolderOfNothing {
         streams: u64,
@@ -217,6 +219,7 @@ impl SetupWork {
             Self::FolderOfNothing { streams } => INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING
                 .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
             Self::PpmdModel => INSTRUCTIONS_FOR_A_PPMD_MODEL,
+            Self::Lzfse(lzfse) => lzfse.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),

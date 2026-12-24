@@ -350,11 +350,11 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
 pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscanned {
     not_built(match volume {
         FileSystemVolume::HfsPlus => "hfs-plus-partition",
+        FileSystemVolume::Hfs => "hfs-volume",
         FileSystemVolume::Apfs => "apfs-volume",
         FileSystemVolume::ExFat => "exfat-volume",
         FileSystemVolume::Ntfs => "ntfs-volume",
         FileSystemVolume::Fat => "fat-volume",
-        FileSystemVolume::Hfs => "hfs-volume",
         FileSystemVolume::Ext => "ext-volume",
         FileSystemVolume::Xfs => "xfs-volume",
         FileSystemVolume::SquashFs => "squashfs-volume",

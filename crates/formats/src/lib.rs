@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod any_partition;
+mod apple_disk_image;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
@@ -45,6 +47,7 @@ mod kept_window;
 mod lha;
 mod limits;
 mod little_endian;
+mod lzfse;
 mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
@@ -70,6 +73,7 @@ mod program_buffers;
 mod program_content;
 mod pulled;
 mod rar;
+mod resource_fork;
 mod rtf;
 mod scan_room;
 mod seven_zip;
@@ -106,6 +110,7 @@ pub use context::{
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
+pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
@@ -120,6 +125,7 @@ pub use held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
+pub use lzfse::Lzfse;
 pub use lzma_decoder::{
     EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
     LzmaProperties, LzmaStop, NoEarlierOutput,
@@ -139,6 +145,8 @@ pub use picture_fingerprint::{
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 
+pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
+pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
@@ -195,6 +203,8 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &CPIO_ARCHIVES,
     &AUTOIT_SCRIPTS,
     &LHA_ARCHIVES,
+    &APPLE_DISK_IMAGES,
+    &PARTITIONS_OF_ANY_KIND,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

@@ -173,6 +173,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them".
 - **Never a false positive because**: no detection is added. An archive is named only on what its own header and packed data hold.
 
+## What the reference scanner passes over in a DMG is scanned
+
+- **Debar reports**: the detections in blocks compressed with LZFSE or LZMA; in a partition whose blocks leave gaps, overlap or unpack to another size than they declare, each at its own place or after the one it overlaps; in the partitions after one that cannot be unpacked; in the block tables of a damaged property list or of the image's resource fork; in a volume that lies across several partitions of the image's disk; in the other data of the property list and the resource fork, such as a licence, and in bytes behind the last block of a block table; in bytes of the data fork that are in no block, also those behind the end of a block's compressed data, once the image's checksums show that no block was missed; in every other byte before the trailer; and in a partition's content opened as a file of its own.
+- **The reference scanner reports**: only the partitions made of stored, zero, ADC, zlib and bzip2 blocks, one after another without regard to their place, up to the first that cannot be unpacked.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/apple-disk-images.lazyspec.md`, "What The Reference Scanner Passes Over In A DMG Is Scanned Too".
+- **Never a false positive because**: every detection is a signature's own, in bytes the image's block tables say a partition holds, as macOS would read them, or in bytes that lie in the image beside them.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.

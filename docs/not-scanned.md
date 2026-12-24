@@ -260,10 +260,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, DMG images, sparse and encrypted ones among them, and partition tables (MBR, GPT and APM). Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies; an encrypted DMG image has the cause `encrypted`. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, and partition tables (MBR, GPT and APM), in a disk image or inside a DMG. Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## Apple disk images that are encrypted, sparse, not whole or not known as one
+
+- **What**: Encrypted DMG images, sparse images and sparse bundles, one segment of a DMG in several, a DMG whose trailer is cut off, damaged at its mark, followed by other bytes or at the front of the file, and a DMG whose first bytes are those of another format.
+- **What Debar does instead**: A segment is opened as far as it goes, naming `missing-volume`, and is `incomplete` with nothing detected (`specs/apple-disk-images.lazyspec.md`, "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It"). An encrypted image and a sparse one are matched as their own bytes and named `dmg-image`, with the cause `encrypted` or `not-built`. The others, and the bands of a sparse bundle, are not recognised as disk images: they are matched as their own bytes, a DMG that starts as another format is opened as that format, and nothing says the image was not opened. That is so for each DMG whose first block is a bzip2 stream at the start of the file, as some tools write every image compressed with bzip2: its partitions, the volume among them, are not opened, and a scan can call such a file `clean`. The checksum tables of a DMG are matched as part of it, and nothing says when one is damaged.
+- **Why**: The scanner the signatures were written for knows a DMG only by the last 512 bytes of the file, and only where its first bytes are of no other format.
+- **Status**: Not yet. The images that start as another format: [#927](https://github.com/debar-security/debar/issues/927).
 
 ## Objects found in a file after ten others
 

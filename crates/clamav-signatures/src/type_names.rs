@@ -170,7 +170,7 @@ fn own_bytes_are_matched(kind: ObjectKind, enabled: &[EngineFeature]) -> bool {
     }
 }
 
-const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
+const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 12] = [
     ObjectKind::Gzip,
     ObjectKind::CpioOld,
     ObjectKind::Zip,
@@ -182,6 +182,7 @@ const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
     ObjectKind::OldTar,
     ObjectKind::Tnef,
     ObjectKind::AnyPartition,
+    ObjectKind::HfsPlusPartition,
 ];
 
 const MATCHED_AS: [(ObjectKind, ObjectKind); 1] = [(ObjectKind::Text, ObjectKind::Untyped)];

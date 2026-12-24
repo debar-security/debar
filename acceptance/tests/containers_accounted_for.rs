@@ -18,11 +18,16 @@ use std::io::Write;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, TRAILER_BYTES, adc_run, apple_disk_image,
+};
+use acceptance::bzip2_files::bzip2_file;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
 use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
+use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use autoit_script::{
     BEFORE_THE_SCRIPT, EQUALS, Member, PLAIN_SCRIPT, TOKENISED_SCRIPT, Version, autoit_archive,
@@ -44,6 +49,7 @@ const FILE_TYPES: &str = "\
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
+1:EOF-512:6b6f6c79:DMG:CL_TYPE_ANY:CL_TYPE_DMG
 ";
 const SZDD_MARK_BYTES: usize = 8;
 const BYTES_OF_EIGHT_LITERALS: usize = 9;
@@ -51,6 +57,7 @@ const ONE_FLAG_BYTE_IN: usize = 8;
 const AUTOIT_MARK_BYTES: usize = 24;
 const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
+const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 const LHA_MARK: Range<usize> = 2..7;
@@ -376,6 +383,48 @@ fn lha_headers_resealed(file: &mut [u8]) {
     }
 }
 
+fn planted_disk_image() -> Planted {
+    const SECTORS: usize = 3;
+    let [first, second, third, fourth, fifth] =
+        MARKERS.map(|marker| text_starting_with(marker, SECTORS * SECTOR));
+    let holding = |name, holding, packed| {
+        Partition::named(name)
+            .followed_by(holding, SECTORS, packed)
+            .followed_by(Holding::Ignored, 1, Vec::new())
+            .terminated()
+    };
+    let written = apple_disk_image(&DiskImage::of(vec![
+        holding("stored", Holding::Stored, first),
+        holding("zlib", Holding::Zlib, zlib(&second)),
+        holding("adc", Holding::Adc, adc_run(&third)),
+        holding("bzip2", Holding::Bzip2, bzip2_file(&fourth)),
+        holding(
+            "lzma",
+            Holding::Lzma,
+            compressed_xz_file(&fifth, Check::Crc32).unwrap(),
+        ),
+    ]));
+    let end = written.bytes.len();
+    Planted {
+        name: "dmg".to_owned(),
+        markers: MARKERS.len(),
+        structure: vec![
+            written.property_list.clone(),
+            end - TRAILER_BYTES + DMG_MAGIC_BYTES..end,
+        ],
+        file: written.bytes,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn zlib(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(contents).unwrap();
+    encoder.finish().unwrap()
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -485,10 +534,18 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(&'static str, usi
     silent
 }
 
+fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
+    let directory = scratch_directory(&format!("{of}-accounted-for")).unwrap();
+    let (_image, scanner) = scanner(&directory);
+    for planted in every {
+        let silent = silent_losses(&scanner, planted);
+        write_file(&directory.join(&planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
+}
+
 #[test]
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    let directory = scratch_directory("containers-accounted-for").unwrap();
-    let (_image, scanner) = scanner(&directory);
     let mut every = vec![
         planted_ole2_document(),
         planted_7z_archive(),
@@ -502,9 +559,10 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         every.push(planted_lha_archives(level, &[1, 3]));
     }
     every.extend(planted_lha_archives_behind_an_end_mark());
-    for planted in every {
-        let silent = silent_losses(&scanner, &planted);
-        write_file(&directory.join(&planted.name), &planted.file).unwrap();
-        assert_eq!(silent, [], "{}", planted.name);
-    }
+    never_lose_a_part_silently("containers", &every);
+}
+
+#[test]
+fn a_disk_image_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_silently("disk-images", &[planted_disk_image()]);
 }
