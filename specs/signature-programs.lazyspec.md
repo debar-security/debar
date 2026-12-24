@@ -13,7 +13,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A file with no detection on which a logical signature that triggers a signature program matches, and the program does not run, is `incomplete`, never `clean`.
 - Its result names the program in a `not-scanned` finding, with `what` `signature-program`, `program` the program's identifier and `cause` `not-built`, or `setting` when a setting switched the program off; a text result names it as `signature-program` followed by the identifier.
 - A program whose trigger matches more than once in a file is named once.
-- A hook program is named the same way when its trigger matches on an object whose scan reaches its hook.
+- A hook program that does not run at its hook is named the same way when its trigger matches on an object whose scan reaches that hook.
 - A trigger that matches in a view of an object, such as a text's normalised text or a web page without its tags, matches on that object, so it names a program whose hook that object's scan reaches.
 - A program proven inert is not named when its trigger matches.
 - A file on which no program's trigger matches, and that holds no object whose scan reaches the hook of a hook program with no trigger, leaves no such finding, and so does a matched logical signature of a hook program on an object whose scan does not reach its hook.
@@ -29,6 +29,26 @@ What a scan reports for the signature programs its image holds: the code a signa
 - Every object reaches the hook for every object.
 - A raw-only scan reaches no hook, so it names no hook program, triggered or not.
 - A file holding no object whose scan reaches the program's hook leaves no such finding.
+
+## The Programs Of A Windows Executable's Two Hook Points Run There And See Its Headers
+
+- A 32-bit Windows executable whose headers parse has two hook points: one before it is unpacked, and one after every unpacker has been tried, which a scan reaches only when none unpacked it or ended its reading.
+- At each, the programs attached to it run in the databases' order: those with no trigger, and those whose trigger matched in the object or in a view of it.
+- A run there sees the executable's headers as they are stored, its data directories, where its data after the last section starts and how long it is, its entry point and its sections, and a count and an offset of zero for each part of its trigger.
+- A strong name ends a scan that stops at the first detection, so no later program runs and nothing is unpacked.
+- A program at the first that asks for the reading of the executable to end, and reports no name, is heeded once the others there have run: nothing is unpacked, and the file is `incomplete`, naming the program in a `not-scanned` finding with `cause` `program-stop`.
+- A program at the second that asks for it leaves nothing out, and is not named.
+- When an unpacker unpacks the executable, the programs of the second do not run on it; they run on what was unpacked.
+- A 64-bit executable reaches neither, so a program attached to them neither runs nor is named for it.
+- A program a setting switched off does not run at either, and is named as one that did not run.
+
+## What A Signature Program Writes Is Scanned As An Object Inside Its Own
+
+- A run may write content and hand it back, more than once; each time it is scanned as an object inside the one the program runs on, and the run then goes on with an answer: scanned, or refused for a limit.
+- What it has written and not handed back when it ends is scanned then, however the run ended.
+- That object counts against `limits.depth`, `limits.files`, `limits.file-size` and `limits.scan-size` as any other inside a file does; what they refuse is not scanned, and the limit is named.
+- Programs run in it as in any object, the one that wrote it among them, down to `limits.depth`.
+- A detection in it that ends the scan ends the run.
 
 ## A Triggered Signature Program Runs Where Its Trigger Matches And Reports The Name It Chooses
 
@@ -47,11 +67,20 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A run that would do more program work than `limits.program-work` stops there and reports nothing, and `program-work` is named among the limits reached; the scan carries on.
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
-- Its default is 4,400,000,000 units.
+- Its default is 1,200,000,000 units.
+
+## limits.program-time Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File
+
+- The runs of a scan's programs count against `limits.program-time` together, and never against `limits.scan-time`.
+- Once it is spent, the run under way stops and reports nothing, and no later program runs; `program-time` is named among the limits reached.
+- Each program stopped or left out so is named in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `limit`, at a hook point as where a trigger matches.
+- The rest of the file is scanned: what any other signature detects in it is reported, and a file with no detection is `incomplete`, never `clean`.
+- A run stopped by `limits.program-work` leaves what is left of `limits.program-time` to the programs after it.
+- Its default is 160 s, which two runs that each reach the default `limits.program-work` do not spend.
 
 ## memory.program-state Bounds The Fixed State One Run Holds
 
-- A run whose globals, facts and frames would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
+- A run whose globals, facts and frames, with those of the runs waiting for it, would hold more than `memory.program-state` stops there and reports nothing, and `program-state` is named among the limits reached; the scan carries on.
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
 - Its default is 1 MiB.
 
@@ -84,12 +113,16 @@ What a scan reports for the signature programs its image holds: the code a signa
 - An instruction is read as 32-bit code, whatever the object is.
 - At the object's end, for bytes that are no x86 instruction the signature format knows, and for an instruction the object's end cuts, the answer is failure.
 
-## Signature Program Runs Count One Unit Of The Scan Time Limit For Every Three Units Of Program Work
+## Signature Program Runs Count Two Units Of limits.program-time For Every Unit Of Program Work
 
-- Each run counts its program work against `limits.scan-time`, one unit for every 3 units of program work, rounded up.
+- Each run counts its program work against `limits.program-time`, two units for every unit of program work, each a unit as `limits.scan-time` counts them.
 - A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in.
-- A run may do no more program work than 3 times what is left of the scan time limit; a run stopped by that ends the scan, and `scan-time`, not `program-work`, is named among the limits reached.
-- Three units of the costliest kind of program work took at most one unit of the scan time limit, 31.66 ns, in every round measured on each machine measured.
+- A unit of the costliest kind of program work takes at most 140 processor instructions, twice the 35 that each of the two units it counts stands for, on each architecture measured.
+
+## A Signature Program Reads Each Part Of Its Object From The File Once
+
+- However often the programs that run on an object read or search the same part of it, that part counts once against `limits.reads-per-scanned-byte`.
+- So programs that search an object over and over do not end the scan by that bound, and content after the object is still scanned.
 
 ## matching.programs Off Runs No Signature Program And Names Each One It Skips
 
@@ -109,4 +142,4 @@ What a scan reports for the signature programs its image holds: the code a signa
 ## A Signature Program Reads Only The Object It Runs On And Reaches Nothing Else
 
 - A run reads the bytes of the object it runs on, and a read past that object's end fails.
-- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, and to report a name; it reaches no file, socket, clock, environment, process or other object.
+- What a run can do outside its own memory, the buffers it allocates included, is to read that object and the layout facts Debar found in it, to report a name, and to write content for the scan; the host it can ask about is one fixed description, the same on every machine; it reaches no file, socket, clock, environment, process or other object.

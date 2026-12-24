@@ -2,16 +2,18 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{DecodingEnd, ReadFrom, Settlement};
-use crate::byte_store::{StoreError, released_unfinished};
+use crate::byte_store::{StoreError, released_unfinished, write_within};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::ChargedRoom;
 use crate::limits::{Extent, Limit};
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::{Object, Regenerable};
+use crate::ole2::codepages::{Decoding, Losses};
 use crate::ole2::compressed_container::{
     Records, StreamedContainer, decompressed, starts_as_a_container,
 };
@@ -24,8 +26,9 @@ use crate::ole2::project_text_reading::{
 };
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
-use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
-use crate::pulled::{Reading, pull_into};
+use crate::ole2::stream_texts::SourceDamage;
+use crate::ole2::zlib_stream::{InflatedStream, inflate};
+use crate::pulled::{Pull, Reading, pull_into};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
@@ -43,7 +46,6 @@ pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<
 
 pub fn inflated_stream<'o>(
     stream: ChainedStream<'o>,
-    held_at_the_damage: HeldAtTheDamage,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), ModuleError> {
@@ -69,7 +71,7 @@ pub fn inflated_stream<'o>(
         inflation,
         extent,
         read,
-    } = inflate(&compressed, cut, held_at_the_damage, production.as_mut())?;
+    } = inflate(&compressed, cut, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent
@@ -119,16 +121,23 @@ pub fn file_of_the_package<'o>(
     Ok(())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AsciiInTheText {
+    AsWritten,
+    ReadOtherwise,
+}
+
 pub fn project_text_of<'o>(
     sectors: &Rc<Sectors<'o>>,
     directories: &[StreamChain],
     beside_them: &mut dyn ModuleStreams,
+    decoding: Decoding,
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'o>>,
-) -> Result<(), ModuleError> {
+) -> Result<AsciiInTheText, ModuleError> {
+    let mut losses = Losses::default();
     let mut written = None;
     let mut owed_for_the_text = None;
-    let mut in_an_unread_codepage = false;
     let mut length = 0u64;
     for directory in directories {
         let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *directory)? else {
@@ -158,52 +167,84 @@ pub fn project_text_of<'o>(
         };
         let mut sources = ProjectSources::within(
             sectors,
+            decoding,
             context.largest_vba_module(),
             context.work(),
             context.regenerated_reading(),
         );
-        match every_source_noted(&records.bytes, &mut sources, beside_them) {
+        match every_source_noted(
+            &records.bytes,
+            decoding,
+            &mut sources,
+            beside_them,
+            &context.work(),
+        ) {
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
                 let owed = context.content_owed();
                 context.left_out_under(limit).settles(owed);
                 continue;
             }
-            noted => noted?,
+            noted => losses = losses.and(noted?).and(sources.losses()),
         }
         name_what_is_left_out(sources.left_out(), context);
-        in_an_unread_codepage |= sources.left_out().not_read_right.in_an_unread_codepage;
         let production = match &mut written {
             Some(production) => production,
             None => written.insert(context.produce()?),
         };
-        owed_for_the_text.get_or_insert_with(|| context.content_owed());
+        if decoding == Decoding::AsTheReference || losses.ascii_reads_otherwise {
+            owed_for_the_text.get_or_insert_with(|| context.content_owed());
+        }
         let mut reading = ProjectTextReading::new(&records.bytes, &sources);
         let most_written = context.most_written_before_admission();
-        let pulled = pull_into(&mut reading, production.as_mut(), most_written)?;
-        length = length.saturating_add(pulled.length);
+        let refused_alike_past = context.length_past_which_every_length_is_refused_alike();
+        let mut fresh = Vec::new();
+        while length <= refused_alike_past && reading.pull(&mut fresh)? {
+            length = length.saturating_add(fresh.as_slice().length());
+            write_within(production.as_mut(), &fresh, most_written)?;
+            fresh.clear();
+        }
     }
-    let Some((production, owed)) = written.zip(owed_for_the_text) else {
-        return Ok(());
-    };
-    if let Err(limit) = context.admit_a_view(length) {
-        context.left_out_under(limit).settles(owed);
-        return Ok(());
-    }
-    let text = matched_as_a_script(production.finished());
-    pending.push_back(if in_an_unread_codepage {
-        ModuleOutput::Part(text)
+    let ascii = if losses.ascii_reads_otherwise {
+        AsciiInTheText::ReadOtherwise
     } else {
-        owed.handed_on_as(text)
-    });
-    Ok(())
+        AsciiInTheText::AsWritten
+    };
+    match (written, owed_for_the_text) {
+        (Some(production), Some(owed)) => {
+            if let Err(limit) = context.admit_a_view(length) {
+                context.left_out_under(limit).settles(owed);
+            } else {
+                pending.push_back(owed.handed_on_as(matched_as_a_script(production.finished())));
+            }
+        }
+        (Some(production), None) => released_unfinished(production),
+        (None, _) => {}
+    }
+    if losses.codepage_is_not_decoded
+        && decoding == Decoding::AsTheReference
+        && (context.records_wanted() || context.facts_wanted())
+    {
+        pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+            Unsupported::VbaProjectCodePage,
+        )));
+    }
+    Ok(ascii)
 }
 
 fn every_source_noted(
     records: &[u8],
+    decoding: Decoding,
     sources: &mut ProjectSources<'_>,
     beside_it: &mut dyn ModuleStreams,
-) -> Result<(), ModuleError> {
-    let mut text = ProjectText::of(records);
+    work: &WorkMeter,
+) -> Result<Losses, ModuleError> {
+    let mut expected = ProjectText::of(records, decoding, work.clone());
+    while let Ok(Some(segment)) = expected.next_segment() {
+        if let ProjectSegment::Source(source) = segment {
+            sources.expect(&source)?;
+        }
+    }
+    let mut text = ProjectText::of(records, decoding, work.clone());
     let mut record = 0usize;
     while let Ok(Some(segment)) = text.next_segment() {
         if let ProjectSegment::Source(source) = segment {
@@ -211,21 +252,34 @@ fn every_source_noted(
             record = record.saturating_add(1);
         }
     }
+    unless_the_work_ran_out(work)?;
+    if text.may_hold_a_module_not_read() {
+        sources.note_a_module_not_found();
+    }
+    Ok(text.losses())
+}
+
+fn unless_the_work_ran_out(work: &WorkMeter) -> Result<(), InputError> {
+    if work.ran_out() {
+        return Err(InputError::WorkSpent);
+    }
     Ok(())
 }
 
 fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext) {
+    let is_named_damaged = match left_out.damage {
+        SourceDamage::None => false,
+        SourceDamage::CopiesFromBeforeItsStart => context.records_wanted(),
+        SourceDamage::LeavesSourceUnread => true,
+    };
     for (is_left_out, limit) in [
         (left_out.cut_by_the_module_size, Limit::LargestVbaModule),
-        (left_out.damaged, Limit::DamagedStructure),
+        (is_named_damaged, Limit::DamagedStructure),
         (left_out.read_too_often, Limit::ExtraSize),
     ] {
         if is_left_out {
             context.reached_silently(limit);
         }
-    }
-    if left_out.not_read_right.copied_from_before_its_start && context.records_wanted() {
-        context.reached_silently(Limit::DamagedStructure);
     }
 }
 
@@ -273,7 +327,7 @@ fn records_of_a_project(
         ProjectRecords::NotAProject
     };
     let mut charged = Vec::new();
-    let bytes = match decompressed(&mut compressed, work, &mut |bytes| {
+    let bytes = match decompressed(&mut compressed, work.clone(), &mut |bytes| {
         context
             .charge_or_name_the_limit(bytes)
             .map(|room| charged.push(room))
@@ -282,9 +336,11 @@ fn records_of_a_project(
         Records::Unreadable => return Ok(damaged),
         Records::LeftOutUnder(limit) => return Ok(ProjectRecords::LeftOutUnder(limit)),
     };
-    let mut text = ProjectText::of(&bytes);
+    let mut text = ProjectText::of(&bytes, Decoding::AsTheReference, work.clone());
     loop {
-        match text.next_segment() {
+        let segment = text.next_segment();
+        unless_the_work_ran_out(&work)?;
+        match segment {
             Ok(Some(_)) => {}
             Ok(None) => break,
             Err(ProjectUnread::Damaged) => return Ok(damaged),

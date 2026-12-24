@@ -7,8 +7,8 @@ use std::process::ExitCode;
 
 use debar_formats::{ProgramBounds, SUBSIGNATURE_FACTS, TriggerFacts, run_program};
 use debar_image::{
-    Argument, ArgumentRange, Arithmetic, Comparison, GlobalSpan, HostCall, Indicator, NameClasses,
-    Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
+    Argument, ArgumentRange, Arithmetic, Comparison, GlobalSpan, HookRules, HostCall, Indicator,
+    NameClasses, Operand, PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction as Instruction, ProgramKind, ProgramRules, SectionRecord, SignatureProgram,
     SignatureProgramId, SignaturePrograms, Width, build_program_section,
 };
@@ -113,6 +113,7 @@ fn run(kind: &str, work: u64) -> Result<u64, Box<dyn std::error::Error>> {
 
 fn rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: GLOBALS,
             first_buffer: 8,

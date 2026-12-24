@@ -14,6 +14,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 use iso_9660_image::{Contents, FIRST_DESCRIPTOR_AT, iso_9660_image};
@@ -28,7 +29,11 @@ const MARKERS: [&[u8]; 5] = [
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
+0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 ";
+const SZDD_MARK_BYTES: usize = 8;
+const BYTES_OF_EIGHT_LITERALS: usize = 9;
+const ONE_FLAG_BYTE_IN: usize = 8;
 const OLE2_MAGIC_BYTES: usize = 8;
 const ISO_9660_MARK_BYTES: usize = 6;
 const BYTES_CHANGED_BESIDE_WHAT_IS_STORED: usize = 8;
@@ -125,6 +130,24 @@ fn planted_iso_9660_image() -> Planted {
     }
 }
 
+fn planted_szdd_file(name: &'static str, letter: u8) -> Planted {
+    let contents = planted_ole2_document().file;
+    let file = szdd_file(
+        letter,
+        u32::try_from(contents.len()).unwrap(),
+        &szdd_file::data_of(&literals(&contents)),
+    );
+    let flags =
+        (szdd_file::HEADER_BYTES..file.len()).step_by(BYTES_OF_EIGHT_LITERALS * ONE_FLAG_BYTE_IN);
+    Planted {
+        name,
+        structure: std::iter::once(SZDD_MARK_BYTES..szdd_file::HEADER_BYTES)
+            .chain(flags.map(|at| at..at + 1))
+            .collect(),
+        file,
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -202,7 +225,12 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let directory = scratch_directory("containers-accounted-for").unwrap();
     let (_image, scanner) = scanner(&directory);
-    for planted in [planted_ole2_document(), planted_iso_9660_image()] {
+    for planted in [
+        planted_ole2_document(),
+        planted_iso_9660_image(),
+        planted_szdd_file("szdd", NO_LETTER),
+        planted_szdd_file("szdd-keeping-a-letter", b'l'),
+    ] {
         let silent = silent_losses(&scanner, &planted);
         write_file(&directory.join(planted.name), &planted.file).unwrap();
         assert_eq!(silent, [], "{}", planted.name);
