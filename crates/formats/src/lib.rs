@@ -61,6 +61,7 @@ mod nspack_packed_executables;
 mod object;
 mod ole1_package;
 mod ole2;
+mod ole2_behind_its_size;
 mod packed_executables;
 mod pdf;
 mod pespin_packed_executables;
@@ -162,6 +163,7 @@ pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instructi
 pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
+pub use ole2_behind_its_size::{OLE2_DOCUMENTS_BEHIND_THEIR_SIZE, Ole2DocumentsBehindTheirSize};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,
@@ -211,6 +213,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &TNEF_FILES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
+    &OLE2_DOCUMENTS_BEHIND_THEIR_SIZE,
     &PDF_DOCUMENTS,
     &FLASH_FILES,
     &RTF_DOCUMENTS,

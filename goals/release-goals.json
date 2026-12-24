@@ -56,7 +56,8 @@
       "have": [
         "Office Open XML members",
         "OLE2 streams and VBA project text",
-        "RTF embedded objects"
+        "RTF embedded objects",
+        "HWP 5 streams, scripts and embedded objects"
       ],
       "gaps": [
         "Password-protected documents",

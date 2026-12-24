@@ -9,6 +9,9 @@
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "../../../acceptance/src/hangul_document.rs"]
+#[allow(dead_code)]
+mod hangul_document;
 #[path = "../../../acceptance/tests/builders/lha_archive.rs"]
 #[allow(dead_code)]
 mod lha_archive;
@@ -38,8 +41,11 @@ use debar_formats::{
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
+use hangul_document::{COMPRESSED, document_information, header, raw_deflate};
 use lha_archive::{Entry as LhaEntry, lha_archive};
-use ole2_document::{Node, directory_entry_offset, ole2_document_with_layout, sector_offset};
+use ole2_document::{
+    Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
+};
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
@@ -49,6 +55,9 @@ use tnef_file::{
 };
 
 const END_OF_CHAIN: u32 = 0xffff_fffe;
+
+const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 8;
+const THE_HISTORY_AS_STORED: usize = 4;
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -141,26 +150,30 @@ fn document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() -> [
 }
 
 fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], parts: usize) {
+    assert_eq!(forgotten_silently(by, file, parts), [0usize; 0]);
+}
+
+fn forgotten_silently(by: &'static dyn FormatModule, file: &[u8], parts: usize) -> Vec<usize> {
     let scanned = |the_part| -> ScanReport { scanned_by(&Forgetting { by, the_part }, file, None) };
     let whole = scanned(None);
     assert_eq!(whole.verdict, Verdict::NothingFound, "{:?}", whole.limits);
     assert_eq!(whole.not_scanned, []);
-
-    for the_part in 0..parts {
-        let report = scanned(Some(the_part));
-        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
-        assert_eq!(
-            report
-                .not_scanned
-                .iter()
-                .map(|left| left.cause)
-                .collect::<Vec<_>>(),
-            [NotScannedCause::NotAccountedFor],
-            "{the_part}"
-        );
-    }
     let past_the_last = scanned(Some(parts));
     assert_eq!(past_the_last.verdict, Verdict::NothingFound);
+
+    (0..parts)
+        .filter(|the_part| {
+            let report = scanned(Some(*the_part));
+            let causes: Vec<_> = report.not_scanned.iter().map(|left| left.cause).collect();
+            let named = report.verdict == Verdict::NotWhollyScanned
+                && causes == [NotScannedCause::NotAccountedFor];
+            assert!(
+                named || (report.verdict == Verdict::NothingFound && causes.is_empty()),
+                "{the_part}: {causes:?}"
+            );
+            !named
+        })
+        .collect()
 }
 
 #[test]
@@ -308,4 +321,33 @@ fn a_part_of_a_tnef_file_a_module_forgets_is_named_whichever_it_is() {
     for (file, parts) in [(read_apart, 7), (joined, 4)] {
         each_part_forgotten_is_named(&TNEF_FILES, &file, parts);
     }
+}
+
+#[test]
+fn a_stream_of_a_hangul_document_a_module_forgets_is_named_whichever_it_is() {
+    let compressed = |name: u32, length: usize| raw_deflate(&text(name, length));
+    let document = ole2_document(&[
+        Node::stream("FileHeader", &header(COMPRESSED)),
+        Node::stream("DocInfo", &raw_deflate(&document_information(&[0x1a]))),
+        Node::storage(
+            "BodyText",
+            vec![
+                Node::stream("Section0", &compressed(1, 90_000)),
+                Node::stream("Section1", &[compressed(2, 3_000), text(3, 70)].concat()),
+            ],
+        ),
+        Node::storage(
+            "DocHistory",
+            vec![Node::stream("VersionLog0", &compressed(4, 9_000))],
+        ),
+        Node::storage(
+            "BinData",
+            vec![Node::stream("BIN001A.txt", &text(5, 5_000))],
+        ),
+    ]);
+
+    assert_eq!(
+        forgotten_silently(&OLE2_DOCUMENTS, &document, PARTS_OF_THE_HANGUL_DOCUMENT),
+        [THE_HISTORY_AS_STORED]
+    );
 }

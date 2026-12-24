@@ -496,7 +496,7 @@ impl<'o> Outputs<'o> {
                 vec![
                     context
                         .content_owed()
-                        .named_by(Fact::Unsupported(Unsupported::HangulDocument)),
+                        .named_by(Fact::Unsupported(Unsupported::VbaProjectCodePage)),
                 ]
             }
             Shape::OwedAndLeftOutUnderALimit => {

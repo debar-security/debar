@@ -99,7 +99,6 @@ impl LeftByASwitch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unsupported {
     CompressionMethod,
-    HangulDocument,
     MacroSheetInABookStream,
     RtfContentOutsideObjectData,
     WebPageCutShortAtAStyleEnd,
