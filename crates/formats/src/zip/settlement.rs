@@ -621,8 +621,14 @@ impl Settling<'_, '_> {
         statement: &Statement,
         data: DataOfAMember,
     ) -> Result<AboutItsOwnMember, InputError> {
+        if matches!(statement.leads_to, LeadsTo::NoDirectory) {
+            return Ok(AboutItsOwnMember::ReadWithIt);
+        }
+        if !data.is_stored {
+            return Ok(AboutItsOwnMember::ReadOnlyBesideIt);
+        }
         let stays_inside = match &statement.leads_to {
-            LeadsTo::NoDirectory => return Ok(AboutItsOwnMember::ReadWithIt),
+            LeadsTo::NoDirectory => true,
             LeadsTo::OneDirectory { directory, ends_at } => {
                 data.holds(directory.starts_at)
                     && matches!(
@@ -634,10 +640,10 @@ impl Settling<'_, '_> {
                 data.holds(directory.starts_at) && !directory.is_where_it_is_said_to_be()
             }),
         };
-        Ok(match (stays_inside, data.is_stored) {
-            (false, true) => AboutItsOwnMember::No,
-            (true, true) => AboutItsOwnMember::ReadWithIt,
-            (_, false) => AboutItsOwnMember::ReadOnlyBesideIt,
+        Ok(if stays_inside {
+            AboutItsOwnMember::ReadWithIt
+        } else {
+            AboutItsOwnMember::No
         })
     }
 
