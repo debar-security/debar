@@ -1499,9 +1499,8 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 29] = [
+const UNOPENED_TYPES: [(&str, &str); 28] = [
     ("CL_TYPE_ARJ", "arj-archive"),
-    ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
     ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),

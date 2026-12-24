@@ -216,9 +216,30 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A detection beyond the reference's must be one a comparison proves, and no extractor independent of Debar opens a RAR 1.4 archive: 7-Zip, the comparison harness's, does not.
 - **Status**: Not yet; scanned once an independent extractor that opens RAR 1.4 lets the comparison harness prove it.
 
+## LHA files Debar cannot decode
+
+- **What**: Files of an LHA or LZH archive compressed by a method no public description covers (any but `-lh0-` to `-lh7-`, `-lhx-`, `-lzs-`, `-lz4-`, `-lz5-` and `-pm0-` to `-pm2-`), and files whose data does not decode or does not give the size and CRC-16 their header lists. Some `-pm2-` files of real archives are among these: what the public description of the method decodes them to fails their CRC-16.
+- **What Debar does instead**: Each file is tested against container signatures and the archive's other files are scanned, those behind a damaged header among them. A file that decodes to its listed size is scanned whatever its CRC-16, when the scanner whose signatures Debar supports scans it. The archive is reported not wholly scanned, naming `undecoded-compression` or `damaged-structure` (`specs/lha-archives.lazyspec.md`). A file name of more than 65,535 bytes, which only a level 3 header can hold, is cut there for container signatures, and the archive names `damaged-structure`.
+- **Why**: No packer in use is known to write another method.
+- **Status**: Never silent.
+
+## LHA headers damaged in several places behind an end mark
+
+- **What**: A file of an LHA archive that stands behind another archive's end mark, when its header is damaged by more than one byte changed, inserted or deleted, or two bytes side by side changed, so that its method mark is lost, and no readable header follows it. A header of level 2 or 3 that states a wrong length for itself counts as damaged once already.
+- **What Debar does instead**: The bytes are matched as part of the archive, and the file is not unpacked. Nothing names them.
+- **Why**: Too little is left of such a header to tell it from the bytes ordinary archives have behind their end mark.
+- **Status**: No.
+
+## LHA archives the file types do not recognise
+
+- **What**: An archive whose first file is compressed by `-pm1-` or `-pm2-`, an LHA archive that stands behind other bytes, such as an LHA self-extractor, one whose first header's method mark is damaged, and one with the mark of another format in its first 1,024 bytes that the file types put before LHA's, such as a stored ZIP file's.
+- **What Debar does instead**: The file is matched as its own bytes and nothing is unpacked from it as an LHA, as in the scanner whose signatures Debar supports: its file-type database does not recognise any of them. A ZIP file found inside is still opened. Nothing names the archive.
+- **Why**: A file only Debar recognises needs a kind of its own, as RAR 4 archives found by Debar alone have.
+- **Status**: Not yet. Roadmap piece 6.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
+- **What**: ARJ, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.

@@ -2,12 +2,16 @@
 #![allow(
     clippy::unwrap_used,
     clippy::indexing_slicing,
-    clippy::arithmetic_side_effects
+    clippy::arithmetic_side_effects,
+    clippy::panic
 )]
 
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "../../../acceptance/tests/builders/lha_archive.rs"]
+#[allow(dead_code)]
+mod lha_archive;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
@@ -22,11 +26,12 @@ use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
 use debar_formats::{
-    AUTOIT_SCRIPTS, AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    OLE2_DOCUMENTS, Object, PartSource, SZDD_FILES, Stage,
+    AUTOIT_SCRIPTS, AccountsForItself, FormatModule, LHA_ARCHIVES, ModuleContext, ModuleError,
+    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, SZDD_FILES, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
+use lha_archive::{Entry, lha_archive};
 use ole2_document::{Node, directory_entry_offset, ole2_document_with_layout, sector_offset};
 use scans_by_one_module::scanned_by;
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
@@ -203,5 +208,32 @@ fn a_member_of_an_autoit_script_a_module_forgets_is_named_whichever_it_is() {
             &autoit_archive(version, &members).bytes,
             parts,
         );
+    }
+}
+
+#[test]
+fn a_file_or_comment_of_an_lha_archive_a_module_forgets_is_named_whichever_it_is() {
+    const COMMENT: u8 = 0x3f;
+    let packed = [
+        "-lh0-", "-lh1-", "-lh5-", "-lh7-", "-lzs-", "-lz5-", "-lh2-", "-lh3-", "-lhx-", "-pm1-",
+        "-pm2-",
+    ];
+    for level in [0, 1, 2, 3] {
+        let mut entries: Vec<Entry> = (0u32..)
+            .zip(packed)
+            .map(|(name, method)| {
+                Entry::compressed("file", method, &text(name, 2_000)).at_level(level)
+            })
+            .collect();
+        entries.push(Entry::by_lhark("file", &text(99, 3_000)));
+        let comment = if level == 0 {
+            Entry::directory("folder").with_bytes_beside_the_name(&text(98, 100))
+        } else {
+            Entry::directory("folder")
+                .at_level(level)
+                .extended_by(COMMENT, &text(98, 100))
+        };
+        entries.push(comment);
+        each_part_forgotten_is_named(&LHA_ARCHIVES, &lha_archive(&entries), entries.len());
     }
 }

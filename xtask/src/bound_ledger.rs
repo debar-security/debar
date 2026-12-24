@@ -852,6 +852,27 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/lha/code_table.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "an LHA code table must use every code, so none of its codes is longer than its symbols are many, and no table of an LHA format can state a complete code longer than 19 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lha/headers.rs",
+        name: "MOST_EXTENSIONS_BEHIND_A_MARK",
+        basis: Basis::Security {
+            risk: "an archive can hold a false header every few bytes, all leading into one long chain of extensions; following each through at most 32, five times what archivers write, keeps the work in step with the file, and a header that has more is named as damage",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lha/headers.rs",
+        name: "LARGEST_NAME",
+        basis: Basis::Format {
+            fact: "a level 2 LHA header, its names and all, is at most 65,535 bytes; a longer name, which only another level could state, is cut there and named as damage",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/instruction_decoding.rs",
         name: "LONGEST_INSTRUCTION",
         basis: Basis::Observed {
