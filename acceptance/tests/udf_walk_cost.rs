@@ -911,6 +911,12 @@ fn shapes_of_what_lies_beside_the_files() -> Vec<Shape> {
             let image = disc.sequenced(numbered(count), vec![plain_map(0)]);
             told_of_space(image, 64, &tables)
         }),
+    ]
+}
+
+fn shapes_of_what_the_volume_descriptors_lead_to() -> Vec<Shape> {
+    let old = |nth: usize| format!("{nth:020}").into_bytes();
+    vec![
         Shape::new("replaced packets that hold something", 100, move |count| {
             let mut disc = Disc::new().files(1);
             disc.next = disc.next.next_multiple_of(4);
@@ -994,6 +1000,7 @@ fn reading_a_udf_image_costs_what_it_is_charged() {
         shapes_of_spared_and_metadata_partitions(),
         shapes_of_virtual_tables(),
         shapes_of_what_lies_beside_the_files(),
+        shapes_of_what_the_volume_descriptors_lead_to(),
     ];
     work_cost::each_costs_what_it_is_charged(
         "udf-walk-cost",

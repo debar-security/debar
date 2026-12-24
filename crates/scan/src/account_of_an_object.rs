@@ -12,6 +12,7 @@ pub(crate) const ROOM_FOR_THE_ACCOUNTS: u64 = 1024 * 1024;
 const GAP_BYTES_READ_AT_ONCE: u64 = 4096;
 const UNITS_FOR_A_GAP_READ: u64 = 64;
 const SECTOR_DATA_READ_AT_ONCE: usize = 2048;
+const SMALLEST_SECTOR_BYTES: u64 = 512;
 
 pub(crate) struct AccountOfAnObject {
     pub(crate) accounts: Accounts,
@@ -195,12 +196,26 @@ fn what_is_in_the_sectors_of(
             .work()
             .charge_within_the_budget(UNITS_FOR_A_GAP_READ)?;
         object.read_at(data.offset, read)?;
-        if !is_one_byte_repeated(read) {
+        let ends_a_sector_after = data.end().saturating_sub(data.offset) % SMALLEST_SECTOR_BYTES;
+        if !each_sector_is_one_byte_repeated(read, ends_a_sector_after) {
             return Ok(Gap::Content);
         }
         at = data.end();
     }
     Ok(Gap::Padding)
+}
+
+fn each_sector_is_one_byte_repeated(bytes: &[u8], ends_a_sector_after: u64) -> bool {
+    let whole = usize::try_from(SMALLEST_SECTOR_BYTES).unwrap_or(1).max(1);
+    let first = usize::try_from(ends_a_sector_after)
+        .unwrap_or(0)
+        .min(bytes.len());
+    let (before, sectors) = bytes.split_at(first);
+    is_blank(before) && sectors.chunks(whole).all(is_blank)
+}
+
+fn is_blank(bytes: &[u8]) -> bool {
+    bytes.is_empty() || is_one_byte_repeated(bytes)
 }
 
 fn is_one_byte_repeated(bytes: &[u8]) -> bool {

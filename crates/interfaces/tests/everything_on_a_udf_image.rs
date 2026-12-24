@@ -244,6 +244,26 @@ fn a_block_padded_with_one_byte_is_blank() {
 }
 
 #[test]
+fn a_sector_of_512_bytes_is_blank_whatever_the_next_one_repeats() {
+    let small = Volume {
+        sector_bytes: 512,
+        ..Volume::default()
+    };
+    let mut disc = udf_image(small, &files());
+    let at = (PARTITION + FREE_BLOCK) * 512;
+    disc[at..at + 512].fill(0xee);
+    assert_eq!(scanned(&disc).left(), Vec::<String>::new());
+
+    let long = (PARTITION + FREE_BLOCK / 2) * 512;
+    disc[long..long + 5 * 512].fill(0xff);
+    disc[long + 5 * 512..long + 9 * 512].fill(0xee);
+    assert_eq!(scanned(&disc).left(), Vec::<String>::new());
+
+    disc[at + 511] = 1;
+    assert_eq!(scanned(&disc).left(), [NOT_ACCOUNTED_FOR]);
+}
+
+#[test]
 fn what_is_left_in_the_free_blocks_of_a_bitmap_is_handed_on() {
     let at = (PARTITION + FREE_BLOCK) * SECTOR;
     for free in [
