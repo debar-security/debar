@@ -1493,6 +1493,53 @@ fn a_parent_that_leads_to_no_entry_hides_no_file() {
 }
 
 #[test]
+fn a_file_of_another_length_than_what_holds_it_is_named() {
+    const LENGTH_AT: usize = 56;
+    let of_length = |disc: &Disc, length: usize| {
+        let mut disc = Disc(disc.0.clone());
+        disc.change(PARTITION + ENTRY_OF_ONE, |entry| {
+            entry[LENGTH_AT..LENGTH_AT + 4].copy_from_slice(&low_32(length));
+        });
+        let found = disc.scanned();
+        let contents: Vec<_> = found
+            .handed_on
+            .iter()
+            .map(|part| part.contents.clone())
+            .collect();
+        assert!(found.left().iter().any(|left| left == NAMED));
+        contents
+    };
+    let in_its_entry = Disc::of(&[
+        UdfNode::File(UdfFile {
+            form: Form::Embedded,
+            ..UdfFile::new("one", &text("one"))
+        }),
+        file("two"),
+    ]);
+    assert!(of_length(&in_its_entry, 100).contains(&text("one")[..100].to_vec()));
+
+    let in_one_extent = Disc::one_and_two();
+    assert!(of_length(&in_one_extent, 3 * SECTOR).contains(&text("one")));
+
+    let content = text("one").repeat(20);
+    let mut with_an_end_between = Disc::of(&[
+        UdfNode::File(UdfFile {
+            extents: vec![
+                Extent::Recorded(SECTOR),
+                Extent::Recorded(SECTOR),
+                Extent::Recorded(content.len() - 2 * SECTOR),
+            ],
+            ..UdfFile::new("one", &content)
+        }),
+        file("two"),
+    ]);
+    let is_wholly_there = with_an_end_between.scanned().left();
+    assert_eq!(is_wholly_there, Vec::<String>::new());
+    with_an_end_between.change(PARTITION + ENTRY_OF_ONE, |entry| entry[184..192].fill(0));
+    assert!(of_length(&with_an_end_between, SECTOR).contains(&content[..SECTOR].to_vec()));
+}
+
+#[test]
 fn a_directory_a_name_calls_a_file_is_read_and_named() {
     let nodes = [
         file("one"),
