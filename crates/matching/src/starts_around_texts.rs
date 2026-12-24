@@ -4,7 +4,7 @@ use debar_platform::input::InputError;
 use crate::expression_search::{ExpressionSearchFailure, FirstMatch, LazyExpressionCache};
 use crate::searched_work::SearchedWork;
 use crate::starts_before_text::StartsBeforeText;
-use crate::texts_ahead::{RarestText, TextsAhead};
+use crate::texts_ahead::TextsAhead;
 use crate::waste_allowance::WasteAllowance;
 use crate::work_meter::ExpressionWork;
 
@@ -13,7 +13,6 @@ pub(crate) struct StartsAroundTexts<'a> {
     texts: &'a ExpressionTexts,
     ahead: TextsAhead<'a>,
     go_first: Option<bool>,
-    rarest: Option<RarestText<'a>>,
     before_the_rarest: Option<StartsBeforeText<'a>>,
 }
 
@@ -24,7 +23,6 @@ impl<'a> StartsAroundTexts<'a> {
             texts,
             ahead: TextsAhead::of(&texts.in_order, object),
             go_first: None,
-            rarest: None,
             before_the_rarest: None,
         }
     }
@@ -45,11 +43,18 @@ impl<'a> StartsAroundTexts<'a> {
         if let Some(go_first) = self.go_first {
             return Ok(go_first);
         }
-        self.rarest = self.ahead.rarest_inside(from, searched)?;
-        let go_first = self.rarest.as_ref().is_some_and(|rarest| {
-            rarest.is_much_rarer_than_the_first
-                && self.texts.longest_before(rarest.required).is_some()
-        });
+        let mut go_first = false;
+        if let Some(rarest) = self.ahead.rarest_inside(from, searched)?
+            && let Some(inner) = self.texts.before(rarest.required)
+        {
+            let states = inner.before.get_nfa().states().len();
+            searched.expression_worked(ExpressionWork::TextCompiled {
+                states: u32::try_from(states).unwrap_or(u32::MAX),
+            })?;
+            go_first = rarest.is_much_rarer_than_the_first && inner.longest_before.is_some();
+            self.before_the_rarest =
+                Some(StartsBeforeText::of(inner, rarest.text, self.object, from));
+        }
         self.go_first = Some(go_first);
         Ok(go_first)
     }
@@ -61,19 +66,58 @@ impl<'a> StartsAroundTexts<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        if let Some(rarest) = self.rarest.take()
-            && let Some(inner) = self.texts.before(rarest.required)
-        {
-            let states = inner.before.get_nfa().states().len();
-            searched.expression_worked(ExpressionWork::TextCompiled {
-                states: u32::try_from(states).unwrap_or(u32::MAX),
-            })?;
-            self.before_the_rarest =
-                Some(StartsBeforeText::of(inner, rarest.text, self.object, from));
-        }
         match &mut self.before_the_rarest {
             Some(starts) => starts.first_match_from((expression, cache), allowance, from, searched),
             None => Ok(FirstMatch::NoneBefore(from)),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use debar_image::texts_of;
+
+    use super::StartsAroundTexts;
+    use crate::searched_work::SearchedWork;
+    use crate::work_meter::WorkMeter;
+
+    #[test]
+    fn compiling_what_comes_before_the_rarest_text_is_charged_once_by_its_size() {
+        let object = b"aaaaa#";
+        let charged = |expression: &str| {
+            let texts = texts_of(expression).unwrap();
+            let mut around = StartsAroundTexts::of(&texts, object);
+            let work = WorkMeter::unlimited();
+            let searched = SearchedWork::charging(&work);
+            around.go_first(0, &searched).unwrap();
+            let once = work.spent();
+            around.go_first(0, &searched).unwrap();
+            assert_eq!(work.spent(), once);
+            once
+        };
+        let short = charged("[a-c]{10}#");
+        let long = charged("[a-c]{5000}#");
+        assert!(long > short.saturating_mul(20), "{short} and {long}");
+    }
+
+    #[test]
+    fn a_text_goes_first_only_where_the_way_back_from_it_has_an_end() {
+        let object = [b"a".repeat(1_000), b"#".to_vec()].concat();
+        for (expression, goes_first) in [
+            ("a[a-c]{0,9}#", true),
+            ("a[a-c]*#", false),
+            ("[a-c]{0,9}#", true),
+            ("#[a-c]{0,9}a", false),
+        ] {
+            let texts = texts_of(expression).unwrap();
+            let mut around = StartsAroundTexts::of(&texts, &object);
+            let work = WorkMeter::unlimited();
+            assert_eq!(
+                around.go_first(0, &SearchedWork::charging(&work)).unwrap(),
+                goes_first,
+                "{expression}"
+            );
         }
     }
 }

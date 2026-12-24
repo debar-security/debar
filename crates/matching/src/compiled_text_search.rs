@@ -15,7 +15,7 @@ const SHORTCUTS: u64 = 2;
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
-    cache: LazyExpressionCache,
+    cache: Option<LazyExpressionCache>,
     anchored: Anchored,
     around_text: Option<StartsAroundTexts<'a>>,
     at_each_start: Option<StartsTried<'a>>,
@@ -27,7 +27,7 @@ impl<'a> CompiledTextSearch<'a> {
     pub(crate) fn of(expression: &'a LazyExpression, anchored: Anchored) -> Self {
         Self {
             expression,
-            cache: LazyExpressionCache::of(expression),
+            cache: None,
             anchored,
             around_text: None,
             at_each_start: None,
@@ -67,7 +67,7 @@ impl<'a> CompiledTextSearch<'a> {
         let charged_before = searched.charged_parts();
         let lazily = search_lazily(
             self.expression,
-            &mut self.cache,
+            cache_of(&mut self.cache, self.expression),
             subject,
             from,
             self.anchored,
@@ -121,7 +121,7 @@ impl<'a> CompiledTextSearch<'a> {
         let charged_before = searched.charged_parts();
         let found = search_by_threads(
             self.expression,
-            &mut self.cache,
+            cache_of(&mut self.cache, self.expression),
             subject,
             from,
             self.anchored,
@@ -144,7 +144,7 @@ impl<'a> CompiledTextSearch<'a> {
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
         match &mut self.around_text {
             Some(starts) => starts.first_match_from(
-                (self.expression, &mut self.cache),
+                (self.expression, cache_of(&mut self.cache, self.expression)),
                 &mut self.for_the_text,
                 from,
                 searched,
@@ -160,7 +160,7 @@ impl<'a> CompiledTextSearch<'a> {
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
         match &self.at_each_start {
             Some(starts) => starts.first_match_from(
-                (self.expression, &mut self.cache),
+                (self.expression, cache_of(&mut self.cache, self.expression)),
                 &mut self.for_starts,
                 from,
                 searched,
@@ -168,6 +168,13 @@ impl<'a> CompiledTextSearch<'a> {
             None => Ok(FirstMatch::NoneBefore(from)),
         }
     }
+}
+
+fn cache_of<'c>(
+    cache: &'c mut Option<LazyExpressionCache>,
+    expression: &LazyExpression,
+) -> &'c mut LazyExpressionCache {
+    cache.get_or_insert_with(|| LazyExpressionCache::of(expression))
 }
 
 #[cfg(test)]

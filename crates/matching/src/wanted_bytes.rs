@@ -215,4 +215,17 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn a_set_of_one_range_is_told_by_its_first_and_its_other_bytes() {
+        for first in [0u8, 1, 60, 63, 64, 120, 128, 190, 250, 255] {
+            for others in [3u8, 4, 60, 70, 200, 254] {
+                let range = ByteSet::of((0..=others).map(|other| first.wrapping_add(other)));
+                assert_eq!(
+                    WantedBytes::in_the_set(&range),
+                    WantedBytes::Between { first, others }
+                );
+            }
+        }
+    }
 }

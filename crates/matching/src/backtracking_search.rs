@@ -1312,4 +1312,84 @@ mod tests {
             BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
         );
     }
+
+    fn found_by(machine: &mut Machine<'_, '_, '_, &[u8]>, from: usize) -> Option<(usize, usize)> {
+        match machine
+            .search(from, false, &mut WorkMeter::unlimited())
+            .unwrap()
+        {
+            BacktrackingSearch::Found { start, end } => Some((start, end)),
+            other => {
+                assert_eq!(other, BacktrackingSearch::NotFound);
+                None
+            }
+        }
+    }
+
+    fn letters_up_to(last: &[u8]) -> ExpressionTree {
+        ExpressionTree::Concat(vec![
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 0,
+                max: None,
+                greed: Greed::Greedy,
+                item: ExpressionTree::Byte(ByteSet::of(b'a'..=b'z')),
+            })),
+            ExpressionTree::literal(last),
+        ])
+    }
+
+    #[test]
+    fn a_machine_that_searches_again_remembers_nothing_of_the_match_before() {
+        let a_group_or_another = ExpressionTree::Concat(vec![
+            ExpressionTree::Alternation(vec![
+                ExpressionTree::Capture {
+                    group: 1,
+                    item: Box::new(ExpressionTree::literal(b"a")),
+                },
+                ExpressionTree::literal(b"b"),
+            ]),
+            ExpressionTree::Backreference {
+                group: 1,
+                caseless: false,
+            },
+        ]);
+        let compiled = compile_backtracking(&a_group_or_another).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let mut subject = b"aabaaa".as_slice();
+        let mut machine =
+            Machine::new(&program, &mut subject, BacktrackingBounds::default()).unwrap();
+        assert_eq!(found_by(&mut machine, 0), Some((0, 2)));
+        assert_eq!(found_by(&mut machine, 2), Some((3, 5)));
+        assert_eq!(found_by(&mut machine, 5), None);
+    }
+
+    #[test]
+    fn a_machine_looks_back_for_what_each_repeat_must_be_followed_by() {
+        let two_repeats = ExpressionTree::Concat(vec![letters_up_to(b"q"), letters_up_to(b"z")]);
+        let compiled = compile_backtracking(&two_repeats).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let mut subject = b"aaqaazaaa.bbzbbqbbb.ccqcczccc".as_slice();
+        let mut machine =
+            Machine::new(&program, &mut subject, BacktrackingBounds::default()).unwrap();
+        assert_eq!(found_by(&mut machine, 0), Some((0, 6)));
+        assert_eq!(found_by(&mut machine, 6), Some((20, 26)));
+        assert_eq!(found_by(&mut machine, 0), Some((0, 6)));
+    }
+
+    #[test]
+    fn every_match_has_all_the_steps_one_start_may_take() {
+        let compiled = compile_backtracking(&letters_up_to(b"1")).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let object = b"abcdefgh1".repeat(1_000);
+        let mut subject = object.as_slice();
+        let bounds = BacktrackingBounds {
+            steps_per_start: Some(20),
+            ..BacktrackingBounds::default()
+        };
+        let mut machine = Machine::new(&program, &mut subject, bounds).unwrap();
+        for matched in 0..1_000 {
+            let start = matched * 9;
+            assert_eq!(found_by(&mut machine, start), Some((start, start + 9)));
+        }
+    }
 }

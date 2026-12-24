@@ -1641,4 +1641,58 @@ mod tests {
             });
         }
     }
+
+    #[test]
+    fn a_search_back_from_the_end_that_gave_up_does_not_answer_that_nothing_matches() {
+        for expression in [r"[ab]{900}b[ab]*\z", r"c([ab]{900}b[ab]*|x)\z"] {
+            let mut drawn = Haystacks(0x1eaf);
+            let mostly_as: Vec<u8> = (0..300_000)
+                .map(|_| {
+                    if drawn.next().is_multiple_of(256) {
+                        b'b'
+                    } else {
+                        b'a'
+                    }
+                })
+                .collect();
+            let object = [b"c".to_vec(), mostly_as].concat();
+            let lazy = compile_text_lazily(expression).unwrap();
+            let mut cache = LazyExpressionCache::of(&lazy);
+            let found = search_lazily(
+                &lazy,
+                &mut cache,
+                &mut HeldSubject(&object),
+                0,
+                Anchored::No,
+                &SearchedWork::charging(&WorkMeter::unlimited()),
+            )
+            .unwrap();
+            assert!(cache.reverse.gave_up(), "{expression}");
+            let expected = found_by_the_compiled_text(expression, &object);
+            match found {
+                FirstMatch::Known(known) => {
+                    assert_eq!(known, expected.first().copied(), "{expression}");
+                }
+                FirstMatch::NoneBefore(from) => assert_eq!(from, 0),
+            }
+        }
+    }
+
+    #[test]
+    fn bytes_that_threads_pass_over_are_charged() {
+        let expression = compile_text_lazily("#[ab]").unwrap();
+        let object = b" ".repeat(1 << 20);
+        let work = WorkMeter::unlimited();
+        let found = search_by_threads(
+            &expression,
+            &mut LazyExpressionCache::of(&expression),
+            &mut HeldSubject(&object),
+            0,
+            Anchored::No,
+            &SearchedWork::charging(&work),
+        )
+        .unwrap();
+        assert_eq!(found, None);
+        assert!(work.spent() > 10_000, "{}", work.spent());
+    }
 }

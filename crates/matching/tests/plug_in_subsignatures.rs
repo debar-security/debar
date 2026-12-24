@@ -1913,6 +1913,20 @@ fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
 }
 
 #[test]
+fn looking_for_what_every_match_must_hold_is_charged_by_what_is_looked_at() {
+    let object = [b"MARK ".to_vec(), b"5 ".repeat(1 << 19)].concat();
+    for (expression, lacking) in [
+        ("[0-9]{8}[a-z]?", "a run of digits"),
+        ("[0-9 ]{0,900}[0-9]{0,900}wxyz", "a piece of text"),
+    ] {
+        let image = image_of(&[with_expression(leaf(1), regular(expression))], None);
+        let (found, charged) = matched_whole_and_charged(&image, object.clone(), None);
+        assert_eq!(found, Vec::<String>::new());
+        assert!(charged > 50_000, "{lacking}: {charged} units");
+    }
+}
+
+#[test]
 fn a_match_as_long_as_the_expression_allows_is_found_where_its_text_ends() {
     let object = [
         b"MARK ".to_vec(),
@@ -1930,6 +1944,29 @@ fn a_match_as_long_as_the_expression_allows_is_found_where_its_text_ends() {
         with_expression(leaf(1), regular("b[ab]{901}wxyz")),
         &object
     ));
+}
+
+#[test]
+fn a_match_of_any_length_is_found_wherever_the_run_it_requires_ends() {
+    let object = |between: usize| {
+        [
+            b"MARK b".as_slice(),
+            b"a".repeat(between).as_slice(),
+            b"wxyz",
+        ]
+        .concat()
+    };
+    for between in [0, 900, 9_000, 90_000] {
+        for expression in ["b[ab]{0,900}[^#]*wxyz", "b(a|ba){0,}wxyz"] {
+            assert!(
+                detected(
+                    with_expression(leaf(1), regular(expression)),
+                    &object(between)
+                ),
+                "{expression} over {between} bytes"
+            );
+        }
+    }
 }
 
 #[test]

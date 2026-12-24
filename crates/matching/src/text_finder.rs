@@ -188,4 +188,30 @@ mod tests {
         assert!(TextFinder::of(&[]).is_none());
         assert!(TextFinder::of(&[Vec::new()]).is_none());
     }
+
+    fn units_for_all_places(one_of: &[Vec<u8>], object: &[u8]) -> u64 {
+        let finder = TextFinder::of(one_of).unwrap();
+        let work = WorkMeter::unlimited();
+        let searched = SearchedWork::charging(&work);
+        let mut from = 0;
+        while let Some(at) = finder.next(object, from, &searched).unwrap() {
+            from = at.saturating_add(1);
+        }
+        work.spent()
+    }
+
+    #[test]
+    fn bytes_passed_over_places_tried_and_texts_compared_are_each_charged() {
+        let one = [b"#abcdefghijklmno".to_vec()];
+        let passed_over = units_for_all_places(&one, &b" ".repeat(1 << 20));
+        let tried = units_for_all_places(&one, &b"#".repeat(1 << 14));
+        let compared = units_for_all_places(&one, &b"#abcdefghijklmn#".repeat(1 << 14));
+        let sixteen: Vec<Vec<u8>> = (b'a'..=b'p').map(|last| vec![b'#', last, b'!']).collect();
+        let sixteen_tried = units_for_all_places(&sixteen, &b"#".repeat(1 << 14));
+
+        assert!((1_000..100_000).contains(&passed_over), "{passed_over}");
+        assert!(tried > 3 << 14, "{tried}");
+        assert!(compared > tried.saturating_add(3 << 14), "{compared}");
+        assert!(sixteen_tried > tried.saturating_mul(4), "{sixteen_tried}");
+    }
 }
