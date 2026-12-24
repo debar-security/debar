@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 use cap::Cap;
 use debar_fuzz::partition_tables::{
-    AppleRange, GuidDisk, SECTOR, apple_disk, boot_record, disk_holding, slot,
+    AppleRange, GuidDisk, SECTOR, STATUS_AT, apple_disk, boot_record, disk_holding, slot, write_at,
 };
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
@@ -152,6 +152,30 @@ fn guid_disk(sector_size: usize) -> Vec<u8> {
     .written(&[(at(first), BODY), (at(last).saturating_add(2), BODY)])
 }
 
+fn one_disk_of_every_table() -> Vec<u8> {
+    let mut disk = guid_disk(4096);
+    let map = apple_disk(
+        512,
+        8,
+        &[AppleRange {
+            name: b"one",
+            holds: b"Apple_HFS",
+            first: 40,
+            blocks: 2,
+        }],
+        &[],
+    );
+    let map = map.get(..3 * SECTOR).unwrap_or_default();
+    write_at(&mut disk, 0, map);
+    let record = boot_record(b"", &[slot(0x83, 24, 2), slot(0x05, 32, 4)]);
+    write_at(
+        &mut disk,
+        STATUS_AT,
+        record.get(STATUS_AT..).unwrap_or_default(),
+    );
+    disk
+}
+
 fn disks() -> &'static [Vec<u8>] {
     static DISKS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
     DISKS.get_or_init(|| {
@@ -200,6 +224,7 @@ fn disks() -> &'static [Vec<u8>] {
             chained(0x0f),
             guid_disk(SECTOR),
             guid_disk(4096),
+            one_disk_of_every_table(),
             apple(512, 16),
             apple(2048, 4),
         ]

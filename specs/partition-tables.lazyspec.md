@@ -34,6 +34,9 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - The partitions past the 50th entry, and those after a damaged link.
 - The logical partitions of an extended partition of type `0F` or `85`, and those in the third and fourth entry of a chained record.
 - The partitions of a GPT whose entries are not 128 bytes long, or whose sectors are 8192 bytes long.
+- The partitions of every table an image holds, whatever kind it is taken for: an MBR, both tables of a GPT and an Apple partition map that lie on one disk.
+- The partitions of an MBR read with sectors of 1024, 2048, 4096 and 8192 bytes, where all of them lie in the image.
+- The entries of an Apple partition map that lie behind those its count says.
 - The bytes in no partition: the tables themselves, and the space before, between and behind the partitions, unless they are one byte repeated.
 - A partition's content as a file of its own, so that an archive or a further partition table it starts with is opened.
 

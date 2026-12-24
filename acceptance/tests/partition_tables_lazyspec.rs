@@ -336,6 +336,41 @@ fn partition_listed_fourth_in_a_chained_record() -> Vec<u8> {
     )
 }
 
+fn map_beside_a_boot_record_behind_another_mark() -> Vec<u8> {
+    let mut disk = apple_disk(512, 24, &[listed(b"one", 8, 2)], &[(8, PLAIN), (20, FIRST)]);
+    write_at(&mut disk, 100, b"<html>");
+    let record = boot_record(b"", &[slot(0x83, 20, 2)]);
+    write_at(&mut disk, STATUS_AT, &record[STATUS_AT..]);
+    disk
+}
+
+fn boot_record_beside_guid_tables() -> Vec<u8> {
+    let (guid, start) = guid_disk(512);
+    let mut disk = guid.written(&[(start, PLAIN), (start + 4, PLAIN), (start + 9, FIRST)]);
+    let record = boot_record(
+        b"",
+        &[
+            slot(PROTECTIVE, 1, 33),
+            slot(0x83, u32::try_from(start + 9).unwrap(), 2),
+        ],
+    );
+    write_at(&mut disk, 0, &record);
+    disk
+}
+
+fn map_that_counts_too_few() -> Vec<u8> {
+    let mut disk = apple_disk(
+        512,
+        24,
+        &[listed(b"one", 8, 2), listed(b"two", 12, 3)],
+        &[(8, PLAIN), (12, FIRST)],
+    );
+    for entry in 1..=3 {
+        write_at(&mut disk, entry * SECTOR + 4, &2u32.to_be_bytes());
+    }
+    disk
+}
+
 #[test]
 fn what_the_reference_scanner_passes_over_on_a_disk_image_is_scanned_too() {
     const REQUIREMENT: &str =
@@ -373,6 +408,10 @@ fn what_the_reference_scanner_passes_over_on_a_disk_image_is_scanned_too() {
         disk_listing(plain_partition, &[(2, PLAIN), (6, FIRST)]),
         disk_listing(plain_partition, &[(2, &zip)]),
         disk_listing(&[slot(0x83, 2, 10)], &[(2, &inner)]),
+        disk_listing(&[slot(0x83, 2, 1)], &[(2, PLAIN), (16, FIRST)]),
+        map_beside_a_boot_record_behind_another_mark(),
+        boot_record_beside_guid_tables(),
+        map_that_counts_too_few(),
     ]
     .iter()
     .enumerate()
