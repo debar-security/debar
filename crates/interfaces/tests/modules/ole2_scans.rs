@@ -1,0 +1,88 @@
+use debar_formats::FormatModule;
+use debar_image::{
+    ByteSet, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
+    RecognitionRank, SignatureGroup, TypingRules,
+};
+use debar_scan::{
+    Completion, FormatModules, NotScannedRecords, ScanReport, ScanSettings, ScanTime, Unobserved,
+    scan_with_modules,
+};
+
+const OLE2_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+
+fn image_knowing_ole2_documents() -> Vec<u8> {
+    let mut builder = ImageBuilder::new();
+    builder.set_typing(TypingRules {
+        prefix_length: 1024,
+        recognition_group: None,
+        entries_beyond_the_reference: 0,
+        recognition_beyond_the_reference: None,
+        text_bytes: ByteSet::of(0x09..=u8::MAX),
+        wide_text_retry: None,
+        most_found_at_offsets: 10,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    for kind in [
+        ObjectKind::Ole2,
+        ObjectKind::Text,
+        ObjectKind::Script,
+        ObjectKind::TextUtf8,
+        ObjectKind::TextUtf16LittleEndian,
+        ObjectKind::TextUtf16BigEndian,
+        ObjectKind::BinaryData,
+    ] {
+        builder.describe_object_kind(
+            kind,
+            KindDescription {
+                format_name: "kind".to_owned(),
+                groups: vec![SignatureGroup(0)],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: false,
+            },
+        );
+    }
+    builder.finish().unwrap()
+}
+
+pub fn scanned_by(
+    module: &dyn FormatModule,
+    document: &[u8],
+    longest_scan: Option<ScanTime>,
+) -> ScanReport {
+    scanned_keeping(NotScannedRecords::Kept, module, document, longest_scan)
+}
+
+pub fn scanned_keeping(
+    not_scanned: NotScannedRecords,
+    module: &dyn FormatModule,
+    document: &[u8],
+    longest_scan: Option<ScanTime>,
+) -> ScanReport {
+    let image = image_knowing_ole2_documents();
+    let image = Image::open(&image).unwrap();
+    let mut settings = ScanSettings {
+        not_scanned,
+        ..ScanSettings::default()
+    };
+    settings.limits.longest_scan = longest_scan;
+    let report = scan_with_modules(
+        &image,
+        &document,
+        &settings,
+        FormatModules::new(&[module]),
+        &mut Unobserved,
+    );
+    assert!(
+        !matches!(report.completion, Completion::Incomplete(_)),
+        "{:?}",
+        report.completion
+    );
+    report
+}

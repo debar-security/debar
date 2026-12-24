@@ -6,8 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError, ModuleOutput, Object,
-    PartSource, Stage, StoreError, StoreFault, nothing_left_unopened,
+    AccountsForItself, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError,
+    ModuleOutput, Object, PartSource, Stage, StoreError, StoreFault, nothing_left_unopened,
 };
 use debar_image::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateTrust as RuleTrust,
@@ -66,6 +66,12 @@ impl FormatModule for ListingCertificates {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {

@@ -58,6 +58,14 @@ pub enum HashPurpose {
     WholeObjectTrust,
 }
 
+impl HashPurpose {
+    pub const ALL: [Self; 3] = [
+        Self::WholeObjectDetection,
+        Self::ExecutableSectionDetection,
+        Self::WholeObjectTrust,
+    ];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Category {
     Malware,

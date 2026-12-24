@@ -562,13 +562,22 @@ fn walked(
     work: WorkMeter,
     room: Room,
 ) -> Result<(usize, Vec<Reached>), ModuleError> {
+    walked_holding_history(cabinet, work, room, DEFAULT_DECODER_HISTORY)
+}
+
+fn walked_holding_history(
+    cabinet: Vec<u8>,
+    work: WorkMeter,
+    room: Room,
+    largest_decoder_history: u64,
+) -> Result<(usize, Vec<Reached>), ModuleError> {
     let held = ProducedBytesHeld::default();
-    let mut opening = context_within(&held, room);
+    let mut opening = context_holding_history(&held, room, largest_decoder_history);
     let mut files = CABINET_ARCHIVES.open(Object::held(cabinet, work), &mut opening)?;
     let mut reached = opening.into_refusals();
     let mut parts = 0usize;
     loop {
-        let mut walking = context_within(&held, room);
+        let mut walking = context_holding_history(&held, room, largest_decoder_history);
         let output = files.next(&mut walking);
         reached.extend(walking.into_refusals());
         match output? {
@@ -919,14 +928,8 @@ fn an_mszip_stored_run_missing_its_last_bytes_is_handed_on_and_named_as_damage()
     Ok(())
 }
 
-const QUANTUM_WINDOW_OF_1_MIB: u16 = 0x1402;
-
-fn quantum_member_at(offset: u32, length: u32) -> Built {
-    one_folder_cabinet(
-        QUANTUM_WINDOW_OF_1_MIB,
-        &stored_blocks(1),
-        &[Member { offset, length }],
-    )
+fn mszip_member_at(offset: u32, length: u32) -> Built {
+    one_folder_cabinet(MSZIP, &stored_blocks(1), &[Member { offset, length }])
 }
 
 #[test]
@@ -937,24 +940,26 @@ fn a_file_crossing_the_largest_file_end_is_named_as_damage_whatever_else_stops_i
     let last_byte = LARGEST_FILE_END
         .checked_sub(1)
         .ok_or("the largest file end has no last byte")?;
-    let (_, crossing) = walked(
-        quantum_member_at(last_byte, 2)?,
+    let (_, crossing) = walked_holding_history(
+        mszip_member_at(last_byte, 2)?,
         WorkMeter::unlimited(),
         UNBOUNDED,
+        0,
     )?;
-    let (_, within) = walked(
-        quantum_member_at(last_byte, 1)?,
+    let (_, within) = walked_holding_history(
+        mszip_member_at(last_byte, 1)?,
         WorkMeter::unlimited(),
         UNBOUNDED,
+        0,
     )?;
 
     assert!(
-        crossing.contains(&Reached::Silently(Limit::UndecodedCompression))
+        crossing.contains(&Reached::Silently(Limit::LargestDecoderHistory))
             && crossing.contains(&Reached::Silently(Limit::DamagedStructure)),
         "a file crossing the largest file end reached {crossing:?}"
     );
     assert!(
-        within.contains(&Reached::Silently(Limit::UndecodedCompression))
+        within.contains(&Reached::Silently(Limit::LargestDecoderHistory))
             && !within.contains(&Reached::Silently(Limit::DamagedStructure)),
         "a file ending at the largest file end reached {within:?}"
     );

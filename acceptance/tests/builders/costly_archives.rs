@@ -2,6 +2,7 @@ use acceptance::cabinet::{
     BLOCK_BYTES, Compression, File, Folder, LARGEST_PACKED_BLOCK_BYTES, cabinet_listing,
 };
 use acceptance::lzx_compression::LzxBlocks;
+use acceptance::quantum_compression::{QUANTUM_WINDOW_BITS, QuantumMatches};
 
 use super::rar_archive::{Entry, Format, rar_archive};
 use super::{rar3_compression, rar5_compression, rar20_compression};
@@ -31,6 +32,10 @@ const LARGER_DICTIONARY_SHIFT: u64 = 8;
 const MAIN_SYMBOLS_OF_RAR3: usize = 299;
 const LONGEST_RAR_CODE_BITS: u8 = 15;
 
+const QUANTUM_CONTENT: usize = 256 * 1024;
+const WORDS_REPEATED: usize = 64;
+const WORD_BYTES: usize = 3;
+
 fn noise(length: usize) -> Vec<u8> {
     (0..length)
         .map(|at| u8::try_from(at.wrapping_mul(2_654_435_761) >> 13 & 0xff).unwrap())
@@ -53,6 +58,30 @@ fn last_byte_of(compression: Compression, contents: &[u8]) -> Vec<u8> {
 
 pub fn cabinet_of_the_last_byte_of_mszip_content() -> Vec<u8> {
     last_byte_of(Compression::Mszip, &noise(DECODED_BLOCKS * BLOCK_BYTES))
+}
+
+fn quantum() -> Compression {
+    Compression::quantum(*QUANTUM_WINDOW_BITS.end(), QuantumMatches::WithinTheWindow)
+}
+
+pub fn cabinet_of_the_last_byte_of_quantum_literals() -> Vec<u8> {
+    last_byte_of(quantum(), &noise(QUANTUM_CONTENT))
+}
+
+pub fn cabinet_of_the_last_byte_of_short_quantum_matches() -> Vec<u8> {
+    let words = noise(WORDS_REPEATED * WORD_BYTES);
+    let contents: Vec<u8> = noise(QUANTUM_CONTENT / WORD_BYTES)
+        .into_iter()
+        .flat_map(|chosen| {
+            let start = usize::from(chosen) % WORDS_REPEATED * WORD_BYTES;
+            words[start..start + WORD_BYTES].to_vec()
+        })
+        .collect();
+    last_byte_of(quantum(), &contents)
+}
+
+pub fn cabinet_of_the_last_byte_of_long_quantum_matches() -> Vec<u8> {
+    last_byte_of(quantum(), &vec![b'A'; 8 * QUANTUM_CONTENT])
 }
 
 pub fn cabinet_of_the_last_byte_of_lzx_content() -> Vec<u8> {

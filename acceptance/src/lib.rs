@@ -24,6 +24,8 @@ pub mod ole2_document;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+pub mod quantum_compression;
 pub mod read_ahead_memory;
 mod repeated_strings;
 pub mod root_trusted_executable;
@@ -598,6 +600,19 @@ pub struct NativeScan {
     pub result: Value,
 }
 
+pub fn debar_scan_under_massif(image: &Path, profile: &Path) -> Outcome<Command> {
+    let mut massif = Command::new("valgrind");
+    massif
+        .arg("--tool=massif")
+        .arg(format!("--massif-out-file={}", profile.display()))
+        .arg(&release_binaries()?.debar)
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg(UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE);
+    Ok(massif)
+}
+
 pub fn native_scan_under_massif(
     image: &Path,
     settings: &[String],
@@ -605,14 +620,7 @@ pub fn native_scan_under_massif(
     into: &Path,
 ) -> Outcome<NativeScan> {
     let profile = into.join("massif.out");
-    let output = Command::new("valgrind")
-        .arg("--tool=massif")
-        .arg(format!("--massif-out-file={}", profile.display()))
-        .arg(&release_binaries()?.debar)
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .arg(UNCONFINED_UNDER_AN_INSTRUMENTING_MACHINE)
+    let output = debar_scan_under_massif(image, &profile)?
         .args(settings)
         .arg(input)
         .output()?;
@@ -729,7 +737,7 @@ pub fn completed(seen: &[Value]) -> Outcome<()> {
     }
 }
 
-fn peak_heap_of(profile: &Path) -> Outcome<u64> {
+pub fn peak_heap_of(profile: &Path) -> Outcome<u64> {
     let text = fs::read_to_string(profile)?;
     let mut peak = None;
     let mut useful = 0u64;

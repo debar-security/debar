@@ -4,6 +4,7 @@ use std::rc::Rc;
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::{DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
@@ -22,8 +23,8 @@ use crate::ole2::project_text_reading::{
     LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
 };
 use crate::ole2::sectors::Sectors;
-use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
-use crate::ole2::zlib_stream::{HeldAtTheDamage, inflate};
+use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
+use crate::ole2::zlib_stream::{HeldAtTheDamage, InflatedStream, inflate};
 use crate::pulled::{Reading, pull_into};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
@@ -51,6 +52,8 @@ pub fn inflated_stream<'o>(
     else {
         return Ok(());
     };
+    let owed = context.content_owed();
+    let lies = stream.where_it_lies();
     let Some(compressed) = Object::regenerable(Box::new(stream), context.work(), reading_charged)
         .onward_from(COMPRESSED_STREAM_MARK_AT)
     else {
@@ -62,7 +65,11 @@ pub fn inflated_stream<'o>(
         (largest, left) => largest.or(left),
     };
     let mut production = context.produce()?;
-    let (inflation, extent) = inflate(&compressed, cut, held_at_the_damage, production.as_mut())?;
+    let InflatedStream {
+        inflation,
+        extent,
+        read,
+    } = inflate(&compressed, cut, held_at_the_damage, production.as_mut())?;
     if let Extent::Cut {
         dropped_bytes_end_at,
     } = extent
@@ -73,8 +80,19 @@ pub fn inflated_stream<'o>(
             Limit::LargestFile
         });
     }
-    if inflation.left_something_once_its_damage_is_named(FoundBy::TheReference, context) {
-        pending.push_back(child(PartBytes::Kept(production.finished())));
+    match inflation.left_something_or_named_its_damage(FoundBy::TheReference, context) {
+        Ok(()) => pending.push_back(owed.handed_on_as(part_found_by(
+            FoundBy::TheReference,
+            PartBytes::Decoded {
+                kept: production.finished(),
+                from: lies.map_or(ReadFrom::BytesOtherPartsHold, |lies| {
+                    let read = COMPRESSED_STREAM_MARK_AT.saturating_add(read);
+                    ReadFrom::TheObject(Box::new(lies.up_to(read)))
+                }),
+                ended: inflation.end(),
+            },
+        ))),
+        Err(named) => named.settles(owed),
     }
     Ok(())
 }
@@ -95,7 +113,8 @@ pub fn file_of_the_package<'o>(
         context.reached_silently(Limit::DamagedStructure);
     }
     if let Some(bytes) = file.bytes {
-        pending.push_back(child(PartBytes::Regenerable(Box::new(bytes))));
+        let file = InsideAStream::of_a_stream_handed_on(bytes, context.accounts());
+        pending.push_back(child(PartBytes::Regenerable(Box::new(file))));
     }
     Ok(())
 }
@@ -108,6 +127,8 @@ pub fn project_text_of<'o>(
     pending: &mut VecDeque<ModuleOutput<'o>>,
 ) -> Result<(), ModuleError> {
     let mut written = None;
+    let mut owed_for_the_text = None;
+    let mut in_an_unread_codepage = false;
     let mut length = 0u64;
     for directory in directories {
         let Some(directory) = ChainedStream::measured(Rc::clone(sectors), *directory)? else {
@@ -119,7 +140,17 @@ pub fn project_text_of<'o>(
         }
         let records = match records_of_a_project(directory, context)? {
             ProjectRecords::Read(records) => records,
-            ProjectRecords::NotAProject => continue,
+            ProjectRecords::NotAProject => {
+                context
+                    .content_owed()
+                    .was_never_of_this_format("a dir stream that is no compressed container");
+                continue;
+            }
+            ProjectRecords::LeftOutUnder(limit) => {
+                let owed = context.content_owed();
+                context.left_out_under(limit).settles(owed);
+                continue;
+            }
             ProjectRecords::Unread(unread) => {
                 name_an_unread_project(unread, context, pending);
                 continue;
@@ -133,26 +164,37 @@ pub fn project_text_of<'o>(
         );
         match every_source_noted(&records.bytes, &mut sources, beside_them) {
             Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                context.reached_silently(limit);
+                let owed = context.content_owed();
+                context.left_out_under(limit).settles(owed);
                 continue;
             }
             noted => noted?,
         }
         name_what_is_left_out(sources.left_out(), context);
+        in_an_unread_codepage |= sources.left_out().not_read_right.in_an_unread_codepage;
         let production = match &mut written {
             Some(production) => production,
             None => written.insert(context.produce()?),
         };
+        owed_for_the_text.get_or_insert_with(|| context.content_owed());
         let mut reading = ProjectTextReading::new(&records.bytes, &sources);
         let most_written = context.most_written_before_admission();
         let pulled = pull_into(&mut reading, production.as_mut(), most_written)?;
         length = length.saturating_add(pulled.length);
     }
-    if let Some(production) = written
-        && context.admit_a_view(length).is_ok()
-    {
-        pending.push_back(matched_as_a_script(PartBytes::Kept(production.finished())));
+    let Some((production, owed)) = written.zip(owed_for_the_text) else {
+        return Ok(());
+    };
+    if let Err(limit) = context.admit_a_view(length) {
+        context.left_out_under(limit).settles(owed);
+        return Ok(());
     }
+    let text = matched_as_a_script(production.finished());
+    pending.push_back(if in_an_unread_codepage {
+        ModuleOutput::Part(text)
+    } else {
+        owed.handed_on_as(text)
+    });
     Ok(())
 }
 
@@ -182,6 +224,9 @@ fn name_what_is_left_out(left_out: LeftOutOfTheText, context: &mut ModuleContext
             context.reached_silently(limit);
         }
     }
+    if left_out.not_read_right.copied_from_before_its_start && context.records_wanted() {
+        context.reached_silently(Limit::DamagedStructure);
+    }
 }
 
 fn name_an_unread_project(
@@ -189,11 +234,14 @@ fn name_an_unread_project(
     context: &mut ModuleContext,
     pending: &mut VecDeque<ModuleOutput<'_>>,
 ) {
+    let owed = context.content_owed();
     match unread {
-        ProjectUnread::Damaged => context.reached_silently(Limit::DamagedStructure),
+        ProjectUnread::Damaged => context
+            .left_out_under(Limit::DamagedStructure)
+            .settles(owed),
         ProjectUnread::WithoutUnicodeModuleNames => {
             if context.records_wanted() || context.facts_wanted() {
-                pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                pending.push_back(owed.named_by(Fact::Unsupported(
                     Unsupported::VbaProjectWithoutUnicodeModuleNames,
                 )));
             }
@@ -209,6 +257,7 @@ struct HeldRecords {
 enum ProjectRecords {
     Read(HeldRecords),
     NotAProject,
+    LeftOutUnder(Limit),
     Unread(ProjectUnread),
 }
 
@@ -231,7 +280,7 @@ fn records_of_a_project(
     })? {
         Records::Written(bytes) => bytes,
         Records::Unreadable => return Ok(damaged),
-        Records::LeftOutUnder(_) => return Ok(ProjectRecords::NotAProject),
+        Records::LeftOutUnder(limit) => return Ok(ProjectRecords::LeftOutUnder(limit)),
     };
     let mut text = ProjectText::of(&bytes);
     loop {
@@ -259,21 +308,23 @@ pub fn listing_and_pictures_of<'o>(
             return Ok(());
         }
         Listing::PastALimit => {}
-        Listing::Whole(bytes) => pending.push_back(matched_as_a_script(bytes)),
+        Listing::Whole(listing) => {
+            pending.push_back(ModuleOutput::Part(matched_as_a_script(listing)));
+        }
     }
     drawing_group_pictures(workbook, context, pending)
 }
 
-enum Listing<'o> {
-    Whole(PartBytes<'o>),
+enum Listing {
+    Whole(Rc<dyn ObjectBytes>),
     PastALimit,
     Damaged,
 }
 
-fn listing<'o>(
+fn listing(
     workbook: &ChainedStream<'_>,
     context: &mut ModuleContext,
-) -> Result<Listing<'o>, ModuleError> {
+) -> Result<Listing, ModuleError> {
     let mut lines = MacroSheetListing::new(workbook, context.work());
     let mut production = context.produce()?;
     let pulled = pull_into(
@@ -284,48 +335,60 @@ fn listing<'o>(
     let listing = match pulled.ending {
         ListingEnd::Damaged => Listing::Damaged,
         ListingEnd::Whole if context.admit_a_view(pulled.length).is_err() => Listing::PastALimit,
-        ListingEnd::Whole => return Ok(Listing::Whole(PartBytes::Kept(production.finished()))),
+        ListingEnd::Whole => return Ok(Listing::Whole(production.finished())),
     };
     released_unfinished(production);
     Ok(listing)
 }
 
 pub const fn child(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
-    child_found_by(FoundBy::TheReference, bytes)
+    ModuleOutput::Part(part_found_by(FoundBy::TheReference, bytes))
 }
 
-pub const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
-    ModuleOutput::Part(Part {
+const fn part_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {
+    Part {
         bytes,
         role: PartRole::Child {
             kind: None,
             found_by,
         },
-    })
+    }
 }
 
-const fn matched_as_a_script(bytes: PartBytes<'_>) -> ModuleOutput<'_> {
-    ModuleOutput::Part(Part {
-        bytes,
+fn matched_as_a_script<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Decoded {
+            kept: text,
+            from: ReadFrom::BytesOtherPartsHold,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        },
         role: PartRole::View {
             matched_as: ObjectKind::Script,
         },
-    })
+    }
 }
 
 pub fn found_by_debar_alone(output: ModuleOutput<'_>) -> ModuleOutput<'_> {
     match output {
-        ModuleOutput::Part(Part { bytes, role }) => ModuleOutput::Part(Part {
-            bytes,
-            role: PartRole::Child {
-                kind: match role {
-                    PartRole::Child { kind, .. } => kind,
-                    PartRole::View { matched_as } => Some(matched_as),
-                    PartRole::NormalisedChild => None,
-                },
-                found_by: FoundBy::DebarAlone,
-            },
-        }),
+        ModuleOutput::Part(part) => ModuleOutput::Part(as_extra_content(part)),
+        ModuleOutput::Settling {
+            owed,
+            settlement: Settlement::Part(part),
+        } => owed.handed_on_as(as_extra_content(part)),
         output => output,
+    }
+}
+
+fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
+    Part {
+        bytes,
+        role: PartRole::Child {
+            kind: match role {
+                PartRole::Child { kind, .. } => kind,
+                PartRole::View { matched_as } => Some(matched_as),
+                PartRole::NormalisedChild => None,
+            },
+            found_by: FoundBy::DebarAlone,
+        },
     }
 }
