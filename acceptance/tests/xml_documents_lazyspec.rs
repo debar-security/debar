@@ -183,8 +183,8 @@ fn filling() -> String {
 
 #[test]
 fn the_files_a_word_or_excel_2003_xml_document_holds_are_scanned_as_objects_of_their_own() {
-    const REQUIREMENT: &str = "The Files A Word Or Excel 2003 XML Document Holds Are Scanned As \
-                               Objects Of Their Own";
+    const REQUIREMENT: &str =
+        "The Files A Word Or Excel 2003 XML Document Holds Are Scanned As Objects Of Their Own";
     let (directory, compiled) = databases("xml-office", &[]);
     for language in [Language::Word, Language::Excel] {
         let document = language.document_holding(&[FIRST, HOLDING, SECOND]);
