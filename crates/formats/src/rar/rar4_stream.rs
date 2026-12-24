@@ -47,6 +47,9 @@ impl Rar4Stream {
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
         packed.charge_decoded(usize::try_from(larger.size()).unwrap_or(usize::MAX))?;
+        packed.charge_decoded_byte_by_byte(
+            usize::try_from(self.window.size()).unwrap_or(usize::MAX),
+        )?;
         self.window = self.window.grown_into(larger, self.position);
         Ok(())
     }
@@ -63,7 +66,7 @@ impl Rar4Stream {
         distance: u32,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
-        packed.charge_decoded(usize::try_from(length).unwrap_or(usize::MAX))?;
+        packed.charge_decoded_byte_by_byte(usize::try_from(length).unwrap_or(usize::MAX))?;
         let mask = self.window.mask();
         for _ in 0..length {
             let from = self.position.wrapping_sub(u64::from(distance)) & mask;

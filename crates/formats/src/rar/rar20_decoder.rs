@@ -2,8 +2,7 @@ use debar_platform::input::ObjectBytes;
 
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
-use crate::rar::rar_codes::RarCode;
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar3_decoder::{
     LENGTH_BASES, LENGTH_EXTRA_BITS, SHORT_DISTANCE_BASES, SHORT_DISTANCE_EXTRA_BITS,
     distance_slots,
@@ -30,6 +29,7 @@ const BYTES_LEFT_FOR_THE_LAST_TABLES: u64 = 5;
 const WEIGHTS: usize = 5;
 const PAST_DELTAS: usize = 4;
 const ERROR_SUMS: usize = 11;
+const BYTES_PREDICTING_AN_AUDIO_BYTE_COSTS: usize = 3;
 const LOWEST_WEIGHT: i32 = -16;
 const HIGHEST_WEIGHT: i32 = 16;
 const BYTES_BETWEEN_WEIGHT_CHOICES: u32 = 32;
@@ -138,12 +138,17 @@ impl Rar20State {
             if symbol == AUDIO_TABLE_HEADER_SYMBOL {
                 return self.tables_read(bits, packed);
             }
+            packed.charge_decoded_byte_by_byte(BYTES_PREDICTING_AN_AUDIO_BYTE_COSTS)?;
             let byte = self.audio_byte(u8::try_from(symbol).unwrap_or(0));
             lz.put(byte);
             *decoded = decoded.saturating_add(1);
             return Ok(Rar20Step::Going);
         }
-        let symbol = decoded_by(bits, &self.codes_in_force(packed)?.lz.main)?;
+        let symbol = self
+            .codes_in_force(packed)?
+            .lz
+            .main
+            .read_from(bits, packed)?;
         if symbol < LITERALS {
             lz.put(u8::try_from(symbol).unwrap_or(0));
             *decoded = decoded.saturating_add(1);
@@ -156,7 +161,11 @@ impl Rar20State {
                 let back =
                     usize::from(old.saturating_sub(FIRST_OLD_DISTANCE_SYMBOL)).saturating_add(1);
                 let distance = lz.back_in_the_ring(back);
-                let slot = decoded_by(bits, &self.codes_in_force(packed)?.lz.length)?;
+                let slot = self
+                    .codes_in_force(packed)?
+                    .lz
+                    .length
+                    .read_from(bits, packed)?;
                 let length = longer_from(
                     SHORTEST_REPEAT.wrapping_add(slot_value(bits, slot)?),
                     distance,
@@ -174,8 +183,12 @@ impl Rar20State {
             slot => {
                 let length = SHORTEST_MATCH
                     .wrapping_add(slot_value(bits, slot.saturating_sub(FIRST_MATCH_SYMBOL))?);
-                let distance_slot =
-                    usize::from(decoded_by(bits, &self.codes_in_force(packed)?.lz.distance)?);
+                let distance_slot = usize::from(
+                    self.codes_in_force(packed)?
+                        .lz
+                        .distance
+                        .read_from(bits, packed)?,
+                );
                 let (base, extra_bits) = self
                     .distance_slots
                     .get(distance_slot)
@@ -204,7 +217,11 @@ impl Rar20State {
         let header_follows = if self.audio {
             self.audio_symbol(bits, packed)? == AUDIO_TABLE_HEADER_SYMBOL
         } else {
-            decoded_by(bits, &self.codes_in_force(packed)?.lz.main)? == TABLE_HEADER_SYMBOL
+            self.codes_in_force(packed)?
+                .lz
+                .main
+                .read_from(bits, packed)?
+                == TABLE_HEADER_SYMBOL
         };
         if header_follows {
             return self.tables_read(bits, packed);
@@ -230,7 +247,7 @@ impl Rar20State {
         let Some(code) = codes.audio.get(channel) else {
             return Ok(AUDIO_TABLE_HEADER_SYMBOL);
         };
-        decoded_by(bits, code)
+        Ok(code.read_from(bits, packed)?)
     }
 
     fn audio_byte(&mut self, delta: u8) -> u8 {
@@ -327,12 +344,6 @@ fn longer_from(length: u32, distance: u32, thresholds: &[u32]) -> u32 {
         .iter()
         .filter(|threshold| distance >= **threshold)
         .fold(length, |length, _| length.saturating_add(1))
-}
-
-fn decoded_by(bits: &mut PackedBits<'_>, code: &RarCode) -> Result<u16, ModuleError> {
-    let decoded = code.decoded(bits.peek(PEEKED_BITS)?);
-    bits.skip(decoded.bits);
-    Ok(decoded.symbol)
 }
 
 fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {

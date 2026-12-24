@@ -156,10 +156,12 @@ pub fn produced(
         listed_check,
     } = file;
     let digested = proof_is_wanted(found_by, context) || context.records_wanted();
+    let work = packed.work();
     let mut check = listed_check
         .filter(|listed| context.records_wanted() || matches!(listed, ListedCheck::Crc32(_)))
         .filter(|_| digested)
-        .map(CheckBeingMade::against);
+        .map(|listed| CheckBeingMade::against(listed, &work))
+        .transpose()?;
     let room = most_kept.unwrap_or(u64::MAX);
     let mut production = match found_by {
         FoundBy::TheReference => context.produce()?,
@@ -167,7 +169,6 @@ pub fn produced(
     };
     let mut produced = 0u64;
     let mut refused_by_the_store = None;
-    let work = packed.work();
     let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
         if let Some(check) = &mut check {
             check.take(bytes, &work)?;

@@ -2,8 +2,7 @@ use crate::decoder_history::{DecoderHistory, DecoderMemory};
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
-use crate::rar::rar_codes::RarCode;
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar3_filter_records::{FilterPrograms, RecordRead};
 use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld};
@@ -14,6 +13,9 @@ use crate::rar::rar15_decoder::Rar15State;
 use crate::rar::rar20_decoder::{Rar20State, Rar20Step};
 
 const LITERALS: u16 = 256;
+const BYTES_A_FILTER_COSTS: usize = 20;
+const BYTES_A_PPMD_SYMBOL_COSTS: usize = 3;
+const BYTES_A_RAR15_STEP_COSTS: usize = 5;
 const END_OF_BLOCK_SYMBOL: u16 = 256;
 const FILTER_SYMBOL: u16 = 257;
 const REPEAT_LAST_SYMBOL: u16 = 258;
@@ -204,7 +206,7 @@ impl Rar3Decoder {
                     return Ok(EntryEnd::DataEnded);
                 }
                 self.released_when_due(output)?;
-                packed.charge_decoded(1)?;
+                packed.charge_decoded_byte_by_byte(BYTES_A_RAR15_STEP_COSTS)?;
                 decoded = decoded.saturating_add(rar15.step(&mut self.lz, bits, packed)?);
             }
             Ok::<_, ModuleError>(EntryEnd::Ended)
@@ -241,7 +243,6 @@ impl Rar3Decoder {
                 break EntryEnd::DataEnded;
             }
             self.released_when_due(output)?;
-            packed.charge_decoded(1)?;
             if self.rar20.step(&mut self.lz, bits, packed, &mut decoded)? == Rar20Step::TablesFailed
             {
                 break EntryEnd::Damaged;
@@ -361,11 +362,11 @@ impl Rar3Decoder {
         packed: &Object<'_>,
         ppmd: &mut Ppmd<'_>,
     ) -> Result<Step, ModuleError> {
+        packed.charge_decoded_byte_by_byte(BYTES_A_PPMD_SYMBOL_COSTS)?;
         let Some(symbol) = ppmd.model.symbol(&mut self.coder, bits, packed)? else {
             return self.ppmd_failed(packed, ppmd);
         };
         if symbol != self.escape {
-            packed.charge_decoded(1)?;
             self.put(symbol);
             return Ok(Step::Going);
         }
@@ -402,7 +403,6 @@ impl Rar3Decoder {
                 Ok(Step::Going)
             }
             _ => {
-                packed.charge_decoded(1)?;
                 self.put(self.escape);
                 Ok(Step::Going)
             }
@@ -447,9 +447,8 @@ impl Rar3Decoder {
         packed: &Object<'_>,
         ppmd: &mut Ppmd<'_>,
     ) -> Result<Step, ModuleError> {
-        let symbol = decoded(bits, &self.tables.main)?;
+        let symbol = self.tables.main.read_from(bits, packed)?;
         if symbol < LITERALS {
-            packed.charge_decoded(1)?;
             self.put(u8::try_from(symbol).unwrap_or(0));
             return Ok(Step::Going);
         }
@@ -471,7 +470,7 @@ impl Rar3Decoder {
                 if let Some(moved) = self.lz.old_distances.get_mut(..=index) {
                     moved.rotate_right(1);
                 }
-                let slot = decoded(bits, &self.tables.length)?;
+                let slot = self.tables.length.read_from(bits, packed)?;
                 let length = SHORTEST_REPEAT.wrapping_add(slot_value(bits, slot)?);
                 self.lz.last_length = length;
                 (length, distance)
@@ -488,7 +487,7 @@ impl Rar3Decoder {
             slot => {
                 let mut length = SHORTEST_MATCH
                     .wrapping_add(slot_value(bits, slot.saturating_sub(FIRST_MATCH_SYMBOL))?);
-                let distance = self.distance(bits)?;
+                let distance = self.distance(bits, packed)?;
                 for longer_from in LONGER_FROM_DISTANCES {
                     if distance >= longer_from {
                         length = length.saturating_add(1);
@@ -519,8 +518,12 @@ impl Rar3Decoder {
         }
     }
 
-    fn distance(&mut self, bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
-        let slot = usize::from(decoded(bits, &self.tables.distance)?);
+    fn distance(
+        &mut self,
+        bits: &mut PackedBits<'_>,
+        packed: &Object<'_>,
+    ) -> Result<u32, ModuleError> {
+        let slot = usize::from(self.tables.distance.read_from(bits, packed)?);
         let (base, extra_bits) = self.distance_slots.get(slot).copied().unwrap_or((0, 0));
         let extra = if slot <= LAST_PLAIN_DISTANCE_SLOT {
             bits.bits(extra_bits)?
@@ -529,17 +532,21 @@ impl Rar3Decoder {
                 .bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))?
                 .checked_shl(LOW_DISTANCE_BITS)
                 .unwrap_or(0);
-            high.wrapping_add(self.low_distance(bits)?)
+            high.wrapping_add(self.low_distance(bits, packed)?)
         };
         Ok(1u32.wrapping_add(base).wrapping_add(extra))
     }
 
-    fn low_distance(&mut self, bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
+    fn low_distance(
+        &mut self,
+        bits: &mut PackedBits<'_>,
+        packed: &Object<'_>,
+    ) -> Result<u32, ModuleError> {
         if self.low_distance_repeats > 0 {
             self.low_distance_repeats = self.low_distance_repeats.saturating_sub(1);
             return Ok(self.previous_low_distance);
         }
-        let low = decoded(bits, &self.tables.low_distance)?;
+        let low = self.tables.low_distance.read_from(bits, packed)?;
         if low == LOW_DISTANCE_REPEATED {
             self.low_distance_repeats = LOW_DISTANCE_REPEATS;
             return Ok(self.previous_low_distance);
@@ -624,7 +631,7 @@ fn record_bytes(
         return Ok(RecordBytes::Empty);
     }
     let length = usize::try_from(length).unwrap_or(0);
-    packed.charge_decoded(length)?;
+    packed.charge_decoded_byte_by_byte(length.saturating_add(BYTES_A_FILTER_COSTS))?;
     let mut record = Vec::with_capacity(length);
     for _ in 0..length {
         let Some(byte) = next()? else {
@@ -633,12 +640,6 @@ fn record_bytes(
         record.push(byte);
     }
     Ok(RecordBytes::Read(record))
-}
-
-fn decoded(bits: &mut PackedBits<'_>, code: &RarCode) -> Result<u16, ModuleError> {
-    let decoded = code.decoded(bits.peek(PEEKED_BITS)?);
-    bits.skip(decoded.bits);
-    Ok(decoded.symbol)
 }
 
 fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {

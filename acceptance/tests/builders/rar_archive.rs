@@ -694,6 +694,8 @@ pub enum Checksum {
     Stored,
     Absent,
     Blake2sp([u8; 32]),
+    Blake2spBesideAnotherCrc([u8; 32]),
+    HashOfAnotherType,
 }
 
 #[derive(Debug, Clone)]
@@ -942,7 +944,12 @@ fn rar5_extra_record(kind: u64, data: &[u8]) -> Vec<u8> {
 }
 
 fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
-    let mut file_flags = if entry.checksum == Checksum::Stored {
+    let listed_crc = match entry.checksum {
+        Checksum::Stored => Some(crc32(&entry.data)),
+        Checksum::Blake2spBesideAnotherCrc(_) => Some(!crc32(&entry.data)),
+        Checksum::Absent | Checksum::Blake2sp(_) | Checksum::HashOfAnotherType => None,
+    };
+    let mut file_flags = if listed_crc.is_some() {
         RAR5_CRC_PRESENT
     } else {
         0
@@ -960,8 +967,8 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         entry.declared()
     }));
     fields.extend(vint(0x20));
-    if entry.checksum == Checksum::Stored {
-        fields.extend(crc32(&entry.data).to_le_bytes());
+    if let Some(crc) = listed_crc {
+        fields.extend(crc.to_le_bytes());
     }
     let method = if entry.compressed { entry.method } else { 0 };
     fields.extend(vint(entry.compression_information | (method << 7)));
@@ -980,8 +987,15 @@ fn rar5_record(kind: u64, entry: &Entry) -> Vec<u8> {
         record.extend([0x22; 16]);
         extra.extend(rar5_extra_record(RAR5_ENCRYPTION_RECORD, &record));
     }
-    if let Checksum::Blake2sp(digest) = entry.checksum {
-        let mut record = vint(RAR5_BLAKE2SP);
+    let hash = match entry.checksum {
+        Checksum::Stored | Checksum::Absent => None,
+        Checksum::Blake2sp(digest) | Checksum::Blake2spBesideAnotherCrc(digest) => {
+            Some((RAR5_BLAKE2SP, digest))
+        }
+        Checksum::HashOfAnotherType => Some((RAR5_BLAKE2SP + 1, [0; 32])),
+    };
+    if let Some((kind, digest)) = hash {
+        let mut record = vint(kind);
         record.extend(digest);
         extra.extend(rar5_extra_record(RAR5_HASH_RECORD, &record));
     }

@@ -246,7 +246,7 @@ impl AdaptiveList {
     }
 
     fn rescaled(&mut self, packed: &Object<'_>) -> Result<(), ModuleError> {
-        packed.charge_decoded(RESCALE_STEPS)?;
+        packed.charge_decoded_byte_by_byte(RESCALE_STEPS)?;
         for (place, entry) in self.entries.iter_mut().enumerate() {
             let count =
                 HIGHEST_RESCALED_COUNT.saturating_sub(place >> PLACES_PER_RESCALED_COUNT_SHIFT);

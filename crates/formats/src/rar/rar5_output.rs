@@ -346,7 +346,7 @@ impl<'s> EntryOutput<'s> {
 
     fn charge_a_walk_over(&self, filters: usize) -> Result<(), ModuleError> {
         self.work.charge_bytes_within_the_budget(
-            ByteWork::Decoded,
+            ByteWork::DecodedByteByByte,
             u64::try_from(filters).unwrap_or(u64::MAX),
         )?;
         Ok(())
@@ -409,7 +409,7 @@ impl<'s> EntryOutput<'s> {
             FilteredBlock::Transformed(_) if !self.declared.filtered_blocks_written() => {}
             FilteredBlock::Transformed(kind) => {
                 self.work
-                    .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
+                    .charge_bytes_within_the_budget(ByteWork::DecodedByteByByte, length)?;
                 let first = at.position_of(start);
                 let source =
                     |offset_in_the_block: u64| window.byte(first.wrapping_add(offset_in_the_block));

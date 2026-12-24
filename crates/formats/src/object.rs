@@ -171,6 +171,13 @@ impl<'o> Object<'o> {
         )
     }
 
+    pub fn charge_decoded_byte_by_byte(&self, decoded: usize) -> Result<(), InputError> {
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::DecodedByteByByte,
+            u64::try_from(decoded).unwrap_or(u64::MAX),
+        )
+    }
+
     pub fn count_decoded_after_the_budget(&self, decoded: usize) {
         self.work.charge_bytes(
             ByteWork::Decoded,

@@ -154,18 +154,21 @@ impl Rar3ArchiveDecoder {
                     return Ok(DecodedComment::left_out_under(limits));
                 }
             };
-        let mut check = wanted.listed_check.map(CheckBeingMade::against);
         let mut text = CommentTextOfAStream::new(wanted.characters);
         let mut extent = ContentExtent::new();
         let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
+        let mut check = wanted
+            .listed_check
+            .map(|listed| CheckBeingMade::against(listed, &work))
+            .transpose()?;
         let last_write_only = matches!(kept, CommentKept::LastWrite);
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
             if let Some(check) = &mut check {
                 check.take(bytes, &work)?;
             }
             if !last_write_only {
-                text.take(bytes);
+                text.take(bytes, &work)?;
             }
             extent.take(bytes);
             whole.take(bytes)
@@ -181,7 +184,7 @@ impl Rar3ArchiveDecoder {
         let text = match ending.last_write.bytes {
             Some(last) => {
                 let mut text = CommentTextOfAStream::new(wanted.characters);
-                text.take(&last);
+                text.take(&last, &work)?;
                 Some(text.text())
             }
             None => Some(text.text()),

@@ -12,7 +12,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FormatModules, Limits, Matching, ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, ExtraContentLimits, Facts, FormatModules, Limits, Matching, ScanSettings,
+    ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -208,6 +209,10 @@ fn fuzzed(input: &[u8]) {
         largest_file: Some(FILE_SIZE_STEP.saturating_mul(u64::from(file_steps) + 1)),
         largest_scan: Some(SCAN_SIZE_STEP.saturating_mul(u64::from(scan_steps) + 1)),
         most_files: Some(most_files),
+        extra_content: ExtraContentLimits {
+            most_files: u64::from(files >> 6),
+            ..ExtraContentLimits::default()
+        },
         deepest_level: deepest_level(u32::from(flags >> 3) % 8),
         ..Limits::default()
     };
