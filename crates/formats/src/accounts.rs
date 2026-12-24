@@ -186,8 +186,7 @@ impl ContentOwed {
     }
 
     #[must_use]
-    pub fn named_by<'o>(mut self, fact: Fact) -> ModuleOutput<'o> {
-        self.lies_at = None;
+    pub fn named_by<'o>(self, fact: Fact) -> ModuleOutput<'o> {
         self.settled_with(Settlement::Fact(fact))
     }
 

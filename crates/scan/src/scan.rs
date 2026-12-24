@@ -6,10 +6,11 @@ use debar_formats::{
     PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, ProgramBounds, ProgramHost,
     ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
     ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
-    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
-    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    TakenByTheScan, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
+    file_system_volume, fingerprint_picture, holds_an_mbr_partition_table, links_in,
+    program_executable_facts, recognised_picture, run_program_charged,
+    starts_with_an_arj_main_header,
 };
 use debar_image::{
     EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
@@ -408,6 +409,7 @@ enum Child {
     Trusted,
     Refused(Limit),
     Queued,
+    LeftOutOfTheQueue,
     FailedOnItsOwn,
     Aborted,
 }
@@ -470,10 +472,20 @@ enum TableExamination {
 }
 
 impl Child {
-    const fn is_scanned_or_waits_to_be(self) -> bool {
+    const fn is_scanned_or_answered_for_by_the_queue(self) -> bool {
         match self {
-            Self::Scanned | Self::Trusted | Self::Queued => true,
+            Self::Scanned | Self::Trusted | Self::Queued | Self::LeftOutOfTheQueue => true,
             Self::Refused(_) | Self::FailedOnItsOwn | Self::Aborted => false,
+        }
+    }
+
+    const fn taken_by_the_scan(self) -> Option<TakenByTheScan> {
+        match self {
+            Self::Scanned | Self::Trusted => Some(TakenByTheScan::Scanned),
+            Self::Queued => Some(TakenByTheScan::WaitsAsExtraContent),
+            Self::Refused(_) | Self::LeftOutOfTheQueue | Self::FailedOnItsOwn | Self::Aborted => {
+                None
+            }
         }
     }
 
@@ -483,7 +495,7 @@ impl Child {
             Self::Trusted if object.trusted => Some(PartOutcome::TrustedWithItsObject),
             Self::Trusted => Some(PartOutcome::TrustedAlone),
             Self::Refused(limit) => Some(PartOutcome::Refused(limit)),
-            Self::Queued => Some(PartOutcome::Queued),
+            Self::Queued | Self::LeftOutOfTheQueue => Some(PartOutcome::Queued),
             Self::FailedOnItsOwn => Some(PartOutcome::FailedOnItsOwn),
             Self::Aborted => None,
         }
@@ -798,6 +810,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::Trusted
             | Child::Refused(_)
             | Child::Queued
+            | Child::LeftOutOfTheQueue
             | Child::FailedOnItsOwn => Flow::Continue,
         })
     }
@@ -975,8 +988,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     bytes,
                     held,
                 } = child;
-                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held)?;
-                Ok(Child::Queued)
+                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held)
             }
         }
     }
@@ -987,22 +999,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
-    ) -> Result<(), ScanFailure> {
+    ) -> Result<Child, ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
-            return Ok(());
+            return Ok(Child::Queued);
         }
         let parent = self.current().id;
         if let Some(limit) = self.no_place_in_the_queue() {
             self.left_out_of_the_queue(limit, parent);
-            return Ok(());
+            return Ok(Child::LeftOutOfTheQueue);
         }
         let work = self.work_beyond_the_reference();
         match self.trusted_above_without_charge_to_required_content(&work) {
             Ok(false) => {}
-            Ok(true) => return Ok(()),
+            Ok(true) => return Ok(Child::Queued),
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
-                return Ok(());
+                return Ok(Child::LeftOutOfTheQueue);
             }
         }
         let held_while_it_waits = match bytes {
@@ -1019,7 +1031,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             HeldWhileItWaits::Held { bytes, room } => (bytes, Some(room)),
             HeldWhileItWaits::LeftOut(limit) => {
                 self.left_out_of_the_queue(limit, parent);
-                return Ok(());
+                return Ok(Child::LeftOutOfTheQueue);
             }
         };
         drop(held);
@@ -1032,7 +1044,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
-        Ok(())
+        Ok(Child::Queued)
     }
 
     fn no_place_in_the_queue(&self) -> Option<Limit> {
@@ -1358,15 +1370,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
                 Settlement::Part(part) => {
+                    let is_an_object_of_its_own = matches!(part.role, PartRole::Child { .. });
                     let child = self.part_of_a_module_scanned(part, run)?;
-                    if child.is_scanned_or_waits_to_be()
+                    if child.is_scanned_or_answered_for_by_the_queue()
                         && let Some(place) = owed.settled_by_a_part_the_scan_took()
+                        && is_an_object_of_its_own
+                        && let Some(taken) = child.taken_by_the_scan()
                     {
                         run.handed_on
                             .get_or_insert_with(|| {
                                 PlacesHandedOn::within(&self.regenerated_reading)
                             })
-                            .note(place, self.ledger.work());
+                            .note(place, taken, self.ledger.work());
                     }
                     flow_after_a_part(child)
                 }
@@ -1429,7 +1444,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.part_scanned_or_contained(part)?
         };
         run.last_part = child.of_part_in(self.current());
-        if !child.is_scanned_or_waits_to_be() {
+        if !child.is_scanned_or_answered_for_by_the_queue() {
             self.the_module_named_what_it_left_out();
         }
         Ok(child)
@@ -2093,7 +2108,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let child = self.part_scanned(part);
         let last_part = self.last_part_scanned.take();
         let child = child?;
-        if child.is_scanned_or_waits_to_be()
+        if child.is_scanned_or_answered_for_by_the_queue()
             && let Some(account) = &mut self.current_mut().account
         {
             account.add(in_the_account, &its_own_windows);
@@ -2111,6 +2126,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     Child::Trusted
                     | Child::Refused(_)
                     | Child::Queued
+                    | Child::LeftOutOfTheQueue
                     | Child::FailedOnItsOwn
                     | Child::Aborted => Ok(()),
                 });
@@ -2247,8 +2263,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            self.left_waiting(Arrival::Part, kind, bytes, None)?;
-            return Ok(Child::Queued);
+            return self.left_waiting(Arrival::Part, kind, bytes, None);
         }
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
             return Ok(refused);
@@ -3399,6 +3414,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | Child::Trusted
             | Child::Refused(_)
             | Child::Queued
+            | Child::LeftOutOfTheQueue
             | Child::FailedOnItsOwn => Flow::Continue,
         })
     }
@@ -3442,9 +3458,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             held: None,
         };
         let outcome = self.found_child(found_by, child)?;
-        if kind == FOUND_AS_ONE_MEMBER
-            && matches!(outcome, Child::Scanned | Child::Trusted | Child::Queued)
-        {
+        if kind == FOUND_AS_ONE_MEMBER && outcome.is_scanned_or_answered_for_by_the_queue() {
             self.note_a_member_scanned_where_it_starts(find.starts_at);
         }
         Ok(outcome)
@@ -3792,7 +3806,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 LogicalEvent::IfIconsMatch { .. } => Child::Scanned,
             };
             match child {
-                Child::Scanned | Child::Trusted | Child::Queued | Child::FailedOnItsOwn => {}
+                Child::Scanned
+                | Child::Trusted
+                | Child::Queued
+                | Child::LeftOutOfTheQueue
+                | Child::FailedOnItsOwn => {}
                 Child::Aborted => return Ok(PassEnd::Aborted),
                 Child::Refused(_) => a_rescan_was_refused = true,
             }
@@ -4960,6 +4978,7 @@ const fn flow_after_a_part(child: Child) -> Flow {
         Child::Scanned
         | Child::Trusted
         | Child::Queued
+        | Child::LeftOutOfTheQueue
         | Child::Refused(_)
         | Child::FailedOnItsOwn => Flow::Continue,
     }

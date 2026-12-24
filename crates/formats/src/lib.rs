@@ -123,7 +123,7 @@ pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
-pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn};
+pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 
 pub use auxiliary_content::AuxiliaryContentKept;

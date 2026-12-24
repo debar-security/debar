@@ -1,5 +1,6 @@
 use std::rc::{Rc, Weak};
 
+use debar_image::FoundBy;
 use debar_matching::{ByteWork, ChargedObjectBytes, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -261,12 +262,16 @@ impl<'o> Object<'o> {
             .push(places.of_a_run_that_ended());
     }
 
-    pub fn was_handed_on(&self, place: &PlaceOfAPart) -> Result<bool, InputError> {
+    pub fn was_handed_on(
+        &self,
+        place: &PlaceOfAPart,
+        found_by: FoundBy,
+    ) -> Result<bool, InputError> {
         let Some(told) = &self.told_to_its_runs else {
             return Ok(false);
         };
         for run in &told.handed_on_by_earlier_runs {
-            if run.hold(place, &self.work)? {
+            if run.spare_handing_on(place, found_by, &self.work)? {
                 return Ok(true);
             }
         }
