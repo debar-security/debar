@@ -261,6 +261,43 @@ impl DecodingWork {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzfseWork {
+    Stream,
+    Fill,
+    BlockHeader,
+    Weights { weights: usize },
+    WeightsUnpacked { weights: usize },
+    States { states: usize },
+    Literals { literals: usize },
+    Commands { commands: u32 },
+}
+
+impl LzfseWork {
+    fn instructions(self) -> u64 {
+        match self {
+            Self::Stream => INSTRUCTIONS_FOR_AN_LZFSE_STREAM,
+            Self::Fill => INSTRUCTIONS_FOR_AN_LZFSE_FILL,
+            Self::BlockHeader => INSTRUCTIONS_FOR_AN_LZFSE_BLOCK_HEADER,
+            Self::Weights { weights } => {
+                as_count(weights).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT)
+            }
+            Self::WeightsUnpacked { weights } => {
+                as_count(weights).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT_UNPACKED)
+            }
+            Self::States { states } => {
+                as_count(states).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_STATE)
+            }
+            Self::Literals { literals } => {
+                as_count(literals).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_LITERAL)
+            }
+            Self::Commands { commands } => {
+                u64::from(commands).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_COMMAND)
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupWork {
     InflatedBlock,
     DeflateBlock,
@@ -314,24 +351,7 @@ pub enum SetupWork {
     LzmaModel {
         literal_coders: u64,
     },
-    LzfseStream,
-    LzfseFill,
-    LzfseBlockHeader,
-    LzfseWeights {
-        weights: usize,
-    },
-    LzfseWeightsUnpacked {
-        weights: usize,
-    },
-    LzfseStates {
-        states: usize,
-    },
-    LzfseLiterals {
-        literals: usize,
-    },
-    LzfseCommands {
-        commands: u32,
-    },
+    Lzfse(LzfseWork),
     PictureFingerprint(PictureCounts),
     CipherKeyed,
     Ciphered {
@@ -528,24 +548,7 @@ impl SetupWork {
             Self::LzmaModel { literal_coders } => literal_coders
                 .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                 .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
-            Self::LzfseStream => INSTRUCTIONS_FOR_AN_LZFSE_STREAM,
-            Self::LzfseFill => INSTRUCTIONS_FOR_AN_LZFSE_FILL,
-            Self::LzfseBlockHeader => INSTRUCTIONS_FOR_AN_LZFSE_BLOCK_HEADER,
-            Self::LzfseWeights { weights } => {
-                as_count(weights).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT)
-            }
-            Self::LzfseWeightsUnpacked { weights } => {
-                as_count(weights).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_WEIGHT_UNPACKED)
-            }
-            Self::LzfseStates { states } => {
-                as_count(states).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_STATE)
-            }
-            Self::LzfseLiterals { literals } => {
-                as_count(literals).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_LITERAL)
-            }
-            Self::LzfseCommands { commands } => {
-                u64::from(commands).saturating_mul(INSTRUCTIONS_FOR_AN_LZFSE_COMMAND)
-            }
+            Self::Lzfse(lzfse) => lzfse.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),

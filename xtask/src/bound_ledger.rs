@@ -174,13 +174,6 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/formats/src/apple_disk_image/property_list.rs",
-        name: "MOST_ATTRIBUTES_COMPARED",
-        basis: Basis::Security {
-            risk: "each attribute of an element is compared with those before it, so a setting would let one tag of a scanned file spend work that grows with the square of its length; past it a repeated attribute is not noticed and the list is read on",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/apple_disk_image/property_list.rs",
         name: "MOST_PREFIXES_KEPT",
         basis: Basis::Security {
             risk: "each element's prefix is looked for among those declared, so a setting would let a scanned file set the work of every tag in it; while so many are declared every prefix counts as declared, so no element is passed over",
