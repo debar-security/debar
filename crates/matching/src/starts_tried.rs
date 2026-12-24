@@ -42,8 +42,7 @@ impl<'a> StartsTried<'a> {
             return Ok(FirstMatch::NoneBefore(from));
         };
         let mut from = from;
-        allowance.goes_on_after(searched.charged_parts());
-        allowance.reach(from);
+        allowance.goes_on_at(from, searched.charged_parts());
         while !allowance.is_spent() {
             let Some(start) = self.next_start(may_start, from, searched)? else {
                 return Ok(FirstMatch::Known(None));

@@ -109,6 +109,11 @@ impl<'a> Shortcuts<'a> {
         self.for_the_text.went_without_for(parts);
     }
 
+    fn a_byte_without_costs(&mut self, parts: u64) {
+        self.for_starts.a_byte_without_costs(parts);
+        self.for_the_text.a_byte_without_costs(parts);
+    }
+
     fn parts_left(&self) -> u64 {
         self.for_starts
             .parts_left()
@@ -158,15 +163,19 @@ impl<'s, 'a, 'w> ObjectWithShortcuts<'s, 'a, 'w> {
         }
     }
 
-    fn tell_the_shortcuts_what_was_spent(&mut self) {
+    fn tell_the_shortcuts_what_was_spent(&mut self) -> u64 {
         let charged = self.searched.charged_parts();
         let parts = charged.saturating_sub(self.parts_told);
         self.shortcuts.went_without_for(parts);
         self.parts_told = charged;
+        parts
     }
 
-    fn goes_on_at(&mut self, at: usize) -> ControlFlow<()> {
-        self.tell_the_shortcuts_what_was_spent();
+    fn goes_on_at(&mut self, at: usize, bytes_searched: usize) -> ControlFlow<()> {
+        let parts = self.tell_the_shortcuts_what_was_spent();
+        let bytes = u64::try_from(bytes_searched).unwrap_or(u64::MAX);
+        self.shortcuts
+            .a_byte_without_costs(parts.checked_div(bytes).unwrap_or(0));
         if self.shortcuts.parts_left() < self.parts_to_go_on_with {
             return ControlFlow::Continue(());
         }
@@ -174,6 +183,9 @@ impl<'s, 'a, 'w> ObjectWithShortcuts<'s, 'a, 'w> {
         let ended = self.shortcuts.first_match_from(self.from, self.searched);
         self.parts_told = self.searched.charged_parts();
         if let Ok(FirstMatch::NoneBefore(start)) = ended {
+            if start > self.from {
+                self.parts_to_go_on_with = self.shortcuts.parts_at_first;
+            }
             self.from = self.from.max(start);
             if start <= at {
                 return ControlFlow::Continue(());
@@ -209,7 +221,7 @@ impl SearchedBytes for ObjectWithShortcuts<'_, '_, '_> {
                 break;
             }
             at = at.saturating_add(bytes.len());
-            if self.goes_on_at(at).is_break() {
+            if self.goes_on_at(at, bytes.len()).is_break() {
                 break;
             }
         }

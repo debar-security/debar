@@ -60,8 +60,7 @@ impl<'a> StartsBeforeText<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        allowance.goes_on_after(searched.charged_parts());
-        allowance.reach(from);
+        allowance.goes_on_at(from, searched.charged_parts());
         self.cache.search_begun();
         self.gave_up = allowance.is_spent() || self.cache.gave_up();
         if self.gave_up {
