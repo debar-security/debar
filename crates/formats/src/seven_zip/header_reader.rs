@@ -1,3 +1,5 @@
+use crate::seven_zip::listed::{Listed, NotTaken};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
     Damaged,
@@ -23,16 +25,18 @@ pub struct HeaderReader<'h> {
     left_to_hold: u64,
     padding: Option<u8>,
     beside_the_list: BesideTheList,
+    not_taken: NotTaken,
 }
 
 impl<'h> HeaderReader<'h> {
-    pub const fn new(bytes: &'h [u8], allowance: u64) -> Self {
+    pub fn new(bytes: &'h [u8], allowance: u64) -> Self {
         Self {
             bytes,
             allowance,
             left_to_hold: allowance,
             padding: None,
             beside_the_list: BesideTheList::Padding,
+            not_taken: NotTaken::default(),
         }
     }
 
@@ -147,7 +151,14 @@ impl<'h> HeaderReader<'h> {
 
     pub fn ended(mut self) -> BesideTheList {
         self.holds_beside_the_list(self.bytes);
+        if !self.not_taken.is_nothing() {
+            self.holds_content_beside_the_list();
+        }
         self.beside_the_list
+    }
+
+    pub fn listed<T>(&self, entries: Vec<T>) -> Listed<T> {
+        self.not_taken.listed(entries)
     }
 
     pub fn internal(&mut self) -> Result<(), Unread> {
@@ -282,12 +293,6 @@ pub struct Checks {
 }
 
 impl Checks {
-    pub fn up_to(&self) -> u32 {
-        self.defined
-            .last()
-            .map_or(0, |(index, _)| index.saturating_add(1))
-    }
-
     pub fn of(&self, index: u32) -> Option<u32> {
         self.defined
             .binary_search_by_key(&index, |(at, _)| *at)

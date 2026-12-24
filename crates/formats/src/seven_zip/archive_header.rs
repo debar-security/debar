@@ -3,6 +3,7 @@ use crate::seven_zip::folder_on_demand::held_for_each_folder_member;
 use crate::seven_zip::header_reader::{
     Bits, Checks, HeaderReader, Unread, beyond_the_flags, beyond_the_values_of_each_file,
 };
+use crate::seven_zip::listed::Listed;
 use crate::seven_zip::methods::method_of;
 
 const END: u64 = 0x00;
@@ -59,13 +60,14 @@ impl GivenOnce {
 #[derive(Debug, Default)]
 pub struct StreamsInfo {
     pub data_offset: u64,
+    pub bytes_of_all_packs: u64,
     pub pack_sizes: Option<Vec<u64>>,
     pub folders: Vec<Folder>,
     pub unpack_streams: Option<UnpackStreams>,
 }
 
 impl StreamsInfo {
-    pub fn held_by_folders(&self) -> u64 {
+    fn held_by_folders(&self) -> u64 {
         self.folders
             .iter()
             .map(|folder| u64::from(folder.unpack_stream_count))
@@ -126,6 +128,8 @@ pub struct ArchiveHeader {
     pub files: FilesInfo,
 }
 
+pub type StreamsOfFolders = Listed<()>;
+
 pub enum FirstProperty {
     Header,
     EncodedHeader,
@@ -140,29 +144,30 @@ pub fn first_property(reader: &mut HeaderReader<'_>) -> Result<FirstProperty, Un
     })
 }
 
-pub fn archive_header(reader: &mut HeaderReader<'_>) -> Result<ArchiveHeader, Unread> {
+pub fn archive_header(
+    reader: &mut HeaderReader<'_>,
+) -> Result<(ArchiveHeader, StreamsOfFolders), Unread> {
     let mut property = reader.number()?;
     if property == ARCHIVE_PROPERTIES {
         archive_properties(reader)?;
         property = reader.number()?;
     }
     let mut streams = StreamsInfo::default();
+    let mut of_folders = reader.listed(Vec::new());
     if property == MAIN_STREAMS_INFO {
-        streams = streams_info(reader)?;
+        (streams, of_folders) = streams_info(reader)?;
         property = reader.number()?;
     }
     if property == END {
-        return Ok(ArchiveHeader {
-            streams,
-            files: FilesInfo::default(),
-        });
+        let files = FilesInfo::default();
+        return Ok((ArchiveHeader { streams, files }, of_folders));
     }
     if property != FILES_INFO {
         return Err(Unread::Damaged);
     }
     let files = files_info(reader)?;
     reader.taken_if_next(END);
-    Ok(ArchiveHeader { streams, files })
+    Ok((ArchiveHeader { streams, files }, of_folders))
 }
 
 fn archive_properties(reader: &mut HeaderReader<'_>) -> Result<(), Unread> {
@@ -187,9 +192,11 @@ fn awaited(reader: &mut HeaderReader<'_>, wanted: u64) -> Result<(), Unread> {
     }
 }
 
-pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Unread> {
+pub fn streams_info(
+    reader: &mut HeaderReader<'_>,
+) -> Result<(StreamsInfo, StreamsOfFolders), Unread> {
     let mut streams = StreamsInfo::default();
-    let mut packs_checked = 0u32;
+    let mut packs: Option<PackInfo> = None;
     let mut given = GivenOnce::default();
     loop {
         let property = reader.number()?;
@@ -197,22 +204,13 @@ pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Unread
             given.is_given(property, reader);
         }
         match property {
-            END => {
-                let packs_of_folders: usize = streams
-                    .folders
-                    .iter()
-                    .map(|folder| folder.pack_streams.len())
-                    .sum();
-                if usize::try_from(packs_checked).is_ok_and(|checked| checked > packs_of_folders) {
-                    reader.holds_content_beside_the_list();
-                }
-                return Ok(streams);
-            }
-            PACK_INFO if streams.pack_sizes.as_ref().is_none_or(Vec::is_empty) => {
-                let packs = pack_info(reader)?;
-                streams.data_offset = packs.offset;
-                streams.pack_sizes = Some(packs.sizes);
-                packs_checked = packs.checked_up_to;
+            END => break,
+            PACK_INFO
+                if packs
+                    .as_ref()
+                    .is_none_or(|packs| packs.sizes.still_listed().is_empty()) =>
+            {
+                packs = Some(pack_info(reader)?);
             }
             UNPACK_INFO if streams.folders.is_empty() => streams.folders = unpack_info(reader)?,
             SUBSTREAMS_INFO if streams.unpack_streams.as_ref().is_none_or(|s| s.count == 0) => {
@@ -221,12 +219,42 @@ pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Unread
             _ => return Err(Unread::Damaged),
         }
     }
+    if let Some(packs) = packs {
+        streams.take_the_packs(packs);
+    }
+    if streams.folders.iter().any(Folder::sizes_contradict) {
+        reader.holds_content_beside_the_list();
+    }
+    let held = usize::try_from(streams.held_by_folders()).map_err(|_| Unread::Damaged)?;
+    let of_folders = reader.listed(vec![(); held]);
+    Ok((streams, of_folders))
+}
+
+impl StreamsInfo {
+    fn take_the_packs(&mut self, mut packs: PackInfo) {
+        self.data_offset = packs.offset;
+        self.bytes_of_all_packs = packs
+            .sizes
+            .still_listed()
+            .iter()
+            .fold(0, |all, size| all.saturating_add(*size));
+        let mut taken = Vec::new();
+        let of_folders = self.folders.iter().flat_map(|folder| &folder.pack_streams);
+        for (index, _) in (0u32..).zip(of_folders) {
+            let Some(size) = packs.sizes.taken() else {
+                break;
+            };
+            taken.push(size);
+            packs.digests.taken_if(|(of, _)| *of == index);
+        }
+        self.pack_sizes = Some(taken);
+    }
 }
 
 struct PackInfo {
     offset: u64,
-    sizes: Vec<u64>,
-    checked_up_to: u32,
+    sizes: Listed<u64>,
+    digests: Listed<(u32, u32)>,
 }
 
 fn pack_info(reader: &mut HeaderReader<'_>) -> Result<PackInfo, Unread> {
@@ -240,19 +268,19 @@ fn pack_info(reader: &mut HeaderReader<'_>) -> Result<PackInfo, Unread> {
         sizes.push(size);
     }
     let mut given = GivenOnce::default();
-    let mut checked_up_to = 0;
+    let mut digests = Vec::new();
     loop {
         match reader.number()? {
             END => {
                 return Ok(PackInfo {
                     offset,
-                    sizes,
-                    checked_up_to,
+                    sizes: reader.listed(sizes),
+                    digests: reader.listed(digests),
                 });
             }
             CHECK => {
                 given.is_given(CHECK, reader);
-                checked_up_to = reader.checks(count)?.up_to();
+                digests = reader.checks(count)?.defined;
             }
             property => reader.property_beside_the_list(property)?,
         }

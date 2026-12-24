@@ -20,7 +20,6 @@ use seven_zip_archive::{
 };
 
 const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
-const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
 const CONTENTS: &[u8] = b"the contents of the one file this archive lists";
 const HIDDEN: &[u8] = b"content that is no part of the file list";
 const START_HEADER_BYTES: usize = 32;
@@ -212,7 +211,7 @@ fn bytes_after_the_end_of_the_header_that_unpacks_another_are_named() {
     let beside = BesideThePackedHeader::AnotherStream(HIDDEN.to_vec());
     let archive = archive.with_an_encoded_header_beside(Method::Lzma, beside);
     let archive = seven_zip_archive(&archive).unwrap().bytes;
-    assert_eq!(named_in(&archive), [BYTES_IN_USE]);
+    assert_eq!(named_in(&archive), [NOT_HANDED_ON]);
 }
 
 #[test]
@@ -664,21 +663,49 @@ fn a_section_given_again_is_named_however_little_it_lists() {
 }
 
 #[test]
-fn a_check_of_a_packed_stream_no_folder_reads_is_named() {
+fn a_packed_stream_no_folder_has_is_named_with_its_check_and_without() {
     let once = header_of(COPY, Place::AfterTheEnd, b"");
     let after_the_pack_sizes = &once[7..];
-    let two_packs = [1, 4, 6, 0, 2, 9, byte(CONTENTS.len()), 0];
-    let unchecked = [&two_packs[..], after_the_pack_sizes].concat();
-    assert_nothing_is_named(&unchecked, "a packed stream of no bytes");
-    let checked = [
-        &two_packs[..],
-        &[CHECK, 1],
-        &crc32(CONTENTS).to_le_bytes(),
-        b"kept",
-        after_the_pack_sizes,
-    ]
-    .concat();
-    assert_named(&checked, "a check beyond the folders' packed streams");
+    let of_the_folder = [&[CHECK, 1][..], &crc32(CONTENTS).to_le_bytes()].concat();
+    let one_pack = [1, 4, 6, 0, 1, 9, byte(CONTENTS.len())];
+    let checked = [&one_pack, &of_the_folder[..], after_the_pack_sizes].concat();
+    assert_nothing_is_named(&checked, "a check of the folder's packed stream");
+    for size in [0, 5] {
+        let two_packs = [1, 4, 6, 0, 2, 9, byte(CONTENTS.len()), size];
+        let unchecked = [&two_packs[..], after_the_pack_sizes].concat();
+        let checked = [
+            &two_packs,
+            &of_the_folder[..],
+            b"kept",
+            after_the_pack_sizes,
+        ]
+        .concat();
+        for header in [unchecked, checked] {
+            let [_, packed] = archives_with(&header);
+            assert_eq!(named_in(&packed), [NOT_HANDED_ON], "{size} bytes");
+        }
+    }
+}
+
+#[test]
+fn a_size_before_a_branch_filter_that_is_not_the_folders_is_named() {
+    const X86_FILTER: &[u8] = &[4, 3, 3, 1, 3];
+    let filtered = [&[2][..], COPY_CODER, X86_FILTER, &[1, 0]].concat();
+    let length = byte(CONTENTS.len());
+    let sizes_of_one = [0x0c, length, 0, 8];
+    for (first, named) in [(length, false), (length - 1, true), (0x7f, true)] {
+        let header = header_of(&filtered, Place::AfterTheEnd, b"");
+        let at = header
+            .windows(sizes_of_one.len())
+            .position(|bytes| bytes == sizes_of_one)
+            .unwrap();
+        let header = [&header[..=at], &[first], &header[at + 1..]].concat();
+        if named {
+            assert_named(&header, "a size the folder contradicts");
+        } else {
+            assert_nothing_is_named(&header, "a size of the folder's");
+        }
+    }
 }
 
 #[test]

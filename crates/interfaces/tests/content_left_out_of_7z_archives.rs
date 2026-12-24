@@ -235,12 +235,18 @@ fn one_byte_of_a_folder_no_file_lists_is_named() {
 fn what_an_encoded_header_calls_its_own_and_does_not_decode_from_is_named() {
     let another = bytes_of(&two_files(Method::Lzma));
     for method in [Method::Lzma, Method::LzmaEndingInAMarker, Method::Lzma2] {
-        for beside in [
-            BesideThePackedHeader::AnotherStream(another.clone()),
-            BesideThePackedHeader::MoreOfItsStream(another.clone()),
+        for (beside, named) in [
+            (
+                BesideThePackedHeader::AnotherStream(another.clone()),
+                NOT_HANDED_ON,
+            ),
+            (
+                BesideThePackedHeader::MoreOfItsStream(another.clone()),
+                BYTES_IN_USE,
+            ),
         ] {
             let archive = two_files(Method::Lzma).with_an_encoded_header_beside(method, beside);
-            assert_eq!(named_in(&bytes_of(&archive)), [BYTES_IN_USE], "{method:?}");
+            assert_eq!(named_in(&bytes_of(&archive)), [named], "{method:?}");
         }
         let whole = two_files(Method::Lzma).with_an_encoded_header(method);
         assert_eq!(named_in(&bytes_of(&whole)), Vec::<String>::new());

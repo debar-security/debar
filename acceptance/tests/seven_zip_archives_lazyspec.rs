@@ -2234,7 +2234,7 @@ fn archives_holding_bytes_no_file_was_read_from() -> Outcome<Vec<(String, Vec<u8
                     Method::Lzma,
                     BesideThePackedHeader::AnotherStream(left.clone()),
                 ),
-                BYTES_IN_USE,
+                NOT_HANDED_ON,
             ),
         ] {
             archives.push((

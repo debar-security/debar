@@ -156,8 +156,8 @@ pub fn opened(
         Ok(FirstProperty::Other) | Err(Unread::Damaged) => return Ok(damaged),
         Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
     }
-    let header = match archive_header(&mut reader) {
-        Ok(header) => header,
+    let (header, mut streams_of_folders) = match archive_header(&mut reader) {
+        Ok(read) => read,
         Err(Unread::Damaged) => return Ok(damaged),
         Err(Unread::BeyondTheAllowance) => return Ok(Opened::HeaderBeyondTheDecoderLimit),
     };
@@ -169,12 +169,10 @@ pub fn opened(
         return Ok(Opened::HeaderBeyondTheDecoderLimit);
     };
     archive.charge_decoded(usize::try_from(header.files.count).unwrap_or(usize::MAX))?;
-    let Ok(streams_taken) = Walk::streams_taken_by_every_file(&header) else {
+    if Walk::take_every_file(&header, &mut streams_of_folders).is_err() {
         return Ok(damaged);
-    };
-    if header.streams.held_by_folders() > u64::from(streams_taken)
-        || beside_the_packed_streams == BesideTheList::Content
-    {
+    }
+    if beside_the_packed_streams == BesideTheList::Content {
         reader.holds_content_beside_the_list();
     }
     let data_start = header.streams.data_offset.wrapping_add(START_HEADER_BYTES);
@@ -192,11 +190,8 @@ pub fn opened(
 impl ArchiveHeader {
     fn packs_reach_past(&self, header_at: u64) -> bool {
         let data_start = self.streams.data_offset.wrapping_add(START_HEADER_BYTES);
-        self.streams
-            .pack_sizes
-            .iter()
-            .flatten()
-            .try_fold(data_start, |end, size| end.checked_add(*size))
+        data_start
+            .checked_add(self.streams.bytes_of_all_packs)
             .is_none_or(|end| end > header_at || data_start < START_HEADER_BYTES)
     }
 }
@@ -304,16 +299,13 @@ fn encoded_header(
 ) -> Result<Decoded, InputError> {
     let largest_history = decoder_memory.room_left();
     let damaged = Decoded::Refused(Opened::Damaged { at: 0 });
-    let streams = match streams_info(&mut reader) {
-        Ok(streams) => streams,
+    let (streams, mut streams_of_folders) = match streams_info(&mut reader) {
+        Ok(read) => read,
         Err(Unread::Damaged) => return Ok(damaged),
         Err(Unread::BeyondTheAllowance) => {
             return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
         }
     };
-    if streams.held_by_folders() > 1 {
-        reader.holds_content_beside_the_list();
-    }
     let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {
         return Ok(damaged);
     };
@@ -358,6 +350,7 @@ fn encoded_header(
     if folder.check.is_some_and(|check| crc32(&decoded) != check) {
         return Ok(damaged);
     }
+    streams_of_folders.taken();
     Ok(Decoded::Header {
         bytes: decoded,
         ended_short: bytes.ended_short(),

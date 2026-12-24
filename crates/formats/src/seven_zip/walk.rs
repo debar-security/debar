@@ -1,4 +1,4 @@
-use crate::seven_zip::archive_header::ArchiveHeader;
+use crate::seven_zip::archive_header::{ArchiveHeader, StreamsOfFolders};
 use crate::seven_zip::header_reader::{Bits, Unread};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,10 +59,17 @@ pub struct Walk {
 }
 
 impl Walk {
-    pub fn streams_taken_by_every_file(header: &ArchiveHeader) -> Result<u32, Unread> {
+    pub fn take_every_file(
+        header: &ArchiveHeader,
+        streams_of_folders: &mut StreamsOfFolders,
+    ) -> Result<(), Unread> {
         let mut walk = Self::default();
-        while walk.next_file(header)?.is_some() {}
-        Ok(walk.stream_index)
+        while let Some(file) = walk.next_file(header)? {
+            if matches!(file.content, Content::Stream { .. }) {
+                streams_of_folders.taken();
+            }
+        }
+        Ok(())
     }
 
     pub fn next_file(&mut self, header: &ArchiveHeader) -> Result<Option<FileRecord>, Unread> {

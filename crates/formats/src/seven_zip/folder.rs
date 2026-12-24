@@ -118,6 +118,14 @@ impl Folder {
             .unwrap_or(0)
     }
 
+    pub fn sizes_contradict(&self) -> bool {
+        matches!(self.decoding(), Decoding::Decoded(_))
+            && self
+                .unpack_sizes
+                .iter()
+                .any(|size| *size != self.unpack_size())
+    }
+
     pub fn decoding(&self) -> Decoding {
         let Some(first) = self.coders.first() else {
             return Decoding::Fails;
