@@ -59,7 +59,17 @@ pub(crate) enum Naming {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwnBytesPass {
     NotRun,
+    NotRunForThisKind,
     Finished,
+}
+
+impl OwnBytesPass {
+    pub(crate) const fn is_over(self) -> bool {
+        match self {
+            Self::NotRun => false,
+            Self::NotRunForThisKind | Self::Finished => true,
+        }
+    }
 }
 
 pub(crate) struct Layer<'o> {

@@ -408,7 +408,7 @@ enum PassEnd {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LastPopped {
     NotScanned,
-    MatchedOrTrusted,
+    ScannedOrTrusted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -824,7 +824,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn note_scanned_by_itself(&mut self, read_from: Option<PlaceOfAPart>) {
         if let Some(place) = read_from
-            && self.last_popped == LastPopped::MatchedOrTrusted
+            && self.last_popped == LastPopped::ScannedOrTrusted
         {
             self.readings_of_other_parts.scanned_by_itself(place);
         }
@@ -972,11 +972,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.alerts_held_until_the_next_pass.release(popped.id);
         }
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
-        let matched = popped
+        self.last_popped = if popped
             .as_ref()
-            .is_some_and(|popped| popped.own_bytes_pass == OwnBytesPass::Finished);
-        self.last_popped = if trusted || matched {
-            LastPopped::MatchedOrTrusted
+            .is_some_and(|popped| popped.trusted || popped.own_bytes_pass.is_over())
+        {
+            LastPopped::ScannedOrTrusted
         } else {
             LastPopped::NotScanned
         };
@@ -3189,6 +3189,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             recognising_types,
         } = self.description(kind)?.own_bytes
         else {
+            self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
             return Ok(OwnBytesPassed::Finished {
                 matched_groups: MatchedGroups::default(),
                 waiting: FindsWaitingForTheParts {
