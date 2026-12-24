@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T23:02:01Z",
+ "generatedAt": "2026-12-24T23:36:41Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -261,7 +261,7 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -284,7 +284,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -391,9 +391,9 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -613,7 +613,7 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -634,7 +634,7 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -655,9 +655,9 @@
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
-       "ci": "pass",
+       "ci": "none",
        "review": "none",
        "harness": "pending"
       }
@@ -707,7 +707,7 @@
       "title": "Open HFS+ volumes in disk images",
       "url": "https://github.com/debar-security/debar/pull/926",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -728,7 +728,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -759,7 +759,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1069,7 +1069,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1465,8 +1465,8 @@
    "counts": {
     "open": 34,
     "closed14d": 18,
-    "active": 11,
-    "waiting": 6
+    "active": 12,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -1563,9 +1563,9 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1584,7 +1584,7 @@
       "title": "Match text and web pages of any size limits.file-size admits through every view",
       "url": "https://github.com/debar-security/debar/pull/800",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pass",
@@ -1605,9 +1605,9 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1677,7 +1677,7 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2059,10 +2059,10 @@
      "number": 887,
      "title": "Name what a RAR archive holds unscanned, and scan all of its comments",
      "url": "https://github.com/debar-security/debar/pull/887",
-     "draft": false,
-     "conflicts": true,
+     "draft": true,
+     "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -2072,7 +2072,7 @@
      "title": "Name what a ZIP archive holds unscanned, and archives found and not opened",
      "url": "https://github.com/debar-security/debar/pull/909",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -2440,7 +2440,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -3040,7 +3040,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -3059,7 +3059,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -3213,7 +3213,7 @@
      "title": "Name settings for what they bound, and the limits in results after them",
      "url": "https://github.com/debar-security/debar/pull/829",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pass",
       "review": "pending",
@@ -3249,9 +3249,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "bbc6a344030a62acc90606e5c30c056a8e3303b0",
-     "committedAt": "2026-12-23T23:53:55Z",
-     "commitsBehindMain": 1,
+     "sha": "435e7bc7f0c55e3a8c7ac38cc5cca0e6f21246c3",
+     "committedAt": "2026-12-24T23:00:56Z",
+     "commitsBehindMain": 0,
      "mainHead": "435e7bc7f0c55e3a8c7ac38cc5cca0e6f21246c3"
     },
     "checks": {
@@ -3340,7 +3340,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
