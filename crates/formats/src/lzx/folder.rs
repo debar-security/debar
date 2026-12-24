@@ -127,14 +127,16 @@ impl<'o, S: StartsAnLzxFolder> LzxFolder<'o, S> {
             && self
                 .repaired_from
                 .is_none_or(|from| from >= offset.saturating_add(emitted));
-        Ok(match self.kept.window(offset, emitted) {
-            Some(bytes) => FileKept::Kept {
-                bytes,
-                whole,
-                cut: emitted == scanned && length > room,
+        Ok(
+            match self.kept.window(offset, emitted, &self.object.work()) {
+                Some(bytes) => FileKept::Kept {
+                    bytes,
+                    whole,
+                    cut: emitted == scanned && length > room,
+                },
+                None => FileKept::Lost(Limit::DamagedStructure),
             },
-            None => FileKept::Lost(Limit::DamagedStructure),
-        })
+        )
     }
 
     fn kept_up_to(&mut self, end: u64, context: &ModuleContext) -> Result<(), ModuleError> {

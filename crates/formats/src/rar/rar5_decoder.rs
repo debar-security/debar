@@ -81,10 +81,10 @@ impl Rar5Decoder {
         larger: RarWindow,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
-        packed.charge_decoded(usize::try_from(larger.size()).unwrap_or(usize::MAX))?;
-        self.releases
-            .window_grown(&self.window, &larger, self.reached());
-        self.window = self.window.grown_into(larger, self.position);
+        let reached = self.reached();
+        let smaller = &self.window;
+        self.releases.window_grown(smaller, &larger, reached);
+        self.window = smaller.grown_into(larger, self.position, packed)?;
         Ok(())
     }
 
@@ -243,7 +243,7 @@ impl Rar5Decoder {
     ) -> Result<Step, ModuleError> {
         let symbol = tables.main.read_from(bits)?;
         if symbol < LITERALS {
-            self.put(u8::try_from(symbol).unwrap_or(0));
+            self.put(u8::try_from(symbol).unwrap_or(0), bits);
             return Ok(Step::Going);
         }
         let (length, distance) = match symbol {
@@ -282,16 +282,14 @@ impl Rar5Decoder {
                 (length, distance)
             }
         };
-        bits.note_bytes_copied(u64::from(length))?;
         self.window
-            .copy_from_behind(self.position, distance, u64::from(length));
+            .copy_from_behind(self.position, distance, u64::from(length), bits.tally())?;
         self.moved_on(u64::from(length));
         Ok(Step::Going)
     }
 
-    fn put(&mut self, byte: u8) {
-        let mask = self.window.mask();
-        self.window.set(self.position & mask, byte);
+    fn put(&mut self, byte: u8, bits: &mut PackedBits<'_>) {
+        self.window.set(self.position, byte, bits.tally());
         self.moved_on(1);
     }
 

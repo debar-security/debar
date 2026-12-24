@@ -1,6 +1,7 @@
-use debar_matching::DecodingWork;
+use debar_matching::Codec;
 use debar_platform::input::InputError;
 
+use crate::decoding_tally::DecodingTally;
 use crate::object::Object;
 
 const INPUT_READ_BYTES: usize = 4096;
@@ -35,26 +36,24 @@ pub struct DecoderInput<'o, B> {
     object: Object<'o>,
     bytes: B,
     handed_out: u64,
-    handed_out_and_charged: u64,
     held: Vec<u8>,
     used: usize,
     ended: bool,
     data_taken_past_its_end: bool,
-    work_taking: fn(u64) -> DecodingWork,
+    tally: DecodingTally,
 }
 
 impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
-    pub fn new(object: Object<'o>, bytes: B, work_taking: fn(u64) -> DecodingWork) -> Self {
+    pub fn new(object: Object<'o>, bytes: B, codec: Codec) -> Self {
         Self {
+            tally: DecodingTally::new(object.work(), codec),
             object,
             bytes,
             handed_out: 0,
-            handed_out_and_charged: 0,
             held: Vec::with_capacity(INPUT_HELD_BYTES),
             used: 0,
             ended: false,
             data_taken_past_its_end: false,
-            work_taking,
         }
     }
 
@@ -100,16 +99,15 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
         self.data_taken_past_its_end
     }
 
-    pub fn charge_what_was_handed_out(&mut self) -> Result<(), InputError> {
-        let bytes = self.handed_out.saturating_sub(self.handed_out_and_charged);
-        self.handed_out_and_charged = self.handed_out;
-        self.object.charge_decoding((self.work_taking)(bytes))
+    pub const fn tally(&mut self) -> &mut DecodingTally {
+        &mut self.tally
     }
 
     fn read(&mut self) -> Result<(), InputHalt> {
-        self.charge_what_was_handed_out()?;
+        let handed_out = self.handed_out_of_those_held();
         self.held.clear();
         self.used = 0;
+        self.tally.bytes_taken(handed_out)?;
         if !self.bytes.read_into(
             &self.object,
             u64::try_from(INPUT_READ_BYTES).unwrap_or(u64::MAX),
@@ -126,5 +124,18 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
             self.held.extend_from_slice(&BYTES_AFTER_THE_INPUT);
         }
         Ok(())
+    }
+}
+
+impl<B> DecoderInput<'_, B> {
+    fn handed_out_of_those_held(&self) -> u64 {
+        u64::try_from(self.used).unwrap_or(u64::MAX)
+    }
+}
+
+impl<B> Drop for DecoderInput<'_, B> {
+    fn drop(&mut self) {
+        let handed_out = self.handed_out_of_those_held();
+        self.tally.last_bytes_taken(handed_out);
     }
 }

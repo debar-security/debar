@@ -346,7 +346,7 @@ fn a_section_is_paid_for_by_what_its_decoding_costs() -> Result<(), Box<dyn std:
             &without_a_pattern,
             LzxBlocks::Verbatim,
             250,
-            500,
+            600,
         ),
     ] {
         let help = HelpFile::of(&[("/page.htm", bytes)]).compressed_by(LzxSettings {

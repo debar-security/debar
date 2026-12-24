@@ -708,7 +708,9 @@ impl<'o> Walk<'o> {
                 beyond.reached_silently(limit);
                 return Ok(Step::LimitReached);
             }
-            reading.intervals.whole_run_from(&reading.section, at, end)
+            reading
+                .intervals
+                .whole_run_from(&reading.section, at, end, &file.work())
         } else {
             match reading.read_from_the_beginning(file, at, end, beyond)? {
                 MemberRead::Bytes { bytes, length, .. } => Some((bytes, length)),
@@ -853,11 +855,12 @@ impl<'o> Walk<'o> {
             beyond.reached_silently(limit);
             return Ok(Step::LimitReached);
         }
-        let Some((bytes, _)) =
-            reading
-                .intervals
-                .whole_run_from(&reading.section, window.offset, window.end())
-        else {
+        let Some((bytes, _)) = reading.intervals.whole_run_from(
+            &reading.section,
+            window.offset,
+            window.end(),
+            &file.work(),
+        ) else {
             return Ok(Step::On);
         };
         Ok(Step::Output(ModuleOutput::Part(child(

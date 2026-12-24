@@ -1,5 +1,6 @@
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::decoding_tally::DecodingTally;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::rar_bits::PackedBits;
@@ -31,7 +32,6 @@ const PAST_DELTAS: usize = 4;
 const ERROR_SUMS: usize = 11;
 const LOWEST_WEIGHT: i32 = -16;
 const HIGHEST_WEIGHT: i32 = 16;
-const SYMBOLS_AN_AUDIO_BYTE_COSTS_BESIDE_ITS_OWN: u64 = 1;
 const BYTES_BETWEEN_WEIGHT_CHOICES: u32 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,15 +138,14 @@ impl Rar20State {
             if symbol == AUDIO_TABLE_HEADER_SYMBOL {
                 return self.tables_read(bits, packed);
             }
-            bits.note_symbols_decoded(SYMBOLS_AN_AUDIO_BYTE_COSTS_BESIDE_ITS_OWN)?;
-            let byte = self.audio_byte(u8::try_from(symbol).unwrap_or(0));
-            lz.put(byte);
+            let byte = self.audio_byte(u8::try_from(symbol).unwrap_or(0), bits.tally())?;
+            lz.put(byte, bits);
             *decoded = decoded.saturating_add(1);
             return Ok(Rar20Step::Going);
         }
         let symbol = self.codes_in_force(packed)?.lz.main.read_from(bits)?;
         if symbol < LITERALS {
-            lz.put(u8::try_from(symbol).unwrap_or(0));
+            lz.put(u8::try_from(symbol).unwrap_or(0), bits);
             *decoded = decoded.saturating_add(1);
             return Ok(Rar20Step::Going);
         }
@@ -234,10 +233,11 @@ impl Rar20State {
         Ok(code.read_from(bits)?)
     }
 
-    fn audio_byte(&mut self, delta: u8) -> u8 {
+    fn audio_byte(&mut self, delta: u8, tally: &mut DecodingTally) -> Result<u8, InputError> {
+        tally.audio_byte_predicted()?;
         let channel_delta = self.channel_delta;
         let Some(voice) = self.voices.get_mut(self.channel) else {
-            return 0;
+            return Ok(0);
         };
         let [first, second, third, _] = voice.deltas;
         voice.deltas = [
@@ -290,7 +290,7 @@ impl Rar20State {
             .wrapping_add(1)
             .checked_rem(self.channels)
             .unwrap_or(0);
-        low_byte(value)
+        Ok(low_byte(value))
     }
 }
 
@@ -335,4 +335,22 @@ fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> 
     let base = LENGTH_BASES.get(slot).copied().unwrap_or(0);
     let extra_bits = LENGTH_EXTRA_BITS.get(slot).copied().unwrap_or(0);
     Ok(base.wrapping_add(bits.bits(extra_bits)?))
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{Codec, WorkMeter};
+
+    use super::Rar20State;
+    use crate::decoding_tally::DecodingTally;
+
+    #[test]
+    fn each_predicted_audio_byte_is_tallied() {
+        let mut state = Rar20State::new();
+        let mut tally = DecodingTally::new(WorkMeter::unlimited(), Codec::Rar);
+        for delta in [1, 2, 3] {
+            state.audio_byte(delta, &mut tally).unwrap();
+        }
+        assert_eq!(tally.uncharged().audio_bytes_predicted, 3);
+    }
 }

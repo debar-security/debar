@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use debar_matching::DecodingWork;
+use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::byte_store::{Production, StoreError};
@@ -259,6 +259,7 @@ impl Intervals {
         section: &Section,
         offset: u64,
         end: u64,
+        work: &WorkMeter,
     ) -> Option<(Rc<dyn ObjectBytes>, u64)> {
         let interval_bytes = section.interval_bytes();
         let mut windows: Vec<(Rc<dyn ObjectBytes>, u64, u64)> = Vec::new();
@@ -293,6 +294,9 @@ impl Intervals {
                 break;
             }
         }
+        work.charge_decoding(DecodingWork::KeptStretchesJoined {
+            stretches: u64::try_from(windows.len()).unwrap_or(u64::MAX),
+        });
         let windows: Vec<KeptWindow> = windows
             .iter()
             .filter_map(|(kept, starts, length)| KeptWindow::of(kept, *starts, *length))

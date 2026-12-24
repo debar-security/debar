@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::kept_window::KeptWindow;
@@ -65,7 +66,12 @@ impl FolderKept {
         Ok(())
     }
 
-    pub fn window(&self, offset: u64, length: u64) -> Option<Rc<dyn ObjectBytes>> {
+    pub fn window(
+        &self,
+        offset: u64,
+        length: u64,
+        work: &WorkMeter,
+    ) -> Option<Rc<dyn ObjectBytes>> {
         let end = offset.checked_add(length).filter(|end| *end <= self.end)?;
         let first = self
             .stretches
@@ -83,6 +89,9 @@ impl FolderKept {
                 to.saturating_sub(from),
             )?);
         }
+        work.charge_decoding(DecodingWork::KeptStretchesJoined {
+            stretches: u64::try_from(windows.len()).unwrap_or(u64::MAX),
+        });
         Some(joined(windows))
     }
 }
@@ -197,10 +206,11 @@ impl ObjectBytes for JoinedWindows {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
     use std::rc::Rc;
 
+    use debar_matching::WorkMeter;
     use debar_platform::input::ObjectBytes;
 
     use super::FolderKept;
@@ -221,7 +231,7 @@ mod tests {
         kept.extended_by(unit(b"6789"));
         assert_eq!(kept.end(), 10);
 
-        let across = kept.window(2, 7).unwrap();
+        let across = kept.window(2, 7, &WorkMeter::unlimited()).unwrap();
         let mut read = [0u8; 7];
         across.read_at(0, &mut read).unwrap();
         assert_eq!(&read, b"2345678");
@@ -230,11 +240,11 @@ mod tests {
         assert_eq!(&middle, b"345");
         assert!(across.read_at(5, &mut middle).is_err());
 
-        let within = kept.window(6, 4).unwrap();
+        let within = kept.window(6, 4, &WorkMeter::unlimited()).unwrap();
         let mut last = [0u8; 4];
         within.read_at(0, &mut last).unwrap();
         assert_eq!(&last, b"6789");
-        assert!(kept.window(8, 3).is_none());
+        assert!(kept.window(8, 3, &WorkMeter::unlimited()).is_none());
 
         let mut read = [0u8; 6];
         kept.read(3, &mut read).unwrap();
@@ -249,7 +259,9 @@ mod tests {
         for unit_number in 0..UNITS {
             kept.extended_by(unit(&[unit_number, unit_number]));
         }
-        let across = kept.window(1, u64::from(UNITS) * 2 - 1).unwrap();
+        let across = kept
+            .window(1, u64::from(UNITS) * 2 - 1, &WorkMeter::unlimited())
+            .unwrap();
 
         let mut last_three = [0u8; 3];
         across.read_at(394, &mut last_three).unwrap();
@@ -261,5 +273,21 @@ mod tests {
         across.read_at(0, &mut first).unwrap();
         assert_eq!(first, [0]);
         assert!(across.read_at(397, &mut last_three).is_err());
+    }
+
+    #[test]
+    fn a_window_is_charged_for_every_unit_it_joins() {
+        const UNITS: u64 = 200;
+        let mut kept = FolderKept::default();
+        for _ in 0..UNITS {
+            kept.extended_by(unit(b"01"));
+        }
+        let charged = |units: u64| {
+            let work = WorkMeter::unlimited();
+            assert!(kept.window(0, units * 2, &work).is_some());
+            work.spent()
+        };
+        assert!(charged(1) > 0);
+        assert!(charged(UNITS) > charged(1) * (UNITS - 1));
     }
 }

@@ -27,7 +27,7 @@ pub fn emit_filtered(
     offset_in_the_file: u64,
     emit: &mut Emit<'_>,
 ) -> Result<(), ModuleError> {
-    let mut chunked = Chunked::new(emit);
+    let mut chunked = Chunked::for_a_block_of(length, emit);
     match kind {
         FilterKind::Delta { channels } => delta_decoded(block, length, channels, &mut chunked)?,
         FilterKind::X86Calls => {
@@ -44,28 +44,25 @@ pub fn emit_filtered(
 }
 
 struct Chunked<'c, 'e> {
-    held: [u8; FILTERED_CHUNK],
-    filled: usize,
+    held: Vec<u8>,
     emit: &'c mut Emit<'e>,
 }
 
 impl<'c, 'e> Chunked<'c, 'e> {
-    const fn new(emit: &'c mut Emit<'e>) -> Self {
+    fn for_a_block_of(length: u64, emit: &'c mut Emit<'e>) -> Self {
+        let most_held =
+            usize::try_from(length).map_or(FILTERED_CHUNK, |length| length.min(FILTERED_CHUNK));
         Self {
-            held: [0; FILTERED_CHUNK],
-            filled: 0,
+            held: Vec::with_capacity(most_held),
             emit,
         }
     }
 
     fn push(&mut self, byte: u8) -> Result<(), ModuleError> {
-        if self.filled == FILTERED_CHUNK {
+        if self.held.len() == FILTERED_CHUNK {
             self.flush()?;
         }
-        if let Some(slot) = self.held.get_mut(self.filled) {
-            *slot = byte;
-            self.filled = self.filled.saturating_add(1);
-        }
+        self.held.push(byte);
         Ok(())
     }
 
@@ -74,12 +71,10 @@ impl<'c, 'e> Chunked<'c, 'e> {
     }
 
     fn flush(&mut self) -> Result<(), ModuleError> {
-        if let Some(held) = self.held.get(..self.filled)
-            && !held.is_empty()
-        {
-            (self.emit)(held)?;
+        if !self.held.is_empty() {
+            (self.emit)(&self.held)?;
         }
-        self.filled = 0;
+        self.held.clear();
         Ok(())
     }
 }

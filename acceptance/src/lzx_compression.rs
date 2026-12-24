@@ -194,17 +194,63 @@ fn as_long_as_they_can_be(lengths: &[u32]) -> Vec<u32> {
         .collect()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzxPiece {
+    Main(u16),
+    Length(u16),
+    Bits { value: u64, count: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LzxCodeLengths {
+    pub main: Vec<u32>,
+    pub length: Vec<u32>,
+}
+
+#[must_use]
+pub fn lzx_frames_of_pieces(
+    settings: LzxSettings,
+    lengths: &LzxCodeLengths,
+    frames: &[Vec<LzxPiece>],
+) -> Option<Vec<Vec<u8>>> {
+    let mut encoder = Encoder::new(settings);
+    encoder.translation_header();
+    let aligned = settings.blocks == LzxBlocks::Aligned;
+    let kind = if aligned {
+        ALIGNED_BLOCK
+    } else {
+        VERBATIM_BLOCK
+    };
+    encoder.header(kind, frames.len().checked_mul(FRAME_BYTES)?);
+    if aligned {
+        for _ in 0..ALIGNED_SYMBOLS {
+            encoder
+                .out
+                .bits(u64::from(ALIGNED_LENGTH), ALIGNED_LENGTH_BITS);
+        }
+    }
+    encoder.trees(&lengths.main, &lengths.length)?;
+    let main_codes = canonical_codes(&lengths.main, MAIN_LONGEST);
+    let length_codes = canonical_codes(&lengths.length, MAIN_LONGEST);
+    let mut written = Vec::new();
+    for frame in frames {
+        for piece in frame {
+            match *piece {
+                LzxPiece::Main(symbol) => encoder.code(&main_codes, usize::from(symbol))?,
+                LzxPiece::Length(symbol) => encoder.code(&length_codes, usize::from(symbol))?,
+                LzxPiece::Bits { value, count } => encoder.out.bits(value, count),
+            }
+        }
+        encoder.out.align();
+        written.push(std::mem::take(&mut encoder.out.bytes));
+    }
+    Some(written)
+}
+
 #[must_use]
 pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> Option<LzxCoded> {
     let mut encoder = Encoder::new(settings);
-    match settings.translation_size {
-        Some(size) => {
-            encoder.out.bits(1, 1);
-            encoder.out.bits(u64::from(size >> 16), 16);
-            encoder.out.bits(u64::from(size & 0xffff), 16);
-        }
-        None => encoder.out.bits(0, 1),
-    }
+    encoder.translation_header();
     let mut frames = Vec::new();
     for (index, frame) in contents.chunks(FRAME_BYTES).enumerate() {
         let start = index.wrapping_mul(FRAME_BYTES);
@@ -333,6 +379,25 @@ impl Encoder {
         }
     }
 
+    fn translation_header(&mut self) {
+        match self.settings.translation_size {
+            Some(size) => {
+                self.out.bits(1, 1);
+                self.out.bits(u64::from(size >> 16), 16);
+                self.out.bits(u64::from(size & 0xffff), 16);
+            }
+            None => self.out.bits(0, 1),
+        }
+    }
+
+    fn trees(&mut self, main: &[u32], length: &[u32]) -> Option<()> {
+        let previous_main = std::mem::take(&mut self.previous_main);
+        self.tree_lengths(previous_main.get(..LITERALS)?, main.get(..LITERALS)?)?;
+        self.tree_lengths(previous_main.get(LITERALS..)?, main.get(LITERALS..)?)?;
+        let previous_length = std::mem::take(&mut self.previous_length);
+        self.tree_lengths(&previous_length, length)
+    }
+
     fn block(&mut self, contents: &[u8], start: usize, length: usize) -> Option<()> {
         let kind = match self.settings.blocks {
             LzxBlocks::Verbatim => VERBATIM_BLOCK,
@@ -415,17 +480,7 @@ impl Encoder {
         } else {
             None
         };
-        let previous_main = std::mem::take(&mut self.previous_main);
-        self.tree_lengths(
-            previous_main.get(..LITERALS)?,
-            main_lengths.get(..LITERALS)?,
-        )?;
-        self.tree_lengths(
-            previous_main.get(LITERALS..)?,
-            main_lengths.get(LITERALS..)?,
-        )?;
-        let previous_length = std::mem::take(&mut self.previous_length);
-        self.tree_lengths(&previous_length, &length_lengths)?;
+        self.trees(&main_lengths, &length_lengths)?;
         let main_codes = canonical_codes(&main_lengths, MAIN_LONGEST);
         let length_codes = canonical_codes(&length_lengths, MAIN_LONGEST);
         self.write_tokens(tokens, &main_codes, &length_codes, aligned_codes.as_deref())?;

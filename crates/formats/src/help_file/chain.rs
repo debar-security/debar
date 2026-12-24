@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::DecodingWork;
+use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::ModuleContext;
@@ -246,13 +246,13 @@ impl<'o> SectionReading<'o> {
                 )?;
                 match reached {
                     Reached::WhollyDecoded => {
-                        return Ok(self.kept_by_intervals(asked, asked.scanned_end));
+                        return Ok(self.kept_by_intervals(asked, asked.scanned_end, &file.work()));
                     }
                     Reached::FailedAt(end) => {
                         return Ok(if ended_before(end, decoder.frames_asked_for) {
                             DecodedTo::HadEndedBefore
                         } else {
-                            self.kept_by_intervals(asked, end)
+                            self.kept_by_intervals(asked, end, &file.work())
                         });
                     }
                     Reached::LeftOutUnder(limit) => return Ok(DecodedTo::LeftOutUnder(limit)),
@@ -284,11 +284,11 @@ impl<'o> SectionReading<'o> {
         replay.decoded_to(started_at, decoder.frames_asked_for, asked, context)
     }
 
-    fn kept_by_intervals(&self, asked: Asked, end: u64) -> DecodedTo {
+    fn kept_by_intervals(&self, asked: Asked, end: u64, work: &WorkMeter) -> DecodedTo {
         let end = end.min(asked.scanned_end);
         let run = self
             .intervals
-            .whole_run_from(&self.section, asked.offset, end);
+            .whole_run_from(&self.section, asked.offset, end, work);
         let length = run.as_ref().map_or(0, |(_, length)| *length);
         DecodedTo::Emitted {
             bytes: run.map(|(bytes, _)| bytes),

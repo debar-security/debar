@@ -5,6 +5,7 @@ mod files;
 mod folder_bytes;
 mod lzx_folder;
 mod mszip;
+mod mszip_codes;
 
 use debar_image::ObjectKind;
 

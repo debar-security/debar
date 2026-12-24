@@ -197,7 +197,7 @@ fn a_file_is_scanned_to_its_end_however_many_signatures_it_triggers_that_cannot_
 }
 
 const REPORTABLE_EXPRESSIONS: usize = 200;
-const DEFAULT_SCAN_TIME_WORK: u64 = 120_000 * 31_590;
+const DEFAULT_SCAN_TIME_WORK: u64 = 300_000 * 31_590;
 const SCAN_MEMORY_BOUND_BYTES: u64 = 32 * 1024 * 1024;
 
 fn reportable_expressions(directory: &Path) -> CompiledImage {
@@ -1581,7 +1581,7 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
 
 const SIGNATURES_SHARING_EVERY_BYTE: usize = 400;
 const SHARED_BYTE: u8 = b'A';
-const SHARED_BYTES_FILE: usize = 256 * 1024;
+const SHARED_BYTES_FILE: usize = 1024 * 1024;
 const COUNTED_SHARED_BYTES_FILE: usize = 16 * 1024;
 const COUNTED_SCAN_TIME_MILLISECONDS: u64 = 1_000;
 const WORK_IN_A_MILLISECOND: u64 = 31_590;
@@ -2106,8 +2106,8 @@ mod object_cost {
     use base64ct::{Base64, Encoding as _};
     use sha2::{Digest as _, Sha256};
 
+    use super::costliest_inputs::rar_archive::{self, Format, rar_archive};
     use super::cpio_archive::{self, Variant, cpio_archive};
-    use super::rar_archive::{self, Format, rar_archive};
     use super::work_units_to_scan;
 
     const REQUIREMENT: &str =

@@ -13,6 +13,8 @@ mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "work_budget/stopping.rs"]
+mod stopping;
 
 use std::rc::Rc;
 
@@ -25,7 +27,7 @@ use debar_formats::{
 
 const PENDING_FAULT: StoreFault = StoreFault::BoundExceeded { kept_bound: 0 };
 use debar_image::ObjectKind;
-use debar_matching::{Decoded, DecodingWork, WorkMeter};
+use debar_matching::{Codec, Decoded, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use rar_archive::{Archive, Entry, Format};
 use rar5_archive_from_fuzz_input::{RAR5_SETTINGS_BYTES, rar5_archive_from};
@@ -33,6 +35,7 @@ use rar5_compression::{
     Block, FilterKind, LengthsWritten, Token, compressed, compressed_blocks, literals, tokens_for,
     with_one_valid_bit_fewer,
 };
+use stopping::{Walk, assert_the_work_budget_stops_inside_the_entry};
 
 const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
 
@@ -603,6 +606,14 @@ fn windows_grown_again_and_again(cycles: usize) -> Vec<u8> {
 }
 
 fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
+    walked_counting_parts(archive, work, &mut 0)
+}
+
+fn walked_counting_parts(
+    archive: Vec<u8>,
+    work: &WorkMeter,
+    parts: &mut usize,
+) -> Result<(), ModuleError> {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
@@ -610,9 +621,19 @@ fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleErro
     let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
     loop {
         let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
-        if entries.next(&mut walking)?.is_none() {
-            return Ok(());
+        match entries.next(&mut walking)? {
+            Some(ModuleOutput::Part(_)) => *parts += 1,
+            Some(_) => {}
+            None => return Ok(()),
         }
+    }
+}
+
+fn walk_of(archive: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
+    move |work| {
+        let mut parts = 0;
+        let ended = walked_counting_parts(archive.to_vec(), work, &mut parts);
+        Walk { parts, ended }
     }
 }
 
@@ -946,10 +967,14 @@ fn work_of_filters_each_visited(visits: u64, filters: u64) -> u64 {
     for _ in 0..filters {
         work.charge_decoding(DecodingWork::RarFilterRead { bytes: 0 });
     }
-    work.charge_decoding(DecodingWork::Rar(Decoded {
-        symbols: filters,
-        bytes: 0,
-    }));
+    work.charge_decoding(DecodingWork::Decoded {
+        by: Codec::Rar,
+        decoded: Decoded {
+            symbols: filters,
+            bytes_taken: BYTES_A_WAITING_FILTER_IS_PACKED_IN.saturating_mul(filters),
+            ..Decoded::default()
+        },
+    });
     work.charge_decoding(DecodingWork::RarFiltersWalked {
         filters: visits.saturating_mul(filters),
     });
@@ -958,6 +983,7 @@ fn work_of_filters_each_visited(visits: u64, filters: u64) -> u64 {
 
 const FILTERS_WAITING_BEHIND: usize = 1000;
 const VISITS_A_WAITING_FILTER_NEEDS: u64 = 8;
+const BYTES_A_WAITING_FILTER_IS_PACKED_IN: u64 = 6;
 
 #[test]
 fn a_release_held_by_an_incomplete_block_walks_the_waiting_filters_again_only_once_it_can_move() {
@@ -2655,4 +2681,44 @@ fn a_header_the_end_of_the_file_cuts_short_is_named_when_the_work_runs_out_readi
     });
 
     assert!(ran_out_naming_the_damage);
+}
+
+#[test]
+fn one_long_rar5_entry_stops_inside_the_entry_when_the_work_budget_runs_out() {
+    let noise = noise(200_000, 9);
+    let mut matching = literals(b"x");
+    matching.extend((0..8_000).map(|_| Token::Match {
+        length: 200,
+        distance: 1,
+    }));
+    for (name, contents, tokens) in [
+        ("RAR5 literals", noise.clone(), literals(&noise)),
+        ("RAR5 long matches", vec![b'x'; 1 + 200 * 8_000], matching),
+    ] {
+        let entry =
+            Entry::file("a.bin", &contents).packed_as(compressed_blocks(&[Block::of(tokens)]));
+        assert_the_work_budget_stops_inside_the_entry(name, walk_of(&one_file(entry)));
+    }
+}
+
+#[test]
+fn each_rar5_filter_record_read_is_charged() {
+    const FILTERS: u32 = 2_000;
+    let work_of_an_entry_with = |filters: u32| {
+        let past_the_file = Token::Filter {
+            start: 1_000_000,
+            length: 4,
+            kind: FilterKind::E8,
+        };
+        let mut tokens = vec![past_the_file; usize::try_from(filters).unwrap()];
+        tokens.extend(literals(b"the file"));
+        work_spent_walking(one_file(
+            Entry::file("a.bin", b"the file").packed_as(compressed_blocks(&[Block::of(tokens)])),
+        ))
+    };
+    let price = WorkMeter::unlimited();
+    for _ in 0..FILTERS {
+        price.charge_decoding(DecodingWork::RarFilterRead { bytes: 0 });
+    }
+    assert!(work_of_an_entry_with(FILTERS) - work_of_an_entry_with(0) >= price.spent());
 }

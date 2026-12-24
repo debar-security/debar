@@ -23,6 +23,7 @@ mod decoded_folder;
 mod decoded_window;
 mod decoder_history;
 mod decoding;
+mod decoding_tally;
 mod deflate_decoder;
 mod executable_layout;
 mod facts;

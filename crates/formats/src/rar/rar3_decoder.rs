@@ -369,7 +369,7 @@ impl Rar3Decoder {
         };
         if symbol != self.escape {
             packed.charge_decoded(1)?;
-            self.put(symbol);
+            self.lz.put(symbol, bits);
             return Ok(Step::Going);
         }
         let Some(code) = ppmd.model.symbol(&mut self.coder, bits, packed)? else {
@@ -406,7 +406,7 @@ impl Rar3Decoder {
             }
             _ => {
                 packed.charge_decoded(1)?;
-                self.put(self.escape);
+                self.lz.put(self.escape, bits);
                 Ok(Step::Going)
             }
         }
@@ -452,7 +452,7 @@ impl Rar3Decoder {
     ) -> Result<Step, ModuleError> {
         let symbol = self.tables.main.read_from(bits)?;
         if symbol < LITERALS {
-            self.put(u8::try_from(symbol).unwrap_or(0));
+            self.lz.put(u8::try_from(symbol).unwrap_or(0), bits);
             return Ok(Step::Going);
         }
         let (length, distance) = match symbol {
@@ -592,10 +592,6 @@ impl Rar3Decoder {
             }
             RecordRead::EndsTheEntry => Step::Ended(EntryEnd::Damaged),
         }
-    }
-
-    fn put(&mut self, byte: u8) {
-        self.lz.put(byte);
     }
 }
 
