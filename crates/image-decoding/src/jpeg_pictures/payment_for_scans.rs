@@ -1,14 +1,19 @@
 #![allow(clippy::arithmetic_side_effects, clippy::as_conversions)]
 
 use std::io::Cursor;
+use std::ops::Range;
 
+use super::held_decoder_planes::held_plane;
 use super::planes_of_built_jpegs::jpegs;
+use super::random_jpegs::{Dice, mutate, of_any_shape};
 use super::written_jpegs::{
-    BASELINE_FRAME, END_OF_IMAGE, FrameEntry, PROGRESSIVE_FRAME, QUANTISATION_TABLES,
-    START_OF_IMAGE, START_OF_SCAN, frame_header, huffman_table, scan_header, segment,
+    BASELINE_FRAME, END_OF_IMAGE, FrameEntry, PICTURE_INFORMATION, PROGRESSIVE_FRAME,
+    QUANTISATION_TABLES, START_OF_IMAGE, START_OF_SCAN, frame_header, huffman_table, scan_header,
+    segment,
 };
 use super::{
-    BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE, MarksCounted, largest_frame_declared,
+    BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE, DecoderState, MarksCounted, ScansFollowed,
+    follow_the_scans, largest_frame_declared,
 };
 use crate::{NoFingerprint, PictureFormat, PictureWork, picture_fingerprint};
 
@@ -18,6 +23,8 @@ const SCANS_WITHOUT_DATA: u64 = 98;
 const BYTES_WITHOUT_A_SYMBOL_LEFT: [u8; 4] = [0; 4];
 const SYMBOLS_OF_A_BLOCK: u64 = 63;
 const FIRST_PLACE_IN_A_SCAN_OF_ONE_COMPONENT: usize = 7;
+const LONGEST_RUN_OF_ENDED_BANDS: u8 = 0xe0;
+const SCANS_AFTER_ANOTHER: usize = 20;
 const SIXTEEN_ZEROS: u8 = 0xf0;
 const SIXTEEN_ZEROS_IN_A_BLOCK: u64 = 4;
 const PLACES_OF_A_BLOCK: u64 = 63;
@@ -320,4 +327,125 @@ fn every_symbol_and_every_place_a_refining_scan_walks_is_paid_for_at_each_readin
             "{name}: {for_symbols} of {least}"
         );
     }
+}
+
+#[derive(Clone, Copy)]
+struct ScanWithoutData {
+    component: u8,
+    table: u8,
+}
+
+fn progressive_colour_picture_of(scans: &[ScanWithoutData], marks: &[u8]) -> Vec<u8> {
+    let mut out = START_OF_IMAGE.to_vec();
+    out.extend(marks);
+    segment(
+        &mut out,
+        QUANTISATION_TABLES,
+        &[[0].as_slice(), &[1; 64]].concat(),
+    );
+    let entries = [(1, (2, 2)), (2, (2, 1)), (3, (2, 1))].map(|(id, sampling)| FrameEntry {
+        id,
+        sampling,
+        quantisation_table: 0,
+    });
+    frame_header(&mut out, PROGRESSIVE_FRAME, (SIDE, SIDE), &entries);
+    let mut counts = [0; 16];
+    counts[0] = 1;
+    huffman_table(&mut out, 0x10, counts, &[0x01]);
+    huffman_table(&mut out, 0x11, counts, &[LONGEST_RUN_OF_ENDED_BANDS]);
+    if marks.is_empty() {
+        huffman_table(&mut out, 0x00, counts, &[0]);
+    }
+    scan_header(&mut out, &[(1, 0), (2, 0), (3, 0)], (0, 0), (0, 0));
+    out.extend(BYTES_WITHOUT_A_SYMBOL_LEFT);
+    for scan in scans {
+        scan_header(&mut out, &[(scan.component, scan.table)], (1, 63), (0, 0));
+        out.extend(BYTES_WITHOUT_A_SYMBOL_LEFT);
+    }
+    out.extend(END_OF_IMAGE);
+    out
+}
+
+const LUMA_WITHOUT_DATA: [ScanWithoutData; SCANS_AFTER_ANOTHER] = [ScanWithoutData {
+    component: 1,
+    table: 0,
+}; SCANS_AFTER_ANOTHER];
+
+#[test]
+fn scans_after_a_run_of_ended_bands_past_the_blocks_of_a_component_are_paid_for() {
+    let the_run = ScanWithoutData {
+        component: 2,
+        table: 1,
+    };
+    let scans = [[the_run].as_slice(), &LUMA_WITHOUT_DATA].concat();
+    let (_, for_symbols) = blocks_paid(&progressive_colour_picture_of(&scans, &[]));
+    let symbols = SCANS_AFTER_ANOTHER as u64 * BLOCKS * SYMBOLS_OF_A_BLOCK;
+    let least = READERS_OF_A_PICTURE_DECODED_WHOLE * paid_for_symbols_read_singly(symbols);
+    assert!(for_symbols >= least, "{for_symbols} of {least}");
+}
+
+#[test]
+fn a_picture_whose_tables_the_whole_decoder_fills_in_is_paid_for_as_if_every_symbol_were_made_up() {
+    let mut motion_jpeg = Vec::new();
+    segment(
+        &mut motion_jpeg,
+        PICTURE_INFORMATION,
+        &[b"AVI1".as_slice(), &[0; 10]].concat(),
+    );
+    let picture = progressive_colour_picture_of(&LUMA_WITHOUT_DATA, &motion_jpeg);
+    let least =
+        SCANS_AFTER_ANOTHER as u64 * BLOCKS * BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE;
+    let (_, for_symbols) = blocks_paid(&picture);
+    assert!(for_symbols >= least, "{for_symbols} of {least}");
+}
+
+fn rows_followed(object: &[u8]) -> Option<u64> {
+    let (state, entropy_start) = DecoderState::through_the_first_scan_header(object).ok()?;
+    let mut rows = 0;
+    let followed = follow_the_scans(state, object, entropy_start, |_places| {
+        rows += 1;
+        Ok::<(), ()>(())
+    });
+    matches!(followed, Ok(ScansFollowed::AllThatAreDecoded)).then_some(rows)
+}
+
+fn coded_bytes_of_the_scan(object: &[u8], scan: usize) -> Range<usize> {
+    let length = object.get(scan + 3).copied().map_or(0, usize::from);
+    let coded = (scan + 2 + length).min(object.len());
+    let rest = object.get(coded..).unwrap_or_default();
+    let bytes = rest
+        .windows(2)
+        .position(|pair| matches!(pair, [0xff, 0x01..=0xcf | 0xd8..=0xfe]))
+        .unwrap_or(rest.len());
+    coded..coded + bytes
+}
+
+#[test]
+fn every_scan_that_changes_what_the_held_decoder_gives_is_followed() {
+    const SEEDS: u64 = 4_000;
+    let mut scans_compared = 0_u32;
+    for seed in 0..SEEDS {
+        let mut picture = left_to_the_held_decoder(&of_any_shape(seed));
+        if seed % 2 == 0 {
+            mutate(&mut Dice::seeded(seed), &mut picture);
+        }
+        for scan in scans_of(&picture).into_iter().skip(1) {
+            let before = [picture.get(..scan).unwrap_or_default(), &END_OF_IMAGE].concat();
+            let (Some(rows), Some(rows_before)) = (rows_followed(&picture), rows_followed(&before))
+            else {
+                continue;
+            };
+            let mut of_other_values = picture.clone();
+            let coded = coded_bytes_of_the_scan(&picture, scan);
+            for byte in of_other_values.get_mut(coded).unwrap_or_default() {
+                *byte = 0;
+            }
+            if held_plane(&picture) != held_plane(&of_other_values) {
+                scans_compared += 1;
+                assert!(rows > rows_before, "{seed}: {scan}");
+            }
+        }
+    }
+    println!("{scans_compared} scans compared");
+    assert!(scans_compared >= 500, "{scans_compared}");
 }

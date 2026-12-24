@@ -72,6 +72,24 @@ impl BitReader {
         left
     }
 
+    pub(crate) fn pass_over_past_the_kept(
+        &mut self,
+        blocks: usize,
+        band: Band,
+    ) -> Result<(), Corrupt> {
+        if blocks == 0 {
+            return Ok(());
+        }
+        let of_the_run = usize::try_from(self.eob_run).unwrap_or(0);
+        if band.refining || of_the_run < blocks {
+            return Err(Corrupt);
+        }
+        self.eob_run = self
+            .eob_run
+            .wrapping_sub(i32::try_from(blocks).unwrap_or(0));
+        Ok(())
+    }
+
     pub(crate) fn decode_dc(
         &mut self,
         cursor: &mut ByteCursor<'_>,
@@ -106,9 +124,13 @@ impl BitReader {
         let run_so_far = self.eob_run;
         if let Some(stretch) = self.clear_past_a_block(cursor) {
             let read = if band.refining {
-                stretch.refine_block(table, block, nonzero, band, run_so_far)?
+                stretch.refine_block(table, block, nonzero, band, run_so_far)
             } else {
-                stretch.first_block(table, block, nonzero, band)?
+                stretch.first_block(table, block, nonzero, band)
+            };
+            let Ok(read) = read else {
+                self.count_places_walked(band.places());
+                return Err(Corrupt);
             };
             self.eob_run = read.run_left;
             self.count_places_walked(read.places_walked);

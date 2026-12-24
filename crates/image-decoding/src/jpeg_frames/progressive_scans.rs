@@ -48,6 +48,10 @@ pub(crate) fn follow_the_scans<Unpaid>(
     entropy_start: usize,
     pay_for_places: impl FnMut(u64) -> Result<(), Unpaid>,
 ) -> Result<ScansFollowed, Unpaid> {
+    let tables_are_filled_in_by_the_whole_decoder = state.motion_jpeg;
+    if tables_are_filled_in_by_the_whole_decoder {
+        return Ok(ScansFollowed::None);
+    }
     let Some(grid) = BlockGrid::of(&state) else {
         return Ok(ScansFollowed::None);
     };
@@ -346,10 +350,12 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
     ) -> Result<(), Corrupt> {
         let state = &self.coded.state;
         let component = state.components.get(position).ok_or(Corrupt)?;
-        let read = first..first.saturating_add(count);
         let kept = self.kept.get_mut(position).ok_or(Corrupt)?;
-        let mut blocks = kept.coefficients.get_mut(read.clone()).ok_or(Corrupt)?;
-        let mut nonzero = kept.nonzero.get_mut(read).ok_or(Corrupt)?;
+        let kept_from_the_first = kept.nonzero.len().saturating_sub(first);
+        let read = first..first.saturating_add(count.min(kept_from_the_first));
+        let past_the_kept = count.saturating_sub(kept_from_the_first);
+        let mut blocks = kept.coefficients.get_mut(read.clone()).unwrap_or_default();
+        let mut nonzero = kept.nonzero.get_mut(read).unwrap_or_default();
         if band.holds_the_first() {
             let table = state
                 .dc_tables
@@ -366,7 +372,11 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
                     band,
                 )?;
             }
-            return Ok(());
+            return if past_the_kept == 0 {
+                Ok(())
+            } else {
+                Err(Corrupt)
+            };
         }
         loop {
             let left = self.coded.reader.blocks_left_as_they_are(nonzero, band);
@@ -374,7 +384,10 @@ impl<'grid, 'object> ProgressiveScans<'grid, 'object> {
                 blocks.get_mut(left..).unwrap_or_default(),
                 nonzero.get_mut(left..).unwrap_or_default(),
             ) else {
-                return Ok(());
+                return self
+                    .coded
+                    .reader
+                    .pass_over_past_the_kept(past_the_kept, band);
             };
             let table = state
                 .ac_tables
