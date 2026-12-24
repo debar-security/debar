@@ -5,7 +5,9 @@
 #[allow(dead_code)]
 mod test_container;
 
-use debar_formats::{FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage};
+use debar_formats::{
+    AccountsForItself, FormatModule, ModuleContext, ModuleError, Object, PartSource, Stage,
+};
 use debar_image::{Image, KindDescription, ObjectKind, OwnBytes, RecognitionRank};
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
@@ -28,6 +30,12 @@ impl FormatModule for ReadingTheWholeObjectAgainAndAgain {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

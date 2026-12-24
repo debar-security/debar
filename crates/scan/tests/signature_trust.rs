@@ -6,7 +6,8 @@
 mod test_container;
 
 use debar_formats::{
-    Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object, PartSource, Stage,
+    AccountsForItself, Fact, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    PartSource, Stage,
 };
 use debar_image::{
     Category, Digest, EngineAlert, HashPurpose, HashSignature, HashedSize, Image, Indicator,
@@ -876,6 +877,12 @@ impl FormatModule for SpendsTheWorkLeftAfterItsOwnBytes {
         Stage::AfterOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
+    }
+
     fn open<'o>(
         &self,
         _object: Object<'o>,
@@ -956,6 +963,12 @@ impl FormatModule for FactsBeyondOnePerByte {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -1056,6 +1069,12 @@ impl FormatModule for FactsByMark {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(
@@ -1261,6 +1280,12 @@ impl FormatModule for FailsOnItsMark {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "a module of a test",
+        }
     }
 
     fn open<'o>(

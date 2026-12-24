@@ -420,7 +420,8 @@ impl<'o> Pass<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        let Some(stream) = ChainedStream::measured(Rc::clone(&self.sectors), chain)? else {
+        let sectors = Rc::clone(&self.sectors);
+        let Some(stream) = ChainedStream::to_hand_on(sectors, chain, context.accounts())? else {
             return Ok(());
         };
         if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
@@ -502,7 +503,10 @@ impl<'o> FolderPass<'o> {
         while let Some(output) = self.scan.next() {
             match output {
                 FolderOutput::Stream(chain) => {
-                    if let Some(stream) = self.measured(chain)? {
+                    let sectors = Rc::clone(&self.sectors);
+                    if let Some(stream) =
+                        ChainedStream::to_hand_on(sectors, chain, context.accounts())?
+                    {
                         pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
                     }
                 }

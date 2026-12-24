@@ -2,6 +2,7 @@ mod written_out;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::bzip2::written_out::WrittenOut;
 use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
@@ -21,6 +22,10 @@ impl FormatModule for Bzip2Files {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "bzip2" }
     }
 
     fn open<'o>(

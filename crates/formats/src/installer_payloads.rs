@@ -1,5 +1,6 @@
 use debar_image::ObjectKind;
 
+use crate::accounts::{AccountsForItself, ContentOwed};
 use crate::context::ModuleContext;
 use crate::executable_layout::installer_carrying_its_files;
 use crate::facts::{Fact, Unsupported};
@@ -21,6 +22,10 @@ impl FormatModule for InstallerPayloads {
         Stage::AfterOwnBytes
     }
 
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::ByItsParts
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
@@ -31,11 +36,13 @@ impl FormatModule for InstallerPayloads {
         } else {
             None
         };
-        Ok(Box::new(PayloadLeftUnopened(left_unopened)))
+        Ok(Box::new(PayloadLeftUnopened(
+            left_unopened.map(|installer| (context.content_owed(), installer)),
+        )))
     }
 }
 
-struct PayloadLeftUnopened(Option<Unsupported>);
+struct PayloadLeftUnopened(Option<(ContentOwed, Unsupported)>);
 
 impl<'o> PartSource<'o> for PayloadLeftUnopened {
     fn next(
@@ -45,6 +52,6 @@ impl<'o> PartSource<'o> for PayloadLeftUnopened {
         Ok(self
             .0
             .take()
-            .map(|installer| ModuleOutput::Fact(Fact::Unsupported(installer))))
+            .map(|(owed, installer)| owed.named_by(Fact::Unsupported(installer))))
     }
 }

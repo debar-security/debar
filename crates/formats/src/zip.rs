@@ -10,6 +10,7 @@ mod shannon_fano;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
@@ -39,6 +40,10 @@ impl FormatModule for ZipArchives {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "ZIP" }
     }
 
     fn open<'o>(
