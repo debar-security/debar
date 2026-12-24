@@ -404,6 +404,7 @@ dependencies = [
  "debar-matching",
  "debar-platform",
  "memchr",
+ "regex-syntax",
 ]
 
 [[package]]

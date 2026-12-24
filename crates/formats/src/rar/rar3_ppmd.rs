@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderHistory, DecoderMemory};
@@ -127,6 +128,10 @@ impl PpmdModelHeld {
         let Some(heap) = held.memory.bytes_mut(0..size) else {
             return Ok(None);
         };
+        packed.charge_decoding(DecodingWork::RarPpmd {
+            symbols: 1,
+            steps: 0,
+        })?;
         let mut decoding = Decoding {
             coder,
             bits,
@@ -233,9 +238,10 @@ impl Steps for Charged<'_, '_> {
     type Stop = PpmdStop;
 
     fn take(&mut self, steps: u32) -> Result<(), PpmdStop> {
-        Ok(self
-            .0
-            .charge_decoded_byte_by_byte(usize::try_from(steps).unwrap_or(usize::MAX))?)
+        Ok(self.0.charge_decoding(DecodingWork::RarPpmd {
+            symbols: 0,
+            steps: u64::from(steps),
+        })?)
     }
 }
 
@@ -249,9 +255,10 @@ impl Steps for Decoding<'_, '_, '_> {
     type Stop = PpmdStop;
 
     fn take(&mut self, steps: u32) -> Result<(), PpmdStop> {
-        Ok(self
-            .packed
-            .charge_decoded_byte_by_byte(usize::try_from(steps).unwrap_or(usize::MAX))?)
+        Ok(self.packed.charge_decoding(DecodingWork::RarPpmd {
+            symbols: 0,
+            steps: u64::from(steps),
+        })?)
     }
 }
 

@@ -1,7 +1,10 @@
 use debar_image::FoundBy;
+use debar_platform::input::InputError;
 
 use crate::decoder_history::DecoderHistory;
+use crate::decoding_tally::DecodingTally;
 use crate::module::ModuleError;
+use crate::object::Object;
 use crate::rar::rar5_filters::Emit;
 
 pub const SMALLEST_WINDOW: u64 = 0x4_0000;
@@ -55,13 +58,28 @@ impl RarWindow {
             .unwrap_or(0)
     }
 
-    pub fn set(&mut self, at: u64, byte: u8) {
-        if let Some(slot) = usize::try_from(at & self.mask)
-            .ok()
-            .and_then(|at| self.history.byte_mut(at))
-        {
-            *slot = byte;
-        }
+    #[inline]
+    pub fn set(&mut self, at: u64, byte: u8, tally: &mut DecodingTally) {
+        let _ = self.history.made_at(self.held_at(at), byte, tally);
+    }
+
+    pub fn copy_from_behind(
+        &mut self,
+        position: u64,
+        distance: u64,
+        length: u64,
+        tally: &mut DecodingTally,
+    ) -> Result<(), InputError> {
+        let ring = self.history.len();
+        let (to, distance) = (self.held_at(position), self.held_at(distance));
+        let length = usize::try_from(length).unwrap_or(usize::MAX);
+        self.history
+            .copy_from_behind(ring, to, distance, length, tally)
+            .map(|_| ())
+    }
+
+    fn held_at(&self, position: u64) -> usize {
+        usize::try_from(position & self.mask).unwrap_or(0)
     }
 
     pub fn emit(&self, start: u64, length: u64, emit: &mut Emit<'_>) -> Result<(), ModuleError> {
@@ -91,11 +109,94 @@ impl RarWindow {
         Ok(())
     }
 
-    pub fn grown_into(&self, mut larger: Self, position: u64) -> Self {
-        for back in 1..=self.size() {
-            let at = position.wrapping_sub(back);
-            larger.set(at, self.byte(at));
+    pub fn grown_into(
+        &self,
+        mut larger: Self,
+        position: u64,
+        packed: &Object<'_>,
+    ) -> Result<Self, InputError> {
+        packed.charge_decoded(larger.history.len())?;
+        let start = usize::try_from(position & self.mask).unwrap_or(0);
+        let older = self.history.len().saturating_sub(start);
+        let older_at = usize::try_from(position.wrapping_sub(self.size()) & larger.mask);
+        for (from, length, to) in [(0, start, Ok(0)), (start, older, older_at)] {
+            let (Ok(to), Some((written, _))) = (
+                to,
+                self.history
+                    .written_and_never_written(from..from.saturating_add(length)),
+            ) else {
+                continue;
+            };
+            if let Some(kept) = larger
+                .history
+                .bytes_mut(to..to.saturating_add(written.len()))
+            {
+                kept.copy_from_slice(written);
+            }
         }
-        larger
+        Ok(larger)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{ByteWork, Codec, WorkMeter};
+
+    use super::{RarWindow, SMALLEST_WINDOW};
+    use crate::decoder_history::DecoderHistory;
+    use crate::decoding_tally::DecodingTally;
+    use crate::object::Object;
+
+    fn window_of(size: u64) -> RarWindow {
+        let size = usize::try_from(size).unwrap_or(0);
+        let Ok(history) = DecoderHistory::held_alone(size) else {
+            panic!("a history of its own holds any length");
+        };
+        RarWindow::of(history)
+    }
+
+    #[test]
+    fn a_window_is_grown_only_within_the_work_budget_for_the_larger_window() {
+        let packed = Object::held(Vec::new(), WorkMeter::unlimited());
+        let larger = 4 * SMALLEST_WINDOW;
+        window_of(SMALLEST_WINDOW)
+            .grown_into(window_of(larger), 0, &packed)
+            .unwrap();
+        let price = WorkMeter::unlimited();
+        price.charge_bytes(ByteWork::Decoded, larger);
+        assert_eq!(packed.work().spent(), price.spent());
+
+        let packed = Object::held(Vec::new(), WorkMeter::allowing(0));
+        assert!(
+            window_of(SMALLEST_WINDOW)
+                .grown_into(window_of(larger), 0, &packed)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_grown_window_holds_every_byte_as_far_behind_the_position_as_before() {
+        for (position, written) in [
+            (0, 0),
+            (3, 3),
+            (0, SMALLEST_WINDOW),
+            (7, SMALLEST_WINDOW),
+            (SMALLEST_WINDOW - 1, SMALLEST_WINDOW),
+        ] {
+            let packed = Object::held(Vec::new(), WorkMeter::unlimited());
+            let mut tally = DecodingTally::new(packed.work(), Codec::Rar);
+            let mut window = window_of(SMALLEST_WINDOW);
+            for at in 0..written {
+                window.set(at, u8::try_from(at % 251).unwrap_or(0), &mut tally);
+            }
+            let grown = window
+                .grown_into(window_of(4 * SMALLEST_WINDOW), position, &packed)
+                .unwrap();
+            assert_eq!(grown.size(), 4 * SMALLEST_WINDOW);
+            for back in 1..=SMALLEST_WINDOW {
+                let at = position.wrapping_sub(back);
+                assert_eq!(grown.byte(at), window.byte(at), "{back} behind {position}");
+            }
+        }
     }
 }

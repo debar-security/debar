@@ -1,7 +1,12 @@
+use debar_matching::{SetupWork, WorkMeter};
+use debar_platform::input::InputError;
+
+use crate::decoding_tally::DecodingTally;
+
 pub const LONGEST_CODE_BITS: u32 = 16;
 const CODE_LENGTHS: usize = 17;
 const TABLE_BITS: u32 = 10;
-pub const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
+const TABLE_ENTRIES: usize = 1 << TABLE_BITS;
 const NO_ENTRY: u16 = u16::MAX;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,7 +24,15 @@ pub struct LzxCode {
 }
 
 impl LzxCode {
-    pub fn complete(lengths: &[u8]) -> Option<Self> {
+    pub fn complete(lengths: &[u8], work: &WorkMeter) -> Result<Option<Self>, InputError> {
+        work.charge_setup_within_the_budget(SetupWork::CodeLookupTable {
+            lengths: lengths.len(),
+            entries: TABLE_ENTRIES,
+        })?;
+        Ok(Self::built(lengths))
+    }
+
+    fn built(lengths: &[u8]) -> Option<Self> {
         let mut counts = [0u32; CODE_LENGTHS];
         for length in lengths {
             if let Some(slot) = counts.get_mut(usize::from(*length)) {
@@ -88,7 +101,18 @@ impl LzxCode {
         })
     }
 
-    pub fn symbol(&self, next_sixteen_bits: u32) -> Option<Symbol> {
+    pub fn symbol(
+        &self,
+        next_sixteen_bits: u32,
+        tally: &mut DecodingTally,
+    ) -> Result<Option<Symbol>, InputError> {
+        let symbol = self.found(next_sixteen_bits);
+        let bits = symbol.map_or(LONGEST_CODE_BITS, |symbol| symbol.bits);
+        tally.symbol_read(bits.saturating_sub(TABLE_BITS))?;
+        Ok(symbol)
+    }
+
+    fn found(&self, next_sixteen_bits: u32) -> Option<Symbol> {
         let top = usize::try_from(next_sixteen_bits >> (LONGEST_CODE_BITS - TABLE_BITS)).ok()?;
         let (value, bits) = self.table.get(top).copied()?;
         if value != NO_ENTRY {
@@ -112,5 +136,37 @@ impl LzxCode {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{Codec, WorkMeter};
+
+    use super::LzxCode;
+    use crate::decoding_tally::DecodingTally;
+
+    #[test]
+    fn a_symbol_read_is_tallied_with_the_bits_walked_past_the_lookup_table() {
+        let mut lengths: Vec<u8> = (1..=16).collect();
+        lengths.push(16);
+        let code = LzxCode::complete(&lengths, &WorkMeter::unlimited())
+            .unwrap()
+            .unwrap();
+        for (name, next_sixteen_bits, walked) in [
+            ("a code of 1 bit", 0x0000, 0),
+            ("a code of 10 bits", 0xff80, 0),
+            ("a code of 12 bits", 0xffe0, 2),
+            ("a code of 16 bits", 0xffff, 6),
+        ] {
+            let mut tally = DecodingTally::new(WorkMeter::unlimited(), Codec::Lzx);
+            code.symbol(next_sixteen_bits, &mut tally).unwrap();
+            let tallied = tally.uncharged();
+            assert_eq!(
+                (tallied.symbols, tallied.code_bits_walked),
+                (1, walked),
+                "{name}"
+            );
+        }
     }
 }

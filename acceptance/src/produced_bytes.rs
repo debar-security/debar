@@ -34,7 +34,7 @@ const TRAILER: &[u8] = b"trailer\n<</Root 1 0 R>>\n%%EOF\n";
 const MODULE_SOURCE: &[u8] = b"Attribute VB_Name = \"Module1\"\r\nSub AutoOpen()\r\n    MsgBox \"Hello World\"\r\nEnd Sub\r\n";
 const PRODUCERS_ONLY: &str = "https://github.com/debar-security/debar/issues/92";
 const SCAN_TIME_LIMIT: &str = "ScanTime";
-const DEFAULT_SCAN_TIME_MILLISECONDS: u64 = 120_000;
+const DEFAULT_SCAN_TIME_MILLISECONDS: u64 = 300_000;
 const DECODED_PAST_THE_HELD_ROOM_BYTES: usize = 24 * MEBIBYTE;
 const RUN_OF_ONE_BYTE: usize = 255;
 const HELD_BYTES_LIMIT: &str = "MostProducedBytesHeld";

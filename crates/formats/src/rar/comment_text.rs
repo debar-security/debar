@@ -50,7 +50,7 @@ pub fn utf8_of_utf16(
         let taken = length.saturating_sub(at).min(PIECE_LENGTH);
         let piece = bytes_present(comment, at, taken)?;
         at = at.saturating_add(taken);
-        comment.charge_decoded_byte_by_byte(piece.len())?;
+        comment.charge_read_as_comment_text(piece.len())?;
         let units = piece.chunks(2).map(|unit| match unit {
             [low, high] => u16::from_le_bytes([*low, *high]),
             _ => UNPAIRED_BYTE,
@@ -209,7 +209,7 @@ impl CommentTextOfAStream {
     pub fn take(&mut self, bytes: &[u8], work: &WorkMeter) -> Result<(), InputError> {
         if !self.done() {
             work.charge_bytes_within_the_budget(
-                ByteWork::DecodedByteByByte,
+                ByteWork::ReadAsCommentText,
                 u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             )?;
             self.decode(bytes, false);
@@ -318,37 +318,33 @@ fn utf8_decoded<'p>(
     last: bool,
     visit: &mut dyn FnMut(u32) -> ControlFlow<()>,
 ) -> Piece<'p> {
-    let mut rest = piece;
-    loop {
-        let (valid, invalid) = match std::str::from_utf8(rest) {
-            Ok(valid) => (valid, None),
-            Err(error) => {
-                let (valid, invalid) = rest.split_at(error.valid_up_to());
-                (
-                    std::str::from_utf8(valid).unwrap_or_default(),
-                    Some((invalid, error.error_len())),
-                )
-            }
-        };
-        for character in valid.chars() {
+    let mut read = 0usize;
+    for chunk in piece.utf8_chunks() {
+        for character in chunk.valid().chars() {
             if visit(u32::from(character)).is_break() {
                 return Piece::Stopped;
             }
         }
-        match invalid {
-            None => return Piece::Carry(&[]),
-            Some((unfinished, None)) if !last => return Piece::Carry(unfinished),
-            Some((invalid, length)) => {
-                if visit(REPLACEMENT_CHARACTER).is_break() {
-                    return Piece::Stopped;
-                }
-                match length {
-                    Some(length) => rest = invalid.get(length..).unwrap_or_default(),
-                    None => return Piece::Carry(&[]),
-                }
-            }
+        let invalid = chunk.invalid();
+        read = read
+            .saturating_add(chunk.valid().len())
+            .saturating_add(invalid.len());
+        if invalid.is_empty() {
+            continue;
+        }
+        if !last && read == piece.len() && is_an_unfinished_character(invalid) {
+            let unfinished = piece.len().saturating_sub(invalid.len());
+            return Piece::Carry(piece.get(unfinished..).unwrap_or_default());
+        }
+        if visit(REPLACEMENT_CHARACTER).is_break() {
+            return Piece::Stopped;
         }
     }
+    Piece::Carry(&[])
+}
+
+fn is_an_unfinished_character(invalid: &[u8]) -> bool {
+    std::str::from_utf8(invalid).is_err_and(|error| error.error_len().is_none())
 }
 
 #[cfg(test)]
@@ -405,6 +401,37 @@ mod tests {
             })
             .unwrap();
             assert_eq!(found, expected);
+        }
+    }
+
+    #[test]
+    fn every_short_run_of_whole_and_broken_characters_reads_as_the_lossy_conversion_does() {
+        const BYTES: [u8; 9] = [b'a', 0x80, 0xa0, 0xbf, 0xc3, 0xe2, 0xed, 0xf0, 0xff];
+        const LONGEST_RUN: u32 = 5;
+        for number in 0..BYTES.len().pow(LONGEST_RUN) {
+            let run: Vec<u8> = (0..LONGEST_RUN)
+                .map(|place| BYTES[number / BYTES.len().pow(place) % BYTES.len()])
+                .collect();
+            let expected: Vec<u32> = String::from_utf8_lossy(&run)
+                .chars()
+                .map(u32::from)
+                .collect();
+            for length in 1..=run.len() {
+                let (mut found, mut carried) = (Vec::new(), Vec::new());
+                let pieces = run.chunks(length).map(|piece| (piece, false));
+                for (piece, last) in pieces.chain([(&[][..], true)]) {
+                    carried.extend_from_slice(piece);
+                    let rest = utf8_decoded(&carried, last, &mut |character| {
+                        found.push(character);
+                        ControlFlow::Continue(())
+                    });
+                    carried = match rest {
+                        Piece::Stopped => Vec::new(),
+                        Piece::Carry(rest) => rest.to_vec(),
+                    };
+                }
+                assert_eq!(found, expected, "{run:02x?} in pieces of {length}");
+            }
         }
     }
 

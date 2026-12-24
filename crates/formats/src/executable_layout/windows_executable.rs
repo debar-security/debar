@@ -5,7 +5,7 @@ use crate::executable_layout::address_index::{AddressIndex, MappedSection};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
 use crate::executable_layout::version_information::{AddressMap, ResourceDirectory, string_keys};
 use crate::little_endian::read_within;
-use crate::signature_program::{ExecutableFacts, ExecutableSectionFacts};
+use crate::signature_program::{ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts};
 
 const DOS_MAGICS: [&[u8]; 2] = [b"MZ", b"ZM"];
 const NEW_HEADER_POINTER_AT: u64 = 0x3c;
@@ -61,6 +61,7 @@ struct Headers {
     is_library: bool,
     resource_directory: Option<ResourceDirectory>,
     certificate_table: CertificateTableEntry,
+    data_directories: u32,
     debug_directory: Option<(u32, u32)>,
     section_table: Vec<SectionHeader>,
 }
@@ -126,10 +127,69 @@ pub fn layout(
 }
 
 pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>, InputError> {
-    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::KeptEmpty)? else {
+    Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?.map(|parsed| facts_of(&parsed, None)))
+}
+
+pub fn hook_point_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
         return Ok(None);
     };
-    Ok(Some(ExecutableFacts {
+    if parsed.headers.is_wide {
+        return Ok(None);
+    }
+    let headers = headers_as_stored(object, &parsed)?;
+    Ok(headers.map(|headers| facts_of(&parsed, Some(headers))))
+}
+
+fn headers_as_stored(
+    object: &dyn ObjectBytes,
+    parsed: &Parsed,
+) -> Result<Option<ExecutableHeaders>, InputError> {
+    let file_header_at = u64::from(parsed.headers.new_header_at);
+    let optional_header_at = file_header_at.saturating_add(FILE_HEADER_BYTES);
+    let directories_at = optional_header_at.saturating_add(PE32.fixed_bytes);
+    let directories_bytes =
+        DATA_DIRECTORY_BYTES.saturating_mul(u64::from(parsed.headers.data_directories));
+    let (Some(file_header), Some(optional_header), Some(data_directories)) = (
+        read_within(object, file_header_at, FILE_HEADER_BYTES)?,
+        read_within(object, optional_header_at, PE32.fixed_bytes)?,
+        read_within(object, directories_at, directories_bytes)?,
+    ) else {
+        return Ok(None);
+    };
+    let overlay_start = overlay_start(&parsed.sections);
+    Ok(Some(ExecutableHeaders {
+        file_header,
+        optional_header,
+        data_directories,
+        new_header_at: parsed.headers.new_header_at,
+        overlay_start,
+        overlay_length: low_word(object.length()).wrapping_sub(overlay_start),
+    }))
+}
+
+fn overlay_start(sections: &[PlacedSection]) -> u32 {
+    let end_of = |section: &PlacedSection| section.virtual_address.wrapping_add(section.length);
+    let Some((first, others)) = sections.split_first() else {
+        return 0;
+    };
+    let mut farthest = end_of(first);
+    let mut start = 0;
+    for section in others {
+        if end_of(section) > farthest {
+            farthest = end_of(section);
+            start = section.start.wrapping_add(section.length);
+        }
+    }
+    start
+}
+
+fn low_word(value: u64) -> u32 {
+    u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0)
+}
+
+fn facts_of(parsed: &Parsed, headers: Option<ExecutableHeaders>) -> ExecutableFacts {
+    ExecutableFacts {
         entry_point: parsed.entry_point,
         section_count: u16::try_from(parsed.sections.len()).unwrap_or(u16::MAX),
         header_bytes: aligned_up(
@@ -152,7 +212,8 @@ pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>
                 declared_length: section.declared.raw_bytes,
             })
             .collect(),
-    }))
+        headers,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -548,6 +609,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         resource_directory: resource_directory
             .map(|(address, size)| ResourceDirectory { address, size }),
         certificate_table,
+        data_directories,
         debug_directory,
         section_table: parsed_headers,
     }))

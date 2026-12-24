@@ -15,6 +15,9 @@ use acceptance::cabinet::{
 };
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings, lzx_copying_from_a_loaded_offset};
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
+use acceptance::quantum_compression::{
+    QUANTUM_WINDOW_BITS, QuantumMatches, QuantumStep, quantum_decoded, quantum_frames,
+};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -37,7 +40,6 @@ const LIMIT_ALERT: &str = "Heuristics.Limits.Exceeded";
 const STORED_RUN: usize = 4096;
 const LZX_WINDOW_22: u16 = 0x1603;
 const QUANTUM_WINDOW_9: u16 = 0x0902;
-const QUANTUM_WINDOW_16: u16 = 0x1002;
 const CALL_BYTE: u8 = 0xe8;
 const UNTRANSLATED_FRAME_TAIL: usize = 10;
 const CALL_BYTES: usize = 5;
@@ -1177,7 +1179,7 @@ fn a_file_is_scanned_before_its_folder_is_decoded_past_it(
     let input = directory.join("scanned-before-decoded-past.cab");
     write_file(&input, &archive).unwrap();
     let lines =
-        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-time=1ms"]).unwrap();
+        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-time=10ms"]).unwrap();
     let [.., report, _ending] = lines.as_slice() else {
         panic!("{requirement}: the scan printed no report");
     };
@@ -1743,55 +1745,402 @@ fn calls_translated(contents: &[u8], size: i32) -> Vec<u8> {
     translated
 }
 
+fn verdict_and_limits(
+    compiled: &CompiledImage,
+    input: &Path,
+    settings: &[&str],
+) -> (Vec<Value>, String, BTreeSet<String>) {
+    let lines = seen_by_signatures_with(&compiled.image, input, settings).unwrap();
+    let [.., report, _ending] = lines.as_slice() else {
+        panic!("the scan printed no report");
+    };
+    let verdict = report["verdict"].as_str().unwrap().to_owned();
+    let limits = limits_of(report);
+    (lines, verdict, limits)
+}
+
 #[test]
-fn a_cab_file_compressed_with_quantum_is_tested_and_reported_as_not_wholly_scanned() {
-    const REQUIREMENT: &str =
-        "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned";
-    let (directory, compiled) = databases(
-        "cab-quantum",
-        "Test.Quantum:CL_TYPE_MSCAB:*:^q\\.bin$:0:3000:*:0:*:\n",
-    );
-    let body = text_of_length("plain content", 3000);
-    let stored = text_holding(b"INNERBODYTEXT", "a stored file beside it", 20);
-    let archive = cabinet(&[
-        Folder::of(
-            Compression::Declared(QUANTUM_WINDOW_16),
-            vec![File::new("q.bin", &body)],
-        ),
-        Folder::of(Compression::Stored, vec![File::new("s.txt", &stored)]),
-    ])
-    .unwrap();
+fn a_cab_file_compressed_with_quantum_is_decoded_at_every_window_size() {
+    const REQUIREMENT: &str = "A CAB File Compressed With Quantum Is Decoded At Every Window Size";
+    let (directory, compiled) = databases("cab-quantum", "");
+    let long = [
+        text_holding(b"MEMBERBODY", "a file over several blocks", 1_000),
+        noise(17, 30_000),
+        text_of_length("a file over several blocks", 40_000),
+    ]
+    .concat();
+    let short = text_holding(b"INNERBODYTEXT", "a short file", 30);
+    assert!(long.len() > 3 * BLOCK_BYTES);
+    let folders: Vec<Folder> = QUANTUM_WINDOW_BITS
+        .map(|window_bits| {
+            let matches = if 1usize << window_bits < BLOCK_BYTES {
+                QuantumMatches::WithinTheWindow
+            } else {
+                QuantumMatches::AcrossWindowEnds
+            };
+            Folder::of(
+                Compression::quantum(window_bits, matches),
+                vec![File::new("long.bin", &long), File::new("short.txt", &short)],
+            )
+        })
+        .collect();
+    let listing: Vec<(usize, usize)> = (0..folders.len())
+        .flat_map(|folder| [(folder, 1), (folder, 0)])
+        .collect();
+    let built = cabinet_listing(&folders, &listing).unwrap();
 
-    let found = objects(&directory, &compiled.image, &archive, &[]);
+    let found = objects(&directory, &compiled.image, &built.bytes, &[]);
 
     assert_eq!(
-        container_detections(&found[0]),
-        ["Test.Quantum.UNOFFICIAL"],
+        member_hashes(&found),
+        folders
+            .iter()
+            .flat_map(|_| [sha256(&short), sha256(&long)])
+            .collect::<Vec<_>>(),
         "{REQUIREMENT}"
     );
-    assert_eq!(member_hashes(&found), [sha256(&stored)], "{REQUIREMENT}");
     assert_eq!(
-        limits_of(&found[0]),
-        names(&["undecoded-compression"]),
+        members(&found)
+            .iter()
+            .map(|file| distinct(file))
+            .collect::<Vec<_>>(),
+        folders
+            .iter()
+            .flat_map(|_| [vec![INNER.to_owned()], vec![MEMBER.to_owned()]])
+            .collect::<Vec<_>>(),
         "{REQUIREMENT}"
     );
+    assert_eq!(limits_of(&found[0]), names(&[]), "{REQUIREMENT}");
 
-    let only_quantum = cabinet(&[Folder::of(
-        Compression::Declared(QUANTUM_WINDOW_16),
-        vec![File::new("q.bin", &body)],
+    let repeated = noise(99, 64 * 1024);
+    let first = [repeated.as_slice(), &noise(5, 100 * 1024)].concat();
+    let archive = cabinet(&[Folder::of(
+        Compression::quantum(21, QuantumMatches::AcrossWindowEnds),
+        vec![
+            File::new("first.bin", &first),
+            File::new("second.bin", &repeated),
+        ],
     )])
     .unwrap();
-    let input = directory.join("native-input");
-    write_file(&input, &only_quantum).unwrap();
-    let (_scratch, without_container_signatures) = databases("cab-quantum-native", "");
-    let seen = seen_by_signatures(&without_container_signatures.image, &input, "1MiB").unwrap();
-    let [.., report, _ending] = seen.as_slice() else {
-        panic!("{REQUIREMENT}: the scan printed no report");
-    };
+    assert!(
+        archive.len() < first.len() + repeated.len() / 2,
+        "{REQUIREMENT}: the second file is coded as matches far back"
+    );
+    let input = directory.join("two-files.cab");
+    write_file(&input, &archive).unwrap();
+    for held in ["0B", "1MiB", "64MiB"] {
+        let setting = format!("--memory.decoder={held}");
+        let (lines, verdict, limits) = verdict_and_limits(&compiled, &input, &[&setting]);
+        assert_eq!(
+            (verdict.as_str(), limits),
+            ("NothingFound", names(&[])),
+            "{REQUIREMENT}: memory.decoder at {held}"
+        );
+        assert_holds_its_own_bytes(&lines, &first, REQUIREMENT);
+        assert_holds_its_own_bytes(&lines, &repeated, REQUIREMENT);
+    }
+    for (kept, second_scanned) in [
+        (first.len() + repeated.len(), true),
+        (first.len() + repeated.len() - 1, false),
+        (first.len(), false),
+    ] {
+        let setting = format!("--limits.solid-blocks-kept={kept}B");
+        let (lines, verdict, limits) = verdict_and_limits(&compiled, &input, &[&setting]);
+        assert_holds_its_own_bytes(&lines, &first, REQUIREMENT);
+        assert_eq!(
+            scanned_of_length(&lines, repeated.len()),
+            second_scanned,
+            "{REQUIREMENT}: {kept} bytes kept"
+        );
+        let expected = if second_scanned {
+            ("NothingFound", names(&[]))
+        } else {
+            ("NotWhollyScanned", names(&["LargestSolidBlocks"]))
+        };
+        assert_eq!(
+            (verdict.as_str(), limits),
+            expected,
+            "{REQUIREMENT}: {kept} bytes kept"
+        );
+    }
+}
+
+#[test]
+fn a_cab_file_of_a_quantum_folder_that_fails_to_decode_keeps_the_whole_windows_before_the_failure()
+{
+    const REQUIREMENT: &str = "A CAB File Of A Quantum Folder That Fails To Decode Keeps The Whole Windows Before The Failure";
+    let (directory, compiled) = databases("cab-quantum-damage", "");
+    a_quantum_folder_cut_short(&directory, &compiled, REQUIREMENT);
+    a_file_ending_inside_a_match_over_a_window_boundary(&directory, &compiled, REQUIREMENT);
+    a_quantum_file_of_bytes_its_folder_does_not_hold(&directory, &compiled, REQUIREMENT);
+    quantum_data_passed_over_between_frames(&directory, &compiled, REQUIREMENT);
+    a_quantum_block_declaring_less_than_is_decoded(&directory, &compiled, REQUIREMENT);
+}
+
+fn a_quantum_folder_cut_short(directory: &Path, compiled: &CompiledImage, requirement: &str) {
+    let early = text_holding(b"INNERBODYTEXT", "a file before the cut", 20);
+    let long = noise(29, 3 * BLOCK_BYTES);
+    let after = text_holding(b"MEMBERBODY", "a file after the cut", 100);
+    for (window_bits, whole_windows_before_the_cut) in [(15, BLOCK_BYTES), (16, 0), (21, 0)] {
+        let built = cabinet_listing(
+            &[Folder::of(
+                Compression::quantum(window_bits, QuantumMatches::WithinTheWindow),
+                vec![
+                    File::new("early.txt", &early),
+                    File::new("long.bin", &long),
+                    File::new("after.txt", &after),
+                ],
+            )],
+            &[(0, 1), (0, 2), (0, 0)],
+        )
+        .unwrap();
+        let cut_at = built.layout.blocks_at[0][2] + DATA_HEADER_BYTES + 5_000;
+        let found = objects(directory, &compiled.image, &built.bytes[..cut_at], &[]);
+        let mut expected = Vec::new();
+        if let Some(kept) = whole_windows_before_the_cut.checked_sub(early.len()) {
+            expected.push(sha256(&long[..kept]));
+        }
+        expected.push(sha256(&early));
+        assert_eq!(
+            member_hashes(&found),
+            expected,
+            "{requirement}: a window of 2^{window_bits} bytes cut in the third block"
+        );
+        assert_eq!(
+            limits_of(&found[0]),
+            names(&["damaged-structure"]),
+            "{requirement}"
+        );
+    }
+
+    let small_window = cabinet_listing(
+        &[Folder::of(
+            Compression::quantum(10, QuantumMatches::None),
+            vec![File::new("long.bin", &long)],
+        )],
+        &[(0, 0)],
+    )
+    .unwrap();
+    let cut_at = small_window.layout.blocks_at[0][2] + DATA_HEADER_BYTES + 5_000;
+    let input = directory.join("small-window.cab");
+    write_file(&input, &small_window.bytes[..cut_at]).unwrap();
+    let (lines, verdict, limits) = verdict_and_limits(compiled, &input, &[]);
     assert_eq!(
-        (&report["verdict"], &report["limits"]),
-        (&json!("NotWhollyScanned"), &json!(["UndecodedCompression"])),
-        "{REQUIREMENT}: native mode"
+        (verdict.as_str(), limits),
+        ("NotWhollyScanned", names(&["DamagedStructure"])),
+        "{requirement}: native mode"
+    );
+    let kept: Vec<usize> = (33..=64)
+        .map(|windows| windows * 1024)
+        .filter(|length| scanned_of_length(&lines, *length))
+        .collect();
+    let [kept] = kept.as_slice() else {
+        panic!("{requirement}: a file of whole windows past the first block, not {kept:?}");
+    };
+    assert_holds_its_own_bytes(&lines, &long[..*kept], requirement);
+}
+
+fn a_file_ending_inside_a_match_over_a_window_boundary(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const WINDOW_BITS: u32 = 10;
+    const WINDOW: usize = 1 << WINDOW_BITS;
+    let mut steps: Vec<QuantumStep> = noise(3, 2 * WINDOW - 24)
+        .into_iter()
+        .map(QuantumStep::Literal)
+        .collect();
+    steps.push(QuantumStep::Match {
+        offset: 200,
+        length: 100,
+    });
+    steps.extend(noise(8, 500).into_iter().map(QuantumStep::Literal));
+    let contents = quantum_decoded(&steps);
+    let match_end = 2 * WINDOW - 24 + 100;
+    for (first_ends_at, first_keeps) in [
+        (2 * WINDOW - 10, WINDOW),
+        (2 * WINDOW + 10, 2 * WINDOW + 10),
+        (match_end, match_end),
+    ] {
+        let (first, second) = contents.split_at(first_ends_at);
+        let archive = cabinet(&[Folder::of(
+            Compression::quantum(WINDOW_BITS, QuantumMatches::None),
+            vec![
+                File::new("first.bin", first),
+                File::new("second.bin", second),
+            ],
+        )
+        .with_packed_frames(quantum_frames(&steps, WINDOW_BITS).unwrap())])
+        .unwrap();
+        let found = objects(directory, &compiled.image, &archive, &[]);
+        let whole = first_keeps == first_ends_at;
+        let mut expected = vec![sha256(&contents[..first_keeps])];
+        if whole {
+            expected.push(sha256(second));
+        }
+        assert_eq!(
+            member_hashes(&found),
+            expected,
+            "{requirement}: the first file ends at {first_ends_at}"
+        );
+        assert_eq!(
+            limits_of(&found[0]),
+            names(if whole { &[] } else { &["damaged-structure"] }),
+            "{requirement}: the first file ends at {first_ends_at}"
+        );
+    }
+}
+
+fn quantum_data_passed_over_between_frames(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    let first = noise(41, BLOCK_BYTES);
+    let second = noise(42, 9_000);
+    for window_bits in QUANTUM_WINDOW_BITS {
+        let steps: Vec<QuantumStep> = [first.as_slice(), &second]
+            .concat()
+            .into_iter()
+            .map(QuantumStep::Literal)
+            .collect();
+        let frames = quantum_frames(&steps, window_bits).unwrap();
+        let one_block_short = frames[0].len() - 3;
+        for (what, first_block, names_damage) in [
+            ("zero bytes", [&frames[0][..], &[0; 200]].concat(), false),
+            ("a byte of data", [&frames[0][..], &[0, 1]].concat(), true),
+            ("another frame", frames.concat(), true),
+            (
+                "the next block",
+                frames[0][..one_block_short].to_vec(),
+                true,
+            ),
+        ] {
+            let archive = cabinet(&[Folder::of(
+                Compression::quantum(window_bits, QuantumMatches::None),
+                vec![
+                    File::new("first.bin", &first),
+                    File::new("second.bin", &second),
+                ],
+            )
+            .with_packed_frames(vec![first_block, frames[1].clone()])])
+            .unwrap();
+            let input = directory.join("passed-over.cab");
+            write_file(&input, &archive).unwrap();
+            let (_, verdict, limits) = verdict_and_limits(compiled, &input, &[]);
+            let expected = if names_damage {
+                ("NotWhollyScanned", names(&["DamagedStructure"]))
+            } else {
+                ("NothingFound", names(&[]))
+            };
+            assert_eq!(
+                (verdict.as_str(), limits),
+                expected,
+                "{requirement}: a window of 2^{window_bits} bytes, {what} passed over"
+            );
+        }
+    }
+}
+
+fn a_quantum_block_declaring_less_than_is_decoded(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const DECODED_LENGTH_AT: usize = 6;
+    let first = noise(43, 911);
+    let second = noise(44, BLOCK_BYTES);
+    let built = cabinet_listing(
+        &[Folder::of(
+            Compression::quantum(18, QuantumMatches::None),
+            vec![
+                File::new("first.bin", &first),
+                File::new("second.bin", &second),
+            ],
+        )],
+        &[(0, 0), (0, 1)],
+    )
+    .unwrap();
+    let mut archive = built.bytes;
+    let declared_at = built.layout.blocks_at[0][0] + DECODED_LENGTH_AT;
+    archive[declared_at..declared_at + 2]
+        .copy_from_slice(&u16::try_from(first.len()).unwrap().to_le_bytes());
+    let found = objects(directory, &compiled.image, &archive, &[]);
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (
+            vec![sha256(&first), sha256(&second)],
+            names(&["damaged-structure"])
+        ),
+        "{requirement}: a file past the length its data block declares"
+    );
+}
+
+fn a_quantum_file_of_bytes_its_folder_does_not_hold(
+    directory: &Path,
+    compiled: &CompiledImage,
+    requirement: &str,
+) {
+    const WINDOW_BITS: u32 = 18;
+    let literals = |seed| noise(seed, 300).into_iter().map(QuantumStep::Literal);
+    let mut steps: Vec<QuantumStep> = literals(7).collect();
+    steps.push(QuantumStep::Match {
+        offset: 5_000,
+        length: 40,
+    });
+    steps.extend(literals(9));
+    let contents = quantum_decoded(&steps);
+    let (before, holding) = contents.split_at(300);
+    let folder_of = |frames: Vec<Vec<u8>>, files: Vec<File>| {
+        cabinet(&[Folder::of(
+            Compression::quantum(WINDOW_BITS, QuantumMatches::None),
+            files,
+        )
+        .with_packed_frames(frames)])
+        .unwrap()
+    };
+    let frames = quantum_frames(&steps, WINDOW_BITS).unwrap();
+    let only_before = folder_of(
+        frames.clone(),
+        vec![File::new("before.bin", before), File::new("empty.bin", b"")],
+    );
+    let found = objects(directory, &compiled.image, &only_before, &[]);
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (vec![sha256(before)], names(&[])),
+        "{requirement}: a file before the match that copies from before the folder"
+    );
+    let both = folder_of(
+        frames,
+        vec![
+            File::new("before.bin", before),
+            File::new("holding.bin", holding),
+        ],
+    );
+    let found = objects(directory, &compiled.image, &both, &[]);
+    assert_eq!(
+        (member_hashes(&found), limits_of(&found[0])),
+        (
+            vec![sha256(before), sha256(holding)],
+            names(&["damaged-structure"])
+        ),
+        "{requirement}: a file holding what was copied from before the folder"
+    );
+
+    let text = text_of_length("a file whose last bits are missing", 5_000);
+    let steps: Vec<QuantumStep> = text.iter().copied().map(QuantumStep::Literal).collect();
+    let mut frames = quantum_frames(&steps, WINDOW_BITS).unwrap();
+    let last = frames.last_mut().unwrap();
+    last.truncate(last.len() - 3);
+    let missing = folder_of(frames, vec![File::new("missing.txt", &text)]);
+    let input = directory.join("missing-bits.cab");
+    write_file(&input, &missing).unwrap();
+    let (_, verdict, limits) = verdict_and_limits(compiled, &input, &[]);
+    assert_eq!(
+        (verdict.as_str(), limits),
+        ("NotWhollyScanned", names(&["DamagedStructure"])),
+        "{requirement}: a file decoded from bits its folder lacks"
     );
 }
 

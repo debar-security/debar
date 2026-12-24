@@ -79,6 +79,7 @@ fn sources_of_the_format_modules() -> Vec<(String, String)> {
     let modules = workspace_root().join("crates/formats/src");
     let mut sources: Vec<(String, String)> = sources_in(&modules)
         .iter()
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
         .map(|path| {
             let name = path.strip_prefix(&modules).unwrap().to_str().unwrap();
             (name.to_owned(), fs::read_to_string(path).unwrap())

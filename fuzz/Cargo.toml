@@ -428,6 +428,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "cabinet_quantum"
+path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
 test = false
@@ -542,6 +549,13 @@ bench = false
 [[bin]]
 name = "picture_jpeg_against_the_reference"
 path = "../crates/formats/fuzz_targets/picture_jpeg_against_the_reference.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "szdd_files"
+path = "../crates/formats/fuzz_targets/szdd_files.rs"
 test = false
 doc = false
 bench = false

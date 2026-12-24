@@ -151,7 +151,7 @@ Every image Debar does not hash, when the image holds a signature that could obs
 | `matching.picture-hashes` is off | `setting`, naming the setting | not wholly scanned, the setting named | nothing found; the reference hashes it |
 | A PNG, GIF, TIFF or BMP failed on damaged data, a JPEG of more than 100 scans, or a decoder panicked | `damage`, with a `broken-structure` finding | not wholly scanned | nothing found, as the reference |
 | A variant the decoder does not read (12-bit, arithmetic or lossless JPEG; palette, YCbCr or old-JPEG TIFF), or a picture over the reference's own size bound (step 2) | `unsupported` | not wholly scanned | nothing found, as the reference |
-| The databases' engine switch for image fingerprints, or for that kind, is off | `not-built`, as for other content the databases switch off (`docs/beyond-the-reference.md`) | not wholly scanned | nothing found, as the reference |
+| The databases' engine switch for image fingerprints, or for that kind, is off | `database-switch`, naming the switch, as for other content the databases switch off (`docs/beyond-the-reference.md`) | not wholly scanned | nothing found, as the reference |
 | No format: bytes the decoder's magic does not recognise (JPEG 2000 of the `Graphics` kind, a `GIF` mark of another version) | none | as the rest of the scan | nothing found, as the reference |
 
 The last row has no record: the object is not a picture any decoder recognises, so its encoded bytes are the object, as for any content whose decoding gives only pixels (ARCHITECTURE.md, "Not records"), and no signature can observe a hash the reference never computes. A damaged JPEG is not in the table: it decodes to a picture, which is hashed. A picture that cannot be fingerprinted leaves its file not wholly scanned with the reason named; its bytes are still matched by every other signature.
@@ -168,7 +168,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As**: a BMP fingerprinted as `Graphics`; a JPEG 2000 file and an `MM` mark that is not TIFF get no fingerprint and no record.
 - **A Damaged Picture Gives The Fingerprint Of What Decodes, Or None**: a truncated or corrupt JPEG its partly grey picture's fingerprint, a truncated TIFF or BMP none, a JPEG of 100 scans a fingerprint and one of 101 none.
 - **A Streamed Picture Holds Memory For Its Width, Not Its Height**: a greyscale PNG of 65,535 × 8,192, declared in a few hundred bytes and within the 512 MiB refusal, decoded holding under 4 MiB.
-- **Decoding A Picture Never Costs More Than It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
+- **Decoding A Picture Never Costs More Than Twice What It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
 `docs/not-scanned.md` held a section for each format not yet built, and has none now that the last has landed; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.

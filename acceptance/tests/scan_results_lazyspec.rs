@@ -42,7 +42,6 @@ use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
 
-const VBA_CODEPAGE_NOT_READ: u16 = 932;
 const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
@@ -1500,14 +1499,13 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
+const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
     ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_MSCHM", "chm-file"),
-    ("CL_TYPE_MSSZDD", "szdd-file"),
     ("CL_TYPE_TNEF", "tnef-file"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
@@ -1870,21 +1868,7 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
         }],
     );
     let without_unicode_names = dir_records_without_unicode_module_names(&dir)?;
-    let in_a_codepage_not_read = dir_stream_in_codepage(
-        "Project",
-        VBA_CODEPAGE_NOT_READ,
-        &[Module {
-            name: "ThisModule".to_owned(),
-            source: Vec::new(),
-        }],
-    );
     Ok(vec![
-        left(
-            "ole2-vba-project-in-a-codepage-not-read",
-            ole2_document_holding_a_project(&compressed(&in_a_codepage_not_read)),
-            "content-found-and-not-handed-on",
-            "not-accounted-for",
-        ),
         left(
             "zip-member-whose-sizes-are-zip64-fields",
             zip_member_with_zip64_sizes(&clean_contents())?,
@@ -1895,6 +1879,16 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "ole2-vba-project-without-unicode-module-names",
             ole2_document_holding_a_project(&compressed(&without_unicode_names)),
             "vba-project-without-unicode-module-names",
+            "not-built",
+        ),
+        left(
+            "ole2-vba-project-in-a-code-page-debar-does-not-decode",
+            ole2_document_holding_a_project(&compressed(&dir_stream_in_codepage(
+                "VBAProject",
+                u16::MAX,
+                &[],
+            ))),
+            "vba-project-code-page",
             "not-built",
         ),
         left(
@@ -2799,6 +2793,31 @@ fn a_detection_leaves_unopened_content_named(
     Ok(())
 }
 
+fn content_a_database_switch_leaves_unopened_names_the_switch(
+    directory: &Path,
+    databases: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    write_file(&databases.join("own.cfg"), b"DOCUMENT:0x7FB\n")?;
+    let compiled = compile(databases, directory, "pdf-switched-off")?;
+    let path = directory.join("switched-off.pdf");
+    write_file(&path, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        record["findings"],
+        serde_json::json!([{
+            "kind": "not-scanned",
+            "what": "pdf-document",
+            "cause": "database-switch",
+            "switch": "document-pdf"
+        }]),
+        "{requirement}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content()
 -> Checked<()> {
@@ -2869,6 +2888,11 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             "{REQUIREMENT}: {name}"
         );
     }
+    content_a_database_switch_leaves_unopened_names_the_switch(
+        &directory,
+        &databases,
+        REQUIREMENT,
+    )?;
     files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_mark_past_the_count_between_objects_taken_is_named(REQUIREMENT, &files)?;

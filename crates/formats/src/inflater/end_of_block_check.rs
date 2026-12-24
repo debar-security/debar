@@ -71,6 +71,7 @@ pub struct EndOfBlockCheck {
     zlib_header_unread: bool,
     step: Step,
     lengths: u32,
+    steps_not_yet_charged: usize,
     code_length_lengths: [u8; CODE_LENGTH_CODES],
     lookup: Vec<CodeLengthCode>,
 }
@@ -93,6 +94,7 @@ impl EndOfBlockCheck {
             zlib_header_unread: false,
             step: Step::BlockStart,
             lengths: 0,
+            steps_not_yet_charged: 0,
             code_length_lengths: [0; CODE_LENGTH_CODES],
             lookup: Vec::new(),
         }
@@ -116,6 +118,7 @@ impl EndOfBlockCheck {
                 }
                 self.zlib_header_unread = false;
             }
+            self.steps_not_yet_charged = self.steps_not_yet_charged.saturating_add(1);
             match self.stepped() {
                 Some(BlockHeader::NeedsInput) if input.len() > 0 => {}
                 Some(BlockHeader::NeedsInput) if self.gives_every_code_no_length() => {
@@ -125,6 +128,10 @@ impl EndOfBlockCheck {
                 None => {}
             }
         }
+    }
+
+    pub const fn steps_to_charge(&mut self) -> usize {
+        std::mem::replace(&mut self.steps_not_yet_charged, 0)
     }
 
     fn peeked(&self, count: u32) -> Option<u64> {

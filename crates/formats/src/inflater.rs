@@ -180,7 +180,7 @@ impl Inflater {
         let mut taken = 0usize;
         loop {
             let unread = input.get(taken..).unwrap_or_default();
-            match self.next_block_header(unread) {
+            match self.next_block_header(unread)? {
                 BlockHeader::HasNoEndOfBlockCode => return Some((TINFLStatus::Failed, taken)),
                 BlockHeader::WillHaveNoEndOfBlockCode => {
                     self.taken_since_the_last_block(unread);
@@ -225,22 +225,27 @@ impl Inflater {
         }
     }
 
-    fn next_block_header(&mut self, input: &[u8]) -> BlockHeader {
+    fn next_block_header(&mut self, input: &[u8]) -> Option<BlockHeader> {
         let Some(check) = self.header_check.as_mut() else {
-            return BlockHeader::LeftToTheDecoder;
+            return Some(BlockHeader::LeftToTheDecoder);
         };
         let header = check.read(input);
+        let steps = check.steps_to_charge();
+        if self.charge_refused(SetupWork::EndOfBlockLookedFor { steps }) {
+            return None;
+        }
         if header == BlockHeader::LeftToTheDecoder {
             self.header_check = None;
         }
-        header
+        Some(header)
     }
 
     fn block_refused(&mut self) -> bool {
-        self.refused = self
-            .work
-            .charge_setup_within_the_budget(SetupWork::InflatedBlock)
-            .is_err();
+        self.charge_refused(SetupWork::InflatedBlock)
+    }
+
+    fn charge_refused(&mut self, work: SetupWork) -> bool {
+        self.refused = self.work.charge_setup_within_the_budget(work).is_err();
         self.refused
     }
 

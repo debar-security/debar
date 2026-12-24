@@ -1,4 +1,5 @@
 use debar_image::FoundBy;
+use debar_matching::DecodingWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
@@ -6,9 +7,9 @@ use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{
     DecodedFolder, FRAME_BYTES, FolderFrames, StoredFolder, Wanted, cut_to,
 };
-use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
+use crate::cabinet::quantum_folder::QuantumFolder;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
 use crate::module::{
@@ -47,7 +48,7 @@ enum Decoder<'o> {
     Stored(StoredFolder),
     Mszip(Box<DecodedFolder<MszipFrames<'o>>>),
     Lzx(Box<LzxFolder<'o>>),
-    NotYetDecoded,
+    Quantum(Box<QuantumFolder<'o>>),
     Refused(Limit),
 }
 
@@ -61,7 +62,6 @@ enum Extraction<'o> {
     NoFile,
     Empty,
     Lost(Limit),
-    NotYetDecoded,
     Bytes {
         bytes: PartBytes<'o>,
         short_by: Option<Limit>,
@@ -149,6 +149,7 @@ impl<'o> Walking<'o> {
             return Ok(Step::Ended);
         };
         self.next = position.saturating_add(1);
+        cabinet.charge_decoding(DecodingWork::CabinetFile)?;
         self.tested = Some(file);
         Ok(Step::Output(ModuleOutput::Entry(ContainerEntry {
             name: Some(file.name(cabinet)?),
@@ -188,10 +189,6 @@ impl<'o> Walking<'o> {
                 Step::NothingToHandOn
             }
             Extraction::Empty => Step::NothingToHandOn,
-            Extraction::NotYetDecoded => {
-                context.reached_silently(Limit::UndecodedCompression);
-                Step::NothingToHandOn
-            }
             Extraction::Bytes {
                 bytes,
                 short_by,
@@ -268,7 +265,9 @@ impl<'o> Walking<'o> {
             if length == 0 {
                 return Ok(Extraction::Empty);
             }
-            cabinet.charge_decoded(starting_work(folder.compression))?;
+            if let Some(opening) = opening_work(folder.compression) {
+                cabinet.charge_decoding(opening)?;
+            }
             let Some(decoder) = decoder_for(cabinet, folder.compression, layout, blocks, context)
             else {
                 return Ok(Extraction::NoFile);
@@ -278,17 +277,20 @@ impl<'o> Walking<'o> {
                 decoder,
             });
         }
-        if length == 0 {
-            return Ok(Extraction::Empty);
-        }
         let Some(active) = self.active.as_mut() else {
             return Ok(Extraction::NoFile);
         };
+        if length == 0 {
+            if let Decoder::Quantum(folder) = &mut active.decoder {
+                folder.pass_an_empty_file(offset, context)?;
+            }
+            return Ok(Extraction::Empty);
+        }
         Ok(match &mut active.decoder {
             Decoder::Stored(stored) => stored_file(cabinet, stored, offset, length, room, context)?,
             Decoder::Mszip(stream) => decoded_file(stream.as_mut(), offset, length, room, context)?,
             Decoder::Lzx(folder) => kept_file(folder.file(offset, length, room, context)?),
-            Decoder::NotYetDecoded => Extraction::NotYetDecoded,
+            Decoder::Quantum(folder) => kept_file(folder.file(offset, length, room, context)?),
             Decoder::Refused(limit) => Extraction::Lost(*limit),
         })
     }
@@ -308,13 +310,12 @@ fn crosses_the_largest_file_end(file: &CabinetFile) -> bool {
     offset <= LARGEST_FILE_END && u64::from(file.length) > LARGEST_FILE_END.saturating_sub(offset)
 }
 
-const fn starting_work(compression: Compression) -> usize {
+const fn opening_work(compression: Compression) -> Option<DecodingWork> {
     match compression {
-        Compression::Lzx(_) => LZX_STARTING_WORK,
-        Compression::Stored
-        | Compression::Mszip
-        | Compression::Quantum
-        | Compression::Unreadable => 0,
+        Compression::Lzx(_) => Some(DecodingWork::LzxFolderOpened),
+        Compression::Quantum(_) => Some(DecodingWork::QuantumFolderOpened),
+        Compression::Mszip => Some(DecodingWork::MszipFolderOpened),
+        Compression::Stored | Compression::Unreadable => None,
     }
 }
 
@@ -341,7 +342,12 @@ fn decoder_for<'o>(
                 Err(limit) => Decoder::Refused(limit),
             }
         }
-        Compression::Quantum => Decoder::NotYetDecoded,
+        Compression::Quantum(window) => {
+            match QuantumFolder::opened(cabinet, layout, blocks, window, context) {
+                Ok(folder) => Decoder::Quantum(Box::new(folder)),
+                Err(limit) => Decoder::Refused(limit),
+            }
+        }
         Compression::Unreadable => return None,
     })
 }
@@ -351,7 +357,7 @@ impl Decoder<'_> {
         match self {
             Self::Stored(stored) => stored.at(),
             Self::Mszip(stream) => stream.at(),
-            Self::Lzx(_) | Self::NotYetDecoded | Self::Refused(_) => 0,
+            Self::Lzx(_) | Self::Quantum(_) | Self::Refused(_) => 0,
         }
     }
 
@@ -360,7 +366,8 @@ impl Decoder<'_> {
             Self::Stored(stored) => stored.read_up_to(),
             Self::Mszip(stream) => stream.read_up_to(),
             Self::Lzx(folder) => folder.read_up_to(),
-            Self::NotYetDecoded | Self::Refused(_) => 0,
+            Self::Quantum(folder) => folder.read_up_to(),
+            Self::Refused(_) => 0,
         }
     }
 }

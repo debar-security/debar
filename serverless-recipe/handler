@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+could_not_be_scanned=3
+longest_stream=16777216
+trap 'exit "$could_not_be_scanned"' EXIT
+
+if [ "${ONE_AT_A_TIME:-}" != held ]; then
+    export ONE_AT_A_TIME=held
+    exec flock --close /tmp/one-invocation-at-a-time "$0" "$@"
+fi
+
+case "$LENGTH" in
+    '' | *[!0-9]*)
+        echo "handler: LENGTH is not a number of bytes: $LENGTH" >&2
+        exit
+        ;;
+esac
+
+set -- /var/task/debar scan --settings-file /var/task/debar.toml "$@"
+if [ "$LENGTH" -le "$longest_stream" ]; then
+    exec "$@" --stdin-length "$LENGTH" -
+fi
+
+object="$(mktemp /tmp/object.XXXXXXXX)"
+exec 7> "$object" 8< "$object"
+rm "$object"
+cat >&7
+exec 7>&-
+received="$(stat --dereference --format %s /dev/fd/8)"
+if [ "$received" != "$LENGTH" ]; then
+    echo "handler: received $received bytes of an object of $LENGTH" >&2
+    exit
+fi
+exec "$@" /dev/fd/8
