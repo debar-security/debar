@@ -56,19 +56,19 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
-    fn may_end_in_its_directory(&self, last_bytes: &[u8]) -> bool {
-        let _ = last_bytes;
-        false
+    fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
+        None
     }
 
-    fn lists_what_is_not_there(
+    fn archives_inside_settled(
         &self,
         object: &Object<'_>,
-        marks: MarksOfMembers,
-        members_accounted_for_at: &[u64],
-    ) -> Result<Option<u64>, ModuleError> {
-        let _ = (object, marks, members_accounted_for_at);
-        Ok(None)
+        read: &MembersReadInside<'_>,
+        told_in_several_ways: ToldInSeveralWays,
+        not_read: &mut dyn FnMut(ListedMember),
+    ) -> Result<Settled, ModuleError> {
+        let _ = (object, read, told_in_several_ways, not_read);
+        Ok(Settled::EveryListedMemberIsAccountedFor)
     }
 
     fn extent_found_beyond_the_reference(
@@ -126,9 +126,50 @@ pub enum HeaderCheck {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MarksOfMembers {
-    Found,
-    NoneFound,
+#[must_use]
+pub enum Settled {
+    EveryListedMemberIsAccountedFor,
+    Contradicted { at: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToldInSeveralWays {
+    HandedOn,
+    LeftOut,
+}
+
+pub struct MembersReadInside<'a> {
+    pub opened_at: &'a [u64],
+    pub left_out_by_name_at: &'a [u64],
+    pub scanned_apart: &'a dyn Fn(u64) -> bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedMember {
+    pub starts_at: u64,
+    pub length: u64,
+    pub told: ToldByItsListing,
+    pub how_it_is_told: HowItIsTold,
+}
+
+impl ListedMember {
+    #[must_use]
+    pub const fn holds_nothing(&self) -> bool {
+        self.told.real_size == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToldByItsListing {
+    pub compressed_size: u64,
+    pub real_size: u64,
+    pub method: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HowItIsTold {
+    InOneWay,
+    InSeveralWays,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -163,6 +204,7 @@ pub enum ModuleOutput<'o> {
     EmbeddedCertificatesUnreadable {
         at: u64,
     },
+    ListedMember(ListedMember),
     MemberHandedOnFrom {
         starts_at: u64,
     },

@@ -11,12 +11,15 @@ use crate::facts::{Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+    ToldByItsListing,
 };
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
 use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
-use crate::zip::headers::{BZIP2, DEFLATED, DEFLATED_64, LocalParse, Record, local_record_at};
+use crate::zip::headers::{
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, LocalParse, Record, SizesTold, local_record_at,
+};
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
 
@@ -73,6 +76,9 @@ impl<'o> PartSource<'o> for Members<'o> {
                 Phase::Indexing(catalogue) => match catalogue.next(&self.object, context)? {
                     Indexed::Entry(entry) => return Ok(Some(ModuleOutput::Entry(entry))),
                     Indexed::Fact(fact) => return Ok(Some(ModuleOutput::Fact(fact))),
+                    Indexed::ListedMember(member) => {
+                        return Ok(Some(ModuleOutput::ListedMember(member)));
+                    }
                     Indexed::Records(records) => {
                         self.phase = Phase::Extracting(Extraction {
                             records,
@@ -83,7 +89,14 @@ impl<'o> PartSource<'o> for Members<'o> {
                 },
                 Phase::TheOneRecordAtTheStart => {
                     self.phase = Phase::Finished;
-                    match local_record_at(&self.object, 0, None, POSITION_INSIDE_ANOTHER)? {
+                    let told = context.told_by_its_listing();
+                    let sizes = told.map_or(SizesTold::Nowhere, |told| {
+                        SizesTold::ByTheListingItIsReadBy(DeclaredSizes {
+                            compressed: told.compressed_size,
+                            real: told.real_size,
+                        })
+                    });
+                    match local_record_at(&self.object, 0, sizes, POSITION_INSIDE_ANOTHER)? {
                         LocalParse::NoHeader => {}
                         LocalParse::HeaderCutShort => {
                             context.reached_silently(Limit::DamagedStructure);
@@ -96,7 +109,7 @@ impl<'o> PartSource<'o> for Members<'o> {
                         }
                         LocalParse::Accepted { entry, record } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
-                            self.extract(record, context)?;
+                            self.extract(record.read_as_told(told), context)?;
                         }
                     }
                 }
@@ -312,6 +325,15 @@ const fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> Part<'_> {
 }
 
 impl Record {
+    const fn read_as_told(mut self, told: Option<ToldByItsListing>) -> Self {
+        if let Some(told) = told {
+            self.compressed_size = told.compressed_size;
+            self.real_size = told.real_size;
+            self.method = told.method;
+        }
+        self
+    }
+
     const fn says_its_data_is_compressed(&self) -> bool {
         self.method != STORED && !self.encrypted
     }

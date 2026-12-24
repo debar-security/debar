@@ -1008,13 +1008,7 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
     );
 }
 
-const REFUSED_HEADERS: [(&str, usize, &[u8], &str); 6] = [
-    (
-        "sizes after the data",
-        FLAGS_AT,
-        &[8, 0],
-        "damaged-structure",
-    ),
+const REFUSED_HEADERS: [(&str, usize, &[u8], &str); 5] = [
     (
         "a masked header",
         FLAGS_AT,

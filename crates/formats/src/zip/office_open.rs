@@ -105,7 +105,7 @@ fn named_in_the_central_directory(
     let Some(end_record) = the_end_record_the_reference_reads(object)? else {
         return Ok(None);
     };
-    let mut at = end_record.directory_said_to_start_at();
+    let mut at = u64::from(end_record.directory_said_to_start_at);
     let mut position = 0u64;
     loop {
         position = position.saturating_add(1);

@@ -7,10 +7,12 @@ mod directories;
 mod headers;
 mod imploded;
 mod listed_sizes;
+mod marks;
 mod members;
 mod members_left_out;
 mod office_open;
 mod read_in_pieces;
+mod settlement;
 mod shannon_fano;
 
 use debar_image::ObjectKind;
@@ -20,12 +22,12 @@ use debar_platform::input::InputError;
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, MarksOfMembers,
-    ModuleError, ObjectWindow, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ListedMember,
+    MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage, ToldInSeveralWays,
 };
 use crate::object::Object;
 use crate::zip::headers::{
-    ItsStartHeld, LocalParse, holds_nothing, local_record_at, reads_as_a_local_header,
+    ItsStartHeld, LocalParse, SizesTold, holds_nothing, local_record_at, reads_as_a_local_header,
 };
 use crate::zip::members::Members;
 use crate::zip::members_left_out::left_out_of_a_find;
@@ -82,16 +84,17 @@ impl FormatModule for ZipArchives {
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         let from = &ItsStartHeld::read_from(from)?;
-        let (entry, found) = match local_record_at(from, 0, None, POSITION_OF_A_CHECKED_HEADER)? {
-            LocalParse::NoHeader | LocalParse::HeaderCutShort => {
-                return Ok(left_out_if_it_is_a_header(
-                    from,
-                    LeftOutOfAFind::ForItsDamage,
-                ));
-            }
-            LocalParse::Rejected { entry, because } => (entry, Err(because)),
-            LocalParse::Accepted { entry, record } => (entry, Ok(record)),
-        };
+        let (entry, found) =
+            match local_record_at(from, 0, SizesTold::Nowhere, POSITION_OF_A_CHECKED_HEADER)? {
+                LocalParse::NoHeader | LocalParse::HeaderCutShort => {
+                    return Ok(left_out_if_it_is_a_header(
+                        from,
+                        LeftOutOfAFind::ForItsDamage,
+                    ));
+                }
+                LocalParse::Rejected { entry, because } => (entry, Err(because)),
+                LocalParse::Accepted { entry, record } => (entry, Ok(record)),
+            };
         let after_the_entry = entries(entry);
         match found {
             Err(because) => Ok(left_out_if_it_is_a_header(
@@ -117,20 +120,22 @@ impl FormatModule for ZipArchives {
         }
     }
 
-    fn may_end_in_its_directory(&self, last_bytes: &[u8]) -> bool {
-        directories::may_hold_an_end_record(last_bytes)
+    fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
+        directories::END_RECORD_MAGIC.first_chunk().copied()
     }
 
-    fn lists_what_is_not_there(
+    fn archives_inside_settled(
         &self,
         object: &Object<'_>,
-        marks: MarksOfMembers,
-        members_accounted_for_at: &[u64],
-    ) -> Result<Option<u64>, ModuleError> {
-        Ok(directories::lists_what_is_not_there(
+        read: &MembersReadInside<'_>,
+        told_in_several_ways: ToldInSeveralWays,
+        not_read: &mut dyn FnMut(ListedMember),
+    ) -> Result<Settled, ModuleError> {
+        Ok(settlement::settled(
             object,
-            marks,
-            members_accounted_for_at,
+            read,
+            told_in_several_ways,
+            not_read,
         )?)
     }
 

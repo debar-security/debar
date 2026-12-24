@@ -28,14 +28,45 @@ const START_OF_EVERY_MAGIC: [u8; 2] = *b"PK";
 pub const DEFLATED: u16 = 8;
 pub const DEFLATED_64: u16 = 9;
 pub const BZIP2: u16 = 12;
-const NOTHING_DEFLATED: [&[u8]; 4] = [
-    b"\x03\x00",
-    b"\x01\x00\x00\xff\xff",
-    b"\x00\x00\x00\xff\xff\x03\x00",
-    b"\x00\x00\x00\xff\xff\x01\x00\x00\xff\xff",
+const ZSTANDARD: u16 = 93;
+const DEFLATE_METHODS: &[u16] = &[DEFLATED, DEFLATED_64];
+const BZIP2_LEVEL_AT: usize = 3;
+
+struct NothingCompressed {
+    methods: &'static [u16],
+    data: &'static [u8],
+}
+
+const NOTHING_COMPRESSED: [NothingCompressed; 7] = [
+    NothingCompressed {
+        methods: DEFLATE_METHODS,
+        data: b"\x03\x00",
+    },
+    NothingCompressed {
+        methods: DEFLATE_METHODS,
+        data: b"\x01\x00\x00\xff\xff",
+    },
+    NothingCompressed {
+        methods: DEFLATE_METHODS,
+        data: b"\x00\x00\x00\xff\xff\x03\x00",
+    },
+    NothingCompressed {
+        methods: DEFLATE_METHODS,
+        data: b"\x00\x00\x00\xff\xff\x01\x00\x00\xff\xff",
+    },
+    NothingCompressed {
+        methods: &[BZIP2],
+        data: b"BZh9\x17\x72\x45\x38\x50\x90\0\0\0\0",
+    },
+    NothingCompressed {
+        methods: &[ZSTANDARD],
+        data: b"\x28\xb5\x2f\xfd\x20\x00\x01\x00\x00",
+    },
+    NothingCompressed {
+        methods: &[ZSTANDARD],
+        data: b"\x28\xb5\x2f\xfd\x24\x00\x01\x00\x00\x99\xe9\xd8\x51",
+    },
 ];
-const BZIP2_MARK_AND_LEVEL: usize = 4;
-const NOTHING_IN_BZIP2_AFTER_ITS_LEVEL: &[u8] = b"\x17\x72\x45\x38\x50\x90\0\0\0\0";
 const ENCRYPTION_HEADER_LENGTH: u64 = 12;
 const DATA_DESCRIPTOR_LENGTH: u64 = 12;
 
@@ -48,30 +79,18 @@ pub struct Record {
     pub method: u16,
     pub flags: u16,
     pub encrypted: bool,
-    pub name_length: u64,
 }
 
 impl Record {
-    pub const fn disagrees_with(&self, central: Listed, named_alike: bool) -> Option<Rejection> {
-        if self.encrypted != central.encrypted {
-            return Some(Rejection::HeadersDisagree);
-        }
-        if self.encrypted {
-            return None;
-        }
-        let Some(told) = central.told_sizes else {
-            return Some(Rejection::SizesInZip64Fields);
-        };
-        if self.compressed_size < told.compressed {
-            Some(Rejection::CutShort)
-        } else if self.compressed_size != told.compressed
-            || self.real_size != told.real
-            || self.method != central.method
-            || !named_alike
-        {
-            Some(Rejection::HeadersDisagree)
-        } else {
-            None
+    pub const fn leaves_out_what_is_past_it(
+        &self,
+        listed: Option<DeclaredSizes>,
+    ) -> Option<Rejection> {
+        match listed {
+            _ if self.encrypted => None,
+            None => Some(Rejection::SizesInZip64Fields),
+            Some(listed) if self.compressed_size < listed.compressed => Some(Rejection::CutShort),
+            Some(_) => None,
         }
     }
 
@@ -83,7 +102,6 @@ impl Record {
         method: 0,
         flags: 0,
         encrypted: false,
-        name_length: 0,
     };
 
     pub const fn data_offset(&self) -> u64 {
@@ -108,12 +126,16 @@ pub struct DeclaredSizes {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Listed {
-    pub sizes: DeclaredSizes,
-    pub told_sizes: Option<DeclaredSizes>,
-    pub method: u16,
-    pub encrypted: bool,
-    pub name_length: u64,
+pub enum SizesTold {
+    Nowhere,
+    BesideIt(DeclaredSizes),
+    ByTheListingItIsReadBy(DeclaredSizes),
+}
+
+impl DeclaredSizes {
+    pub const fn either_is_nothing(self) -> bool {
+        self.compressed == 0 || self.real == 0
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,7 +144,6 @@ pub enum Rejection {
     SizesInZip64Fields,
     SizesNowhereGiven,
     CutShort,
-    HeadersDisagree,
 }
 
 pub enum LocalParse {
@@ -177,7 +198,7 @@ impl ObjectBytes for ItsStartHeld<'_> {
 pub fn local_record_at(
     object: &dyn ObjectBytes,
     offset: u64,
-    central_sizes: Option<DeclaredSizes>,
+    told: SizesTold,
     position: u64,
 ) -> Result<LocalParse, InputError> {
     let Some(fixed) = read_within(object, offset, LOCAL_HEADER_LENGTH)? else {
@@ -210,13 +231,12 @@ pub fn local_record_at(
     if flags & MASKED_HEADER != 0 {
         return rejected(entry, Rejection::Masked);
     }
-    let sizes = if flags & SIZES_IN_A_DATA_DESCRIPTOR == 0 {
-        local_sizes
-    } else {
-        match central_sizes {
-            Some(sizes) => sizes,
-            None => return rejected(entry, Rejection::SizesNowhereGiven),
-        }
+    let follow_the_data = flags & SIZES_IN_A_DATA_DESCRIPTOR != 0;
+    let sizes = match told {
+        SizesTold::ByTheListingItIsReadBy(sizes) => sizes,
+        SizesTold::Nowhere | SizesTold::BesideIt(_) if !follow_the_data => local_sizes,
+        SizesTold::BesideIt(sizes) => sizes,
+        SizesTold::Nowhere => return rejected(entry, Rejection::SizesNowhereGiven),
     };
     remaining = remaining.saturating_sub(name_length);
     if remaining <= extra_length {
@@ -241,9 +261,9 @@ pub fn local_record_at(
         method: fields.u16_at(8),
         flags,
         encrypted: flags & ENCRYPTED != 0,
-        name_length,
     };
-    if flags & SIZES_IN_A_DATA_DESCRIPTOR != 0
+    if follow_the_data
+        && matches!(told, SizesTold::BesideIt(_))
         && (remaining.saturating_sub(sizes.compressed) < DATA_DESCRIPTOR_LENGTH
             || read_within(object, record.end(), DATA_DESCRIPTOR_MAGIC_LENGTH)?.is_none())
     {
@@ -316,36 +336,65 @@ fn what_stored_sizes_tell(fields: &Fields<'_>, method: u16) -> Telling {
 }
 
 pub fn holds_nothing(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    if record.real_size != 0 {
-        return Ok(false);
-    }
-    if record.compressed_size > 0 {
-        return nothing_was_compressed(record, object);
-    }
-    let after = read_within(object, record.end(), 2)?;
-    Ok(after.is_none_or(|after| after == START_OF_EVERY_MAGIC))
+    let sizes = DeclaredSizes {
+        compressed: record.compressed_size,
+        real: record.real_size,
+    };
+    holds_nothing_as_told(
+        object,
+        record.data_offset(),
+        sizes,
+        record.method,
+        record.flags,
+    )
 }
 
-fn nothing_was_compressed(record: &Record, object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    let of_nothing_in_bzip2 =
-        BZIP2_MARK_AND_LEVEL.saturating_add(NOTHING_IN_BZIP2_AFTER_ITS_LEVEL.len());
-    if record.encrypted {
-        return Ok(record.compressed_size
-            <= ENCRYPTION_HEADER_LENGTH
-                .saturating_add(u64::try_from(of_nothing_in_bzip2).unwrap_or(u64::MAX)));
-    }
-    if record.compressed_size > u64::try_from(of_nothing_in_bzip2).unwrap_or(u64::MAX) {
+pub fn holds_nothing_as_told(
+    object: &dyn ObjectBytes,
+    data_at: u64,
+    sizes: DeclaredSizes,
+    method: u16,
+    flags: u16,
+) -> Result<bool, InputError> {
+    if sizes.real != 0 {
         return Ok(false);
     }
-    let data_starts_at = record.offset.saturating_add(record.header_length);
-    let Some(data) = read_within(object, data_starts_at, record.compressed_size)? else {
+    if sizes.compressed == 0 {
+        return nothing_lies_at(object, data_at, flags);
+    }
+    let longest = NOTHING_COMPRESSED
+        .iter()
+        .map(|nothing| nothing.data.length())
+        .max()
+        .unwrap_or(0);
+    if flags & ENCRYPTED != 0 {
+        return Ok(sizes.compressed <= ENCRYPTION_HEADER_LENGTH.saturating_add(longest));
+    }
+    if sizes.compressed > longest {
+        return Ok(false);
+    }
+    let Some(mut data) = read_within(object, data_at, sizes.compressed)? else {
         return Ok(false);
     };
-    Ok(match record.method {
-        DEFLATED | DEFLATED_64 => NOTHING_DEFLATED.contains(&data.as_slice()),
-        BZIP2 => data.get(BZIP2_MARK_AND_LEVEL..) == Some(NOTHING_IN_BZIP2_AFTER_ITS_LEVEL),
-        _ => false,
-    })
+    if method == BZIP2
+        && let Some(level) = data.get_mut(BZIP2_LEVEL_AT)
+    {
+        *level = b'9';
+    }
+    Ok(NOTHING_COMPRESSED
+        .iter()
+        .any(|nothing| nothing.methods.contains(&method) && nothing.data == data))
+}
+
+fn nothing_lies_at(object: &dyn ObjectBytes, data_at: u64, flags: u16) -> Result<bool, InputError> {
+    let after = read_within(object, data_at, START_OF_EVERY_MAGIC.as_slice().length())?;
+    if after.is_none_or(|after| after == START_OF_EVERY_MAGIC) {
+        return Ok(true);
+    }
+    let sizes_follow = flags & SIZES_IN_A_DATA_DESCRIPTOR != 0;
+    Ok(sizes_follow
+        && read_within(object, data_at, DATA_DESCRIPTOR_LENGTH)?
+            .is_some_and(|descriptor| descriptor.iter().all(|byte| *byte == 0)))
 }
 
 pub enum CentralParse {
@@ -354,7 +403,8 @@ pub enum CentralParse {
     Record {
         entry: ContainerEntry,
         local_header_offset: u64,
-        listed: Listed,
+        sizes: DeclaredSizes,
+        sizes_wherever_told: Option<DeclaredSizes>,
         length: u64,
     },
 }
@@ -401,13 +451,8 @@ pub fn central_record_at(
     Ok(CentralParse::Record {
         entry,
         local_header_offset: u64::from(fields.u32_at(42)),
-        listed: Listed {
-            sizes,
-            told_sizes: told_by_a_central_record(object, at, &fields)?.sizes,
-            method: fields.u16_at(10),
-            encrypted: fields.u16_at(8) & ENCRYPTED != 0,
-            name_length,
-        },
+        sizes,
+        sizes_wherever_told: told_by_a_central_record(object, at, &fields)?.sizes,
         length: CENTRAL_HEADER_LENGTH
             .saturating_add(name_length)
             .saturating_add(extra_length)
@@ -415,37 +460,7 @@ pub fn central_record_at(
     })
 }
 
-pub struct NameInAHeader {
-    pub at: u64,
-    pub length: u64,
-    pub tested: Vec<u8>,
-}
-
-impl NameInAHeader {
-    fn is_tested_whole(&self) -> bool {
-        self.tested.as_slice().length() == self.length
-    }
-}
-
-pub fn named_alike(
-    object: &dyn ObjectBytes,
-    one: &NameInAHeader,
-    other: &NameInAHeader,
-) -> Result<bool, InputError> {
-    if one.length != other.length {
-        return Ok(false);
-    }
-    if one.is_tested_whole() && other.is_tested_whole() {
-        return Ok(alike_but_for_separators(&one.tested, &other.tested));
-    }
-    let whole = |name: &NameInAHeader| read_within(object, name.at, name.length);
-    Ok(alike_but_for_separators(
-        &whole(one)?.unwrap_or_default(),
-        &whole(other)?.unwrap_or_default(),
-    ))
-}
-
-fn alike_but_for_separators(one: &[u8], other: &[u8]) -> bool {
+pub fn alike_but_for_separators(one: &[u8], other: &[u8]) -> bool {
     let as_one_separator = |byte: &u8| if *byte == b'\\' { b'/' } else { *byte };
     one.iter()
         .map(as_one_separator)
@@ -482,6 +497,7 @@ mod tests {
         let record = Record {
             compressed_size: u64::try_from(data.len()).unwrap(),
             method,
+            flags: if encrypted { ENCRYPTED } else { 0 },
             encrypted,
             ..Record::UNREAD
         };

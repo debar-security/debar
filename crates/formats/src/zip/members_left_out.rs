@@ -15,9 +15,7 @@ pub const fn left_out_of_a_find(because: Rejection) -> LeftOutOfAFind {
         Rejection::SizesInZip64Fields => {
             LeftOutOfAFind::NamedBy(Fact::Unsupported(Unsupported::Zip64MemberSizes))
         }
-        Rejection::SizesNowhereGiven | Rejection::CutShort | Rejection::HeadersDisagree => {
-            LeftOutOfAFind::ForItsDamage
-        }
+        Rejection::SizesNowhereGiven | Rejection::CutShort => LeftOutOfAFind::ForItsDamage,
     }
 }
 
@@ -30,12 +28,6 @@ pub fn named_as_left_out(because: Rejection, context: &mut ModuleContext) -> Opt
         }
         Rejection::SizesNowhereGiven | Rejection::CutShort => {
             context.reached_silently(Limit::DamagedStructure);
-            None
-        }
-        Rejection::HeadersDisagree => {
-            if context.records_wanted() {
-                context.reached_silently(Limit::DamagedStructure);
-            }
             None
         }
     }

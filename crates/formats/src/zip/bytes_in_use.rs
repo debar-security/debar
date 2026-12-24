@@ -6,14 +6,14 @@ use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::zip::directories::{
-    CENTRAL_RECORD_MAGIC, Directory, END_RECORD_LENGTH, END_RECORD_MAGIC, LOCAL_HEADER_LENGTH,
+    CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, LOCAL_HEADER_LENGTH,
     LOCAL_HEADER_MAGIC, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
     ZIP64_END_LOCATOR_LENGTH, ZIP64_END_LOCATOR_MAGIC, ZIP64_END_RECORD_LENGTH,
     ZIP64_END_RECORD_MAGIC, as_offset, central_record_length, charge_a_structure, charge_searched,
-    directories_told_of,
 };
 use crate::zip::listed_sizes::{compressed_size_in_a_local_header, told_by_a_central_record};
 use crate::zip::read_in_pieces::ReadInPieces;
+use crate::zip::settlement::{Directory, end_of_the_archive};
 
 const DESCRIPTOR_MAGIC: &[u8] = b"PK\x07\x08";
 const EXTRA_DATA_MAGIC: &[u8] = b"PK\x06\x08";
@@ -35,18 +35,21 @@ pub fn bytes_in_use(
     accounts: &Accounts,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
 ) -> Result<BytesInUse, InputError> {
-    let told = directories_told_of(archive)?;
-    let end = told.end_record.map_or(archive.length(), |record| record.at);
-    let Some(listed) = sizes_listed(archive, &told.directories, accounts)? else {
+    let its_end = end_of_the_archive(archive)?;
+    let end = its_end
+        .as_ref()
+        .map_or(archive.length(), |its_end| its_end.at);
+    let directory = its_end.and_then(|its_end| its_end.directory);
+    let Some(listed) = sizes_listed(archive, directory.as_ref(), accounts)? else {
         return Ok(BytesInUse::NotLearnedForWantOfRoom);
     };
-    let signing_block = match told.directories.first() {
+    let signing_block = match &directory {
         Some(directory) => signing_block_before(archive, directory.starts_at)?,
         None => None,
     };
     let mut walk = Walk {
         archive,
-        directories: &told.directories,
+        directory: directory.as_ref(),
         headers: ReadInPieces::of(archive),
     };
     let mut at = 0u64;
@@ -119,11 +122,11 @@ impl ListedSizes {
 
 fn sizes_listed(
     archive: &Object<'_>,
-    directories: &[Directory],
+    directory: Option<&Directory>,
     accounts: &Accounts,
 ) -> Result<Option<ListedSizes>, InputError> {
     let mut sizes = ChargedList::within(accounts.memory());
-    for directory in directories {
+    if let Some(directory) = directory {
         let mut records = ReadInPieces::of(archive);
         let mut at = directory.starts_at;
         while let Some(fixed) = records.read::<46>(at)?
@@ -192,7 +195,7 @@ struct LocalHeader {
 
 struct Walk<'a, 'o> {
     archive: &'a Object<'o>,
-    directories: &'a [Directory],
+    directory: Option<&'a Directory>,
     headers: ReadInPieces<'a, 'o>,
 }
 
@@ -234,20 +237,16 @@ impl Walk<'_, '_> {
     }
 
     fn lists_a_member(&self, at: u64, listed_at: u64) -> Result<bool, InputError> {
-        let in_the_last_directory = self
-            .directories
-            .iter()
-            .map(|directory| directory.starts_at)
-            .max()
-            .is_some_and(|last_directory_at| at >= last_directory_at);
-        if in_the_last_directory {
+        if self
+            .directory
+            .is_some_and(|directory| at >= directory.starts_at)
+        {
             return Ok(true);
         }
-        let as_each_directory_places_it = self
-            .directories
-            .iter()
-            .filter_map(|directory| directory.place_of(listed_at));
-        for local_header_at in std::iter::once(listed_at).chain(as_each_directory_places_it) {
+        let as_the_directory_places_it = self
+            .directory
+            .and_then(|directory| directory.place_of(listed_at));
+        for local_header_at in std::iter::once(listed_at).chain(as_the_directory_places_it) {
             let magic = read_within(self.archive, local_header_at, LOCAL_HEADER_MAGIC.length())?;
             if local_header_at < at && magic.as_deref() == Some(LOCAL_HEADER_MAGIC) {
                 return Ok(true);

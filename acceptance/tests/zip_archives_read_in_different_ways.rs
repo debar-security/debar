@@ -33,6 +33,7 @@ const HOST: &[u8] = b"\x01\x02 bytes of a file that holds an archive \xff\x00";
 const MARKED: &[u8] = b"PK\x07\x08";
 const MASKED: u16 = 0x2001;
 const EVERY_MATCH: &str = "--matching.every-match=true";
+const SECOND_SCANNED: &str = "second-scanned";
 const DAMAGED: &str = "damaged-structure";
 const IN_USE: &str = "bytes-in-use";
 const ZIP64: &str = "zip64-member-sizes";
@@ -90,7 +91,7 @@ fn named_in_each(directory: &str, files_scanned: &[&[u8]], setting: &str) -> Vec
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
     write_file(
         &databases.join("local.ndb"),
-        b"Test.Nothing:0:*:00112233445566778899aabbccddeeff\n",
+        b"Test.Second:0:*:7365636f6e6420627261766f207365636f6e6420627261766f20\n",
     )
     .unwrap();
     let compiled = compile(&databases, &scratch, "loose").unwrap();
@@ -116,6 +117,9 @@ fn named_in_each(directory: &str, files_scanned: &[&[u8]], setting: &str) -> Vec
             .collect();
         left_out.sort();
         left_out.dedup();
+        if !result["detections"].as_array().unwrap().is_empty() {
+            left_out.push(SECOND_SCANNED.to_owned());
+        }
         named.insert(index, left_out);
     }
     assert_eq!(named.len(), files_scanned.len());
@@ -128,7 +132,13 @@ fn check_each(directory: &str, cases: &[Case]) {
     let otherwise: Vec<String> = cases
         .iter()
         .enumerate()
-        .filter(|(index, case)| named[*index] != case.named)
+        .filter(|(index, case)| {
+            let asks_what_was_scanned = case.named.contains(&SECOND_SCANNED);
+            !named[*index]
+                .iter()
+                .filter(|named| asks_what_was_scanned || *named != SECOND_SCANNED)
+                .eq(case.named)
+        })
         .map(|(index, case)| format!("{}: {:?}, not {:?}", case.shape, named[index], case.named))
         .collect();
     assert!(otherwise.is_empty(), "{otherwise:#?}");
@@ -240,7 +250,7 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             case(
                 "ZIP64 end records, sizes after the data",
                 listed_by_zip64_end_records_alone(&streamed),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "ZIP64 end records, a whole member",
@@ -255,12 +265,12 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             case(
                 "in an extra field, not listed beside it",
                 in_a_file(&inside_the_extra_field_of_another(&second(), false)),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "in an extra field, listed beside it",
                 in_a_file(&inside_the_extra_field_of_another(&second(), true)),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "in an extra field, said to be on another volume",
@@ -268,17 +278,17 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
                     &another_volume(second()),
                     true,
                 )),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "in the data of another",
                 in_a_file(&inside_the_data_of_another(&unknown_to_a_carver())),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "a header of no known kind before a long comment",
                 in_a_file(&laid_out(&[unknown_to_a_carver()]).ended(&long_comment)),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "a header of no known kind said to be on another volume",
@@ -286,7 +296,7 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
                     first(),
                     another_volume(unknown_to_a_carver()),
                 ])),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "encrypted where listed alone",
@@ -534,10 +544,18 @@ fn a_member_with_sizes_in_eight_bytes_is_compared_as_any_other() {
                 in_a_file(&whole(listed_wide(&one_more))),
                 &[DAMAGED],
             ),
-            case("listed in no field", whole(listed_nowhere), &[ZIP64]),
+            case(
+                "listed in no field",
+                whole(listed_nowhere),
+                &[DAMAGED, ZIP64],
+            ),
             case("in its own header", whole(local_wide), &[ZIP64]),
             case("its start listed", its_start_told_wide(0), &[]),
-            case("its start listed wrong", its_start_told_wide(3), &[DAMAGED]),
+            case(
+                "its start listed wrong",
+                its_start_told_wide(3),
+                &[SECOND_SCANNED],
+            ),
         ],
     );
 }
@@ -611,7 +629,7 @@ fn a_directory_ending_a_file_is_held_against_what_was_found_in_the_file() {
             case(
                 "one not found, the longest comment",
                 ending(&[first(), odd()], &long_comment),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "the one mark damaged, before a comment",
@@ -623,11 +641,11 @@ fn a_directory_ending_a_file_is_held_against_what_was_found_in_the_file() {
                 directory_told_by_its_start_alone(),
                 &[DAMAGED],
             ),
-            case("a comment cut short", comment_cut_short, &[DAMAGED]),
+            case("a comment cut short", comment_cut_short, &[SECOND_SCANNED]),
             case(
                 "an end record cut short in the comment",
                 ending(&[first(), odd()], &cut_end_in_its_comment),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "a directory told nowhere",
@@ -637,7 +655,7 @@ fn a_directory_ending_a_file_is_held_against_what_was_found_in_the_file() {
             case(
                 "a host longer than the search",
                 [vec![b'q'; 300_000], ending(&[odd()], &[b'k'; 900])].concat(),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "padding before the directory",

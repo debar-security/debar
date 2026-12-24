@@ -34,7 +34,7 @@ impl<'a, 'o> ReadInPieces<'a, 'o> {
         Ok(Some(bytes))
     }
 
-    fn held(&mut self, at: u64, length: u64) -> Result<Option<&[u8]>, InputError> {
+    pub fn held(&mut self, at: u64, length: u64) -> Result<Option<&[u8]>, InputError> {
         let end = at.saturating_add(length);
         if end > self.object.length() {
             return Ok(None);

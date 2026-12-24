@@ -116,8 +116,9 @@ pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    LeftOutOfAFind, MarksOfMembers, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
-    PartRole, PartSource, Stage, TrustJudged, TrustJudgement, nothing_left_unopened,
+    HowItIsTold, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError, ModuleOutput,
+    ObjectWindow, Part, PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing,
+    ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{

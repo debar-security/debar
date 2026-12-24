@@ -3,22 +3,20 @@ use std::collections::VecDeque;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::ModuleContext;
+use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
-use crate::module::ContainerEntry;
+use crate::module::{ContainerEntry, ListedMember, Settled, ToldInSeveralWays};
 use crate::object::Object;
-use crate::zip::directories::{
-    END_RECORD_LENGTH, directories_told_of, one_listing_what_was_not_found,
-    the_end_record_the_reference_reads,
-};
+use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
 use crate::zip::headers::{
-    CENTRAL_HEADER_LENGTH, CentralParse, DeclaredSizes, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC,
-    LocalParse, NameInAHeader, Record, central_record_at, local_record_at, named_alike,
+    CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, SizesTold,
+    central_record_at, local_record_at,
 };
 use crate::zip::members_left_out::named_as_left_out;
+use crate::zip::settlement::{HowRead, MembersRead, settled};
 
 const OVERLAP_ALLOWANCE: u64 = 2;
 const MOST_OVERLAPS_TOLERATED: u64 = 5;
@@ -28,6 +26,7 @@ const LARGEST_RECORD_END: u64 = 1 << 32;
 pub enum Indexed {
     Entry(ContainerEntry),
     Fact(Fact),
+    ListedMember(ListedMember),
     Records(ChargedItems<Record>),
 }
 
@@ -39,8 +38,8 @@ pub struct Catalogue {
     memory: BoundedMemory,
     listed: usize,
     central_records_cut: bool,
+    cut_by_a_limit: bool,
     beside_the_members: BesideTheMembers,
-    directory_followed_at: Option<u64>,
     left_out_by_name_at: ChargedList<u64>,
     retained: Option<Retained>,
 }
@@ -81,7 +80,7 @@ enum Phase {
     OrderingTheCentralRecords,
     SearchingGaps(Gaps),
     MergingFoundRecords,
-    CheckingTheDirectoriesNotFollowed,
+    HoldingWhatWasReadAgainstTheDirectories,
     Finished,
 }
 
@@ -107,8 +106,8 @@ impl Catalogue {
             memory: memory.clone(),
             listed: 0,
             central_records_cut: false,
+            cut_by_a_limit: false,
             beside_the_members: BesideTheMembers::default(),
-            directory_followed_at: None,
             left_out_by_name_at: ChargedList::within(memory),
             retained: None,
         }
@@ -127,9 +126,8 @@ impl Catalogue {
                 Phase::FindingTheEndRecord => {
                     self.phase = match the_end_record_the_reference_reads(object)? {
                         Some(end_record) => {
-                            let at = end_record.directory_said_to_start_at();
+                            let at = u64::from(end_record.directory_said_to_start_at);
                             let comment_at = end_record.at.saturating_add(END_RECORD_LENGTH);
-                            self.directory_followed_at = Some(at);
                             self.beside_the_members = BesideTheMembers {
                                 central_records: Span { start: at, end: at },
                                 end_record_comment: Span {
@@ -149,8 +147,8 @@ impl Catalogue {
                 Phase::OrderingTheCentralRecords => self.order_the_central_records(),
                 Phase::SearchingGaps(_) => self.search_gaps(object, context)?,
                 Phase::MergingFoundRecords => self.merge_found_records(context),
-                Phase::CheckingTheDirectoriesNotFollowed => {
-                    self.check_the_directories_not_followed(object, context)?;
+                Phase::HoldingWhatWasReadAgainstTheDirectories => {
+                    self.hold_what_was_read_against_the_directories(object, context)?;
                     self.phase = Phase::Finished;
                 }
                 Phase::Finished => {
@@ -169,7 +167,7 @@ impl Catalogue {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let position = self.counted.saturating_add(1);
-        let (entry, local_header_offset, listed, length) =
+        let (entry, local_header_offset, sizes, sizes_wherever_told, length) =
             match central_record_at(object, at, position)? {
                 CentralParse::EndOfDirectory => {
                     self.phase = Phase::OrderingTheCentralRecords;
@@ -183,50 +181,48 @@ impl Catalogue {
                 CentralParse::Record {
                     entry,
                     local_header_offset,
-                    listed,
+                    sizes,
+                    sizes_wherever_told,
                     length,
-                } => (entry, local_header_offset, listed, length),
+                } => (
+                    entry,
+                    local_header_offset,
+                    sizes,
+                    sizes_wherever_told,
+                    length,
+                ),
             };
         self.beside_the_members.central_records.end = at.saturating_add(length);
-        let listed_name = NameInAHeader {
-            at: at.saturating_add(CENTRAL_HEADER_LENGTH),
-            length: listed.name_length,
-            tested: entry.name.clone().unwrap_or_default(),
-        };
         self.pending.push_back(Indexed::Entry(entry));
-        let record =
-            match local_record_at(object, local_header_offset, Some(listed.sizes), position)? {
-                LocalParse::NoHeader | LocalParse::HeaderCutShort => {
-                    self.directory_followed_at = None;
-                    Record::UNREAD
-                }
-                LocalParse::Rejected { entry, because } => {
-                    self.pending.push_back(Indexed::Entry(entry));
-                    self.pending
-                        .extend(named_as_left_out(because, context).map(Indexed::Fact));
-                    note_as_named(&mut self.left_out_by_name_at, local_header_offset, context);
-                    Record::UNREAD
-                }
-                LocalParse::Accepted { entry, record } => {
-                    let local_name = NameInAHeader {
-                        at: local_header_offset.saturating_add(LOCAL_HEADER_LENGTH),
-                        length: record.name_length,
-                        tested: entry.name.clone().unwrap_or_default(),
-                    };
-                    let named_alike = named_alike(object, &local_name, &listed_name)?;
-                    self.pending.push_back(Indexed::Entry(entry));
-                    self.pending.extend(
-                        record
-                            .disagrees_with(listed, named_alike)
-                            .and_then(|because| named_as_left_out(because, context))
-                            .map(Indexed::Fact),
-                    );
+        let record = match local_record_at(
+            object,
+            local_header_offset,
+            SizesTold::BesideIt(sizes),
+            position,
+        )? {
+            LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
+            LocalParse::Rejected { entry, because } => {
+                self.pending.push_back(Indexed::Entry(entry));
+                self.pending
+                    .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                note_as_named(&mut self.left_out_by_name_at, local_header_offset, context);
+                Record::UNREAD
+            }
+            LocalParse::Accepted { entry, record } => {
+                self.pending.push_back(Indexed::Entry(entry));
+                self.pending.extend(
                     record
-                }
-            };
+                        .leaves_out_what_is_past_it(sizes_wherever_told)
+                        .and_then(|because| named_as_left_out(because, context))
+                        .map(Indexed::Fact),
+                );
+                record
+            }
+        };
         if !self.records.pushed(record) {
             context.reached_silently(Limit::RegeneratedReadingMemory);
             self.central_records_cut = true;
+            self.cut_by_a_limit = true;
             self.phase = Phase::OrderingTheCentralRecords;
             return Ok(());
         }
@@ -241,12 +237,13 @@ impl Catalogue {
         Ok(())
     }
 
-    fn reached_most_files(&self, context: &mut ModuleContext) -> bool {
+    fn reached_most_files(&mut self, context: &mut ModuleContext) -> bool {
         let reached = context
             .most_files()
             .is_some_and(|most| self.counted >= most);
         if reached {
             context.reached(Limit::MostFiles);
+            self.cut_by_a_limit = true;
         }
         reached
     }
@@ -316,6 +313,7 @@ impl Catalogue {
                     .is_some_and(|most| self.counted >= most)
             {
                 context.reached(Limit::MostFiles);
+                self.cut_by_a_limit = true;
                 self.phase = Phase::MergingFoundRecords;
                 return Ok(());
             }
@@ -334,7 +332,12 @@ impl Catalogue {
         let position = self.counted.saturating_add(1);
         let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
         let a_mark_in_names_and_comments = self.beside_the_members.hold(candidate);
-        let resume_at = match local_record_at(object, candidate, lent, position)? {
+        let resume_at = match local_record_at(
+            object,
+            candidate,
+            lent.map_or(SizesTold::Nowhere, SizesTold::BesideIt),
+            position,
+        )? {
             LocalParse::NoHeader => candidate.saturating_add(1),
             LocalParse::HeaderCutShort => {
                 if !a_mark_in_names_and_comments {
@@ -360,6 +363,7 @@ impl Catalogue {
                     lent.is_some(),
                 ) {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
+                    self.cut_by_a_limit = true;
                     self.phase = Phase::MergingFoundRecords;
                     return Ok(());
                 }
@@ -373,6 +377,7 @@ impl Catalogue {
             .is_some_and(|most| self.counted >= most)
         {
             context.reached(Limit::MostFiles);
+            self.cut_by_a_limit = true;
             self.phase = Phase::MergingFoundRecords;
         }
         Ok(())
@@ -397,41 +402,132 @@ impl Catalogue {
             self.pending
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
             self.leave_every_member_out(context);
+            self.phase = Phase::Finished;
+            return;
         }
-        self.phase = Phase::CheckingTheDirectoriesNotFollowed;
+        self.phase = Phase::HoldingWhatWasReadAgainstTheDirectories;
     }
 
-    fn check_the_directories_not_followed(
+    fn hold_what_was_read_against_the_directories(
         &mut self,
         object: &Object<'_>,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        if !context.records_wanted() {
-            return Ok(());
-        }
-        let told = directories_told_of(object)?;
-        if told.lists_members_in_none().is_some() {
-            context.reached_silently(Limit::DamagedStructure);
-        }
-        let mut others = told.directories;
-        others.retain(|directory| Some(directory.starts_at) != self.directory_followed_at);
-        if others.is_empty() {
+        let unread_is_scanned = context.content_the_reference_passes_over_is_scanned();
+        let told_in_several_ways = match context.unproved_extra_content() {
+            UnprovedExtraContent::Scanned => ToldInSeveralWays::HandedOn,
+            UnprovedExtraContent::LeftOut => ToldInSeveralWays::LeftOut,
+        };
+        if self.cut_by_a_limit
+            || (!context.records_wanted() && told_in_several_ways == ToldInSeveralWays::LeftOut)
+        {
             return Ok(());
         }
         self.left_out_by_name_at.sort_by_key(|at| *at);
-        let records = self.records.as_slice();
-        let left_out = self.left_out_by_name_at.as_slice();
-        let found_or_named_from = |from: u64| {
-            let record = records.partition_point(|record| record.offset < from);
-            let named = left_out.partition_point(|at| *at < from);
-            let record = records.get(record).map(|record| record.offset);
-            record.into_iter().chain(left_out.get(named).copied()).min()
-        };
-        if one_listing_what_was_not_found(object, &others, found_or_named_from)?.is_some() {
+        let read =
+            MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice());
+        let most_files = context.most_files().unwrap_or(u64::MAX);
+        let mut not_read = 0u64;
+        let settled = settled(object, &read, told_in_several_ways, &mut |member| {
+            if !member.holds_nothing() {
+                not_read = not_read.saturating_add(1);
+                if unread_is_scanned && not_read <= most_files {
+                    self.pending.push_back(Indexed::ListedMember(member));
+                }
+            }
+        })?;
+        if unread_is_scanned && not_read > most_files {
+            context.reached_beyond_the_reference(Limit::ExtraFiles);
+        }
+        if !unread_is_scanned && not_read > 0 {
             context.reached_silently(Limit::DamagedStructure);
+        }
+        match settled {
+            Settled::Contradicted { .. } if context.records_wanted() => {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            Settled::Contradicted { .. } | Settled::EveryListedMemberIsAccountedFor => {}
         }
         Ok(())
     }
+}
+
+struct MembersOfTheCatalogue<'a> {
+    at_the_start: Option<&'a Record>,
+    past_the_start: &'a [Record],
+    left_out_by_name_at: &'a [u64],
+}
+
+impl<'a> MembersOfTheCatalogue<'a> {
+    fn of(records: &'a [Record], left_out_by_name_at: &'a [u64]) -> Self {
+        let (at_the_start, past_the_start) =
+            records.split_at(records.partition_point(|record| record.offset == 0));
+        Self {
+            at_the_start: at_the_start.iter().find(|record| record.header_length > 0),
+            past_the_start,
+            left_out_by_name_at,
+        }
+    }
+
+    fn record_from(&self, at: u64) -> Option<&'a Record> {
+        let next = self
+            .past_the_start
+            .partition_point(|record| record.offset < at);
+        self.at_the_start
+            .filter(|_| at == 0)
+            .or_else(|| self.past_the_start.get(next))
+    }
+
+    fn record_up_to(&self, at: u64) -> Option<&'a Record> {
+        let after = self
+            .past_the_start
+            .partition_point(|record| record.offset <= at);
+        match after.checked_sub(1) {
+            Some(index) => self.past_the_start.get(index),
+            None => self.at_the_start,
+        }
+    }
+}
+
+impl MembersRead for MembersOfTheCatalogue<'_> {
+    fn first_from(&self, at: u64) -> Option<(u64, HowRead)> {
+        let left_out = self.left_out_by_name_at.partition_point(|left| *left < at);
+        self.record_from(at)
+            .map(how_a_record_was_read)
+            .into_iter()
+            .chain(
+                self.left_out_by_name_at
+                    .get(left_out)
+                    .map(|left| (*left, HowRead::NamedAsLeftOut)),
+            )
+            .min_by_key(|(at, _)| *at)
+    }
+
+    fn last_up_to(&self, at: u64) -> Option<(u64, HowRead)> {
+        self.record_up_to(at).map(how_a_record_was_read)
+    }
+
+    fn is_the_archives_own_module(&self) -> bool {
+        true
+    }
+
+    fn scanned_apart(&self, _at: u64) -> bool {
+        false
+    }
+}
+
+const fn how_a_record_was_read(record: &Record) -> (u64, HowRead) {
+    let sizes = DeclaredSizes {
+        compressed: record.compressed_size,
+        real: record.real_size,
+    };
+    (
+        record.offset,
+        HowRead::As {
+            sizes,
+            method: record.method,
+        },
+    )
 }
 
 fn note_as_named(named_at: &mut ChargedList<u64>, at: u64, context: &mut ModuleContext) {

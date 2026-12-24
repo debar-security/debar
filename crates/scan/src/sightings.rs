@@ -87,15 +87,64 @@ pub struct EntrySeen {
 pub(crate) struct ReadsWatched<'b> {
     bytes: &'b dyn ChargedObjectBytes,
     runs: Option<RefCell<Vec<ReadRun>>>,
-    last_bytes: Option<RefCell<Vec<u8>>>,
+    mark: Option<RefCell<MarkSought>>,
 }
 
-const LAST_BYTES_KEPT: usize = 1024;
+const MARK_LENGTH: usize = 4;
+const BYTES_A_MARK_MAY_HAVE_BEGUN_IN: usize = MARK_LENGTH - 1;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LastBytes {
-    Kept,
-    NotAskedFor,
+struct MarkSought {
+    mark: [u8; MARK_LENGTH],
+    searched_to: u64,
+    before: Vec<u8>,
+    is_found: bool,
+}
+
+impl MarkSought {
+    const fn of(mark: [u8; MARK_LENGTH]) -> Self {
+        Self {
+            mark,
+            searched_to: 0,
+            before: Vec::new(),
+            is_found: false,
+        }
+    }
+
+    fn look_in(&mut self, offset: u64, read: &[u8]) {
+        if self.is_found {
+            return;
+        }
+        let Some(new) = self
+            .searched_to
+            .checked_sub(offset)
+            .and_then(|known| read.get(usize::try_from(known).ok()?..))
+        else {
+            return;
+        };
+        let begins = new.len().min(BYTES_A_MARK_MAY_HAVE_BEGUN_IN);
+        self.before
+            .extend_from_slice(new.get(..begins).unwrap_or_default());
+        self.is_found = holds(&self.before, self.mark) || holds(new, self.mark);
+        if new.len() > BYTES_A_MARK_MAY_HAVE_BEGUN_IN {
+            self.before.clear();
+            self.before
+                .extend_from_slice(last_bytes_of(new, BYTES_A_MARK_MAY_HAVE_BEGUN_IN));
+        } else {
+            let kept = last_bytes_of(&self.before, BYTES_A_MARK_MAY_HAVE_BEGUN_IN).to_vec();
+            self.before = kept;
+        }
+        self.searched_to = self.searched_to.saturating_add(new.length());
+    }
+}
+
+fn last_bytes_of(bytes: &[u8], length: usize) -> &[u8] {
+    bytes
+        .get(bytes.len().saturating_sub(length)..)
+        .unwrap_or_default()
+}
+
+fn holds(bytes: &[u8], mark: [u8; MARK_LENGTH]) -> bool {
+    memchr::memmem::find(bytes, &mark).is_some()
 }
 
 struct ReadRun {
@@ -108,42 +157,29 @@ impl<'b> ReadsWatched<'b> {
     pub(crate) fn new(
         bytes: &'b dyn ChargedObjectBytes,
         watching: bool,
-        last_bytes: LastBytes,
+        mark: Option<[u8; MARK_LENGTH]>,
     ) -> Self {
         Self {
             bytes,
             runs: watching.then(|| RefCell::new(Vec::new())),
-            last_bytes: (last_bytes == LastBytes::Kept).then(|| RefCell::new(Vec::new())),
+            mark: mark.map(|mark| RefCell::new(MarkSought::of(mark))),
         }
     }
 
-    pub(crate) fn with_its_last_bytes<T>(&self, use_them: impl FnOnce(&[u8]) -> T) -> Option<T> {
-        let kept = self.last_bytes.as_ref()?.borrow();
-        let last_bytes = match self.bytes.bytes_in_memory() {
-            Some(in_memory) => in_memory
-                .get(in_memory.len().saturating_sub(LAST_BYTES_KEPT)..)
-                .unwrap_or_default(),
-            None => kept.as_slice(),
-        };
-        (last_bytes.length() == self.last_bytes_wanted()).then(|| use_them(last_bytes))
+    pub(crate) fn holds_the_mark(&self) -> Option<bool> {
+        let sought = self.mark.as_ref()?.borrow();
+        if sought.is_found {
+            return Some(true);
+        }
+        if let Some(in_memory) = self.bytes.bytes_in_memory() {
+            return Some(holds(in_memory, sought.mark));
+        }
+        (sought.searched_to == self.length()).then_some(false)
     }
 
-    fn last_bytes_wanted(&self) -> u64 {
-        self.length()
-            .min(u64::try_from(LAST_BYTES_KEPT).unwrap_or(u64::MAX))
-    }
-
-    fn keep_the_last_bytes_of(&self, offset: u64, read: &[u8]) {
-        let Some(last_bytes) = &self.last_bytes else {
-            return;
-        };
-        let kept_from = self.length().saturating_sub(self.last_bytes_wanted());
-        let kept_so_far = last_bytes.borrow().as_slice().length();
-        let next = kept_from.saturating_add(kept_so_far);
-        let continues_them = (offset..offset.saturating_add(read.length())).contains(&next);
-        let from = usize::try_from(next.saturating_sub(offset)).unwrap_or(usize::MAX);
-        if let Some(more) = read.get(from..).filter(|_| continues_them) {
-            last_bytes.borrow_mut().extend_from_slice(more);
+    fn look_for_the_mark_in(&self, offset: u64, read: &[u8]) {
+        if let Some(mark) = &self.mark {
+            mark.borrow_mut().look_in(offset, read);
         }
     }
 
@@ -198,13 +234,13 @@ impl ObjectBytes for ReadsWatched<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_at(offset, into)?;
-        self.keep_the_last_bytes_of(offset, into);
+        self.look_for_the_mark_in(offset, into);
         self.watched(offset, into)
     }
 
     fn read_again_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.read_again_at(offset, into)?;
-        self.keep_the_last_bytes_of(offset, into);
+        self.look_for_the_mark_in(offset, into);
         self.watched(offset, into)
     }
 
