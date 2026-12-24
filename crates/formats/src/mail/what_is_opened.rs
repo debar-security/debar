@@ -13,8 +13,9 @@ pub fn something_is_found_in(
     object: &Object<'_>,
     mut message: Message,
 ) -> Result<bool, InputError> {
+    let mut not_written = NotWrittenFromHereOn::default();
     loop {
-        if holds_what_its_header_states(object, &message, &mut NotWrittenFromHereOn::default())? {
+        if holds_what_its_header_states(object, &message, &mut not_written)? {
             return Ok(true);
         }
         let Some(body) = message.body else {
@@ -54,33 +55,22 @@ pub fn first_encoded_after_its_header(
 ) -> Result<Option<(Mark, Message)>, InputError> {
     let mut lines = StoredLines::new(object, text, Reading::Again);
     let mut not_written = NotWrittenFromHereOn::default();
-    let mut a_header_may_end_until = 0;
+    let mut read_until = 0;
     while let Some(line) = lines.next_line()? {
-        if !names_an_encoding(line.text()) {
+        if line.mark.position < read_until || !names_an_encoding(line.text()) {
             continue;
         }
         let Some(message) = message_from(object, line.mark, text.to)? else {
             continue;
         };
-        if message.body.is_none() && line.mark.position >= a_header_may_end_until {
-            let Some(empty_line) = first_empty_line(object, line.mark, text.to)? else {
-                return Ok(None);
-            };
-            a_header_may_end_until = empty_line;
-        }
+        let Some(body) = message.body else {
+            let ended_at_a_limit = !message.headers.limits_reached.is_empty();
+            return Ok(ended_at_a_limit.then_some((line.mark, message)));
+        };
         if holds_what_its_header_states(object, &message, &mut not_written)? {
             return Ok(Some((line.mark, message)));
         }
-    }
-    Ok(None)
-}
-
-fn first_empty_line(object: &Object<'_>, from: Mark, to: u64) -> Result<Option<u64>, InputError> {
-    let mut lines = StoredLines::new(object, Span { from, to }, Reading::Again);
-    while let Some(line) = lines.next_line()? {
-        if line.text.is_none() {
-            return Ok(Some(line.mark.position));
-        }
+        read_until = body.from.position;
     }
     Ok(None)
 }

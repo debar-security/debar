@@ -276,6 +276,41 @@ mod tests {
     }
 
     #[test]
+    fn base64_of_one_letter_or_of_one_word_is_seen_among_words() {
+        let words = "words of a text that goes on\n".repeat(30);
+        for line in [
+            format!("- {}", "a".repeat(60)),
+            "words aBcDeFgh and".to_owned(),
+        ] {
+            let body = format!("{words}{line}\n{words}");
+            assert!(written_in(&body, TransferEncoding::Base64), "{line:?}");
+        }
+    }
+
+    #[test]
+    fn a_body_of_words_does_not_hide_the_base64_that_starts_one_within_it() {
+        let words = "words of a text that goes on\n".repeat(30);
+        let text = format!("{words}aaaa\n{words}");
+        let object = Object::held(text.clone().into_bytes(), WorkMeter::unlimited());
+        let body = |position: usize| Span {
+            from: Mark {
+                position: u64::try_from(position).unwrap_or(u64::MAX),
+                storing: Storing::reading_headers(),
+            },
+            to: object.length(),
+        };
+        let mut not_written = NotWrittenFromHereOn::default();
+        let mut judged = |position| {
+            not_written
+                .is_written_in(&object, body(position), TransferEncoding::Base64)
+                .is_ok_and(|written| written)
+        };
+        assert!(!judged(0));
+        assert!(judged(words.len()));
+        assert!(!judged(words.len().saturating_add(5)));
+    }
+
+    #[test]
     fn short_base64_is_seen_too() {
         for body in [
             "QUJD",

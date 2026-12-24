@@ -12,6 +12,8 @@ const AT_THE_START: &[u8] = b"At.TheStart:0:0:4d41524b4544\n";
 const RECORDS: usize = 100;
 const DEEPEST: usize = 3;
 const PAST_THE_DEEPEST_LEVEL_OPENED: usize = 60;
+const MORE_THAN_THE_DEEPEST_LEVEL_IN_A_ROW: usize = 70;
+const LINES_OF_A_HEADER_TOO_LONG: usize = 30_000;
 const FIELDS_IN_A_LONG_TEXT: usize = 20_000;
 const ATTACHING: &str = "X-Id: 1\nContent-Type: message/rfc822\n\n";
 
@@ -123,7 +125,7 @@ const IN_BASE64: &str = "TUFSS0VEIHdvcmRzIG9mIGEgdGV4dCB0aGF0IGdvZXMgb24K";
 const IN_YENC: &str =
     "=ybegin line=128 size=13 name=a\nwk|uonJ\u{a1}\u{99}\u{9c}\u{8e}\u{9d}4\n=yend size=13\n";
 
-const NAMES_OF_BASE64: [&str; 9] = [
+const NAMES_OF_BASE64: [&str; 14] = [
     "base64",
     "\"BASE64\"",
     "base64; charset=x",
@@ -133,7 +135,48 @@ const NAMES_OF_BASE64: [&str; 9] = [
     "base64\nContent-Transfer-Encoding: x-unknown",
     "x-unknown\nContent-Transfer-Encoding: base64",
     "7bit\nContent-Transfer-Encoding: base64",
+    "x-yencode\nContent-Transfer-Encoding: base64",
+    "base64;",
+    "base64 ;\nContent-Type: application/x-a; name=a",
+    "\"base64\nContent-Type: application/x-a; name=\"a\"",
+    "base64;\nX-Id: 2",
 ];
+
+const FIELDS_LEFT_OPEN: [&str; 4] = [
+    "Content-Type: application/x-a;\n",
+    "Content-Type: application/x-a; name=\"a\n",
+    "Content-Disposition: attachment;\n",
+    "Content-Type: application/x-a;\nname=\"a:b\"\n",
+];
+
+fn parts_no_mail_program_passes_over() -> Vec<(String, String)> {
+    let entity = format!("Content-Transfer-Encoding: base64\n\n{IN_BASE64}\n");
+    let commented = entity.replace("base64", "base64 (was 7bit)");
+    let mut parts = vec![
+        (
+            "part-of-another-disposition".to_owned(),
+            "mixed",
+            format!("Content-Type: text/plain\nContent-Disposition: x\n{entity}"),
+        ),
+        (
+            "part-attaching".to_owned(),
+            "mixed",
+            format!("Content-Type: message/rfc822\n\nX-Id: 1\n{commented}"),
+        ),
+    ];
+    for subtype in ["signed", "parallel", "related", "encrypted", "html"] {
+        parts.push((format!("second-part-of-{subtype}"), subtype, entity.clone()));
+    }
+    parts
+        .into_iter()
+        .map(|(name, subtype, part)| {
+            let text = format!(
+                "X-Id: 1\nContent-Type: multipart/{subtype}; boundary=b\n\n--b\n\nwords\n--b\n{part}--b--\n"
+            );
+            (format!("{name}-in-a-part"), text)
+        })
+        .collect()
+}
 
 fn base64_as_mail_readers_still_read_it() -> [(&'static str, String); 9] {
     let (start, rest) = IN_BASE64.split_at(20);
@@ -152,6 +195,7 @@ fn base64_as_mail_readers_still_read_it() -> [(&'static str, String); 9] {
 }
 
 fn texts_holding_what_is_carelessly_encoded() -> Vec<(String, String)> {
+    let mut texts = parts_no_mail_program_passes_over();
     let mut stated: Vec<(String, String, String)> = Vec::new();
     for (written, body) in base64_as_mail_readers_still_read_it() {
         stated.push((format!("base64-{written}"), "base64".to_owned(), body));
@@ -160,29 +204,42 @@ fn texts_holding_what_is_carelessly_encoded() -> Vec<(String, String)> {
         let body = format!("{IN_BASE64}\n");
         stated.push((format!("base64-named-{number}"), name.to_owned(), body));
     }
+    for (number, field) in FIELDS_LEFT_OPEN.into_iter().enumerate() {
+        let entity = format!("{field}Content-Transfer-Encoding: base64\n\n{IN_BASE64}\n");
+        let name = format!("base64-under-a-field-left-open-{number}");
+        texts.push((
+            format!("{name}-in-a-part"),
+            format!("X-Id: 1\nContent-Type: multipart/x; boundary=b\n\n--b\n{entity}--b--\n"),
+        ));
+        texts.push((name, format!("X-Id: 1\n{entity}")));
+    }
+    texts.push((
+        "boundary-under-a-field-left-open-in-a-part".to_owned(),
+        format!("X-Id: 1\nContent-Type: multipart/x;\nboundary=\"a:b\"\n\n--a:b\nContent-Type: a/b\n\n{MARK}--a:b--\n"),
+    ));
+    texts.push((
+        "base64-at-the-start-of-a-body-that-is-not-written-in-its-encoding".to_owned(),
+        format!("X-Id: 1\nFROM: a\nTO: b\n\nwords\nContent-Transfer-Encoding: quoted-printable\n\nContent-Transfer-Encoding: base64\n\n{IN_BASE64}\n"),
+    ));
     for (written, content_type) in [("", ""), ("-of-a-file", "\nContent-Type: application/x-a")] {
         let encoding = format!("x-yencode{content_type}");
         stated.push((format!("yenc{written}"), encoding, IN_YENC.to_owned()));
     }
-    stated
-        .into_iter()
-        .flat_map(|(name, encoding, body)| {
-            let entity = format!("Content-Transfer-Encoding: {encoding}\n\n{body}");
-            [
-                (
-                    format!("{name}-in-a-part"),
-                    format!(
-                        "X-Id: 1\nContent-Type: multipart/x; boundary=b\n\n--b\n{entity}--b--\n"
-                    ),
-                ),
-                (
-                    format!("{name}-further-down"),
-                    format!("X-Id: 1\nFROM: a\nTO: b\n\nwords\n{entity}"),
-                ),
-                (name, format!("X-Id: 1\n{entity}")),
-            ]
-        })
-        .collect()
+    texts.extend(stated.into_iter().flat_map(|(name, encoding, body)| {
+        let entity = format!("Content-Transfer-Encoding: {encoding}\n\n{body}");
+        [
+            (
+                format!("{name}-in-a-part"),
+                format!("X-Id: 1\nContent-Type: multipart/x; boundary=b\n\n--b\n{entity}--b--\n"),
+            ),
+            (
+                format!("{name}-further-down"),
+                format!("X-Id: 1\nFROM: a\nTO: b\n\nwords\n{entity}"),
+            ),
+            (name, format!("X-Id: 1\n{entity}")),
+        ]
+    }));
+    texts
 }
 
 fn texts_under_an_encoding_that_is_not_used() -> Vec<(String, String)> {
@@ -198,6 +255,7 @@ fn texts_under_an_encoding_that_is_not_used() -> Vec<(String, String)> {
         "utf-8",
         "base64\nContent-Transfer-Encoding: x-unknown",
         "x-uuencode\nContent-Transfer-Encoding: base64",
+        "base64\n\nContent-Transfer-Encoding: \"base64\"\nContent-Type: text/plain; boundary=zz9",
     ]
     .into_iter()
     .enumerate()
@@ -263,33 +321,59 @@ fn past_the_deepest_level_opened(texts: Vec<(String, String)>) -> BTreeMap<Strin
         .collect()
 }
 
+fn texts_whose_encoded_content_a_limit_hides() -> [(String, String); 2] {
+    let words = "X-Id: 1\nFROM: a\nTO: b\n\nwords\n";
+    let harmless =
+        "Content-Transfer-Encoding: base64\n\nd29yZHMgb2YgYSB0ZXh0IHRoYXQgZ29lcyBvbgo=\n\n"
+            .repeat(MORE_THAN_THE_DEEPEST_LEVEL_IN_A_ROW);
+    let long = " name=value;\n".repeat(LINES_OF_A_HEADER_TOO_LONG);
+    [
+        (
+            "after-many-others".to_owned(),
+            format!("{words}{harmless}Content-Transfer-Encoding: base64\n\n{IN_BASE64}\n"),
+        ),
+        (
+            "under-a-header-too-long".to_owned(),
+            format!(
+                "{words}Content-Transfer-Encoding: base64\nContent-Type: a/b;\n{long}\n{IN_BASE64}\n"
+            ),
+        ),
+    ]
+}
+
 fn is_parts_inside_a_text(name: &str) -> bool {
     (name.starts_with("parts") || name.contains("in-a-part")) && name.contains("inside-text")
 }
 
 fn long_texts_of_fields() -> BTreeMap<String, String> {
-    ["base64", "quoted-printable", "x-yencode", "x-binhex"]
-        .into_iter()
-        .flat_map(|encoding| {
-            let field = format!("Content-Transfer-Encoding: {encoding}\n");
-            [
-                (
-                    format!("{encoding}-fields"),
-                    field.repeat(FIELDS_IN_A_LONG_TEXT),
-                ),
-                (
-                    format!("{encoding}-field-records"),
-                    format!("{field}\nsome words\n\n").repeat(FIELDS_IN_A_LONG_TEXT),
-                ),
-            ]
-        })
-        .map(|(name, fields)| {
+    [
+        "7bit",
+        "base64",
+        "quoted-printable",
+        "x-yencode",
+        "x-binhex",
+    ]
+    .into_iter()
+    .flat_map(|encoding| {
+        let field = format!("Content-Transfer-Encoding: {encoding}\n");
+        [
             (
-                name,
-                format!("X-Id: 1\nFROM: a\nTO: b\n\nsome words\n{fields}"),
-            )
-        })
-        .collect()
+                format!("{encoding}-fields"),
+                field.repeat(FIELDS_IN_A_LONG_TEXT),
+            ),
+            (
+                format!("{encoding}-field-records"),
+                format!("{field}\nsome words\n\n").repeat(FIELDS_IN_A_LONG_TEXT),
+            ),
+        ]
+    })
+    .map(|(name, fields)| {
+        (
+            name,
+            format!("X-Id: 1\nFROM: a\nTO: b\n\nsome words\n{fields}"),
+        )
+    })
+    .collect()
 }
 
 #[test]
@@ -307,12 +391,17 @@ fn something_is_opened_in_a_text_only_where_it_is_found_at_every_depth() {
     ));
     holding_nothing.extend(long_texts_of_fields());
     holding_nothing.extend(at_every_depth(texts_under_an_encoding_that_is_not_used()));
+    holding_nothing.extend([(
+        "written-in-one-of-two-encodings-further-down".to_owned(),
+        "X-Id: 1\nFROM: a\nTO: b\n\nwords\nContent-Transfer-Encoding: quoted-printable\nContent-Transfer-Encoding: base64\n\nMARKEDd29yZHMgb2YgYSB0ZXh0IHRoYXQgZ29lcyBvbgo\n".to_owned(),
+    )]);
     let mut holding = at_every_depth(texts_holding_what_is_encoded());
     holding.extend(at_every_depth(texts_holding_what_is_carelessly_encoded()));
     holding.retain(|name, _| !is_parts_inside_a_text(name));
     let mut holding_too_deep = past_the_deepest_level_opened(texts_holding_what_is_encoded());
     holding_too_deep
         .retain(|name, _| !name.starts_with("uuencoded") && !is_parts_inside_a_text(name));
+    holding_too_deep.extend(texts_whose_encoded_content_a_limit_hides());
     assert!(holding_nothing.len() > 2_000 && holding.len() > 120);
 
     for (texts, expected) in [

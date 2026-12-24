@@ -614,6 +614,10 @@ fn texts_that_hold_no_part() -> Vec<String> {
     ]
 }
 
+fn under(encoding: &str, body: &str) -> String {
+    format!("X-Odd: 1\nContent-Transfer-Encoding: {encoding}\n\n{body}")
+}
+
 #[test]
 fn outside_mail_only_encoded_content_and_parts_that_are_found_are_opened() {
     const REQUIREMENT: &str =
@@ -661,6 +665,24 @@ fn outside_mail_only_encoded_content_and_parts_that_are_found_are_opened() {
         ("an encoded message", with_an_encoded_message),
         ("a message of parts", with_a_message_of_parts),
         ("an encoded bounce", with_an_encoded_bounce),
+        (
+            "a name before other words",
+            under("\"BASE64\"; words", "UEFSVEJPRFkK\n"),
+        ),
+        (
+            "a known name beside an unknown one",
+            under("base64\nContent-Transfer-Encoding: x-odd", "UEFSVEJPRFkK\n"),
+        ),
+        (
+            "base64 behind what a decoder passes over",
+            under("base64", "-\n> UEFS VEJP,RFkK\n"),
+        ),
+        (
+            "a later part of a signed message, of another disposition",
+            "X-Odd: 1\nContent-Type: multipart/signed; boundary=b\n\n--b\n\n--b\n\
+             Content-Type: text/plain\nContent-Disposition: x\n\nPARTBODY\n--b--\n"
+                .to_owned(),
+        ),
     ] {
         let found = scanned(&contents);
         let handed_on = children_of(&found, &found[0]);

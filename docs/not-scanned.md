@@ -25,7 +25,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
   - BinHex text behind the notice `(This file must be converted with BinHex 4.0)`, where the header does not state it as the encoding and no part holds it;
   - a message behind a null byte, a form feed or any text that is no field;
   - one whose first field has a name that does not end within the file's first 1,024 bytes, or one holding a space or a quotation mark;
-  - one that states an encoding no mail reader knows, or words around the name of one, whose body is then as it is written;
+  - one that states an encoding no mail reader knows, or whose field does not begin with the name of one, and one whose body is not written in the encoding it states: the body is then as it is written;
+  - encoded text no header of its part names: before the first boundary, within a part that states a type other than text, or in a part attaching a message whose header holds no field mail programs know; no mail reader decodes it there;
   - one with a single body that is not encoded: its bytes are matched as the file's, so only a signature bound to where the body starts, to its hash or to its type misses it;
   - one the databases do type as mail, by a field such as `From` or `Subject`, whose lines end in carriage returns alone, which is read as one long line.
 - **What Debar does instead**: The file is matched as its own bytes and as normalised text. Nothing in it is decoded, and nothing is recorded, so with nothing detected it is reported `clean` (`specs/mail-messages.lazyspec.md`, "A Message The Databases Do Not Type As Mail Has Its Parts Scanned As Extra Content").

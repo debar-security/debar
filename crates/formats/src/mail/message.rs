@@ -425,6 +425,19 @@ pub fn is_a_header_line_in_the_body(line: &[u8]) -> bool {
     line.starts_with(b"Message-Id: ") || line.starts_with(b"Date: ")
 }
 
+fn begins_a_content_header(text: &[u8], found_a_header: &mut bool) -> bool {
+    if text.first().is_some_and(|first| is_c_blank(*first)) {
+        return false;
+    }
+    let Some(name) = field(text, 0, b":").filter(|_| text.contains(&b':')) else {
+        *found_a_header |= text.starts_with(MBOX_SEPARATOR);
+        return false;
+    };
+    let is_a_content_header = content_header(&without_comments_or_as_is(name)).is_some();
+    *found_a_header = *found_a_header || is_a_content_header || makes_a_message(name);
+    is_a_content_header
+}
+
 pub fn read_inner_message(
     object: &Object<'_>,
     body: Span,
@@ -476,22 +489,9 @@ pub fn read_inner_message(
             pending_length = pending_length.saturating_add(text.len()).saturating_add(1);
             collected.clone()
         } else {
-            if text.first().is_some_and(|first| is_c_blank(*first)) {
+            if !begins_a_content_header(text, &mut found_a_header) {
                 continue;
             }
-            let Some(name) = field(text, 0, b":").filter(|_| text.contains(&b':')) else {
-                if text.starts_with(MBOX_SEPARATOR) {
-                    found_a_header = true;
-                }
-                continue;
-            };
-            if content_header(&without_comments_or_as_is(name)).is_none() {
-                if !found_a_header {
-                    found_a_header = makes_a_message(name);
-                }
-                continue;
-            }
-            found_a_header = true;
             pending = Some(text.to_vec());
             pending_length = text.len().saturating_add(1);
             text.to_vec()
@@ -509,9 +509,13 @@ pub fn read_inner_message(
         }
         let header = without_comments_or_as_is(&collected);
         headers_read = headers_read.saturating_add(1);
-        if headers_read > MOST_HEADERS {
+        if headers_read > MOST_HEADERS && !header_reading.goes_on_past_the_most_with(&header) {
             headers.reached(Limit::EmailHeaders);
-            break;
+            if header_reading == HeaderReading::WithItsQuirks {
+                break;
+            }
+            pending = None;
+            continue;
         }
         if read_a_header(object, &mut headers, &header)? == HeaderLine::Unread {
             pending = Some(header);
@@ -522,14 +526,15 @@ pub fn read_inner_message(
     if lines.ended_at_the_line_fold_limit() {
         headers.reached(Limit::EmailLineFolds);
     }
+    let markers = if outer_has_markers {
+        Markers::AfterTheFirstLine
+    } else {
+        Markers::None
+    };
     Ok(found_a_header.then_some(Message {
         headers,
         body: inner_body,
-        markers: if outer_has_markers {
-            Markers::AfterTheFirstLine
-        } else {
-            Markers::None
-        },
+        markers,
     }))
 }
 

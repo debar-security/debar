@@ -5,6 +5,7 @@ use crate::mail::header_text::{
     field, first_token_and_rest, parameter_value, starts_with_ignoring_case,
     with_encoded_words_decoded, without_comments_or_as_is, without_trailing_unprintables,
 };
+use crate::mail::marker_lines::names_an_encoding;
 use crate::mail::message_start::field_of;
 use crate::mail::similarity::{IDENTICAL, similarity};
 use crate::mail::stored::{is_c_blank, is_c_space};
@@ -210,6 +211,10 @@ pub enum HeaderReading {
 }
 
 impl HeaderReading {
+    pub fn goes_on_past_the_most_with(self, header: &[u8]) -> bool {
+        self == Self::AsMailReadersDo && names_an_encoding(header)
+    }
+
     pub fn ends_the_field_above(self, line: &[u8]) -> bool {
         self == Self::AsMailReadersDo
             && (line.is_empty() || field_of(line).is_some_and(|(name, _)| !name.contains(&b'=')))

@@ -58,8 +58,10 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 ## Outside Mail Only Encoded Content And Parts That Are Found Are Opened
 
 - In an object not typed as mail, a header is not enough to open anything: something is opened only where encoded content or a part is found.
-- Encoded content is a body written in the encoding its header names, a uuencoded block, and what follows a line further down that names an encoding it is written in. An encoding is named by the whole value of the field, as a mail reader knows it; a sentence or an unknown name states none.
-- A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not. A boundary that is empty or only dashes states none.
+- Encoded content is a body written in the encoding its header names, a uuencoded block, and what follows a line further down that names an encoding it is written in.
+- An encoding is named by the first word of its field, without comments, quotation marks or what follows a separator, as mail readers know it: `"BASE64"; words` names base64. An unknown word names none and takes nothing from another field that names one. Of several known ones, each is decoded that the body is written in.
+- A body is written in base64 when its letters are, whatever a decoder passes over stands between or before them; in quoted-printable when it holds an escape; in yEnc from the line that begins it. A body that is not is a text, and is not handed on.
+- A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not, whatever the subtype, its place or its disposition. A boundary that is empty or only dashes states none.
 - A message attached to such an object, and one in its text, is opened under the same rule, however deep it lies.
 - So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part, and nesting them reaches no limit, however long it is and however often it repeats them.
 

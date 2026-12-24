@@ -1,7 +1,7 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use acceptance::{
     compile, instruction_counter, release_binaries, run, scratch_directory, write_file,
@@ -12,6 +12,16 @@ const FILE_TYPES: &[u8] = b"0:0:4d41474943:Own:CL_TYPE_ANY:CL_TYPE_BINARY_DATA\n
 const ONE_SIGNATURE: &[u8] = b"Own.Mark:0:*:5a5a5a51\n";
 const TEXT_LENGTH: usize = 1 << 20;
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 70;
+const MOST_INSTRUCTIONS_FOR_A_BYTE_OF_FIELDS: u64 = 10_000;
+const STATED_LENGTH: usize = 1 << 18;
+const A_TEXT: &str = "X-Id: 1\nFROM: a\nTO: b\n\nsome words\n";
+const ENCODINGS: [&str; 5] = [
+    "7bit",
+    "base64",
+    "quoted-printable",
+    "x-yencode",
+    "x-binhex",
+];
 const NO_FIELD: &[u8] = b"no field\n";
 
 fn measured(image: &Path, input: &Path, into: &Path) -> (u64, u64) {
@@ -37,16 +47,85 @@ fn measured(image: &Path, input: &Path, into: &Path) -> (u64, u64) {
     (instructions, report["work_units"].as_u64().unwrap())
 }
 
-#[test]
-fn looking_for_a_messages_header_is_charged_what_it_costs() {
-    let directory = scratch_directory("message-start-cost").unwrap();
+fn image_in(directory: &Path) -> PathBuf {
     let databases = directory.join("databases");
     std::fs::create_dir_all(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES).unwrap();
     write_file(&databases.join("own.ndb"), ONE_SIGNATURE).unwrap();
-    let image = compile(&databases, &directory, "message-start-cost")
+    compile(&databases, directory, "message-start-cost")
         .unwrap()
-        .image;
+        .image
+}
+
+fn texts_that_state_encodings_again_and_again() -> Vec<(String, String)> {
+    let mut repeated = Vec::new();
+    for encoding in ENCODINGS {
+        let field = format!("Content-Transfer-Encoding: {encoding}\n");
+        repeated.extend([
+            (format!("fields {encoding}"), A_TEXT, field.clone()),
+            (
+                format!("fields {encoding} with a type"),
+                A_TEXT,
+                format!("{field}Content-Type: a/b\n"),
+            ),
+            (
+                format!("records {encoding}"),
+                A_TEXT,
+                format!("{field}\nsome words\n\n"),
+            ),
+            (
+                format!("messages in a text {encoding}"),
+                A_TEXT,
+                format!("\nReceived: a\n{field}\nwords\n"),
+            ),
+            (
+                format!("attached {encoding}"),
+                "",
+                format!("X-Id: 1\nContent-Type: message/rfc822\n{field}\n"),
+            ),
+        ]);
+    }
+    repeated
+        .into_iter()
+        .map(|(name, before, unit)| {
+            let times = STATED_LENGTH.div_ceil(unit.len());
+            (
+                name,
+                format!("{before}{}\nsome words\n", unit.repeat(times)),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn looking_for_what_is_encoded_costs_in_step_with_the_text_and_is_charged() {
+    let directory = scratch_directory("message-found-cost").unwrap();
+    let image = image_in(&directory);
+    let input = directory.join("text");
+    let words = "words of a text that goes on\n".repeat(4);
+    write_file(&input, words.as_bytes()).unwrap();
+    let (of_a_small_text, units_of_a_small_text) = measured(&image, &input, &directory);
+    let mut mischarged = Vec::new();
+    for (name, text) in texts_that_state_encodings_again_and_again() {
+        write_file(&input, text.as_bytes()).unwrap();
+        let (instructions, units) = measured(&image, &input, &directory);
+        let instructions = instructions.saturating_sub(of_a_small_text);
+        let per_unit = instructions / units.saturating_sub(units_of_a_small_text).max(1);
+        let per_byte = instructions / u64::try_from(text.len()).unwrap();
+        println!("{name}: {per_unit} instructions a unit of work, {per_byte} a byte");
+        if per_unit > MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK
+            || per_byte > MOST_INSTRUCTIONS_FOR_A_BYTE_OF_FIELDS
+        {
+            mischarged.push(format!("{name}: {per_unit} a unit, {per_byte} a byte"));
+        }
+    }
+    assert!(mischarged.is_empty(), "{mischarged:#?}");
+}
+
+#[test]
+fn looking_for_a_messages_header_is_charged_what_it_costs() {
+    let directory = scratch_directory("message-start-cost").unwrap();
+    let image = image_in(&directory);
     let mut mischarged = Vec::new();
     for line in [
         "INFO: a line of a log that begins as a field of a header does\n",

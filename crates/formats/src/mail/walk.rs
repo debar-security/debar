@@ -486,15 +486,11 @@ impl<'r, 'o> Walker<'r, 'o> {
         let Some(body) = main.message.body else {
             return Ok(Status::Done);
         };
-        let handed_on = self.decoded_as_it_states(main)?;
+        self.decoded_as_it_states(main)?;
         let Some((line, found)) = first_encoded_after_its_header(self.object, body)? else {
             return Ok(Status::Done);
         };
-        let is_in_a_message_handed_on = handed_on == HandedOn::ItsText
-            && message_from(self.object, body.from, body.to)?
-                .and_then(|message| message.body)
-                .is_some_and(|its_body| line.position < its_body.from.position);
-        if is_in_a_message_handed_on || self.held_by_a_bounce(line.position) {
+        if self.held_by_a_bounce(line.position) {
             return Ok(Status::Done);
         }
         self.found_message(found, level)
