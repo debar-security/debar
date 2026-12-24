@@ -237,3 +237,58 @@ impl SearchedBytes for ObjectWithShortcuts<'_, '_, '_> {
         HeldSubject(self.shortcuts.object).visit_backward(from, to, visit)
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use debar_image::{compile_text_lazily, texts_of};
+
+    use super::{ObjectWithShortcuts, Shortcuts};
+    use crate::expression_search::{FirstMatch, SearchedBytes};
+    use crate::searched_work::SearchedWork;
+    use crate::work_meter::{ExpressionWork, WorkMeter};
+
+    #[test]
+    fn the_whole_search_begins_again_at_the_first_place_a_shortcut_left_open() {
+        let expression = "[a-z]{0,9}once[a-z]{0,9}";
+        let compiled = compile_text_lazily(expression).unwrap();
+        let texts = texts_of(expression).unwrap();
+        let mut shortcuts = Shortcuts::of(&compiled, b"at once", &texts);
+        let work = WorkMeter::unlimited();
+        let searched = SearchedWork::charging(&work);
+        let mut object = ObjectWithShortcuts::of(&mut shortcuts, &searched);
+        let mut begun_at = Vec::new();
+        let ended = object
+            .unless_a_shortcut_is_first(0, |object, from| {
+                begun_at.push(from);
+                if from < 3 {
+                    object.by_a_shortcut = Some(Ok(FirstMatch::NoneBefore(3)));
+                }
+                Ok(FirstMatch::Known(None))
+            })
+            .unwrap();
+        assert_eq!(ended, FirstMatch::Known(None));
+        assert_eq!(begun_at, [0, 3]);
+    }
+
+    #[test]
+    fn a_shortcut_is_not_paid_for_what_it_spent_itself() {
+        let expression = "[a-z]{0,9}once[a-z]{0,9}[0-9]";
+        let compiled = compile_text_lazily(expression).unwrap();
+        let texts = texts_of(expression).unwrap();
+        let bytes = b"once upon a time ".repeat(400);
+        let mut shortcuts = Shortcuts::of(&compiled, &bytes, &texts);
+        let work = WorkMeter::unlimited();
+        let searched = SearchedWork::charging(&work);
+        let mut object = ObjectWithShortcuts::of(&mut shortcuts, &searched);
+        searched
+            .expression_worked(ExpressionWork::TextCompiled { states: 100_000 })
+            .unwrap();
+        let before = searched.charged_parts();
+        object
+            .visit_forward(0, |_| std::ops::ControlFlow::Continue(()))
+            .unwrap();
+        assert!(searched.charged_parts() > before);
+        assert_eq!(object.parts_told, searched.charged_parts());
+    }
+}

@@ -168,6 +168,31 @@ mod tests {
         let steps = 1_000 * PARTS_OF_A_LAZY_STEP;
         allowance.reach(1_000);
         assert_eq!(allowance.is_spent_at(), 100 + steps + most_saved);
+        allowance.wasted_up_to(most_saved);
+        allowance.reach(2_000);
+        assert_eq!(allowance.is_spent_at(), most_saved + 100 + 2 * steps);
+    }
+
+    #[test]
+    fn a_byte_reached_saves_once_and_only_in_the_try_that_reached_it() {
+        let after_reaching_ten = || {
+            let mut allowance = WasteAllowance::of(0);
+            allowance.went_without_for(400);
+            allowance.a_byte_without_costs(PARTS_OF_A_LAZY_STEP + 50);
+            allowance.goes_on_at(0, 0);
+            allowance.reach(10);
+            allowance
+        };
+        let steps = 10 * PARTS_OF_A_LAZY_STEP;
+
+        let mut spent_in_two_parts = after_reaching_ten();
+        spent_in_two_parts.wasted_up_to(500);
+        spent_in_two_parts.wasted_up_to(510);
+        assert_eq!(spent_in_two_parts.parts_left(), 100 + steps - 10);
+
+        let mut in_another_try = after_reaching_ten();
+        in_another_try.goes_on_at(0, 0);
+        assert_eq!(in_another_try.is_spent_at(), 100 + steps);
     }
 
     #[test]
