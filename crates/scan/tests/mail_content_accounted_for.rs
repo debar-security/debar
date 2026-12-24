@@ -467,7 +467,7 @@ Content-Transfer-Encoding: base64\n\n{}",
                 "{DATED}{}",
                 base64_around(&format!("\n{DATED}Subject: x\n\n"))
             ),
-            Named,
+            DetectedAndNamed,
         ),
         (
             "a stray line right after a separator",
@@ -568,6 +568,70 @@ fn mailboxes_read_as_one_message_too() -> Vec<(&'static str, String, Found)> {
 {DATED}{HEAD}\nwords\n"
             ),
             Clean,
+        ),
+    ]
+}
+
+fn mailboxes_whose_section_never_closes() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, Detected, Named};
+    let never_closed = |encoding: &str, content: &str| {
+        format!(
+            "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=open\n\n--open\n\
+Content-Type: text/html\nContent-Transfer-Encoding: {encoding}\n\n{content}\n"
+        )
+    };
+    let next = format!("{DATED}{HEAD}\nwords\n");
+    let everywhere = base64_marker_at_every_place_in_a_group();
+    vec![
+        (
+            "a section that never closes before the next message",
+            format!("{}\n{next}", never_closed("base64", FIRST_LINE_IN_BASE64)),
+            Clean,
+        ),
+        (
+            "sections that never close, one message after another",
+            format!(
+                "{0}\n{0}\n{next}",
+                never_closed("quoted-printable", "words=20\n")
+            ),
+            Clean,
+        ),
+        (
+            "a base64 part of such a section that goes on past the separator",
+            format!(
+                "{}\n{next}{everywhere}",
+                never_closed("base64", FIRST_LINE_IN_BASE64)
+            ),
+            Detected,
+        ),
+        (
+            "a quoted-printable part of such a section that goes on past two separators",
+            format!(
+                "{}\n{next}\n{next}{MARKER_IN_QUOTED_PRINTABLE}\n",
+                never_closed("quoted-printable", "words")
+            ),
+            Detected,
+        ),
+        (
+            "a part of such a section that ends at its delimiter in a later message",
+            format!(
+                "{}\n{next}\n{next}--open--\n{everywhere}",
+                never_closed("base64", FIRST_LINE_IN_BASE64)
+            ),
+            Named,
+        ),
+        (
+            "a separator behind no blank line in a section that never closes",
+            format!("{}{next}", never_closed("base64", FIRST_LINE_IN_BASE64)),
+            Named,
+        ),
+        (
+            "a separator inside a part whose section closes behind it",
+            format!(
+                "{}\n{next}--open--\n",
+                never_closed("base64", FIRST_LINE_IN_BASE64)
+            ),
+            Named,
         ),
     ]
 }
@@ -1533,6 +1597,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
         structure_readers_disagree_on(),
         mailbox_lines_readers_disagree_on(),
         mailboxes_read_as_one_message_too(),
+        mailboxes_whose_section_never_closes(),
         encoded_content_readers_disagree_on(),
         uuencoded_content_readers_disagree_on(),
     ]

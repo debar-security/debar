@@ -266,6 +266,13 @@ QUJD\n\nFrom a Sat Jan  3 01:05:34 2026\n{TEXT}"
                 .to_owned(),
         },
         Hostile {
+            repeats: "messages of a mailbox whose encoded parts stay open",
+            start: String::new(),
+            repeated: "From a Sat Jan  3 01:05:34 2026\nContent-Type: multipart/x; boundary=q\n\n\
+--q\nContent-Transfer-Encoding: base64\n\nQUJD\n\n"
+                .to_owned(),
+        },
+        Hostile {
             repeats: "messages of a mailbox whose sections stay open",
             start: String::new(),
             repeated: "From a Sat Jan  3 01:05:34 2026\nContent-Type: multipart/x; boundary=q\n\n\

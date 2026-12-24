@@ -36,7 +36,6 @@ impl Boundaries {
         }
     }
 
-    #[cfg(test)]
     pub fn all(&self) -> &[Vec<u8>] {
         &self.stated
     }

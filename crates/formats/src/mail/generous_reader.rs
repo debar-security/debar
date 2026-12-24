@@ -63,6 +63,7 @@ pub struct GenerousReader<'o> {
     headers_broken_off: BrokenOff,
     possible_message: Option<PossibleMessage>,
     the_file_as_one_message: AsOneMessage,
+    interrupted_by_a_separator: OpenSections,
     undeclared: Option<UndeclaredDelimiter>,
 }
 
@@ -224,6 +225,7 @@ impl<'o> GenerousReader<'o> {
             headers_broken_off: BrokenOff::No,
             possible_message: None,
             the_file_as_one_message: AsOneMessage::NoOtherHasBegun,
+            interrupted_by_a_separator: OpenSections::default(),
             undeclared: None,
         }
     }
@@ -337,14 +339,7 @@ impl<'o> GenerousReader<'o> {
             let closed = self.sections.close_every_one();
             name_the_sections_never_read(&closed, context);
             self.at = At::TheEnd;
-            let as_one_message = std::mem::replace(
-                &mut self.the_file_as_one_message,
-                AsOneMessage::HoldsNothingMore,
-            );
-            if let AsOneMessage::GoesOnPastASeparator(message) = as_one_message {
-                self.read_as_one_message(message, end, context)?;
-            }
-            return Ok(());
+            return self.end_the_file_as_one_message(end, context);
         };
         self.read_up_to = self.lines.position();
         if matches!(self.at, At::Headers(_)) {
@@ -367,6 +362,21 @@ impl<'o> GenerousReader<'o> {
         } else {
             LineEnd::LikeTheOneBefore
         };
+        if !self.after_a_cut
+            && self
+                .interrupted_by_a_separator
+                .delimiter(&line, &self.object)?
+                .is_some()
+        {
+            let of_the_message_it_stands_in = self
+                .sections
+                .delimiter(&line, &self.object)?
+                .is_some_and(|delimiter| self.sections.states_in_its_last_message(delimiter));
+            if !of_the_message_it_stands_in {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            self.end_the_file_as_one_message(self.previous_ends, context)?;
+        }
         if let AsOneMessage::GoesOnPastASeparator(message) = &mut self.the_file_as_one_message {
             charge_work_on(&self.object, line.text.len())?;
             message.goes_on(&line);
@@ -474,6 +484,12 @@ impl<'o> GenerousReader<'o> {
                     let may_go_on =
                         self.sections.any_part_may_follow() && self.within_encoded_content();
                     if may_go_on {
+                        self.interrupted_by_a_separator
+                            .watch_for_the_delimiters_of(&self.sections, &self.memory);
+                    }
+                    if self.interrupted_by_a_separator.any_boundary_did_not_fit()
+                        || (may_go_on && !self.after_a_blank_line)
+                    {
                         context.reached_silently(Limit::DamagedStructure);
                     }
                     self.another_message(here, context)?;
@@ -542,13 +558,19 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
-    fn read_as_one_message(
+    fn end_the_file_as_one_message(
         &mut self,
-        message: OneMessage,
         end: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        let OneMessage { body, base64_ends } = message;
+        let as_one_message = std::mem::replace(
+            &mut self.the_file_as_one_message,
+            AsOneMessage::HoldsNothingMore,
+        );
+        let AsOneMessage::GoesOnPastASeparator(OneMessage { body, base64_ends }) = as_one_message
+        else {
+            return Ok(());
+        };
         for (encodings, to) in [
             (
                 Encodings {
@@ -578,7 +600,7 @@ impl<'o> GenerousReader<'o> {
                     base64: body.encodings.base64 && !body.irregular.holds_padding(),
                     quoted_printable: body.encodings.quoted_printable,
                 };
-                if !encodings.is_encoded() || self.sections.innermost().is_some() {
+                if !encodings.is_encoded() {
                     return AsOneMessage::HoldsNothingMore;
                 }
                 AsOneMessage::GoesOnPastASeparator(OneMessage {

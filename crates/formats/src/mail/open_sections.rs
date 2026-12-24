@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::held_bytes::BoundedMemory;
 use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::without_comments;
 use crate::mail::lines::{RawLine, charge_work_on};
@@ -107,6 +108,39 @@ impl OpenSections {
         if let Some(section) = self.sections.last_mut() {
             section.progress = Progress::BetweenDelimiters;
         }
+    }
+
+    pub fn watch_for_the_delimiters_of(&mut self, interrupted: &Self, memory: &BoundedMemory) {
+        if self.sections.is_empty() {
+            self.open(
+                Boundaries::within(memory),
+                SectionStated::OnlyABoundary,
+                0,
+                Encodings::default(),
+            );
+        }
+        let Some(watched) = self.sections.last_mut() else {
+            return;
+        };
+        let open = interrupted
+            .sections
+            .iter()
+            .filter(|section| section.is_open());
+        for boundary in open.flat_map(|section| section.boundaries.all()) {
+            watched.boundaries.add(boundary.clone());
+        }
+    }
+
+    pub fn states_in_its_last_message(&self, delimiter: Delimiter) -> bool {
+        self.sections
+            .get(delimiter.section)
+            .is_some_and(|section| section.message == self.message)
+    }
+
+    pub fn any_boundary_did_not_fit(&self) -> bool {
+        self.sections
+            .iter()
+            .any(|section| section.boundaries.any_did_not_fit())
     }
 
     pub fn another_message(&mut self) -> Vec<Closed> {
