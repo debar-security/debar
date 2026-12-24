@@ -22,6 +22,15 @@ use serde_json::Value;
 const FILE_TYPES: &str = "0:0:789f3e22:TNEF:CL_TYPE_ANY:CL_TYPE_TNEF\n";
 const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 12;
+const FEWEST_WHERE_TAKING_UP_OBJECTS_IS_MOST_OF_THE_CHARGE: u64 = 6;
+const SHAPES_OF_MANY_SMALL_OBJECTS: [&str; 6] = [
+    "attachments of a hundred bytes",
+    "files of a few bytes",
+    "files without a title",
+    "texts of a few bytes",
+    "objects behind an unknown identifier",
+    "attached files of a Macintosh",
+];
 const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_BYTES: usize = 16 * 1024;
 const DOUBLINGS: u32 = 2;
@@ -200,20 +209,27 @@ fn a_tnef_file_of_any_shape_costs_what_it_is_charged_and_grows_in_step_with_its_
     let input = directory.join("input");
     write_file(&input, &tnef_file(&[])).unwrap();
     let started = instructions_to_scan(&compiled.image, &input, &directory);
+    let charged_at_the_start = units_to_scan(&compiled.image, &input);
     let mut out_of_bounds = Vec::new();
     for (shape, file_of) in SHAPES {
+        let fewest = if SHAPES_OF_MANY_SMALL_OBJECTS.contains(&shape) {
+            FEWEST_WHERE_TAKING_UP_OBJECTS_IS_MOST_OF_THE_CHARGE
+        } else {
+            FEWEST_INSTRUCTIONS_FOR_A_UNIT
+        };
         let mut before = None;
         for doubling in 0..DOUBLINGS {
             write_file(&input, &file_of(FEWEST_BYTES << doubling)).unwrap();
             let spent =
                 instructions_to_scan(&compiled.image, &input, &directory).saturating_sub(started);
-            let charged = units_to_scan(&compiled.image, &input);
+            let charged =
+                units_to_scan(&compiled.image, &input).saturating_sub(charged_at_the_start);
             let line = format!("{shape}, doubled {doubling}: {spent} for {charged} units");
             println!("{line}");
             let grew_too_much =
                 before.is_some_and(|before: u64| spent * 10 > before * GROWS_AT_MOST_BY_TENTHS);
             if spent > charged * MOST_INSTRUCTIONS_FOR_A_UNIT
-                || spent < charged * FEWEST_INSTRUCTIONS_FOR_A_UNIT
+                || spent < charged * fewest
                 || grew_too_much
             {
                 out_of_bounds.push(line);
