@@ -299,6 +299,11 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
     },
     CostlyInput {
         format: "cabinet",
+        input: "a cabinet joined from thousands of files of one byte, its files read through all of them",
+        build: costly_archives::cabinet_of_a_file_joined_from_the_bytes_of_others,
+    },
+    CostlyInput {
+        format: "cabinet",
         input: "MSZIP blocks without a mark",
         build: costly_archives::cabinet_of_mszip_blocks_without_a_mark,
     },

@@ -61,7 +61,7 @@ To find what a set of settings needs, run `debar settings --describe` with them 
 
 A function killed at its time limit returns no result, so set `limits.scan-time` below it: a scan that spends it ends with a result saying it was not wholly scanned. As a start, give it a third of the function's time limit, and `limits.added-scan-time`, which counts extra content's work apart, no more than that: `limits.scan-time = "100s"` and `limits.added-scan-time = "100s"` for a function of 300 s.
 
-These settings count work, not the clock. One second of either took about 0.1 s on a fast processor and 0.15 to 0.25 s on a 2.1 GHz cloud server, so at a third each, with the default 10 s of `limits.certificate-trust-time`, a scan of a function of 300 s takes at most about 55 s on such a server, and stays within the function's time on a processor share three or four times slower, with room left for the start and for fetching the object. Lower limits leave more large files not wholly scanned: an ordinary 60 MB installer needs about 140 s of `limits.scan-time`.
+These settings count work, not the clock. One second of either took about 0.1 s on a fast processor and 0.15 to 0.25 s on a 2.1 GHz cloud server, so at a third each, with the default 10 s of `limits.certificate-trust-time`, a scan of a function of 300 s takes at most about 55 s on such a server, and stays within the function's time on a processor share three or four times slower, with room left for the start and for fetching the object. Lower limits leave more large files not wholly scanned: an ordinary 60 MB installer needs about 150 s of `limits.scan-time`.
 
 ## The handler
 

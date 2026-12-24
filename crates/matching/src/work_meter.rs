@@ -41,6 +41,7 @@ const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED: u64 = 600;
+const INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ: u64 = 150;
 const INSTRUCTIONS_FOR_A_BYTE_MADE: u64 = 1;
 const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
 const INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE: u64 = 170;
@@ -338,6 +339,7 @@ pub enum DecodingWork {
     LzxFolderOpened,
     QuantumFolderOpened,
     KeptStretchesJoined { stretches: u64 },
+    KeptStretchesRead { stretches: u64 },
     Decoded { by: Codec, decoded: Decoded },
     RarFilterRead { bytes: u64 },
     RarFiltersWalked { filters: u64 },
@@ -353,6 +355,9 @@ impl DecodingWork {
             Self::QuantumFolderOpened => INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED,
             Self::KeptStretchesJoined { stretches } => {
                 stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED)
+            }
+            Self::KeptStretchesRead { stretches } => {
+                stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ)
             }
             Self::Decoded { by, decoded } => decoded.instructions(by),
             Self::RarFilterRead { bytes } => bytes

@@ -33,7 +33,12 @@ impl FolderKept {
         self.end = self.end.saturating_add(length);
     }
 
-    pub fn read(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+    #[cfg(test)]
+    pub const fn stretches(&self) -> usize {
+        self.stretches.len()
+    }
+
+    pub fn read(&self, offset: u64, into: &mut [u8], work: &WorkMeter) -> Result<(), InputError> {
         let wanted = into.length();
         if offset.checked_add(wanted).is_none_or(|end| end > self.end) {
             return Err(InputError::BeyondTheEnd {
@@ -45,6 +50,10 @@ impl FolderKept {
         let first = self
             .stretches
             .partition_point(|stretch| stretch.end() <= offset);
+        let beyond = self
+            .stretches
+            .partition_point(|stretch| stretch.start < offset.saturating_add(wanted));
+        charge_the_stretches_read(first..beyond, work)?;
         let mut at = offset;
         let mut filled = 0usize;
         for stretch in self.stretches.get(first..).unwrap_or_default() {
@@ -96,7 +105,7 @@ impl FolderKept {
             let only = windows.pop()?;
             return Some(Rc::new(only));
         }
-        Some(Rc::new(JoinedWindows::of(windows)))
+        Some(Rc::new(JoinedWindows::of(windows, work.clone())))
     }
 }
 
@@ -110,10 +119,20 @@ struct JoinedWindows {
     windows: Vec<KeptWindow>,
     ends: Vec<u64>,
     length: u64,
+    work: WorkMeter,
+}
+
+fn charge_the_stretches_read(
+    read: std::ops::Range<usize>,
+    work: &WorkMeter,
+) -> Result<(), InputError> {
+    work.charge_decoding_within_the_budget(DecodingWork::KeptStretchesRead {
+        stretches: u64::try_from(read.len()).unwrap_or(u64::MAX),
+    })
 }
 
 impl JoinedWindows {
-    fn of(windows: Vec<KeptWindow>) -> Self {
+    fn of(windows: Vec<KeptWindow>, work: WorkMeter) -> Self {
         let ends: Vec<u64> = windows
             .iter()
             .scan(0u64, |end, window| {
@@ -126,6 +145,7 @@ impl JoinedWindows {
             windows,
             ends,
             length,
+            work,
         }
     }
 
@@ -147,6 +167,10 @@ impl JoinedWindows {
             });
         }
         let first = self.ends.partition_point(|end| *end <= offset);
+        let last = self
+            .ends
+            .partition_point(|end| *end < offset.saturating_add(wanted));
+        charge_the_stretches_read(first..last.saturating_add(1), &self.work)?;
         let mut window_start = first
             .checked_sub(1)
             .and_then(|before| self.ends.get(before))
@@ -192,6 +216,9 @@ impl ObjectBytes for JoinedWindows {
     }
 
     fn start_over(&self) {
+        self.work.charge_decoding(DecodingWork::KeptStretchesRead {
+            stretches: u64::try_from(self.windows.len()).unwrap_or(u64::MAX),
+        });
         for window in &self.windows {
             window.start_over();
         }
@@ -205,7 +232,7 @@ mod tests {
     use std::rc::Rc;
 
     use debar_matching::WorkMeter;
-    use debar_platform::input::ObjectBytes;
+    use debar_platform::input::{InputError, ObjectBytes};
 
     use super::FolderKept;
     use crate::byte_store::{ProducedInMemory, Production as _};
@@ -241,9 +268,9 @@ mod tests {
         assert!(kept.window(8, 3, &WorkMeter::unlimited()).is_none());
 
         let mut read = [0u8; 6];
-        kept.read(3, &mut read).unwrap();
+        kept.read(3, &mut read, &WorkMeter::unlimited()).unwrap();
         assert_eq!(&read, b"345678");
-        assert!(kept.read(5, &mut read).is_err());
+        assert!(kept.read(5, &mut read, &WorkMeter::unlimited()).is_err());
     }
 
     #[test]
@@ -283,5 +310,42 @@ mod tests {
         };
         assert!(charged(1) > 0);
         assert!(charged(UNITS) > charged(1) * (UNITS - 1));
+    }
+
+    #[test]
+    fn every_read_is_charged_for_each_unit_it_crosses_and_stops_when_the_work_runs_out() {
+        const UNITS: u64 = 200;
+        const READS: u64 = 5;
+        let mut kept = FolderKept::default();
+        for _ in 0..UNITS {
+            kept.extended_by(unit(b"01"));
+        }
+        let work = WorkMeter::unlimited();
+        let joined = kept.window(0, UNITS * 2, &work).unwrap();
+        let mut whole = vec![0; usize::try_from(UNITS).unwrap() * 2];
+        let charged = |read: &mut dyn FnMut()| {
+            let before = work.spent();
+            read();
+            work.spent() - before
+        };
+        let within_one = charged(&mut || joined.read_at(8, &mut [0; 2]).unwrap());
+        assert!(within_one > 0);
+        for read in [
+            charged(&mut || joined.read_at(0, &mut whole).unwrap()),
+            charged(&mut || joined.read_again_at(0, &mut whole).unwrap()),
+            charged(&mut || joined.start_over()),
+            charged(&mut || kept.read(0, &mut whole, &work).unwrap()),
+        ] {
+            assert!(read > UNITS * within_one / 2, "{read}");
+        }
+
+        let opening = WorkMeter::unlimited();
+        assert!(kept.window(0, UNITS * 2, &opening).is_some());
+        let little = WorkMeter::allowing(opening.spent() + READS);
+        let joined = kept.window(0, UNITS * 2, &little).unwrap();
+        assert!(matches!(
+            joined.read_at(0, &mut whole),
+            Err(InputError::WorkSpent)
+        ));
     }
 }

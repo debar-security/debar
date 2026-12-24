@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
@@ -84,6 +85,7 @@ enum PulledSoFar {
 
 struct FolderSoFar<'f> {
     kept: &'f FolderKept,
+    work: &'f WorkMeter,
     producing: Option<&'f dyn Production>,
 }
 
@@ -106,7 +108,7 @@ impl OutputSoFar for FolderSoFar<'_> {
             .min(into.len());
         let (earlier, later) = into.split_at_mut(from_the_kept);
         if !earlier.is_empty() {
-            self.kept.read(offset, earlier)?;
+            self.kept.read(offset, earlier, self.work)?;
         }
         if later.is_empty() {
             return Ok(());
@@ -387,6 +389,7 @@ impl<'o> FolderOnDemand<'o> {
         production: &mut dyn Production,
         target: u64,
     ) -> Result<(), ModuleError> {
+        let work = self.object.work();
         let mut fresh = Vec::new();
         loop {
             self.write_carried(production, target)?;
@@ -406,6 +409,7 @@ impl<'o> FolderOnDemand<'o> {
                 &mut fresh,
                 &FolderSoFar {
                     kept: &self.kept,
+                    work: &work,
                     producing: Some(&*production),
                 },
             )?;
@@ -419,6 +423,7 @@ impl<'o> FolderOnDemand<'o> {
     }
 
     fn pull_the_rest(&mut self, bytes: &mut FolderBytes<'o>) -> Result<(), ModuleError> {
+        let work = self.object.work();
         let mut fresh = Vec::new();
         while !self.decoding_ended() {
             fresh.clear();
@@ -426,6 +431,7 @@ impl<'o> FolderOnDemand<'o> {
                 &mut fresh,
                 &FolderSoFar {
                     kept: &self.kept,
+                    work: &work,
                     producing: None,
                 },
             )?;
@@ -763,5 +769,64 @@ mod tests {
             folder.kept.end() > FIRST_FILE_BYTES,
             "bytes carried past the first file are kept for the later one"
         );
+    }
+
+    #[test]
+    fn a_member_joined_from_kept_stretches_is_charged_for_each_of_them() {
+        const LENGTH: u64 = 2000;
+        let spent_joining = |earlier: u64| {
+            let archive = vec![b'A'; usize::try_from(LENGTH).unwrap()];
+            let source = FolderSource::FourStreams(FourStreamSource {
+                jumps: stored(0, &[]),
+                calls: stored(0, &[]),
+                main: stored(0, &archive),
+                range: PackedStream {
+                    offset: 0,
+                    length: 5,
+                },
+                length: LENGTH,
+            });
+            let members: Vec<Member> = (0..earlier)
+                .map(|offset| Member { offset, size: 1 })
+                .chain([Member {
+                    offset: 0,
+                    size: LENGTH,
+                }])
+                .collect();
+            let blocks = SolidBlocksKept::within(Some(LENGTH));
+            let mut reserved = blocks.keep();
+            reserved.reserve(LENGTH).unwrap();
+            let work = WorkMeter::unlimited();
+            let object = Object::held(archive, work.clone());
+            let mut folder = FolderOnDemand::opened(
+                &object,
+                FolderToDecode {
+                    source,
+                    decoder_memory: crate::decoder_history::DecoderMemory::of_its_own(
+                        LARGEST_HISTORY,
+                    ),
+                    length: LENGTH,
+                    check: None,
+                    members: members.clone(),
+                    starts_failed: false,
+                },
+                reserved,
+            )
+            .unwrap();
+            let held = ProducedBytesHeld::default();
+            let mut before_the_last = 0;
+            for member in &members {
+                before_the_last = work.spent();
+                let (place, record) = record(member.offset, member.size);
+                folder
+                    .member(place, &record, false, &mut context(&held))
+                    .unwrap();
+            }
+            (folder.kept.stretches(), work.spent() - before_the_last)
+        };
+        let (few, few_cost) = spent_joining(1);
+        let (many, many_cost) = spent_joining(1000);
+        assert!(many > few + 900, "{few} then {many} stretches");
+        assert!(many_cost > few_cost + 1000, "{few_cost} then {many_cost}");
     }
 }

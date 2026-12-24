@@ -105,6 +105,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Cabinets of LZX literals of the shortest or longest codes, of LZX repeats of two or eight bytes, of LZX far matches of few, aligned or many offset bits, or of LZX calls that are translated, all decoded and not kept.
 - Cabinets of MSZIP literals of the shortest or longest codes, of MSZIP repeats of three or eight bytes or of the longest codes, or of MSZIP near or far matches of the longest codes, all decoded and not kept.
 - Cabinets of files that each hold the start of one LZX folder, each a byte longer.
+- Cabinets of a file joined from thousands of files of one byte, itself a cabinet whose files are read through all of them.
 - RAR archives of repeats or of matches of the longest codes in RAR 2.0, and of repeats of six bytes, literals of short codes or prefixes no code covers in RAR 3.x.
 - RAR5 archives of repeats of two or six bytes, of matches of an old distance, of far matches of short or of the longest codes, or of x86 or delta filters over small blocks or single bytes.
 - RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.

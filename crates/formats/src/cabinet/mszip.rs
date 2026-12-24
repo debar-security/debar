@@ -354,7 +354,6 @@ impl<'o> MszipFrames<'o> {
         self.ensure(lookahead)?;
         let symbol = code
             .symbol(self.bit_buffer, self.input.tally())?
-            .filter(|symbol| symbol.bits <= self.bits_left)
             .ok_or(Halt::Malformed)?;
         self.remove(symbol.bits);
         Ok(symbol.value)
