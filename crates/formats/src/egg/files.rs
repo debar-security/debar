@@ -245,6 +245,10 @@ impl<'o> Files<'o> {
     fn beside_the_files(&mut self, beside: Beside, context: &mut ModuleContext) {
         match beside {
             Beside::SeveralVolumes => context.reached_beyond_the_reference(Limit::MissingVolume),
+            Beside::SolidFilesWithoutTheirBytes => {
+                self.solid_files_at = None;
+                context.reached_beyond_the_reference(Limit::DamagedStructure);
+            }
             Beside::Unreadable
             | Beside::Comment {
                 bytes: Bytes::InsideAnUnreadableRecord,
@@ -343,6 +347,7 @@ impl<'o> Files<'o> {
             if file.file.head.length > 0 {
                 context.reached_silently(Limit::DamagedStructure);
             }
+            self.is_read_again(stated.filter(|stated| stated.blocks.count > 0), context);
             return Ok(None);
         }
         self.file_of_blocks(&file, stated, context)

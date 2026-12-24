@@ -97,12 +97,14 @@ pub enum Beside {
         bytes: Bytes,
     },
     SeveralVolumes,
+    SolidFilesWithoutTheirBytes,
     Unreadable,
 }
 
 pub struct FormatFiles {
     place: Option<stated::Place>,
     gathered: Option<StatedFile>,
+    solid_files_await_their_bytes: bool,
 }
 
 pub enum Found {
@@ -116,6 +118,7 @@ impl FormatFiles {
         Self {
             place: Some(stated::Place::THE_START),
             gathered: None,
+            solid_files_await_their_bytes: false,
         }
     }
 
@@ -127,8 +130,13 @@ impl FormatFiles {
             };
             match step.stated {
                 Stated::File(head) => {
-                    if let Some(gathered) = self.gathered.take() {
-                        return Ok(Found::File(gathered));
+                    if let Some(file) = self.file_gathered() {
+                        return Ok(file);
+                    }
+                    if !step.next.solid
+                        && let Some(files) = self.solid_files_left_without_their_bytes()
+                    {
+                        return Ok(files);
                     }
                     self.gathered = Some(StatedFile {
                         head: Some(head),
@@ -159,8 +167,11 @@ impl FormatFiles {
                     }
                 }
                 Stated::TheEnd => {
-                    if let Some(gathered) = self.gathered.take() {
-                        return Ok(Found::File(gathered));
+                    if let Some(found) = self.file_gathered() {
+                        return Ok(found);
+                    }
+                    if let Some(found) = self.solid_files_left_without_their_bytes() {
+                        return Ok(found);
                     }
                 }
                 Stated::Comment {
@@ -186,9 +197,9 @@ impl FormatFiles {
                         .gathered
                         .as_ref()
                         .is_some_and(|file| file.blocks.count > 0)
-                        && let Some(gathered) = self.gathered.take()
+                        && let Some(file) = self.file_gathered()
                     {
-                        return Ok(Found::File(gathered));
+                        return Ok(file);
                     }
                     self.place = Some(step.next);
                     return Ok(Found::Beside(Beside::Unreadable));
@@ -196,6 +207,24 @@ impl FormatFiles {
             }
             self.place = Some(step.next);
         }
-        Ok(self.gathered.take().map_or(Found::Nothing, Found::File))
+        Ok(self
+            .file_gathered()
+            .or_else(|| self.solid_files_left_without_their_bytes())
+            .unwrap_or(Found::Nothing))
+    }
+
+    fn file_gathered(&mut self) -> Option<Found> {
+        let file = self.gathered.take()?;
+        if file.in_a_solid_archive {
+            self.solid_files_await_their_bytes = file.blocks.count == 0
+                && (self.solid_files_await_their_bytes
+                    || file.head.is_some_and(|head| head.length > 0));
+        }
+        Some(Found::File(file))
+    }
+
+    fn solid_files_left_without_their_bytes(&mut self) -> Option<Found> {
+        std::mem::take(&mut self.solid_files_await_their_bytes)
+            .then_some(Found::Beside(Beside::SolidFilesWithoutTheirBytes))
     }
 }

@@ -461,6 +461,46 @@ fn a_damaged_alz_is_never_clean() {
 }
 
 #[test]
+fn a_bzip2_block_longer_than_the_reference_scanner_loads_is_named() {
+    const REQUIREMENT: &str = "A Damaged ALZ Is Never Clean";
+    let fixture = Fixture::new("alz-long-block", "");
+    let mut numbers = Numbers::from_the_start();
+    let mut no_text: Vec<u8> = (0..99_900)
+        .map(|_| u8::try_from(numbers.below(256)).unwrap())
+        .collect();
+    no_text.extend_from_slice(b"FIRSTBODY");
+    let of_a_long_block = Entry::packed_as("a", BZIP2, &no_text, bzip2_file(&no_text));
+    let whole = fixture.seen(&alz_archive(std::slice::from_ref(&of_a_long_block)));
+    assert_eq!(whole.found(), [FIRST], "{REQUIREMENT}: a long block");
+    assert!(whole.limits().is_empty(), "{REQUIREMENT}: a long block");
+    let of_a_wrong_check = of_a_long_block.with_the_check_of_other_bytes();
+    let seen = fixture.seen(&alz_archive(&[of_a_wrong_check]));
+    assert!(
+        seen.found().is_empty(),
+        "{REQUIREMENT}: a block longer than that scanner loads"
+    );
+    assert_eq!(seen.limits(), ["damaged-structure"], "{REQUIREMENT}");
+}
+
+#[test]
+fn a_file_an_alz_name_takes_in_is_named() {
+    const REQUIREMENT: &str = "A Damaged ALZ Is Never Clean";
+    let fixture = Fixture::new("alz-taking-in", "");
+    let good = Entry::deflated("first.txt", &first());
+    let second = Entry::deflated("second.txt", &second());
+    for taking_in in [Entry::directory("a"), Entry::stored("a", b"")] {
+        let taking_in = taking_in.with_a_name_that_takes_in(&good.bytes());
+        let seen = fixture.seen(&alz_archive(&[taking_in, second.clone()]));
+        assert_eq!(seen.found(), [SECOND], "{REQUIREMENT}: a name too long");
+        assert_eq!(
+            seen.limits(),
+            ["damaged-structure"],
+            "{REQUIREMENT}: a name that takes in a file"
+        );
+    }
+}
+
+#[test]
 fn an_alz_behind_anothers_end_is_opened() {
     const REQUIREMENT: &str = "An ALZ Behind Another's End Is Opened";
     let fixture = Fixture::new("alz-behind", "");

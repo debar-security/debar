@@ -15,6 +15,7 @@ const UNIX_DIRECTORY: u32 = 0x4_0000;
 const COMMENT: u32 = 0x04c6_3672;
 const SPLIT: u32 = 0x24f5_a262;
 const SOLID: u32 = 0x24e5_a060;
+const DUMMY: u32 = 0x0746_3307;
 const UNKNOWN_RECORD: u32 = 0x1234_5678;
 const VERSION: u16 = 0x0100;
 const NAMES_A_CODE_PAGE: u8 = 0x08;
@@ -24,6 +25,17 @@ const KOREAN: u16 = 949;
 const ZIP_CRYPTO: u8 = 0;
 const ZIP_CRYPTO_BYTES: usize = 16;
 pub const END_MARK: [u8; 4] = END.to_le_bytes();
+
+const FIELD_SIZE_AT: usize = 5;
+const FIELD_HEAD_BYTES: usize = 7;
+pub const FIELDS_OF_A_FILE: [u32; 5] = [
+    FILE_NAME,
+    WINDOWS_INFORMATION,
+    UNIX_INFORMATION,
+    COMMENT,
+    DUMMY,
+];
+pub const FIELDS_OF_AN_ARCHIVE: [u32; 4] = [SPLIT, DUMMY, SOLID, UNKNOWN_RECORD];
 
 pub const STORED: u8 = 0;
 pub const DEFLATE: u8 = 1;
@@ -214,6 +226,12 @@ impl Entry {
     }
 
     #[must_use]
+    pub fn holding_a_dummy_record(mut self) -> Self {
+        self.fields.extend_from_slice(&dummy_record());
+        self
+    }
+
+    #[must_use]
     pub fn commented(mut self, comment: &[u8]) -> Self {
         self.fields.extend_from_slice(&field(COMMENT, comment));
         self
@@ -268,7 +286,7 @@ pub fn encrypted_comment(text: &[u8]) -> Vec<u8> {
 
 #[must_use]
 pub fn dummy_record() -> Vec<u8> {
-    field(0x0746_3307, b"a record of no use")
+    field(DUMMY, b"a record of no use")
 }
 
 fn head_with(fields: &[u8]) -> Vec<u8> {
@@ -284,6 +302,35 @@ fn head_with(fields: &[u8]) -> Vec<u8> {
 #[must_use]
 pub fn head() -> Vec<u8> {
     head_with(&[])
+}
+
+#[must_use]
+pub fn head_holding_every_field() -> Vec<u8> {
+    let fields = [
+        field(SPLIT, &[0; 8]),
+        dummy_record(),
+        field(SOLID, &[]),
+        field(UNKNOWN_RECORD, b""),
+    ];
+    head_with(&fields.concat())
+}
+
+#[must_use]
+pub fn head_of_a_solid_archive(data: &[u8]) -> Vec<u8> {
+    head_with(&field(SOLID, data))
+}
+
+#[must_use]
+pub fn with_the_first_field_ending_at(archive: &[u8], magic: u32, end: usize) -> Vec<u8> {
+    let magic = magic.to_le_bytes();
+    let at = archive
+        .windows(magic.len())
+        .position(|bytes| bytes == magic)
+        .unwrap();
+    let size = u16::try_from(end - at - FIELD_HEAD_BYTES).unwrap();
+    let mut changed = archive.to_vec();
+    changed[at + FIELD_SIZE_AT..at + FIELD_HEAD_BYTES].copy_from_slice(&size.to_le_bytes());
+    changed
 }
 
 #[must_use]
@@ -328,7 +375,7 @@ pub fn solid_egg_archive(files: &[(&str, &[u8])], blocks: &[Block]) -> Vec<u8> {
 #[must_use]
 pub fn solid_egg_archive_of(comments: &[Vec<u8>], files: &[Entry], blocks: &[Block]) -> Vec<u8> {
     let comments: Vec<u8> = comments.iter().flat_map(|text| comment(text)).collect();
-    let mut archive = head_with(&field(SOLID, &[]));
+    let mut archive = head_of_a_solid_archive(&[]);
     for file in files {
         archive.extend_from_slice(&file.header());
     }

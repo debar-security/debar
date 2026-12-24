@@ -36,6 +36,7 @@ What a scan finds inside an ALZ archive, and how each file in it is tested, as a
 - The files before the damage are scanned, and those after it are when they give the size and check they list.
 - What decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on.
 - A file with more packed bytes than its stream is long leaves the archive `incomplete`, and one without the bytes its header lists names `damaged-structure`.
+- A name whose length takes in another file names `damaged-structure`.
 - With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`.
 - Files that each list more bytes than are left are gone through in step with the size of the archive.
 - The files of damaged archives are those that the scanner whose signatures Debar supports finds in them.

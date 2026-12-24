@@ -73,6 +73,12 @@ impl Entry {
     }
 
     #[must_use]
+    pub fn with_a_name_that_takes_in(mut self, bytes: &[u8]) -> Self {
+        self.name.extend_from_slice(bytes);
+        self
+    }
+
+    #[must_use]
     pub const fn encrypted(mut self) -> Self {
         self.is_encrypted = true;
         self

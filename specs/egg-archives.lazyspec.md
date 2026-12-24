@@ -26,6 +26,7 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 
 - The archive's blocks are decoded as one run, and each file is the part of it that its length and the lengths of the files before it say.
 - Each file is tested against container signatures with a packed size of 0 and its length.
+- When the lengths of the files are more or less than what the blocks give, or no block follows files that list bytes, the archive names `damaged-structure`.
 - When a block does not give the size and check it lists, the files that lie wholly before it are scanned and the archive names `damaged-structure`.
 
 ## An EGG Inside A Program Is Opened Where A Type Signature Names It
@@ -45,8 +46,9 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 - The files before the damage are scanned, and those after it are when their blocks give the size and check they list.
 - What decodes of a damaged block is scanned as far as the scanner whose signatures Debar supports hands it on.
 - A block with more bytes than its stream is long and a name of more than 65,535 bytes leave the archive `incomplete`.
-- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`.
-- Records that each list more bytes than they hold are gone through in step with the size of the archive.
+- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`, solid archives included.
+- A field whose size takes in a file, a block or a comment names `damaged-structure`, and what it takes in is read. So does a solid field that holds data.
+- Records, fields and comments that each list more bytes than they hold are gone through in step with the size of the archive.
 - The files of damaged archives are those that the scanner whose signatures Debar supports finds in them.
 - A file that starts with the letters of an EGG and holds nothing else of one names nothing.
 

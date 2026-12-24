@@ -810,3 +810,61 @@ fn crc_step(crc: u32, byte: u8) -> u32 {
     let index = usize::from(u8::try_from(crc >> 24).unwrap_or(0) ^ byte);
     (crc << 8) ^ CRC_TABLE.get(index).copied().unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use super::*;
+
+    const ONE_BYTE_USED: &str = "10000000000000001000000000000000";
+    const TWO_GROUPS: &str = "010";
+
+    fn units_until(event: Event, after_the_groups: &str) -> u64 {
+        let check_and_origin = "0".repeat(32 + 1 + 24);
+        let bits = format!("{check_and_origin}{ONE_BYTE_USED}{TWO_GROUPS}{after_the_groups}");
+        let mut stream: Vec<u8> =
+            [STREAM_MAGIC.as_slice(), &[LARGEST_LEVEL], &BLOCK_MAGIC].concat();
+        let (bytes, _) = bits.as_bytes().as_chunks::<8>();
+        stream.extend(
+            bytes
+                .iter()
+                .map(|byte| byte.iter().fold(0, |held, bit| held << 1 | (bit & 1))),
+        );
+        let work = WorkMeter::unlimited();
+        let mut blocks = Bzip2::decoding_randomised_blocks(Object::held(stream, work.clone()));
+        assert_eq!(blocks.next_event().unwrap(), event);
+        work.spent()
+    }
+
+    #[test]
+    fn selectors_and_code_lengths_are_paid_for_by_the_bit() {
+        const BITS: usize = 32_000;
+        let none = units_until(Event::InputEnded, "");
+        let selectors = units_until(Event::InputEnded, &format!("{:1>15}{:0>BITS$}", "", ""));
+        let one_selector = "0000000000000010";
+        let lengths = units_until(
+            Event::InputEnded,
+            &format!("{one_selector}00101{}", "1011".repeat(BITS / 4)),
+        );
+        for paid in [selectors, lengths] {
+            assert!(
+                paid >= none + u64::try_from(BITS).unwrap(),
+                "{paid} after {none}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bytes_of_a_run_are_paid_for_before_they_are_sorted() {
+        let one_selector = "0000000000000010";
+        let three_codes_of_two_bits = "00010000".repeat(2);
+        let run_of_17_digits = "00".repeat(17);
+        let units = units_until(
+            Event::BlockDecoded,
+            &format!("{one_selector}{three_codes_of_two_bits}{run_of_17_digits}10000000"),
+        );
+        let bytes = (1u64 << 17) - 1;
+        assert!(units >= bytes * UNITS_FOR_A_SORTED_BYTE, "{units}");
+    }
+}

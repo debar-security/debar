@@ -4,6 +4,7 @@ use debar_image::FoundBy;
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
 use crate::alz::member_decoding::{MemberDecoded, Reading, StreamEnd, decoded};
+use crate::alz::member_search::name_takes_in_a_member;
 use crate::alz::records::{BZIP2, DEFLATE, Member, STORED, belongs_to_several_volumes, name_of};
 use crate::alz::walk::{Bytes, Place, Reference, Stated, Step, step_at};
 use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
@@ -208,6 +209,12 @@ impl Members<'_> {
             reference,
             bytes,
         } = awaiting;
+        let archive = read_beyond_the_reference(&self.archive, context);
+        let takes_in_a_member =
+            name_takes_in_a_member(&archive, member).map_err(ModuleError::Input);
+        if contained_beyond_the_reference(takes_in_a_member, context)? == Some(true) {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
         if *bytes == Bytes::InsideAMemberCutShort {
             context
                 .left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure)

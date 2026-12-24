@@ -15,12 +15,19 @@ mod egg_archive;
 #[allow(dead_code)]
 mod scans_by_one_module;
 
+use std::io::Write as _;
+
 use debar_formats::{ALZ_ARCHIVES, EGG_ARCHIVES, FormatModule};
 use debar_scan::Verdict;
 use scans_by_one_module::scanned_by;
 
 const ZEROS: usize = 800_000;
-const DECODED_BYTES_FOR_A_UNIT_AT_MOST: u64 = 8;
+const UNITS_FOR_THE_ZEROS_IN_DEFLATE: usize = ZEROS / 8;
+const UNITS_FOR_THE_ZEROS_IN_BZIP2: usize = ZEROS / 2;
+const UNITS_FOR_THE_ZEROS_IN_LZMA: usize = ZEROS * 5;
+const UNITS_FOR_A_BYTE_THROUGH_LZMA: usize = 13;
+const RUNS: usize = 500;
+const UNITS_FOR_A_RUN_NOT_HANDED_ON: usize = 2_000;
 const EGG_DEFLATE: u8 = 1;
 const EGG_BZIP2: u8 = 2;
 const EGG_LZMA: u8 = 4;
@@ -47,13 +54,12 @@ const ZEROS_IN_AN_EGG_LZMA_BLOCK: [u8; 198] = [
     0xff, 0xff, 0xea, 0xff, 0x80, 0x00,
 ];
 
-fn decoding_is_paid_for(by: &dyn FormatModule, archive: &[u8], method: &str) {
+fn decoding_is_paid_for(by: &dyn FormatModule, archive: &[u8], units: usize, method: &str) {
     let report = scanned_by(by, archive, None);
     assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{method}");
-    let zeros = u64::try_from(ZEROS).unwrap();
     assert!(
-        report.work_spent >= zeros / DECODED_BYTES_FOR_A_UNIT_AT_MOST,
-        "{method}: {} units for {zeros} bytes decoded",
+        report.work_spent >= u64::try_from(units).unwrap(),
+        "{method}: {} units, not {units}",
         report.work_spent
     );
 }
@@ -62,15 +68,30 @@ fn decoding_is_paid_for(by: &dyn FormatModule, archive: &[u8], method: &str) {
 fn an_egg_block_decoded_and_not_handed_on_is_paid_for_by_the_byte() {
     let checked_against = vec![1u8; ZEROS];
     let in_deflate = egg_archive::deflated(&vec![0u8; ZEROS]);
-    for (method, packed, named) in [
-        (EGG_DEFLATE, in_deflate, "deflate"),
-        (EGG_BZIP2, ZEROS_IN_BZIP2.to_vec(), "bzip2"),
-        (EGG_LZMA, ZEROS_IN_AN_EGG_LZMA_BLOCK.to_vec(), "LZMA"),
+    for (method, packed, units, named) in [
+        (
+            EGG_DEFLATE,
+            in_deflate,
+            UNITS_FOR_THE_ZEROS_IN_DEFLATE,
+            "deflate",
+        ),
+        (
+            EGG_BZIP2,
+            ZEROS_IN_BZIP2.to_vec(),
+            UNITS_FOR_THE_ZEROS_IN_BZIP2,
+            "bzip2",
+        ),
+        (
+            EGG_LZMA,
+            ZEROS_IN_AN_EGG_LZMA_BLOCK.to_vec(),
+            UNITS_FOR_THE_ZEROS_IN_LZMA,
+            "LZMA",
+        ),
     ] {
         let block = egg_archive::Block::packed_as(method, &checked_against, packed);
         let halves = checked_against.split_at(ZEROS / 2);
         let archive = egg_archive::solid_egg_archive(&[("a", halves.0), ("b", halves.1)], &[block]);
-        decoding_is_paid_for(&EGG_ARCHIVES, &archive, named);
+        decoding_is_paid_for(&EGG_ARCHIVES, &archive, units, named);
     }
 }
 
@@ -79,9 +100,19 @@ fn an_alz_file_decoded_and_not_handed_on_is_paid_for_by_the_byte() {
     let checked_against = vec![1u8; ZEROS];
     let in_deflate = alz_archive::deflated(&vec![0u8; ZEROS]);
     let in_alz_blocks = alz_archive::blocks_as_alz_holds_them(&ZEROS_IN_BZIP2);
-    for (method, packed, named) in [
-        (ALZ_DEFLATE, in_deflate, "deflate"),
-        (ALZ_BZIP2, in_alz_blocks, "bzip2"),
+    for (method, packed, units, named) in [
+        (
+            ALZ_DEFLATE,
+            in_deflate,
+            UNITS_FOR_THE_ZEROS_IN_DEFLATE,
+            "deflate",
+        ),
+        (
+            ALZ_BZIP2,
+            in_alz_blocks,
+            UNITS_FOR_THE_ZEROS_IN_BZIP2,
+            "bzip2",
+        ),
     ] {
         let entry = alz_archive::Entry::packed_as("a", method, &checked_against, packed);
         let archive = [
@@ -90,6 +121,48 @@ fn an_alz_file_decoded_and_not_handed_on_is_paid_for_by_the_byte() {
             alz_archive::ending(),
         ]
         .concat();
-        decoding_is_paid_for(&ALZ_ARCHIVES, &archive, named);
+        decoding_is_paid_for(&ALZ_ARCHIVES, &archive, units, named);
     }
+}
+
+fn incompressible(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491u32;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state.to_le_bytes()[1]
+        })
+        .collect()
+}
+
+#[test]
+fn the_bytes_an_egg_block_puts_into_lzma_are_paid_for() {
+    let contents = incompressible(100_000);
+    let mut options = lzma_rust2::LzmaOptions::with_preset(1);
+    options.dict_size = 1 << 16;
+    let mut writer = lzma_rust2::LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
+    writer.write_all(&contents).unwrap();
+    let packed = [
+        [4, 0x41, 5, 0, options.get_props()].as_slice(),
+        &options.dict_size.to_le_bytes(),
+        &writer.finish().unwrap(),
+    ]
+    .concat();
+    let block =
+        egg_archive::Block::packed_as(EGG_LZMA, &contents, packed).with_the_check_of_other_bytes();
+    let archive = egg_archive::solid_egg_archive(&[("a", &contents)], &[block]);
+    let units = contents.len() * UNITS_FOR_A_BYTE_THROUGH_LZMA;
+    decoding_is_paid_for(&EGG_ARCHIVES, &archive, units, "LZMA");
+}
+
+#[test]
+fn the_runs_of_a_solid_egg_are_paid_for() {
+    let block = egg_archive::Block::stored(b"").with_the_check_of_other_bytes();
+    let entry = egg_archive::Entry::of("a", vec![block]);
+    let runs = entry.bytes().repeat(RUNS);
+    let archive = [egg_archive::head_of_a_solid_archive(&[]), runs].concat();
+    let units = RUNS * UNITS_FOR_A_RUN_NOT_HANDED_ON;
+    decoding_is_paid_for(&EGG_ARCHIVES, &archive, units, "runs");
 }

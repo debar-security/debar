@@ -173,6 +173,51 @@ fn planted_alz_archive() -> Planted {
     }
 }
 
+fn small_egg_archive(name: &'static str, head: Vec<u8>) -> Planted {
+    let mut file = head;
+    let mut structure: Vec<Range<usize>> = std::iter::once(EGG_MAGIC_BYTES..file.len()).collect();
+    for marker in MARKERS {
+        for entry in [
+            egg_archive::Entry::of("a", Vec::new()).packed_on_windows(true),
+            egg_archive::Entry::stored("b", marker),
+        ] {
+            let packed = if entry.blocks_bytes().is_empty() {
+                0
+            } else {
+                marker.len()
+            };
+            let bytes = entry.bytes();
+            structure.push(file.len()..file.len() + bytes.len() - packed);
+            file.extend_from_slice(&bytes);
+        }
+    }
+    file.extend_from_slice(&egg_archive::END_MARK);
+    Planted {
+        name,
+        file,
+        structure,
+    }
+}
+
+fn small_alz_archive() -> Planted {
+    let mut file = alz_archive::head();
+    let mut structure: Vec<Range<usize>> = std::iter::once(ALZ_MAGIC_BYTES..file.len()).collect();
+    for marker in MARKERS {
+        file.extend_from_slice(&alz_archive::Entry::directory("a").bytes());
+        let entry = alz_archive::Entry::stored("b", marker);
+        file.extend_from_slice(&entry.bytes());
+        let header = entry.header().len() + alz_archive::Entry::directory("a").bytes().len();
+        let end = file.len() - marker.len();
+        structure.push(end - header..end);
+    }
+    file.extend_from_slice(&alz_archive::ending());
+    Planted {
+        name: "small-alz",
+        file,
+        structure,
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -221,7 +266,19 @@ fn seen(scanner: &Scanner, file: &[u8]) -> Seen {
     }
 }
 
-fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
+fn few_values(whole: u8) -> Vec<u8> {
+    vec![whole ^ 0x01, whole ^ 0x80, 0x00, 0xff]
+}
+
+fn every_value(_whole: u8) -> Vec<u8> {
+    (0..=u8::MAX).collect()
+}
+
+fn silent_losses(
+    scanner: &Scanner,
+    planted: &Planted,
+    values: fn(u8) -> Vec<u8>,
+) -> Vec<(usize, u8)> {
     assert_eq!(
         seen(scanner, &planted.file),
         Seen::EveryMarker,
@@ -232,7 +289,7 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(usize, u8)> {
     let mut file = planted.file.clone();
     for at in planted.structure.iter().cloned().flatten() {
         let whole = file[at];
-        for changed in [whole ^ 0x01, whole ^ 0x80, 0x00, 0xff] {
+        for changed in values(whole) {
             if changed == whole {
                 continue;
             }
@@ -256,7 +313,22 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_solid_egg_archive(),
         planted_alz_archive(),
     ] {
-        let silent = silent_losses(&scanner, &planted);
+        let silent = silent_losses(&scanner, &planted, few_values);
+        write_file(&directory.join(planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
+}
+
+#[test]
+fn a_small_archive_with_a_byte_of_any_other_value_never_loses_a_file_silently() {
+    let directory = scratch_directory("small-archives-accounted-for").unwrap();
+    let (_image, scanner) = scanner(&directory);
+    for planted in [
+        small_egg_archive("small-egg", egg_archive::head()),
+        small_egg_archive("small-solid-egg", egg_archive::head_of_a_solid_archive(&[])),
+        small_alz_archive(),
+    ] {
+        let silent = silent_losses(&scanner, &planted, every_value);
         write_file(&directory.join(planted.name), &planted.file).unwrap();
         assert_eq!(silent, [], "{}", planted.name);
     }

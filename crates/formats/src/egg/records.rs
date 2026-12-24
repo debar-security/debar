@@ -25,7 +25,7 @@ pub const SPLIT_FIELD_BYTES: u64 = 8;
 const FIELD_MAGIC_AND_FLAGS: u64 = 5;
 const SHORT_SIZE: u64 = 2;
 const LONG_SIZE: u64 = 4;
-const UNITS_FOR_A_RECORD: u64 = 32;
+const UNITS_FOR_A_RECORD: u64 = 40;
 
 const SIZE_IN_FOUR_BYTES: u8 = 0x01;
 const ENCRYPTED: u8 = 0x04;

@@ -128,7 +128,7 @@ fn behind_the_end(archive: &Object<'_>, place: Place) -> Result<Behind, InputErr
     let Some(mark) = next_mark_from(archive, place.at)? else {
         return Ok(Behind::Nothing);
     };
-    let records_at = match mark.signature {
+    let records_at = match mark.mark {
         MEMBER => Some(mark.at),
         ARCHIVE => Some(mark.at.saturating_add(ARCHIVE_HEADER_BYTES)),
         _ => None,

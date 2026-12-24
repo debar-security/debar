@@ -1,12 +1,16 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::egg::record_search::{FoundRecord, next_record_from, next_record_of_either_kind_from};
+use crate::egg::record_search::{
+    is_of_an_alz, next_record_from, next_record_of_either_kind_from, record_a_field_takes_in,
+    record_with_bytes_in,
+};
 use crate::egg::records::{
     ARCHIVE, ARCHIVE_HEADER_BYTES, BLOCK, Block, COMMENT, DUMMY, ENCRYPTION, END, FILE,
     FILE_HEADER_BYTES, FILE_NAME, FieldHead, FieldRead, FileHead, MAGIC_BYTES, SOLID, SPLIT,
     UNIX_INFORMATION, WINDOWS_INFORMATION, block_at, bytes_at, bytes_that_must_follow,
     field_head_at, file_head_at, holds, left_from, magic_at,
 };
+use crate::mark_search::FoundMark;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -24,6 +28,8 @@ pub struct Place {
     inside: Inside,
     beyond_the_end: bool,
     unproved_up_to: u64,
+    fields_searched_up_to: u64,
+    comments_searched_up_to: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,6 +85,8 @@ impl Place {
         inside: Inside::AnArchive,
         beyond_the_end: false,
         unproved_up_to: 0,
+        fields_searched_up_to: 0,
+        comments_searched_up_to: 0,
     };
 
     pub const fn at_the_file_of_a_solid_archive(record_at: u64) -> Self {
@@ -89,6 +97,8 @@ impl Place {
             inside: Inside::TheRecords,
             beyond_the_end: false,
             unproved_up_to: 0,
+            fields_searched_up_to: 0,
+            comments_searched_up_to: 0,
         }
     }
 
@@ -126,6 +136,34 @@ impl Place {
         Ok((Bytes::ReadHere, next))
     }
 
+    fn taken_in_by_a_field(
+        self,
+        data: ObjectWindow,
+        archive: &Object<'_>,
+    ) -> Result<(Option<FoundMark>, Self), InputError> {
+        let left = left_to_search(data, self.fields_searched_up_to);
+        let taken_in = record_a_field_takes_in(archive, left)?;
+        let searched = Self {
+            fields_searched_up_to: searched_up_to(left, taken_in),
+            ..self
+        };
+        Ok((taken_in, searched))
+    }
+
+    fn taken_in_by_a_comment(
+        self,
+        text: ObjectWindow,
+        archive: &Object<'_>,
+    ) -> Result<(Option<FoundMark>, Self), InputError> {
+        let left = left_to_search(text, self.comments_searched_up_to);
+        let taken_in = record_with_bytes_in(archive, left)?;
+        let searched = Self {
+            comments_searched_up_to: searched_up_to(left, taken_in),
+            ..self
+        };
+        Ok((taken_in, searched))
+    }
+
     fn goes_on(self, archive: &Object<'_>) -> Result<bool, InputError> {
         let magic = magic_at(archive, self.at)?;
         Ok(match self.inside {
@@ -135,10 +173,10 @@ impl Place {
         })
     }
 
-    const fn at_a_found(self, record: FoundRecord) -> Self {
+    const fn at_a_found(self, record: FoundMark) -> Self {
         Self {
             at: record.at,
-            inside: if record.magic == ARCHIVE {
+            inside: if record.mark == ARCHIVE {
                 Inside::AnArchive
             } else {
                 Inside::TheRecords
@@ -160,6 +198,25 @@ impl Place {
             ..self.unreadable()
         }
     }
+}
+
+fn left_to_search(data: ObjectWindow, searched_up_to: u64) -> ObjectWindow {
+    let offset = data.offset.max(searched_up_to);
+    ObjectWindow {
+        offset,
+        length: data.end().saturating_sub(offset),
+    }
+}
+
+fn searched_up_to(searched: ObjectWindow, taken_in: Option<FoundMark>) -> u64 {
+    let could_go_on_past_the_end = MAGIC_BYTES.saturating_sub(1);
+    taken_in.map_or_else(
+        || {
+            let whole_up_to = searched.end().saturating_sub(could_go_on_past_the_end);
+            searched.offset.max(whole_up_to)
+        },
+        |record| record.at,
+    )
 }
 
 pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputError> {
@@ -265,9 +322,14 @@ fn comment(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, Input
     if stored.end() > archive.length() {
         return Ok(Read::OnlyStructure(after.unreadable()));
     }
-    let next = Place {
-        at: stored.end(),
-        ..after
+    let (taken_in, after) = after.taken_in_by_a_comment(stored, archive)?;
+    let next = if taken_in.is_some() {
+        after.unreadable()
+    } else {
+        Place {
+            at: stored.end(),
+            ..after
+        }
     };
     let (bytes, next) = next.behind_bytes_of_its_own(stored, archive)?;
     Ok(stated(
@@ -303,20 +365,36 @@ fn field(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, InputEr
     let FieldRead::Head(head) = field_head_at(archive, at)? else {
         return Ok(Read::OnlyStructure(place.unreadable_past_its_magic()));
     };
-    let after = place.after_a_head(head.data_at, place.inside);
+    let after = Place {
+        solid: place.solid || (magic == SOLID && of == Holder::TheArchive),
+        ..place.after_a_head(head.data_at, place.inside)
+    };
     let ends_at = end_of_the_field(archive, head)?;
     if ends_at > archive.length() {
         return Ok(Read::OnlyStructure(after.unreadable()));
+    }
+    let data = ObjectWindow {
+        offset: head.data_at,
+        length: ends_at.saturating_sub(head.data_at),
+    };
+    let (taken_in, after) = after.taken_in_by_a_field(data, archive)?;
+    if let Some(taken_in) = taken_in {
+        return Ok(stated(
+            unreadable_from(at, taken_in.at),
+            Place {
+                at: taken_in.at,
+                ..after
+            },
+        ));
     }
     let next = Place {
         at: ends_at,
         ..after
     };
     Ok(match (magic, of) {
-        (SOLID, Holder::TheArchive) => Read::OnlyStructure(Place {
-            solid: true,
-            ..next
-        }),
+        (SOLID, Holder::TheArchive) if data.length > 0 => {
+            stated(unreadable_from(at, ends_at), next)
+        }
         (SPLIT, Holder::TheArchive) if joins_another_volume(archive, head)? => {
             stated(Stated::SeveralVolumes, next)
         }
@@ -325,13 +403,14 @@ fn field(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, InputEr
             SOLID | SPLIT | ENCRYPTION | FILE_NAME | WINDOWS_INFORMATION | UNIX_INFORMATION | DUMMY,
             Holder::TheArchive | Holder::AFile,
         ) => Read::OnlyStructure(next),
-        (_, Holder::TheArchive | Holder::AFile) => stated(
-            Stated::Unreadable(ObjectWindow {
-                offset: at,
-                length: ends_at.saturating_sub(at),
-            }),
-            next,
-        ),
+        (_, Holder::TheArchive | Holder::AFile) => stated(unreadable_from(at, ends_at), next),
+    })
+}
+
+fn unreadable_from(at: u64, up_to: u64) -> Stated {
+    Stated::Unreadable(ObjectWindow {
+        offset: at,
+        length: up_to.saturating_sub(at),
     })
 }
 
@@ -419,12 +498,8 @@ fn found_behind_unreadable_bytes(
         },
     };
     let unreadable = left_from(archive, place.at);
-    let to = next.at.max(place.at);
     Ok(Some(Step {
-        stated: Stated::Unreadable(ObjectWindow {
-            offset: place.at,
-            length: unreadable.length.min(to.saturating_sub(place.at)),
-        }),
+        stated: unreadable_from(place.at, next.at.min(unreadable.end())),
         next,
     }))
 }
@@ -434,7 +509,7 @@ fn found_beyond_the_end(archive: &Object<'_>, place: Place) -> Result<Option<Ste
         return Ok(None);
     };
     let past_the_mark = found.at.saturating_add(MAGIC_BYTES);
-    if found.is_of_an_alz() {
+    if is_of_an_alz(found) {
         return Ok(Some(unreadable_mark(
             found,
             place.beyond_the_end_from(past_the_mark),
@@ -460,12 +535,9 @@ fn found_beyond_the_end(archive: &Object<'_>, place: Place) -> Result<Option<Ste
     }
 }
 
-fn unreadable_mark(found: FoundRecord, next: Place) -> Step {
+fn unreadable_mark(found: FoundMark, next: Place) -> Step {
     Step {
-        stated: Stated::Unreadable(ObjectWindow {
-            offset: found.at,
-            length: MAGIC_BYTES,
-        }),
+        stated: unreadable_from(found.at, found.at.saturating_add(MAGIC_BYTES)),
         next,
     }
 }
