@@ -125,8 +125,8 @@ pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource, Stage,
-    TrustJudged, TrustJudgement, nothing_left_unopened,
+    ModuleError, ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole,
+    PartSource, Stage, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
@@ -201,3 +201,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &PACKED_EXECUTABLES,
     &INSTALLER_PAYLOADS,
 ];
+
+pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[];

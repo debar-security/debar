@@ -216,6 +216,7 @@ Before it retypes an object at a mark, the scan core asks the found kind's modul
 
 - **A module opens an object once**, however many marks of its kind the object holds, and whether the first bytes or a mark gave the kind. One that reads from its mark onward, and so finds something else at each, says so (`FormatModule::opens_an_object_again_at_each_mark`).
 - **A header too damaged to check** is named, and leaves the object the kind it has.
+- **A module for objects of any kind** (`OpenedByAMarkAlone`) claims no kind. It looks for its marks in every object, at places it can read at once, and is run last for an object that has one, only where content the reference scanner passes over is scanned. An object without the mark costs one such look, so no module claims many kinds only to look into each.
 
 ### How a format module accounts for what it was given
 

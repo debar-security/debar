@@ -1175,7 +1175,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.extra_pass(kind, matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        self.run_modules(kind, Stage::AfterOwnBytes)
+        if self.run_modules(kind, Stage::AfterOwnBytes)? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        self.run_the_modules_its_marks_alone_ask_for()
     }
 
     fn raw_only_pass(&mut self) -> Result<Flow, ScanFailure> {
@@ -1210,6 +1213,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             if self.current().trusted_by_its_signature {
                 break;
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn run_the_modules_its_marks_alone_ask_for(&mut self) -> Result<Flow, ScanFailure> {
+        if !self
+            .scanned_for
+            .content_the_reference_passes_over_is_scanned()
+        {
+            return Ok(Flow::Continue);
+        }
+        for marked in self.modules.opened_by_a_mark_alone() {
+            let module: &dyn FormatModule = marked;
+            if self.current().trusted_by_its_signature {
+                break;
+            }
+            if marked.is_marked(&self.current().bytes)?
+                && self.run_those(std::iter::once(module))? == Flow::Abort
+            {
+                return Ok(Flow::Abort);
             }
         }
         Ok(Flow::Continue)

@@ -93,6 +93,10 @@ pub trait FormatModule: Sync {
     }
 }
 
+pub trait OpenedByAMarkAlone: FormatModule {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+}
+
 pub trait PartSource<'o> {
     fn next(
         &mut self,
