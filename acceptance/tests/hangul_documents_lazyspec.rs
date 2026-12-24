@@ -272,6 +272,7 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
     let section = text("section", 9_000);
     let history = text("history", 9_000);
     let after = b"what follows the compressed data".to_vec();
+    let after_history = b"what follows a compressed entry of the history".to_vec();
     let stream = |contents: &[u8]| raw_deflate(contents);
     let nodes = |header: Vec<u8>| {
         vec![
@@ -286,7 +287,10 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
             ),
             Node::storage(
                 "DocHistory",
-                vec![Node::stream("VersionLog0", &stream(&history))],
+                vec![Node::stream(
+                    "VersionLog0",
+                    &[stream(&history), after_history.clone()].concat(),
+                )],
             ),
         ]
     };
@@ -305,6 +309,7 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
         (&section, "a section"),
         (&after, "what follows a section"),
         (&history, "a compressed stream of another name"),
+        (&after_history, "what follows such a stream"),
     ] {
         holds(&sound, what, why);
     }
@@ -321,8 +326,9 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
         (unsigned, "a header whose signature is damaged"),
     ] {
         let document = ole2_document(&nodes(header));
-        holds(&document, &section, why);
-        holds(&document, &history, why);
+        for what in [&section, &history, &after] {
+            holds(&document, what, why);
+        }
     }
 
     let mut with_a_macro_streams_name = nodes(header(COMPRESSED));
@@ -332,16 +338,29 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
         &section,
         "beside a stream of a Word document",
     );
-    holds(
-        &ole2_document(&nodes(header(COMPRESSED)[..37].to_vec())),
-        &section,
-        "a header cut short behind its flags",
-    );
-    holds(
-        &ole2_document(&nodes(header(COMPRESSED))[1..]),
-        &history,
-        "without a header, beside two entries of a document",
-    );
+    let cut_short = nodes(header(COMPRESSED)[..37].to_vec());
+    let without_one = &nodes(header(COMPRESSED))[1..];
+    for (nodes, what, why) in [
+        (
+            &cut_short[..],
+            &section,
+            "a header cut short behind its flags",
+        ),
+        (
+            without_one,
+            &history,
+            "without a header, beside two entries of a document",
+        ),
+    ] {
+        holds(&ole2_document(nodes), what, why);
+    }
+    a_stream_not_scanned_whole_is_named(&scanned, REQUIREMENT);
+    more_streams_sharing_sectors_than_may_be_read_again_are_named(&scanned, REQUIREMENT);
+    a_whole_stream_is_whole_wherever_its_last_copy_ends(&scanned, REQUIREMENT);
+    what_inflates_before_the_damage_is_scanned_and_the_damage_named(&scanned, REQUIREMENT);
+}
+
+fn a_stream_not_scanned_whole_is_named(scanned: &Scanned, requirement: &str) {
     assert!(
         scanned
             .findings(&ole2_document(&[
@@ -352,7 +371,7 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
                 ),
             ]))
             .contains(&DAMAGED.to_owned()),
-        "{REQUIREMENT}: a history that does not inflate"
+        "{requirement}: a history that does not inflate"
     );
     for (name, document) in
         in_a_section_and_in_another_stream(COMPRESSED, &raw_deflate(&vec![0; 3_000_000]))
@@ -360,12 +379,9 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
         assert_eq!(
             scanned.findings_under(&["--limits.file-size=1MiB"], &document),
             ["file-size"],
-            "{REQUIREMENT}: a {name} larger than the largest file"
+            "{requirement}: a {name} larger than the largest file"
         );
     }
-    more_streams_sharing_sectors_than_may_be_read_again_are_named(&scanned, REQUIREMENT);
-    a_whole_stream_is_whole_wherever_its_last_copy_ends(&scanned, REQUIREMENT);
-    what_inflates_before_the_damage_is_scanned_and_the_damage_named(&scanned, REQUIREMENT);
 }
 
 fn more_streams_sharing_sectors_than_may_be_read_again_are_named(
@@ -577,6 +593,25 @@ fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
     }
 }
 
+fn a_list_there_is_no_memory_for_is_no_damage(scanned: &Scanned, requirement: &str) {
+    let document = ole2_document(&[
+        header_stream(COMPRESSED),
+        Node::stream("DocInfo", &raw_deflate(&document_information(&[1]))),
+        Node::storage(
+            "BinData",
+            vec![Node::stream("BIN0001.dat", &noise("a file", 3_000))],
+        ),
+    ]);
+    for kibibytes in 1..80 {
+        let memory = format!("--memory.regenerated-reading={kibibytes}KiB");
+        let findings = scanned.findings_under(&[&memory], &document);
+        assert!(
+            !findings.contains(&DAMAGED.to_owned()),
+            "{requirement}: {memory}: {findings:?}"
+        );
+    }
+}
+
 fn what_a_document_lists_decides_only_what_is_damage(scanned: &Scanned, requirement: &str) {
     const LINK: u16 = 0;
     const EMBEDDED: u16 = 1;
@@ -641,6 +676,7 @@ fn what_a_document_lists_decides_only_what_is_damage(scanned: &Scanned, requirem
             "{requirement}: listed as {what}"
         );
     }
+    a_list_there_is_no_memory_for_is_no_damage(scanned, requirement);
 }
 
 #[test]
@@ -737,6 +773,13 @@ fn an_hwp_5_document_that_needs_a_password_or_a_licence_is_named_as_encrypted() 
                 .contains(&"encrypted-document".to_owned()),
             "{REQUIREMENT}: {flags:#x}"
         );
+        for limit in ["--limits.extra-size=1KiB", "--limits.added-scan-time=0ms"] {
+            let findings = scanned.findings_under(&[limit], &document);
+            assert!(
+                findings.contains(&"encrypted-document".to_owned()) && findings.len() > 1,
+                "{REQUIREMENT}: {flags:#x} under {limit}: {findings:?}"
+            );
+        }
     }
 }
 

@@ -161,6 +161,7 @@ impl HangulStreamsLeftOut {
         if noted.inflated_by_the_reference {
             return Ok(true);
         }
+        let as_it_is = read.read_apart();
         let mut not_whole = |context: &mut ModuleContext| {
             let expected = says_compressed && noted.named_as_compressed;
             Ok(
@@ -175,7 +176,13 @@ impl HangulStreamsLeftOut {
             )
         };
         let compressed = Compressed::from_its_start(RAW_DEFLATE, &mut not_whole);
-        inflated_stream(Box::new(read), compressed, context, pending)?;
+        let up_to = inflated_stream(Box::new(read), compressed, context, pending)?;
+        if let Some(InflatedUpTo::TheEnd(up_to)) = up_to
+            && let Some(as_it_is) = as_it_is
+            && let Some(tail) = as_it_is.tail_from(up_to, context.accounts())?
+        {
+            pending.push_back(child_owed(PartBytes::Regenerable(Box::new(tail)), context));
+        }
         Ok(true)
     }
 
@@ -194,11 +201,11 @@ impl HangulStreamsLeftOut {
             return Ok(true);
         }
         let items = match self.items.take() {
-            Some(items) => items,
+            Some(items) => Some(items),
             None => {
                 ItemsNeverCompressed::listed_in(document.document_information, sectors, context)?
             }
         };
-        Ok(self.items.insert(items).list(item))
+        Ok(items.is_none_or(|items| self.items.insert(items).list(item)))
     }
 }
