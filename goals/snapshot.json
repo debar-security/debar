@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T06:27:03Z",
+ "generatedAt": "2026-12-24T10:12:05Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1225,7 +1225,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 19,
     "closed14d": 3,
     "active": 1,
     "waiting": 2
@@ -1410,6 +1410,16 @@
      "number": 929,
      "title": "A repeated group with an alternative that can match nothing is counted wrongly in an operator's signature",
      "url": "https://github.com/debar-security/debar/issues/929",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 966,
+     "title": "Debar's main differs from the reference scanner in ways the harness does not yet know",
+     "url": "https://github.com/debar-security/debar/issues/966",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
