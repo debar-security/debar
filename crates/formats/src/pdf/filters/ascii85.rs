@@ -108,6 +108,9 @@ impl Ascii85 {
                 }
             }
         }
+        if last {
+            self.ends = EndOfTheData::WhereTheInputEnds;
+        }
         if last && self.ends_with_its_input {
             self.end_of_data(output);
         } else if last {

@@ -1,9 +1,9 @@
 use crate::pdf::objects::Filter;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::choices::told_apart;
-use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token};
+use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, is_delimiter};
 use crate::pdf::syntax::stream_dictionary::{
-    Entries, StreamDictionary, Unsettled, entries_after_the_opening, skip_to_the_close,
+    Counts, Entries, StreamDictionary, Unsettled, entries_after_the_opening, skip_to_the_close,
 };
 use crate::pdf::tokens::is_structure_space;
 
@@ -17,13 +17,7 @@ const END_OF_BASE_85_DATA: &[u8] = b"~>";
 pub trait NumberedObjects {
     fn each_value(&self, number: u32, read: &mut dyn FnMut(&dyn Searchable, u64)) -> WereAllFound;
 
-    fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) -> WereAllFound;
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CountHeld {
-    Here(u64),
-    ByAnotherObject,
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(Option<u64>)) -> WereAllFound;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -157,7 +151,7 @@ impl ObjectReader {
         let dictionaries = entries.read_by_each_claimant(neighbours.numbered);
         let lengths = entries.lengths(neighbours.numbered);
         let mut every_reading_is_told_apart = lengths.are_all_told_apart;
-        let stated = stated_bounds(text, first_byte, &lengths.stated);
+        let stated = stated_bounds(text, first_byte, &lengths);
         every_reading_is_told_apart &= !stated.is_empty() || lengths.are_all_found;
         let mut readings = Vec::new();
         for dictionary in &dictionaries {
@@ -249,13 +243,12 @@ impl ObjectReader {
 fn stated_bounds<T: Searchable + ?Sized>(
     text: &T,
     first_byte: u64,
-    lengths: &[u64],
+    lengths: &Counts,
 ) -> Vec<Bounds> {
     let after_white_space = after_the_white_space_at(text, first_byte);
     let after_one_byte = first_byte.saturating_add(1).min(after_white_space);
-    let mut longest_confirmed = None;
     let mut confirmed = Vec::new();
-    for length in lengths {
+    for length in &lengths.stated {
         let start = [first_byte, after_one_byte, after_white_space]
             .into_iter()
             .filter_map(|start| {
@@ -265,7 +258,6 @@ fn stated_bounds<T: Searchable + ?Sized>(
             })
             .min();
         if let Some((_, start)) = start {
-            longest_confirmed = longest_confirmed.max(Some(*length));
             confirmed.push(Bounds {
                 start,
                 length: *length,
@@ -273,7 +265,9 @@ fn stated_bounds<T: Searchable + ?Sized>(
             });
         }
     }
-    if lengths.iter().copied().max() > longest_confirmed {
+    let are_all_confirmed =
+        lengths.are_all_found && lengths.each_is_a_count && confirmed.len() == lengths.stated.len();
+    if !are_all_confirmed {
         for bounds in &mut confirmed {
             bounds.ends_where = EndsWhere::ItsEndIsFound;
         }
@@ -313,8 +307,16 @@ fn white_space_before_the_end_of_a_stream<T: Searchable + ?Sized>(
 ) -> Option<u64> {
     let at = after_the_white_space_at(text, end);
     let after = at.saturating_add(Searchable::length(END_OF_A_STREAM));
-    text.find(END_OF_A_STREAM, at, after)
-        .map(|_| at.saturating_sub(end))
+    text.find(END_OF_A_STREAM, at, after)?;
+    let is_a_word = text
+        .byte(after)
+        .is_none_or(|next| is_structure_space(next) || is_delimiter(next));
+    let after_the_object = after.saturating_add(Searchable::length(END_OF_AN_OBJECT));
+    (is_a_word
+        || text
+            .find(END_OF_AN_OBJECT, after, after_the_object)
+            .is_some())
+    .then(|| at.saturating_sub(end))
 }
 
 fn without_its_line_end<T: Searchable + ?Sized>(text: &T, start: u64, end: u64) -> u64 {
@@ -348,7 +350,7 @@ mod tests {
             WereAllFound::Yes
         }
 
-        fn each_count(&self, _: u32, _: &mut dyn FnMut(CountHeld)) -> WereAllFound {
+        fn each_count(&self, _: u32, _: &mut dyn FnMut(Option<u64>)) -> WereAllFound {
             WereAllFound::Yes
         }
     }

@@ -588,8 +588,10 @@ fn agree(reference: &ReadByTheReference, object: &PdfObject, read: &StreamRead) 
     let the_same_length = if filters.is_empty() {
         reference.length == read.length
     } else {
-        end_of(reference.start, reference.length).saturating_add(LINE_END_BYTES)
-            >= end_of(read.start, read.length)
+        let reference_ends = end_of(reference.start, reference.length);
+        let ends = end_of(read.start, read.length);
+        reference_ends.saturating_add(LINE_END_BYTES) >= ends
+            && (decoded_whole || reference_ends <= ends.saturating_add(LINE_END_BYTES))
     };
     let decoders_differ = filters
         .iter()

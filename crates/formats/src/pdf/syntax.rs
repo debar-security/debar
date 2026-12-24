@@ -12,8 +12,8 @@ pub use listed_objects::{
 };
 pub use object_heads::{Head, ObjectHeads};
 pub use object_reader::{
-    CountHeld, EndsWhere, Neighbours, NumberedObjects, ObjectRead, ObjectReader, StreamRead,
-    WereAllFound, WhatFollows,
+    EndsWhere, Neighbours, NumberedObjects, ObjectRead, ObjectReader, StreamRead, WereAllFound,
+    WhatFollows,
 };
 pub use rationed_text::{Ration, RationedText};
 pub use stream_dictionary::{

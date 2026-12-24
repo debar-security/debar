@@ -57,4 +57,8 @@ impl Inflater for ZlibInflater {
     fn ran_out_inside_its_data(&mut self) -> bool {
         !self.decompress.ran_out_with_its_data_whole()
     }
+
+    fn ran_out_after_its_last_data(&mut self) -> bool {
+        self.decompress.ran_out_with_its_data_whole() && self.decompress.lacks_only_its_checksum()
+    }
 }

@@ -11,8 +11,8 @@ use crate::pdf::objects::{Home, ObjectTable, PdfObject};
 use crate::pdf::reading_by_the_format::ReadByTheReference;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    CountHeld, Neighbours, NumberedObjects, ObjectHeads, ObjectRead, ObjectReader, Ration,
-    RationedText, WereAllFound, WhatFollows, attached_files, count_held_at, objects_referred_to,
+    Neighbours, NumberedObjects, ObjectHeads, ObjectRead, ObjectReader, Ration, RationedText,
+    WereAllFound, WhatFollows, attached_files, count_held_at, objects_referred_to,
 };
 
 #[derive(Clone, Copy)]
@@ -397,12 +397,10 @@ impl NumberedObjects for Claimants<'_, '_> {
         }
     }
 
-    fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) -> WereAllFound {
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(Option<u64>)) -> WereAllFound {
         for head in self.searched.heads.numbered(number).into_iter().flatten() {
             self.text.count_an_object_read();
-            if let Some(count) = count_held_at(self.text, head.start) {
-                take(count);
-            }
+            take(count_held_at(self.text, head.start));
         }
         if !self.members_are_sought() {
             return WereAllFound::No;
@@ -410,9 +408,7 @@ impl NumberedObjects for Claimants<'_, '_> {
         let members = self.members.borrow();
         members.each_count(number, take);
         for listed in members.listed_as(number) {
-            if let Some(count) = count_held_at(self.text, listed.start) {
-                take(count);
-            }
+            take(count_held_at(self.text, listed.start));
         }
         if members.one_is_unknown() || self.text.refused() {
             WereAllFound::No

@@ -1,6 +1,8 @@
 use std::cell::RefCell;
 use std::collections::BTreeSet;
 
+use debar_matching::ByteWork;
+
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
@@ -14,8 +16,8 @@ use crate::pdf::objects::object_id;
 use crate::pdf::reading_by_the_format::{decoding_of, window_deciphered};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    CountHeld, Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader,
-    Ration, RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, attached_files,
+    Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader, Ration,
+    RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, attached_files,
     count_held_at, each_member_listed, each_row_of_a_table, files_attached_in_the_trailers,
     lowest_bits_of, may_hold_members_or_rows, may_name_an_attached_file, rows_laid_out_by,
     value_of_the_object_at,
@@ -78,7 +80,7 @@ struct Member {
 #[derive(Clone, Copy)]
 struct CountOfAMember {
     number: u32,
-    count: CountHeld,
+    count: u64,
 }
 
 #[derive(Default)]
@@ -144,12 +146,10 @@ impl NumberedObjects for HeadsAlone<'_, '_> {
         }
     }
 
-    fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) -> WereAllFound {
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(Option<u64>)) -> WereAllFound {
         self.is_asked_for(number);
         for head in self.heads.numbered(number).into_iter().flatten() {
-            if let Some(count) = count_held_at(self.text, head.start) {
-                take(count);
-            }
+            take(count_held_at(self.text, head.start));
         }
         WereAllFound::Yes
     }
@@ -479,7 +479,12 @@ impl<'o> ObjectMembers<'o> {
             window.document.window(window.offset, window.length)
         } else {
             match decoded_beyond_the_reference(window, &held.decoding, surroundings.context) {
-                Ok(read) => read.decoded.map(|decoded| Object::kept(decoded, work)),
+                Ok(read) => read.decoded.and_then(|decoded| {
+                    let copied = ByteWork::PassedBetweenPdfFilters;
+                    work.charge_bytes_within_the_budget(copied, decoded.length())
+                        .is_ok()
+                        .then(|| Object::kept(decoded, work))
+                }),
                 Err(failure) => {
                     self.failure.get_or_insert(failure);
                     None
@@ -532,15 +537,20 @@ impl<'o> ObjectMembers<'o> {
             .take_while(move |listed| listed.number == number)
     }
 
-    pub fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) {
+    pub fn each_count(&self, number: u32, take: &mut dyn FnMut(Option<u64>)) {
         let counts = self.counts.as_slice();
+        let mut without_a_count = self.numbered(number).len();
         for member in counts
             .get(counts.partition_point(|member| member.number < number)..)
             .unwrap_or_default()
             .iter()
             .take_while(|member| member.number == number)
         {
-            take(member.count);
+            take(Some(member.count));
+            without_a_count = without_a_count.saturating_sub(1);
+        }
+        if without_a_count > 0 {
+            take(None);
         }
     }
 }

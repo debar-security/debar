@@ -111,7 +111,8 @@ impl Inflater {
                     .is_some_and(SinceTheLastBlock::holds_no_data))
     }
 
-    fn lacks_only_its_checksum(&self) -> bool {
+    #[must_use]
+    pub fn lacks_only_its_checksum(&self) -> bool {
         const BYTES_OF_ANY_CHECKSUM: [u8; 4] = [0; 4];
         let mut given_a_checksum = self.decompressor.clone();
         let (status, _, _) = decompress(

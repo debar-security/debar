@@ -93,7 +93,7 @@ pub struct Lexer<'t, T: Searchable + ?Sized> {
     tokens_uncounted: u64,
 }
 
-const fn is_delimiter(byte: u8) -> bool {
+pub const fn is_delimiter(byte: u8) -> bool {
     matches!(
         byte,
         b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'

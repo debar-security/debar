@@ -244,4 +244,8 @@ impl Inflater for LzwInflater {
     fn ran_out_inside_its_data(&mut self) -> bool {
         false
     }
+
+    fn ran_out_after_its_last_data(&mut self) -> bool {
+        false
+    }
 }

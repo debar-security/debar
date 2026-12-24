@@ -951,6 +951,9 @@ fn a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean() {
         "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It";
     data_is_followed_to_the_end_its_length_states(REQUIREMENT);
     what_a_decoder_does_not_reach_is_read_or_named(REQUIREMENT);
+    a_length_that_cannot_be_settled_is_read_or_named(REQUIREMENT);
+    filters_that_may_be_none_are_read_or_named(REQUIREMENT);
+    objects_only_a_table_or_a_member_gives_are_read(REQUIREMENT);
     members_the_document_may_mean_are_read_or_named(REQUIREMENT);
     many_objects_beside_an_image_are_read_within_little_memory(REQUIREMENT);
 }
@@ -1207,7 +1210,11 @@ fn attachments_of_which_any_object_may_be_meant(file: &[u8]) -> Vec<(Vec<u8>, &'
     ]
 }
 
-fn attachments_of_a_cross_reference_stream(file: &[u8]) -> Vec<u8> {
+fn attachments_of_a_cross_reference_stream(
+    file: &[u8],
+    key_of_the_widths: &str,
+    head_of_the_filter: u32,
+) -> Vec<u8> {
     let attached = attachment(
         &format!("{APPLICATION_TYPE} /Filter 6 0 R"),
         "",
@@ -1226,7 +1233,12 @@ fn attachments_of_a_cross_reference_stream(file: &[u8]) -> Vec<u8> {
     ]) {
         rows.push(1);
         rows.extend_from_slice(&u32::try_from(document.len()).unwrap().to_be_bytes());
-        document.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
+        let head = if number == 6 {
+            head_of_the_filter
+        } else {
+            number
+        };
+        document.extend_from_slice(format!("{head} 0 obj\n").as_bytes());
         document.extend_from_slice(object);
         document.extend_from_slice(b"\nendobj\n");
     }
@@ -1249,7 +1261,7 @@ fn attachments_of_a_cross_reference_stream(file: &[u8]) -> Vec<u8> {
     let entries = zlib(&predicted);
     document.extend_from_slice(
         format!(
-            "7 0 obj\n<< /Type /XRef /Size 7 /W [1 4 0] /Root 1 0 R {FLATE} /DecodeParms << /Predictor 12 /Columns 5 >> /Length {} >>\nstream\n",
+            "7 0 obj\n<< /Type /XRef /Size 7 {key_of_the_widths} [1 4 0] /Root 1 0 R {FLATE} /DecodeParms << /Predictor 12 /Columns 5 >> /Length {} >>\nstream\n",
             entries.len()
         )
         .as_bytes(),
@@ -1266,7 +1278,7 @@ fn a_number_given_twice_is_read_as_each_object_that_has_it(requirement: &str) {
     let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
     let mut documents = attachments_of_which_any_object_may_be_meant(&file);
     documents.push((
-        attachments_of_a_cross_reference_stream(&file),
+        attachments_of_a_cross_reference_stream(&file, "/W", 6),
         "a later object of the filter's number a cross-reference stream does not list",
     ));
     for (document, case) in documents {
@@ -1498,6 +1510,7 @@ fn what_the_reference_reads_as_damaged_is_named_where_nothing_else_is_read(requi
 enum Expected {
     Found,
     Named,
+    NotBuilt,
 }
 
 const COLUMN_BY_COLUMN: &str = "<< /Predictor 12 /Columns 1 >>";
@@ -1547,11 +1560,14 @@ fn each_is_as_expected(requirement: &str, documents: Vec<(Vec<u8>, Expected, &st
                 "{requirement}: {case}: {scanned}"
             );
         } else {
+            let limit = if expected == Expected::Named {
+                "damaged-structure"
+            } else {
+                "not-built"
+            };
             let findings = scanned["findings"].as_array().unwrap();
             assert!(
-                findings
-                    .iter()
-                    .any(|finding| finding["limit"] == "damaged-structure"),
+                findings.iter().any(|finding| finding["limit"] == limit),
                 "{requirement}: {case}: {scanned}"
             );
         }
@@ -1701,6 +1717,216 @@ fn what_a_decoder_does_not_reach_is_read_or_named(requirement: &str) {
                 ),
                 Expected::Named,
                 "runs after the mark of the end",
+            ),
+        ],
+    );
+}
+
+fn a_length_that_cannot_be_settled_is_read_or_named(requirement: &str) {
+    let coded = run_length(&holding_the_end_of_a_stream());
+    let short = coded
+        .windows(10)
+        .position(|window| window == b"\nendstream")
+        .unwrap()
+        .to_string();
+    let length = coded.len().to_string();
+    let attached = |length: &str, data: &[u8]| {
+        [
+            format!("@5 0 obj\n<< /Filter /RunLengthDecode /Length {length} >>stream\n").as_bytes(),
+            data,
+            b"\nendstream\nendobj\n",
+        ]
+        .concat()
+    };
+    let by_reference = attached("6 0 R", &coded);
+    let claimed_twice = |second: &str| {
+        [
+            format!("6 0 obj\n{short}\nendobj\n").into_bytes(),
+            numbered(6, second.as_bytes()),
+        ]
+        .concat()
+    };
+    let beside_a_short_length = |second: &str| {
+        let both = claimed_twice(second);
+        attached_and_beside(&by_reference, &[(6, &both)])
+    };
+    let one_short = numbered(6, short.as_bytes());
+    let interrupted = numbered(9, &object_stream("9", &format!("-1 0 6 0 {length} ")));
+    let mut longer_word = coded.clone();
+    let after_the_word = short.parse::<usize>().unwrap() + 10;
+    longer_word[after_the_word] = b'X';
+    each_is_as_expected(
+        requirement,
+        vec![
+            (
+                attached_and_beside(&by_reference, &[(6, &one_short), (9, &interrupted)]),
+                Expected::Named,
+                "a length beside a list of members that is interrupted",
+            ),
+            (
+                beside_a_short_length(&"9".repeat(25)),
+                Expected::Named,
+                "a length too large to be read",
+            ),
+            (
+                beside_a_short_length("3"),
+                Expected::Named,
+                "a shorter length no end of a stream follows",
+            ),
+            (
+                beside_a_short_length("/None"),
+                Expected::Named,
+                "a length that is a name",
+            ),
+            (
+                beside_a_short_length("-1"),
+                Expected::Named,
+                "a length below nothing",
+            ),
+            (
+                attached_and_beside(
+                    &attached(
+                        "/None",
+                        &run_length(
+                            &[
+                                &b"a first part\nendobj "[..],
+                                &text_holding(STREAM_BODY, &"and a second, ".repeat(9)),
+                            ]
+                            .concat(),
+                        ),
+                    ),
+                    &[],
+                ),
+                Expected::Named,
+                "the end of an object inside the data",
+            ),
+            (
+                attached_and_beside(&attached(&short, &longer_word), &[]),
+                Expected::Named,
+                "a longer word after the length",
+            ),
+        ],
+    );
+}
+
+fn filters_that_may_be_none_are_read_or_named(requirement: &str) {
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let flated = zlib(&file);
+    let predicted = zlib(&predicted_column_by_column(&file));
+    let attached =
+        |keys: &str, data: &[u8]| numbered(5, &attachment(keys, "", ON_ITS_OWN_LINE, data));
+    let runs = run_length(&file);
+    let mut followed_by_another_object = attached(
+        &format!("{APPLICATION_TYPE} /Filter /RL"),
+        &runs[..runs.len() - 1],
+    );
+    followed_by_another_object.truncate(followed_by_another_object.len() - b"\nendobj\n".len());
+    followed_by_another_object.extend_from_slice(b"\n21 0 obj\n296\nendobj\n");
+    let nothing = numbered(6, b"null");
+    let list_of_one = numbered(6, b"[/Fl]");
+    let parameters = numbered(7, COLUMN_BY_COLUMN.as_bytes());
+    let listed_parameters = numbered(7, format!("[null {COLUMN_BY_COLUMN}]").as_bytes());
+    each_is_as_expected(
+        requirement,
+        vec![
+            (
+                attached_and_beside(
+                    &attached(
+                        &format!("/Filter [6 0 R /Fl] /DecodeParms [null {COLUMN_BY_COLUMN}]"),
+                        &predicted,
+                    ),
+                    &[(6, &nothing)],
+                ),
+                Expected::Found,
+                "no filter in the place of one, by reference",
+            ),
+            (
+                attached_and_beside(
+                    &attached("/Filter /Fl /DecodeParms 7 0 R", &predicted),
+                    &[(7, &listed_parameters)],
+                ),
+                Expected::NotBuilt,
+                "a list of parameters by reference",
+            ),
+            (
+                attached_and_beside(&followed_by_another_object, &[]),
+                Expected::Found,
+                "runs without a mark in an object that never ends",
+            ),
+            (
+                attached_and_beside(&attached("/F [null /Fl]", &flated), &[]),
+                Expected::Found,
+                "no filter before the filter a file key names",
+            ),
+            (
+                attached_and_beside(
+                    &attached("/Filter 6 0 R /DecodeParms 7 0 R", &flated),
+                    &[(6, &list_of_one), (7, &parameters)],
+                ),
+                Expected::Found,
+                "one dictionary of parameters for a list of one filter",
+            ),
+        ],
+    );
+}
+
+fn objects_only_a_table_or_a_member_gives_are_read(requirement: &str) {
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let catalog = numbered(1, b"<< /Type /Catalog >>");
+    let image = numbered(
+        5,
+        &attachment(
+            "/Subtype /Image /Filter [/AHx /Fl]",
+            "",
+            ON_ITS_OWN_LINE,
+            &hex(&zlib(&file)),
+        ),
+    );
+    let headed_otherwise = numbered(14, FILE_SPECIFICATION.as_bytes());
+    let behind_other_bytes =
+        format!("@other\n14 0 obj\n{FILE_SPECIFICATION}\nendobj\n").into_bytes();
+    let second_member = FILE_SPECIFICATION.len() + 1;
+    let places = format!("4 0 8 {second_member} ");
+    let holder = numbered(
+        9,
+        &object_stream(
+            &places.len().to_string(),
+            &format!("{places}{FILE_SPECIFICATION} null"),
+        ),
+    );
+    let by_reference = numbered(
+        5,
+        &attachment("/Filter 6 0 R", "", ON_ITS_OWN_LINE, &zlib(&file)),
+    );
+    let nothing = numbered(6, b"null");
+    let without_a_first = numbered(9, &object_stream("-1", "6 0 8 13 /FlateDecode null "));
+    each_is_as_expected(
+        requirement,
+        vec![
+            (
+                with_a_table(&[(1, &catalog), (4, &headed_otherwise), (5, &image)]),
+                Expected::Found,
+                "a file attached by an object a table alone numbers",
+            ),
+            (
+                with_a_table(&[(1, &catalog), (4, &behind_other_bytes), (5, &image)]),
+                Expected::Found,
+                "a row of a table that points before the head",
+            ),
+            (
+                with_a_table(&[(1, &catalog), (5, &image), (9, &holder)]),
+                Expected::Found,
+                "a file attached by a member of an object stream",
+            ),
+            (
+                attached_and_beside(&by_reference, &[(6, &nothing), (9, &without_a_first)]),
+                Expected::Named,
+                "an object stream that does not say where its members start",
+            ),
+            (
+                attachments_of_a_cross_reference_stream(&file, "/#57", 16),
+                Expected::Found,
+                "the widths of rows under an escaped key",
             ),
         ],
     );

@@ -3,7 +3,7 @@ use crate::pdf::objects::{Filter, MOST_FILTERS};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::choices::{ALTERNATIVES_TOLD_APART, Choices, told_apart};
 use crate::pdf::syntax::lexer::{EndsInsideAToken, KEY_OF_AN_ATTACHED_FILE, Lexer, Token, Word};
-use crate::pdf::syntax::object_reader::{CountHeld, NumberedObjects, STREAM, WereAllFound};
+use crate::pdf::syntax::object_reader::{NumberedObjects, STREAM, WereAllFound};
 
 const FILTER_NAMES: [(&[u8], &[u8], Filter); 10] = [
     (b"FlateDecode", b"Fl", Filter::Flate),
@@ -104,9 +104,15 @@ struct Parameters {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct FiltersGiven {
+    in_order: Vec<Named>,
+    is_a_list: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct ParametersGiven {
     in_order: Vec<Parameters>,
-    is_no_list: bool,
+    is_a_list: bool,
 }
 
 impl Parameters {
@@ -156,9 +162,9 @@ pub struct Entries {
     first_members_at: Vec<Value>,
     gives_the_first_member: bool,
     lays_out_rows: bool,
-    filters: Vec<Vec<Named>>,
+    filters: Vec<FiltersGiven>,
     parameters: Vec<ParametersGiven>,
-    file_named_as_a_filter: Option<Vec<Named>>,
+    file_named_as_a_filter: Option<FiltersGiven>,
     holds: Holds,
     keys_beyond_those_told_apart: bool,
 }
@@ -167,6 +173,7 @@ pub struct Counts {
     pub stated: Vec<u64>,
     pub are_all_told_apart: bool,
     pub are_all_found: bool,
+    pub each_is_a_count: bool,
 }
 
 pub fn entries_after_the_opening<T: Searchable + ?Sized>(
@@ -189,7 +196,7 @@ fn entry<T: Searchable + ?Sized>(
     entries: &mut Entries,
 ) -> Result<(), EndsInsideAToken> {
     if key.is(b"Length") {
-        if let Some(length) = value(lexer)?.filter(|length| *length != Value::Unread) {
+        if let Some(length) = value(lexer)? {
             entries.keys_beyond_those_told_apart |=
                 told_apart(&mut entries.lengths, length).is_err();
         }
@@ -212,8 +219,9 @@ fn entry<T: Searchable + ?Sized>(
     } else if key.is(b"F") {
         let filters = filters_named(lexer)?;
         if filters
+            .in_order
             .iter()
-            .all(|named| matches!(named, Named::Known(_) | Named::By(_)))
+            .all(|named| matches!(named, Named::Known(_) | Named::By(_) | Named::Nothing))
         {
             entries.file_named_as_a_filter = Some(filters);
         }
@@ -333,15 +341,17 @@ fn filter_named(name: &Word) -> Named {
 
 fn filters_named<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
-) -> Result<Vec<Named>, EndsInsideAToken> {
+) -> Result<FiltersGiven, EndsInsideAToken> {
     let before = lexer.at();
     let mut filters = Vec::new();
+    let mut is_a_list = false;
     match lexer.next()? {
         Some(Token::Name(name)) => filters.push(filter_named(&name)),
         Some(Token::Count(number)) => {
             filters.push(Named::by(rest_of_a_reference(number, lexer)?));
         }
         Some(Token::ArrayOpen) => loop {
+            is_a_list = true;
             let named = match lexer.next()?.ok_or(EndsInsideAToken)? {
                 Token::ArrayClose => break,
                 Token::Name(name) => filter_named(&name),
@@ -365,7 +375,10 @@ fn filters_named<T: Searchable + ?Sized>(
             filters.push(Named::Unknown);
         }
     }
-    Ok(filters)
+    Ok(FiltersGiven {
+        in_order: filters,
+        is_a_list,
+    })
 }
 
 fn every_parameters<T: Searchable + ?Sized>(
@@ -373,10 +386,10 @@ fn every_parameters<T: Searchable + ?Sized>(
 ) -> Result<ParametersGiven, EndsInsideAToken> {
     let before = lexer.at();
     let mut every = Vec::new();
-    let mut is_no_list = true;
+    let mut is_a_list = false;
     match lexer.next()? {
         Some(Token::ArrayOpen) => loop {
-            is_no_list = false;
+            is_a_list = true;
             let parameters = match lexer.next()?.ok_or(EndsInsideAToken)? {
                 Token::ArrayClose => break,
                 Token::DictionaryOpen => parameters_after_their_opening(lexer)?,
@@ -401,7 +414,7 @@ fn every_parameters<T: Searchable + ?Sized>(
     }
     Ok(ParametersGiven {
         in_order: every,
-        is_no_list,
+        is_a_list,
     })
 }
 
@@ -448,7 +461,7 @@ fn parameters_alone<'t>(
 
 fn filters_alone<'t>(
     lexer: &mut Lexer<'t, dyn Searchable + 't>,
-) -> Result<Option<Vec<Named>>, EndsInsideAToken> {
+) -> Result<Option<FiltersGiven>, EndsInsideAToken> {
     let before = lexer.at();
     let names_filters = match lexer.next()? {
         Some(Token::Name(_) | Token::ArrayOpen | Token::Count(_)) => true,
@@ -462,11 +475,10 @@ fn filters_alone<'t>(
     filters_named(lexer).map(Some)
 }
 
-pub fn count_held_at<T: Searchable + ?Sized>(text: &T, start: u64) -> Option<CountHeld> {
+pub fn count_held_at<T: Searchable + ?Sized>(text: &T, start: u64) -> Option<u64> {
     match value(&mut Lexer::within(text, start, text.length())) {
-        Ok(Some(Value::Count(count))) => Some(CountHeld::Here(count)),
-        Ok(Some(Value::HeldBy(_))) => Some(CountHeld::ByAnotherObject),
-        Ok(Some(Value::Unread) | None) | Err(EndsInsideAToken) => None,
+        Ok(Some(Value::Count(count))) => Some(count),
+        Ok(Some(Value::HeldBy(_) | Value::Unread) | None) | Err(EndsInsideAToken) => None,
     }
 }
 
@@ -533,24 +545,35 @@ impl Resolving<'_> {
         }
     }
 
-    fn filters(&mut self, named: Vec<Named>) -> Vec<Option<Filter>> {
-        let mut filters = Vec::with_capacity(named.len());
-        for named in named {
+    fn filters(&mut self, given: FiltersGiven) -> (Vec<Option<Filter>>, bool) {
+        let mut is_a_list = given.is_a_list;
+        let mut filters = Vec::with_capacity(given.in_order.len());
+        for named in given.in_order {
             let held = match named {
-                Named::By(number) => self.held_by(number, filters_alone),
+                Named::By(number) => {
+                    let held = self.held_by(number, filters_alone);
+                    is_a_list |= held.is_a_list;
+                    if held.in_order.is_empty() {
+                        vec![Named::Nothing]
+                    } else {
+                        held.in_order
+                    }
+                }
                 Named::Known(_) | Named::Nothing | Named::Unknown => vec![named],
             };
             for named in held {
                 match named {
-                    Named::Nothing => filters.push(None),
+                    Named::Nothing if filters.len() < MOST_FILTERS => filters.push(None),
                     Named::Known(filter) if filters.len() < MOST_FILTERS => {
                         filters.push(Some(filter));
                     }
-                    Named::Known(_) | Named::Unknown | Named::By(_) => self.not_built(),
+                    Named::Known(_) | Named::Nothing | Named::Unknown | Named::By(_) => {
+                        self.not_built();
+                    }
                 }
             }
         }
-        filters
+        (filters, is_a_list)
     }
 
     fn parameters(&mut self, given: Parameters) -> Parameters {
@@ -585,23 +608,32 @@ impl Resolving<'_> {
         prediction.changes_the_data().then_some(prediction)
     }
 
-    fn parameters_of_each(&mut self, filters: usize, entries: &Entries) -> Vec<Parameters> {
+    fn parameters_of_each(
+        &mut self,
+        filters: usize,
+        are_a_list: bool,
+        entries: &Entries,
+    ) -> Vec<Parameters> {
         let given = self
             .choices
             .one_of(entries.parameters.clone())
             .unwrap_or_default();
-        match given.in_order.as_slice() {
-            [one] if given.is_no_list && filters > 1 => self
-                .choices
-                .one_of(vec![vec![*one], vec![*one; filters], Vec::new()])
-                .unwrap_or_default(),
-            _ => given.in_order,
+        if given.in_order.is_empty() || given.is_a_list == are_a_list {
+            return given.in_order;
         }
+        let of_every_filter = match given.in_order.as_slice() {
+            [one] if filters > 1 => Some(vec![*one; filters]),
+            _ => None,
+        };
+        let mut meant = vec![given.in_order];
+        meant.extend(of_every_filter);
+        meant.push(Vec::new());
+        self.choices.one_of(meant).unwrap_or_default()
     }
 
     fn first_members_at(&mut self, entries: &Entries) -> Vec<u64> {
         let counts = counts_of(&entries.first_members_at, self.numbered);
-        if !counts.are_all_told_apart || !counts.are_all_found {
+        if !counts.are_all_told_apart || !counts.are_all_found || !counts.each_is_a_count {
             self.unsettled.get_or_insert(Unsettled::Damaged);
         }
         counts.stated
@@ -611,15 +643,15 @@ impl Resolving<'_> {
         let named = self
             .choices
             .one_of(entries.filters.clone())
-            .filter(|filters| !filters.is_empty())
+            .filter(|filters| !filters.in_order.is_empty())
             .or_else(|| entries.file_named_as_a_filter.clone())
             .unwrap_or_default();
-        let filters = self.filters(named);
+        let (filters, are_a_list) = self.filters(named);
         let names_its_own_cipher = filters.contains(&Some(Filter::Crypt));
         let given = if filters.is_empty() {
             Vec::new()
         } else {
-            self.parameters_of_each(filters.len(), entries)
+            self.parameters_of_each(filters.len(), are_a_list, entries)
         };
         let mut read = Vec::with_capacity(filters.len());
         for (position, filter) in filters.into_iter().enumerate() {
@@ -659,26 +691,29 @@ impl Resolving<'_> {
 fn counts_of(values: &[Value], numbered: &dyn NumberedObjects) -> Counts {
     let mut stated = Vec::new();
     let mut are_all_told_apart = true;
+    let mut each_is_a_count = true;
     let mut are_all_found = true;
     for value in values {
         match value {
             Value::Count(count) => are_all_told_apart &= told_apart(&mut stated, *count).is_ok(),
             Value::HeldBy(number) => {
                 let were_all_found = numbered.each_count(*number, &mut |count| {
-                    are_all_told_apart &= match count {
-                        CountHeld::Here(count) => told_apart(&mut stated, count).is_ok(),
-                        CountHeld::ByAnotherObject => false,
-                    };
+                    if let Some(count) = count {
+                        are_all_told_apart &= told_apart(&mut stated, count).is_ok();
+                    } else {
+                        each_is_a_count = false;
+                    }
                 });
                 are_all_found &= were_all_found == WereAllFound::Yes;
             }
-            Value::Unread => {}
+            Value::Unread => each_is_a_count = false,
         }
     }
     Counts {
         stated,
         are_all_told_apart,
         are_all_found,
+        each_is_a_count,
     }
 }
 

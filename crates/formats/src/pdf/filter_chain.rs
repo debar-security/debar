@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::ObjectBytes;
 
 use crate::auxiliary_content::AuxiliaryKept;
@@ -251,7 +252,8 @@ pub fn decoded_beyond_the_reference(
             retry_memory: None,
         },
     );
-    let decoded_by_every_filter = kept_beyond_the_reference(decoding.output.as_mut(), context)?;
+    let decoded_by_every_filter =
+        kept_beyond_the_reference(decoding.output.as_mut(), &stream.document.work(), context)?;
     let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
     let verdict = verdict(&reports);
     let decoded = match verdict.scanned {
@@ -262,7 +264,11 @@ pub fn decoded_beyond_the_reference(
             drop(decoded_by_every_filter);
             let mut again =
                 stream.decoded_by(decodings.get(..through).unwrap_or_default(), Reading::Again);
-            Some(kept_beyond_the_reference(again.as_mut(), context)?)
+            Some(kept_beyond_the_reference(
+                again.as_mut(),
+                &stream.document.work(),
+                context,
+            )?)
         }
         Content::Raw if decodings.is_empty() => Some(decoded_by_every_filter),
         Content::Raw | Content::Nothing => None,
@@ -272,12 +278,18 @@ pub fn decoded_beyond_the_reference(
 
 fn kept_beyond_the_reference(
     source: &mut dyn Pull,
+    work: &WorkMeter,
     context: &ModuleContext,
 ) -> Result<Rc<dyn ObjectBytes>, ModuleError> {
     let mut production = context.produce_beyond_the_reference()?;
     match pulled_into(source, production.as_mut(), &mut Keeping::APart, u64::MAX) {
         Ok(_) => Ok(production.finished()),
         Err(error) => {
+            let made_for_nothing = production.length();
+            work.charge_bytes_within_the_budget(
+                ByteWork::PassedBetweenPdfFilters,
+                made_for_nothing,
+            )?;
             released_unfinished(production);
             Err(error)
         }

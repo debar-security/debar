@@ -26,6 +26,8 @@ pub trait Inflater {
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
 
     fn ran_out_inside_its_data(&mut self) -> bool;
+
+    fn ran_out_after_its_last_data(&mut self) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -356,7 +358,9 @@ impl<I: Inflater> FirstAttempt<I> {
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
                             if last {
-                                self.ends = EndOfTheData::WhereTheInputEnds;
+                                if !self.inflater.ran_out_after_its_last_data() {
+                                    self.ends = EndOfTheData::WhereTheInputEnds;
+                                }
                                 let cut_short = self.inflater.ran_out_inside_its_data();
                                 self.finish(StageOutcome::Decoded, cut_short);
                                 return Ok(input.len());

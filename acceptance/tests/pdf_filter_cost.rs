@@ -192,6 +192,7 @@ fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
     let inflated_six_times = (0..6).fold(b"41".to_vec(), |data, _| zlib(&data));
     let six_filters = format!("/Filter [{}]", "/FlateDecode ".repeat(6));
     let rows = zlib(&vec![0; 1 << 20]);
+    let outgrowing = zlib(&vec![b' '; 2 * BYTES_PASSED_ON]);
     let runs = zlib(&b"\x81a".repeat(1 << 18));
     vec![
         (
@@ -199,6 +200,13 @@ fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
             repeated(500, |number| {
                 attached(number, "/Filter /FlateDecode", &zlib(b"a"))
             }),
+        ),
+        (
+            "streams that outgrow the memory for more content",
+            repeated(24, |number| attached(number, "/Filter 99 0 R", &outgrowing))
+                .into_iter()
+                .chain(*b"99 0 obj /FlateDecode endobj\n")
+                .collect(),
         ),
         (
             "filters in a chain",
