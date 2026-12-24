@@ -4316,6 +4316,13 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
     ])
 }
 
+fn damaged_and_whole_documents() -> Checked<Vec<DamagedAndWhole>> {
+    let mut documents = damaged_and_whole_pdfs()?;
+    documents.extend(damaged_and_whole_ole2_documents()?);
+    documents.extend(damaged_and_whole_mail_messages());
+    Ok(documents)
+}
+
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
     let contents = clean_contents();
     let seven_zip = seven_zip_archive(&Archive::new(
@@ -4459,11 +4466,9 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let mut whole = Vec::new();
     for file in damaged_and_whole_files()?
         .into_iter()
-        .chain(damaged_and_whole_pdfs()?)
+        .chain(damaged_and_whole_documents()?)
         .chain(damaged_and_whole_zip_archives())
         .chain(zip_members_whose_headers_give_less_than_the_directory()?)
-        .chain(damaged_and_whole_ole2_documents()?)
-        .chain(damaged_and_whole_mail_messages())
     {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
         whole.extend(alone_and_inside_a_zip(
