@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
+use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading, WindowSource};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
@@ -65,6 +66,15 @@ pub struct FourStreamBytes<'o> {
     ending: Ending,
     ended_short: bool,
     failed_then_cut_by_the_history: bool,
+    packed_read: Vec<ObjectWindow>,
+    converted_from: Option<ConvertedFrom>,
+    read_apart: Option<Object<'o>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConvertedFrom {
+    EveryByteOfItsStreams,
+    PartOfItsStreams,
 }
 
 enum Stage<'o> {
@@ -155,11 +165,44 @@ impl<'o> FourStreamBytes<'o> {
             ending: Ending::Going,
             ended_short: false,
             failed_then_cut_by_the_history: false,
+            packed_read: Vec::new(),
+            converted_from: None,
+            read_apart: None,
         }
+    }
+
+    #[must_use]
+    pub fn accounting_for_its_end_through(mut self, read_apart: Option<Object<'o>>) -> Self {
+        self.read_apart = read_apart;
+        self
     }
 
     pub const fn ending(&self) -> Ending {
         self.ending
+    }
+
+    pub fn packed_read(&self) -> Vec<ObjectWindow> {
+        self.packed_read.clone()
+    }
+
+    pub const fn used_its_streams_up(&self) -> bool {
+        matches!(
+            self.converted_from,
+            Some(ConvertedFrom::EveryByteOfItsStreams)
+        )
+    }
+
+    fn note_what_was_converted(&mut self, conversion: &Conversion<'_>) {
+        self.converted_from = Some(if conversion.used_its_streams_up() {
+            ConvertedFrom::EveryByteOfItsStreams
+        } else {
+            ConvertedFrom::PartOfItsStreams
+        });
+        let range = self.source.range;
+        self.packed_read.push(ObjectWindow {
+            offset: range.offset,
+            length: range.length.saturating_sub(conversion.range_coded.left),
+        });
     }
 
     pub const fn ended_short(&self) -> bool {
@@ -223,6 +266,7 @@ impl<'o> FourStreamBytes<'o> {
             conversion.code = conversion.code << 8 | u32::from(byte);
         }
         if self.source.length == 0 {
+            self.note_what_was_converted(&conversion);
             return Ok(self.unsettled(Converted::Whole, 0));
         }
         Ok(Stage::Converting(conversion))
@@ -309,7 +353,8 @@ impl<'o> FourStreamBytes<'o> {
             FourStreamSource::coder_source(sub_stream),
             Reading::Again,
             self.decoder_memory.clone(),
-        )?;
+        )?
+        .accounting_for_its_end_through(self.read_apart.clone());
         let mut fresh = Vec::new();
         while bytes.pull(&mut fresh)? {
             fresh.clear();
@@ -318,6 +363,7 @@ impl<'o> FourStreamBytes<'o> {
             }
         }
         self.ended_short |= bytes.ended_short();
+        self.packed_read.push(bytes.packed_read());
         Ok(bytes.ending())
     }
 
@@ -373,6 +419,9 @@ impl<'o> FourStreamBytes<'o> {
         };
         if converted == Converted::Going {
             return Ok(());
+        }
+        if let Stage::Converting(conversion) = std::mem::replace(&mut self.stage, Stage::Ended) {
+            self.note_what_was_converted(&conversion);
         }
         let failed_at = at.saturating_add(piece.as_slice().length());
         let ended_in_the_first_piece = at == 0;
@@ -479,6 +528,10 @@ impl Pull for FourStreamBytes<'_> {
 }
 
 impl Conversion<'_> {
+    const fn used_its_streams_up(&self) -> bool {
+        self.main.left == 0 && self.calls.left == 0 && self.jumps.left == 0
+    }
+
     fn convert(
         &mut self,
         piece: &mut Vec<u8>,
@@ -757,7 +810,11 @@ impl<'o> SubStreamBytes<'o> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::arithmetic_side_effects,
+        clippy::indexing_slicing
+    )]
 
     use std::io::Write as _;
 
@@ -769,8 +826,7 @@ mod tests {
     use crate::object::Object;
     use crate::pulled::{Pull, Reading};
     use crate::seven_zip::folder::MainCoder;
-    use crate::seven_zip::folder_bytes::Ending;
-    use crate::seven_zip::folder_bytes::PackedStream;
+    use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 
     const LARGEST_HISTORY: u64 = 64 << 20;
 
@@ -824,6 +880,76 @@ mod tests {
 
         assert_eq!(bytes.ending(), Ending::Failed);
         assert_eq!(decoded, vec![0; contents.len()]);
+    }
+
+    fn read_with_bytes_added_to_a_stream(contents: &[u8], added_to: usize) -> (Vec<u64>, bool) {
+        let options = Bcj2Options {
+            uncompressed_size: None,
+            relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
+        };
+        let mut writer = Bcj2Writer::new(std::array::from_fn(|_| Vec::new()), &options).unwrap();
+        writer.write_all(contents).unwrap();
+        let mut streams = writer.finish().unwrap();
+        if let Some(stream) = streams.get_mut(added_to) {
+            stream.extend([0x5a; 8]);
+        }
+        let [main, call_targets, jump_targets, range_coded] = &streams;
+        let calls_at = main.len();
+        let jumps_at = calls_at + call_targets.len();
+        let range_at = jumps_at + jump_targets.len();
+        let source = FourStreamSource {
+            jumps: stored(jumps_at, jump_targets),
+            calls: stored(calls_at, call_targets),
+            main: stored(0, main),
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(range_coded.len()).unwrap(),
+            },
+            length: u64::try_from(contents.len()).unwrap(),
+        };
+        let mut bytes = FourStreamBytes::new(
+            Object::held(streams.concat(), WorkMeter::unlimited()),
+            source,
+            Reading::First,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+        );
+        let mut decoded = Vec::new();
+        while bytes.pull(&mut decoded).unwrap() {}
+        assert_eq!(bytes.ending(), Ending::Whole);
+        assert_eq!(decoded.len(), contents.len());
+        let windows = bytes.packed_read();
+        let left_in_the_archive = [0, calls_at, jumps_at, range_at]
+            .into_iter()
+            .zip(&streams)
+            .map(|(offset, stream)| {
+                let window = windows
+                    .iter()
+                    .find(|window| usize::try_from(window.offset).unwrap() == offset)
+                    .unwrap();
+                u64::try_from(stream.len()).unwrap() - window.length
+            })
+            .collect();
+        (left_in_the_archive, bytes.used_its_streams_up())
+    }
+
+    #[test]
+    fn what_a_bcj2_folder_leaves_of_any_of_its_streams_is_told() {
+        const NO_STREAM: usize = 4;
+        const RANGE_CODED: usize = 3;
+        let calls_and_jumps = [0xe8, 0x10, 0, 0, 0, 0xe9, 0x20, 0, 0, 0, 0x41];
+        for repeated in [64, 20_000] {
+            let contents = calls_and_jumps.repeat(repeated);
+            let (left, used_up) = read_with_bytes_added_to_a_stream(&contents, NO_STREAM);
+            assert!(used_up);
+            assert_eq!(left[..RANGE_CODED], [0, 0, 0]);
+            assert!(left[RANGE_CODED] <= 1, "{left:?}");
+            for added_to in 0..RANGE_CODED {
+                let (_, used_up) = read_with_bytes_added_to_a_stream(&contents, added_to);
+                assert!(!used_up, "{added_to}");
+            }
+            let (left, _) = read_with_bytes_added_to_a_stream(&contents, RANGE_CODED);
+            assert!(left[RANGE_CODED] >= 8, "{left:?}");
+        }
     }
 
     #[test]
