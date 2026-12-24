@@ -85,7 +85,6 @@ enum PulledSoFar {
 
 struct FolderSoFar<'f> {
     kept: &'f FolderKept,
-    work: &'f WorkMeter,
     producing: Option<&'f dyn Production>,
 }
 
@@ -101,14 +100,14 @@ impl OutputSoFar for FolderSoFar<'_> {
             .is_none_or(|producing| producing.kept_whole().is_ok())
     }
 
-    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+    fn read_back(&self, offset: u64, into: &mut [u8], work: &WorkMeter) -> Result<(), InputError> {
         let kept_end = self.kept.end();
         let from_the_kept = usize::try_from(kept_end.saturating_sub(offset))
             .unwrap_or(usize::MAX)
             .min(into.len());
         let (earlier, later) = into.split_at_mut(from_the_kept);
         if !earlier.is_empty() {
-            self.kept.read(offset, earlier, self.work)?;
+            self.kept.read(offset, earlier, work)?;
         }
         if later.is_empty() {
             return Ok(());
@@ -389,7 +388,6 @@ impl<'o> FolderOnDemand<'o> {
         production: &mut dyn Production,
         target: u64,
     ) -> Result<(), ModuleError> {
-        let work = self.object.work();
         let mut fresh = Vec::new();
         loop {
             self.write_carried(production, target)?;
@@ -409,7 +407,6 @@ impl<'o> FolderOnDemand<'o> {
                 &mut fresh,
                 &FolderSoFar {
                     kept: &self.kept,
-                    work: &work,
                     producing: Some(&*production),
                 },
             )?;
@@ -423,7 +420,6 @@ impl<'o> FolderOnDemand<'o> {
     }
 
     fn pull_the_rest(&mut self, bytes: &mut FolderBytes<'o>) -> Result<(), ModuleError> {
-        let work = self.object.work();
         let mut fresh = Vec::new();
         while !self.decoding_ended() {
             fresh.clear();
@@ -431,7 +427,6 @@ impl<'o> FolderOnDemand<'o> {
                 &mut fresh,
                 &FolderSoFar {
                     kept: &self.kept,
-                    work: &work,
                     producing: None,
                 },
             )?;
@@ -612,11 +607,14 @@ mod tests {
     use debar_matching::WorkMeter;
     use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 
-    use super::{FolderOnDemand, FolderToDecode, Member, end_of_the_last};
-    use crate::byte_store::StoreInMemory;
+    use super::{FolderOnDemand, FolderSoFar, FolderToDecode, Member, end_of_the_last};
+    use crate::byte_store::{ProducedInMemory, Production as _, StoreInMemory};
     use crate::context::{ContextOfTheObject, ModuleContext};
+    use crate::folder_kept::FolderKept;
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::Room;
+    use crate::lzma_decoder::{EarlierOutput as _, EarlierRead};
+    use crate::lzma_history::OutputKept;
     use crate::object::Object;
     use crate::seven_zip::folder::MainCoder;
     use crate::seven_zip::folder_bytes::{FolderSource, PackedStream};
@@ -769,6 +767,35 @@ mod tests {
             folder.kept.end() > FIRST_FILE_BYTES,
             "bytes carried past the first file are kept for the later one"
         );
+    }
+
+    #[test]
+    fn history_read_back_from_a_folder_is_charged_for_each_stretch_it_crosses() {
+        let spent_reading_back = |stretch: usize| {
+            let mut kept = FolderKept::default();
+            for bytes in [b'A'; 1000].chunks(stretch) {
+                let mut production = Box::new(ProducedInMemory::default());
+                production.write(bytes).unwrap();
+                kept.extended_by(production.finished());
+            }
+            let work = WorkMeter::unlimited();
+            let kept_so_far = FolderSoFar {
+                kept: &kept,
+                producing: None,
+            };
+            let mut read = [0; 1000];
+            let earlier = OutputKept {
+                kept_so_far: &kept_so_far,
+                output_starts_at: 0,
+                work: &work,
+            }
+            .read(0, &mut read)
+            .unwrap();
+            assert!(matches!(earlier, EarlierRead::Read));
+            work.spent()
+        };
+        let (whole, in_pieces) = (spent_reading_back(1000), spent_reading_back(1));
+        assert!(in_pieces > whole + 3000, "{whole} then {in_pieces}");
     }
 
     #[test]
