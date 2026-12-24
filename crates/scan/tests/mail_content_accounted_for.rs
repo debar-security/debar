@@ -622,6 +622,14 @@ fn mailboxes_of_base64_with_lone_signs_of_padding() -> Vec<(&'static str, String
             Detected,
         ),
         (
+            "base64 that ends between the first separator and the next",
+            format!(
+                "{}\nQQ==\n\n{DATED}{HEAD}\nwords\n",
+                goes_on(FIRST_LINE_IN_BASE64)
+            ),
+            Detected,
+        ),
+        (
             "a sign of padding behind one letter of a group",
             goes_on(&format!("{FIRST_LINE_IN_BASE64}Q=\n=")),
             Detected,

@@ -1083,6 +1083,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/mail/content_left.rs",
+        name: "LONGEST_STRETCH_IN_BYTES",
+        basis: Basis::Security {
+            risk: "encoded mail text read past a mailbox separator is scanned in overlapping stretches of this length, so a shorter setting would leave less overlap and let content that lies across the end of a stretch go unmatched in a file reported clean",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/rtf/embedded_objects.rs",
         name: "LONGEST_CLASS_NAME",
         basis: Basis::Observed {
