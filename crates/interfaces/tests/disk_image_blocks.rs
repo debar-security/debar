@@ -398,13 +398,14 @@ fn cut_into_tables(disk: &[u8], sectors: &[usize]) -> DiskImage {
     let mut rest = disk;
     let mut partitions = Vec::new();
     for (name, count) in sectors.iter().enumerate() {
+        let starts_at = (disk.len() - rest.len()) / SECTOR;
         let (now, following) = rest.split_at(count * SECTOR);
         rest = following;
-        partitions.push(
-            Partition::named(&format!("table {name}"))
-                .followed_by(Holding::Zlib, *count, zlib(now))
-                .terminated(),
-        );
+        let mut partition = Partition::named(&format!("table {name}"))
+            .followed_by(Holding::Zlib, *count, zlib(now))
+            .terminated();
+        partition.first_sector = Some(u64::try_from(starts_at).unwrap());
+        partitions.push(partition);
     }
     DiskImage::of(partitions)
 }
@@ -414,13 +415,24 @@ fn names_a_volume(seen: &Scanned) -> bool {
 }
 
 #[test]
-fn a_volume_that_lies_across_the_tables_of_an_image_is_named_as_in_one_table() {
+fn a_volume_no_table_shows_whole_is_named_as_in_one_table() {
     let disk = hfs_plus_volume(16);
     for cut in [&[16][..], &[2, 14], &[1, 15], &[3, 13], &[1, 1, 14]] {
         let seen = whole(&cut_into_tables(&disk, cut));
         assert!(names_a_volume(&seen), "{cut:?}: {:?}", seen.named());
         assert_eq!(seen.named().len(), 1, "{cut:?}: {:?}", seen.named());
     }
+    for left_out in [1, 2] {
+        let seen = whole(&one_table_from(&disk, left_out));
+        assert!(names_a_volume(&seen), "{left_out}: {:?}", seen.named());
+        assert_eq!(seen.times_holding(&disk), 1, "{left_out}");
+    }
+}
+
+fn one_table_from(disk: &[u8], sector: usize) -> DiskImage {
+    let mut image = cut_into_tables(&disk[sector * SECTOR..], &[disk.len() / SECTOR - sector]);
+    image.partitions[0].first_sector = Some(u64::try_from(sector).unwrap());
+    image
 }
 
 fn master_boot_record(kind: u8, first: u32, sectors: u32) -> Vec<u8> {
@@ -432,82 +444,269 @@ fn master_boot_record(kind: u8, first: u32, sectors: u32) -> Vec<u8> {
     sector
 }
 
-fn apple_partition_map(first: u32, sectors: u32) -> Vec<u8> {
-    let mut disk = vec![0u8; 3 * SECTOR];
-    disk[..4].copy_from_slice(b"ER\x02\0");
-    for (at, first, sectors) in [(1, 1u32, 2u32), (2, first, sectors)] {
-        let entry = &mut disk[at * SECTOR..];
-        entry[..2].copy_from_slice(b"PM");
-        entry[4..8].copy_from_slice(&2u32.to_be_bytes());
-        entry[8..12].copy_from_slice(&first.to_be_bytes());
-        entry[12..16].copy_from_slice(&sectors.to_be_bytes());
+fn written_over(mut disk: Vec<u8>, parts: &[(usize, &[u8])]) -> Vec<u8> {
+    for (at, bytes) in parts {
+        disk.resize(disk.len().max(at + bytes.len()), 0);
+        disk[*at..at + bytes.len()].copy_from_slice(bytes);
     }
     disk
 }
 
-fn guid_partition_table(first: u64, sectors: u64) -> Vec<u8> {
-    let mut disk = master_boot_record(0xee, 1, 100);
-    disk.resize(3 * SECTOR, 0);
-    let header = &mut disk[SECTOR..];
-    header[..8].copy_from_slice(b"EFI PART");
-    header[72..80].copy_from_slice(&2u64.to_le_bytes());
-    header[80..84].copy_from_slice(&4u32.to_le_bytes());
-    header[84..88].copy_from_slice(&128u32.to_le_bytes());
-    let entry = &mut disk[2 * SECTOR..];
-    entry[..16].fill(7);
-    entry[32..40].copy_from_slice(&first.to_le_bytes());
-    entry[40..48].copy_from_slice(&(first + sectors - 1).to_le_bytes());
+fn apple_partition_entry(entries: u32, first: u32, blocks: u32) -> Vec<u8> {
+    let mut entry = b"PM\0\0".to_vec();
+    for field in [entries, first, blocks] {
+        entry.extend_from_slice(&field.to_be_bytes());
+    }
+    entry
+}
+
+fn apple_partition_map(block: usize, first: u32, blocks: u32) -> Vec<u8> {
+    let said = u16::try_from(block).unwrap().to_be_bytes();
+    written_over(
+        Vec::new(),
+        &[
+            (0, b"ER"),
+            (2, &said),
+            (block, &apple_partition_entry(2, 1, 2)),
+            (2 * block, &apple_partition_entry(2, first, blocks)),
+        ],
+    )
+}
+
+fn guid_header(entries_at: u64, entries: u32, entry_bytes: u32, other: u64) -> Vec<u8> {
+    written_over(
+        b"EFI PART".to_vec(),
+        &[
+            (32, &other.to_le_bytes()),
+            (72, &entries_at.to_le_bytes()),
+            (80, &entries.to_le_bytes()),
+            (84, &entry_bytes.to_le_bytes()),
+        ],
+    )
+}
+
+fn guid_entry(first: u64, sectors: u64) -> Vec<u8> {
+    written_over(
+        vec![7; 16],
+        &[
+            (32, &first.to_le_bytes()),
+            (40, &(first + sectors - 1).to_le_bytes()),
+        ],
+    )
+}
+
+fn guid_partition_table(sector: usize, first: u64, sectors: u64) -> Vec<u8> {
+    written_over(
+        master_boot_record(0xee, 1, 100),
+        &[
+            (sector, &guid_header(2, 4, 128, 0)),
+            (2 * sector, &guid_entry(first, sectors)),
+        ],
+    )
+}
+
+fn without_a_boot_record(mut disk: Vec<u8>) -> Vec<u8> {
+    disk[..SECTOR].fill(0);
     disk
 }
 
+const MAP_SECTORS: usize = 32;
+const MAPPED_SECTORS: usize = 16;
+
+fn mapped(map: Vec<u8>) -> Vec<u8> {
+    let mut disk = map;
+    let map_ends_at = disk
+        .len()
+        .next_multiple_of(SECTOR)
+        .max(MAP_SECTORS * SECTOR);
+    disk.resize(map_ends_at, 0);
+    [disk, text(1, MAPPED_SECTORS)].concat()
+}
+
+fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)> {
+    let guid_alone = |sector: usize| {
+        let sectors = u64::try_from(sector / SECTOR).unwrap();
+        without_a_boot_record(guid_partition_table(sector, 40 / sectors, 8 / sectors))
+    };
+    let behind_a_harmless_map = |block: usize| {
+        let sectors = u32::try_from(block / SECTOR).unwrap();
+        written_over(
+            apple_partition_map(block, 40 / sectors, 8 / sectors),
+            &[(SECTOR, &apple_partition_entry(1, 32, 16))],
+        )
+    };
+    vec![
+        ("boot record", master_boot_record(0xaf, 33, 8)),
+        (
+            "boot record of a longer partition",
+            master_boot_record(0xaf, 0, 40),
+        ),
+        ("extended partition", master_boot_record(0x05, 32, 16)),
+        ("guid", guid_partition_table(512, 33, 8)),
+        ("guid alone", guid_alone(512)),
+        ("guid of 1024", guid_alone(1024)),
+        ("guid of 2048", guid_alone(2048)),
+        ("guid of 4096", guid_alone(4096)),
+        (
+            "guid with entries further on",
+            written_over(
+                guid_partition_table(512, 32, 16),
+                &[
+                    (SECTOR, &guid_header(9, 3, 256, 0)),
+                    (9 * SECTOR + 512, &guid_entry(33, 8)),
+                ],
+            ),
+        ),
+        (
+            "guid whose last sector matters",
+            guid_partition_table(512, 31, 2),
+        ),
+        (
+            "guid that lists no kind",
+            written_over(guid_partition_table(512, 33, 8), &[(2 * SECTOR, &[0; 16])]),
+        ),
+        (
+            "guid whose other header lists more",
+            written_over(
+                guid_partition_table(512, 32, 16),
+                &[
+                    (SECTOR, &guid_header(2, 4, 128, 9)),
+                    (9 * SECTOR, &guid_header(10, 1, 128, 1)),
+                    (10 * SECTOR, &guid_entry(33, 8)),
+                ],
+            ),
+        ),
+        (
+            "guid of empty entries",
+            written_over(
+                guid_partition_table(512, 32, 16),
+                &[(SECTOR, &guid_header(2, u32::MAX, 0, 0))],
+            ),
+        ),
+        (
+            "guid that ends before it starts",
+            written_over(
+                guid_partition_table(512, 32, 16),
+                &[(2 * SECTOR + 40, &31u64.to_le_bytes())],
+            ),
+        ),
+        ("guid without its table", master_boot_record(0xee, 1, 47)),
+        ("apple", apple_partition_map(512, 33, 8)),
+        ("apple of 1024", apple_partition_map(1024, 17, 4)),
+        ("apple of 2048", apple_partition_map(2048, 9, 1)),
+        ("apple of 4096", apple_partition_map(4096, 5, 1)),
+        ("apple of 2048 behind another", behind_a_harmless_map(2048)),
+        ("apple of 4096 behind another", behind_a_harmless_map(4096)),
+        (
+            "apple of a block size nobody says",
+            written_over(apple_partition_map(2048, 9, 1), &[(2, &[2, 0])]),
+        ),
+        (
+            "apple whose later entry counts more",
+            written_over(
+                apple_partition_map(512, 32, 16),
+                &[
+                    (2 * SECTOR, &apple_partition_entry(3, 32, 16)),
+                    (3 * SECTOR, &apple_partition_entry(3, 33, 8)),
+                ],
+            ),
+        ),
+        (
+            "data disc",
+            written_over(Vec::new(), &[(64 * SECTOR + 1, b"CD001")]),
+        ),
+        (
+            "universal disc",
+            written_over(Vec::new(), &[(64 * SECTOR + 1, b"BEA01")]),
+        ),
+    ]
+}
+
 #[test]
-fn a_partition_that_starts_inside_a_table_brings_the_whole_disk() {
-    for (what, map) in [
-        ("boot record", master_boot_record(0xaf, 5, 8)),
-        ("extended partition", master_boot_record(0x05, 4, 9)),
-        ("apple", apple_partition_map(5, 8)),
-        ("guid", guid_partition_table(5, 8)),
-        ("guid without a boot record", {
-            let mut disk = guid_partition_table(5, 8);
-            disk[..SECTOR].fill(0);
-            disk
-        }),
-        ("guid of empty entries", {
-            let mut disk = guid_partition_table(4, 9);
-            disk[SECTOR + 80..SECTOR + 84].fill(0xff);
-            disk[SECTOR + 84..SECTOR + 88].fill(0);
-            disk
-        }),
-        ("guid without its table", master_boot_record(0xee, 1, 12)),
-    ] {
-        let mut disk = map;
-        disk.resize(4 * SECTOR, 0);
-        disk.extend_from_slice(&text(1, 9));
-        let seen = whole(&cut_into_tables(&disk, &[4, 9]));
+fn a_partition_no_table_starts_with_brings_the_whole_disk() {
+    for (what, map) in disks_with_a_partition_no_table_starts_with() {
+        let disk = mapped(map);
+        let cut = [1, 1, MAP_SECTORS - 2, disk.len() / SECTOR - MAP_SECTORS];
+        let mut image = cut_into_tables(&disk, &cut);
+        image.partitions.reverse();
+        let seen = whole(&image);
         assert_eq!(seen.times_holding(&disk), 1, "{what}: {:?}", seen.named());
     }
 }
 
 #[test]
-fn a_disk_whose_partitions_are_its_tables_is_not_handed_on_again() {
+fn zeros_that_only_the_trailer_counts_end_the_disk() {
+    let zeros = 8;
+    let mut disk = mapped(master_boot_record(0xaf, 32, 24));
+    let listed = disk.len() / SECTOR;
+    let mut image = cut_into_tables(&disk, &[32, listed - 32]);
+    image.sectors_of_the_disk = u64::try_from(listed + zeros).unwrap();
+    disk.resize(disk.len() + zeros * SECTOR, 0);
+    let seen = whole(&image);
+    assert_eq!(seen.times_holding(&disk), 1, "{:?}", seen.named());
+    image.sectors_of_the_disk = u64::MAX;
+    assert_ne!(whole(&image).named(), Vec::<String>::new());
+    let mut image = cut_into_tables(&text(1, 8), &[8]);
+    image.sectors_of_the_disk = 9;
+    let seen = whole(&image);
+    assert!(is_clean(&seen), "{:?}", seen.named());
+    assert_eq!(seen.objects.len(), 2);
+}
+
+#[test]
+fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
     for (what, map) in [
-        ("boot record", master_boot_record(0xaf, 4, 9)),
-        ("apple", apple_partition_map(4, 9)),
-        ("guid", guid_partition_table(4, 9)),
+        ("nothing", Vec::new()),
+        ("boot record", master_boot_record(0xaf, 32, 16)),
+        (
+            "boot record of a partition past the end",
+            master_boot_record(0xaf, 32, 99),
+        ),
+        ("guid", guid_partition_table(512, 32, 16)),
+        ("guid of 4096", guid_partition_table(4096, 4, 2)),
+        (
+            "guid of a partition outside the disk",
+            guid_partition_table(512, 99, 16),
+        ),
+        (
+            "guid of a table outside the disk",
+            written_over(
+                guid_partition_table(512, 32, 16),
+                &[(SECTOR, &guid_header(99, u32::MAX, 128, 0))],
+            ),
+        ),
+        ("apple", apple_partition_map(512, 32, 16)),
+        ("apple of 2048", apple_partition_map(2048, 8, 4)),
     ] {
-        let mut disk = map;
-        let map_ends_at = disk.len() / SECTOR;
-        disk.resize(4 * SECTOR, 0);
-        disk.extend_from_slice(&text(1, 9));
-        let cut: &[usize] = if what == "apple" {
-            &[1, 2, 1, 9]
-        } else {
-            &[map_ends_at, 4 - map_ends_at, 9]
-        };
-        let seen = whole(&cut_into_tables(&disk, cut));
-        assert_eq!(seen.times_holding(&text(1, 9)), 1, "{what}");
+        let disk = mapped(map);
+        let whole_disk = whole(&cut_into_tables(&disk, &[disk.len() / SECTOR]));
+        assert_eq!(whole_disk.times_holding(&disk), 1, "{what} in one table");
+        assert!(is_clean(&whole_disk), "{what}: {:?}", whole_disk.named());
+        let block = if what.ends_with("2048") { 4 } else { 1 };
+        let cut = [block, 2 * block, MAP_SECTORS - 3 * block, MAPPED_SECTORS];
+        let mut image = cut_into_tables(&disk, &cut);
+        image.partitions.rotate_left(2);
+        let seen = whole(&image);
+        assert_eq!(seen.times_holding(&disk), 0, "{what}: {:?}", seen.named());
+        assert_eq!(seen.times_holding(&text(1, MAPPED_SECTORS)), 1, "{what}");
         assert!(is_clean(&seen), "{what}: {:?}", seen.named());
     }
+}
+
+#[test]
+fn a_partition_of_nothing_but_zeros_is_shown_by_its_table() {
+    let disk = [
+        written_over(master_boot_record(0xaf, 32, 8), &[(32 * SECTOR - 1, &[1])]),
+        vec![0; 8 * SECTOR],
+        text(1, 8),
+    ]
+    .concat();
+    let mut image = cut_into_tables(&disk, &[32, 8, 8]);
+    image.partitions[1].runs[0].holding = Holding::Zeros;
+    image.partitions[1].runs[0].packed.clear();
+    let seen = whole(&image);
+    assert_eq!(seen.times_holding(&disk), 0, "{:?}", seen.named());
+    assert!(is_clean(&seen), "{:?}", seen.named());
 }
 
 #[test]
@@ -548,4 +747,9 @@ fn bytes_behind_the_blocks_of_a_table_are_scanned_with_it() {
     let seen = scanned(&file);
     assert_eq!(seen.times_holding(behind), 1, "{:?}", seen.named());
     assert_ne!(seen.times_holding(&text(1, 4)), 0);
+    let mut in_a_fork = image;
+    in_a_fork.in_a_resource_fork_too = true;
+    in_a_fork.resources_of_the_fork = vec![("blkx".to_owned(), longer)];
+    let seen = whole(&in_a_fork);
+    assert_eq!(seen.times_holding(behind), 1, "{:?}", seen.named());
 }

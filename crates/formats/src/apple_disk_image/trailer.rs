@@ -10,6 +10,7 @@ const RESOURCE_FORK_AT: usize = 40;
 const SEGMENT_COUNT_AT: usize = 60;
 const PROPERTY_LIST_AT: usize = 216;
 const CHECKSUM_OF_TABLES_AT: usize = 352;
+const SECTORS_OF_THE_DISK_AT: usize = 492;
 const CRC32: u32 = 2;
 const BITS_OF_A_CRC32: u32 = 32;
 const LONGEST_PROPERTY_LIST: u64 = 0x7fff_ffff;
@@ -20,6 +21,7 @@ pub struct Trailer {
     pub resource_fork: ObjectWindow,
     pub property_list: ObjectWindow,
     pub segments: u32,
+    pub sectors_of_the_disk: u64,
     pub checksum_of_tables: Option<u32>,
 }
 
@@ -39,6 +41,7 @@ impl Trailer {
             resource_fork: window_at(&bytes, RESOURCE_FORK_AT),
             property_list: window_at(&bytes, PROPERTY_LIST_AT),
             segments: big_endian_u32(&bytes, SEGMENT_COUNT_AT),
+            sectors_of_the_disk: big_endian_u64(&bytes, SECTORS_OF_THE_DISK_AT),
             checksum_of_tables: crc32_at(&bytes, CHECKSUM_OF_TABLES_AT),
         }))
     }

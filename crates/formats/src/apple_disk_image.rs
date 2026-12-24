@@ -88,6 +88,7 @@ impl FormatModule for AppleDiskImages {
             image: object,
             data_fork_starts_at: 0,
             list_starts_at: 0,
+            sectors_of_the_disk: 0,
             the_walk_of_the_reference_ended: false,
             a_table_was_read: false,
             tables_in_the_list: ChargedList::within(context.regenerated_reading()),
@@ -127,6 +128,7 @@ struct DiskImage<'o> {
     image: Object<'o>,
     data_fork_starts_at: u64,
     list_starts_at: u64,
+    sectors_of_the_disk: u64,
     the_walk_of_the_reference_ended: bool,
     a_table_was_read: bool,
     tables_in_the_list: ChargedList<[u8; 32]>,
@@ -282,7 +284,10 @@ impl<'o> DiskImage<'o> {
         };
         let image = self.image.clone().read_again_and_metered_by(beyond.work());
         let memory = context.regenerated_reading().clone();
-        match self.disk.seen_whole(&image, &memory) {
+        match self
+            .disk
+            .seen_whole(self.sectors_of_the_disk, &image, &memory)
+        {
             Ok(DiskSeen::ShownByItsTables) => Ok(()),
             Ok(DiskSeen::MoreThanItsTables(disk)) => {
                 let owed = context.content_owed();
@@ -326,6 +331,7 @@ impl<'o> DiskImage<'o> {
             context.reached_beyond_the_reference(Limit::MissingVolume);
         }
         self.data_fork_starts_at = trailer.data_fork.offset;
+        self.sectors_of_the_disk = trailer.sectors_of_the_disk;
         let resource_fork = trailer.resource_fork_within();
         let Some(window) = trailer.property_list_within(&self.image) else {
             if trailer.property_list.length > 0 || trailer.resource_fork.length == 0 {

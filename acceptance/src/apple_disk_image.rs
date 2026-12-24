@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 pub const SECTOR: usize = 512;
+const SECTORS_OF_THE_DISK: Range<usize> = 492..500;
 pub const TRAILER_BYTES: usize = 512;
 const TABLE_HEADER_BYTES: usize = 204;
 const TABLE_CHECKSUM_AT: usize = 64;
@@ -119,6 +120,7 @@ pub struct DiskImage {
     pub before_the_list: Vec<u8>,
     pub without_a_property_list: bool,
     pub segments: u32,
+    pub sectors_of_the_disk: u64,
 }
 
 impl DiskImage {
@@ -199,13 +201,17 @@ pub fn apple_disk_image(image: &DiskImage) -> Written {
             sums.extend_from_slice(&checksum?.to_be_bytes());
             Some(sums)
         });
-    bytes.extend_from_slice(&trailer(
+    let mut trailer = trailer(
         checksums.as_deref(),
         image.data_fork_starts_at..data_fork,
         &property_list,
         &resource_fork,
         image.segments,
-    ));
+    );
+    if let Some(field) = trailer.get_mut(SECTORS_OF_THE_DISK) {
+        field.copy_from_slice(&image.sectors_of_the_disk.to_be_bytes());
+    }
+    bytes.extend_from_slice(&trailer);
     Written {
         bytes,
         property_list,
