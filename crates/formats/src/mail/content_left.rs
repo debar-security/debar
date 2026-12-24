@@ -39,8 +39,7 @@ pub struct ContentLeft {
 pub struct Irregular {
     not_kept_as_written: bool,
     base64: Padding,
-    malformed_escape: bool,
-    blanks_at_a_line_end: bool,
+    quoted_printable_differs: bool,
     cut_line: bool,
     soft_break: SoftBreak,
 }
@@ -76,7 +75,8 @@ impl Irregular {
         if text.is_empty() {
             return;
         }
-        self.blanks_at_a_line_end |= text.last().is_some_and(u8::is_ascii_whitespace);
+        self.quoted_printable_differs |=
+            text.last().is_some_and(u8::is_ascii_whitespace) || holds_a_malformed_escape(text);
         for run in text.split_inclusive(|byte| *byte == b'=') {
             let more_data = run.iter().any(u8::is_ascii_alphanumeric);
             self.base64 = match self.base64 {
@@ -85,7 +85,6 @@ impl Irregular {
                 unchanged => unchanged,
             };
         }
-        self.malformed_escape |= holds_a_malformed_escape(text);
     }
 
     pub const fn the_line_end_goes_on(&mut self) {
@@ -110,8 +109,7 @@ impl Irregular {
             }
             Reading::QuotedPrintable => {
                 self.not_kept_as_written
-                    || self.malformed_escape
-                    || self.blanks_at_a_line_end
+                    || self.quoted_printable_differs
                     || self.cut_line
                     || matches!(self.soft_break, SoftBreak::BeforeTwoLineEnds)
             }

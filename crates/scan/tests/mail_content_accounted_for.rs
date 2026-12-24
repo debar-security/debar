@@ -490,6 +490,22 @@ Content-Transfer-Encoding: base64\n\n{}",
             Named,
         ),
         (
+            "a text whose first line starts like a separator",
+            "From my experience of mail\nwe went on\n\nand on\n".to_owned(),
+            Clean,
+        ),
+        (
+            "a body whose first line starts like a separator",
+            in_one_part("base64", "RnJvbSBteSBleHBlcmllbmNlCndlIHdlbnQgb24K"),
+            Clean,
+        ),
+    ]
+}
+
+fn mailboxes_read_as_one_message_too() -> Vec<(&'static str, String, Found)> {
+    use Found::{Clean, Detected};
+    vec![
+        (
             "a quoted-printable message that goes on past a separator",
             format!(
                 "{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
@@ -551,16 +567,6 @@ Content-Transfer-Encoding: base64\n\n{}",
                 "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\n\
 {DATED}{HEAD}\nwords\n"
             ),
-            Clean,
-        ),
-        (
-            "a text whose first line starts like a separator",
-            "From my experience of mail\nwe went on\n\nand on\n".to_owned(),
-            Clean,
-        ),
-        (
-            "a body whose first line starts like a separator",
-            in_one_part("base64", "RnJvbSBteSBleHBlcmllbmNlCndlIHdlbnQgb24K"),
             Clean,
         ),
     ]
@@ -1263,22 +1269,23 @@ fn no_object_holds_what_two_parts_between_undeclared_delimiters_decode_to() {
 }
 
 fn letters_decoded(text: &str) -> Vec<u8> {
-    let sixes: Vec<u8> = text
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let sixes: Vec<u32> = text
         .bytes()
-        .filter_map(|byte| match byte {
-            b'A'..=b'Z' => Some(byte - b'A'),
-            b'a'..=b'z' => Some(byte - b'a' + 26),
-            b'0'..=b'9' => Some(byte - b'0' + 52),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        })
+        .filter_map(|byte| LETTERS.iter().position(|letter| *letter == byte))
+        .map(|six| u32::try_from(six).unwrap())
         .collect();
     sixes
         .as_chunks::<4>()
         .0
         .iter()
-        .flat_map(|&[a, b, c, d]| [a << 2 | b >> 4, b << 4 | c >> 2, c << 6 | d])
+        .flat_map(|group| {
+            let [_, first, second, third] = group
+                .iter()
+                .fold(0, |all, six| all << 6 | six)
+                .to_be_bytes();
+            [first, second, third]
+        })
         .collect()
 }
 
@@ -1519,6 +1526,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
         headers_readers_disagree_on(),
         structure_readers_disagree_on(),
         mailbox_lines_readers_disagree_on(),
+        mailboxes_read_as_one_message_too(),
         encoded_content_readers_disagree_on(),
         uuencoded_content_readers_disagree_on(),
     ]

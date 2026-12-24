@@ -203,6 +203,16 @@ fn hostile_messages() -> Vec<Hostile> {
             "",
             &format!("Content-Type: multipart/x{many_boundaries}\n"),
         ),
+        hostile(
+            "parts between delimiters no header states",
+            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+            "--q\nContent-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+        ),
+        hostile(
+            "sections one inside another between delimiters no header states",
+            "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nQUJD\n",
+            "--q\nContent-Type: multipart/mixed; boundary=z\nContent-Transfer-Encoding: base64\n\nQUJD\n--y\n",
+        ),
         hostile("empty lines", TEXT, "\n"),
         hostile(
             "text before any delimiter",
@@ -219,8 +229,29 @@ fn hostile_messages() -> Vec<Hostile> {
     ]
 }
 
-fn hostile_mailboxes() -> [Hostile; 3] {
-    [
+fn hostile_mailboxes() -> Vec<Hostile> {
+    let separated = |encoding: &str| {
+        format!(
+            "From a Sat Jan  3 01:05:34 2026\nFrom: a\nContent-Transfer-Encoding: {encoding}\n\n\
+QUJD\n\nFrom a Sat Jan  3 01:05:34 2026\n{TEXT}"
+        )
+    };
+    vec![
+        Hostile {
+            repeats: "lines behind an encoded message of a mailbox",
+            start: separated("base64"),
+            repeated: "QUJDREVGR0hJ\n".to_owned(),
+        },
+        Hostile {
+            repeats: "blanks at line ends behind an encoded message of a mailbox",
+            start: separated("quoted-printable"),
+            repeated: "a=41 \n".to_owned(),
+        },
+        Hostile {
+            repeats: "messages behind an encoded message of a mailbox",
+            start: separated("x-unknown"),
+            repeated: "From a Sat Jan  3 01:05:34 2026\nFrom: a\n\nbegin=20644 a\n\n".to_owned(),
+        },
         Hostile {
             repeats: "messages of a mailbox",
             start: String::new(),
