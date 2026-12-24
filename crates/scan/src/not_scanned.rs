@@ -266,6 +266,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
+        Fact::Unsupported(Unsupported::Volume(volume)) => Some(volume_left_unopened(volume)),
         Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))

@@ -20,6 +20,7 @@ const PATTERNS: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_INSTRUCTIONS_A_UNIT_COSTS: u64 = 2 * INSTRUCTIONS_A_UNIT_STANDS_FOR;
 const LEAST_INSTRUCTIONS_A_UNIT_COSTS: u64 = 10;
+const LEAST_INSTRUCTIONS_WHERE_MOST_OBJECTS_ARE_SMALL: u64 = 5;
 const LEAST_INSTRUCTIONS_WHERE_LONG_COPIES_COUNT_AS_ONE: u64 = 3;
 const MEASURED_AT_ONCE: usize = 4;
 
@@ -41,6 +42,13 @@ impl Shape {
             size,
             least: LEAST_INSTRUCTIONS_A_UNIT_COSTS,
             of_size: Box::new(of_size),
+        }
+    }
+
+    pub fn mostly_small_objects(self) -> Self {
+        Self {
+            least: LEAST_INSTRUCTIONS_WHERE_MOST_OBJECTS_ARE_SMALL,
+            ..self
         }
     }
 

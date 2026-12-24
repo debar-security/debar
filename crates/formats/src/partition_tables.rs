@@ -16,7 +16,8 @@ use debar_platform::input::InputError;
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
-use crate::context::{EverythingInTheObject, ModuleContext};
+use crate::context::{ContentBeingScanned, EverythingInTheObject, ModuleContext};
+use crate::file_system_volume::volume_told_by_its_boot_sector;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
     ModuleOutput, ObjectWindow, OpenedByAMarkAlone, PartSource, Stage, nothing_left_unopened,
@@ -28,7 +29,7 @@ use crate::partition_tables::boot_record::{
 };
 use crate::partition_tables::boot_record_walk::BootRecordWalk;
 use crate::partition_tables::disk_opened::{DiskOpened, Reads};
-use crate::partition_tables::everything_listed::holds_a_partition_table;
+use crate::partition_tables::everything_listed::{TablesToRead, holds_a_partition_table};
 use crate::partition_tables::guid_header::is_marked_at;
 use crate::partition_tables::guid_table_walk::GuidTableWalk;
 use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
@@ -121,7 +122,7 @@ impl Disks {
 }
 
 fn is_still_to_be_read_in_full(context: &ModuleContext) -> bool {
-    context.everything_in_the_object() == EverythingInTheObject::IsNotReadYet
+    context.everything_in_the_object() != EverythingInTheObject::IsRead
 }
 
 impl FormatModule for DisksWithPartitionTables {
@@ -153,20 +154,33 @@ impl FormatModule for DisksWithPartitionTables {
         disk: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if !self.disks.are_opened_here(&disk, context)? {
+        let was_opened_already = context.content_being_scanned() == ContentBeingScanned::Extra
+            && !is_still_to_be_read_in_full(context);
+        if was_opened_already || !self.disks.are_opened_here(&disk, context)? {
             return Ok(Box::new(NothingToRead));
         }
         let walk = self.disks.walk_as_the_reference_reads(&disk)?;
-        let reads = if context.content_the_reference_passes_over_is_scanned()
-            && is_still_to_be_read_in_full(context)
-            && holds_a_partition_table(&disk)?
-        {
+        let is_read_in_full = context.content_the_reference_passes_over_is_scanned()
+            && is_still_to_be_read_in_full(context);
+        let tables = if context.everything_in_the_object() == EverythingInTheObject::IsNotReadYet {
+            TablesToRead::OnTheWholeDisk
+        } else {
+            TablesToRead::AtItsEnd
+        };
+        let volume = if is_read_in_full {
+            volume_told_by_its_boot_sector(&disk)?
+        } else {
+            None
+        };
+        let reads = if is_read_in_full && holds_a_partition_table(&disk, tables)? {
             context.read_everything_in_the_object();
-            Reads::Everything
+            Reads::Everything(tables)
         } else {
             Reads::OnlyAsTheReferenceDoes
         };
-        Ok(Box::new(DiskOpened::read(disk, walk, reads, context)))
+        Ok(Box::new(DiskOpened::read(
+            disk, walk, volume, reads, context,
+        )))
     }
 
     fn header_check(

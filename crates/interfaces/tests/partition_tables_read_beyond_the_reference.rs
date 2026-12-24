@@ -100,9 +100,9 @@ fn a_boot_record_is_read_in_full_as_each_of_its_entries_says() {
             &[30..50, 34..36, 0..1, 1..30, 50..64],
         ),
         (
-            "an entry from the first sector on is read in small sectors only",
+            "an entry from the first sector on says nothing of the size of a sector",
             &[slot(0x83, 8, 4), slot(0x83, 0, 1)],
-            &[0..1, 8..12, 0..1, 1..8, 12..64],
+            &[0..1, 8..12, 0..1, 0..2, 0..4, 16..24, 32..48, 1..8, 12..64],
         ),
     ];
     for (case, slots, listed) in cases {
@@ -133,7 +133,17 @@ fn a_link_counted_from_the_start_of_the_disk_is_followed() {
     assert_objects(
         &seen,
         &disk,
-        &[0..1, 11..13, 21..23, 1..10, 10..11, 13..20, 20..21, 23..64],
+        &[
+            0..1,
+            11..13,
+            21..23,
+            22..26,
+            1..10,
+            10..11,
+            13..20,
+            20..21,
+            23..64,
+        ],
         "absolute link",
     );
     assert_eq!(seen.named(), NOBODY);
@@ -395,4 +405,250 @@ fn a_comparison_report_names_no_partition_it_left_as_the_reference_does() {
     let seen = BOOT_RECORDS.compared(&disk);
     assert_eq!(seen.named(), Vec::<String>::new());
     assert_eq!(seen.objects.len(), 2);
+}
+
+#[test]
+fn an_unknown_status_is_passed_over_only_where_the_partition_lies_on_the_disk() {
+    let odd = |first, sectors| Slot {
+        status: 3,
+        ..slot(0x83, first, sectors)
+    };
+    for (case, slots, listed) in [
+        ("on the disk", odd(40, 2), &[40..42, 1..40, 42..64][..]),
+        ("beyond its end", odd(14, 65_535), &[]),
+    ] {
+        let disk = record_on_a_disk(&[NOTHING, NOTHING, NOTHING, slots], &[]);
+        let seen = BOOT_RECORDS.scanned(&disk);
+        assert_each_is_an_object(&seen, &disk, listed, case);
+        assert_eq!(seen.objects.is_empty(), listed.is_empty(), "{case}");
+        assert_eq!(seen.named(), NOBODY, "{case}");
+    }
+}
+
+#[test]
+fn the_table_of_a_disk_is_not_read_again_in_a_partition_that_starts_with_it() {
+    let disk = record_on_a_disk(
+        &[
+            slot(0x83, 0, 40),
+            slot(0x83, 50, 2),
+            REFUSING_THE_BOOT_RECORD,
+        ],
+        &[],
+    );
+    let seen = BOOT_RECORDS.scanned(&disk);
+    assert_objects(
+        &seen,
+        &disk,
+        &[0..40, 50..52, 40..50, 52..64],
+        "from the first sector",
+    );
+    assert_eq!(seen.named(), NOBODY);
+}
+
+#[test]
+fn a_partition_is_read_in_larger_sectors_whatever_the_unused_entries_say() {
+    let used = slot(0x83, 2, 2);
+    let in_large_sectors = 16..32;
+    for (case, other) in [
+        ("an entry of no kind outside the disk", slot(0, 9_000, 4)),
+        ("an entry from the first sector on", slot(0x83, 0, 4)),
+        ("an entry of no kind on the disk", slot(0, 9, 4)),
+        ("a last partition cut short", slot(0x83, 5, 4)),
+    ] {
+        let disk = record_on_a_disk(&[used, other], &[]);
+        let seen = BOOT_RECORDS.scanned(&disk);
+        assert_each_is_an_object(&seen, &disk, std::slice::from_ref(&in_large_sectors), case);
+    }
+}
+
+#[test]
+fn a_disk_its_partitions_fill_is_read_in_small_sectors_only() {
+    let disk = record_on_a_disk(
+        &[
+            slot(0x83, 2, 6),
+            slot(0x83, 8, 56),
+            REFUSING_THE_BOOT_RECORD,
+        ],
+        &[],
+    );
+    let seen = BOOT_RECORDS.scanned(&disk);
+    assert_objects(&seen, &disk, &[2..8, 8..64, 0..1, 1..2], "a full disk");
+}
+
+#[test]
+fn an_entry_that_stands_for_a_guid_table_is_read_where_it_says_something_else_too() {
+    for (case, holds) in [("protective", PROTECTIVE), ("hybrid", 0xed)] {
+        let mut whole = GuidDisk::of(512, 80, &[(34, 36)]);
+        whole.boot_record = boot_record(b"", &[slot(holds, 40, 2)]);
+        let filled = numbered(80, &[]);
+        let disk = whole.written(&[(40, &filled[40 * SECTOR..42 * SECTOR])]);
+        let seen = GUID_TABLES.scanned(&disk);
+        assert_each_is_an_object(&seen, &disk, std::slice::from_ref(&(40..42)), case);
+        assert_eq!(seen.named(), NOBODY, "{case}");
+    }
+}
+
+#[test]
+fn a_second_guid_header_alone_opens_a_disk_with_bytes_behind_its_last_sector() {
+    const ANY: OneFormat = OneFormat {
+        modules: &[&MASTER_BOOT_RECORDS],
+        for_any_kind: &[&DISKS_OF_ANY_KIND],
+        typed_by: (0, b"MARK"),
+    };
+    for sector_size in [512, 4096] {
+        let filled = numbered(64, &[]);
+        let mut whole = GuidDisk::of(sector_size, 80, &[(34, 36)]);
+        whole.boot_record = vec![0; SECTOR];
+        let mut disk = whole.written(&[(34, &filled[..sector_size])]);
+        disk[sector_size..2 * sector_size].fill(0);
+        write_at(&mut disk, 0, b"MARK");
+        disk.extend([7; 100]);
+        let seen = ANY.scanned(&disk);
+        let partition = &disk[34 * sector_size..37 * sector_size];
+        assert!(
+            seen.objects.iter().any(|object| object == partition),
+            "{sector_size}"
+        );
+    }
+}
+
+#[test]
+fn content_before_the_entries_of_an_unmarked_chained_record_is_named() {
+    for at in [0, 200, 445] {
+        let mut record = [0u8; SECTOR];
+        record[at] = b'x';
+        let disk = record_on_a_disk(&[slot(0x05, 10, 40)], &[(10, &record)]);
+        assert_eq!(BOOT_RECORDS.scanned(&disk).named(), [DAMAGED], "{at}");
+    }
+}
+
+#[test]
+fn a_volume_that_starts_with_a_boot_record_is_named_whatever_the_file_is_typed_as() {
+    const TYPED_AS_ANOTHER_KIND: OneFormat = OneFormat {
+        modules: &[&GUID_PARTITION_TABLES],
+        for_any_kind: &[&DISKS_OF_ANY_KIND],
+        typed_by: (0, b"G"),
+    };
+    for (at, mark, volume) in [
+        (3, b"EXFAT   ", "exfat-volume"),
+        (3, b"NTFS    ", "ntfs-volume"),
+        (54, b"FAT16   ", "fat-volume"),
+        (82, b"FAT32   ", "fat-volume"),
+    ] {
+        let mut disk = record_on_a_disk(&[slot(0x83, 40, 2), REFUSING_THE_BOOT_RECORD], &[]);
+        write_at(&mut disk, 0, b"G");
+        write_at(&mut disk, at, mark);
+        let named = [format!("Content({volume:?})")];
+        assert_eq!(TYPED_AS_ANOTHER_KIND.scanned(&disk).named(), named);
+        assert_eq!(TYPED_AS_ANOTHER_KIND.compared(&disk).named(), NOBODY);
+    }
+}
+
+fn nested_disks(levels: usize) -> Vec<u8> {
+    let mut disk = numbered(4, &[]);
+    for _ in 0..levels {
+        let sectors = disk.len() / SECTOR;
+        let table = boot_record(b"", &[slot(0x83, 2, u32::try_from(sectors).unwrap())]);
+        disk = numbered(sectors + 4, &[(0, &table), (2, &disk)]);
+    }
+    disk
+}
+
+#[test]
+fn a_disk_in_a_partition_is_opened_once() {
+    let opened = |levels| BOOT_RECORDS.scanned(&nested_disks(levels)).finished;
+    let for_a_level = opened(3) - opened(2);
+    assert_eq!(opened(8) - opened(7), for_a_level);
+}
+
+#[test]
+fn a_range_that_stands_for_a_guid_table_ends_where_the_table_starts() {
+    let mut whole = GuidDisk::of(512, 80, &[(34, 36)]);
+    whole.boot_record = boot_record(b"", &[slot(PROTECTIVE, 1, 33), slot(PROTECTIVE, 40, 40)]);
+    let filled = numbered(80, &[]);
+    let disk = whole.written(&[(38, &filled[38 * SECTOR..46 * SECTOR])]);
+    let seen = GUID_TABLES.scanned(&disk);
+    assert_each_is_an_object(
+        &seen,
+        &disk,
+        std::slice::from_ref(&(40..47)),
+        "before the second table",
+    );
+    assert_eq!(seen.named(), NOBODY);
+}
+
+#[test]
+fn a_partition_cut_short_in_larger_sectors_ends_where_a_guid_table_starts() {
+    for sectors in [5, 7] {
+        let mut whole = GuidDisk::of(512, 80, &[(34, 36)]);
+        whole.boot_record = boot_record(b"", &[slot(0x83, 5, sectors), slot(PROTECTIVE, 1, 79)]);
+        let filled = numbered(80, &[]);
+        let disk = whole.written(&[(36, &filled[36 * SECTOR..46 * SECTOR])]);
+        let seen = GUID_TABLES.scanned(&disk);
+        assert_each_is_an_object(
+            &seen,
+            &disk,
+            std::slice::from_ref(&(40..47)),
+            "read in the largest sectors",
+        );
+        assert_eq!(seen.named(), NOBODY);
+    }
+}
+
+#[test]
+fn a_second_guid_table_at_the_end_of_a_partition_that_starts_with_the_disk_is_read() {
+    let filled = numbered(100, &[]);
+    let inner = GuidDisk::of(512, 80, &[(40, 41)]).written(&[(40, &filled[..2 * SECTOR])]);
+    let table = boot_record(
+        b"",
+        &[
+            slot(0x83, 0, 80),
+            slot(0x83, 90, 2),
+            REFUSING_THE_BOOT_RECORD,
+        ],
+    );
+    let mut disk = [inner, filled[80 * SECTOR..].to_vec()].concat();
+    write_at(&mut disk, 0, &table);
+    disk[SECTOR..2 * SECTOR].fill(0);
+    let table_starts_at = 47 * SECTOR;
+    let with_a_partition = BOOT_RECORDS.scanned(&disk).finished;
+    disk[table_starts_at..table_starts_at + 128].fill(0);
+    assert!(BOOT_RECORDS.scanned(&disk).finished < with_a_partition);
+}
+
+#[test]
+fn a_gap_whose_bytes_change_only_between_two_pieces_read_is_scanned() {
+    let table = boot_record(b"", &[slot(0x83, 40, 2), REFUSING_THE_BOOT_RECORD]);
+    let mut disk = vec![b'a'; 64 * SECTOR];
+    disk[SECTOR + 4096..40 * SECTOR].fill(b'b');
+    write_at(&mut disk, 0, &table);
+    write_at(&mut disk, 40 * SECTOR, b"partition");
+    let seen = BOOT_RECORDS.scanned(&disk);
+    assert_objects(&seen, &disk, &[40..42, 0..1, 1..40], "a gap of two values");
+}
+
+#[test]
+fn a_chain_that_turns_back_is_named_and_read_once() {
+    let record = |to| boot_record(b"", &[slot(0x83, 1, 2), slot(0x05, to, 4)]);
+    let (first, second, third) = (record(10), record(20), record(10));
+    let disk = record_on_a_disk(
+        &[slot(0x05, 10, 50), REFUSING_THE_BOOT_RECORD],
+        &[(10, &first), (20, &second), (30, &third)],
+    );
+    let seen = BOOT_RECORDS.scanned(&disk);
+    for sectors in [11..13, 21..23, 31..33] {
+        assert_eq!(seen.times_holding(&sectors_of(&disk, sectors)), 1);
+    }
+    assert_eq!(seen.named(), [DAMAGED]);
+}
+
+#[test]
+fn an_entry_behind_the_count_of_an_apple_map_is_read() {
+    let ranges = [hfs_range(8, 2), hfs_range(12, 3)];
+    let mut disk = filled_behind_the_map(apple_disk(512, 64, &ranges, &[]), 4);
+    for entry in 1..=3 {
+        write_at(&mut disk, entry * SECTOR + 4, &2u32.to_be_bytes());
+    }
+    let seen = APPLE_MAPS.scanned(&disk);
+    assert_each_is_an_object(&seen, &disk, &[8..10, 12..15], "behind the count");
 }

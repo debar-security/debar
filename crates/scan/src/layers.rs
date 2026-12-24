@@ -117,6 +117,7 @@ pub(crate) struct FoundChild<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
+    pub(crate) everything_in_it: EverythingInTheObject,
 }
 
 impl<'o> Layer<'o> {

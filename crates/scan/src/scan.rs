@@ -1,14 +1,14 @@
 use debar_formats::{
     Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
-    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError,
-    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
-    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
-    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
-    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, links_in,
-    program_executable_facts, recognised_picture, run_program_charged,
+    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld,
+    EverythingInTheObject, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
+    LinksInMail, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes,
+    PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds,
+    ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
+    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    links_in, program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -632,6 +632,7 @@ struct WaitingObject<'o> {
     kind: Option<ObjectKind>,
     bytes: Object<'o>,
     room: Option<ChargedRoom>,
+    everything_in_it: EverythingInTheObject,
     place: Rc<PlaceInTheTree>,
 }
 
@@ -771,6 +772,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             arrival,
             kind,
             bytes,
+            everything_in_it,
             place,
             ..
         } = waiting;
@@ -788,6 +790,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
+        self.current_mut().everything_in_it = everything_in_it;
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -822,6 +825,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
+        everything_in_it: EverythingInTheObject,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
@@ -832,7 +836,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(refused) = self.refused_at_the_push(bytes.length())? {
             return Ok(refused);
         }
-        self.scanned_once_admitted(arrival, given_kind, bytes)
+        self.scanned_once_admitted(arrival, given_kind, bytes, everything_in_it)
     }
 
     fn nested_in_a_certificate_table(&mut self) -> bool {
@@ -862,7 +866,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Abort => Child::Aborted,
             });
         }
-        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes)
+        self.scanned_once_admitted(
+            Arrival::Retyped,
+            Some(kind),
+            bytes,
+            EverythingInTheObject::IsNotReadYet,
+        )
     }
 
     fn scanned_once_admitted(
@@ -870,8 +879,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
+        everything_in_it: EverythingInTheObject,
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
+        self.current_mut().everything_in_it = everything_in_it;
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -973,8 +984,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    everything_in_it,
                 } = child;
-                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held)?;
+                self.left_waiting(
+                    arrival,
+                    kind,
+                    WaitingBytes::Found(bytes),
+                    held,
+                    everything_in_it,
+                )?;
                 Ok(Child::Queued)
             }
         }
@@ -986,6 +1004,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
+        everything_in_it: EverythingInTheObject,
     ) -> Result<(), ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(());
@@ -1028,6 +1047,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             room,
+            everything_in_it,
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
@@ -1118,8 +1138,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             held,
+            everything_in_it,
         } = child;
-        let scanned = self.scan_child(arrival, kind, bytes);
+        let scanned = self.scan_child(arrival, kind, bytes, everything_in_it);
         drop(held);
         scanned
     }
@@ -2256,7 +2277,18 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
+    fn read_for_a_part_of(&self, bytes: &PartBytes<'o>) -> EverythingInTheObject {
+        match bytes {
+            PartBytes::Window { offset: 0, length } if *length < self.current().bytes.length() => {
+                EverythingInTheObject::IsReadAtItsStart
+            }
+            PartBytes::Window { offset: 0, .. } => EverythingInTheObject::IsRead,
+            _ => EverythingInTheObject::IsNotReadYet,
+        }
+    }
+
     fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
+        let everything_in_it = self.read_for_a_part_of(&part.bytes);
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -2267,7 +2299,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            self.left_waiting(Arrival::Part, kind, bytes, None)?;
+            self.left_waiting(Arrival::Part, kind, bytes, None, everything_in_it)?;
             return Ok(Child::Queued);
         }
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
@@ -2286,6 +2318,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    everything_in_it,
                 },
             ),
             PartRole::NormalisedChild => self.found_child(
@@ -2295,6 +2328,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind: None,
                     bytes,
                     held,
+                    everything_in_it,
                 },
             ),
             PartRole::View { matched_as } => {
@@ -3465,6 +3499,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind: Some(kind),
             bytes,
             held: None,
+            everything_in_it: EverythingInTheObject::IsNotReadYet,
         };
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER

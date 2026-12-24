@@ -178,19 +178,24 @@ fn boot_records() -> Vec<Shape> {
     vec![
         Shape::new("a chain of logical partitions", 200, |links| {
             chain(links, 2, EXTENDED, false, 1)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a chain that turns back", 200, |links| {
             chain(links, 2, EXTENDED, true, 1)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a chain only Debar reads", 200, |links| {
             chain(links, 2, EXTENDED_BY_BLOCKS, false, 1)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a chain that lists three partitions a link", 200, |links| {
             chain(links, 4, EXTENDED_BY_BLOCKS, false, 3)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a chain of nothing but links", 400, |links| {
             chain(links, 1, EXTENDED_BY_BLOCKS, true, 0)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a partition of every size of sector", 400, |sectors| {
             let mut disk = varied(40 * sectors);
             let slots = [
@@ -205,7 +210,8 @@ fn boot_records() -> Vec<Shape> {
             write_at(&mut disk, 0, b"GIF89a");
             write_at(&mut disk, 446, &[1]);
             disk
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a mark and no table", 4_000, |sectors| {
             let mut disk = varied(sectors);
             put(&mut disk, 0, &boot_record(b"", &[]));
@@ -220,7 +226,8 @@ fn guid_tables() -> Vec<Shape> {
             let start = first_usable(entries, ENTRY_BYTES);
             let each = (0..entries).map(|nth| (start + nth, start + nth));
             GuidTable::of(each.collect()).on_a_disk(entries)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a gap behind each entry", 400, |entries| {
             let start = first_usable(entries, ENTRY_BYTES);
             let each = (0..entries).map(|nth| (start + 2 * nth, start + 2 * nth));

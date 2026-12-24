@@ -25,13 +25,24 @@ pub struct EverythingListed {
     pub partitions_read_another_way: ChargedList<ObjectWindow>,
     pub tables: ChargedList<ObjectWindow>,
     pub is_damaged: bool,
+    may_reach_into_a_guid_table: Vec<ObjectWindow>,
+    guid_tables_start_at: Vec<u64>,
     disk_length: u64,
 }
 
-pub fn holds_a_partition_table(disk: &Object<'_>) -> Result<bool, InputError> {
-    Ok(holds_a_boot_record_believed(disk)?
-        || holds_a_guid_header(disk)?
-        || holds_an_apple_map(disk)?)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TablesToRead {
+    OnTheWholeDisk,
+    AtItsEnd,
+}
+
+pub fn holds_a_partition_table(
+    disk: &Object<'_>,
+    tables: TablesToRead,
+) -> Result<bool, InputError> {
+    let are_at_its_start = tables == TablesToRead::OnTheWholeDisk
+        && (holds_a_boot_record_believed(disk)? || holds_an_apple_map(disk)?);
+    Ok(are_at_its_start || holds_a_guid_header(disk, tables)?)
 }
 
 pub fn holds_a_boot_record_believed(disk: &Object<'_>) -> Result<bool, InputError> {
@@ -48,9 +59,9 @@ pub fn holds_a_boot_record_believed(disk: &Object<'_>) -> Result<bool, InputErro
     })
 }
 
-pub fn holds_a_guid_header(disk: &Object<'_>) -> Result<bool, InputError> {
+pub fn holds_a_guid_header(disk: &Object<'_>, tables: TablesToRead) -> Result<bool, InputError> {
     for sector_size in SECTOR_SIZES {
-        for place in places_of_a_header(disk, sector_size)? {
+        for place in places_of_a_header(disk, tables, sector_size)? {
             if is_marked_at(disk, place.saturating_mul(sector_size))? {
                 return Ok(true);
             }
@@ -70,21 +81,48 @@ fn holds_an_apple_map(disk: &Object<'_>) -> Result<bool, InputError> {
 }
 
 impl EverythingListed {
-    pub fn on(disk: &Object<'_>, memory: &BoundedMemory) -> Result<Self, ModuleError> {
+    pub fn on(
+        disk: &Object<'_>,
+        tables: TablesToRead,
+        memory: &BoundedMemory,
+    ) -> Result<Self, ModuleError> {
         let mut listed = Self {
             partitions: ChargedList::within(memory),
             partitions_read_another_way: ChargedList::within(memory),
             tables: ChargedList::within(memory),
             is_damaged: false,
+            may_reach_into_a_guid_table: Vec::new(),
+            guid_tables_start_at: Vec::new(),
             disk_length: disk.length(),
         };
         listed.table(first_sector())?;
-        if holds_a_boot_record_believed(disk)? {
+        let reads_its_start = tables == TablesToRead::OnTheWholeDisk;
+        if reads_its_start && holds_a_boot_record_believed(disk)? {
             boot_records_read(disk, &mut listed)?;
         }
-        guid_tables_read(disk, &mut listed)?;
-        apple_maps_read(disk, &mut listed)?;
+        guid_tables_read(disk, tables, &mut listed)?;
+        if reads_its_start {
+            apple_maps_read(disk, &mut listed)?;
+        }
+        listed.ranges_that_may_reach_into_a_guid_table_cut_there()?;
         Ok(listed)
+    }
+
+    fn ranges_that_may_reach_into_a_guid_table_cut_there(&mut self) -> Result<(), ModuleError> {
+        for range in std::mem::take(&mut self.may_reach_into_a_guid_table) {
+            let end = self
+                .guid_tables_start_at
+                .iter()
+                .copied()
+                .filter(|start| *start >= range.offset)
+                .fold(range.end().min(self.disk_length), u64::min);
+            let before_the_table = ObjectWindow {
+                length: end.saturating_sub(range.offset),
+                ..range
+            };
+            self.partition_read_as(ReadAs::ItMayBeMeantToo, before_the_table)?;
+        }
+        Ok(())
     }
 
     fn table(&mut self, window: ObjectWindow) -> Result<(), ModuleError> {

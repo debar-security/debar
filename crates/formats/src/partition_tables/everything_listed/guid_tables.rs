@@ -2,7 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
-use crate::partition_tables::everything_listed::{EverythingListed, InTheDisk};
+use crate::partition_tables::everything_listed::{EverythingListed, InTheDisk, TablesToRead};
 use crate::partition_tables::guid_header::{ENTRY_BYTES, GuidEntry, GuidHeader, SECTOR_SIZES};
 use crate::partition_tables::walk::UNITS_FOR_AN_ENTRY;
 
@@ -11,7 +11,11 @@ struct HeadersFound {
     one_is_whole: bool,
 }
 
-pub fn places_of_a_header(disk: &Object<'_>, sector_size: u64) -> Result<[u64; 4], InputError> {
+pub fn places_of_a_header(
+    disk: &Object<'_>,
+    tables: TablesToRead,
+    sector_size: u64,
+) -> Result<[u64; 4], InputError> {
     let last = disk
         .length()
         .checked_div(sector_size)
@@ -21,11 +25,16 @@ pub fn places_of_a_header(disk: &Object<'_>, sector_size: u64) -> Result<[u64; 4
         GuidHeader::at(disk, place.saturating_mul(sector_size))
             .map(|header| header.map_or(place, |header| header.other_place))
     };
-    Ok([1, last, stated_by(1)?, stated_by(last)?])
+    let first = match tables {
+        TablesToRead::OnTheWholeDisk => 1,
+        TablesToRead::AtItsEnd => last,
+    };
+    Ok([first, last, stated_by(first)?, stated_by(last)?])
 }
 
 pub fn guid_tables_read(
     disk: &Object<'_>,
+    tables: TablesToRead,
     listed: &mut EverythingListed,
 ) -> Result<(), ModuleError> {
     let mut found = HeadersFound {
@@ -33,7 +42,7 @@ pub fn guid_tables_read(
         one_is_whole: false,
     };
     for sector_size in SECTOR_SIZES {
-        let places = places_of_a_header(disk, sector_size)?;
+        let places = places_of_a_header(disk, tables, sector_size)?;
         for (number, place) in places.into_iter().enumerate() {
             if places.iter().take(number).any(|earlier| *earlier == place) {
                 continue;
@@ -64,6 +73,7 @@ fn header_read(
     let stride = u64::from(header.entry_size);
     let stride_is_read = stride >= ENTRY_BYTES;
     let table_starts_at = header.table_starts_at.saturating_mul(sector_size);
+    listed.guid_tables_start_at.extend([at, table_starts_at]);
     let table_length = u64::from(header.entries).saturating_mul(stride);
     let table_is_whole =
         stride_is_read && header.table_is_whole(disk, sector_size, table_length)?;

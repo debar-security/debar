@@ -37,7 +37,6 @@ pub struct Entry {
 pub struct BootRecord {
     pub entries: [Entry; ENTRIES],
     pub is_marked: bool,
-    pub is_blank: bool,
 }
 
 impl Entry {
@@ -93,6 +92,11 @@ impl Entry {
     const fn lies_on(&self, disk_length: u64, sector_size: u64) -> bool {
         self.first > 0 && self.end().saturating_mul(sector_size) <= disk_length
     }
+
+    const fn has_its_middle_on(&self, disk_length: u64, sector_size: u64) -> bool {
+        let twice_its_middle = self.first.saturating_add(self.end());
+        twice_its_middle.saturating_mul(sector_size) < disk_length.saturating_mul(2)
+    }
 }
 
 impl BootRecord {
@@ -116,8 +120,12 @@ impl BootRecord {
                 Entry::read_from(bytes.get(at..).unwrap_or_default())
             }),
             is_marked: bytes.get(MARK_AT..) == Some(MARK),
-            is_blank: bytes.iter().all(|byte| *byte == 0),
         }))
+    }
+
+    pub fn is_blank_at(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
+        let sector = read_within(disk, at, SECTOR_BYTES)?;
+        Ok(sector.is_some_and(|sector| sector.iter().all(|byte| *byte == 0)))
     }
 
     pub fn has_known_statuses_where_partitions_are_listed(&self) -> bool {
@@ -138,18 +146,34 @@ impl BootRecord {
         self.is_marked
             && disk_length >= SHORTEST_DISK
             && self.entries.iter().any(|entry| {
-                !entry.says_nothing() && entry.starts_on(disk_length)
+                let has_a_reason_to_be_believed = if entry.has_a_known_status() {
+                    entry.starts_on(disk_length)
+                } else {
+                    entry.lies_on(disk_length, SECTOR_BYTES)
+                };
+                !entry.says_nothing() && has_a_reason_to_be_believed
                     || every_status_is_known && entry.lists_a_partition()
             })
     }
 
     pub fn lists_only_what_lies_on(&self, disk_length: u64, sector_size: u64) -> bool {
-        let mut listed = self
-            .entries
+        self.entries
             .iter()
             .filter(|entry| entry.says_something())
-            .peekable();
-        listed.peek().is_some() && listed.all(|entry| entry.lies_on(disk_length, sector_size))
+            .all(|entry| entry.lies_on(disk_length, sector_size))
+    }
+
+    pub fn may_be_of_sectors_of(&self, sector_size: u64, disk_length: u64) -> bool {
+        let is_there = |entry: &&Entry| entry.has_its_middle_on(disk_length, sector_size);
+        let listed = || {
+            self.entries
+                .iter()
+                .filter(|entry| entry.says_something() && entry.starts_on(disk_length))
+        };
+        listed().any(|entry| is_there(&entry))
+            && listed()
+                .filter(|entry| entry.lists_a_partition())
+                .all(|entry| is_there(&entry))
     }
 }
 

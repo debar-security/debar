@@ -4,6 +4,8 @@ use debar_platform::input::ObjectBytes as _;
 use crate::byte_store::StoreError;
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
+use crate::facts::{Fact, Unsupported};
+use crate::file_system_volume::FileSystemVolume;
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -11,7 +13,7 @@ use crate::module::{
 use crate::object::Object;
 use crate::partition_kind::partition_kind;
 use crate::partition_tables::bytes_left_over::BytesLeftOver;
-use crate::partition_tables::everything_listed::EverythingListed;
+use crate::partition_tables::everything_listed::{EverythingListed, TablesToRead};
 use crate::partition_tables::walk::{Listed, WalkAsTheReferenceReads};
 use crate::want_of_work::left_out_for_want_of_work;
 
@@ -20,13 +22,14 @@ const UNITS_FOR_A_WINDOW: u64 = 8;
 pub struct DiskOpened<'o> {
     disk: Object<'o>,
     walk: Option<WalkAsTheReferenceReads>,
+    volume_left_unopened: Option<FileSystemVolume>,
     last_handed_on: Option<ObjectWindow>,
     handed_on: ChargedList<ObjectWindow>,
     then: Then,
 }
 
 enum Then {
-    ReadEverything,
+    ReadEverything(TablesToRead),
     HandOnPartitions {
         partitions: ChargedItems<ObjectWindow>,
         left_over: BytesLeftOver,
@@ -38,24 +41,26 @@ enum Then {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reads {
     OnlyAsTheReferenceDoes,
-    Everything,
+    Everything(TablesToRead),
 }
 
 impl<'o> DiskOpened<'o> {
     pub fn read(
         disk: Object<'o>,
         walk: Option<WalkAsTheReferenceReads>,
+        volume_left_unopened: Option<FileSystemVolume>,
         reads: Reads,
         context: &ModuleContext,
     ) -> Self {
         Self {
             disk,
             walk,
+            volume_left_unopened,
             last_handed_on: None,
             handed_on: ChargedList::within(context.regenerated_reading()),
             then: match reads {
                 Reads::OnlyAsTheReferenceDoes => Then::Finish,
-                Reads::Everything => Then::ReadEverything,
+                Reads::Everything(tables) => Then::ReadEverything(tables),
             },
         }
     }
@@ -117,9 +122,9 @@ impl<'o> DiskOpened<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             match std::mem::replace(&mut self.then, Then::Finish) {
-                Then::ReadEverything => {
+                Then::ReadEverything(tables) => {
                     self.disk = self.disk.clone().read_again_and_metered_by(beyond.work());
-                    self.then = self.everything_read(context, beyond)?;
+                    self.then = self.everything_read(tables, context, beyond)?;
                 }
                 Then::HandOnPartitions {
                     mut partitions,
@@ -153,11 +158,12 @@ impl<'o> DiskOpened<'o> {
 
     fn everything_read(
         &mut self,
+        tables: TablesToRead,
         context: &mut ModuleContext,
         beyond: &ModuleContext,
     ) -> Result<Then, ModuleError> {
         let memory = beyond.regenerated_reading();
-        let mut listed = EverythingListed::on(&self.disk, memory)?;
+        let mut listed = EverythingListed::on(&self.disk, tables, memory)?;
         if listed.is_damaged {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
@@ -229,6 +235,11 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if let Some(output) = self.next_as_the_reference_reads(context)? {
             return Ok(Some(output));
+        }
+        if let Some(volume) = self.volume_left_unopened.take() {
+            return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::Volume(volume),
+            ))));
         }
         if matches!(self.then, Then::Finish) {
             return Ok(None);

@@ -35,7 +35,8 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - The logical partitions of an extended partition of type `0F` or `85`, and those in the third and fourth entry of a chained record.
 - The partitions of a GPT whose entries are not 128 bytes long, or whose sectors are 8192 bytes long.
 - The partitions of every table an image holds, whatever kind it is taken for: an MBR, both tables of a GPT and an Apple partition map that lie on one disk.
-- The partitions of an MBR read with sectors of 1024, 2048, 4096 and 8192 bytes, where all of them lie in the image.
+- The partitions of an MBR read with sectors of 1024, 2048, 4096 and 8192 bytes, where the middle of each partition it lists lies in the image.
+- The range of an MBR entry of type `EE` or `ED` that starts behind the second sector, up to where a GPT starts.
 - The entries of an Apple partition map that lie behind those its count says.
 - The bytes in no partition: the tables themselves, and the space before, between and behind the partitions, unless they are one byte repeated. Where such bytes start with sectors of zeros, they are scanned from the first other sector too.
 - A partition's content as a file of its own, so that an archive or a further partition table it starts with is opened.
@@ -43,8 +44,9 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 ## What A Partition Table Lists And The Image Does Not Hold Is Named
 
 - `damaged-structure` is named when a partition does not lie wholly in the image, when a chain of logical partitions leads to no record or back to one it has passed, and when neither header of a GPT is whole.
+- `fat-volume`, `ntfs-volume` or `exfat-volume` is named when the first sector is also that of such a volume, whatever kind the image is.
 - An image that is whole, with nothing detected, is `clean`.
-- A file with the mark of an MBR and no partition listed in it is `clean`.
+- A file with the mark of an MBR and no partition listed in it is `clean`, and so is one whose only entry has an unknown status and does not lie in the image, such as a Linux kernel.
 
 ## A Disk Image That Starts As Another Kind Of File Is Opened Too
 

@@ -220,6 +220,7 @@ pub struct ContextOfTheObject {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EverythingInTheObject {
     IsNotReadYet,
+    IsReadAtItsStart,
     IsRead,
 }
 

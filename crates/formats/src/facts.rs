@@ -1,3 +1,5 @@
+use crate::file_system_volume::FileSystemVolume;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
     Macros(MacroLanguage),
@@ -51,6 +53,7 @@ pub enum DocumentAction {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unsupported {
+    Volume(FileSystemVolume),
     CompressionMethod,
     HangulDocument,
     MacroSheetInABookStream,

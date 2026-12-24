@@ -4,9 +4,11 @@ use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::partition_tables::boot_record::{BootRecord, Entry, NOTHING, SECTOR_BYTES};
 use crate::partition_tables::everything_listed::{
-    EverythingListed, InTheDisk, ReadAs, holds_a_guid_header,
+    EverythingListed, InTheDisk, ReadAs, TablesToRead, holds_a_guid_header,
 };
 use crate::partition_tables::guid_header::SECTOR_SIZES;
+
+const BEHIND_THE_BOOT_RECORD: u64 = 1;
 
 struct ChainOfRecords {
     starts_at: u64,
@@ -32,7 +34,7 @@ pub fn boot_records_read(
     let mut one_is_whole = false;
     for sector_size in SECTOR_SIZES {
         let is_of_larger_sectors = sector_size > SECTOR_BYTES;
-        if is_of_larger_sectors && !record.lists_only_what_lies_on(disk.length(), sector_size) {
+        if is_of_larger_sectors && !record.may_be_of_sectors_of(sector_size, disk.length()) {
             continue;
         }
         let mut read = ReadWithSectorsOf {
@@ -41,8 +43,10 @@ pub fn boot_records_read(
             leads_to_a_chained_record: false,
         };
         read.record(&record, disk, listed)?;
-        one_is_whole |=
-            !read.is_damaged && (!is_of_larger_sectors || read.leads_to_a_chained_record);
+        one_is_whole |= !read.is_damaged
+            && (!is_of_larger_sectors
+                || read.leads_to_a_chained_record
+                    && record.lists_only_what_lies_on(disk.length(), sector_size));
     }
     listed.is_damaged |= !one_is_whole;
     Ok(())
@@ -65,14 +69,33 @@ impl ReadWithSectorsOf {
     ) -> Result<(), ModuleError> {
         for entry in record.entries {
             if entry.stands_for_a_guid_table() {
-                self.is_damaged |= !holds_a_guid_header(disk)?;
+                self.is_damaged |= !holds_a_guid_header(disk, TablesToRead::OnTheWholeDisk)?;
+                if entry.first > BEHIND_THE_BOOT_RECORD {
+                    let window = self.window_of(entry, 0, listed);
+                    listed.may_reach_into_a_guid_table.push(window);
+                }
             } else if entry.is_extended() {
                 self.chain(disk, entry, listed)?;
             } else {
-                self.partition(entry, 0, listed)?;
+                self.primary_partition(entry, listed)?;
             }
         }
         Ok(())
+    }
+
+    fn primary_partition(
+        &mut self,
+        entry: Entry,
+        listed: &mut EverythingListed,
+    ) -> Result<(), ModuleError> {
+        let window = self.window_of(entry, 0, listed);
+        let reaches_the_end = window.end() >= listed.disk_length;
+        if self.sector_size > SECTOR_BYTES && reaches_the_end && !entry.says_nothing() {
+            self.is_damaged |= window.end() > listed.disk_length;
+            listed.may_reach_into_a_guid_table.push(window);
+            return Ok(());
+        }
+        self.partition(entry, 0, listed)
     }
 
     fn partition(
@@ -84,6 +107,13 @@ impl ReadWithSectorsOf {
         if entry.says_nothing() {
             return Ok(());
         }
+        let window = self.window_of(entry, record_at, listed);
+        let found = listed.partition_read_as(self.read_as(), window)?;
+        self.is_damaged |= found == InTheDisk::NotAllOfIt && entry.holds != NOTHING;
+        Ok(())
+    }
+
+    fn window_of(&self, entry: Entry, record_at: u64, listed: &EverythingListed) -> ObjectWindow {
         let offset = record_at
             .saturating_add(entry.first)
             .saturating_mul(self.sector_size);
@@ -92,9 +122,7 @@ impl ReadWithSectorsOf {
         } else {
             entry.sectors.saturating_mul(self.sector_size)
         };
-        let found = listed.partition_read_as(self.read_as(), ObjectWindow { offset, length })?;
-        self.is_damaged |= found == InTheDisk::NotAllOfIt && entry.holds != NOTHING;
-        Ok(())
+        ObjectWindow { offset, length }
     }
 
     fn chain(
@@ -116,7 +144,8 @@ impl ReadWithSectorsOf {
                 return Ok(());
             };
             if !record.is_marked {
-                let is_an_empty_chain = record.is_blank && record_at == extended.first;
+                let is_an_empty_chain = record_at == extended.first
+                    && BootRecord::is_blank_at(disk, record_at.saturating_mul(self.sector_size))?;
                 self.is_damaged |= !is_an_empty_chain;
                 return Ok(());
             }

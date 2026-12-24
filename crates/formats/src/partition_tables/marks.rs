@@ -32,9 +32,11 @@ pub fn holds_the_mark_of_a_partition_table(disk: &Object<'_>) -> Result<bool, In
         if is_the_last_sector {
             break;
         }
-        if length.is_multiple_of(sector_size)
-            && marks_a_table(disk, length.saturating_sub(sector_size))?
-        {
+        let behind_the_last_sector = length.checked_rem(sector_size).unwrap_or(0);
+        let last_sector = length
+            .saturating_sub(behind_the_last_sector)
+            .saturating_sub(sector_size);
+        if marks_a_table(disk, last_sector)? {
             return Ok(true);
         }
     }

@@ -64,6 +64,17 @@ pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume
     Ok(is_told_by_its_spare_header.then_some(FileSystemVolume::HfsPlus))
 }
 
+pub fn volume_told_by_its_boot_sector(
+    object: &Object<'_>,
+) -> Result<Option<FileSystemVolume>, InputError> {
+    let mut start = [0u8; BOOT_SECTOR_BYTES];
+    if object.length() < start.length() {
+        return Ok(None);
+    }
+    object.read_at(0, &mut start)?;
+    Ok(marked_by_its_boot_sector(&start))
+}
+
 pub fn hfs_plus_volume_within(object: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
     match file_system_volume(object)? {
         Some(FileSystemVolume::HfsPlus) => Ok(Some(ObjectWindow {

@@ -15,6 +15,8 @@ use debar_scan::{
 };
 
 pub struct Scanned {
+    #[allow(dead_code)]
+    pub finished: usize,
     pub report: ScanReport,
     pub objects: Vec<Vec<u8>>,
 }
@@ -47,10 +49,12 @@ pub const MARK: [u8; 16] = [0xda; 16];
 
 struct FirstLevel {
     objects: Vec<Vec<u8>>,
+    finished: usize,
 }
 
 impl ObjectObserver for FirstLevel {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        self.finished += 1;
         if object.depth == 1 {
             let mut bytes = vec![0u8; usize::try_from(object.bytes.length()).unwrap()];
             object.bytes.read_at(0, &mut bytes).unwrap();
@@ -382,6 +386,7 @@ impl OneFormat {
         let image = Image::open(&image).unwrap();
         let mut seen = FirstLevel {
             objects: Vec::new(),
+            finished: 0,
         };
         let report = scan_for_a_comparison_report(
             &image,
@@ -396,6 +401,7 @@ impl OneFormat {
         Scanned {
             report,
             objects: seen.objects,
+            finished: seen.finished,
         }
     }
 
@@ -452,6 +458,7 @@ impl OneFormat {
             .collect();
         let mut seen = FirstLevel {
             objects: Vec::new(),
+            finished: 0,
         };
         let mut settings = ScanSettings::default();
         limited(&mut settings);
@@ -465,6 +472,7 @@ impl OneFormat {
         Scanned {
             report,
             objects: seen.objects,
+            finished: seen.finished,
         }
     }
 }
