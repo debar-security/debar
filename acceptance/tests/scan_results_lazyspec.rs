@@ -1499,8 +1499,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 24] = [
-    ("CL_TYPE_ARJ", "arj-archive"),
+const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_ALZ", "alz-archive"),
     ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),
@@ -1604,6 +1603,13 @@ fn tagged(index: usize) -> Vec<u8> {
     let mut contents = tag_of(index);
     contents.extend_from_slice(&clean_contents());
     contents
+}
+
+fn tagged_as(wanted: &str) -> Vec<u8> {
+    let index = UNOPENED_TYPES
+        .iter()
+        .position(|(type_name, _)| *type_name == wanted);
+    index.map_or_default(tagged)
 }
 
 fn unopened_type_rules() -> Checked<String> {
@@ -1790,10 +1796,10 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "arj-self-extractor-in-an-executable",
+            "arj-self-extractor-whose-files-cannot-be-read-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",
-            "not-built",
+            "damage",
         ),
         left(
             "pdf-encrypted-behind-a-malformed-startxref",
@@ -1948,12 +1954,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged(0)),
+        Member::stored("inner", &tagged_as("CL_TYPE_XAR")),
     ]);
     files.push(left(
-        "arj-archive-inside-a-zip",
+        "xar-archive-inside-a-zip",
         inside,
-        "arj-archive",
+        "xar-archive",
         "not-built",
     ));
     files.push(left(
@@ -2431,7 +2437,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged(0);
+    let mut contents = tagged_as("CL_TYPE_XAR");
     contents.extend_from_slice(b" and listed as a false positive");
     contents
 }
@@ -2467,6 +2473,24 @@ fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
         signature.copy_from_slice(MBR_MARK);
     }
     sectors
+}
+
+fn arj_behind_a_cabinet_that_is_opened() -> Checked<LeftUnopened> {
+    let opened = cabinet(&[CabFolder::of(
+        Compression::Stored,
+        vec![CabFile::new("inner", ARJ_MARK_WITHOUT_A_HEADER)],
+    )])?;
+    Ok(left(
+        "arj-self-extractor-behind-a-cabinet-that-is-opened",
+        [
+            executable_carrying(ARJ_MARK_WITHOUT_A_HEADER),
+            opened,
+            arj_main_header(),
+        ]
+        .concat(),
+        "arj-archive",
+        "damage",
+    ))
 }
 
 fn repeating_arj_marks() -> Vec<u8> {
@@ -2659,7 +2683,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "arj-archive-listed-as-a-false-positive",
+            "xar-archive-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -2749,8 +2773,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-arj-archive");
-    let mut contents = tagged(0);
+    let detected_with_unopened_content = files.join("detected-xar-archive");
+    let mut contents = tagged_as("CL_TYPE_XAR");
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2766,7 +2790,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("arj-archive".to_owned(), "not-built".to_owned())],
+            [("xar-archive".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -2826,6 +2850,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     std::fs::create_dir(&files)?;
     let mut left_unopened = content_left_unopened()?;
     left_unopened.extend(content_found_at_an_offset());
+    left_unopened.push(arj_behind_a_cabinet_that_is_opened()?);
     let mut command = debar_scan(&compiled.image)?;
     for unopened in &left_unopened {
         let path = files.join(&unopened.name);

@@ -10,6 +10,7 @@ use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::opened_stretches::OpenedInPlace;
 use crate::program_runs::BlocksRead;
 use crate::readings_of_other_parts::ReadingId;
 use crate::report::{LayerId, Verdict};
@@ -130,6 +131,22 @@ pub(crate) struct FoundChild<'o> {
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
+}
+
+impl<'o> FoundChild<'o> {
+    pub(crate) fn embedded(
+        embedding: Embedding,
+        kind: ObjectKind,
+        opened: OpenedInPlace<'o>,
+    ) -> Self {
+        Self {
+            arrival: Arrival::Embedded(embedding),
+            kind: Some(kind),
+            bytes: opened.into_bytes(),
+            held: None,
+            reading_of_other_parts: None,
+        }
+    }
 }
 
 impl<'o> Layer<'o> {

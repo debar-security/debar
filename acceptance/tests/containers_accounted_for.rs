@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
 #[path = "builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
@@ -66,6 +69,7 @@ const FILE_TYPES: &str = "\
 1:EOF-512:6b6f6c79:DMG:CL_TYPE_ANY:CL_TYPE_DMG
 0:0:789f3e22:TNEF:CL_TYPE_ANY:CL_TYPE_TNEF
 0:0:48575020446f63756d656e742046696c652056332e3030201a0102030405:HWP3:CL_TYPE_ANY:CL_TYPE_HWP3
+0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
 ";
 const SZDD_MARK_BYTES: usize = 8;
 const BYTES_OF_EIGHT_LITERALS: usize = 9;
@@ -78,6 +82,7 @@ const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 const LHA_MARK: Range<usize> = 2..7;
 const KEY_SEED: u32 = 0x1234_567d;
+const ARJ_MARK_BYTES: usize = 2;
 
 struct Planted {
     name: String,
@@ -580,6 +585,35 @@ fn planted_hangul_3_document() -> Planted {
     }
 }
 
+fn planted_arj_archive() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let main_header = arj_archive::main_header(first);
+    let mut structure: Vec<Range<usize>> =
+        std::iter::once(ARJ_MARK_BYTES..main_header.len()).collect();
+    let mut file = main_header;
+    for entry in [
+        arj_archive::Entry::stored("two", &text_starting_with(second, 300)),
+        arj_archive::Entry::compressed("three", 1, &text_starting_with(third, 900)),
+        arj_archive::Entry::compressed("four", 4, &text_starting_with(fourth, 500))
+            .extended_by(b"an extended header"),
+        arj_archive::Entry::compressed("five", 3, &text_starting_with(fifth, 200)),
+    ] {
+        structure.push(file.len()..file.len() + entry.header_length());
+        file.extend_from_slice(&entry.bytes());
+    }
+    structure.push(file.len()..file.len() + arj_archive::END_MARK.len());
+    file.extend_from_slice(&arj_archive::END_MARK);
+    Planted {
+        name: "arj".to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -704,6 +738,7 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let mut every = vec![
         planted_ole2_document(),
         planted_7z_archive(),
+        planted_arj_archive(),
         planted_tnef_file(),
         planted_szdd_file("szdd", NO_LETTER),
         planted_szdd_file("szdd-keeping-a-letter", b'l'),

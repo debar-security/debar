@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 7] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
+    ("arj/members.rs", "a member of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
         "apple_disk_image.rs",

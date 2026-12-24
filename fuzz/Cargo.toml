@@ -456,6 +456,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "arj_archives"
+path = "../crates/formats/fuzz_targets/arj_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cabinet_quantum"
 path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
 test = false

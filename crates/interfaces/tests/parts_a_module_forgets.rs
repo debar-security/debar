@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/tests/builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
@@ -38,8 +41,8 @@ use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
 use debar_formats::{
-    AUTOIT_SCRIPTS, AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS, LHA_ARCHIVES,
-    ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource,
+    ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS,
+    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource,
     SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
 };
 use debar_image::ObjectKind;
@@ -245,6 +248,21 @@ fn a_member_of_an_autoit_script_a_module_forgets_is_named_whichever_it_is() {
 }
 
 #[test]
+fn a_file_or_text_of_an_arj_archive_a_module_forgets_is_named_whichever_it_is() {
+    let mut archive = arj_archive::main_header(&text(9, 300));
+    for (name, method) in (0u32..).zip([0, 1, 2, 3, 4]) {
+        let entry = arj_archive::Entry::compressed("file", method, &text(name, 30_000));
+        archive.extend_from_slice(&entry.bytes());
+    }
+    let with_texts = arj_archive::Entry::stored("last", &text(5, 400))
+        .commented(&text(6, 200))
+        .extended_by(&text(7, 100));
+    archive.extend_from_slice(&with_texts.bytes());
+    archive.extend_from_slice(&arj_archive::END_MARK);
+    each_part_forgotten_is_named(&ARJ_ARCHIVES, &archive, 9);
+}
+
+#[test]
 fn a_file_or_comment_of_an_lha_archive_a_module_forgets_is_named_whichever_it_is() {
     const COMMENT: u8 = 0x3f;
     let packed = [
@@ -393,5 +411,5 @@ fn a_part_of_a_hangul_3_document_a_module_forgets_is_named_whichever_it_is() {
         PARTS_OF_THE_HANGUL_3_DOCUMENT,
     );
 
-    assert_eq!(silent, []);
+    assert_eq!(silent, [0usize; 0]);
 }

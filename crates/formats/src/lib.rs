@@ -3,7 +3,7 @@
 mod accounts;
 mod any_partition;
 mod apple_disk_image;
-mod arj_main_header;
+mod arj;
 mod aspack_packed_executables;
 mod authenticode;
 mod autoit;
@@ -82,6 +82,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod stands_unopened;
 mod szdd;
 mod tar;
 mod tnef;
@@ -102,7 +103,6 @@ pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
     Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
 };
-pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
@@ -149,9 +149,11 @@ pub use picture_fingerprint::{
 };
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
+pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
 
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
+pub use arj::{ARJ_ARCHIVES, ArjArchives};
 pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
@@ -209,6 +211,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &ARJ_ARCHIVES,
     &AUTOIT_SCRIPTS,
     &LHA_ARCHIVES,
     &APPLE_DISK_IMAGES,

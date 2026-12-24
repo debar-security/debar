@@ -10,6 +10,9 @@
     clippy::panic
 )]
 
+#[path = "../tests/builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
 #[path = "../tests/builders/aspack_packed.rs"]
 mod aspack_packed;
 #[path = "../tests/builders/bmps.rs"]
@@ -294,6 +297,18 @@ fn archives() {
             LhaEntry::compressed("data5.lz", "-lz5-", CSV),
             LhaEntry::compressed("more1.txt", "-pm1-", TEXT),
             LhaEntry::compressed("more2.txt", "-pm2-", TEXT),
+        ]),
+    );
+    use arj_archive::{Entry as ArjEntry, arj_archive};
+    out(
+        "arj",
+        "stored_and_every_method.arj",
+        &arj_archive(&[
+            ArjEntry::stored("notes.txt", TEXT).commented(b"kept as it is"),
+            ArjEntry::compressed("data.csv", 1, CSV),
+            ArjEntry::compressed("more.txt", 2, TEXT),
+            ArjEntry::compressed("more.csv", 3, CSV),
+            ArjEntry::compressed("last.txt", 4, TEXT),
         ]),
     );
     use cpio_archive::{Entry as CpioEntry, Variant, cpio_archive};
