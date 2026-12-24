@@ -33,10 +33,10 @@ use bmps::{
     bmp_of_runs_past_a_full_row, tall_bmp,
 };
 use jpegs::{
-    Expected, JPEG_REFERENCE, MadeUpSymbols, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, SegmentsPlace,
+    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, ScanSymbols, SegmentsPlace,
     colour, grey, jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures,
     jpeg_of_empty_scans, jpeg_of_progressive_scans, jpeg_of_restarted_scans,
-    jpeg_of_scans_making_up_symbols, jpeg_restarting_after_every_block, repeated_to,
+    jpeg_of_scans_of_symbols, jpeg_restarting_after_every_block, repeated_to,
     segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
@@ -1069,30 +1069,38 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
         ),
         (
             "jpeg of progressive scans without coded bytes",
-            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InFirstScans),
+            jpeg_of_scans_of_symbols(98, ScanSymbols::InFirstScans),
         ),
         (
             "jpeg of refining scans without coded bytes",
-            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InRefiningScans),
+            jpeg_of_scans_of_symbols(98, ScanSymbols::InRefiningScans),
         ),
         (
             "jpeg of progressive scans without coded bytes, left to the whole-picture decoder",
-            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InScansOfTheWholePictureDecoder),
+            jpeg_of_scans_of_symbols(98, ScanSymbols::InScansOfTheWholePictureDecoder),
         ),
         (
             "jpeg of progressive scans making up symbols of the longest code",
-            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::OfTheLongestCodeInFirstScans),
+            jpeg_of_scans_of_symbols(98, ScanSymbols::OfTheLongestCodeInFirstScans),
         ),
         (
             "jpeg of progressive scans making up symbols of the longest code, left to the whole-picture decoder",
-            jpeg_of_scans_making_up_symbols(
+            jpeg_of_scans_of_symbols(
                 98,
-                MadeUpSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder,
+                ScanSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder,
             ),
         ),
         (
+            "jpeg of progressive scans full of two-bit values",
+            jpeg_of_scans_of_symbols(20, ScanSymbols::EveryOneWritten),
+        ),
+        (
+            "jpeg of progressive scans full of two-bit values, left to the whole-picture decoder",
+            jpeg_of_scans_of_symbols(20, ScanSymbols::EveryOneWrittenForTheWholePictureDecoder),
+        ),
+        (
             "jpeg of progressive scans restarting after every three blocks",
-            jpeg_of_scans_making_up_symbols(12, MadeUpSymbols::AroundRestarts),
+            jpeg_of_scans_of_symbols(12, ScanSymbols::AroundRestarts),
         ),
         ("study bmp", bmps[STUDY_BMP].clone()),
         (

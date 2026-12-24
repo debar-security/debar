@@ -950,16 +950,18 @@ pub fn jpeg_of_restarted_scans(scans: usize, restarts_in_a_scan: usize) -> Vec<u
 pub const SIDE_OF_MADE_UP_SYMBOLS: u16 = 512;
 
 #[derive(Clone, Copy)]
-pub enum MadeUpSymbols {
+pub enum ScanSymbols {
     InFirstScans,
     InRefiningScans,
     InScansOfTheWholePictureDecoder,
     AroundRestarts,
     OfTheLongestCodeInFirstScans,
     OfTheLongestCodeInScansOfTheWholePictureDecoder,
+    EveryOneWritten,
+    EveryOneWrittenForTheWholePictureDecoder,
 }
 
-pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> Vec<u8> {
+pub fn jpeg_of_scans_of_symbols(scans: usize, symbols: ScanSymbols) -> Vec<u8> {
     const SIDE: u16 = SIDE_OF_MADE_UP_SYMBOLS;
     const BLOCKS: usize = 64 * 64;
     const BLOCKS_BETWEEN_RESTARTS: u16 = 3;
@@ -971,13 +973,18 @@ pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> 
     const LONGEST_CODE: usize = 16;
     let whole_picture = matches!(
         symbols,
-        MadeUpSymbols::InScansOfTheWholePictureDecoder
-            | MadeUpSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+        ScanSymbols::InScansOfTheWholePictureDecoder
+            | ScanSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+            | ScanSymbols::EveryOneWrittenForTheWholePictureDecoder
+    );
+    let every_one_written = matches!(
+        symbols,
+        ScanSymbols::EveryOneWritten | ScanSymbols::EveryOneWrittenForTheWholePictureDecoder
     );
     let of_the_longest_code = matches!(
         symbols,
-        MadeUpSymbols::OfTheLongestCodeInFirstScans
-            | MadeUpSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+        ScanSymbols::OfTheLongestCodeInFirstScans
+            | ScanSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
     );
     let value = if of_the_longest_code {
         (A_VALUE_OF_FIFTEEN_BITS, LONGEST_CODE)
@@ -1005,7 +1012,7 @@ pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> 
         table.push(only_symbol);
         segment(&mut out, DHT, &table);
     }
-    let around_restarts = matches!(symbols, MadeUpSymbols::AroundRestarts);
+    let around_restarts = matches!(symbols, ScanSymbols::AroundRestarts);
     if around_restarts {
         segment(&mut out, DRI, &BLOCKS_BETWEEN_RESTARTS.to_be_bytes());
     }
@@ -1022,6 +1029,8 @@ pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> 
                     out.extend([0xff, 0xd0 + (interval % 8) as u8]);
                 }
             }
+        } else if every_one_written {
+            out.extend(vec![0; bytes_of_a_block * BLOCKS]);
         } else {
             out.extend([0; BYTES_WITHOUT_A_SYMBOL_LEFT]);
         }
@@ -1030,7 +1039,7 @@ pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> 
         }
     };
     coded([1, 1, 0x00, 0, 0, 0], 1);
-    let refining = matches!(symbols, MadeUpSymbols::InRefiningScans);
+    let refining = matches!(symbols, ScanSymbols::InRefiningScans);
     for scan in 1..scans {
         if refining && scan > 1 {
             coded([1, 1, 0x01, 1, 63, 0x10], 8);

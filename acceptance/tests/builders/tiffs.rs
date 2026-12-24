@@ -2847,10 +2847,8 @@ pub fn tiff_of_one_jpeg_strip(side: u16) -> Vec<u8> {
 }
 
 pub fn tiff_of_a_progressive_jpeg_strip_making_up_symbols(scans: usize) -> Vec<u8> {
-    let jpeg = jpegs::jpeg_of_scans_making_up_symbols(
-        scans,
-        jpegs::MadeUpSymbols::OfTheLongestCodeInFirstScans,
-    );
+    let jpeg =
+        jpegs::jpeg_of_scans_of_symbols(scans, jpegs::ScanSymbols::OfTheLongestCodeInFirstScans);
     let side = u32::from(jpegs::SIDE_OF_MADE_UP_SYMBOLS);
     grey8(side, side)
         .compressed(JPEG)

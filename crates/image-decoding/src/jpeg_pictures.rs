@@ -43,6 +43,7 @@ const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
 const SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK: u64 = 3;
 const BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE: u64 = 24;
 const READERS_OF_A_PICTURE_DECODED_WHOLE: u64 = 2;
+const PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK: u64 = 3;
 const PROGRESSIVE_FRAME_MARKER: u8 = 0xc2;
 const PRECISION_READ: u8 = 8;
 const READINGS_OF_THE_HEADERS: u64 = 2;
@@ -152,6 +153,7 @@ fn fingerprint_by_mcu_rows<E>(
 
     if frame.is_progressive() {
         paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
+        paid(&mut pay, work_of_progressive_bytes(object))?;
     }
 
     let mut shrinking = plan.start();
@@ -175,6 +177,9 @@ fn pay_for_the_symbols_of_every_scan<E>(
     first_scan: Option<(DecoderState, usize)>,
     mut pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<(), NoFingerprint<E>> {
+    for _reader in 0..READERS_OF_A_PICTURE_DECODED_WHOLE {
+        paid(&mut pay, work_of_progressive_bytes(object))?;
+    }
     let followed = match first_scan {
         Some((state, entropy_start)) => {
             paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
@@ -203,6 +208,11 @@ fn pay_for_the_symbols_of_every_scan<E>(
 
 const fn work_of_symbols_read_singly(symbols: u64) -> PictureWork {
     work_of_blocks(symbols.div_ceil(SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK))
+}
+
+fn work_of_progressive_bytes(object: &[u8]) -> PictureWork {
+    let bytes = object_length_of(object);
+    work_of_blocks(bytes.div_ceil(PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK))
 }
 
 const fn work_of_blocks(blocks_scanned: u64) -> PictureWork {

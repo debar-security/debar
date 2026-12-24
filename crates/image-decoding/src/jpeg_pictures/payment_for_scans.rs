@@ -8,7 +8,8 @@ use super::written_jpegs::{
     START_OF_IMAGE, START_OF_SCAN, frame_header, huffman_table, scan_header, segment,
 };
 use super::{
-    BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE, MarksCounted, largest_frame_declared,
+    BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE, MarksCounted,
+    PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK, largest_frame_declared,
 };
 use crate::{NoFingerprint, PictureFormat, PictureWork, picture_fingerprint};
 
@@ -270,4 +271,18 @@ fn a_progressive_frame_in_a_tiff_is_paid_for_as_if_every_symbol_were_made_up() {
     };
     let made_up = SCANS_WITHOUT_DATA * BLOCKS * BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE;
     assert!(blocks_of(&progressive) >= blocks_of(&sequential) + made_up);
+}
+
+#[test]
+fn the_coded_bytes_of_a_progressive_picture_are_paid_for_by_each_reading() {
+    const LONGER_BY: usize = 90_000;
+    let by_rows = jpegs::grey(256, 256).progressive(0).encoded();
+    let held = left_to_the_held_decoder(&by_rows);
+    let paid_for_longer = |object: &[u8]| {
+        let longer = [object, &vec![0; LONGER_BY]].concat();
+        blocks_paid(&longer).0 - blocks_paid(object).0
+    };
+    let of_one_reading = LONGER_BY as u64 / PROGRESSIVE_BYTES_READ_IN_THE_TIME_OF_A_BLOCK;
+    assert!(paid_for_longer(&by_rows) >= of_one_reading);
+    assert!(paid_for_longer(&held) >= READERS_OF_A_PICTURE_DECODED_WHOLE * of_one_reading);
 }
