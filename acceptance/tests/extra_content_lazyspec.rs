@@ -13,6 +13,7 @@ mod rar_archive;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::coded_streams::imploded_with_a_copy_of_no_length;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -494,6 +495,39 @@ fn extra_content_no_comparison_has_proved_is_never_reported_by_a_scan() {
         }
     }
     unproved_rar_content_is_scanned_only_for_a_comparison_report_that_asks();
+    what_a_damaged_member_no_comparison_proves_held_is_scanned_only_for_a_report_that_asks();
+}
+
+fn what_a_damaged_member_no_comparison_proves_held_is_scanned_only_for_a_report_that_asks() {
+    const REQUIREMENT: &str = "Extra Content No Comparison Has Proved Is Never Reported By A Scan";
+    const IMPLODED: u16 = 6;
+    let held = text_holding(b"", "what an imploded member held before its damage", 4);
+    let (directory, compiled) = databases("extra-content-unproved-zip", &held, b"nothing");
+    let archive = zip_archive(&[Member::coded(
+        "damaged.txt",
+        IMPLODED,
+        0,
+        &imploded_with_a_copy_of_no_length(&held),
+        &held,
+    )]);
+
+    let scanned = debar_scan(&directory, &compiled.image, &archive, &[]);
+    assert!(scanned.detections.is_empty(), "{REQUIREMENT}");
+    assert_eq!(scanned.limits_named, ["damaged-structure"], "{REQUIREMENT}");
+    let input = directory.join("damaged-member");
+    write_file(&input, &archive).unwrap();
+    for (options, reported) in [
+        (vec!["--every-match"], false),
+        (vec!["--every-match", "--unproved-extra-content"], true),
+    ] {
+        let found =
+            comparison_report_objects(&compiled.image, &options, &input, &directory).unwrap();
+        assert_eq!(
+            found.iter().any(|object| object["sha256"] == sha256(&held)),
+            reported,
+            "{REQUIREMENT} {options:?}"
+        );
+    }
 }
 
 fn unproved_rar_content_is_scanned_only_for_a_comparison_report_that_asks() {
@@ -659,10 +693,10 @@ fn what_the_setting_does(described: &str, name: &str) -> String {
 }
 
 #[test]
-fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_time_and_limits_added_scan_time_together()
+fn limits_certificate_trust_time_says_a_scan_with_extra_content_can_do_the_work_of_it_limits_scan_time_limits_program_time_and_limits_added_scan_time_together()
  {
-    const REQUIREMENT: &str = "limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time And limits.added-scan-time Together";
-    const SUM: &str = "a scan's processor work is at most the sum of this and `limits.scan-time`, and of `limits.added-scan-time` as well when the scan has extra content";
+    const REQUIREMENT: &str = "limits.certificate-trust-time Says A Scan With Extra Content Can Do The Work Of It, limits.scan-time, limits.program-time And limits.added-scan-time Together";
+    const SUM: &str = "a scan's processor work is at most the sum of this, `limits.scan-time` and `limits.program-time`, and of `limits.added-scan-time` as well when the scan has extra content";
     let output = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", "--describe"])

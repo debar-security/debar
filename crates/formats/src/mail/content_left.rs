@@ -5,18 +5,16 @@ use crate::byte_store::Production;
 use crate::mail::encoded_blocks::may_announce_a_block;
 use crate::mail::handed_on::Reading;
 use crate::mail::line_decoding::{
-    Base64Carry, base64, base64_flush, hex_digit, is_yenc_end, uudecoded_line_with_its_blanks,
-    yenc_with_both_shifts,
+    Base64Carry, base64, base64_flush, hex_digit, is_exactly_one_uuencoded_line, is_yenc_end,
+    uudecoded_line_with_its_blanks, yenc_with_both_shifts,
 };
-use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
+use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on, without_line_ends};
 use crate::module::ModuleError;
 use crate::object::Object;
 
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
 const WORK_OF_LOOKING_AT_A_PIECE_IN_BYTES: usize = 48;
 const BYTES_LOOKED_AT_OF_A_LINE: usize = 1024;
-pub const LONGEST_STRETCH_IN_BYTES: u64 = 1024 * 1024;
-const STRETCHES_OVERLAP_IN_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Decoded {
@@ -49,18 +47,6 @@ pub struct Base64UpToItsPadding {
     letters_of_a_group: u8,
     padding: u8,
     pub ended_at: Option<u64>,
-}
-
-impl ContentLeft {
-    pub fn in_stretches(self) -> impl Iterator<Item = Self> {
-        let mut next = Some(self.from);
-        std::iter::from_fn(move || {
-            let from = next?;
-            let to = from.saturating_add(LONGEST_STRETCH_IN_BYTES).min(self.to);
-            next = (to < self.to).then(|| to.saturating_sub(STRETCHES_OVERLAP_IN_BYTES));
-            Some(Self { from, to, ..self })
-        })
-    }
 }
 
 impl Base64UpToItsPadding {
@@ -177,7 +163,7 @@ pub fn first_line_of(object: &Object<'_>, content: &ContentLeft) -> Result<Vec<u
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlocksSearchedFor {
     Any,
-    ThoseTheLinesAsWrittenDoNotAnnounce,
+    ThoseTheLinesAsWrittenDoNotGive,
 }
 
 pub fn announces_an_encoded_block(
@@ -189,7 +175,7 @@ pub fn announces_an_encoded_block(
     let mut decoding = Decoding::of(object, content);
     let mut as_written = match searched_for {
         BlocksSearchedFor::Any => None,
-        BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce => Some(Decoding::of(
+        BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive => Some(Decoding::of(
             object,
             &ContentLeft {
                 decoded: Decoded::AsWritten,
@@ -198,6 +184,7 @@ pub fn announces_an_encoded_block(
         )),
     };
     let mut written = Vec::new();
+    let mut in_a_block_as_written = false;
     let mut piece = Vec::new();
     let mut line = Vec::new();
     while decoding.next_line(&mut piece)? {
@@ -205,7 +192,15 @@ pub fn announces_an_encoded_block(
         if let Some(lines) = &mut as_written {
             lines.next_line(&mut written)?;
         }
+        let is_uuencoded_only_once_decoded = in_a_block_as_written
+            && is_exactly_one_uuencoded_line(without_line_ends(&piece))
+            && !is_exactly_one_uuencoded_line(without_line_ends(&written));
+        if is_uuencoded_only_once_decoded {
+            return Ok(true);
+        }
         let announced_as_written = !written.is_empty() && may_announce_a_block(&written);
+        in_a_block_as_written =
+            announced_as_written || (in_a_block_as_written && !written.trim_ascii_end().is_empty());
         charge_work_on(
             object,
             piece
@@ -245,6 +240,7 @@ pub fn decode(
     Ok(())
 }
 
+#[cfg(test)]
 pub fn decoded_in_memory(
     object: &Object<'_>,
     content: &ContentLeft,
@@ -255,7 +251,15 @@ pub fn decoded_in_memory(
     Ok(decoded)
 }
 
-struct Decoding<'o> {
+#[derive(Debug, Clone)]
+pub struct Resumed {
+    pub from: u64,
+    pub unfinished_escape: Box<[u8]>,
+    after_a_cut: bool,
+    after_a_soft_break_ended_by_a_return: bool,
+}
+
+pub struct Decoding<'o> {
     lines: LineReader<'o>,
     decoded: Decoded,
     carry: Base64Carry,
@@ -268,7 +272,7 @@ struct Decoding<'o> {
 const BYTES_KEPT_OF_AN_ESCAPE_AND_ITS_BLANKS: usize = 1024;
 
 impl<'o> Decoding<'o> {
-    fn of(object: &Object<'o>, content: &ContentLeft) -> Self {
+    pub fn of(object: &Object<'o>, content: &ContentLeft) -> Self {
         Self {
             lines: LineReader::new(object, content.from, content.to, Pass::Again),
             decoded: content.decoded,
@@ -280,7 +284,35 @@ impl<'o> Decoding<'o> {
         }
     }
 
-    fn next_line(&mut self, piece: &mut Vec<u8>) -> Result<bool, InputError> {
+    pub fn resumed_at(object: &Object<'o>, content: &ContentLeft, resumed: Resumed) -> Self {
+        Self {
+            unfinished_escape: resumed.unfinished_escape.into_vec(),
+            after_a_cut: resumed.after_a_cut,
+            after_a_soft_break_ended_by_a_return: resumed.after_a_soft_break_ended_by_a_return,
+            ..Self::of(
+                object,
+                &ContentLeft {
+                    from: resumed.from,
+                    ..*content
+                },
+            )
+        }
+    }
+
+    pub const fn place(&self) -> u64 {
+        self.lines.position()
+    }
+
+    pub fn resumed(&self) -> Resumed {
+        Resumed {
+            from: self.place(),
+            unfinished_escape: self.unfinished_escape.as_slice().into(),
+            after_a_cut: self.after_a_cut,
+            after_a_soft_break_ended_by_a_return: self.after_a_soft_break_ended_by_a_return,
+        }
+    }
+
+    pub fn next_line(&mut self, piece: &mut Vec<u8>) -> Result<bool, InputError> {
         if self.finished {
             return Ok(false);
         }

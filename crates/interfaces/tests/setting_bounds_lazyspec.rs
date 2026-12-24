@@ -35,14 +35,14 @@ use debar_image::{
     ContentSubsignature, CountComparison, CountTest, Digest, EmbeddedObject, EngineFeature,
     Expression, ExpressionAnchoring, ExpressionForm, ExpressionMatches, ExpressionTree,
     FoundAtAnOffset, Greed, GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts,
-    Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
-    ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
-    LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
-    ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    HookRules, Hosts, IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature,
+    Image, ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions,
+    LogicalOutcome, LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts,
+    NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
     SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison, X86InstructionRecord, compile_backtracking,
+    ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord, compile_backtracking,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -2100,7 +2100,11 @@ impl Layout {
         describe(&mut builder, ObjectKind::WindowsExecutable, vec![RAW]);
         describe(&mut builder, ObjectKind::Gzip, vec![RAW]);
         describe(&mut builder, ObjectKind::Zip, vec![RAW]);
-        builder.set_engine_features(&[EngineFeature::ExecutableSectionHashes]);
+        builder.set_engine_features(&[
+            EngineFeature::ArchiveGzip,
+            EngineFeature::ArchiveZip,
+            EngineFeature::ExecutableSectionHashes,
+        ]);
         let md5 = DigestNeed {
             md5: true,
             ..DigestNeed::default()
@@ -2451,6 +2455,7 @@ fn regular_expression(placement: Placement, expression: ExpressionForm) -> Subsi
         anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
         matches: ExpressionMatches::First,
         bounded_by_shift: false,
+        with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
     })
 }
 
@@ -2690,6 +2695,7 @@ fn every_match_image(tree: ExpressionTree) -> Vec<u8> {
             anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
             matches: ExpressionMatches::EveryOneNotOverlapping,
             bounded_by_shift: false,
+            with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
         }),
     ];
     logical_image(&[
@@ -5261,6 +5267,7 @@ const PROGRAM_BEHIND_AN_ICON: &str = "behind-an-icon.cbc";
 
 fn add_the_program_an_icon_signature_triggers(builder: &mut ImageBuilder) {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,

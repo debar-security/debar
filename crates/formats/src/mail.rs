@@ -1,6 +1,7 @@
 mod accounts;
 mod boundaries;
 mod content_left;
+mod decoded_text;
 mod encoded_blocks;
 mod generous_headers;
 mod generous_reader;
@@ -20,7 +21,7 @@ mod output;
 mod similarity;
 mod stated_boundaries;
 mod stored;
-mod stretch_bytes;
+
 mod text_lines;
 mod typed_bounces;
 mod walk;

@@ -33,6 +33,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/inflater/end_of_block_check.rs",
+        name: "LONGEST_CODE_LENGTH_CODE",
+        basis: Basis::Format {
+            fact: "a Deflate block gives each code of its code lengths in 3 bits, so the longest is 7 bits",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/mail.rs",
         name: "LARGEST_TEXT_CHECKED_FOR_LINKS",
         basis: Basis::Observed {
@@ -1080,13 +1087,6 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "MOST_EXTRA_BYTES_HELD_TAKEN",
         basis: Basis::Security {
             risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/mail/content_left.rs",
-        name: "LONGEST_STRETCH_IN_BYTES",
-        basis: Basis::Security {
-            risk: "encoded mail text read past a mailbox separator is scanned in overlapping stretches of this length, so a shorter setting would leave less overlap and let content that lies across the end of a stretch go unmatched in a file reported clean",
         },
     },
     RecordedBound {

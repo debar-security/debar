@@ -8,9 +8,9 @@
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
-#[path = "modules/ole2_scans.rs"]
+#[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
-mod ole2_scans;
+mod scans_by_one_module;
 #[path = "../../../acceptance/src/vba_project.rs"]
 #[allow(dead_code)]
 mod vba_project;
@@ -22,7 +22,7 @@ use debar_scan::{NotScannedRecords, ScanReport, ScanTime, Verdict};
 use ole2_document::{
     Layout, Node, directory_entry_offset, ole2_document_with_layout, sector_offset,
 };
-use ole2_scans::{scanned_by, scanned_keeping};
+use scans_by_one_module::{scanned_by, scanned_keeping};
 use vba_project::{Module, compressed, dir_stream_in_codepage, minimal_vba_project_stream};
 
 const SECTOR: usize = 512;
@@ -45,7 +45,6 @@ const END: u32 = 0xffff_fffe;
 const TABLE: u32 = 0xffff_fffd;
 const TABLE_OF_TABLES: u32 = 0xffff_fffc;
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
-const NOT_HANDED_ON: &str = "Content(\"content-found-and-not-handed-on\")";
 const DAMAGED: &str = "DamagedStructure";
 const SCRIPT_NO_MODULE_HERE_OPENS: &str = "Content(\"script\")";
 const NOT_CHECKED: &str = "Content(\"account-of-what-was-scanned\")";
@@ -502,11 +501,18 @@ fn project(modules: &[(&str, Vec<u8>)], codepage: u16, named: &[&str]) -> (Vec<u
     ole2_document_with_layout(&[Node::storage("VBA", streams)])
 }
 
+fn source_copied_from_before_its_start(then: &[u8]) -> Vec<u8> {
+    const COMPRESSED_CHUNK: u16 = 0xb000;
+    let tokens = [&[1, 0x00, 0x70], then].concat();
+    let header = COMPRESSED_CHUNK | u16::try_from(tokens.len() - 1).unwrap();
+    [&[1][..], &header.to_le_bytes(), &tokens].concat()
+}
+
 #[test]
 fn a_vba_project_missing_the_source_of_one_module_is_named() {
     let source = compressed(b"Sub One()\r\nCall Two\r\nEnd Sub\r\nSub Two()\r\nEnd Sub\r\n");
     let damaged = [&source[..3], &[1, b'S']].concat();
-    let copied_from_nowhere = [&source[..3], &[1, 0x00, 0x70], b"Sub Two"].concat();
+    let copied_from_nowhere = source_copied_from_before_its_start(b"Sub Two");
     let both = ["One", "Two"];
     for (what, modules, codepage, expected) in [
         (
@@ -516,10 +522,10 @@ fn a_vba_project_missing_the_source_of_one_module_is_named() {
             vec![],
         ),
         (
-            "one without a line of source",
+            "one whose stream ends before its first chunk",
             vec![("One", source.clone()), ("Two", vec![1])],
             1252,
-            vec![],
+            vec!["DamagedStructure"],
         ),
         (
             "one that does not decompress",
@@ -540,10 +546,16 @@ fn a_vba_project_missing_the_source_of_one_module_is_named() {
             vec!["DamagedStructure"],
         ),
         (
+            "a codepage of two bytes a character",
+            vec![("One", source.clone()), ("Two", source.clone())],
+            932,
+            vec![],
+        ),
+        (
             "a codepage Debar does not read",
             vec![("One", source.clone()), ("Two", source)],
-            932,
-            vec![NOT_HANDED_ON],
+            10_001,
+            vec!["Content(\"vba-project-code-page\")"],
         ),
     ] {
         let (document, _) = project(&modules, codepage, &both);
@@ -553,8 +565,7 @@ fn a_vba_project_missing_the_source_of_one_module_is_named() {
 
 #[test]
 fn a_module_source_copied_from_before_its_start_is_named_only_where_a_scan_says_what_it_left_out() {
-    let source = compressed(b"Sub One()\r\nEnd Sub\r\n");
-    let copied_from_nowhere = [&source[..3], &[1, 0x00, 0x70], b"Sub One"].concat();
+    let copied_from_nowhere = source_copied_from_before_its_start(b"Sub One");
     let (document, _) = project(&[("One", copied_from_nowhere)], 1252, &["One"]);
     assert_eq!(named(&scanned(&document)), ["DamagedStructure"]);
     let report = scanned_keeping(NotScannedRecords::Dropped, &OLE2_DOCUMENTS, &document, None);

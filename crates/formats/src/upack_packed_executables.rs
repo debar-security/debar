@@ -8,6 +8,7 @@ use debar_platform::input::InputError;
 use crate::context::{ModuleContext, Unpacker, UnpackersSwitchedOn};
 use crate::decoder_history::HistoryCharged;
 use crate::executable_layout::{PackingLayout, PackingSection};
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::ModuleError;
@@ -41,7 +42,7 @@ pub struct UnpackedUpack {
 pub enum UpackAttempt {
     Unpacked(UnpackedUpack),
     NotUpack,
-    SwitchedOff,
+    SwitchedOff(LeftByASwitch),
     NotUnpacked,
     ScanEnds,
 }
@@ -66,7 +67,7 @@ pub fn upack_attempt(
     };
     let form = match recognised(layout, &entry_code, switched_on) {
         Recognised::Form(form) => form,
-        Recognised::SwitchedOff => return Ok(UpackAttempt::SwitchedOff),
+        Recognised::SwitchedOff(unopened) => return Ok(UpackAttempt::SwitchedOff(unopened)),
         Recognised::Nothing => return Ok(UpackAttempt::NotUpack),
     };
     let three_sections = matches!(form, Form::ThreeSections(_));
@@ -154,7 +155,7 @@ pub fn upack_attempt(
 
 enum Recognised {
     Form(Form),
-    SwitchedOff,
+    SwitchedOff(LeftByASwitch),
     Nothing,
 }
 
@@ -182,7 +183,7 @@ fn recognised(
         .flatten();
     if upack_header && !switched_on.is_on(Unpacker::Upack) {
         return match three_section_form {
-            Some(_) => Recognised::SwitchedOff,
+            Some(_) => Recognised::SwitchedOff(LeftByASwitch::UpackPackedImage),
             None => two_section_form(layout, entry_code, lowest_address)
                 .map_or(Recognised::Nothing, |form| searched(form, switched_on)),
         };
@@ -203,7 +204,7 @@ fn searched(two_section_form: Form, switched_on: UnpackersSwitchedOn) -> Recogni
     if empty_section_searched {
         Recognised::Form(two_section_form)
     } else {
-        Recognised::SwitchedOff
+        Recognised::SwitchedOff(LeftByASwitch::UpackPackedImageInTwoSections)
     }
 }
 

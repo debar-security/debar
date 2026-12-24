@@ -606,6 +606,58 @@ Content-Type: a/b\nContent-Transfer-Encoding: quoted-printable\n\n\
     ]
 }
 
+fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Found)> {
+    use Found::{Detected, DetectedAndNamed};
+    let marker = base64_marker_at_every_place_in_a_group();
+    let another = format!("\n{DATED}{HEAD}");
+    vec![
+        (
+            "base64 that ends before the second separator",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: base64\n\nQUJD\n{another}\n\
+{marker}QQ==\nQQ==\n{another}\nwords\n"
+            ),
+            Detected,
+        ),
+        (
+            "an undeclared delimiter in the second message",
+            format!(
+                "{DATED}{HEAD}\nwords\n{another}Content-Transfer-Encoding: base64\n\nQQ==\n\
+--x\nContent-Transfer-Encoding: quoted-printable\n\n{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            DetectedAndNamed,
+        ),
+        (
+            "a separator behind a line of blanks in the headers of a section",
+            format!(
+                "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=b\n \n{DATED}{HEAD}\n\
+--b\nContent-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n--b--\n"
+            ),
+            Detected,
+        ),
+        (
+            "an attached message that goes on past a separator and begins like no message",
+            format!(
+                "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: \
+quoted-printable\n\nX-Words: words\nContent-Transfer-Encoding:=20base64\n\nQUJD\n{another}\n\
+{}",
+                marker.replace("UExB", "U=45xB")
+            ),
+            Detected,
+        ),
+        (
+            "a block whose lines are encoded past a separator, behind a first line that is not",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+begin 644 a.bin\n{}\n`\nend\n",
+                MARKER_UUENCODED.replace('=', "=3D").replace(';', "=3B")
+            ),
+            Detected,
+        ),
+    ]
+}
+
 fn mailboxes_of_base64_with_lone_signs_of_padding() -> Vec<(&'static str, String, Found)> {
     use Found::{Clean, Detected};
     let first = format!("{DATED}{HEAD}Content-Transfer-Encoding: base64\n\n");
@@ -633,6 +685,18 @@ fn mailboxes_of_base64_with_lone_signs_of_padding() -> Vec<(&'static str, String
             "a sign of padding behind one letter of a group",
             goes_on(&format!("{FIRST_LINE_IN_BASE64}Q=\n=")),
             Detected,
+        ),
+        (
+            "a sign of padding, two letters and another sign",
+            goes_on(&format!("{FIRST_LINE_IN_BASE64}=QQ=\nQQ")),
+            Detected,
+        ),
+        (
+            "padding between the first separator and the base64",
+            goes_on(&format!(
+                "{FIRST_LINE_IN_BASE64}\n\n{DATED}{HEAD}\nQQ==QQ==QQ==QQ=="
+            )),
+            Clean,
         ),
         (
             "one sign of padding behind two letters of a group",
@@ -1680,6 +1744,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
         mailboxes_whose_section_never_closes(),
         mailboxes_whose_parts_begin_behind_a_separator(),
         mailboxes_of_base64_with_lone_signs_of_padding(),
+        mailboxes_whose_later_messages_are_encoded(),
         encoded_content_readers_disagree_on(),
         uuencoded_content_readers_disagree_on(),
     ]
@@ -1712,7 +1777,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
 }
 
 #[test]
-fn a_mailbox_larger_than_what_is_held_is_read_as_one_message_in_stretches() {
+fn a_mailbox_larger_than_what_is_held_is_read_as_one_message() {
     const MOST_BYTES_HELD: u64 = 4 << 20;
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();

@@ -5,8 +5,8 @@ use std::collections::BTreeSet;
 
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DetectsOnlyWith, DivisionOverflow, Fact,
-    FactField, FactRegion, GlobalSpan, HostCall, Image, ImageBuilder, ImageError, Indicator,
-    LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand,
+    FactField, FactRegion, GlobalSpan, HookRules, HostCall, Image, ImageBuilder, ImageError,
+    Indicator, LARGEST_SECTION_RECORD, MOST_OPERAND_OFFSET, NameClasses, ObjectKind, Operand,
     PointerNumbering, PrefixClass, ProgramBody, ProgramFunction, ProgramGlobals,
     ProgramInstruction, ProgramKind, ProgramRules, ProgramsNotBuilt, SectionRecord, Shift,
     SignatureProgram, SignatureProgramId, SignaturePrograms, Width, X86_OPERATIONS,
@@ -15,6 +15,7 @@ use debar_image::{
 
 fn rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,

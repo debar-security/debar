@@ -1,20 +1,23 @@
 use debar_formats::{
-    Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
-    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
-    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, MessagesOpened,
-    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome,
-    PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost,
-    ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
-    ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
-    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
-    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, program_executable_facts, recognised_picture,
-    run_program_charged, starts_with_an_arj_main_header,
+    Accounts, Admitted, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore,
+    CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned, ContentSwitches,
+    ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts, ExtentFound, Fact, FormatModule,
+    HandedBack, HeaderCheck, HookPoints, ItsMember, LeftByASwitch, Limit, LinksInMail, LzwStreams,
+    MessagesOpened, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow,
+    PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint,
+    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage,
+    StoreError, TriggerFacts, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
+    UnprovedExtraContent, WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume,
+    fingerprint_picture, holds_an_mbr_partition_table, links_in, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, starts_with_an_arj_main_header,
 };
 use debar_image::{
-    EngineAlert, EngineFeature, FoundBy, IconGroups, Image, ImageError, IndexedProgram, Indicator,
-    KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes, ProgramCode, ProgramIndex,
-    ProgramRules, SecondsSinceTheEpoch, SectionKind, SignatureProgramId, TypingRules,
+    EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
+    IndexedProgram, Indicator, KindView, LogicalOutcome, ObjectKind, OffsetAction, OwnBytes,
+    ProgramCode, ProgramIndex, ProgramKind, ProgramRules, SecondsSinceTheEpoch, SectionKind,
+    SignatureProgramId, TypingRules,
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
@@ -27,6 +30,7 @@ use debar_matching::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 
+use std::cell::OnceCell;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -56,17 +60,18 @@ use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
     ACCOUNT_NOT_CHECKED, ContentNotScanned, FoundInside, LONGEST_START_TESTED, LeftUnscanned,
     NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
-    WhatWasNotScanned, kind_left_unopened, left_unscanned_by, volume_left_unopened,
+    WhatWasNotScanned, kind_left_unopened, left_by_a_switch, left_unscanned_by, opened_only_with,
+    volume_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
-use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
+use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
 };
 use crate::scan_end::completion_of;
-use crate::scan_time::{PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME, ScanTime, work_meter_for};
+use crate::scan_time::{SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, ScanTime, work_meter_for};
 use crate::section_digests::{SectionWindow, WindowsToHash};
 use crate::settings::{
     CertificateTrust, Facts, Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings,
@@ -251,6 +256,7 @@ fn scan_stopped_by(
     let mut scan = Scan {
         accounts,
         image,
+        engine_features: OnceCell::new(),
         settings,
         modules,
         ledger,
@@ -289,6 +295,7 @@ fn scan_stopped_by(
         signature_trust_declined_in_this_run: false,
         examining_a_certificate_table: false,
         last_part_scanned: None,
+        state_held_by_waiting_programs: 0,
         container_signature_tests: ContainerSignatureTests::default(),
     };
     let ended = scan.scan_top_level();
@@ -547,6 +554,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -639,6 +647,7 @@ struct WaitingObject<'o> {
 
 struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     image: &'i Image<'m>,
+    engine_features: OnceCell<Option<EngineFeatures>>,
     settings: &'s ScanSettings<'s>,
     modules: FormatModules<'r>,
     ledger: Ledger,
@@ -676,6 +685,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     examining_a_certificate_table: bool,
     accounts: Accounts,
     last_part_scanned: Option<LastPart<'o>>,
+    state_held_by_waiting_programs: u64,
     container_signature_tests: ContainerSignatureTests<'m>,
 }
 
@@ -1197,6 +1207,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
+        if self.switch_leaving_unopened(kind)?.is_some() {
+            return Ok(Flow::Continue);
+        }
         for module in self.modules.for_kind(kind, stage) {
             let run_for = if self.module_runs(module)? {
                 ModuleRunFor::Scanning
@@ -1377,6 +1390,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.note_content_a_switch_leaves_unopened(unopened);
                 Flow::Continue
             }
+            Ok(Some(ModuleOutput::HookPoint { kind, executable })) => {
+                match self.hook_point_reached(kind, &executable)? {
+                    HookPassed::On => {
+                        run.last_part = None;
+                        Flow::Continue
+                    }
+                    HookPassed::Stopped => {
+                        run.last_part = Some(PartOutcome::StoppedByAProgram);
+                        Flow::Continue
+                    }
+                    HookPassed::ScanEnded => Flow::Abort,
+                }
+            }
             Ok(Some(ModuleOutput::MemberHandedOnFrom { starts_at })) => {
                 self.note_a_member_scanned_where_it_starts(starts_at);
                 Flow::Continue
@@ -1453,6 +1479,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             | ModuleOutput::ExecutableSections(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
+            | ModuleOutput::HookPoint { .. }
             | ModuleOutput::MemberHandedOnFrom { .. } => false,
         }
     }
@@ -1557,6 +1584,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Settling { .. }
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
+                    | ModuleOutput::HookPoint { .. }
                     | ModuleOutput::TextWithLinks(_)
                     | ModuleOutput::MemberHandedOnFrom { .. } => break,
                 }
@@ -1917,13 +1945,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Content::Required => ContentBeingScanned::Required,
                 Content::Extra => ContentBeingScanned::Extra,
             })
+            .whose_member_is(if self.layers.current_is_a_fragment() {
+                ItsMember::ScannedInAPart
+            } else {
+                ItsMember::OnlyHere
+            })
             .keeping_solid_blocks_within(self.solid_blocks_kept)
             .keeping_auxiliary_content_within(self.auxiliary_content_kept)
             .noting_messages_opened_in(self.messages_opened)
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
             .unpacking_with(self.unpackers_switched_on()?)
-            .keeping_accounts(self.accounts_of_the_current());
+            .keeping_accounts(self.accounts_of_the_current())
+            .giving_its_hook_points(self.hook_points_given())
+            .following(self.content_switches()?);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -2584,7 +2619,29 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.trust_the_module_judges(module)
     }
 
+    fn switch_leaving_unopened(
+        &self,
+        kind: ObjectKind,
+    ) -> Result<Option<EngineFeature>, ScanFailure> {
+        let Some(feature) = opened_only_with(kind) else {
+            return Ok(None);
+        };
+        Ok(self.feature_switched_off(feature)?.then_some(feature))
+    }
+
+    fn why_unopened(&self, kind: ObjectKind) -> Result<NotScannedCause, ScanFailure> {
+        Ok(match self.switch_leaving_unopened(kind)? {
+            Some(feature) if self.modules.claim(kind) => {
+                NotScannedCause::SwitchedOffByTheDatabases(feature)
+            }
+            Some(_) | None => NotScannedCause::NotBuilt,
+        })
+    }
+
     fn a_running_module_claims(&mut self, kind: ObjectKind) -> Result<bool, ScanFailure> {
+        if self.switch_leaving_unopened(kind)?.is_some() {
+            return Ok(false);
+        }
         let modules = self.modules;
         for module in modules.claiming(kind) {
             if self.module_runs(module)? {
@@ -2611,14 +2668,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn note_content_a_switch_leaves_unopened(&mut self, unopened: Unsupported) {
-        if !self.content_left_unscanned_matters() {
-            return;
-        }
-        if let Some(left) = left_unscanned_by(Fact::Unsupported(unopened)) {
+    fn note_content_a_switch_leaves_unopened(&mut self, unopened: LeftByASwitch) {
+        if self.content_left_unscanned_matters() {
             self.the_module_named_what_it_left_out();
-            self.record_left_unscanned(left);
+            self.record_left_unscanned(left_by_a_switch(unopened));
         }
+    }
+
+    fn content_switches(&self) -> Result<ContentSwitches, ScanFailure> {
+        let mut switches = ContentSwitches::EVERY_ONE_ON;
+        if self.feature_switched_off(EngineFeature::PhishingEntityConversion)? {
+            switches.character_references = CharacterReferences::NumericAlone;
+        }
+        if self.feature_switched_off(EngineFeature::DocumentJavaScriptNormalisation)? {
+            switches.page_scripts = PageScripts::LeftOut;
+        }
+        if self.feature_switched_off(EngineFeature::DocumentScript)? {
+            switches.normalised_text = NormalisedText::LeftOut;
+        }
+        if self.feature_switched_off(EngineFeature::OtherLzw)? {
+            switches.lzw_streams = LzwStreams::LeftEncoded;
+        }
+        Ok(switches)
     }
 
     fn unpackers_switched_on(&self) -> Result<UnpackersSwitchedOn, ScanFailure> {
@@ -2645,9 +2716,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn feature_switched_on(&self, needed: EngineFeature) -> Result<bool, ScanFailure> {
         Ok(self
-            .image
             .engine_features()?
             .is_some_and(|features| features.contains(needed)))
+    }
+
+    fn feature_switched_off(&self, feature: EngineFeature) -> Result<bool, ScanFailure> {
+        Ok(self
+            .engine_features()?
+            .is_some_and(|features| !features.contains(feature)))
+    }
+
+    fn engine_features(&self) -> Result<Option<EngineFeatures>, ImageError> {
+        if let Some(read) = self.engine_features.get() {
+            return Ok(*read);
+        }
+        let read = self.image.engine_features()?;
+        Ok(*self.engine_features.get_or_init(|| read))
     }
 
     fn links_checked(&mut self, text: Vec<u8>) -> Result<Flow, ScanFailure> {
@@ -2666,8 +2750,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         text: Vec<u8>,
     ) -> Result<Flow, ScanFailure> {
         let work = self.ledger.shared_work();
+        let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        for link in links_in(text, &work)? {
+        for link in links_in(text, references, &work)? {
             let Some(finding) = rules.finding_in(&link, &work)? else {
                 continue;
             };
@@ -2704,6 +2789,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(alert) = alerted_for(fact) else {
             return Ok(Flow::Continue);
         };
+        if alert == EngineAlert::ObfuscatedNames
+            && self.feature_switched_off(EngineFeature::OtherPdfNameObjects)?
+        {
+            return Ok(Flow::Continue);
+        }
         let Some(name) = self.image.engine_alert_name(alert)? else {
             return Ok(Flow::Continue);
         };
@@ -2723,7 +2813,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(unopened) = kind_left_unopened(kind) else {
             return Ok(());
         };
-        if self.modules.claim(kind) {
+        if self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none() {
             return Ok(());
         }
         let mut start = Vec::new();
@@ -2733,9 +2823,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             start = vec![0u8; usize::try_from(tested).unwrap_or(0)];
             bytes.read_at(0, &mut start)?;
         }
-        let Some(left) = unopened.left_unscanned_when_it_starts(&start) else {
+        if !unopened.holds_when_it_starts(&start) {
             return Ok(());
-        };
+        }
+        let left = unopened.left_unscanned(self.why_unopened(kind)?);
         let object = self.current().bytes.clone();
         if shows_its_structure(unopened.shown_by(), &object)? {
             self.record_left_unscanned(left);
@@ -2761,7 +2852,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(found.offset) else {
             return Ok(None);
         };
-        Ok(shows_its_structure(unopened.shown_by(), &from)?.then(|| unopened.left_unscanned()))
+        let cause = self.why_unopened(found.kind)?;
+        Ok(
+            shows_its_structure(unopened.shown_by(), &from)?
+                .then(|| unopened.left_unscanned(cause)),
+        )
     }
 
     fn note_a_find_past_the_count(
@@ -2823,6 +2918,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
         match self.what_a_trigger_asks(trigger.outcome)? {
             TriggerAsks::Run(program, code) => self.run_a_triggered_program(program, code, trigger),
+            TriggerAsks::RunAtItsHookPoint(program) => {
+                self.layers.leave_waiting_at_a_hook_point(program);
+                Ok(Flow::Continue)
+            }
             TriggerAsks::RecordNotRun(program, cause) => {
                 self.record_a_program_not_run(program.identifier, cause);
                 Ok(Flow::Continue)
@@ -2835,14 +2934,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &self,
         outcome: LogicalOutcome,
     ) -> Result<TriggerAsks<'i, 'm>, ScanFailure> {
-        let (program, runs_here) = match outcome {
-            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?, true),
-            LogicalOutcome::HookTriggered(program) => {
-                let program = self.indexed_program(program)?;
+        let (program, waits_as) = match outcome {
+            LogicalOutcome::RunProgram(program) => (self.indexed_program(program)?, None),
+            LogicalOutcome::HookTriggered(id) => {
+                let program = self.indexed_program(id)?;
                 if !self.scan_reaches_the_hook_of(program) {
                     return Ok(TriggerAsks::Nothing);
                 }
-                (program, false)
+                (program, Some(id))
             }
             LogicalOutcome::Detection => return Ok(TriggerAsks::Nothing),
         };
@@ -2850,12 +2949,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(TriggerAsks::Nothing);
         }
         Ok(match (self.switch_holding_off(program), &program.code) {
-            (None, Some(code)) if runs_here => TriggerAsks::Run(program, code),
+            (None, Some(code)) => match waits_as {
+                None => TriggerAsks::Run(program, code),
+                Some(id) => TriggerAsks::RunAtItsHookPoint(id),
+            },
             _ if !self.content_left_unscanned_matters() => TriggerAsks::Nothing,
             (Some(switch), _) => {
                 TriggerAsks::RecordNotRun(program, NotScannedCause::SwitchedOff(switch))
             }
-            (None, Some(_) | None) => TriggerAsks::RecordNotRun(program, NotScannedCause::NotBuilt),
+            (None, None) => TriggerAsks::RecordNotRun(program, NotScannedCause::NotBuilt),
         })
     }
 
@@ -2877,46 +2979,167 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         code: &'i ProgramCode<'m>,
         trigger: &ProgramTrigger,
     ) -> Result<Flow, ScanFailure> {
-        let rules = self.program_rules()?;
-        let allowance = run_allowance(
-            self.settings.limits.most_program_work,
-            self.ledger.work_left(),
-        );
+        if self.programs_are_out_of_time() {
+            return self.left_out_for_the_program_time(program);
+        }
         let facts = TriggerFactsHeld::of(&trigger.subsignatures);
         let object = self.current().bytes.clone();
         let executable = self.program_executable(&object)?;
-        let meter = self.ledger.shared_work();
-        let run = run_program_charged(
-            rules,
-            code,
-            &ReadThroughAWindow::over(&object),
-            facts.facts(),
-            ProgramBounds {
-                work: allowance.work,
-                state_bytes: self
-                    .settings
-                    .limits
-                    .largest_program_state
-                    .unwrap_or(u64::MAX),
-            },
-            ScanTimeCharge {
-                meter: &meter,
-                program_work_in_a_unit: PROGRAM_WORK_IN_A_UNIT_OF_SCAN_TIME,
-            },
-            ProgramHost {
-                executable: executable.as_deref(),
-                buffers: self.kept,
-            },
-        )
-        .map_err(|failure| match failure {
-            RunFailure::Input(error) => ScanFailure::Input(error),
-            RunFailure::Store(fault) => ScanFailure::Store(fault),
-        })?;
-        let flow = self.program_run_ended(program, rules, run.end, allowance)?;
-        if flow == Flow::Continue && self.ledger.scan_time_spent() {
-            return self.limit_reached(Limit::ScanTime);
+        let run = self.program_run(code, facts.facts(), executable.as_deref())?;
+        self.program_run_ended(program, run).map(|ended| ended.flow)
+    }
+
+    fn programs_are_out_of_time(&self) -> bool {
+        let program_work = self.ledger.program_work();
+        program_work.ran_out() && program_work.stopped_for().is_none()
+    }
+
+    fn left_out_for_the_program_time(
+        &mut self,
+        program: &IndexedProgram<'_>,
+    ) -> Result<Flow, ScanFailure> {
+        self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
+        self.limit_reached(Limit::ProgramTime)
+    }
+
+    fn hook_points_given(&self) -> HookPoints {
+        let a_program_waits = HOOK_POINTS_OF_AN_EXECUTABLE
+            .into_iter()
+            .any(|kind| self.programs_waiting_at(kind).next().is_some());
+        if a_program_waits {
+            HookPoints::Given
+        } else {
+            HookPoints::Passed
         }
-        Ok(flow)
+    }
+
+    fn programs_waiting_at(
+        &self,
+        kind: ProgramKind,
+    ) -> impl Iterator<Item = (&'i IndexedProgram<'m>, &'i ProgramCode<'m>)> {
+        let image = self.image;
+        image
+            .program_index()
+            .into_iter()
+            .flat_map(move |index| index.hooks_not_proven_inert(kind))
+            .filter(|(id, program)| {
+                self.scan_reaches_the_hook_of(program)
+                    && self.switch_holding_off(program).is_none()
+                    && (!program.triggered
+                        || self
+                            .current()
+                            .programs_waiting_at_its_hook_points
+                            .contains(id))
+            })
+            .filter_map(|(_, program)| Some((program, program.code.as_ref()?)))
+    }
+
+    fn hook_point_reached(
+        &mut self,
+        kind: ProgramKind,
+        executable: &ExecutableFacts,
+    ) -> Result<HookPassed, ScanFailure> {
+        let programs: Vec<_> = self.programs_waiting_at(kind).collect();
+        let result_that_stops = if programs.is_empty() {
+            None
+        } else {
+            self.program_rules()?.hooks.result_that_stops
+        };
+        let mut stopped_by = None;
+        for (program, code) in programs {
+            if self.programs_are_out_of_time() {
+                if self.left_out_for_the_program_time(program)? == Flow::Abort {
+                    return Ok(HookPassed::ScanEnded);
+                }
+                continue;
+            }
+            let run = self.program_run(code, NO_TRIGGER, Some(executable))?;
+            let ended = self.program_run_ended(program, run)?;
+            if ended.flow == Flow::Abort {
+                return Ok(HookPassed::ScanEnded);
+            }
+            if ended.result.is_some() && ended.result == result_that_stops {
+                stopped_by = Some(program);
+            }
+        }
+        let Some(program) = stopped_by.filter(|_| kind == ProgramKind::EveryExecutable) else {
+            return Ok(HookPassed::On);
+        };
+        self.record_a_program_not_run(program.identifier, NotScannedCause::ProgramStop);
+        Ok(HookPassed::Stopped)
+    }
+
+    fn program_run(
+        &mut self,
+        code: &'i ProgramCode<'m>,
+        facts: TriggerFacts<'_>,
+        executable: Option<&ExecutableFacts>,
+    ) -> Result<EndOfARun, ScanFailure> {
+        let rules = self.program_rules()?;
+        let program_work = self.ledger.program_work();
+        let mut allowance =
+            run_allowance(self.settings.limits.most_program_work, program_work.left());
+        let object = self.current().bytes.clone();
+        let scan_work = self.ledger.shared_work();
+        let state_held_by_others = self.state_held_by_waiting_programs;
+        let bounds = ProgramBounds {
+            work: allowance.work,
+            state_bytes: self
+                .settings
+                .limits
+                .largest_program_state
+                .unwrap_or(u64::MAX)
+                .saturating_sub(state_held_by_others),
+        };
+        let buffers = self.kept;
+        let blocks_read = Rc::clone(
+            self.current_mut()
+                .blocks_programs_read
+                .get_or_insert_default(),
+        );
+        let mut content = ContentOfARun {
+            scan: self,
+            scan_work: scan_work.clone(),
+            written: None,
+            state_held_by_others,
+            ended: None,
+        };
+        let run = scan_work.charging_instead_while(&program_work, || {
+            run_program_charged(
+                rules,
+                code,
+                &ReadByBlocks::over(&object, &blocks_read),
+                facts,
+                bounds,
+                ScanTimeCharge {
+                    meter: &program_work,
+                    units_for_program_work: SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK,
+                },
+                ProgramHost {
+                    executable,
+                    buffers,
+                    content: &mut content,
+                },
+            )
+        });
+        let end = match run {
+            Ok(run) => Ok(run.end),
+            Err(RunFailure::Input(InputError::WorkSpent))
+                if program_work.stopped_for().is_none() =>
+            {
+                allowance.ends_with = Limit::ProgramTime;
+                Ok(RunEnd::LimitReached(ProgramLimit::Work))
+            }
+            Err(RunFailure::Input(error)) => Err(ScanFailure::Input(error)),
+            Err(RunFailure::Store(fault)) => Err(ScanFailure::Store(fault)),
+        };
+        scan_work.stopped_as(&program_work);
+        let scan_ended = content.scanned_what_is_left(&end);
+        Ok(EndOfARun {
+            end: end?,
+            scan_ended: scan_ended?,
+            allowance,
+        })
     }
 
     fn program_executable(
@@ -2939,39 +3162,51 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn program_run_ended(
         &mut self,
         program: &IndexedProgram<'_>,
-        rules: &ProgramRules,
-        end: RunEnd,
-        allowance: RunAllowance,
-    ) -> Result<Flow, ScanFailure> {
-        match end {
+        run: EndOfARun,
+    ) -> Result<ProgramEnded, ScanFailure> {
+        let ended = |flow| ProgramEnded { flow, result: None };
+        if run.scan_ended {
+            return Ok(ended(Flow::Abort));
+        }
+        let mut result = None;
+        let flow = match run.end {
             RunEnd::Finished {
-                detection: Some(name),
-                ..
+                detection,
+                result: returned,
             } => {
-                let indicator = rules.name_classes.class_of(&name);
-                self.alert(String::from_utf8_lossy(&name).into_owned(), indicator)
+                result = detection.is_none().then_some(returned);
+                match detection {
+                    Some(name) => {
+                        let indicator = self.program_rules()?.name_classes.class_of(&name);
+                        self.alert(String::from_utf8_lossy(&name).into_owned(), indicator)?
+                    }
+                    None => Flow::Continue,
+                }
             }
-            RunEnd::Finished {
-                detection: None, ..
-            } => Ok(Flow::Continue),
             RunEnd::Fault(_) => {
                 self.record_not_scanned(
                     WhatWasNotScanned::SignatureProgram(program.identifier.to_owned()),
                     NotScannedCause::ProgramFault,
                 );
-                Ok(Flow::Continue)
+                Flow::Continue
             }
             RunEnd::LimitReached(ProgramLimit::Work) => {
-                if allowance.ends_with == Limit::ScanTime {
-                    self.ledger.work().refuse_further_work();
+                if run.allowance.ends_with == Limit::ProgramTime {
+                    self.ledger.program_work().refuse_further_work();
+                    self.record_a_program_not_run(program.identifier, NotScannedCause::Limit);
                 }
-                self.limit_reached(allowance.ends_with)
+                self.limit_reached(run.allowance.ends_with)?
             }
-            RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState),
+            RunEnd::LimitReached(ProgramLimit::State) => self.limit_reached(Limit::ProgramState)?,
             RunEnd::LimitReached(ProgramLimit::Buffers(limit)) => {
-                Ok(self.limit_reached_silently(limit))
+                self.limit_reached_silently(limit)
             }
+            RunEnd::ScanEnded => Flow::Abort,
+        };
+        if flow == Flow::Continue && self.ledger.scan_time_spent() {
+            return self.limit_reached(Limit::ScanTime).map(ended);
         }
+        Ok(ProgramEnded { flow, result })
     }
 
     fn program_rules(&self) -> Result<&'i ProgramRules, ScanFailure> {
@@ -2996,10 +3231,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return;
         };
         for program in index.triggerless_hooks_not_proven_inert() {
-            if self.scan_reaches_the_hook_of(program) {
-                let cause = self
-                    .switch_holding_off(program)
-                    .map_or(NotScannedCause::NotBuilt, NotScannedCause::SwitchedOff);
+            let switch = self.switch_holding_off(program);
+            let runs_at_its_hook_point = switch.is_none() && program.code.is_some();
+            if !runs_at_its_hook_point && self.scan_reaches_the_hook_of(program) {
+                let cause = switch.map_or(NotScannedCause::NotBuilt, NotScannedCause::SwitchedOff);
                 self.record_a_program_not_run(program.identifier, cause);
             }
         }
@@ -3130,7 +3365,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             });
         }
         let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
-        if found_kind != kind && self.retype(found_kind)? == Flow::Abort {
+        if found_kind != kind
+            && !self.found_kind_a_switch_leaves_unopened(found_kind)?
+            && self.retype(found_kind)? == Flow::Abort
+        {
             return Ok(OwnBytesPassed::Aborted);
         }
         Ok(OwnBytesPassed::Finished {
@@ -3200,13 +3438,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(InputError::WorkSpent) => return self.limit_reached(Limit::ScanTime),
             Err(failure) => return Err(failure.into()),
         };
-        let switched_off = !self.feature_switched_on(EngineFeature::OtherImageFuzzyHash)?
-            || match kind_switch {
-                PictureSwitch::AndTheKind(feature) => !self.feature_switched_on(feature)?,
-                PictureSwitch::FingerprintsOnly => false,
-            };
-        if switched_off {
-            self.record_a_picture_without_fingerprint(NotScannedCause::NotBuilt);
+        let switched_off = match kind_switch {
+            _ if !self.feature_switched_on(EngineFeature::OtherImageFuzzyHash)? => {
+                Some(EngineFeature::OtherImageFuzzyHash)
+            }
+            PictureSwitch::AndTheKind(feature) if !self.feature_switched_on(feature)? => {
+                Some(feature)
+            }
+            PictureSwitch::AndTheKind(_) | PictureSwitch::FingerprintsOnly => None,
+        };
+        if let Some(feature) = switched_off {
+            self.record_a_picture_without_fingerprint(NotScannedCause::SwitchedOffByTheDatabases(
+                feature,
+            ));
             return Ok(Flow::Continue);
         }
         if self.settings.picture_hashes == PictureHashes::NotMade {
@@ -3290,7 +3534,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 OffsetAction::RetypesTheObject => {
-                    if description.acts_in(current_kind) && self.retype(found.kind)? == Flow::Abort
+                    if description.acts_in(current_kind)
+                        && !self.found_kind_a_switch_leaves_unopened(found.kind)?
+                        && self.retype(found.kind)? == Flow::Abort
                     {
                         return Ok(Flow::Abort);
                     }
@@ -3339,6 +3585,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(starts_at) else {
             return Ok(Flow::Continue);
         };
+        if self.embedded_find_a_switch_leaves_unopened(find, &from)? {
+            return Ok(Flow::Continue);
+        }
         if beyond_the_reference
             && sought == TypesSought::Every
             && self.left_out_for_want_of_a_place()
@@ -3577,6 +3826,76 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .shared_work()
             }
         }
+    }
+
+    fn found_kind_a_switch_leaves_unopened(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<bool, ScanFailure> {
+        if self.switch_leaving_unopened(kind)?.is_none() {
+            return Ok(false);
+        }
+        if self.content_left_unscanned_matters()
+            && let Some(unopened) = kind_left_unopened(kind)
+        {
+            let cause = self.why_unopened(kind)?;
+            self.record_left_unscanned(unopened.left_unscanned(cause));
+        }
+        Ok(true)
+    }
+
+    fn every_executable_feature_leaves_unopened(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<bool, ScanFailure> {
+        for feature in EngineFeature::OF_WINDOWS_EXECUTABLES {
+            if !self.feature_switched_off(feature)? {
+                return Ok(false);
+            }
+        }
+        if self.content_left_unscanned_matters()
+            && let Some(unopened) = kind_left_unopened(kind)
+        {
+            self.record_left_unscanned(unopened.left_unscanned(
+                NotScannedCause::SwitchedOffByTheDatabases(EngineFeature::ExecutableSectionHashes),
+            ));
+        }
+        Ok(true)
+    }
+
+    fn embedded_find_a_switch_leaves_unopened(
+        &mut self,
+        find: EmbeddedFind,
+        from: &Object<'o>,
+    ) -> Result<bool, ScanFailure> {
+        if find.scanned_as == ObjectKind::WindowsExecutable {
+            return self.every_executable_feature_leaves_unopened(find.scanned_as);
+        }
+        if self.switch_leaving_unopened(find.scanned_as)?.is_none() {
+            return Ok(false);
+        }
+        if !self.content_left_unscanned_matters() {
+            return Ok(true);
+        }
+        let modules = self.modules;
+        let read_apart = from
+            .clone()
+            .read_again_and_metered_by(self.work_beyond_the_reference());
+        let holds = if find.found_by == FoundBy::DebarAlone {
+            !matches!(
+                modules.extent_found_beyond_the_reference(find.scanned_as, &read_apart),
+                Ok(ExtentFound::NoArchive)
+            )
+        } else {
+            !matches!(
+                modules.header_check(find.scanned_as, &read_apart, &mut |_| AfterTheEntry::GoOn),
+                Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. })
+            )
+        };
+        if holds {
+            self.found_kind_a_switch_leaves_unopened(find.scanned_as)?;
+        }
+        Ok(true)
     }
 
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
@@ -3850,10 +4169,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn icon_signatures(&self) -> Result<IconGroups, ScanFailure> {
-        let switched_on = self
-            .image
-            .engine_features()?
-            .is_some_and(|features| features.contains(EngineFeature::ExecutableIcons));
+        let switched_on = self.feature_switched_on(EngineFeature::ExecutableIcons)?;
         Ok(match self.image.icon_groups()? {
             Some(signatures) if switched_on => signatures,
             Some(_) | None => IconGroups::default(),
@@ -4551,6 +4867,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             work_spent: self
                 .ledger
                 .work_spent()
+                .saturating_add(self.ledger.program_work_spent())
                 .saturating_add(self.extra_work.spent())
                 .saturating_add(self.accounts.work().spent()),
             work_spent_on_extra_content: self.extra_work.spent(),
@@ -4794,6 +5111,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::TypeFindsLeftOut
         | Limit::SignatureTrustMemory
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -4851,6 +5169,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -4877,6 +5196,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::HeldTypeFinds
         | Limit::TypeFindsLeftOut
         | Limit::ProgramWork
+        | Limit::ProgramTime
         | Limit::ProgramState
         | Limit::ProgramBuffers
         | Limit::PictureMemory
@@ -4924,8 +5244,154 @@ const fn limit_of_the_bound(bound: BacktrackingBound) -> Limit {
     }
 }
 
+const HOOK_POINTS_OF_AN_EXECUTABLE: [ProgramKind; 2] = [
+    ProgramKind::EveryExecutable,
+    ProgramKind::ExecutableUnpacker,
+];
+const NO_TRIGGER: TriggerFacts<'static> = TriggerFacts {
+    counts: &[0; SUBSIGNATURE_FACTS],
+    first_offsets: &[Some(0); SUBSIGNATURE_FACTS],
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HookPassed {
+    On,
+    Stopped,
+    ScanEnded,
+}
+
+struct EndOfARun {
+    end: RunEnd,
+    scan_ended: bool,
+    allowance: RunAllowance,
+}
+
+struct ProgramEnded {
+    flow: Flow,
+    result: Option<u32>,
+}
+
+struct ContentOfARun<'c, 'i, 'm, 's, 'r, 'o, 'b> {
+    scan: &'c mut Scan<'i, 'm, 's, 'r, 'o, 'b>,
+    scan_work: WorkMeter,
+    written: Option<Box<dyn Production>>,
+    state_held_by_others: u64,
+    ended: Option<Result<(), ScanFailure>>,
+}
+
+impl ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
+    fn length_written(&self) -> u64 {
+        self.written.as_ref().map_or(0, |written| written.length())
+    }
+
+    fn after<T>(&mut self, result: Result<Option<T>, ScanFailure>) -> Result<T, ScanEnded> {
+        match result {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => {
+                self.ended = Some(Ok(()));
+                Err(ScanEnded)
+            }
+            Err(failure) => {
+                self.ended = Some(Err(failure));
+                Err(ScanEnded)
+            }
+        }
+    }
+
+    fn admitted(&mut self, length: u64) -> Result<Option<Admitted>, ScanFailure> {
+        let Err(limit) = self.scan.admission(length) else {
+            return Ok(Some(Admitted::Yes));
+        };
+        Ok(match self.scan.limit_reached(limit)? {
+            Flow::Continue => Some(Admitted::PastALimit),
+            Flow::Abort => None,
+        })
+    }
+
+    fn handed_back(&mut self) -> Result<Option<HandedBack>, ScanFailure> {
+        if self.length_written() == 0 {
+            return Ok(Some(HandedBack::NothingWritten));
+        }
+        let Some(written) = self.written.take() else {
+            return Ok(Some(HandedBack::NothingWritten));
+        };
+        if self
+            .scan
+            .ledger
+            .work()
+            .charge_setup_within_the_budget(SetupWork::ContentOutput)
+            .is_err()
+        {
+            released_unfinished(written);
+            return Ok(match self.scan.limit_reached(Limit::ScanTime)? {
+                Flow::Continue => Some(HandedBack::Scanned),
+                Flow::Abort => None,
+            });
+        }
+        let child = self.scan.part_scanned_or_contained(Part {
+            bytes: PartBytes::Kept(written.finished()),
+            role: PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
+        })?;
+        Ok(match child {
+            Child::Aborted => None,
+            Child::Refused(Limit::DeepestLevel) => Some(HandedBack::TooDeep),
+            Child::Refused(_) => Some(HandedBack::KeptForALimit),
+            Child::Scanned | Child::Trusted | Child::Queued | Child::FailedOnItsOwn => {
+                Some(HandedBack::Scanned)
+            }
+        })
+    }
+
+    fn scanned_what_is_left(
+        mut self,
+        run: &Result<RunEnd, ScanFailure>,
+    ) -> Result<bool, ScanFailure> {
+        if self.ended.is_none() && run.is_ok() {
+            let handed_back = self.handed_back();
+            let _ended = self.after(handed_back);
+        }
+        if let Some(written) = self.written.take() {
+            released_unfinished(written);
+        }
+        match self.ended {
+            None => Ok(false),
+            Some(ended) => ended.map(|()| true),
+        }
+    }
+}
+
+impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
+    fn admits(&mut self, more_bytes: u64) -> Result<Admitted, ScanEnded> {
+        let length = self.length_written().saturating_add(more_bytes);
+        let scan_work = self.scan_work.clone();
+        let admitted = scan_work.charging_itself_while(|| self.admitted(length));
+        self.after(admitted)
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), StoreError> {
+        let written = match &mut self.written {
+            Some(written) => written,
+            None => self.written.insert(self.scan.store().produce()?),
+        };
+        written.write(bytes)
+    }
+
+    fn hand_back(&mut self, state_held: u64) -> Result<HandedBack, ScanEnded> {
+        self.scan.state_held_by_waiting_programs =
+            self.state_held_by_others.saturating_add(state_held);
+        let scan_work = self.scan_work.clone();
+        let handed_back = scan_work.charging_itself_while(|| self.handed_back());
+        self.scan.state_held_by_waiting_programs = self.state_held_by_others;
+        self.after(handed_back)
+    }
+}
+
 enum TriggerAsks<'i, 'm> {
     Run(&'i IndexedProgram<'m>, &'i ProgramCode<'m>),
+    RunAtItsHookPoint(SignatureProgramId),
     RecordNotRun(&'i IndexedProgram<'m>, NotScannedCause),
     Nothing,
 }
