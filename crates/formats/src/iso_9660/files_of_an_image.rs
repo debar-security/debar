@@ -11,6 +11,7 @@ use crate::iso_9660::names::NamesStoredAs;
 use crate::iso_9660::reference_reading::{
     FoundInTheTree, ImageTheReferenceReads, OpenedAs, TreeTheReferenceReads,
 };
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::{FileFound, LeftUnread, RunsOfAFile, VolumeListing};
 use crate::iso_9660::zisofs::{Packed, PackedAs, Unpacked, packed_as};
@@ -315,7 +316,12 @@ impl<'o> FilesOfAnImage<'o> {
             &mut self.files,
             FilesListed::within(context.regenerated_reading()),
         );
-        let found = listing_in(&object, files, beyond.regenerated_reading());
+        let found = listing_in(
+            &object,
+            files,
+            beyond.regenerated_reading(),
+            StructuresUsed::told_to(beyond.accounts()),
+        );
         if matches!(found, Ok(FoundAtTheMark::OneWhoseRootIsNowhere(_))) {
             beyond.reached_silently(Limit::DamagedStructure);
         }

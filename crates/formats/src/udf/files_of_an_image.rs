@@ -4,6 +4,7 @@ use debar_platform::input::InputError;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::iso_9660::files_listed::{FilesListed, place_of_a_part};
 use crate::iso_9660::files_of_an_image::name_what_was_left_unread;
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartSource};
 use crate::object::Object;
@@ -93,7 +94,12 @@ impl<'o> FilesOfAUdfImage<'o> {
         let object = self.object.clone().read_again_and_metered_by(beyond.work());
         let memory = context.regenerated_reading();
         let files = std::mem::replace(&mut self.files, FilesListed::within(memory));
-        let listing = listing_of(&object, files, memory);
+        let listing = listing_of(
+            &object,
+            files,
+            memory,
+            &StructuresUsed::told_to(beyond.accounts()),
+        );
         context.name_what_was_left_out_of(beyond);
         match listing {
             Ok(Some(listing)) => Ok(Phase::Listing(Box::new(listing))),

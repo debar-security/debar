@@ -148,6 +148,20 @@ impl FilesListed {
         Listed::Now
     }
 
+    pub fn end_of_the_last_starting_before(&self, at: u64) -> Option<u64> {
+        let first_at_it = PlaceOfAFile {
+            starts_at: at,
+            lies_in_pieces: false,
+            length: 0,
+            ends_at: 0,
+            breaks: NO_BREAKS,
+        };
+        self.places
+            .range(..first_at_it)
+            .next_back()
+            .map(|place| place.ends_at)
+    }
+
     pub fn around(&self, at: u64) -> Around {
         let first_starting_at = |starts_at: u64| PlaceOfAFile {
             starts_at,

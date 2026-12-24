@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
+use debar_formats::{Accounts, ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
@@ -84,6 +84,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) account_of_every_run: Option<Accounts>,
     pub(crate) naming: Naming,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
@@ -140,6 +141,7 @@ impl<'o> Layer<'o> {
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,
+            account_of_every_run: None,
             naming: Naming::NothingYet,
             place: None,
             program_executable: ProgramExecutable::NotRead,

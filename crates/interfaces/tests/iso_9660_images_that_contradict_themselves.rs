@@ -186,6 +186,30 @@ fn whole() -> Disc {
     disc
 }
 
+fn whole_without_the_places_nothing_leads_to() -> Disc {
+    let other_directories = [
+        ROOT / 2,
+        ROOT + 1,
+        OTHER_ROOT,
+        INNER + 1,
+        OTHER_INNER,
+        OTHER_WIDE_ROOT,
+        OTHER_MOVED,
+        PARENT,
+        OTHER_FIELDS,
+        BOOT,
+    ];
+    let other_files = twins_in(&whole())
+        .into_iter()
+        .filter_map(|twin| twin.leads_to)
+        .filter(|name| *name != "the other place")
+        .map(text_at);
+    other_directories
+        .into_iter()
+        .chain(other_files)
+        .fold(whole(), |disc, sector| disc.with(sector, &[0; SECTOR]))
+}
+
 fn twins_in(disc: &Disc) -> Vec<Twin> {
     let of_a_record = |sector: usize, nth: usize| {
         let mut at = sector * SECTOR;
@@ -307,7 +331,7 @@ fn loses_nothing_in_silence(changes: &[(Twin, StoredCopy)]) {
 
 #[test]
 fn an_image_that_states_each_thing_twice_alike_is_wholly_scanned() {
-    let found = whole().scanned();
+    let found = whole_without_the_places_nothing_leads_to().scanned();
 
     for name in EVERY_FILE {
         assert!(holds(&found, name), "{name}");
@@ -364,8 +388,9 @@ fn a_thing_stated_twice_that_leads_somewhere_else_is_read_there() {
 fn a_directory_each_of_the_four_path_tables_alone_names_is_read() {
     for (nth, table) in TABLES.into_iter().enumerate() {
         let only_there = text_at("the own place");
-        let disc = whole()
+        let disc = whole_without_the_places_nothing_leads_to()
             .with(table, &table_entry(CATALOG, nth))
+            .with(ONLY_IN_A_TABLE[nth], &[0; SECTOR])
             .with(CATALOG, &listing(CATALOG, &[leading_to("the own place")]))
             .with(only_there, &text("the own place"));
 

@@ -20,12 +20,15 @@ use std::io::Write;
 use debar_formats::ISO_9660_IMAGES;
 use debar_image::FoundBy;
 use debar_scan::Limits;
-use disk_image_scans::{LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_within};
+use disk_image_scans::{
+    LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_by, scanned_within,
+};
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, FLOPPY, FLOPPY_BYTES, HARD_DISK, HOLDS_A_DRIVER,
-    INNER, JOLIET, NAMED, PRIMARY, ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, boot_entry,
-    descriptor, directory, file, first, holds, is_named_as_damaged, is_wholly_scanned, listing,
-    listing_of_a_root, low, only_debar_opens, record, second, terminator, text, text_of,
+    INNER, JOLIET, NAMED, NOT_ACCOUNTED_FOR, PRIMARY, ROOT, SECOND, SECTOR, SUPPLEMENTARY,
+    a_directory, boot_entry, descriptor, directory, file, first, holds, is_named_as_damaged,
+    is_wholly_scanned, listing, listing_of_a_root, low, only_debar_opens, record, second,
+    terminator, text, text_of,
 };
 use iso_9660_image::{Fields, GOES_ON, in_raw_sectors, stored_twice};
 
@@ -64,7 +67,7 @@ fn a_boot_image_is_handed_on_whole_whatever_file_starts_in_it() {
         (BOOT + 1, 1, 0, loaded),
     ] {
         let disc = Disc::of(&[first(), file("PART.OF;1", listed_at, listed_length)])
-            .with(BOOT, &floppy)
+            .with(BOOT, &floppy[..whole])
             .booting(&[boot_entry(emulated, 8, BOOT)]);
         let found = disc.scanned();
         assert_eq!(
@@ -92,7 +95,7 @@ fn a_boot_image_a_file_holds_whole_is_not_scanned_twice() {
 
 #[test]
 fn a_boot_hard_disk_is_as_long_as_its_partitions_say() {
-    let mut partitioned = text_of("the disk", 6 * SECTOR);
+    let mut partitioned = text_of("the disk", 5 * SECTOR);
     partitioned[446..512].fill(0);
     partitioned[454..458].copy_from_slice(&low(4));
     partitioned[458..462].copy_from_slice(&low(8));
@@ -109,7 +112,7 @@ fn a_boot_hard_disk_is_as_long_as_its_partitions_say() {
 
     assert_eq!(
         found.found_by(FoundBy::DebarAlone),
-        [&partitioned[..5 * SECTOR]]
+        [partitioned.as_slice()]
     );
     assert_eq!(found.left(), Vec::<String>::new());
 
@@ -228,7 +231,9 @@ fn a_second_session_read_from_its_own_mark_meets_a_length_of(bytes: usize) -> Di
 fn a_length_only_the_reference_meets_past_the_images_end_is_no_limit_reached() {
     let disc = a_second_session_read_from_its_own_mark_meets_a_length_of(200 << 20);
 
-    is_wholly_scanned(&disc, &["first", "second"]);
+    let found = disc.scanned();
+    assert!(holds(&found, "first") && holds(&found, "second"));
+    assert_eq!(found.left(), [NOT_ACCOUNTED_FOR]);
     let alerted = scanned_alerting_on_limits(&ISO_9660_IMAGES, &disc.0);
     assert!(
         alerted
@@ -379,11 +384,13 @@ fn a_file_goes_on_over_the_sectors_of_a_directory_that_starts_within_one() {
     listed.extend(extent(true, SECOND));
     let mut described = iso_9660_image::descriptor(PRIMARY, b"", &of_the_root(0));
     described[128..132].copy_from_slice(&[0, 4, 4, 0]);
-    let mut disc = Disc::of(&[]).described_at(DESCRIPTORS, &[described, terminator()]);
+    let mut disc = Disc::of(&[])
+        .with(ROOT, &[0; SECTOR])
+        .described_at(DESCRIPTORS, &[described, terminator()]);
     let at = root * SECTOR + block;
     disc.0[at..at + listed.len()].copy_from_slice(&listed);
 
-    let found = disc.scanned();
+    let found = scanned_by(&ISO_9660_IMAGES, &disc.0);
 
     let whole = [text("first"), text("second")].concat();
     assert!(
@@ -409,6 +416,7 @@ fn a_root_shorter_than_the_longest_record_may_end_the_image() {
     };
     let length = records(0).len();
     let disc = Disc::of(&[])
+        .with(ROOT, &[0; SECTOR])
         .with(last, &records(length))
         .described_at(
             DESCRIPTORS,
@@ -952,15 +960,17 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
     let stated = |fields: &[u8]| with_system_use(file("PACKED;1", BOOT, packed.len()), fields);
     let elsewhere = going_on_at(INNER, packing(40_000).len());
     let on_and_on = going_on_at(INNER, elsewhere.len());
-    for (root, damaged) in [
-        (listing(ROOT, &[stated(&elsewhere)]), false),
+    for (root, damaged, fields) in [
+        (listing(ROOT, &[stated(&elsewhere)]), false, packing(40_000)),
         (
             listing(ROOT, &[stated(&[packing(10), packing(40_000)].concat())]),
             true,
+            Vec::new(),
         ),
         (
             root_skipping(&[stated(&[&[0; 14][..], &packing(40_000)].concat())]),
             false,
+            Vec::new(),
         ),
         (
             listing(
@@ -968,11 +978,12 @@ fn a_records_packing_is_read_wherever_rock_ridge_may_state_it() {
                 &[stated(&[packing(40_000), going_on_at(9_000, 16)].concat())],
             ),
             true,
+            Vec::new(),
         ),
     ] {
         let disc = Disc::of(&[])
             .with(ROOT, &root)
-            .with(INNER, &packing(40_000))
+            .with(INNER, &fields)
             .with(BOOT, &packed)
             .with(BOOT, &[0; 12]);
         let found = disc.scanned();
@@ -1349,7 +1360,9 @@ fn a_file_whose_attributes_call_it_something_else_than_a_directory_is_read_as_a_
     let block_device = stored_twice(0o060_644);
     let attributes = [&b"PX\x24\x01"[..], &block_device, &[0; 24]].concat();
     let device = with_system_use(file("DEVICE", INNER, SECTOR), &attributes);
-    let disc = Disc::of(&[first(), device]).with(INNER, &second());
+    let disc = Disc::of(&[first(), device])
+        .with(INNER, &second())
+        .with(SECOND, &[0; 60]);
 
     let found = disc.scanned();
 

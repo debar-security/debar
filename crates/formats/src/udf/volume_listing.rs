@@ -4,24 +4,30 @@ use debar_platform::input::InputError;
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
+use crate::iso_9660::beside_the_files::{DescriptorsRead, second_partition_table_of};
 use crate::iso_9660::files_listed::{FilesListed, Listed};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
-use crate::iso_9660::volume::Volume;
+use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::volume::{SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::object::Object;
 use crate::udf::descriptor_tags::{
-    FILE_SET, INDIRECT_ENTRY, Standing, Tag, is_unrecorded, units_to_check,
+    FILE_SET, INDIRECT_ENTRY, Standing, TAG_BYTES, TERMINAL_ENTRY, TERMINATING, Tag, is_unrecorded,
+    units_to_check,
 };
 use crate::udf::directory_listing::{DirectoryListing, FileIdentifier};
 use crate::udf::entry_contents::{ContentOf, contents_of_an_entry};
-use crate::udf::extents::{Extents, ReadHere, RunsOfExtents};
-use crate::udf::file_entries::{AllocationDescriptor, FileEntry, Place};
-use crate::udf::partition_maps::{MapsRead, TableWanted, VolumeDigest};
-use crate::udf::partitions::Partitions;
+use crate::udf::extended_attributes::hold_nothing_but_short_ones;
+use crate::udf::extents::{Content, Extent, Extents, ReadHere, RunsOfExtents};
+use crate::udf::file_entries::{AllocationDescriptor, FileEntry, Form, Place};
+use crate::udf::partition_maps::{KeptBeside, MapsRead, TableWanted, VolumeDigest};
+use crate::udf::partitions::{Partitions, StretchOfBlocks};
 use crate::udf::readings::{NthReading, Reading};
+use crate::udf::recognition::note_each_mark_from;
+use crate::udf::space_kept::{BitmapBeingRead, FreeSpace, SpaceAround};
 use crate::udf::volume_descriptors::{
-    AnchorStanding, Sequence, SequenceStanding, SequencesFound, StatedByASequence, StoredSequence,
-    VolumeDescribed,
+    AnchorStanding, Sequence, SequenceStanding, SequencesFound, SpaceTableStated,
+    StatedByASequence, StoredSequence, VolumeDescribed,
 };
 
 const ROOT_AT: usize = 400;
@@ -29,6 +35,10 @@ const NEXT_FILE_SETS_AT: usize = 448;
 const SYSTEM_STREAMS_AT: usize = 464;
 const NEXT_ENTRY_AT: usize = 36;
 const HELD_FOR_A_VOLUME_BYTES: u64 = 64;
+const FILE_SET_BYTES: usize = 512;
+const UNITS_FOR_A_PARTITION_PASSED: u64 = 1;
+const TERMINAL_ENTRY_BYTES: usize = 36;
+const INDIRECT_ENTRY_BYTES: usize = 52;
 const UNITS_FOR_A_BLOCK: u64 = 24;
 
 pub struct UdfListing {
@@ -45,6 +55,8 @@ pub struct UdfListing {
     memory: BoundedMemory,
     left: LeftUnread,
     anchor: AnchorStanding,
+    used: StructuresUsed,
+    lists_what_stands_before_it: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -64,6 +76,9 @@ struct VolumeBeingRead {
     directory: Option<DirectoryListing>,
     directories_listed: FilesListed,
     earlier: Option<VolumeToRead>,
+    space_tables: ChargedList<SpaceTableStated>,
+    bitmaps: Vec<BitmapBeingRead>,
+    free: Option<FreeSpace>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -94,9 +109,11 @@ impl UdfListing {
         session_starts_at_sector: u64,
         files: FilesListed,
         memory: &BoundedMemory,
+        used: StructuresUsed,
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
-        let found = SequencesFound::of(&volume, session_starts_at_sector, memory, object)?;
+        let found = SequencesFound::of(&volume, session_starts_at_sector, memory, &used, object)?;
+        note_each_mark_from(session_starts_at_sector, &volume, &used, object)?;
         let names_no_sequence = found.sequences.as_slice().is_empty();
         Ok(Self {
             volume,
@@ -118,7 +135,13 @@ impl UdfListing {
                 for_want_of_room: !found.had_room,
             },
             anchor: found.standing,
+            used,
+            lists_what_stands_before_it: false,
         })
+    }
+
+    pub fn lists_what_stands_before_it_too(&mut self) {
+        self.lists_what_stands_before_it = true;
     }
 
     pub const fn left_unread(&self) -> LeftUnread {
@@ -148,6 +171,10 @@ impl UdfListing {
                 continue;
             }
             let Some(stored) = self.sequences_left.pop() else {
+                if std::mem::take(&mut self.lists_what_stands_before_it) {
+                    self.list_what_writers_leave(object)?;
+                    continue;
+                }
                 return Ok(None);
             };
             self.open_a_sequence(stored, object)?;
@@ -159,7 +186,7 @@ impl UdfListing {
         stored: StoredSequence,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        let sequence = Sequence::read(stored, &self.volume, &self.memory, object)?;
+        let sequence = Sequence::read(stored, &self.volume, &self.memory, &self.used, object)?;
         match sequence.standing {
             SequenceStanding::Read => {}
             SequenceStanding::SomethingWasDamaged => self.left.something_was_damaged = true,
@@ -196,6 +223,8 @@ impl UdfListing {
             object,
             memory: &self.memory,
             left: &mut self.left,
+            used: &self.used,
+            kept_beside: Vec::new(),
         }
         .mapped(next.table)?;
         let Some(mapped) = mapped else {
@@ -215,6 +244,26 @@ impl UdfListing {
             return Ok(None);
         }
         self.volumes_read.insert(mapped.told_apart);
+        let mut space_tables = ChargedList::within(&self.memory);
+        for table in sequence.space_tables.as_slice() {
+            self.left.for_want_of_room |= !space_tables.pushed(*table);
+        }
+        let mut bitmaps = Vec::new();
+        for kept in mapped.kept_beside {
+            match kept {
+                KeptBeside::ATable(table) => self.list_beside(table),
+                KeptBeside::ABitmapOf { partition, bitmap } => {
+                    let around = SpaceAround {
+                        partitions: &mapped.partitions,
+                        volume: &self.volume,
+                        used: &self.used,
+                        memory: &self.memory,
+                        object,
+                    };
+                    bitmaps.extend(BitmapBeingRead::of(partition, &bitmap, &around)?);
+                }
+            }
+        }
         let mut read = VolumeBeingRead {
             partitions: mapped.partitions,
             file_sets_read: StretchesRead::within(&self.memory),
@@ -228,6 +277,9 @@ impl UdfListing {
                 table: TableWanted::At(table),
                 ..next
             }),
+            space_tables,
+            bitmaps,
+            free: None,
         };
         self.left.for_want_of_room |= !read.file_sets.pushed(EntryToRead {
             at: next.described.file_sets,
@@ -243,7 +295,9 @@ impl UdfListing {
         object: &Object<'_>,
     ) -> Result<bool, InputError> {
         if let Some(mut directory) = read.directory.take() {
-            if let Some(identifier) = directory.next(&self.volume, object, &mut self.left)? {
+            if let Some(identifier) =
+                directory.next(&self.volume, &self.used, object, &mut self.left)?
+            {
                 if identifier.is_the_parent {
                     if identifier.entry.length > 0 {
                         self.add(read, EntryToRead::named_as_a_parent(&identifier));
@@ -263,7 +317,107 @@ impl UdfListing {
             self.read_a_file_set(file_set, read, object)?;
             return Ok(true);
         }
-        Ok(false)
+        self.read_on_in_the_free_space(read, object)
+    }
+
+    fn read_on_in_the_free_space(
+        &mut self,
+        read: &mut VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        let around = SpaceAround {
+            partitions: &read.partitions,
+            volume: &self.volume,
+            used: &self.used,
+            memory: &self.memory,
+            object,
+        };
+        if let Some(mut free) = read.free.take() {
+            let Some(blocks) = free.next(&around)? else {
+                return Ok(true);
+            };
+            read.free = Some(free);
+            let block_bytes = read.partitions.block_bytes();
+            let mut left_there = Extents::within(&self.memory);
+            let Ok(block) = u32::try_from(blocks.first) else {
+                return Ok(true);
+            };
+            let _ = read.partitions.place(
+                blocks.partition,
+                StretchOfBlocks {
+                    block,
+                    length: blocks.count.saturating_mul(block_bytes),
+                },
+                &self.volume,
+                object,
+                &mut left_there,
+            )?;
+            if let Some(filled) = left_there.filled_part(&self.volume, object, &self.memory)? {
+                self.list_beside(filled);
+            }
+            return Ok(true);
+        }
+        let next = if let Some(bitmap) = read.bitmaps.pop() {
+            Some(FreeSpace::InABitmap(bitmap))
+        } else if let Some(table) = read.space_tables.pop() {
+            let starts_at = self.sequence.as_ref().map_or(0, |sequence| {
+                u64::from(table.of_the_partition_at_sector).saturating_mul(sequence.sector_bytes)
+            });
+            object.work().charge_within_the_budget(
+                UNITS_FOR_A_PARTITION_PASSED.saturating_mul(read.partitions.count()),
+            )?;
+            match read.partitions.nth_that_starts_at(starts_at) {
+                Some(partition) => {
+                    let place = Place {
+                        block: table.block,
+                        partition,
+                    };
+                    FreeSpace::stated_at(place, table.length, &around)?
+                }
+                None => None,
+            }
+        } else {
+            return Ok(false);
+        };
+        if let Some(FreeSpace::InABitmap(bitmap)) = &next
+            && let Some(bits) = bitmap
+                .bits()
+                .filled_part(&self.volume, object, &self.memory)?
+        {
+            self.list_beside(bits);
+        }
+        read.free = next;
+        Ok(true)
+    }
+
+    fn list_beside(&mut self, extents: Extents) {
+        let runs = RunsOfExtents {
+            extents: &extents,
+            volume: &self.volume,
+        };
+        match self.files.list(&runs) {
+            Listed::Now => self.found.push_back(extents),
+            Listed::Before => {}
+            Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
+        }
+    }
+
+    fn list_what_writers_leave(&mut self, object: &Object<'_>) -> Result<(), InputError> {
+        let before = DescriptorsRead {
+            volume: self.volume,
+            from_sector: SYSTEM_AREA_SECTORS,
+            ended_at: SYSTEM_AREA_SECTORS,
+        }
+        .system_area(object)?;
+        for left in before.into_iter().chain(second_partition_table_of(object)?) {
+            let mut extents = Extents::within(&self.memory);
+            self.left.for_want_of_room |= !extents.read_on_in(Extent {
+                content: Content::StoredAt(left.starts_at()),
+                length: left.length,
+            });
+            self.list_beside(extents);
+        }
+        Ok(())
     }
 
     fn add(&mut self, read: &mut VolumeBeingRead, entry: EntryToRead) {
@@ -329,6 +483,11 @@ impl UdfListing {
         object: &Object<'_>,
     ) -> Result<(), InputError> {
         let tag = Tag::of(stored);
+        if tag.is(TERMINATING) {
+            self.used_in(wanted.at.place, 0..TAG_BYTES, read, object)?;
+        } else if tag.is(TERMINAL_ENTRY) {
+            self.used_in(wanted.at.place, 0..TERMINAL_ENTRY_BYTES, read, object)?;
+        }
         let is_a_damaged_tag = tag.standing == Standing::NoTag && !is_unrecorded(stored);
         self.left.something_was_damaged |= match wanted.missing {
             Missing::Damage => true,
@@ -358,6 +517,55 @@ impl UdfListing {
         self.left.something_was_damaged |= !tag.belongs_at(u64::from(wanted.at.place.block));
     }
 
+    fn used_in(
+        &self,
+        place: Place,
+        bytes: std::ops::Range<usize>,
+        read: &VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        read.partitions
+            .was_used(place, bytes, &self.volume, &self.used, object)
+    }
+
+    fn note_the_attributes_kept_in(
+        &mut self,
+        entry: &FileEntry,
+        stored: &[u8],
+        lies_in: Place,
+        read: &VolumeBeingRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let kept_at = entry.attributes_kept_at..entry.descriptors_at.min(stored.len());
+        let Some(attributes) = stored.get(kept_at.clone()).filter(|kept| !kept.is_empty()) else {
+            return Ok(());
+        };
+        object
+            .work()
+            .charge_within_the_budget(units_to_check(attributes.len()))?;
+        if hold_nothing_but_short_ones(attributes) {
+            return self.used_in(lies_in, kept_at, read, object);
+        }
+        let mut entry_itself = Extents::within(&self.memory);
+        let length = u64::try_from(kept_at.end).unwrap_or(u64::MAX);
+        let _ = read.partitions.place(
+            lies_in.partition,
+            StretchOfBlocks {
+                block: lies_in.block,
+                length,
+            },
+            &self.volume,
+            object,
+            &mut entry_itself,
+        )?;
+        let from = u64::try_from(kept_at.start).unwrap_or(u64::MAX);
+        match entry_itself.part(from, length.saturating_sub(from), &self.memory) {
+            Some(attributes) => self.list_beside(attributes),
+            None => self.left.for_want_of_room = true,
+        }
+        Ok(())
+    }
+
     fn read_a_file_set(
         &mut self,
         wanted: EntryToRead,
@@ -376,6 +584,7 @@ impl UdfListing {
             return self.note_what_stands_instead(wanted, &stored, read, object);
         }
         self.note_the_one_that_stands_there(wanted, tag, &mut read.file_sets_read);
+        self.used_in(wanted.at.place, 0..FILE_SET_BYTES, read, object)?;
         self.add(
             read,
             EntryToRead {
@@ -440,11 +649,16 @@ impl UdfListing {
                     .next_in(key, key.saturating_add(1))
                     == NextToRead::NoRoomToNoteIt;
             }
+            for bytes in entry.bytes_with_a_meaning() {
+                self.used_in(wanted.at.place, bytes, read, object)?;
+            }
+            self.note_the_attributes_kept_in(&entry, &stored, wanted.at.place, read, object)?;
             self.read_what_an_entry_leads_to(&entry, &stored, wanted.at.place, read, object)?;
             if entry.is_followed_by_a_later_one {
                 wanted = wanted.with_the_block_after_it(block_bytes);
             }
         } else if tag.is(INDIRECT_ENTRY) {
+            self.used_in(wanted.at.place, 0..INDIRECT_ENTRY_BYTES, read, object)?;
             self.note_the_one_that_stands_there(wanted, tag, &mut read.entries_read);
             self.add(
                 read,
@@ -479,6 +693,7 @@ impl UdfListing {
                 stored,
                 lies_in,
                 every_partition_is: None,
+                used: &self.used,
             },
             &read.partitions,
             &self.volume,
@@ -512,6 +727,13 @@ impl UdfListing {
         let listed_among = if entry.is_a_directory() {
             &mut read.directories_listed
         } else {
+            if entry.form != Form::ContentItself {
+                contents.went_on_to_the_end_of_its_block(
+                    read.partitions.block_bytes(),
+                    &self.volume,
+                    &self.used,
+                );
+            }
             &mut self.files
         };
         match listed_among.list(&runs) {

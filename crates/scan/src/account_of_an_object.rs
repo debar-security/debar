@@ -1,6 +1,6 @@
 use debar_formats::{
-    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, Holds, Object,
-    ObjectWindow, PartBytes, ReadFrom, StatesBytesInUse,
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, Holds, JudgedWhole,
+    Object, ObjectWindow, PartBytes, RawSectors, ReadFrom, StatesBytesInUse,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -11,6 +11,7 @@ use crate::not_scanned::{
 pub(crate) const ROOM_FOR_THE_ACCOUNTS: u64 = 1024 * 1024;
 const GAP_BYTES_READ_AT_ONCE: u64 = 4096;
 const UNITS_FOR_A_GAP_READ: u64 = 64;
+const SECTOR_DATA_READ_AT_ONCE: usize = 2048;
 
 pub(crate) struct AccountOfAnObject {
     pub(crate) accounts: Accounts,
@@ -49,6 +50,7 @@ impl AccountOfAnObject {
             its_parts_are_checked: match module {
                 AccountsForItself::NotYet { .. } => false,
                 AccountsForItself::ByItsParts
+                | AccountsForItself::ByItsPartsAndAllThatLiesBesideThem
                 | AccountsForItself::ByItsPartsAndItsBytesInUse(_) => true,
             },
             a_part_was_not_read_whole: false,
@@ -100,7 +102,9 @@ impl AccountOfAnObject {
             return Ok(Some(CONTENT_NOT_HANDED_ON));
         }
         match module {
-            AccountsForItself::NotYet { .. } | AccountsForItself::ByItsParts => Ok(None),
+            AccountsForItself::NotYet { .. }
+            | AccountsForItself::ByItsParts
+            | AccountsForItself::ByItsPartsAndAllThatLiesBesideThem => Ok(None),
             AccountsForItself::ByItsPartsAndItsBytesInUse(states) => {
                 self.bytes_in_use_left_out(*states, object)
             }
@@ -137,6 +141,70 @@ impl AccountOfAnObject {
             }
         })
     }
+}
+
+pub(crate) fn left_beside_every_run(
+    accounts: &Accounts,
+    object: &Object<'_>,
+) -> Result<Option<LeftUnscanned>, InputError> {
+    let Some(JudgedWhole { from, end, sectors }) = accounts.judged_whole() else {
+        return Ok(None);
+    };
+    let apart = accounts.read_apart(object);
+    let end = end.min(apart.length());
+    let judged = ObjectWindow {
+        offset: from,
+        length: end.saturating_sub(from),
+    };
+    let sectors = sectors.unwrap_or(RawSectors::OF_AN_IMAGE_OF_DATA_ALONE);
+    let mut left = Ok(Gap::Padding);
+    let looked = accounts.each_gap_in(judged, &mut |gap| {
+        left = what_is_in_the_sectors_of(&apart, gap, sectors);
+        match left {
+            Ok(Gap::Padding) => AfterTheWindow::GoOn,
+            Ok(Gap::Content) | Err(_) => AfterTheWindow::Stop,
+        }
+    });
+    looked?;
+    Ok(match left? {
+        Gap::Padding => None,
+        Gap::Content if accounts.everything_scanned_was_kept() => Some(BYTES_IN_USE),
+        Gap::Content => Some(ACCOUNT_NOT_CHECKED),
+    })
+}
+
+fn what_is_in_the_sectors_of(
+    object: &Object<'_>,
+    gap: ObjectWindow,
+    sectors: RawSectors,
+) -> Result<Gap, InputError> {
+    let mut piece = [0u8; SECTOR_DATA_READ_AT_ONCE];
+    let mut at = gap.offset;
+    while let Some(data) = sectors
+        .data_at_or_after(at)
+        .filter(|data| data.offset < gap.end())
+    {
+        let taken = data.end().min(gap.end()).saturating_sub(data.offset);
+        let read = usize::try_from(taken)
+            .ok()
+            .and_then(|taken| piece.get_mut(..taken));
+        let Some(read) = read else {
+            return Ok(Gap::Content);
+        };
+        object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_GAP_READ)?;
+        object.read_at(data.offset, read)?;
+        if !is_one_byte_repeated(read) {
+            return Ok(Gap::Content);
+        }
+        at = data.end();
+    }
+    Ok(Gap::Padding)
+}
+
+fn is_one_byte_repeated(bytes: &[u8]) -> bool {
+    bytes.get(1..) == bytes.len().checked_sub(1).and_then(|end| bytes.get(..end))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

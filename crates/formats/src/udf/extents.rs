@@ -3,10 +3,13 @@ use sha2::{Digest as _, Sha256};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::object::Object;
 use crate::strided_bytes::{Run, RunsInOrder};
 
+const PIECE_BYTES: usize = 2048;
+const UNITS_FOR_A_PIECE: u64 = 64;
 const UNITS_TO_TELL_AN_EXTENT_APART: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -134,6 +137,81 @@ impl Extents {
         self.in_order.pushed(PlacedExtent { position, extent })
     }
 
+    pub fn part(&self, from: u64, length: u64, memory: &BoundedMemory) -> Option<Self> {
+        let mut part = Self::within(memory);
+        while let Some(extent) = self
+            .extent_at(from.saturating_add(part.length))
+            .filter(|_| part.length < length)
+        {
+            let length = extent.length.min(length.saturating_sub(part.length));
+            if !part.read_on_in(Extent { length, ..extent }) {
+                return None;
+            }
+        }
+        Some(part)
+    }
+
+    pub fn were_used(&self, from: u64, length: u64, volume: &Volume, used: &StructuresUsed) {
+        let mut done = 0;
+        while let Some(extent) = self
+            .extent_at(from.saturating_add(done))
+            .filter(|_| done < length)
+        {
+            let now = extent.length.min(length.saturating_sub(done));
+            if let Content::StoredAt(address) = extent.content {
+                used.used(volume, address, now);
+            }
+            done = done.saturating_add(now);
+        }
+    }
+
+    pub fn went_on_to_the_end_of_its_block(
+        &self,
+        block_bytes: u64,
+        volume: &Volume,
+        used: &StructuresUsed,
+    ) {
+        if let Some(PlacedExtent {
+            extent:
+                Extent {
+                    content: Content::StoredAt(address),
+                    length,
+                },
+            ..
+        }) = self.in_order.as_slice().last()
+        {
+            let rest = length
+                .next_multiple_of(block_bytes.max(1))
+                .saturating_sub(*length);
+            used.used(volume, address.saturating_add(*length), rest);
+        }
+    }
+
+    pub fn filled_part(
+        &self,
+        volume: &Volume,
+        object: &Object<'_>,
+        memory: &BoundedMemory,
+    ) -> Result<Option<Self>, InputError> {
+        let mut piece = [0u8; PIECE_BYTES];
+        let mut at = 0u64;
+        let mut filled: Option<(u64, u64)> = None;
+        while at < self.length {
+            object.work().charge_within_the_budget(UNITS_FOR_A_PIECE)?;
+            let read = self.read_up_to(at, &mut piece, volume, object)?;
+            let bytes = piece.get(..read).unwrap_or_default();
+            if bytes.is_empty() {
+                break;
+            }
+            let end = at.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+            if !is_one_byte_repeated(bytes) {
+                filled = Some((filled.map_or(at, |(from, _)| from), end));
+            }
+            at = end;
+        }
+        Ok(filled.and_then(|(from, end)| self.part(from, end.saturating_sub(from), memory)))
+    }
+
     pub fn as_far_as(&self, length: u64, memory: &BoundedMemory) -> Option<Self> {
         let mut shorter = Self::within(memory);
         for placed in self
@@ -230,4 +308,8 @@ impl Extents {
         }
         Ok(read)
     }
+}
+
+pub fn is_one_byte_repeated(bytes: &[u8]) -> bool {
+    bytes.get(1..) == bytes.len().checked_sub(1).and_then(|end| bytes.get(..end))
 }

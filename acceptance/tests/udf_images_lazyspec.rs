@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use udf_image::{
     DELETED, DIRECTORY, Extent, FIRST_FILE_SECTOR, Form, HIDDEN, PartitionKind, UdfFile, UdfNode,
-    Volume, sealed_again, udf_image, udf_volume_put_on,
+    Volume, sealed_again, tagged, udf_image, udf_volume_put_on,
 };
 
 const FILE_TYPES: &str = "\
@@ -301,6 +301,7 @@ fn what_a_udf_image_states_in_several_ways_is_read_in_each_or_named() {
     let end_of_the_other = descriptors_of(&of_the_other_place, PRIMARY_DESCRIPTOR)
         .pop()
         .unwrap();
+    disc[(other_place - 1) * SECTOR_BYTES..].fill(0);
     disc.extend(&of_the_other_place[PARTITION * SECTOR_BYTES..end_of_the_other]);
     let of_the_reserve = descriptors_of(&disc[..other_place * SECTOR_BYTES], PARTITION_DESCRIPTOR)
         .pop()
@@ -376,4 +377,78 @@ fn a_file_an_iso_9660_volume_and_a_udf_one_in_one_image_both_list_is_scanned_onc
         ),
         "{REQUIREMENT}"
     );
+}
+
+#[test]
+fn what_nothing_in_a_udf_image_leads_to_is_named() {
+    const REQUIREMENT: &str = "What Nothing In A UDF Image Leads To Is Named";
+    const FREE_BLOCK: usize = 100;
+    const BITMAP_BLOCK: usize = 101;
+    const BLOCKS_AT_SECTOR: usize = 257;
+    const PARTITION_DESCRIPTORS_AT: usize = 131;
+    let listed = text_holding(b"nothing", "a file of the image", 9);
+    let unlisted = text_holding(FIRST_BODY, "a file no directory lists", 9);
+    let disc = udf_image(
+        Volume {
+            reserve_sequence: false,
+            ..Volume::default()
+        },
+        &[UdfNode::file("listed.txt", &listed)],
+    );
+    let (directory, compiled) = databases("udf-unlisted");
+    let with = |disc: &[u8], at: usize, bytes: &[u8]| {
+        let mut disc = disc.to_vec();
+        disc[at..at + bytes.len()].copy_from_slice(bytes);
+        disc
+    };
+    let found_in = |disc: &[u8]| detected_natively(&directory, &compiled.image, disc);
+    let nothing = (Vec::<String>::new(), json!([]));
+    let scanned = (vec!["Test.First.UNOFFICIAL".to_owned()], json!([]));
+    let is_named = |disc: &[u8]| {
+        let (_, findings) = found_in(disc);
+        assert_eq!(findings[0]["what"], "bytes-in-use", "{REQUIREMENT}");
+        assert_eq!(findings[0]["cause"], "not-accounted-for", "{REQUIREMENT}");
+    };
+    let free_block = (BLOCKS_AT_SECTOR + FREE_BLOCK) * SECTOR_BYTES;
+
+    assert_eq!(found_in(&disc), nothing, "{REQUIREMENT}");
+    let with_a_file_nothing_lists = with(&disc, free_block, &unlisted);
+    is_named(&with_a_file_nothing_lists);
+    let before_the_volume = with(&disc, SECTOR_BYTES, &unlisted);
+    assert_eq!(found_in(&before_the_volume), scanned, "{REQUIREMENT}");
+    let listed_at = disc
+        .windows(listed.len())
+        .position(|bytes| bytes == listed)
+        .unwrap();
+    let behind_its_end = with(&disc, listed_at + listed.len(), b"old bytes");
+    assert_eq!(found_in(&behind_its_end), nothing, "{REQUIREMENT}");
+
+    let mut bits = [0u8; 16];
+    bits[FREE_BLOCK / 8] = 1 << (FREE_BLOCK % 8);
+    let body = [&128u32.to_le_bytes()[..], &16u32.to_le_bytes(), &bits].concat();
+    let bitmap = tagged(264, &body, BITMAP_BLOCK);
+    let bitmap_at = (BLOCKS_AT_SECTOR + BITMAP_BLOCK) * SECTOR_BYTES;
+    let mut called_free = with(&with_a_file_nothing_lists, bitmap_at, &bitmap);
+    let partition = PARTITION_DESCRIPTORS_AT * SECTOR_BYTES;
+    called_free[partition + 64..partition + 68].copy_from_slice(&2048u32.to_le_bytes());
+    called_free[partition + 68..partition + 72].copy_from_slice(&101u32.to_le_bytes());
+    sealed_again(&mut called_free[partition..partition + SECTOR_BYTES]);
+    assert_eq!(found_in(&called_free), scanned, "{REQUIREMENT}");
+
+    let iso = iso_9660_image(&Contents {
+        primary: vec![Node::file("LISTED.TXT;1", &listed)],
+        sectors_after_the_descriptors: 3,
+        ..Contents::default()
+    });
+    let both = udf_volume_put_on(
+        &iso,
+        Volume::default(),
+        FIRST_DESCRIPTOR_AT + 2 * SECTOR_BYTES,
+        &[UdfNode::file(
+            "other.txt",
+            &text_holding(b"nothing", "another", 60),
+        )],
+    );
+    assert_eq!(found_in(&both), nothing, "{REQUIREMENT}");
+    is_named(&with(&both, free_block, &unlisted));
 }

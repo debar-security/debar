@@ -2,6 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::object::Object;
 use crate::udf::extents::{Content, Extent, Extents, ReadHere};
@@ -112,6 +113,52 @@ impl Partitions {
 
     pub const fn block_bytes(&self) -> u64 {
         self.block_bytes
+    }
+
+    pub fn count(&self) -> u64 {
+        u64::try_from(self.in_order.len()).unwrap_or(u64::MAX)
+    }
+
+    pub fn nth_that_starts_at(&self, address: u64) -> Option<u16> {
+        self.in_order
+            .as_slice()
+            .iter()
+            .position(|partition| {
+                partition.starts_at == address
+                    && matches!(
+                        partition.mapping,
+                        Mapping::InOrder | Mapping::WithSparedPackets(_)
+                    )
+            })
+            .and_then(|nth| u16::try_from(nth).ok())
+    }
+
+    pub fn was_used(
+        &self,
+        place: Place,
+        bytes: std::ops::Range<usize>,
+        volume: &Volume,
+        used: &StructuresUsed,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let Some(partition) = self.in_order.as_slice().get(usize::from(place.partition)) else {
+            return Ok(());
+        };
+        let starts_at = u64::from(place.block).saturating_mul(self.block_bytes);
+        let as_position =
+            |within: usize| starts_at.saturating_add(u64::try_from(within).unwrap_or(u64::MAX));
+        let (mut position, end) = (as_position(bytes.start), as_position(bytes.end));
+        while position < end {
+            let wanted = end.saturating_sub(position);
+            let extent = partition.extent_at(position, wanted, self.block_bytes, volume, object)?;
+            let length = extent.length.min(wanted);
+            let (Content::StoredAt(address), 1..) = (extent.content, length) else {
+                return Ok(());
+            };
+            used.used(volume, address, length);
+            position = position.saturating_add(length);
+        }
+        Ok(())
     }
 
     pub fn a_table_says_where_it_lies(

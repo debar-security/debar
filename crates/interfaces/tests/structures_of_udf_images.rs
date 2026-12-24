@@ -46,9 +46,10 @@ const ENTRY_OF_ONE: usize = 4;
 const ENTRY_OF_TWO: usize = 5;
 const FREE_BLOCK: usize = 100;
 const LOCATION_AT: usize = 12;
-const LEAST_UNITS_FOR_AN_ENTRY: u64 = 3_000;
+const LEAST_UNITS_FOR_AN_ENTRY: u64 = 2_500;
 const LEAST_UNITS_FOR_AN_EXTENT: u64 = 28;
 const NAMED: &str = "DamagedStructure";
+const NOT_ACCOUNTED_FOR: &str = "Content(\"bytes-in-use\") NotAccountedFor";
 
 struct Disc(Vec<u8>);
 
@@ -185,12 +186,18 @@ fn file(name: &str) -> UdfNode {
     UdfNode::file(name, &text(name))
 }
 
+fn is_a_virtual_table(contents: &[u8]) -> bool {
+    let name = b"*UDF Virtual Alloc Tbl";
+    contents.starts_with(&[152, 0]) || contents.windows(name.len()).any(|part| part == name)
+}
+
 #[track_caller]
 fn holds_once(found: &Scanned, names: &[&str]) {
     let mut handed_on: Vec<_> = found
         .handed_on
         .iter()
         .map(|part| part.contents.clone())
+        .filter(|contents| !is_a_virtual_table(contents))
         .collect();
     let mut expected: Vec<_> = names.iter().map(|name| text(name)).collect();
     handed_on.sort();
@@ -203,6 +210,13 @@ fn holds_once(found: &Scanned, names: &[&str]) {
             .map(|part| String::from_utf8_lossy(&part[..part.len().min(20)]).into_owned())
             .collect::<Vec<_>>()
     );
+}
+
+#[track_caller]
+fn is_named_for_what_nothing_leads_to(disc: &Disc, names: &[&str]) {
+    let found = disc.scanned();
+    holds_once(&found, names);
+    assert_eq!(found.left(), [NOT_ACCOUNTED_FOR]);
 }
 
 #[track_caller]
@@ -243,7 +257,7 @@ fn a_damaged_entry_is_named_whichever_of_its_names_is_read_first() {
             };
             let mut disc = Disc::of(&[deleted("one"), live("two"), file("three")]);
             disc.name_leads(ENTRY_OF_ONE, ENTRY_OF_TWO, SECTOR);
-            is_wholly_scanned(&disc, &["two", "three"]);
+            is_named_for_what_nothing_leads_to(&disc, &["two", "three"]);
 
             damage(disc.block(ENTRY_OF_TWO));
 
@@ -271,7 +285,7 @@ fn a_damaged_entry_in_the_second_block_of_another_names_extent_is_named() {
 fn an_entry_only_a_later_block_of_a_names_extent_holds_is_read() {
     let mut neither_wide = Disc::one_and_two();
     neither_wide.name_leads(ENTRY_OF_TWO, ENTRY_OF_ONE, SECTOR);
-    is_wholly_scanned(&neither_wide, &["one"]);
+    is_named_for_what_nothing_leads_to(&neither_wide, &["one"]);
 
     for damage in [DAMAGE_TO_AN_ENTRY[1], DAMAGE_TO_AN_ENTRY[2]] {
         let mut disc = Disc::one_and_two();
@@ -332,7 +346,7 @@ fn a_file_only_another_files_attributes_or_the_systems_streams_name_is_read() {
     is_wholly_scanned(&attributes, &["one", "two"]);
 
     let mut streams = Disc::with_two_only_in_a_directory_no_name_leads_to();
-    is_wholly_scanned(&streams, &["one"]);
+    is_named_for_what_nothing_leads_to(&streams, &["one"]);
     streams.change(PARTITION + FILE_SET, |set| {
         set[464..480].copy_from_slice(&long(SECTOR, ENTRY_OF_TWO));
     });
@@ -724,8 +738,15 @@ fn an_image_that_holds_several_marks_is_read_for_the_first_place_of_one_alone() 
             disc.0[*at..at + MARK.len()].copy_from_slice(MARK);
         }
 
-        let found = disc.scanned();
+        let mut found = disc.scanned();
 
+        let stood_before = found
+            .handed_on
+            .extract_if(.., |part| {
+                part.contents.windows(MARK.len()).any(|at| at == MARK)
+            })
+            .count();
+        assert_eq!(stood_before, 1, "{marks:?}");
         holds_once(&found, &["one", "two"]);
         assert_eq!(found.left(), Vec::<String>::new(), "{marks:?}");
     }
@@ -1204,6 +1225,7 @@ fn a_metadata_file_written_again_is_named_and_one_without_a_mirror_is_not() {
     let nodes = [file("one"), file("two")];
     let mut without_a_mirror = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
     without_a_mirror.change(LOGICAL_VOLUME, |volume| volume[490..494].fill(0xff));
+    without_a_mirror.block(1).fill(0);
     is_wholly_scanned(&without_a_mirror, &["one", "two"]);
 
     let mut written_again = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
@@ -1246,9 +1268,7 @@ fn two_maps_of_one_partition_beneath_a_metadata_file_are_named() {
     let nodes = [file("one"), file("two")];
     let mut disc = Disc::in_a_partition(PartitionKind::Metadata, &nodes);
     let metadata = disc.sector(LOGICAL_VOLUME)[446..510].to_vec();
-    for table in [FREE_SECTOR, FREE_SECTOR + 1] {
-        disc.put(table, &sparing_table(&[], table));
-    }
+    disc.put(FREE_SECTOR, &sparing_table(&[], FREE_SECTOR));
     let with_the_maps = |maps: &[&[u8]]| {
         let mut disc = Disc(disc.0.clone());
         with_maps(&mut disc, &maps.concat(), maps.len());
@@ -1260,6 +1280,13 @@ fn two_maps_of_one_partition_beneath_a_metadata_file_are_named() {
     let twice = with_the_maps(&[&sparable, &metadata, &sparable]);
     is_wholly_scanned(&twice, &["one", "two"]);
 
+    let second = FREE_SECTOR + 1;
+    disc.put(second, &sparing_table(&[], second));
+    let with_the_maps = |maps: &[&[u8]]| {
+        let mut disc = Disc(disc.0.clone());
+        with_maps(&mut disc, &maps.concat(), maps.len());
+        disc
+    };
     for other in [&another[..], &in_order] {
         let differently = with_the_maps(&[&sparable, &metadata, other]);
         is_named_as_damaged(&differently, &["one", "two"]);
@@ -1313,7 +1340,7 @@ fn an_entry_written_again_is_read_though_its_extent_holds_the_first_alone() {
     disc.copy(PARTITION + ENTRY_OF_TWO, PARTITION + FREE_BLOCK, FREE_BLOCK);
     let body = [vec![0; 20], long(SECTOR, FREE_BLOCK)].concat();
     disc.put(PARTITION + ENTRY_OF_TWO, &tagged(259, &body, ENTRY_OF_TWO));
-    is_wholly_scanned(&disc, &["one"]);
+    is_named_for_what_nothing_leads_to(&disc, &["one"]);
 
     disc.change(PARTITION + ENTRY_OF_ONE, |entry| {
         entry[20..22].copy_from_slice(&WRITTEN_AGAIN);

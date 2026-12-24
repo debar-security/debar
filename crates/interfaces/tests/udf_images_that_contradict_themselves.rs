@@ -34,6 +34,7 @@ const OTHER_METADATA_FILE: usize = 111;
 const OTHER_METADATA: usize = 112;
 const LOCATION_AT: usize = 12;
 const NAMED: &str = "DamagedStructure";
+const NOT_ACCOUNTED_FOR: &str = "Content(\"bytes-in-use\") NotAccountedFor";
 const EVERY_FILE: [&str; 3] = ["one", "two", "three"];
 
 struct Disc {
@@ -557,13 +558,13 @@ fn every_disc() -> impl Iterator<Item = Disc> {
 }
 
 #[test]
-fn an_image_that_states_each_thing_alike_is_wholly_scanned() {
+fn an_image_that_states_each_thing_alike_is_named_only_for_what_it_leads_to_nowhere() {
     for disc in every_disc() {
         let found = disc.scanned();
         for name in EVERY_FILE {
             assert!(holds(&found, name), "{name}");
         }
-        assert_eq!(found.left(), Vec::<String>::new());
+        assert_eq!(found.left(), [NOT_ACCOUNTED_FOR]);
     }
 }
 

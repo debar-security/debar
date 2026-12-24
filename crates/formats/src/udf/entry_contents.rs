@@ -2,6 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::little_endian::Fields;
@@ -20,6 +21,7 @@ pub struct ContentOf<'e> {
     pub stored: &'e [u8],
     pub lies_in: Place,
     pub every_partition_is: Option<u16>,
+    pub used: &'e StructuresUsed,
 }
 
 pub struct ContentsStated {
@@ -179,6 +181,13 @@ impl Gathered<'_, '_> {
                 .and_then(|end| block.get(LIST_AT..end));
             self.left.something_was_damaged |=
                 !tag.is_sound() || list.is_none() || tag.location != place.block;
+            self.partitions.was_used(
+                place,
+                0..LIST_AT.saturating_add(list.map_or(0, <[u8]>::len)),
+                self.volume,
+                self.of.used,
+                self.object,
+            )?;
             next = match self.add_a_list(list.unwrap_or_default())? {
                 AfterAList::Ended => return Ok(()),
                 AfterAList::GoesOnAt(next) => next,

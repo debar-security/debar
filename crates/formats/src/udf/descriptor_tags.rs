@@ -14,6 +14,10 @@ pub const FILE_IDENTIFIER: u16 = 257;
 pub const ALLOCATION_EXTENT: u16 = 258;
 pub const INDIRECT_ENTRY: u16 = 259;
 pub const FILE_ENTRY: u16 = 261;
+pub const TERMINAL_ENTRY: u16 = 260;
+pub const ATTRIBUTES_HEADER: u16 = 262;
+pub const UNALLOCATED_SPACE_ENTRY: u16 = 263;
+pub const SPACE_BITMAP: u16 = 264;
 pub const EXTENDED_FILE_ENTRY: u16 = 266;
 pub const TAG_BYTES: usize = 16;
 

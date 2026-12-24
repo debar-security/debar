@@ -1,6 +1,7 @@
 mod descriptor_tags;
 mod directory_listing;
 mod entry_contents;
+mod extended_attributes;
 pub mod extents;
 mod file_entries;
 mod files_of_an_image;
@@ -9,23 +10,21 @@ mod partitions;
 mod readings;
 pub mod recognition;
 mod reference_reading;
+mod space_kept;
 pub mod volume_descriptors;
 pub mod volume_listing;
 
 use debar_image::ObjectKind;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{
-    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
-};
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::files_listed::FilesListed;
-use crate::iso_9660::stated_whole;
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
-use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
+use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
-use crate::udf::extents::RunsOfExtents;
 use crate::udf::files_of_an_image::FilesOfAUdfImage;
 use crate::udf::recognition::{FIRST_MARK_AT, MarksOfTheStandard};
 use crate::udf::volume_descriptors::AnchorStanding;
@@ -47,7 +46,7 @@ impl FormatModule for UdfImages {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
+        AccountsForItself::ByItsPartsAndAllThatLiesBesideThem
     }
 
     fn open<'o>(
@@ -59,39 +58,6 @@ impl FormatModule for UdfImages {
     }
 }
 
-impl StatesBytesInUse for UdfImages {
-    fn bytes_in_use(
-        &self,
-        object: &Object<'_>,
-        accounts: &Accounts,
-        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
-    ) -> Result<BytesInUse, InputError> {
-        let memory = accounts.memory();
-        let Some(mut listing) = listing_of(object, FilesListed::within(memory), memory)? else {
-            return Ok(BytesInUse::Stated);
-        };
-        if listing.anchor() == AnchorStanding::None {
-            each(everything_in(object));
-            return Ok(BytesInUse::Stated);
-        }
-        let volume = *listing.volume();
-        while let Some(extents) = listing.next_file(object)? {
-            let runs = RunsOfExtents {
-                extents: &extents,
-                volume: &volume,
-            };
-            if stated_whole(&runs, each) == AfterTheWindow::Stop {
-                return Ok(BytesInUse::Stated);
-            }
-        }
-        Ok(if listing.left_unread().for_want_of_room {
-            BytesInUse::NotLearnedForWantOfRoom
-        } else {
-            BytesInUse::Stated
-        })
-    }
-}
-
 fn is_the_first_mark_of_an_image(object: &Object<'_>) -> bool {
     object.recognised_at() == Some(FIRST_MARK_AT)
 }
@@ -100,6 +66,7 @@ fn listing_of(
     object: &Object<'_>,
     files: FilesListed,
     memory: &BoundedMemory,
+    used: &StructuresUsed,
 ) -> Result<Option<UdfListing>, InputError> {
     if !is_the_first_mark_of_an_image(object) {
         return Ok(None);
@@ -110,8 +77,20 @@ fn listing_of(
         block_bytes: 2048,
         object_length: object.length(),
     };
-    let listing = UdfListing::of(volume, SYSTEM_AREA_SECTORS, files, memory, object)?;
+    let mut listing = UdfListing::of(
+        volume,
+        SYSTEM_AREA_SECTORS,
+        files,
+        memory,
+        used.clone(),
+        object,
+    )?;
     let is_an_image = listing.anchor() != AnchorStanding::None
         || MarksOfTheStandard::in_the_first_structures_of(object)? != MarksOfTheStandard::Lack;
-    Ok(is_an_image.then_some(listing))
+    if !is_an_image {
+        return Ok(None);
+    }
+    used.the_whole_object_is_judged(object);
+    listing.lists_what_stands_before_it_too();
+    Ok(Some(listing))
 }

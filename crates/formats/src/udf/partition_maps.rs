@@ -2,6 +2,7 @@ use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::little_endian::Fields;
@@ -33,6 +34,7 @@ const PACKET_BLOCKS_AT: usize = 40;
 const TABLES_AT: usize = 42;
 const TABLE_ADDRESSES_AT: usize = 48;
 const MOST_TABLES: usize = 4;
+const BITMAP_OF_THE_METADATA_AT: usize = 48;
 const METADATA_FILES_AT: [usize; 2] = [40, 44];
 const SPARING_TABLE: &[u8] = b"*UDF Sparing Table";
 const TABLE_NAME_AT: usize = 17;
@@ -63,6 +65,12 @@ pub struct PartitionsMapped {
     pub table_before: Option<u32>,
     pub told_apart: VolumeDigest,
     pub left_to_another_reading: Option<NthReading>,
+    pub kept_beside: Vec<KeptBeside>,
+}
+
+pub enum KeptBeside {
+    ATable(Extents),
+    ABitmapOf { partition: u16, bitmap: Extents },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,9 +87,12 @@ pub struct MapsRead<'r, 'o> {
     pub object: &'r Object<'o>,
     pub memory: &'r BoundedMemory,
     pub left: &'r mut LeftUnread,
+    pub used: &'r StructuresUsed,
+    pub kept_beside: Vec<KeptBeside>,
 }
 
 struct FileFound {
+    lies_in: Place,
     entry: FileEntry,
     contents: Extents,
     is_read_by_every_system: bool,
@@ -187,6 +198,7 @@ impl MapsRead<'_, '_> {
                 .filter(|before| *before != NO_TABLE_BEFORE),
             told_apart: told_apart.finalize().into(),
             left_to_another_reading: left.to_another_one,
+            kept_beside: std::mem::take(&mut self.kept_beside),
         }))
     }
 
@@ -267,6 +279,7 @@ impl MapsRead<'_, '_> {
             };
             let files = self.metadata_files(
                 map,
+                u16::try_from(nth).unwrap_or(u16::MAX),
                 Partition {
                     starts_at,
                     mapping: beneath,
@@ -296,6 +309,8 @@ impl MapsRead<'_, '_> {
                 continue;
             };
             let packets = self.packets_spared_by(address, &table, packet_blocks)?;
+            self.used
+                .used(self.volume, address, length_of_a_sparing_table(&table));
             if !Tag::of(&table).belongs_at(u64::from(sector))
                 || length_of_a_sparing_table(&table) > self.described.block_bytes
             {
@@ -391,6 +406,7 @@ impl MapsRead<'_, '_> {
     fn metadata_files(
         &mut self,
         map: &[u8],
+        nth: u16,
         beneath: Partition,
     ) -> Result<Vec<Extents>, InputError> {
         let mut only = Partitions::within(self.memory, self.described.block_bytes);
@@ -406,6 +422,7 @@ impl MapsRead<'_, '_> {
                 self.left.something_was_damaged = true;
                 continue;
             };
+            self.used_the_entry_of(&found, &only)?;
             let is_as_it_ought_to_be = found.is_read_by_every_system
                 && found.entry.form == Form::Short
                 && !found.entry.is_followed_by_a_later_one;
@@ -424,7 +441,24 @@ impl MapsRead<'_, '_> {
             }
         }
         every_system_reads.append(&mut others);
+        let bitmap_at = Fields::of(map).u32_at(BITMAP_OF_THE_METADATA_AT);
+        if bitmap_at != NO_MIRROR
+            && let Some(found) = self.file_at(bitmap_at, &only)?
+        {
+            self.used_the_entry_of(&found, &only)?;
+            self.kept_beside.push(KeptBeside::ABitmapOf {
+                partition: nth,
+                bitmap: found.contents,
+            });
+        }
         Ok(every_system_reads)
+    }
+
+    fn used_the_entry_of(&self, found: &FileFound, only: &Partitions) -> Result<(), InputError> {
+        for bytes in found.entry.bytes_with_a_meaning() {
+            only.was_used(found.lies_in, bytes, self.volume, self.used, self.object)?;
+        }
+        Ok(())
     }
 
     fn file_at(&mut self, block: u32, only: &Partitions) -> Result<Option<FileFound>, InputError> {
@@ -450,6 +484,7 @@ impl MapsRead<'_, '_> {
                 stored: &stored,
                 lies_in: place,
                 every_partition_is: Some(0),
+                used: self.used,
             },
             only,
             self.volume,
@@ -458,6 +493,7 @@ impl MapsRead<'_, '_> {
             self.left,
         )?;
         Ok(contents.map(|contents| FileFound {
+            lies_in: place,
             is_read_by_every_system: tag.belongs_at(u64::from(block)),
             entry,
             contents: contents.whole,
@@ -517,6 +553,14 @@ impl MapsRead<'_, '_> {
             let Some(shape) = shape else {
                 continue;
             };
+            self.used_the_entry_of(&found, &only)?;
+            match found
+                .contents
+                .as_far_as(found.contents.length(), self.memory)
+            {
+                Some(table) => self.kept_beside.push(KeptBeside::ATable(table)),
+                None => self.left.for_want_of_room = true,
+            }
             let table = TableFound {
                 before: shape.before,
                 table: VirtualTable {

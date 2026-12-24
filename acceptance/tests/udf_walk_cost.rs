@@ -840,6 +840,136 @@ fn shapes_of_virtual_tables() -> Vec<Shape> {
     ]
 }
 
+fn told_of_space(mut disc: Vec<u8>, field: usize, tables: &[(usize, usize)]) -> Vec<u8> {
+    for (nth, (length, block)) in tables.iter().enumerate() {
+        let at = FIRST_SEQUENCE + nth;
+        let mut body = partition_descriptor((nth, PARTITION), at)[16..512].to_vec();
+        body[field - 16..field - 8].copy_from_slice(&short(*length, *block));
+        let stored = tagged(5, &body, at);
+        disc[at * SECTOR..at * SECTOR + stored.len()].copy_from_slice(&stored);
+    }
+    disc
+}
+
+fn a_bitmap(blocks: usize, bits: u8, block: usize) -> Vec<u8> {
+    let bytes = blocks.div_ceil(8);
+    let body = [&low_32(blocks)[..], &low_32(bytes), &vec![bits; bytes]].concat();
+    let mut bitmap = tagged(264, &body[..8], block);
+    bitmap.extend(&body[8..]);
+    bitmap
+}
+
+fn with_free_blocks(count: usize, bits: u8, of_a_block: impl Fn(usize) -> Vec<u8>) -> Vec<u8> {
+    let mut disc = Disc::new();
+    let first = disc.blocks(count);
+    for nth in 0..count {
+        disc.put(first + nth, &of_a_block(nth));
+    }
+    let blocks = first + count;
+    let length = 24 + blocks.div_ceil(8);
+    let at = disc.blocks(length.div_ceil(SECTOR));
+    disc.put(at, &a_bitmap(blocks, bits, at));
+    told_of_space(disc.stored(), 64, &[(length, at)])
+}
+
+fn shapes_of_what_lies_beside_the_files() -> Vec<Shape> {
+    let old = |nth: usize| format!("{nth:020}").into_bytes();
+    vec![
+        Shape::new(
+            "free blocks that each hold something",
+            1_000,
+            move |count| with_free_blocks(count, 0x55, old),
+        ),
+        Shape::new("free blocks that hold nothing", 2_000, |count| {
+            with_free_blocks(count, 0x55, |_| vec![0; SECTOR])
+        }),
+        Shape::new("blocks in one stretch that is free", 2_000, move |count| {
+            with_free_blocks(count, 0xff, old)
+        }),
+        Shape::new("blocks a table frees over and over", 40, move |count| {
+            let mut disc = Disc::new();
+            let blocks = disc.blocks(count);
+            for nth in 0..count {
+                disc.put(blocks + nth, &old(nth));
+            }
+            let at = disc.blocks(1);
+            let mut body = vec![0; 20];
+            body.extend(low_32(8 * count));
+            for nth in 0..count {
+                body.extend(short(SECTOR * (count - nth), blocks));
+            }
+            disc.put(at, &tagged(263, &body, at));
+            told_of_space(disc.stored(), 56, &[(SECTOR, at)])
+        }),
+        Shape::new("bitmaps of a partition each", 50, |count| {
+            let mut disc = Disc::new();
+            let bitmaps = disc.blocks(count);
+            let tables: Vec<_> = (0..count).map(|nth| (1_024, bitmaps + nth)).collect();
+            for (_, block) in &tables {
+                disc.put(*block, &a_bitmap(8_000, 0x55, *block));
+            }
+            let image = disc.sequenced(numbered(count), vec![plain_map(0)]);
+            told_of_space(image, 64, &tables)
+        }),
+        Shape::new("anchors in a row", 400, |count| {
+            let mut image = Disc::new().files(1).stored();
+            for sector in ANCHOR + 1..=ANCHOR + 40 {
+                image[sector * SECTOR..(sector + 1) * SECTOR].fill(0);
+            }
+            let first = image.len() / SECTOR;
+            for nth in 0..count {
+                let mut body = short(SECTOR, first + nth);
+                body.resize(496, 0);
+                let mut anchor = tagged(2, &body, first + nth);
+                anchor.resize(SECTOR, 0);
+                image.extend(anchor);
+            }
+            image
+        }),
+        Shape::new("integrity descriptors that lead on", 300, |count| {
+            let mut disc = Disc::new();
+            let first = PARTITION + disc.blocks(count);
+            for nth in 0..count {
+                let next = first + (nth + 7_919) % count;
+                let mut body = [&[0; 12][..], &short(SECTOR, next)].concat();
+                body.resize(496, 0);
+                disc.put_sector(first + nth, &tagged(9, &body, first + nth));
+            }
+            let mut image = disc.stored();
+            let at = FIRST_SEQUENCE + 1;
+            let mut body = volume_descriptor(&plain_map(0), SECTOR, 0, at)[16..].to_vec();
+            body[432 - 16..440 - 16].copy_from_slice(&short(SECTOR, first));
+            let stored = tagged(6, &body, at);
+            image[at * SECTOR..at * SECTOR + stored.len()].copy_from_slice(&stored);
+            image
+        }),
+        Shape::new("entries of long attributes", 300, |count| {
+            let mut disc = Disc::new().files(count);
+            for block in FIRST_FREE..FIRST_FREE + count {
+                let at = (PARTITION + block) * SECTOR;
+                let mut body = disc.bytes[at + 16..at + 176 + 20].to_vec();
+                let attributes: Vec<u8> = (0..1_600)
+                    .map(|byte| u8::try_from(byte * block % 251).unwrap())
+                    .collect();
+                body.splice(160..160, attributes);
+                body[168 - 16..172 - 16].copy_from_slice(&low_32(1_600));
+                disc.put(block, &tagged(FILE_ENTRY, &body, block));
+            }
+            disc.stored()
+        }),
+        Shape::new(
+            "sectors nothing leads to that hold nothing",
+            2_000,
+            |count| {
+                let mut disc = Disc::new().files(1);
+                let first = disc.blocks(count);
+                disc.put(first + count - 1, &[0; SECTOR]);
+                disc.stored()
+            },
+        ),
+    ]
+}
+
 #[test]
 fn reading_a_udf_image_costs_what_it_is_charged() {
     let shapes = [
@@ -849,6 +979,7 @@ fn reading_a_udf_image_costs_what_it_is_charged() {
         shapes_of_volumes(),
         shapes_of_spared_and_metadata_partitions(),
         shapes_of_virtual_tables(),
+        shapes_of_what_lies_beside_the_files(),
     ];
     work_cost::each_costs_what_it_is_charged(
         "udf-walk-cost",

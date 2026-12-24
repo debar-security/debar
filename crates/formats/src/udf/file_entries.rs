@@ -60,6 +60,7 @@ pub struct FileEntry {
     pub content_length: u64,
     pub attributes: AllocationDescriptor,
     pub streams: Option<AllocationDescriptor>,
+    pub attributes_kept_at: usize,
     pub descriptors_at: usize,
     pub descriptors_length: usize,
 }
@@ -82,7 +83,7 @@ impl AllocationDescriptor {
         )
     }
 
-    const fn of(length: u32, place: Place) -> Self {
+    pub const fn of(length: u32, place: Place) -> Self {
         Self {
             length: length & LENGTH_BITS,
             place,
@@ -158,6 +159,7 @@ impl FileEntry {
             content_length: high << 32 | low,
             attributes: AllocationDescriptor::long_at(stored, attributes_at),
             streams: streams_at.map(|at| AllocationDescriptor::long_at(stored, at)),
+            attributes_kept_at: lengths_at.saturating_add(BYTES_OF_THE_TWO_LENGTHS),
             descriptors_at: lengths_at
                 .saturating_add(BYTES_OF_THE_TWO_LENGTHS)
                 .saturating_add(stored_length(lengths_at)),
@@ -167,6 +169,17 @@ impl FileEntry {
 
     pub const fn is_a_directory(&self) -> bool {
         matches!(self.kind, DIRECTORY | STREAM_DIRECTORY)
+    }
+
+    pub fn bytes_with_a_meaning(&self) -> [std::ops::Range<usize>; 2] {
+        let its_descriptors = match self.form {
+            Form::ContentItself | Form::Unknown => 0,
+            Form::Short | Form::Long | Form::Extended => self.descriptors_length,
+        };
+        [
+            0..self.attributes_kept_at,
+            self.descriptors_at..self.descriptors_at.saturating_add(its_descriptors),
+        ]
     }
 
     pub fn descriptors_in<'b>(&self, stored: &'b [u8]) -> Option<&'b [u8]> {
