@@ -229,6 +229,19 @@ fn a_file_cheap_only_while_it_is_small_is_no_finding() {
 }
 
 #[test]
+fn a_file_that_does_not_grow_is_not_settled_by_the_noise_of_its_count() {
+    let counted = counted_at_growing_scales(LookingFor::Dear, FOUND_AT, |scale| {
+        Ok(Replayed {
+            instructions: 9_000_000_000 + scale * 10,
+            units: 100_000_000,
+            instructions_a_unit_stands_for: 35,
+        })
+    });
+
+    assert!(looked_for_then(LookingFor::Dear, &counted).could_not_be_searched());
+}
+
+#[test]
 fn a_doubling_that_adds_hardly_a_charge_shows_no_cheap_file() {
     let counted = counted_at_growing_scales(LookingFor::Cheap, FOUND_AT, |scale| {
         Ok(Replayed {

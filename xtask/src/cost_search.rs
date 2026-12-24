@@ -17,6 +17,7 @@ const BETWEEN_LOOKS_AT_A_SEARCH: Duration = Duration::from_millis(200);
 const MOST_TENTHS_OF_THE_CHARGE: u64 = 20;
 const LEAST_TENTHS_OF_THE_CHARGE: u64 = 5;
 const LEAST_UNITS_THAT_SHOW_A_CHARGE: u64 = 100_000;
+const LEAST_SHARE_ADDED_IS_ONE_IN: u64 = 100;
 const PROFILE_TOTALS: [&str; 2] = ["summary:", "totals:"];
 const SCALED_DOWN_FOR_CALLGRIND: [u64; 4] = [256, 64, 16, 4];
 const LONGEST_UNDER_CALLGRIND: Duration = Duration::from_secs(180);
@@ -787,13 +788,12 @@ pub fn counted_at_growing_scales(
     mut count: impl FnMut(u64) -> Result<Replayed, CostSearchError>,
 ) -> Counted {
     let mut at_the_largest = Counted::NotAgainByCallgrind {
-        reason: "it was never counted over enough units".to_owned(),
+        reason: "it was never counted over a doubling that adds enough".to_owned(),
     };
     for scaled_down in SCALED_DOWN_FOR_CALLGRIND {
         let scale = found_at.checked_div(scaled_down).unwrap_or(0).max(1);
         match tenths_a_doubling_adds(scale, &mut count) {
-            Ok(Doubling { units, .. })
-                if looking_for == LookingFor::Cheap && units < LEAST_UNITS_THAT_SHOW_A_CHARGE => {}
+            Ok(doubling) if !doubling.shows_enough_for(looking_for) => {}
             Ok(Doubling {
                 tenths_of_the_charge,
                 ..
@@ -819,7 +819,22 @@ pub fn counted_at_growing_scales(
 
 struct Doubling {
     units: u64,
+    instructions: u64,
+    instructions_before: u64,
     tenths_of_the_charge: u64,
+}
+
+impl Doubling {
+    const fn shows_enough_for(&self, looking_for: LookingFor) -> bool {
+        match looking_for {
+            LookingFor::Dear => {
+                self.instructions
+                    .saturating_mul(LEAST_SHARE_ADDED_IS_ONE_IN)
+                    >= self.instructions_before
+            }
+            LookingFor::Cheap => self.units >= LEAST_UNITS_THAT_SHOW_A_CHARGE,
+        }
+    }
 }
 
 fn tenths_a_doubling_adds(
@@ -832,6 +847,8 @@ fn tenths_a_doubling_adds(
     let units = twice.units.saturating_sub(one.units).max(1);
     Ok(Doubling {
         units,
+        instructions,
+        instructions_before: one.instructions,
         tenths_of_the_charge: instructions
             .saturating_mul(10)
             .checked_div(units.saturating_mul(twice.instructions_a_unit_stands_for))
