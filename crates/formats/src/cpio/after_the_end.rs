@@ -2,9 +2,7 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
-use crate::after_an_archives_end::{
-    ArchiveAfterTheEnd, EntryTheEndCuts, HandedOn, what_follows_the_end,
-};
+use crate::after_an_archives_end::{EntryTheEndCuts, HandedOn, what_follows_the_end};
 use crate::cpio::header::{LARGEST_HEADER_BYTES, Layout};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -40,12 +38,10 @@ fn an_archive_in(
     HandedOn::archives_in(
         rest,
         |from| {
-            let at = if entry_the_end_cuts(archive, left_from(from))?.is_some() {
-                Some(from)
-            } else {
-                first_header_from(archive, layout, from)?
-            };
-            Ok(at.map(|at| ArchiveAfterTheEnd { at, kind: None }))
+            if entry_the_end_cuts(archive, left_from(from))?.is_some() {
+                return Ok(Some(from));
+            }
+            first_header_from(archive, layout, from)
         },
         |from| entry_the_end_cuts(archive, left_from(from)),
     )

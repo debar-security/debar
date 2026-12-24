@@ -72,6 +72,10 @@ impl Accounts {
         self.0.content_left_unsaid.set(true);
     }
 
+    pub fn content_was_left_out(&self) {
+        self.0.content_left_unsaid.set(true);
+    }
+
     fn one_more_is_open(&self) {
         let open = &self.0.debts_and_runs_open;
         open.set(open.get().saturating_add(1));

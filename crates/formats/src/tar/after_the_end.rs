@@ -1,18 +1,17 @@
-use debar_image::ObjectKind;
+use std::cell::RefCell;
+
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
-use crate::after_an_archives_end::{
-    ArchiveAfterTheEnd, EntryTheEndCuts, HandedOn, what_follows_the_end,
-};
+use crate::after_an_archives_end::{EntryTheEndCuts, HandedOn, what_follows_the_end};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tar::header::{
     BLOCK_BYTES, BLOCK_LENGTH, Block, a_reader_finds_its_checksum, blocks_for, checksum_holds,
-    recognised_header, size_of_the_data_after,
+    size_of_the_data_after,
 };
-use crate::tar::stated_again::StatedAgain;
+use crate::tar::where_readers_differ::WhereReadersDiffer;
 
 const UNITS_FOR_A_BLOCK: u64 = 64;
 const BLOCKS_READ_AT_ONCE: u64 = 128 * BLOCK_LENGTH;
@@ -20,7 +19,7 @@ const BLOCKS_READ_AT_ONCE: u64 = 128 * BLOCK_LENGTH;
 #[derive(Debug, Default)]
 pub struct AfterTheEnd {
     pub handed_on: HandedOn,
-    pub read_in_another_way_from: Option<u64>,
+    pub readers_differ_from: Option<u64>,
 }
 
 pub fn after_the_end(
@@ -35,32 +34,31 @@ pub fn after_the_end(
     match archives_in(&archive, rest) {
         Err(InputError::WorkSpent) => Ok(AfterTheEnd {
             handed_on: HandedOn::only(rest),
-            read_in_another_way_from: None,
+            readers_differ_from: None,
         }),
         found => found,
     }
 }
 
 fn archives_in(archive: &Object<'_>, rest: ObjectWindow) -> Result<AfterTheEnd, InputError> {
-    let mut read_in_another_way_from = None;
+    let differ = RefCell::new(WhereReadersDiffer::default());
     let handed_on = HandedOn::archives_in(
         rest,
-        |from| first_archive_from(archive, from),
+        |from| first_header_from(archive, from, &mut differ.borrow_mut()),
         |from| {
-            let mut stated = StatedAgain::default();
+            let mut in_this_archive = WhereReadersDiffer::default();
             let cut = entry_the_end_cuts(archive, from, |at, block| {
-                stated.header(archive, at, block).map(drop)
+                in_this_archive.header(archive, at, block).map(drop)
             })?;
-            if cut.is_some() {
-                read_in_another_way_from =
-                    read_in_another_way_from.or(stated.read_in_another_way_past_the_end_from());
+            if let (Some(_), Some(from)) = (cut, in_this_archive.from()) {
+                differ.borrow_mut().differ_from(from);
             }
             Ok(cut)
         },
     )?;
     Ok(AfterTheEnd {
         handed_on,
-        read_in_another_way_from,
+        readers_differ_from: differ.into_inner().from(),
     })
 }
 
@@ -97,10 +95,11 @@ pub fn entry_the_end_cuts(
     Ok(None)
 }
 
-fn first_archive_from(
+fn first_header_from(
     archive: &Object<'_>,
     from: u64,
-) -> Result<Option<ArchiveAfterTheEnd>, InputError> {
+    differ: &mut WhereReadersDiffer,
+) -> Result<Option<u64>, InputError> {
     let mut at = from;
     let mut blocks = Vec::new();
     while at < archive.length() {
@@ -112,11 +111,12 @@ fn first_archive_from(
         archive.read_at(at, &mut blocks)?;
         let (whole, _) = blocks.as_chunks::<BLOCK_BYTES>();
         for (block, at) in whole.iter().zip((at..).step_by(BLOCK_BYTES)) {
+            if checksum_holds(block) {
+                differ.archive_after_the_end(at, block);
+                return Ok(Some(at));
+            }
             if a_reader_finds_its_checksum(block) {
-                let kind = recognised_header(block)
-                    .is_none()
-                    .then_some(ObjectKind::OldTar);
-                return Ok(Some(ArchiveAfterTheEnd { at, kind }));
+                differ.differ_from(at);
             }
         }
         at = at.saturating_add(taken);
@@ -144,7 +144,10 @@ mod tests {
         let bytes = BLOCKS.saturating_mul(BLOCK_BYTES);
         digested.charge_bytes(ByteWork::Digested, bytes.try_into().unwrap());
         let searched = units_for(vec![b'x'; bytes], |archive| {
-            assert_eq!(first_archive_from(archive, 0).unwrap(), None);
+            assert_eq!(
+                first_header_from(archive, 0, &mut WhereReadersDiffer::default()).unwrap(),
+                None
+            );
         });
         assert!(searched >= digested.spent(), "{searched}");
     }

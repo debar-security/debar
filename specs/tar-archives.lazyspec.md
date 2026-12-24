@@ -45,7 +45,7 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 ## What Follows A TAR's End Is Scanned As Extra Content
 
 - An archive ends at its first header that starts with a zero byte. What follows that end, from its first block that is not all zeros, is an object one level below the archive.
-- Where a header lies further on in it, what follows from the first such header is another object, a TAR, so an archive appended to another is read.
+- Where a header whose checksum holds lies further on in it, what follows from the first such header is another object, so an archive appended to another is read.
 - An entry in what follows that the end of the archive cuts short is no damage of the archive, as old writers leave what an earlier write held after the end: the archive handed on ends before that entry, and what is left of the entry's data is an object of its own. Where a header lies further on in that data, the data ends there, and what follows from that header is read the same way.
 - An entry whose header holds but has no name has its data scanned as a file, and what follows it as the rest.
 - Each is extra content (`extra-content`), scanned after the archive's files; an archive ended by zeros alone has none.
@@ -60,17 +60,19 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 - An intact archive whose files are all scanned names nothing.
 - Nothing here is named in the comparison report.
 
-## A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files
+## A TAR That Readers Could Take Differently Is Named And Its Other Files Are Scanned
 
-- A file's size is stated by its header, and may be stated again by the extended header before it or by one for every file after it. The files the header's size gives are scanned as the reference scanner reads them.
-- A reader may take the next header to be elsewhere than the reference scanner does where an archive states a size that differs from the header's, states one for every file or before another extended header or long name, or has a link that declares a size or an extended header that declares none. From there on every block that is a header is read, wherever it lies, and past the archive's end too. The data after each header the reference scanner passes over is scanned as extra content (`extra-content`), by the header's own size and by each size stated for it.
-- A block is a header there, and in what follows the end, when its checksum holds in any way a reader takes it: the sum of its bytes, signed or not, in octal wherever the digits stand in the field, in base 64 or in base 256.
-- A header there, or a link anywhere, whose size is written otherwise than the format defines names `damaged-structure`.
-- A size stated for an entry the end of the archive cuts short, in what follows the end, is read in the same way.
-- A link that declares a size has the data after it scanned too, unless a header or nothing but zeros follows it: writers give a hard link the size of its file and no data.
-- A size counts as stated wherever a line of the extended header's blocks holds a length, blanks and `size=`, though it lies past the size the extended header declares.
-- A size in an extended header that is not a number, two that differ for one file, and one that is larger than what is left of the archive name `damaged-structure`, and so does a size for every file that differs from the size a header gives.
-- Sizes that agree add nothing.
+- GNU tar, bsdtar, 7-Zip, busybox, and the readers of Go, Python and Java take most headers alike, and then an archive names nothing for how it is written. Where they could take one otherwise than the reference scanner does, it names `damaged-structure`, whether or not anything is found in it.
+- They take alike: a checksum or size in octal after any spaces, ended by a space, a zero byte or its field, the checksum followed by nothing but those; a size left empty; a folder that declares a size; and a link that declares one, as old writers give it that of its file, where a header or zeros follow.
+- They do not take alike:
+  - a checksum or size written otherwise;
+  - a size stated again and not alike, for every file, before another extended header or long name, or as something that is no number, wherever a line of the extended header's blocks holds a length, blanks and `size=`;
+  - an extended header or long name that declares no data;
+  - an entry that holds data and whose name, long name or extended path ends in a slash, or that has a prefix and no name;
+  - a size on a device, a pipe or a volume's label, on a link that other data follows, and on a hard link with the POSIX mark that comes after an extended header or has another version than `00`.
+- A header whose name could start a file of another kind, which holds a sign no path needs, `MZ` or a CPIO's mark at its start, or bytes after its end, is not taken for one where only its place says so: after a link that declares a size, or first in what follows the archive's end.
+- From the first header they could take otherwise, and from a link or folder that declares a size, on, every block that is a header is read, wherever it lies and past the archive's end too. The data after each header the reference scanner passes over is scanned as extra content (`extra-content`), by the header's own size and by each size stated for it.
+- What follows the end is held to the same rules, up to an entry the end cuts short.
 - The comparison report neither scans nor names any of it.
 
 ## A Sparse File In A TAR Is Named As Not Built

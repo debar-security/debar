@@ -433,15 +433,212 @@ fn a_header_whose_checksum_only_some_readers_find_is_read() {
     }
 }
 
-#[test]
-fn what_follows_the_end_is_handed_on_as_a_tar_however_its_checksum_is_written() {
+fn beside_two_files(what: &[u8]) -> Vec<u8> {
     let first = Entry::file("first", &text("first", 90)).record();
-    let mut header = Entry::file("after", &text("after", 700)).record();
-    header[257..265].fill(0);
-    let header = with_checksum(header, |sum| format!("{sum:06o}xx").into_bytes());
-    let archive = [first, vec![0; 2 * BLOCK], header, vec![0; 2 * BLOCK]].concat();
-    let as_a_tar = scanned(&TAR_ARCHIVES, &archive).objects;
-    assert!(as_a_tar.contains(&text("after", 700)));
+    let last = Entry::file("last", &text("last", 900)).record();
+    [&first, what, &last, &vec![0; 2 * BLOCK]].concat()
+}
+
+fn entry_with(contents: &[u8], change: impl Fn(&mut Vec<u8>)) -> Vec<u8> {
+    let mut entry = Entry::file("entry", contents).record();
+    change(&mut entry);
+    with_checksum(entry, |sum| format!("{sum:06o}\0 ").into_bytes())
+}
+
+#[test]
+fn a_header_every_reader_takes_alike_names_nothing() {
+    let contents = covering(&Entry::file("within", &text("within", 700)).record());
+    let entry = entry_with(&contents, |_| ());
+    let checksums: [Written; 10] = [
+        |sum| format!("{sum:06o}\0 ").into_bytes(),
+        |sum| format!("{sum:06o} \0").into_bytes(),
+        |sum| format!("{sum:07o}\0").into_bytes(),
+        |sum| format!("{sum:07o} ").into_bytes(),
+        |sum| format!("{sum:08o}").into_bytes(),
+        |sum| format!(" {sum:06o}\0").into_bytes(),
+        |sum| format!(" {sum:06o} ").into_bytes(),
+        |sum| format!("{sum:7o}\0").into_bytes(),
+        |sum| format!("{sum:06o}\0\0").into_bytes(),
+        |sum| format!("{sum:06o}  ").into_bytes(),
+    ];
+    for written in checksums {
+        let archive = beside_two_files(&with_checksum(entry.clone(), written));
+        assert!(
+            !scanned(&TAR_ARCHIVES, &archive).is_named,
+            "{:?}",
+            written(0o12345)
+        );
+    }
+    let size = contents.len();
+    for written in [
+        format!("{size:011o}\0"),
+        format!("{size:011o} "),
+        format!("{size:012o}"),
+        format!("{size:010o} \0"),
+        format!("{size:12o}"),
+        format!("{size:11o} "),
+        format!("{size:11o}\0"),
+        format!("\t{size:010o}\0"),
+        format!("{size:010o}\0x"),
+    ] {
+        let archive = beside_two_files(&with_size_written(entry.clone(), written.as_bytes()));
+        assert!(!scanned(&TAR_ARCHIVES, &archive).is_named, "{written:?}");
+    }
+    let header_only = |name: &str, type_flag: u8, size: usize| {
+        Entry::of_type(name, type_flag, b"")
+            .declaring(size)
+            .header()
+    };
+    for (what, entry) in [
+        ("a folder with a size", header_only("folder/", b'5', 4096)),
+        ("a file named as a folder", header_only("folder/", b'0', 0)),
+        ("a hard link", header_only("link", b'1', 4096)),
+        ("a link", header_only("link", b'2', 9)),
+        ("a folder with a prefix alone", {
+            let mut folder = Entry::of_type("", b'5', b"").header();
+            folder[345..352].copy_from_slice(b"folder/");
+            with_checksum(folder, |sum| format!("{sum:06o}\0 ").into_bytes())
+        }),
+        (
+            "a folder's list",
+            Entry::of_type("folder/", b'D', b"Yname\0\0").record(),
+        ),
+        (
+            "a long name cut at a slash",
+            [
+                record_of(b'L', b"a folder/file\0"),
+                Entry::file("a folder/", &contents).record(),
+            ]
+            .concat(),
+        ),
+        (
+            "a path over a name",
+            [
+                extended(b'x', "path", "a folder/file"),
+                Entry::file("a folder/", &contents).record(),
+            ]
+            .concat(),
+        ),
+    ] {
+        let archive = beside_two_files(&entry);
+        assert!(!scanned(&TAR_ARCHIVES, &archive).is_named, "{what}");
+    }
+}
+
+#[test]
+fn a_header_readers_take_otherwise_than_the_walk_is_named() {
+    let contents = covering(&Entry::file("within", &text("within", 700)).record());
+    let entry = entry_with(&contents, |_| ());
+    let checksums: [Written; 7] = [
+        |sum| format!("+{sum:06o}\0").into_bytes(),
+        |sum| format!("\t{sum:06o}\0").into_bytes(),
+        |sum| format!("\n{sum:06o}\0").into_bytes(),
+        |sum| format!("{sum:06o}\t\0").into_bytes(),
+        |sum| format!("{sum:06o}xx").into_bytes(),
+        |sum| format!("{sum:06o}\0x").into_bytes(),
+        |sum| format!("{sum:06o} x").into_bytes(),
+    ];
+    for written in checksums {
+        let archive = beside_two_files(&with_checksum(entry.clone(), written));
+        assert!(
+            scanned(&TAR_ARCHIVES, &archive).is_named,
+            "{:?}",
+            written(0o12345)
+        );
+    }
+    let data = text("data", BLOCK);
+    let next_is = |name: &str| {
+        let link = Entry::of_type("link", b'1', b"").declaring(2 * BLOCK);
+        [link.header(), Entry::file(name, &data).record()].concat()
+    };
+    let before = |metadata: Vec<u8>| [metadata, entry.clone()].concat();
+    let mut otherwise = vec![
+        (
+            "named as a folder",
+            entry_with(&contents, |entry| entry[5] = b'/'),
+        ),
+        (
+            "a long name of a folder",
+            before(record_of(b'L', b"a folder/\0")),
+        ),
+        (
+            "a long name longer than any path",
+            before(record_of(
+                b'L',
+                format!("{}/\0", "a/b".repeat(3000)).as_bytes(),
+            )),
+        ),
+        (
+            "a path of a folder",
+            before(extended(b'x', "path", "a folder/")),
+        ),
+        (
+            "a prefix alone",
+            entry_with(&contents, |entry| {
+                entry[..5].fill(0);
+                entry[345..351].copy_from_slice(b"prefix");
+            }),
+        ),
+        (
+            "a link after an extended header",
+            [
+                extended(b'x', "mtime", "5"),
+                Entry::of_type("link", b'1', b"").declaring(4096).header(),
+            ]
+            .concat(),
+        ),
+        ("a link of another mark", {
+            let mut link = Entry::of_type("link", b'1', b"").declaring(4096).header();
+            link[257..265].copy_from_slice(b"ustar\0\0\0");
+            with_checksum(link, |sum| format!("{sum:06o}\0 ").into_bytes())
+        }),
+        ("a link to what may be a program", next_is("MZ")),
+        ("a link to what may be a cpio", next_is("070701")),
+        ("a link to what may be compressed", next_is("\x1f")),
+        (
+            "a link that holds data",
+            Entry::of_type("link", b'1', &data).record(),
+        ),
+    ];
+    for type_flag in *b"346V" {
+        let entry = Entry::of_type("no file", type_flag, b"").declaring(700);
+        otherwise.push(("no file with a size", entry.header()));
+    }
+    for (what, entry) in otherwise {
+        let archive = beside_two_files(&entry);
+        assert!(scanned(&TAR_ARCHIVES, &archive).is_named, "{what}");
+    }
+}
+
+#[test]
+fn what_follows_the_end_is_read_past_a_header_it_cannot_be_opened_by_and_named() {
+    let first = Entry::file("first", &text("first", 90)).record();
+    let contents = text("after", 700);
+    let after = Entry::file("after", &contents).record();
+    let end = vec![0; 2 * BLOCK];
+    let mut nameless = Entry::file("", b"").header();
+    nameless[300] = 1;
+    let nameless = with_checksum(nameless, |sum| format!("\0{sum:06o}\0").into_bytes());
+    let loosely = with_checksum(after.clone(), |sum| format!("{sum:06o}xx").into_bytes());
+    let mut of_another_kind = after.clone();
+    of_another_kind[..4].copy_from_slice(b"\x1f\x8b\x08\x00");
+    let of_another_kind =
+        with_checksum(of_another_kind, |sum| format!("{sum:06o}\0 ").into_bytes());
+    let cut = Entry::file("cut", b"").declaring(1 << 30).header();
+    for (what, rest) in [
+        ("a nameless header", [nameless, after].concat()),
+        ("a loose checksum", loosely),
+        ("another kind", of_another_kind.clone()),
+        (
+            "another kind behind a cut entry",
+            [cut, of_another_kind].concat(),
+        ),
+    ] {
+        let archive = [&first, &end, &rest, &end].map(Vec::as_slice).concat();
+        let scanned = scanned(&TAR_ARCHIVES, &archive);
+        assert!(scanned.objects.contains(&contents), "{what}");
+        assert!(scanned.is_named, "{what}");
+    }
 }
 
 #[test]

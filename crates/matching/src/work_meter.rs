@@ -5,7 +5,7 @@ use debar_platform::input::InputError;
 use debar_platform::spill::PAGE_BYTES;
 
 use crate::scan_stop::{ScanStop, StopReason};
-use crate::verification::Examined;
+use crate::verification::{Examined, Kept};
 
 pub(crate) const PARTS_OF_A_UNIT: u64 = 1024;
 const BYTES_READ_FOR_A_UNIT: u64 = 1024;
@@ -32,10 +32,19 @@ const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
 const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
-const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 60;
+const INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH: u64 = 110;
+const INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH: u64 = 12;
+const INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY: u64 = 18;
+const INSTRUCTIONS_FOR_A_CACHED_PREFIX: u64 = 320;
+const INSTRUCTIONS_FOR_A_RAR15_STEP: u64 = 240;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER: u64 = 18_000;
 const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
+const INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP: u64 = 280_000;
+const INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP: u64 = 70_000;
+const INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED: u64 = 8_000;
+const INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_COMPILED_BYTE: u64 = 14;
 const INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED: u64 = 50;
 const INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH: u64 = 600;
@@ -44,8 +53,16 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
+const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
+const INSTRUCTIONS_FOR_A_SIGNATURE_PLACED: u64 = 60;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
+const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
+const INSTRUCTIONS_FOR_A_PART_END_WEIGHED: u64 = 60;
+const INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING: u64 = 3_000;
+const INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER: u64 = 80;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED: u64 = 20;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 6_500;
@@ -70,6 +87,7 @@ const INSTRUCTIONS_FOR_A_SHORT_ANCHOR_LOOKUP: u64 = 150;
 const INSTRUCTIONS_FOR_A_SECOND_PASS_LOOKUP: u64 = 64;
 const INSTRUCTIONS_FOR_A_SECOND_PASS_ANCHOR_COMPARED: u64 = 18;
 const INSTRUCTIONS_FOR_A_HIT_TESTED: u64 = 60;
+const INSTRUCTIONS_FOR_A_PROGRAM_PASSED_OVER: u64 = 40;
 const INSTRUCTIONS_FOR_A_DECODED_PIXEL: u64 = 150;
 const INSTRUCTIONS_FOR_A_PICTURE_PIXEL: u64 = 8;
 const INSTRUCTIONS_FOR_A_PICTURE_ROW: u64 = 400;
@@ -80,6 +98,8 @@ const INSTRUCTIONS_FOR_A_PNG_BYTE_PARSED: u64 = 160;
 const INSTRUCTIONS_FOR_A_GIF_BYTE_PARSED: u64 = 1_100;
 const INSTRUCTIONS_FOR_A_JPEG_BYTE_PARSED: u64 = 100;
 const INSTRUCTIONS_FOR_A_JPEG_BLOCK_SCANNED: u64 = 300;
+const INSTRUCTIONS_FOR_A_JPEG_SEGMENT_READ: u64 = 450;
+const INSTRUCTIONS_FOR_A_JPEG_HUFFMAN_TABLE_DERIVED: u64 = 40_000;
 const INSTRUCTIONS_FOR_A_BMP_BYTE_PARSED: u64 = 100;
 const INSTRUCTIONS_FOR_A_TIFF_BYTE_READ: u64 = 1;
 const INSTRUCTIONS_FOR_A_TIFF_READ_HANDED: u64 = 150;
@@ -203,9 +223,24 @@ pub enum SetupWork {
     CanonicalCodeTable {
         lengths: usize,
     },
+    CodeLookupTable {
+        lengths: usize,
+        entries: usize,
+    },
+    PrefixCache {
+        prefixes: usize,
+    },
+    Rar15Step,
     Bzip2Block,
     CompressedMember,
     ContentOutput,
+    ObjectTakenUp,
+    ViewTakenUp,
+    EmbeddedFindChecked,
+    ExpressionCompiled {
+        text: usize,
+        compiled_bytes: usize,
+    },
     DocumentWalk {
         objects_read: u64,
         bytes_examined: u64,
@@ -216,6 +251,10 @@ pub enum SetupWork {
     Lzma2Decoder,
     LzmaModel {
         literal_coders: u64,
+    },
+    PpmdModel,
+    FolderOfNothing {
+        streams: u64,
     },
     PictureFingerprint(PictureCounts),
     CipherKeyed,
@@ -249,6 +288,8 @@ pub struct PictureCounts {
     pub gif_bytes_parsed: u64,
     pub jpeg_bytes_parsed: u64,
     pub jpeg_blocks_scanned: u64,
+    pub jpeg_segments_read: u64,
+    pub jpeg_huffman_tables_derived: u64,
     pub bmp_bytes_parsed: u64,
     pub tiff_bytes_read: u64,
     pub tiff_reads_handed: u64,
@@ -271,6 +312,8 @@ impl PictureCounts {
         gif_bytes_parsed: 0,
         jpeg_bytes_parsed: 0,
         jpeg_blocks_scanned: 0,
+        jpeg_segments_read: 0,
+        jpeg_huffman_tables_derived: 0,
         bmp_bytes_parsed: 0,
         tiff_bytes_read: 0,
         tiff_reads_handed: 0,
@@ -302,6 +345,14 @@ impl PictureCounts {
                 self.jpeg_blocks_scanned,
                 INSTRUCTIONS_FOR_A_JPEG_BLOCK_SCANNED,
             ),
+            (
+                self.jpeg_segments_read,
+                INSTRUCTIONS_FOR_A_JPEG_SEGMENT_READ,
+            ),
+            (
+                self.jpeg_huffman_tables_derived,
+                INSTRUCTIONS_FOR_A_JPEG_HUFFMAN_TABLE_DERIVED,
+            ),
             (self.bmp_bytes_parsed, INSTRUCTIONS_FOR_A_BMP_BYTE_PARSED),
             (self.tiff_bytes_read, INSTRUCTIONS_FOR_A_TIFF_BYTE_READ),
             (self.tiff_reads_handed, INSTRUCTIONS_FOR_A_TIFF_READ_HANDED),
@@ -323,125 +374,173 @@ impl PictureCounts {
     }
 }
 
+const fn instructions_for_a_document_read(objects: u64, bytes: u64, searches: u64) -> u64 {
+    objects
+        .saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ)
+        .saturating_add(bytes.saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED))
+        .saturating_add(searches.saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH))
+}
+
 impl SetupWork {
     fn parts(self) -> u64 {
+        parts_for_instructions(self.instructions())
+    }
+
+    fn instructions(self) -> u64 {
         match self {
-            Self::InflatedBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_INFLATED_BLOCK),
-            Self::DeflateBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_DEFLATE_BLOCK),
-            Self::LzxBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZX_BLOCK),
-            Self::QuantumBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_QUANTUM_BLOCK),
+            Self::InflatedBlock => INSTRUCTIONS_FOR_AN_INFLATED_BLOCK,
+            Self::DeflateBlock => INSTRUCTIONS_FOR_A_DEFLATE_BLOCK,
+            Self::LzxBlock => INSTRUCTIONS_FOR_AN_LZX_BLOCK,
+            Self::QuantumBlock => INSTRUCTIONS_FOR_A_QUANTUM_BLOCK,
             Self::BytePassedOverAfterAQuantumFrame => {
-                parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME)
+                INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME
             }
-            Self::QuantumSymbol => parts_for_instructions(INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL),
+            Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
                 let symbols = as_count(symbols);
-                parts_for_instructions(if sorted {
+                if sorted {
                     symbols
                         .saturating_mul(symbols)
                         .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
                         >> 1
                 } else {
                     symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
-                })
+                }
             }
-            Self::RarBlock => parts_for_instructions(INSTRUCTIONS_FOR_A_RAR_BLOCK),
-            Self::DeflateLookupTables { lengths } => parts_for_instructions(
-                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH),
-            ),
-            Self::DeflateSymbols { symbols } => parts_for_instructions(
-                as_count(symbols).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL),
-            ),
-            Self::DeflateHeaderRead { bits } => parts_for_instructions(
-                as_count(bits).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ),
-            ),
-            Self::CanonicalCodeTable { lengths } => parts_for_instructions(
-                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH),
-            ),
-            Self::Bzip2Block => parts_for_instructions(INSTRUCTIONS_FOR_A_BZIP2_BLOCK),
-            Self::CompressedMember => parts_for_instructions(INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER),
-            Self::ContentOutput => parts_for_instructions(INSTRUCTIONS_FOR_A_CONTENT_OUTPUT),
+            Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
+            Self::DeflateLookupTables { lengths } => {
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH)
+            }
+            Self::DeflateSymbols { symbols } => {
+                as_count(symbols).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL)
+            }
+            Self::DeflateHeaderRead { bits } => {
+                as_count(bits).saturating_mul(INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ)
+            }
+            Self::CanonicalCodeTable { lengths } => {
+                as_count(lengths).saturating_mul(INSTRUCTIONS_FOR_A_CANONICAL_CODE_LENGTH)
+            }
+            Self::CodeLookupTable { lengths, entries } => as_count(lengths)
+                .saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_LENGTH)
+                .saturating_add(
+                    as_count(entries).saturating_mul(INSTRUCTIONS_FOR_A_CODE_LOOKUP_ENTRY),
+                ),
+            Self::PrefixCache { prefixes } => {
+                as_count(prefixes).saturating_mul(INSTRUCTIONS_FOR_A_CACHED_PREFIX)
+            }
+            Self::Rar15Step => INSTRUCTIONS_FOR_A_RAR15_STEP,
+            Self::Bzip2Block => INSTRUCTIONS_FOR_A_BZIP2_BLOCK,
+            Self::CompressedMember => INSTRUCTIONS_FOR_A_COMPRESSED_MEMBER,
+            Self::ContentOutput => INSTRUCTIONS_FOR_A_CONTENT_OUTPUT,
+            Self::ObjectTakenUp => INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP,
+            Self::ViewTakenUp => INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP,
+            Self::EmbeddedFindChecked => INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED,
+            Self::ExpressionCompiled {
+                text,
+                compiled_bytes,
+            } => as_count(text)
+                .saturating_mul(INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
+                .saturating_add(
+                    as_count(compiled_bytes).saturating_mul(INSTRUCTIONS_FOR_A_COMPILED_BYTE),
+                ),
             Self::DocumentWalk {
                 objects_read,
                 bytes_examined,
                 searches,
-            } => parts_for_instructions(
-                objects_read
-                    .saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ)
-                    .saturating_add(
-                        bytes_examined.saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED),
-                    )
-                    .saturating_add(searches.saturating_mul(INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH)),
-            ),
-            Self::XzBlock => parts_for_instructions(INSTRUCTIONS_FOR_AN_XZ_BLOCK),
-            Self::Lzma2Chunk => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_CHUNK),
-            Self::Lzma2Decoder => parts_for_instructions(INSTRUCTIONS_FOR_AN_LZMA2_DECODER),
-            Self::LzmaModel { literal_coders } => parts_for_instructions(
-                literal_coders
-                    .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
-                    .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
-            ),
-            Self::PictureFingerprint(counts) => parts_for_instructions(counts.instructions()),
-            Self::CipherKeyed => parts_for_instructions(INSTRUCTIONS_FOR_A_CIPHER_KEYED),
-            Self::Ciphered { bytes } => {
-                parts_for_instructions(bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED))
-            }
-            Self::LinksRead { bytes, tags } => parts_for_instructions(
-                bytes
-                    .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
-                    .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
-            ),
+            } => instructions_for_a_document_read(objects_read, bytes_examined, searches),
+            Self::XzBlock => INSTRUCTIONS_FOR_AN_XZ_BLOCK,
+            Self::Lzma2Chunk => INSTRUCTIONS_FOR_AN_LZMA2_CHUNK,
+            Self::Lzma2Decoder => INSTRUCTIONS_FOR_AN_LZMA2_DECODER,
+            Self::LzmaModel { literal_coders } => literal_coders
+                .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
+                .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            Self::FolderOfNothing { streams } => INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING
+                .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
+            Self::PpmdModel => INSTRUCTIONS_FOR_A_PPMD_MODEL,
+            Self::PictureFingerprint(counts) => counts.instructions(),
+            Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
+            Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
+            Self::LinksRead { bytes, tags } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
+                .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
             Self::LinkRulesRead { rules } => {
-                parts_for_instructions(rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ))
+                rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
             }
             Self::LinkChecked {
                 bytes_cleaned,
                 expressions_tried,
                 bytes_searched,
                 bytes_digested,
-            } => parts_for_instructions(
-                bytes_cleaned
-                    .saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED)
-                    .saturating_add(
-                        expressions_tried.saturating_mul(INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
-                    )
-                    .saturating_add(
-                        bytes_searched.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
-                    )
-                    .saturating_add(
-                        bytes_digested.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
-                    )
-                    .saturating_add(INSTRUCTIONS_FOR_A_LINK_CHECKED),
-            ),
+            } => bytes_cleaned
+                .saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED)
+                .saturating_add(
+                    expressions_tried.saturating_mul(INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED),
+                )
+                .saturating_add(
+                    bytes_searched.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED),
+                )
+                .saturating_add(
+                    bytes_digested.saturating_mul(INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED),
+                )
+                .saturating_add(INSTRUCTIONS_FOR_A_LINK_CHECKED),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CandidateWork {
+    Placed { signatures: u64 },
     Found { candidates: u64 },
     TypeFound,
     Examined(Examined),
+    Verified { examined: Examined, kept: Kept },
+}
+
+impl Examined {
+    fn instructions(self) -> u64 {
+        let Self {
+            searched,
+            compared,
+            verified,
+        } = self;
+        searched
+            .saturating_mul(INSTRUCTIONS_FOR_A_WORD_SEARCHED)
+            .div_ceil(BYTES_IN_A_SEARCHED_WORD)
+            .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
+            .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED))
+    }
+}
+
+impl Kept {
+    fn instructions(self) -> u64 {
+        let Self {
+            parts_chained,
+            part_ends_weighed,
+            places_moved,
+            waits,
+        } = self;
+        parts_chained
+            .saturating_mul(INSTRUCTIONS_FOR_A_PART_CHAINED)
+            .saturating_add(part_ends_weighed.saturating_mul(INSTRUCTIONS_FOR_A_PART_END_WEIGHED))
+            .saturating_add(places_moved.saturating_mul(INSTRUCTIONS_FOR_A_PLACE_MOVED_IN_ORDER))
+            .saturating_add(waits.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING))
+    }
 }
 
 impl CandidateWork {
     fn parts(self) -> u64 {
         match self {
+            Self::Placed { signatures } => parts_for_instructions(
+                signatures.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_PLACED),
+            ),
             Self::Found { candidates } => parts_for_instructions(
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
             Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
-            Self::Examined(Examined {
-                searched,
-                compared,
-                verified,
-            }) => parts_for_instructions(
-                searched
-                    .saturating_mul(INSTRUCTIONS_FOR_A_WORD_SEARCHED)
-                    .div_ceil(BYTES_IN_A_SEARCHED_WORD)
-                    .saturating_add(compared.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_COMPARED))
-                    .saturating_add(verified.saturating_mul(INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED)),
-            ),
+            Self::Examined(examined) => parts_for_instructions(examined.instructions()),
+            Self::Verified { examined, kept } => {
+                parts_for_instructions(examined.instructions().saturating_add(kept.instructions()))
+            }
         }
     }
 }
@@ -524,6 +623,7 @@ pub(crate) struct ProbedWork {
     pub short_anchor_lookups: u64,
     pub anchor_search_steps: u64,
     pub hits_tested: u64,
+    pub programs_passed_over: u64,
     pub second_pass_lookups: u64,
     pub second_pass_anchors_compared: u64,
 }
@@ -548,6 +648,10 @@ impl ProbedWork {
                 .saturating_add(
                     self.hits_tested
                         .saturating_mul(INSTRUCTIONS_FOR_A_HIT_TESTED),
+                )
+                .saturating_add(
+                    self.programs_passed_over
+                        .saturating_mul(INSTRUCTIONS_FOR_A_PROGRAM_PASSED_OVER),
                 )
                 .saturating_add(
                     self.second_pass_lookups

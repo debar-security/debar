@@ -1,11 +1,11 @@
-use debar_matching::SetupWork;
+use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
 use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
 use crate::cabinet::lzx_calls::{CALL_BYTE, calls_translated_back};
-use crate::cabinet::lzx_codes::{LONGEST_CODE_BITS, LzxCode, TABLE_ENTRIES};
+use crate::cabinet::lzx_codes::{LONGEST_CODE_BITS, LzxCode};
 use crate::cabinet::lzx_window::LzxWindow;
 use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
@@ -90,6 +90,7 @@ struct Codes {
 }
 
 pub struct LzxFrames<'o> {
+    work: WorkMeter,
     input: DecoderInput<'o>,
     bit_buffer: u64,
     bits_left: u32,
@@ -164,6 +165,7 @@ impl<'o> LzxFrames<'o> {
         let main_symbols =
             LITERALS.saturating_add(window.position_slots().saturating_mul(LENGTH_HEADERS));
         Self {
+            work: cabinet.work(),
             input: DecoderInput::new(cabinet, blocks),
             bit_buffer: 0,
             bits_left: 0,
@@ -292,9 +294,7 @@ impl<'o> LzxFrames<'o> {
         let low = self.bits(BLOCK_SIZE_LOW_BITS)?;
         let declared =
             usize::try_from((high << BLOCK_SIZE_LOW_BITS) | low).map_err(|_| Halt::Malformed)?;
-        self.input
-            .cabinet()
-            .work()
+        self.work
             .charge_setup_within_the_budget(SetupWork::LzxBlock)
             .map_err(Halt::Input)?;
         match kind {
@@ -316,8 +316,7 @@ impl<'o> LzxFrames<'o> {
                 *length =
                     u8::try_from(self.bits(ALIGNED_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
             }
-            self.charge_a_tree(ALIGNED_SYMBOLS)?;
-            Some(LzxCode::complete(&lengths).ok_or(Halt::Malformed)?)
+            Some(self.code(&lengths)?.ok_or(Halt::Malformed)?)
         } else {
             None
         };
@@ -325,10 +324,6 @@ impl<'o> LzxFrames<'o> {
         let read = self
             .read_lengths(&mut main_lengths, 0, LITERALS)
             .and_then(|()| self.read_lengths(&mut main_lengths, LITERALS, self.main_symbols));
-        let charged = self.charge_a_tree(MAIN_TREE_SYMBOLS);
-        let main = main_lengths
-            .get(..MAIN_TREE_SYMBOLS)
-            .and_then(LzxCode::complete);
         if main_lengths
             .get(usize::from(CALL_BYTE))
             .is_some_and(|length| *length != 0)
@@ -337,20 +332,21 @@ impl<'o> LzxFrames<'o> {
         }
         self.main_lengths = main_lengths;
         read?;
-        charged?;
-        let main = main.ok_or(Halt::Malformed)?;
+        let main_tree = self
+            .main_lengths
+            .get(..MAIN_TREE_SYMBOLS)
+            .ok_or(Halt::Malformed)?;
+        let main = self.code(main_tree)?.ok_or(Halt::Malformed)?;
         let mut length_lengths = std::mem::take(&mut self.length_lengths);
         let read = self.read_lengths(&mut length_lengths, 0, LENGTH_SYMBOLS);
-        let built = length_lengths.get(..LENGTH_TREE_SYMBOLS).map(|used| {
-            (
-                LzxCode::complete(used),
-                used.iter().all(|length| *length == 0),
-            )
-        });
         self.length_lengths = length_lengths;
-        let (length, empty) = built.ok_or(Halt::Malformed)?;
         read?;
-        self.charge_a_tree(LENGTH_TREE_SYMBOLS)?;
+        let length_tree = self
+            .length_lengths
+            .get(..LENGTH_TREE_SYMBOLS)
+            .ok_or(Halt::Malformed)?;
+        let empty = length_tree.iter().all(|length| *length == 0);
+        let length = self.code(length_tree)?;
         if length.is_none() && !empty {
             return Err(Halt::Malformed);
         }
@@ -362,13 +358,16 @@ impl<'o> LzxFrames<'o> {
         Ok(())
     }
 
+    fn code(&self, lengths: &[u8]) -> Step<Option<LzxCode>> {
+        LzxCode::complete(lengths, &self.work).map_err(Halt::Input)
+    }
+
     fn read_lengths(&mut self, lengths: &mut [u8], first: usize, last: usize) -> Step<()> {
         let mut pretree_lengths = [0u8; PRETREE_SYMBOLS];
         for length in &mut pretree_lengths {
             *length = u8::try_from(self.bits(PRETREE_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
         }
-        self.charge_a_tree(PRETREE_SYMBOLS)?;
-        let pretree = LzxCode::complete(&pretree_lengths).ok_or(Halt::Malformed)?;
+        let pretree = self.code(&pretree_lengths)?.ok_or(Halt::Malformed)?;
         let mut at = first;
         while at < last {
             let symbol = self.symbol(&pretree)?;
@@ -525,13 +524,6 @@ impl<'o> LzxFrames<'o> {
 
     fn held_at(&self, position: usize) -> usize {
         position & self.window_size.saturating_sub(1)
-    }
-
-    fn charge_a_tree(&self, symbols: usize) -> Step<()> {
-        self.input
-            .cabinet()
-            .charge_decoded(symbols.saturating_add(TABLE_ENTRIES))
-            .map_err(Halt::Input)
     }
 
     fn put(&mut self, byte: u8) -> Step<()> {

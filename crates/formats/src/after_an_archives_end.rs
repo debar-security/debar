@@ -1,6 +1,5 @@
 use std::collections::VecDeque;
 
-use debar_image::ObjectKind;
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -28,62 +27,47 @@ impl EntryTheEndCuts {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HandedOnAfterTheEnd {
-    pub window: ObjectWindow,
-    pub kind: Option<ObjectKind>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ArchiveAfterTheEnd {
-    pub at: u64,
-    pub kind: Option<ObjectKind>,
-}
-
 #[derive(Debug, Default)]
-pub struct HandedOn(VecDeque<HandedOnAfterTheEnd>);
+pub struct HandedOn(VecDeque<ObjectWindow>);
 
 impl HandedOn {
     pub fn only(window: ObjectWindow) -> Self {
         let mut handed_on = Self::default();
-        handed_on.add(window, None);
+        handed_on.add(window);
         handed_on
     }
 
     pub fn archives_in(
         rest: ObjectWindow,
-        first_archive_from: impl Fn(u64) -> Result<Option<ArchiveAfterTheEnd>, InputError>,
-        mut entry_the_end_cuts: impl FnMut(u64) -> Result<Option<EntryTheEndCuts>, InputError>,
+        first_header_from: impl Fn(u64) -> Result<Option<u64>, InputError>,
+        entry_the_end_cuts: impl Fn(u64) -> Result<Option<EntryTheEndCuts>, InputError>,
     ) -> Result<Self, InputError> {
-        let Some(first) = first_archive_from(rest.offset)? else {
+        let Some(first) = first_header_from(rest.offset)? else {
             return Ok(Self::only(rest));
         };
         let mut handed_on = Self::default();
-        if first.at != rest.offset {
-            handed_on.add(rest, None);
+        if first != rest.offset {
+            handed_on.add(rest);
         }
         let mut next = Some(first);
-        while let Some(archive) = next.take() {
-            let cut = entry_the_end_cuts(archive.at)?;
+        while let Some(archive_at) = next.take() {
+            let cut = entry_the_end_cuts(archive_at)?;
             let whole_entries_end = cut.map_or(rest.end(), |cut| cut.header_at);
-            handed_on.add(
-                ObjectWindow {
-                    offset: archive.at,
-                    length: whole_entries_end.saturating_sub(archive.at),
-                },
-                archive.kind,
-            );
+            handed_on.add(ObjectWindow {
+                offset: archive_at,
+                length: whole_entries_end.saturating_sub(archive_at),
+            });
             if let Some(EntryTheEndCuts { header_at, data }) = cut {
-                next = first_archive_from(data.offset)?.filter(|found| found.at > header_at);
-                handed_on.add(data.up_to(next.map_or(data.end(), |found| found.at)), None);
+                next = first_header_from(data.offset)?.filter(|found| *found > header_at);
+                handed_on.add(data.up_to(next.unwrap_or(data.end())));
             }
         }
         Ok(handed_on)
     }
 
-    pub fn add(&mut self, window: ObjectWindow, kind: Option<ObjectKind>) {
+    pub fn add(&mut self, window: ObjectWindow) {
         if window.length > 0 {
-            self.0.push_back(HandedOnAfterTheEnd { window, kind });
+            self.0.push_back(window);
         }
     }
 
@@ -91,7 +75,7 @@ impl HandedOn {
         self.0.extend(more.0);
     }
 
-    pub fn next(&mut self) -> Option<HandedOnAfterTheEnd> {
+    pub fn next(&mut self) -> Option<ObjectWindow> {
         self.0.pop_front()
     }
 }
