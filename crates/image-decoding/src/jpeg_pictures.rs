@@ -8,8 +8,8 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
 
 use crate::fingerprint_bits::fingerprint_of;
-use crate::jpeg_frames::JpegFrame;
-use crate::jpeg_segments::{Corrupt, DecoderState, MarksCounted};
+use crate::jpeg_frames::{JpegFrame, Stopped};
+use crate::jpeg_segments::{DecoderState, MarksCounted};
 use crate::pixel_colours::{PixelLayout, grey_in_place};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
 use crate::{NoFingerprint, PictureWork, REFERENCE_PICTURE_BOUND, Refusal, allowance_after, paid};
@@ -27,6 +27,9 @@ const MOST_PROGRESSIVE_SCANS_DECODED: u64 = 101;
 const MOST_BLOCK_ROWS_IN_A_UNIT: u64 = 4;
 const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
+const SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK: u64 = 4;
+const BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE: u64 = 8;
+const PROGRESSIVE_FRAME_MARKER: u8 = 0xc2;
 const PRECISION_READ: u8 = 8;
 const READINGS_OF_THE_HEADERS: u64 = 2;
 const READINGS_BY_THE_WHOLE_DECODER: u64 = 1;
@@ -62,7 +65,11 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         }
         _ => CoefficientsHeld::ForEveryBlock,
     };
-    let header = Header::read(&object, coefficients)?;
+    let coding = match &first_scan {
+        Some((state, _)) if !state.progressive => Coding::Sequential,
+        _ => Coding::Progressive,
+    };
+    let header = Header::read(&object, coding, coefficients)?;
     let picture_bytes = header
         .frame
         .size
@@ -74,7 +81,7 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     }
 
     let frame = first_scan
-        .and_then(|(state, entropy_start)| JpegFrame::of(state, entropy_start))
+        .and_then(|(state, entropy_start)| JpegFrame::of(state, &object, entropy_start))
         .filter(|frame| header.is_read_alike_by(frame));
     if let Some(frame) = frame {
         return fingerprint_by_mcu_rows(&object, &marks, &header, frame, memory, held_object, pay);
@@ -90,7 +97,10 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
     paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
-    paid(&mut pay, header.work(&marks, object_length, &plan))?;
+    let blocks_scanned = header
+        .frame
+        .blocks_scanned_by_the_whole_decoder(&marks, object_length);
+    paid(&mut pay, header.work(blocks_scanned, &plan))?;
 
     let mut picture = vec![0_u8; usize_of(picture_bytes)];
     let options = decoder_options().jpeg_set_out_colorspace(header.output);
@@ -121,10 +131,8 @@ fn fingerprint_by_mcu_rows<E>(
         .saturating_add(plan.working_bytes())
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
-    paid(
-        &mut pay,
-        header.work(marks, object_length_of(object), &plan),
-    )?;
+    let blocks_scanned = header.frame.blocks_scanned(marks, object_length_of(object));
+    paid(&mut pay, header.work(blocks_scanned, &plan))?;
 
     if frame.is_progressive() {
         paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
@@ -132,9 +140,23 @@ fn fingerprint_by_mcu_rows<E>(
 
     let mut shrinking = plan.start();
     frame
-        .decode(object, |grey| shrinking.take_row(grey))
-        .map_err(|Corrupt| refusal_of_a_damaged_picture(object))?;
+        .decode(
+            object,
+            |symbols| pay(work_of_symbols_read_singly(symbols)),
+            |grey| shrinking.take_row(grey),
+        )
+        .map_err(|stopped| match stopped {
+            Stopped::Corrupt => refusal_of_a_damaged_picture(object),
+            Stopped::Unpaid(error) => NoFingerprint::Unpaid(error),
+        })?;
     Ok(fingerprint_of(&shrinking.finish()))
+}
+
+const fn work_of_symbols_read_singly(symbols: u64) -> PictureWork {
+    PictureWork {
+        blocks_scanned: symbols.div_ceil(SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK),
+        ..PictureWork::NONE
+    }
 }
 
 pub(crate) struct FrameBound {
@@ -157,7 +179,7 @@ pub(crate) fn largest_frame_declared(
         held_bytes: frame
             .decoder_bytes()
             .saturating_add(frame.size.pixels().saturating_mul(frame.components)),
-        blocks_scanned: frame.blocks_scanned(marks, object_length_of(object)),
+        blocks_scanned: frame.blocks_scanned_by_the_whole_decoder(marks, object_length_of(object)),
     });
     bounds.reduce(|largest, bound| FrameBound {
         decoded_pixels: largest.decoded_pixels.max(bound.decoded_pixels),
@@ -169,7 +191,14 @@ pub(crate) fn largest_frame_declared(
 struct Frame {
     size: PictureSize,
     components: u64,
+    coding: Coding,
     coefficients: CoefficientsHeld,
+}
+
+#[derive(Clone, Copy)]
+enum Coding {
+    Sequential,
+    Progressive,
 }
 
 #[derive(Clone, Copy)]
@@ -208,6 +237,11 @@ impl Frame {
         decodable.then_some(Self {
             size,
             components: u64::from(components),
+            coding: if marker == PROGRESSIVE_FRAME_MARKER {
+                Coding::Progressive
+            } else {
+                Coding::Sequential
+            },
             coefficients: CoefficientsHeld::ForEveryBlock,
         })
     }
@@ -220,7 +254,11 @@ struct Header {
 }
 
 impl Header {
-    fn read<E>(object: &[u8], coefficients: CoefficientsHeld) -> Result<Self, NoFingerprint<E>> {
+    fn read<E>(
+        object: &[u8],
+        coding: Coding,
+        coefficients: CoefficientsHeld,
+    ) -> Result<Self, NoFingerprint<E>> {
         let declared = within_the_decoder(|| {
             let mut decoder =
                 JpegDecoder::new_with_options(ZCursor::new(object), decoder_options());
@@ -244,6 +282,7 @@ impl Header {
                     height: u32::try_from(height).unwrap_or(u32::MAX),
                 },
                 components: u64::from(components).min(MOST_COMPONENTS),
+                coding,
                 coefficients,
             },
             output,
@@ -259,7 +298,7 @@ impl Header {
         u64::try_from(self.layout.bytes_per_pixel()).unwrap_or(u64::MAX)
     }
 
-    fn work(&self, marks: &MarksCounted, object_length: u64, plan: &ShrinkingPlan) -> PictureWork {
+    fn work(&self, blocks_scanned: u64, plan: &ShrinkingPlan) -> PictureWork {
         let size = self.frame.size;
         PictureWork {
             decoded_pixels: size.pixels(),
@@ -267,7 +306,7 @@ impl Header {
             rows: u64::from(size.height),
             shrinking_terms: plan.weighted_terms(),
             kernel_evaluations: plan.kernel_evaluations(),
-            blocks_scanned: self.frame.blocks_scanned(marks, object_length),
+            blocks_scanned,
             ..PictureWork::NONE
         }
     }
@@ -310,6 +349,16 @@ impl Frame {
     fn blocks_in_a_unit_row(&self) -> u64 {
         self.blocks_across()
             .saturating_mul(MOST_BLOCK_ROWS_IN_A_UNIT)
+    }
+
+    fn blocks_scanned_by_the_whole_decoder(&self, marks: &MarksCounted, object_length: u64) -> u64 {
+        let scanned = self.blocks_scanned(marks, object_length);
+        match self.coding {
+            Coding::Sequential => scanned,
+            Coding::Progressive => {
+                scanned.saturating_mul(BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE)
+            }
+        }
     }
 
     fn blocks_scanned(&self, marks: &MarksCounted, object_length: u64) -> u64 {

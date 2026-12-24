@@ -4,7 +4,7 @@ use crate::jpeg_entropy::{
     SIXTEEN_ZEROS, ZERO_RUN_OF_SIXTEEN, low_half, natural_index, refine, set,
 };
 use crate::jpeg_huffman_tables::{HuffmanTable, LOOKAHEAD_BITS};
-use crate::jpeg_segments::Corrupt;
+use crate::jpeg_segments::{Corrupt, bytes_before_a_mark};
 
 const MARK: u8 = 0xff;
 const STUFFING: u8 = 0x00;
@@ -13,7 +13,6 @@ const MOST_BYTES_OF_A_BLOCK: usize = BLOCK_SAMPLES * 4;
 const BYTES_KEPT_BEHIND: usize = 16;
 const BYTES_AHEAD_OF_A_BLOCK: usize = MOST_BYTES_OF_A_BLOCK + BYTES_KEPT_BEHIND;
 const FULL_BYTES_BITS: u32 = 0b11_1000;
-const BYTES_LOOKED_AT_ONCE: usize = 16;
 
 #[derive(Clone, Copy)]
 pub(crate) struct HandedOver {
@@ -237,7 +236,7 @@ impl ClearStretch {
         while self.window.len() < WINDOW_BYTES {
             let room = WINDOW_BYTES.saturating_sub(self.window.len());
             let rest = object.get(self.raw_after_the_window..).unwrap_or_default();
-            let clean = clean_bytes_at(rest.get(..room.min(rest.len())).unwrap_or_default());
+            let clean = bytes_before_a_mark(rest.get(..room.min(rest.len())).unwrap_or_default());
             self.window
                 .extend_from_slice(rest.get(..clean).unwrap_or_default());
             self.raw_after_the_window = self.raw_after_the_window.saturating_add(clean);
@@ -425,35 +424,13 @@ impl ClearStretch {
             let value = value.wrapping_mul(tables.quantised(natural));
             unread.drop(step.total());
             set(block, natural, value);
-            read.add(natural, value);
+            read.add(natural);
             position = position.wrapping_add(1);
         }
         self.unread = unread;
         read.up_to = BLOCK_SAMPLES;
         Ok(read)
     }
-}
-
-fn clean_bytes_at(bytes: &[u8]) -> usize {
-    let (chunks, _) = bytes.as_chunks::<BYTES_LOOKED_AT_ONCE>();
-    let clean = chunks
-        .iter()
-        .take_while(|chunk| {
-            chunk
-                .iter()
-                .fold(0_u8, |any, byte| any | u8::from(*byte == MARK))
-                == 0
-        })
-        .count()
-        .saturating_mul(BYTES_LOOKED_AT_ONCE);
-    clean.saturating_add(
-        bytes
-            .get(clean..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(|byte| **byte != MARK)
-            .count(),
-    )
 }
 
 fn stuffed_mark(bytes: &[u8]) -> Option<usize> {
@@ -466,7 +443,7 @@ fn raw_after(object: &[u8], from: usize, clean: usize) -> usize {
     let mut left = clean;
     while left > 0 {
         let rest = object.get(raw..).unwrap_or_default();
-        let run = clean_bytes_at(rest.get(..left.min(rest.len())).unwrap_or_default());
+        let run = bytes_before_a_mark(rest.get(..left.min(rest.len())).unwrap_or_default());
         raw = raw.saturating_add(run);
         left = left.saturating_sub(run);
         if left > 0 {

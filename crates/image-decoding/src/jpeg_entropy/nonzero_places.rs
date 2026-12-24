@@ -1,6 +1,6 @@
-use crate::jpeg_entropy::{
-    BLOCK_SAMPLES, Block, CoefficientBlock, LAST_COEFFICIENT, natural_index,
-};
+#[cfg(test)]
+use crate::jpeg_entropy::CoefficientBlock;
+use crate::jpeg_entropy::{BLOCK_SAMPLES, Block, LAST_COEFFICIENT, natural_index};
 
 const FIRST: u64 = 1;
 const IN_THE_LAST_FOUR_ROWS: u64 = places_whose_natural_index_has(0b10_0000);
@@ -12,6 +12,7 @@ pub(crate) struct NonzeroPlaces(u64);
 impl NonzeroPlaces {
     pub(crate) const NONE: Self = Self(0);
 
+    #[cfg(test)]
     pub(crate) fn of(block: &CoefficientBlock) -> Self {
         Self::where_true(|natural| block.get(natural).is_some_and(|value| *value != 0))
     }

@@ -29,6 +29,7 @@ pub(crate) struct BitReader {
     pub(crate) overread: bool,
     pub(crate) seen_the_end_of_image: bool,
     pub(crate) eob_run: i32,
+    symbols_read_singly: u64,
     clear: Clear,
 }
 
@@ -48,12 +49,22 @@ impl BitReader {
             overread: false,
             seen_the_end_of_image: false,
             eob_run: 0,
+            symbols_read_singly: 0,
             clear: Clear::NotLookedFor,
         }
     }
 
     pub(crate) const fn has_used_every_bit(&self) -> bool {
         self.bits_left == 0
+    }
+
+    pub(crate) fn take_symbols_read_singly(&mut self) -> u64 {
+        std::mem::take(&mut self.symbols_read_singly)
+    }
+
+    #[inline]
+    fn count_symbols_read(&mut self, symbols: u64) {
+        self.symbols_read_singly = self.symbols_read_singly.saturating_add(symbols);
     }
 
     pub(crate) fn restart(&mut self) {
@@ -124,10 +135,16 @@ impl BitReader {
         self.refill(cursor)
     }
 
+    #[inline]
     fn refill(&mut self, cursor: &mut ByteCursor<'_>) -> Result<(), Corrupt> {
         if self.bits_left >= REFILL_BELOW {
-            return Ok(());
+            Ok(())
+        } else {
+            self.take_four_bytes(cursor)
         }
+    }
+
+    fn take_four_bytes(&mut self, cursor: &mut ByteCursor<'_>) -> Result<(), Corrupt> {
         if self.marker.is_some() || self.overread || self.seen_the_end_of_image {
             self.buffer = self.buffer.wrapping_shl(32);
             self.bits_left = self.bits_left.wrapping_add(32);
@@ -190,12 +207,14 @@ impl BitReader {
         Ok(ByteTaken::Marker)
     }
 
+    #[inline]
     fn align(&mut self) {
         self.aligned = self
             .buffer
             .wrapping_shl(64_u32.wrapping_sub(u32::from(self.bits_left)));
     }
 
+    #[inline]
     fn peek(&self, bits: u8) -> usize {
         usize::try_from(
             self.aligned
@@ -204,11 +223,13 @@ impl BitReader {
         .unwrap_or(0)
     }
 
+    #[inline]
     fn drop_bits(&mut self, count: u8) {
         self.bits_left = self.bits_left.saturating_sub(count);
         self.aligned = self.aligned.wrapping_shl(u32::from(count));
     }
 
+    #[inline]
     fn take_bits(&mut self, count: u8) -> i32 {
         let mask = 1_u64.wrapping_shl(u32::from(count)).wrapping_sub(1);
         self.aligned = self.aligned.rotate_left(u32::from(count));
@@ -216,6 +237,7 @@ impl BitReader {
         i32::try_from(self.aligned & mask).unwrap_or(0)
     }
 
+    #[inline]
     fn step(&self, table: &HuffmanTable) -> Result<Step, Corrupt> {
         let step = table.step(self.peek(LOOKAHEAD_BITS));
         if step.is_longer_than_the_lookahead() {
@@ -225,6 +247,7 @@ impl BitReader {
         }
     }
 
+    #[inline]
     fn take_code(&mut self, step: Step) -> Result<(), Corrupt> {
         if step.code() > u32::from(self.bits_left) {
             return Err(Corrupt);
@@ -233,6 +256,7 @@ impl BitReader {
         Ok(())
     }
 
+    #[inline]
     fn take_coefficient(&mut self, step: Step) -> Result<i32, Corrupt> {
         let size = byte_of(step.size());
         let seen = magnitude_first_in(self.aligned.wrapping_shl(step.code()), step.size());
@@ -244,6 +268,7 @@ impl BitReader {
         Ok(self.take_extended(size))
     }
 
+    #[inline]
     fn take_extended(&mut self, size: u8) -> i32 {
         let value = magnitude_first_in(self.aligned, u32::from(size));
         self.take_bits(size);
@@ -297,7 +322,7 @@ impl BitReader {
             let natural = natural_index(step.place_of(position, value));
             let value = value.wrapping_mul(tables.quantised(natural));
             set(block, natural, value);
-            read.add(natural, value);
+            read.add(natural);
             position = position.wrapping_add(1);
         }
         read.up_to = BLOCK_SAMPLES;
@@ -309,24 +334,17 @@ impl BitReader {
 pub(crate) struct CoefficientsRead {
     pub(crate) up_to: usize,
     places: usize,
-    values: i32,
 }
 
 impl CoefficientsRead {
     pub(crate) const ONLY_THE_FIRST: Self = Self {
         up_to: 1,
         places: 0,
-        values: 0,
     };
 
     #[inline]
-    pub(crate) const fn add(&mut self, natural: usize, value: i32) {
+    pub(crate) const fn add(&mut self, natural: usize) {
         self.places |= natural;
-        self.values |= value;
-    }
-
-    pub(crate) const fn all_but_the_first_are_zero(self) -> bool {
-        self.values == 0
     }
 
     pub(crate) const fn lie_in_the_first_four_rows(self) -> bool {
@@ -370,6 +388,7 @@ pub(crate) fn set(block: &mut Block, index: usize, value: i32) {
     }
 }
 
+#[inline]
 fn byte_of(value: u32) -> u8 {
     u8::try_from(value & 0xff).unwrap_or(0)
 }

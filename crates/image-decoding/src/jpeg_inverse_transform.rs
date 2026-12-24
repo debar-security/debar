@@ -1,5 +1,3 @@
-use debar_platform::widest_vectors::{VectorWork, with_the_widest_vectors};
-
 use crate::jpeg_entropy::{BLOCK_SAMPLES, Block, CoefficientsRead};
 
 pub(crate) const BLOCK_SIDE: usize = 8;
@@ -25,7 +23,10 @@ pub(crate) enum Samples {
 pub(crate) fn samples_of(coefficients: &Block, read: CoefficientsRead) -> Samples {
     let only_dc = read.up_to <= MOST_DC_ONLY_COEFFICIENTS_DECODED
         || (read.up_to > MOST_COEFFICIENTS_IN_THE_TOP_LEFT_QUARTER
-            && read.all_but_the_first_are_zero());
+            && coefficients
+                .iter()
+                .skip(1)
+                .all(|coefficient| *coefficient == 0));
     if only_dc {
         return flat_samples_of(coefficients[0]);
     }
@@ -42,23 +43,11 @@ pub(crate) fn varied_samples_of(
     in_the_first_four_columns: bool,
 ) -> Samples {
     Samples::Varied(match (in_the_first_four_rows, in_the_first_four_columns) {
-        (true, true) => with_the_widest_vectors(Transform::<4, 4>(coefficients)),
-        (true, false) => with_the_widest_vectors(Transform::<4, 8>(coefficients)),
-        (false, true) => with_the_widest_vectors(Transform::<8, 4>(coefficients)),
-        (false, false) => with_the_widest_vectors(Transform::<8, 8>(coefficients)),
+        (true, true) => transformed::<4, 4>(coefficients),
+        (true, false) => transformed::<4, 8>(coefficients),
+        (false, true) => transformed::<8, 4>(coefficients),
+        (false, false) => transformed::<8, 8>(coefficients),
     })
-}
-
-struct Transform<'block, const ROWS: usize, const COLUMNS: usize>(&'block Block);
-
-impl<const ROWS: usize, const COLUMNS: usize> VectorWork for Transform<'_, ROWS, COLUMNS> {
-    type Outcome = SampleBlock;
-
-    #[expect(clippy::inline_always)]
-    #[inline(always)]
-    fn done(self) -> SampleBlock {
-        transformed::<ROWS, COLUMNS>(self.0)
-    }
 }
 
 pub(crate) fn flat_samples_of(first_coefficient: i32) -> Samples {
@@ -68,8 +57,6 @@ pub(crate) fn flat_samples_of(first_coefficient: i32) -> Samples {
     Samples::Flat(clamped(level))
 }
 
-#[expect(clippy::inline_always)]
-#[inline(always)]
 fn transformed<const ROWS: usize, const COLUMNS: usize>(coefficients: &Block) -> SampleBlock {
     let mut columns_done = [0_i32; BLOCK_SAMPLES];
     for column in 0..COLUMNS {
@@ -222,7 +209,7 @@ mod tests {
                 read.up_to = BLOCK_SAMPLES;
                 for (index, value) in block.iter().enumerate().skip(1) {
                     if *value != 0 {
-                        read.add(index, *value);
+                        read.add(index);
                     }
                 }
                 match samples_of(&block, read) {

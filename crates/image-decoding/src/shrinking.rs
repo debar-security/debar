@@ -2,8 +2,6 @@ use std::collections::VecDeque;
 use std::f32::consts::PI;
 use std::ops::Range;
 
-use debar_platform::widest_vectors::{VectorWork, with_the_widest_vectors};
-
 use crate::cosine_transform::SIDE;
 use crate::fingerprint_bits::ShrunkenPicture;
 use crate::float_conversions::{saturated_byte, saturated_whole, single_of_count};
@@ -161,8 +159,6 @@ fn weighted_sum(first: u32, weights: &[f32], samples: impl Iterator<Item = f32>)
     total
 }
 
-#[expect(clippy::inline_always)]
-#[inline(always)]
 fn add_weighted_rows(
     sums: &mut [f32],
     levels: &[[f32; COLUMNS_ADDED_AT_ONCE]; ROWS_ADDED_AT_ONCE],
@@ -370,12 +366,10 @@ impl Shrinking {
         }
         self.waiting.extend(grey.iter().take(width));
         if self.waiting.len() >= width.saturating_mul(ROWS_ADDED_AT_ONCE) {
-            with_the_widest_vectors(RowsWaiting(self));
+            self.add_the_rows_waiting();
         }
     }
 
-    #[expect(clippy::inline_always)]
-    #[inline(always)]
     fn add_the_rows_waiting(&mut self) {
         let width = self.width();
         let count = u32::try_from(self.waiting.len().checked_div(width).unwrap_or(0)).unwrap_or(0);
@@ -445,7 +439,7 @@ impl Shrinking {
 
     pub(crate) fn finish(mut self) -> ShrunkenPicture {
         if !self.waiting.is_empty() {
-            with_the_widest_vectors(RowsWaiting(&mut self));
+            self.add_the_rows_waiting();
         }
         if self.plan.path == Path::Held {
             let width = usize::try_from(self.plan.size.width).unwrap_or(usize::MAX);
@@ -465,18 +459,6 @@ impl Shrinking {
             }
         }
         self.shrunken
-    }
-}
-
-struct RowsWaiting<'shrinking>(&'shrinking mut Shrinking);
-
-impl VectorWork for RowsWaiting<'_> {
-    type Outcome = ();
-
-    #[expect(clippy::inline_always)]
-    #[inline(always)]
-    fn done(self) {
-        self.0.add_the_rows_waiting();
     }
 }
 

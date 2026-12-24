@@ -25,4 +25,3 @@ pub mod stopwatch;
 pub mod terminal;
 pub mod threads;
 pub mod walk;
-pub mod widest_vectors;

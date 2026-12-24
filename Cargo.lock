@@ -352,7 +352,6 @@ name = "debar-image-decoding"
 version = "0.0.0"
 dependencies = [
  "cap",
- "debar-platform",
  "fdeflate",
  "flate2",
  "gif",

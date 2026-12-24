@@ -315,7 +315,6 @@ dependencies = [
 name = "debar-image-decoding"
 version = "0.0.0"
 dependencies = [
- "debar-platform",
  "fdeflate",
  "gif",
  "png",

@@ -1,5 +1,3 @@
-use debar_platform::widest_vectors::{VectorWork, with_the_widest_vectors};
-
 use crate::pixel_colours::{PIXELS_AT_ONCE, grey_of_rgb, greys_of};
 
 const RED_FROM_CR: i32 = 22970;
@@ -54,34 +52,6 @@ impl ColourOffsets {
 }
 
 pub(crate) fn grey_of_coloured_luma(luma: &[u8], blue: &[u8], red: &[u8], grey: &mut [u8]) {
-    with_the_widest_vectors(ColouredLuma {
-        luma,
-        blue,
-        red,
-        grey,
-    });
-}
-
-struct ColouredLuma<'rows> {
-    luma: &'rows [u8],
-    blue: &'rows [u8],
-    red: &'rows [u8],
-    grey: &'rows mut [u8],
-}
-
-impl VectorWork for ColouredLuma<'_> {
-    type Outcome = ();
-
-    #[expect(clippy::inline_always)]
-    #[inline(always)]
-    fn done(self) {
-        grey_of_each_coloured_luma(self.luma, self.blue, self.red, self.grey);
-    }
-}
-
-#[expect(clippy::inline_always)]
-#[inline(always)]
-fn grey_of_each_coloured_luma(luma: &[u8], blue: &[u8], red: &[u8], grey: &mut [u8]) {
     let (greys, last_greys) = grey.as_chunks_mut::<PIXELS_AT_ONCE>();
     let (lumas, last_lumas) = luma.as_chunks::<PIXELS_AT_ONCE>();
     let (blues, last_blues) = blue.as_chunks::<PIXELS_AT_ONCE>();

@@ -5,6 +5,8 @@ use super::{
 use crate::jpeg_huffman_tables::HuffmanTable;
 use crate::jpeg_segments::{ByteCursor, Corrupt, Scan};
 
+const PLACES_WALKED_IN_THE_TIME_OF_SYMBOLS: u64 = 16;
+
 pub(crate) type CoefficientBlock = [i16; BLOCK_SAMPLES];
 
 #[derive(Clone, Copy)]
@@ -107,13 +109,11 @@ impl BitReader {
             self.eob_run = run;
             return Ok(());
         }
-        let decoded = if band.refining {
-            self.decode_ac_refinement(cursor, table, block, band)
+        if band.refining {
+            self.decode_ac_refinement(cursor, table, block, nonzero, band)
         } else {
-            self.decode_ac_first(cursor, table, block, band)
-        };
-        *nonzero = NonzeroPlaces::of(block);
-        decoded
+            self.decode_ac_first(cursor, table, block, nonzero, band)
+        }
     }
 
     fn decode_dc_refinement(
@@ -139,11 +139,13 @@ impl BitReader {
         cursor: &mut ByteCursor<'_>,
         table: &HuffmanTable,
         block: &mut CoefficientBlock,
+        nonzero: &mut NonzeroPlaces,
         band: Band,
     ) -> Result<(), Corrupt> {
         let mut position = usize::from(band.start);
         loop {
             self.refill(cursor)?;
+            self.count_symbols_read(1);
             let step = self.step(table)?;
             if step.size() == 0 {
                 self.take_code(step)?;
@@ -155,11 +157,10 @@ impl BitReader {
             } else {
                 position = position.wrapping_add(step.run());
                 let value = self.take_coefficient(step)?;
-                set(
-                    block,
-                    natural_index(step.place_of(position, value)),
-                    low_half(value).wrapping_mul(band.bit),
-                );
+                let place = step.place_of(position, value);
+                let value = low_half(value).wrapping_mul(band.bit);
+                set(block, natural_index(place), value);
+                nonzero.mark(place, value);
                 position = position.wrapping_add(1);
             }
             if position > usize::from(band.end) {
@@ -173,12 +174,15 @@ impl BitReader {
         cursor: &mut ByteCursor<'_>,
         table: &HuffmanTable,
         block: &mut CoefficientBlock,
+        nonzero: &mut NonzeroPlaces,
         band: Band,
     ) -> Result<(), Corrupt> {
+        self.count_symbols_read(PLACES_WALKED_IN_THE_TIME_OF_SYMBOLS);
         let mut position = band.start;
         if self.eob_run == 0 {
             loop {
                 self.refill(cursor)?;
+                self.count_symbols_read(1);
                 let step = self.step(table)?;
                 self.take_code(step)?;
                 let mut zeros_to_skip = step.run();
@@ -219,11 +223,9 @@ impl BitReader {
                     }
                 }
                 if newly_nonzero != 0 {
-                    set(
-                        block,
-                        natural_index(usize::from(position) & LAST_COEFFICIENT),
-                        newly_nonzero,
-                    );
+                    let place = usize::from(position) & LAST_COEFFICIENT;
+                    set(block, natural_index(place), newly_nonzero);
+                    nonzero.mark(place, newly_nonzero);
                 }
                 position = position.wrapping_add(1);
                 if position > band.end {
@@ -232,8 +234,7 @@ impl BitReader {
             }
         }
         if self.eob_run > 0 {
-            let some_ac_is_nonzero = block.iter().skip(1).any(|coefficient| *coefficient != 0);
-            if some_ac_is_nonzero {
+            if !nonzero.are_only_the_first() {
                 self.refill(cursor)?;
                 while position <= band.end {
                     let index = natural_index(usize::from(position) & LAST_COEFFICIENT);

@@ -93,7 +93,7 @@ pub struct CrateInsideALayer {
 pub const CRATES_INSIDE_A_LAYER: [CrateInsideALayer; 1] = [CrateInsideALayer {
     name: "debar-image-decoding",
     used_only_by: &["debar-formats"],
-    may_use: &["debar-platform"],
+    may_use: &[],
 }];
 
 pub const OUTSIDE_THE_PRODUCT: [&str; 2] = ["xtask", "acceptance"];

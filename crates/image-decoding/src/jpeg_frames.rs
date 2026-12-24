@@ -4,6 +4,7 @@ use crate::jpeg_entropy::{BLOCK_SAMPLES, BitReader, Block, BlockTables, Coeffici
 use crate::jpeg_inverse_transform::{BLOCK_SIDE, samples_of};
 use crate::jpeg_segments::{
     ByteCursor, Corrupt, DecoderState, InputColours, MOST_COMPONENTS, Marker,
+    only_scans_and_their_tables_follow,
 };
 use crate::luma_as_grey::{
     ColourOffsets, Extremes, grey_of_coloured_luma, luma_is_the_grey_within,
@@ -17,8 +18,6 @@ mod sample_plane;
 use progressive_scans::KeptBlocks;
 use sample_plane::SamplePlane;
 
-const MARK: u8 = 0xff;
-const STUFFING: u8 = 0x00;
 const DAMAGED_ROW_LEVEL: u8 = 128;
 const UNWRITTEN_ROW_LEVEL: u8 = 0;
 const LARGEST_LEVEL: i32 = 255;
@@ -80,6 +79,43 @@ pub(crate) struct JpegFrame {
     vertically_sampled: bool,
     components: Vec<ComponentLayout>,
     output: PixelLayout,
+    grey_from: GreyFrom,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum GreyFrom {
+    TheLumaWhereNoChannelIsClamped,
+    EveryColour,
+}
+
+impl GreyFrom {
+    fn of(colours: FinalColours, components: &[ComponentLayout]) -> Self {
+        match (colours, components) {
+            (FinalColours::Known(InputColours::YCbCr), [luma, _, _, ..])
+                if luma.upsampling == Upsampling::None =>
+            {
+                Self::TheLumaWhereNoChannelIsClamped
+            }
+            _ => Self::EveryColour,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum FinalColours {
+    Known(InputColours),
+    NamedLater,
+}
+
+pub(crate) enum Stopped<Unpaid> {
+    Corrupt,
+    Unpaid(Unpaid),
+}
+
+impl<Unpaid> From<Corrupt> for Stopped<Unpaid> {
+    fn from(Corrupt: Corrupt) -> Self {
+        Self::Corrupt
+    }
 }
 
 enum RowEnd {
@@ -89,7 +125,7 @@ enum RowEnd {
 }
 
 impl JpegFrame {
-    pub(crate) fn of(mut state: DecoderState, entropy_start: usize) -> Option<Self> {
+    pub(crate) fn of(mut state: DecoderState, object: &[u8], entropy_start: usize) -> Option<Self> {
         let count = state.components.len();
         if state.motion_jpeg || !(state.progressive || state.every_component_is_in_the_first_scan())
         {
@@ -97,6 +133,14 @@ impl JpegFrame {
         }
         state.colours = resolved_colours(state.colours, count)?;
         let output = output_of(count, state.colours)?;
+        let colours = if only_scans_and_their_tables_follow(object, entropy_start) {
+            FinalColours::Known(state.colours)
+        } else {
+            FinalColours::NamedLater
+        };
+        if state.progressive && !every_component_has_a_colour(count, colours) {
+            return None;
+        }
         if !state.progressive && !tables_present(&state) {
             return None;
         }
@@ -133,6 +177,7 @@ impl JpegFrame {
             mcu_rows: height.div_ceil(largest_down.checked_mul(BLOCK_SIDE)?),
             largest_vertical: largest_down,
             vertically_sampled,
+            grey_from: GreyFrom::of(colours, &components),
             components,
             output,
             state,
@@ -155,15 +200,6 @@ impl JpegFrame {
         } else {
             0
         }
-    }
-
-    fn luma_may_be_the_grey(&self) -> bool {
-        self.state.colours == InputColours::YCbCr
-            && self.components.len() >= 3
-            && self
-                .components
-                .first()
-                .is_some_and(|luma| luma.upsampling == Upsampling::None)
     }
 
     fn unit_width(&self) -> usize {
@@ -231,14 +267,26 @@ impl JpegFrame {
         .unwrap_or(u64::MAX)
     }
 
-    pub(crate) fn decode(self, object: &[u8], emit: impl FnMut(&[u8])) -> Result<(), Corrupt> {
+    pub(crate) fn decode<Unpaid>(
+        self,
+        object: &[u8],
+        pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+        emit: impl FnMut(&[u8]),
+    ) -> Result<(), Stopped<Unpaid>> {
         let progressive = self.state.progressive;
         let mut decoding = Decoding::start(self, object, emit);
         if progressive {
-            decoding.every_progressive_scan()
+            decoding.every_progressive_scan(pay_for_symbols)
         } else {
-            decoding.every_mcu_row()
+            Ok(decoding.every_mcu_row()?)
         }
+    }
+}
+
+const fn every_component_has_a_colour(count: usize, colours: FinalColours) -> bool {
+    match colours {
+        FinalColours::Known(colours) => colours.components() == count,
+        FinalColours::NamedLater => false,
     }
 }
 
@@ -274,7 +322,7 @@ struct Decoding<'object, Emit: FnMut(&[u8])> {
     vertical_row: Vec<u8>,
     colour_row: Vec<u8>,
     grey_row: Vec<u8>,
-    colour_matters: ColourMatters,
+    colour_matters: Option<ColourMatters>,
     rows_emitted: usize,
     emit: Emit,
 }
@@ -330,7 +378,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             vertical_row: vec![0; widest_stride],
             colour_row: vec![0; frame.width.saturating_mul(frame.output.bytes_per_pixel())],
             grey_row: vec![0; frame.width],
-            colour_matters: ColourMatters::everywhere_in(&frame),
+            colour_matters: ColourMatters::in_the_units_of(&frame),
             rows_emitted: 0,
             emit,
             frame,
@@ -462,7 +510,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         if self.frame.state.restart_interval != 0
             && self.reader.marker.is_none()
             && !self.reader.seen_the_end_of_image
-            && let Some(marker) = next_marker(&mut self.cursor)
+            && let Some(marker) = self.cursor.next_marker()
         {
             self.reader.marker = Some(marker);
         }
@@ -509,8 +557,9 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
     }
 
     fn emit_the_unit_row(&mut self, mcu_row: usize, last: bool) -> Result<(), Corrupt> {
-        self.colour_matters
-            .judge(&self.frame, &self.planes, mcu_row == 0);
+        if let Some(matters) = &mut self.colour_matters {
+            matters.judge(&self.frame, &self.planes, mcu_row == 0);
+        }
         let rows_of_a_unit = self.frame.largest_vertical.saturating_mul(BLOCK_SIDE);
         if !self.frame.vertically_sampled {
             for row in 0..rows_of_a_unit {
@@ -528,7 +577,9 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             self.emit_row(RowSource::Current { row, mcu_row })?;
         }
         self.carry_the_last_rows();
-        self.colour_matters.carry();
+        if let Some(matters) = &mut self.colour_matters {
+            matters.carry();
+        }
         Ok(())
     }
 
@@ -564,11 +615,15 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         if self.rows_emitted >= self.frame.height {
             return Ok(());
         }
-        if self.frame.luma_may_be_the_grey() {
+        if self.colour_matters.is_some() {
             self.take_luma_as_the_grey(source);
             let unit_width = self.frame.unit_width();
             let mut column = 0;
-            while let Some(run) = self.colour_matters.next_run(source, column) {
+            while let Some(run) = self
+                .colour_matters
+                .as_ref()
+                .and_then(|matters| matters.next_run(source, column))
+            {
                 column = run.end;
                 self.make_grey_of_the_colours(
                     source,
@@ -792,7 +847,6 @@ fn upsample_across(row: &[u8], samples: Range<usize>, target: &mut [u8]) {
 }
 
 struct ColourMatters {
-    unit_columns: usize,
     extremes: Vec<Vec<Extremes>>,
     carried_extremes: Vec<Vec<Extremes>>,
     in_the_current_rows: Vec<bool>,
@@ -800,26 +854,22 @@ struct ColourMatters {
 }
 
 impl ColourMatters {
-    fn everywhere_in(frame: &JpegFrame) -> Self {
-        let unit_columns = if frame.luma_may_be_the_grey() {
-            frame.mcu_columns
-        } else {
-            0
-        };
-        let extremes = vec![vec![Extremes::NONE; unit_columns]; CHROMA_AND_LUMA];
-        Self {
-            unit_columns,
-            carried_extremes: extremes.clone(),
-            extremes,
-            in_the_current_rows: vec![true; unit_columns],
-            in_the_carried_rows: vec![true; unit_columns],
+    fn in_the_units_of(frame: &JpegFrame) -> Option<Self> {
+        match frame.grey_from {
+            GreyFrom::EveryColour => None,
+            GreyFrom::TheLumaWhereNoChannelIsClamped => {
+                let extremes = vec![vec![Extremes::NONE; frame.mcu_columns]; CHROMA_AND_LUMA];
+                Some(Self {
+                    carried_extremes: extremes.clone(),
+                    extremes,
+                    in_the_current_rows: vec![true; frame.mcu_columns],
+                    in_the_carried_rows: vec![true; frame.mcu_columns],
+                })
+            }
         }
     }
 
     fn judge(&mut self, frame: &JpegFrame, planes: &[SamplePlane], first: bool) {
-        if self.unit_columns == 0 {
-            return;
-        }
         for ((layout, plane), extremes) in
             frame.components.iter().zip(planes).zip(&mut self.extremes)
         {
@@ -984,21 +1034,6 @@ fn blinn(level: u8, black: u8) -> u8 {
 
 fn level_byte(level: i32) -> u8 {
     u8::try_from(level.clamp(0, LARGEST_LEVEL)).unwrap_or(u8::MAX)
-}
-
-fn next_marker(cursor: &mut ByteCursor<'_>) -> Option<Marker> {
-    while !cursor.at_the_end() {
-        if cursor.byte().ok()? == MARK {
-            let mut next = cursor.byte().ok()?;
-            while next == MARK {
-                next = cursor.byte().ok()?;
-            }
-            if next != STUFFING {
-                return Some(Marker::of(next));
-            }
-        }
-    }
-    None
 }
 
 fn output_of(count: usize, colours: InputColours) -> Option<PixelLayout> {

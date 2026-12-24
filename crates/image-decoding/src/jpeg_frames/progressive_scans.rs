@@ -1,6 +1,4 @@
-use debar_platform::widest_vectors::{VectorWork, with_the_widest_vectors};
-
-use super::{Decoding, UNWRITTEN_ROW_LEVEL, next_marker};
+use super::{Decoding, Stopped, UNWRITTEN_ROW_LEVEL};
 use crate::jpeg_entropy::{BLOCK_SAMPLES, Band, Block, CoefficientBlock, NonzeroPlaces};
 use crate::jpeg_inverse_transform::{BLOCK_SIDE, Samples, flat_samples_of, varied_samples_of};
 use crate::jpeg_segments::{Corrupt, MOST_COMPONENTS, Marker};
@@ -8,9 +6,35 @@ use crate::jpeg_segments::{Corrupt, MOST_COMPONENTS, Marker};
 const MOST_SCANS_DECODED: usize = 100;
 const UNITS_LEFT_WITHOUT_RESTARTS: usize = usize::MAX;
 
+#[derive(PartialEq, Eq)]
+enum ScanEnd {
+    Whole,
+    Damaged,
+}
+
+struct ScanToRead {
+    units: ScanUnits,
+    rows: usize,
+    band: Band,
+}
+
+enum ScanUnits {
+    BlocksOf {
+        position: usize,
+        columns: usize,
+    },
+    Interleaved {
+        order: [usize; MOST_COMPONENTS],
+        count: usize,
+    },
+}
+
 impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
-    pub(super) fn every_progressive_scan(&mut self) -> Result<(), Corrupt> {
-        self.read_the_scans()?;
+    pub(super) fn every_progressive_scan<Unpaid>(
+        &mut self,
+        pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+    ) -> Result<(), Stopped<Unpaid>> {
+        self.read_the_scans(pay_for_symbols)?;
         let last = self.frame.mcu_rows.saturating_sub(1);
         for mcu_row in 0..self.frame.mcu_rows {
             for position in 0..self.frame.components.len() {
@@ -22,8 +46,15 @@ impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
         Ok(())
     }
 
-    fn read_the_scans(&mut self) -> Result<(), Corrupt> {
-        if self.read_a_scan().is_err() {
+    fn read_the_scans<Unpaid>(
+        &mut self,
+        mut pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+    ) -> Result<(), Stopped<Unpaid>> {
+        if self
+            .read_a_scan(&mut pay_for_symbols)
+            .map_err(Stopped::Unpaid)?
+            == ScanEnd::Damaged
+        {
             return Ok(());
         }
         let mut marker = self.reader.marker.take().ok_or(Corrupt)?;
@@ -32,7 +63,11 @@ impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
             match marker {
                 Marker::StartOfScan => {
                     self.frame.state.read_segment(marker, &mut self.cursor)?;
-                    if self.read_a_scan().is_err() {
+                    if self
+                        .read_a_scan(&mut pay_for_symbols)
+                        .map_err(Stopped::Unpaid)?
+                        == ScanEnd::Damaged
+                    {
                         return Ok(());
                     }
                     let Some(next) = self.marker_met() else {
@@ -41,7 +76,7 @@ impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
                     marker = next;
                     scans_seen = scans_seen.saturating_add(1);
                     if scans_seen > MOST_SCANS_DECODED {
-                        return Err(Corrupt);
+                        return Err(Stopped::Corrupt);
                     }
                     self.reader.restart();
                     continue;
@@ -63,10 +98,13 @@ impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
         self.reader
             .marker
             .take()
-            .or_else(|| next_marker(&mut self.cursor))
+            .or_else(|| self.cursor.next_marker())
     }
 
-    fn read_a_scan(&mut self) -> Result<(), Corrupt> {
+    fn read_a_scan<Unpaid>(
+        &mut self,
+        pay_for_symbols: &mut impl FnMut(u64) -> Result<(), Unpaid>,
+    ) -> Result<ScanEnd, Unpaid> {
         self.reader.restart();
         self.dc_predictions = [0; MOST_COMPONENTS];
         let state = &mut self.frame.state;
@@ -75,23 +113,48 @@ impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
         } else {
             state.restart_interval
         };
-        let scan = state.scan.clone();
-        if usize::from(scan.components) > state.colours.components() {
+        let Ok(scan) = self.scan_to_read() else {
+            return Ok(ScanEnd::Damaged);
+        };
+        for row in 0..scan.rows {
+            let read = self.read_a_row_of(&scan, row);
+            pay_for_symbols(self.reader.take_symbols_read_singly())?;
+            if read.is_err() {
+                return Ok(ScanEnd::Damaged);
+            }
+        }
+        Ok(ScanEnd::Whole)
+    }
+
+    fn scan_to_read(&self) -> Result<ScanToRead, Corrupt> {
+        let state = &self.frame.state;
+        let scan = &state.scan;
+        let count = usize::from(scan.components);
+        if count > state.colours.components() {
             return Err(Corrupt);
         }
-        let band = Band::of(&scan);
-        let scanned = scan
-            .order
-            .get(..usize::from(scan.components))
-            .ok_or(Corrupt)?;
+        let band = Band::of(scan);
+        let scanned = scan.order.get(..count).ok_or(Corrupt)?;
         if let [position] = *scanned {
             if scan.spectral_end != 0 && scan.spectral_start == 0 {
                 return Err(Corrupt);
             }
-            return self.scan_of_one_component(position, band);
+            let layout = self.frame.components.get(position).ok_or(Corrupt)?;
+            let (columns, rows) = if (layout.blocks_across, layout.blocks_down) == (1, 1) {
+                (self.frame.mcu_columns, self.frame.mcu_rows)
+            } else {
+                (
+                    self.frame.width.div_ceil(BLOCK_SIDE),
+                    self.frame.height.div_ceil(BLOCK_SIDE),
+                )
+            };
+            return Ok(ScanToRead {
+                units: ScanUnits::BlocksOf { position, columns },
+                rows,
+                band,
+            });
         }
         let every_table_is_there = scanned.iter().all(|position| {
-            let state = &self.frame.state;
             state
                 .components
                 .get(*position)
@@ -101,56 +164,75 @@ impl<Emit: FnMut(&[u8])> Decoding<'_, Emit> {
         if scan.spectral_end != 0 || !every_table_is_there {
             return Err(Corrupt);
         }
-        self.scan_of_several_components(scanned, band.over_the_first())
+        Ok(ScanToRead {
+            units: ScanUnits::Interleaved {
+                order: scan.order,
+                count,
+            },
+            rows: self.frame.mcu_rows,
+            band: band.over_the_first(),
+        })
     }
 
-    fn scan_of_one_component(&mut self, position: usize, band: Band) -> Result<(), Corrupt> {
-        let layout = self.frame.components.get(position).ok_or(Corrupt)?;
-        let (columns, rows) = if (layout.blocks_across, layout.blocks_down) == (1, 1) {
-            (self.frame.mcu_columns, self.frame.mcu_rows)
-        } else {
-            (
-                self.frame.width.div_ceil(BLOCK_SIDE),
-                self.frame.height.div_ceil(BLOCK_SIDE),
-            )
-        };
-        let blocks_across = layout.stride / BLOCK_SIDE;
-        for row in 0..rows {
-            let mut column = 0;
-            while column < columns {
-                let blocks = columns
-                    .saturating_sub(column)
-                    .min(self.frame.state.units_left.max(1));
-                let first = row.saturating_mul(blocks_across).saturating_add(column);
-                self.read_blocks(position, first, blocks, band)?;
-                column = column.saturating_add(blocks);
-                self.count_units(blocks)?;
+    fn read_a_row_of(&mut self, scan: &ScanToRead, row: usize) -> Result<(), Corrupt> {
+        match &scan.units {
+            ScanUnits::BlocksOf { position, columns } => {
+                self.row_of_one_component(*position, *columns, row, scan.band)
             }
+            ScanUnits::Interleaved { order, count } => self.row_of_several_components(
+                order.get(..*count).unwrap_or_default(),
+                row,
+                scan.band,
+            ),
+        }
+    }
+
+    fn row_of_one_component(
+        &mut self,
+        position: usize,
+        columns: usize,
+        row: usize,
+        band: Band,
+    ) -> Result<(), Corrupt> {
+        let layout = self.frame.components.get(position).ok_or(Corrupt)?;
+        let blocks_across = layout.stride / BLOCK_SIDE;
+        let mut column = 0;
+        while column < columns {
+            let blocks = columns
+                .saturating_sub(column)
+                .min(self.frame.state.units_left.max(1));
+            let first = row.saturating_mul(blocks_across).saturating_add(column);
+            self.read_blocks(position, first, blocks, band)?;
+            column = column.saturating_add(blocks);
+            self.count_units(blocks)?;
         }
         Ok(())
     }
 
-    fn scan_of_several_components(&mut self, scanned: &[usize], band: Band) -> Result<(), Corrupt> {
-        for mcu_row in 0..self.frame.mcu_rows {
-            for mcu_column in 0..self.frame.mcu_columns {
-                for position in scanned {
-                    let layout = self.frame.components.get(*position).ok_or(Corrupt)?;
-                    let (across, down) = (layout.blocks_across, layout.blocks_down);
-                    let blocks_across = layout.stride / BLOCK_SIDE;
-                    for block_row in 0..down {
-                        for block_column in 0..across {
-                            let index = mcu_row
-                                .saturating_mul(down)
-                                .saturating_add(block_row)
-                                .saturating_mul(blocks_across)
-                                .saturating_add(mcu_column.saturating_mul(across))
-                                .saturating_add(block_column);
-                            self.read_blocks(*position, index, 1, band)?;
-                        }
+    fn row_of_several_components(
+        &mut self,
+        scanned: &[usize],
+        mcu_row: usize,
+        band: Band,
+    ) -> Result<(), Corrupt> {
+        for mcu_column in 0..self.frame.mcu_columns {
+            for position in scanned {
+                let layout = self.frame.components.get(*position).ok_or(Corrupt)?;
+                let (across, down) = (layout.blocks_across, layout.blocks_down);
+                let blocks_across = layout.stride / BLOCK_SIDE;
+                for block_row in 0..down {
+                    for block_column in 0..across {
+                        let index = mcu_row
+                            .saturating_mul(down)
+                            .saturating_add(block_row)
+                            .saturating_mul(blocks_across)
+                            .saturating_add(mcu_column.saturating_mul(across))
+                            .saturating_add(block_column);
+                        self.read_blocks(*position, index, 1, band)?;
                     }
                 }
-                self.count_units(1)?;
             }
+            self.count_units(1)?;
         }
         Ok(())
     }
@@ -273,24 +355,16 @@ fn samples_kept_as(
         return flat_samples_of(i32::from(block[0]).wrapping_mul(quantisation[0]));
     }
     varied_samples_of(
-        &with_the_widest_vectors(Dequantised(block, quantisation)),
+        &dequantised(block, quantisation),
         nonzero.lie_in_the_first_four_rows(),
         nonzero.lie_in_the_first_four_columns(),
     )
 }
 
-struct Dequantised<'block>(&'block CoefficientBlock, &'block Block);
-
-impl VectorWork for Dequantised<'_> {
-    type Outcome = Block;
-
-    #[expect(clippy::inline_always)]
-    #[inline(always)]
-    fn done(self) -> Block {
-        let mut values: Block = [0; BLOCK_SAMPLES];
-        for ((value, coefficient), quantiser) in values.iter_mut().zip(self.0).zip(self.1) {
-            *value = i32::from(*coefficient).wrapping_mul(*quantiser);
-        }
-        values
+fn dequantised(block: &CoefficientBlock, quantisation: &Block) -> Block {
+    let mut values: Block = [0; BLOCK_SAMPLES];
+    for ((value, coefficient), quantiser) in values.iter_mut().zip(block).zip(quantisation) {
+        *value = i32::from(*coefficient).wrapping_mul(*quantiser);
     }
+    values
 }
