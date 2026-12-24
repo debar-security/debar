@@ -15,22 +15,21 @@ mod scrambled_names;
 mod set_as_the_reference_reads;
 mod setups;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::{ContentBeingScanned, ModuleContext};
-use crate::facts::Unsupported;
 use crate::install_shield::cabinet_sets::CabinetSet;
 use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
 use crate::install_shield::packages::{PACKAGE_MARK, Package, SETUP_STREAM_MARK};
 use crate::install_shield::records::{LastRecord, Records};
 use crate::little_endian::read_within;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
-    ObjectWindow, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
+    PartSource, Stage,
 };
 use crate::object::Object;
 
@@ -57,13 +56,6 @@ impl FormatModule for InstallShieldPackages {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
         AccountsForItself::ByItsPartsAndItsBytesInUse(self)
-    }
-
-    fn feature_switch(&self) -> Option<FeatureSwitch> {
-        Some(FeatureSwitch {
-            feature: EngineFeature::ArchiveInstallShield,
-            left_unopened_when_off: package_left_unopened,
-        })
     }
 
     fn header_check(
@@ -111,11 +103,6 @@ impl FormatModule for InstallShieldPackages {
         }
         Ok(Box::new(Package::opened(object, context)?))
     }
-}
-
-#[expect(clippy::unnecessary_wraps)]
-fn package_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::InstallShieldInstaller))
 }
 
 fn is_a_cabinet(from: &Object<'_>) -> Result<bool, InputError> {

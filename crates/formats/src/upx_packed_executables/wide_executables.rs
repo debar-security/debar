@@ -4,7 +4,7 @@ use debar_platform::input::InputError;
 use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::decoder_history::DecoderMemory;
 use crate::executable_layout::{PackingSection, WidePackingLayout, aligned_up_without_wrapping};
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::little_endian::read_within;
 use crate::module::ModuleError;
@@ -115,11 +115,11 @@ pub fn wide_unpacked_image(
 pub fn wide_upx_packed_image_left_unopened(
     object: &Object<'_>,
     layout: &WidePackingLayout,
-) -> Result<Option<Unsupported>, InputError> {
+) -> Result<Option<LeftByASwitch>, InputError> {
     let Some((_, packed)) = layout.empty_section_before_a_full_one() else {
         return Ok(None);
     };
-    Ok(pack_header(object, &packed)?.map(|_| Unsupported::UpxPackedImage))
+    Ok(pack_header(object, &packed)?.map(|_| LeftByASwitch::UpxPackedImage))
 }
 
 fn not_unpacked(context: &mut ModuleContext, limit: Limit) -> Unpacking {

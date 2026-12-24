@@ -17,11 +17,14 @@ mod ole2_document;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
+#[path = "../../../acceptance/src/szdd_file.rs"]
+#[allow(dead_code)]
+mod szdd_file;
 
 use debar_formats::{
     AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck,
     INSTALL_SHIELD_PACKAGES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object,
-    PartSource, Stage,
+    PartSource, SZDD_FILES, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -29,6 +32,7 @@ use install_shield::{EncodedFile, encoded_package};
 use install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed};
 use ole2_document::{Node, ole2_document};
 use scans_by_one_module::scanned_by;
+use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -121,7 +125,7 @@ fn each_part_forgotten_is_named(by: &'static dyn FormatModule, file: &[u8], part
             "{the_part}"
         );
     }
-    let past_the_last = scanned(Some(usize::MAX));
+    let past_the_last = scanned(Some(parts));
     assert_eq!(past_the_last.verdict, Verdict::NothingFound);
 }
 
@@ -172,5 +176,29 @@ fn a_file_of_an_installshield_cabinet_a_module_forgets_is_named_whichever_it_is(
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_reading_of_an_szdd_file_a_module_forgets_is_named_whichever_it_is() {
+    let contents = text(0, 6_000);
+    let read_alike = compressed(NO_LETTER, &contents);
+    let for_debar_alone = compressed(b'l', &contents);
+    let a_copy_of_spaces = szdd_file(
+        NO_LETTER,
+        6_005,
+        &data_of(
+            &[
+                vec![Token::Copy {
+                    back: 100,
+                    length: 5,
+                }],
+                tokens_with_copies(&contents),
+            ]
+            .concat(),
+        ),
+    );
+    for (file, readings) in [(read_alike, 1), (for_debar_alone, 1), (a_copy_of_spaces, 2)] {
+        each_part_forgotten_is_named(&SZDD_FILES, &file, readings);
     }
 }

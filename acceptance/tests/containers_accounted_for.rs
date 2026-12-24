@@ -15,6 +15,7 @@ use acceptance::install_shield::{
 };
 use acceptance::install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed};
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
 use acceptance::windows_executable::program_with_resources;
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
@@ -28,6 +29,7 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 0:0:4d5a:MS-EXE/DLL:CL_TYPE_ANY:CL_TYPE_MSEXE
 1:*:496e7374616c6c536869656c6400{292}0600000000000000????????????????0000000001:ISHIELD-MSI:CL_TYPE_ANY:CL_TYPE_ISHIELD_MSI
 ";
@@ -36,6 +38,9 @@ const LENGTH_WITHIN_THE_MARK: Range<usize> = 268..276;
 const MARK_ENDS_AT: usize = 281;
 const VERSION_ENDS_AT: usize = 8;
 const FIRST_RECORD_NAMED_IN: usize = 35;
+const SZDD_MARK_BYTES: usize = 8;
+const BYTES_OF_EIGHT_LITERALS: usize = 9;
+const ONE_FLAG_BYTE_IN: usize = 8;
 const OLE2_MAGIC_BYTES: usize = 8;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
@@ -218,6 +223,24 @@ fn planted_installshield_cabinets(edition: Edition, packed: Packed) -> [Planted;
     ]
 }
 
+fn planted_szdd_file(name: &str, letter: u8) -> Planted {
+    let contents = planted_ole2_document().file;
+    let file = szdd_file(
+        letter,
+        u32::try_from(contents.len()).unwrap(),
+        &szdd_file::data_of(&literals(&contents)),
+    );
+    let flags =
+        (szdd_file::HEADER_BYTES..file.len()).step_by(BYTES_OF_EIGHT_LITERALS * ONE_FLAG_BYTE_IN);
+    Planted {
+        name: name.to_owned(),
+        structure: std::iter::once(SZDD_MARK_BYTES..szdd_file::HEADER_BYTES)
+            .chain(flags.map(|at| at..at + 1))
+            .collect(),
+        file,
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -314,7 +337,14 @@ fn no_cabinet_loses_a_file_silently(edition: Edition, packed: Packed) {
 
 #[test]
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
-    nothing_is_lost_silently("containers-accounted-for", &[planted_ole2_document()]);
+    nothing_is_lost_silently(
+        "containers-accounted-for",
+        &[
+            planted_ole2_document(),
+            planted_szdd_file("szdd", NO_LETTER),
+            planted_szdd_file("szdd-keeping-a-letter", b'l'),
+        ],
+    );
 }
 
 #[test]

@@ -1,16 +1,17 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{EngineFeature, FoundBy, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
+use crate::signature_program::ExecutableFacts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -25,9 +26,9 @@ pub struct FeatureSwitch {
     pub left_unopened_when_off: LeftUnopenedWhenOff,
 }
 
-pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
+pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<LeftByASwitch>, InputError>;
 
-pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
     Ok(None)
 }
 
@@ -131,7 +132,7 @@ pub enum ModuleOutput<'o> {
         owed: ContentOwed,
         settlement: Settlement<'o>,
     },
-    SwitchedOff(Unsupported),
+    SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {
@@ -142,6 +143,10 @@ pub enum ModuleOutput<'o> {
     },
     MemberHandedOnFrom {
         starts_at: u64,
+    },
+    HookPoint {
+        kind: ProgramKind,
+        executable: Rc<ExecutableFacts>,
     },
     TextWithLinks(Vec<u8>),
 }

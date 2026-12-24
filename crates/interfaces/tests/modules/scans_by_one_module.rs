@@ -12,9 +12,10 @@ use debar_scan::{
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const CABINET_MARK: &[u8] = b"ISc(";
-const MAGICS: [(&[u8], ObjectKind); 2] = [
+const MAGICS: [(&[u8], ObjectKind); 3] = [
     (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (b"InstallShield\0", ObjectKind::InstallShieldMsi),
+    (b"SZDD", ObjectKind::MicrosoftSzdd),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -44,6 +45,7 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::Ole2,
         ObjectKind::InstallShieldMsi,
         ObjectKind::InstallShieldCabinet,
+        ObjectKind::MicrosoftSzdd,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,

@@ -460,7 +460,7 @@ impl<'o> Outputs<'o> {
                 vec![
                     context
                         .content_owed()
-                        .named_by(Fact::Unsupported(Unsupported::RtfDocument)),
+                        .named_by(Fact::Unsupported(Unsupported::HangulDocument)),
                 ]
             }
             Shape::OwedAndLeftOutUnderALimit => {
@@ -669,7 +669,7 @@ fn content_owed_is_settled_only_by_what_reached_the_scan() {
         ),
         (
             Shape::OwedAndNamedByAFact,
-            naming("Content(\"rtf-document\")"),
+            naming("Content(\"hwp-ole2-document\")"),
         ),
         (
             Shape::OwedAndLeftOutUnderALimit,

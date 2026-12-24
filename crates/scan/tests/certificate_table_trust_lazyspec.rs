@@ -11,15 +11,17 @@ mod test_container;
 
 use debar_formats::{
     AccountsForItself, AfterTheEntry, ContainerEntry, Fact, FeatureSwitch, FormatModule,
-    ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage,
-    StoreFault, TrustJudged, TrustJudgement, Unsupported, executable_icons, nothing_left_unopened,
+    LeftByASwitch, ModuleContext, ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole,
+    PartSource, Stage, StoreFault, TrustJudged, TrustJudgement, executable_icons,
+    nothing_left_unopened,
 };
 use debar_image::{
-    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, IconGroup, IconGroupNames,
-    IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder, Indicator,
-    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable, NameClasses,
-    ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    SectionRecord, SignatureProgram, SignatureProgramId, Subsignature, X86InstructionRecord,
+    Category, ContentSubsignature, EngineFeature, Expression, FoundBy, HookRules, IconGroup,
+    IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image, ImageBuilder,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
+    NameClasses, ObjectKind, OwnBytes, Placement, PointerNumbering, ProgramKind, ProgramRules,
+    RecognitionRank, SectionRecord, SignatureProgram, SignatureProgramId, Subsignature,
+    X86InstructionRecord,
 };
 use debar_matching::{EmbeddedCertificate, MeasuredIcon, MeasuredPoint, WorkMeter};
 use debar_platform::input::InputError;
@@ -261,14 +263,16 @@ impl FormatModule for LeavingTheTablePartlyUnopened {
     }
 }
 
-fn the_table_left_partly_unopened(object: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+fn the_table_left_partly_unopened(
+    object: &Object<'_>,
+) -> Result<Option<LeftByASwitch>, InputError> {
     let length = ObjectBytes::length(object);
     if usize::try_from(length).ok() != Some(TABLE_LEFT_PARTLY_UNOPENED.len()) {
         return Ok(None);
     }
     let mut bytes = vec![0u8; TABLE_LEFT_PARTLY_UNOPENED.len()];
     object.read_at(0, &mut bytes)?;
-    Ok((bytes == TABLE_LEFT_PARTLY_UNOPENED).then_some(Unsupported::UpxPackedImage))
+    Ok((bytes == TABLE_LEFT_PARTLY_UNOPENED).then_some(LeftByASwitch::UpxPackedImage))
 }
 
 struct NotingTheTableLeftUnopenedByItsSwitch;
@@ -301,7 +305,7 @@ impl FormatModule for NotingTheTableLeftUnopenedByItsSwitch {
     }
 }
 
-struct SwitchedOffNote(Option<Unsupported>);
+struct SwitchedOffNote(Option<LeftByASwitch>);
 
 impl<'o> PartSource<'o> for SwitchedOffNote {
     fn next(
@@ -588,6 +592,7 @@ const SUBDIRECTORY_BIT: u32 = 0x8000_0000;
 
 fn program_rules() -> ProgramRules {
     ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
