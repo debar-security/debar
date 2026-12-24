@@ -1,13 +1,12 @@
 use debar_image::FoundBy;
 use debar_matching::DecodingWork;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Damage, catalogue};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
 use crate::cabinet::folder_bytes::{StoredFolder, cut_to};
 use crate::cabinet::lzx_folder::LzxFolderOfACabinet;
 use crate::cabinet::mszip::MszipFrames;
-use crate::cabinet::quantum::QUANTUM_STARTING_WORK;
 use crate::cabinet::quantum_folder::QuantumFolder;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::decoded_folder::{DecodedFolder, FRAME_BYTES, FolderFrames, Wanted};
@@ -266,7 +265,9 @@ impl<'o> Walking<'o> {
             if length == 0 {
                 return Ok(Extraction::Empty);
             }
-            charge_opening(cabinet, folder.compression)?;
+            if let Some(work) = opening_work(folder.compression) {
+                cabinet.charge_decoding(work)?;
+            }
             let Some(decoder) = decoder_for(
                 cabinet,
                 folder.compression,
@@ -315,12 +316,12 @@ fn crosses_the_largest_file_end(file: &CabinetFile) -> bool {
     offset <= LARGEST_FILE_END && u64::from(file.length) > LARGEST_FILE_END.saturating_sub(offset)
 }
 
-fn charge_opening(cabinet: &Object<'_>, compression: Compression) -> Result<(), InputError> {
+const fn opening_work(compression: Compression) -> Option<DecodingWork> {
     match compression {
-        Compression::Lzx(_) => cabinet.charge_decoding(DecodingWork::LzxFolderOpened),
-        Compression::Mszip => cabinet.charge_decoding(DecodingWork::MszipFolderOpened),
-        Compression::Quantum(_) => cabinet.charge_decoded(QUANTUM_STARTING_WORK),
-        Compression::Stored | Compression::Unreadable => Ok(()),
+        Compression::Lzx(_) => Some(DecodingWork::LzxFolderOpened),
+        Compression::Quantum(_) => Some(DecodingWork::QuantumFolderOpened),
+        Compression::Mszip => Some(DecodingWork::MszipFolderOpened),
+        Compression::Stored | Compression::Unreadable => None,
     }
 }
 

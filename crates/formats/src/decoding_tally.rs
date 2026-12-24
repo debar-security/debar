@@ -189,11 +189,12 @@ mod tests {
         }
     }
 
-    const STEPS_HOLDING_A_BATCH_BACK: [(&str, u64, Step); 6] = [
+    const STEPS_HOLDING_A_BATCH_BACK: [(&str, u64, Step); 7] = [
         ("bytes taken one by one", 4096, |tally| tally.bytes_taken(1)),
         ("bytes taken", 1, |tally| tally.bytes_taken(MANY)),
         ("symbols", 64, |tally| tally.symbol_read(20)),
         ("matches", 64, |tally| tally.match_copied(2, 100)),
+        ("matches of no bytes", 64, |tally| tally.match_copied(0, 0)),
         ("audio bytes", 64, DecodingTally::audio_byte_predicted),
         ("calls", 1, |tally| tally.calls_translated(100, MANY)),
     ];

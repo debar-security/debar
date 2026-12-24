@@ -1,7 +1,8 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
-use crate::cabinet::quantum::{QUANTUM_STARTING_WORK, QuantumDecoder, QuantumFailure};
+use crate::cabinet::quantum::{QuantumDecoder, QuantumFailure};
 use crate::cabinet::quantum_window::QuantumWindow;
 use crate::context::ModuleContext;
 use crate::decoded_folder::{FRAME_BYTES, Wanted};
@@ -82,7 +83,8 @@ impl From<InputError> for Halt {
 
 impl<'o> Source<'o> {
     fn decoder(&self, read_before_up_to: u64) -> Result<Decoding<'o>, Halt> {
-        self.cabinet.charge_decoded(QUANTUM_STARTING_WORK)?;
+        self.cabinet
+            .charge_decoding(DecodingWork::QuantumFolderOpened)?;
         let blocks = DataBlocks::opened(&self.cabinet, self.layout, read_before_up_to)
             .ok_or(Halt::Refused(Limit::DamagedStructure))?;
         self.decoder_over(blocks).map_err(Halt::Refused)

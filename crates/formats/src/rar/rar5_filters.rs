@@ -305,4 +305,30 @@ mod tests {
             too_short_for_an_instruction
         );
     }
+
+    #[test]
+    fn a_filtered_block_is_handed_on_a_chunk_at_a_time() {
+        let mut chunks = Vec::new();
+        emit_filtered(
+            FilterKind::Delta { channels: 1 },
+            &|_| 0,
+            10_000,
+            0,
+            &mut |bytes| {
+                chunks.push(bytes.len());
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(chunks, [4096, 4096, 1808]);
+    }
+
+    #[test]
+    fn a_filter_holds_no_more_than_its_block_or_a_chunk() {
+        for (length, most) in [(1, 64), (u64::MAX, 4096)] {
+            let mut emit = |_: &[u8]| Ok(());
+            let held = Chunked::for_a_block_of(length, &mut emit).held.capacity();
+            assert!(held <= most, "{length}: {held}");
+        }
+    }
 }

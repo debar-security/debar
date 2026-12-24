@@ -233,6 +233,21 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         build: cabinet_of_quantum_literals,
     },
     CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of Quantum literals",
+        build: costly_archives::cabinet_of_the_last_byte_of_quantum_literals,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of short Quantum matches",
+        build: costly_archives::cabinet_of_the_last_byte_of_short_quantum_matches,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of long Quantum matches",
+        build: costly_archives::cabinet_of_the_last_byte_of_long_quantum_matches,
+    },
+    CostlyInput {
         format: "RAR",
         input: "RAR 1.5 literals",
         build: rar15_of_literals,
@@ -281,6 +296,11 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         format: "cabinet",
         input: "files each before the one listed ahead of it",
         build: costly_archives::cabinet_of_files_each_before_the_last,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "a cabinet joined from thousands of files of one byte, its files read through all of them",
+        build: costly_archives::cabinet_of_a_file_joined_from_the_bytes_of_others,
     },
     CostlyInput {
         format: "cabinet",

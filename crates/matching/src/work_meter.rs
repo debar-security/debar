@@ -25,7 +25,6 @@ const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_QUANTUM_BLOCK: u64 = 150;
 const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
-const INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL: u64 = 400;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
@@ -49,7 +48,9 @@ const INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH: u64 = 50;
 const INSTRUCTIONS_FOR_A_HELP_FILE_STEP: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN: u64 = 1_000;
 const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP: u64 = 150;
+const INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED: u64 = 600;
+const INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ: u64 = 150;
 const INSTRUCTIONS_FOR_A_BYTE_MADE: u64 = 1;
 const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
 const INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE: u64 = 170;
@@ -227,6 +228,7 @@ impl ByteWork {
 pub enum Codec {
     Mszip,
     Lzx,
+    Quantum,
     Rar,
 }
 
@@ -250,6 +252,12 @@ impl Codec {
                 byte_taken: 50,
                 symbol: 135,
                 code_bit_walked: 10,
+                copied_match: 205,
+            },
+            Self::Quantum => CodecInstructions {
+                byte_taken: 0,
+                symbol: 400,
+                code_bit_walked: 0,
                 copied_match: 205,
             },
             Self::Rar => CodecInstructions {
@@ -346,7 +354,9 @@ pub enum DecodingWork {
     HelpFileStep,
     HelpFileIntervalBegun,
     HelpFileIntervalLookedUp,
+    QuantumFolderOpened,
     KeptStretchesJoined { stretches: u64 },
+    KeptStretchesRead { stretches: u64 },
     Decoded { by: Codec, decoded: Decoded },
     RarFilterRead { bytes: u64 },
     RarFiltersWalked { filters: u64 },
@@ -371,8 +381,12 @@ impl DecodingWork {
             Self::HelpFileStep => INSTRUCTIONS_FOR_A_HELP_FILE_STEP,
             Self::HelpFileIntervalBegun => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN,
             Self::HelpFileIntervalLookedUp => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP,
+            Self::QuantumFolderOpened => INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED,
             Self::KeptStretchesJoined { stretches } => {
                 stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED)
+            }
+            Self::KeptStretchesRead { stretches } => {
+                stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ)
             }
             Self::Decoded { by, decoded } => decoded.instructions(by),
             Self::RarFilterRead { bytes } => bytes
@@ -395,7 +409,6 @@ pub enum SetupWork {
     LzxBlock,
     QuantumBlock,
     BytePassedOverAfterAQuantumFrame,
-    QuantumSymbol,
     QuantumModelShrunk {
         symbols: usize,
         sorted: bool,
@@ -574,7 +587,6 @@ impl SetupWork {
             Self::BytePassedOverAfterAQuantumFrame => {
                 INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME
             }
-            Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
                 let symbols = as_count(symbols);
                 if sorted {
