@@ -460,6 +460,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/zip/zip64_records.rs",
+        name: "LOCATORS_ARE_LOOKED_FOR_WITHIN",
+        basis: Basis::Security {
+            risk: "programs find a ZIP64 locator up to 28 bytes ahead of its place, so a setting below that would let an archive they read differently be reported clean",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/zip/headers.rs",
         name: "LONGEST_NAME_TESTED",
         basis: Basis::Observed {
