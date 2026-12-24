@@ -251,12 +251,12 @@ enum Seen {
     Silent,
 }
 
-fn seen(scanner: &Scanner, file: &[u8]) -> Seen {
+fn seen(scanner: &Scanner, file: &[u8], markers: &[&[u8]]) -> Seen {
     let (result, _) = scanner
         .per_scan_settings(&[])
         .unwrap()
         .scan_stream(&mut &file[..], PathBuf::from("planted"));
-    if result.detections().len() == MARKERS.len() {
+    if result.detections().len() == markers.len() {
         return Seen::EveryMarker;
     }
     match result {
@@ -280,7 +280,7 @@ fn silent_losses(
     values: fn(u8) -> Vec<u8>,
 ) -> Vec<(usize, u8)> {
     assert_eq!(
-        seen(scanner, &planted.file),
+        seen(scanner, &planted.file, &MARKERS),
         Seen::EveryMarker,
         "{}: untouched",
         planted.name
@@ -294,7 +294,7 @@ fn silent_losses(
                 continue;
             }
             file[at] = changed;
-            if seen(scanner, &file) == Seen::Silent {
+            if seen(scanner, &file, &MARKERS) == Seen::Silent {
                 silent.push((at, changed));
             }
         }
@@ -331,5 +331,64 @@ fn a_small_archive_with_a_byte_of_any_other_value_never_loses_a_file_silently() 
         let silent = silent_losses(&scanner, &planted, every_value);
         write_file(&directory.join(planted.name), &planted.file).unwrap();
         assert_eq!(silent, [], "{}", planted.name);
+    }
+}
+
+fn an_egg_of(head: Vec<u8>, marker: &[u8]) -> Vec<u8> {
+    [
+        head,
+        egg_archive::Entry::stored("a", marker).bytes(),
+        egg_archive::Entry::of("b", Vec::new()).bytes(),
+        egg_archive::END_MARK.to_vec(),
+    ]
+    .concat()
+}
+
+fn a_plain_egg_of(marker: &[u8]) -> Vec<u8> {
+    an_egg_of(egg_archive::head(), marker)
+}
+
+fn a_solid_egg_of(marker: &[u8]) -> Vec<u8> {
+    an_egg_of(egg_archive::head_of_a_solid_archive(&[]), marker)
+}
+
+fn an_alz_of(marker: &[u8]) -> Vec<u8> {
+    alz_archive::alz_archive(&[
+        alz_archive::Entry::stored("a", marker),
+        alz_archive::Entry::directory("b"),
+    ])
+}
+
+#[test]
+fn three_archives_behind_each_other_never_lose_a_file_silently() {
+    let directory = scratch_directory("three-archives-accounted-for").unwrap();
+    let (_image, scanner) = scanner(&directory);
+    let kinds = [a_plain_egg_of, a_solid_egg_of, an_alz_of];
+    let [first, second, third, ..] = MARKERS;
+    for (one, two, three) in kinds.iter().flat_map(|one| {
+        let others = kinds.iter().flat_map(|two| kinds.map(|three| (two, three)));
+        others.map(move |(two, three)| (one, two, three))
+    }) {
+        let before = one(first);
+        let marker_at = before
+            .windows(first.len())
+            .position(|bytes| bytes == first)
+            .unwrap();
+        let mut file = [before.clone(), two(second), three(third)].concat();
+        let its_structure =
+            (EGG_MAGIC_BYTES..marker_at).chain(marker_at + first.len()..before.len());
+        for at in its_structure {
+            let whole = file[at];
+            for changed in every_value(whole) {
+                file[at] = changed;
+                assert_ne!(
+                    seen(&scanner, &file, &[first, second, third]),
+                    Seen::Silent,
+                    "byte {at} is {changed} in {}",
+                    lowercase_hex(&file)
+                );
+            }
+            file[at] = whole;
+        }
     }
 }

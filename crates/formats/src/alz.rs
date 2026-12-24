@@ -2,7 +2,6 @@ mod bzip2_member;
 mod decoded_output;
 mod deflate_member;
 mod member_decoding;
-mod member_search;
 mod members;
 pub(crate) mod records;
 mod walk;
@@ -62,7 +61,7 @@ impl StatesBytesInUse for AlzArchives {
                     ..
                 } => member.data_in(archive),
                 Stated::Unreadable(window) => window,
-                Stated::Member { .. } | Stated::NoEnd => continue,
+                Stated::Member { .. } => continue,
             };
             if in_use.length > 0 && each(in_use) == AfterTheWindow::Stop {
                 break;

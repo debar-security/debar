@@ -36,15 +36,15 @@ What a scan finds inside an ALZ archive, and how each file in it is tested, as a
 - The files before the damage are scanned, and those after it are when they give the size and check they list.
 - What decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on.
 - A file with more packed bytes than its stream is long leaves the archive `incomplete`, and one without the bytes its header lists names `damaged-structure`.
-- A name whose length takes in another file names `damaged-structure`.
-- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`.
+- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`, also when up to two more ALZ or EGG archives stand behind it.
+- Every byte that is neither a file's data nor read as part of a record is searched for the four bytes that start a record of an ALZ or of an EGG: names, what follows a header that cannot be read, and what stands behind the end mark. Where one is found, the archive names `damaged-structure`; so a name whose length takes in another file names it, and so does one that holds such four bytes by chance.
 - Files that each list more bytes than are left are gone through in step with the size of the archive.
 - The files of damaged archives are those that the scanner whose signatures Debar supports finds in them.
 
 ## An ALZ Behind Another's End Is Opened
 
 - The files of an ALZ archive behind another's end mark are scanned.
-- An EGG there, and the mark of an ALZ or of a file in one that cannot be read there, name `damaged-structure`; other bytes there leave no finding.
+- An ALZ that cannot be read there, and the four bytes that start any other record of an ALZ or of an EGG, name `damaged-structure`; other bytes there leave no finding.
 
 ## An ALZ File A Limit Refuses Is Named
 

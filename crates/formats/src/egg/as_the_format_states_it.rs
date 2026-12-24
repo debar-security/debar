@@ -1,18 +1,15 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::egg::record_search::{
-    is_of_an_alz, next_record_from, next_record_of_either_kind_from, record_a_field_takes_in,
-    record_with_bytes_in,
-};
+use crate::alz::records as alz;
 use crate::egg::records::{
     ARCHIVE, ARCHIVE_HEADER_BYTES, BLOCK, Block, COMMENT, DUMMY, ENCRYPTION, END, FILE,
     FILE_HEADER_BYTES, FILE_NAME, FieldHead, FieldRead, FileHead, MAGIC_BYTES, SOLID, SPLIT,
     UNIX_INFORMATION, WINDOWS_INFORMATION, block_at, bytes_at, bytes_that_must_follow,
-    field_head_at, file_head_at, holds, left_from, magic_at,
+    field_head_at, file_head_at, holds, magic_at,
 };
-use crate::mark_search::FoundMark;
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::unread_bytes::{Ahead, FoundMark, Position};
 
 const VERSION_AT: u64 = 4;
 const VERSION: u16 = 0x0100;
@@ -22,14 +19,11 @@ const FIELD_HEAD_COUNTED_IN_AN_ENCRYPTION_SIZE: u64 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
-    pub at: u64,
     pub solid: bool,
-    last_head_ended_at: u64,
+    position: Position,
     inside: Inside,
-    beyond_the_end: bool,
-    unproved_up_to: u64,
-    fields_searched_up_to: u64,
-    comments_searched_up_to: u64,
+    blocks_unproved_up_to: u64,
+    comments_handed_on_up_to: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,7 +38,6 @@ enum Inside {
     TheArchivesFields,
     AFilesFields,
     TheRecords,
-    UnreadableBytes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,160 +72,71 @@ pub struct Step {
 
 impl Place {
     pub const THE_START: Self = Self {
-        at: 0,
         solid: false,
-        last_head_ended_at: 0,
+        position: Position::behind_a_record_read_up_to(0),
         inside: Inside::AnArchive,
-        beyond_the_end: false,
-        unproved_up_to: 0,
-        fields_searched_up_to: 0,
-        comments_searched_up_to: 0,
+        blocks_unproved_up_to: 0,
+        comments_handed_on_up_to: 0,
     };
 
-    pub const fn at_the_file_of_a_solid_archive(record_at: u64) -> Self {
-        Self {
-            at: record_at,
-            solid: true,
-            last_head_ended_at: record_at,
-            inside: Inside::TheRecords,
-            beyond_the_end: false,
-            unproved_up_to: 0,
-            fields_searched_up_to: 0,
-            comments_searched_up_to: 0,
-        }
+    const fn to(self, position: Position) -> Self {
+        Self { position, ..self }
     }
 
-    fn after_a_head(self, at: u64, inside: Inside) -> Self {
-        Self {
-            at,
-            last_head_ended_at: at,
-            inside,
-            ..self
-        }
+    const fn inside(self, inside: Inside) -> Self {
+        Self { inside, ..self }
     }
 
-    fn beyond_the_end_from(self, at: u64) -> Self {
-        Self {
-            beyond_the_end: true,
-            ..self.after_a_head(at, Inside::UnreadableBytes)
-        }
+    fn behind_a_head(self, read_up_to: u64, inside: Inside) -> Self {
+        self.inside(inside)
+            .to(Position::behind_a_record_read_up_to(read_up_to))
     }
 
-    fn behind_bytes_of_its_own(
-        self,
-        stored: ObjectWindow,
-        archive: &Object<'_>,
-    ) -> Result<(Bytes, Self), InputError> {
-        if self.goes_on(archive)? {
-            return Ok((Bytes::ReadHere, self));
-        }
-        if stored.offset < self.unproved_up_to {
-            return Ok((Bytes::InsideAnUnreadableRecord, self));
-        }
-        let next = Self {
-            unproved_up_to: stored.end(),
-            ..self
+    fn no_record_here(self, archive: &Object<'_>) -> Read {
+        Read::OnlyStructure(self.to(self.position.no_record_here(archive)))
+    }
+
+    fn after_the_end(self, archive: &Object<'_>, from: u64) -> Self {
+        self.inside(Inside::TheRecords)
+            .to(Position::after_the_end(archive, from))
+    }
+
+    fn at_a_mark(self, found: FoundMark) -> Self {
+        let inside = if found.mark == ARCHIVE {
+            Inside::AnArchive
+        } else {
+            self.inside
         };
-        Ok((Bytes::ReadHere, next))
+        self.inside(inside).to(Position::at_a_mark(found))
     }
-
-    fn taken_in_by_a_field(
-        self,
-        data: ObjectWindow,
-        archive: &Object<'_>,
-    ) -> Result<(Option<FoundMark>, Self), InputError> {
-        let left = left_to_search(data, self.fields_searched_up_to);
-        let taken_in = record_a_field_takes_in(archive, left)?;
-        let searched = Self {
-            fields_searched_up_to: searched_up_to(left, taken_in),
-            ..self
-        };
-        Ok((taken_in, searched))
-    }
-
-    fn taken_in_by_a_comment(
-        self,
-        text: ObjectWindow,
-        archive: &Object<'_>,
-    ) -> Result<(Option<FoundMark>, Self), InputError> {
-        let left = left_to_search(text, self.comments_searched_up_to);
-        let taken_in = record_with_bytes_in(archive, left)?;
-        let searched = Self {
-            comments_searched_up_to: searched_up_to(left, taken_in),
-            ..self
-        };
-        Ok((taken_in, searched))
-    }
-
-    fn goes_on(self, archive: &Object<'_>) -> Result<bool, InputError> {
-        let magic = magic_at(archive, self.at)?;
-        Ok(match self.inside {
-            Inside::TheRecords => matches!(magic, Some(END | FILE | BLOCK | COMMENT)),
-            Inside::AnArchive | Inside::TheArchivesFields | Inside::AFilesFields => magic.is_some(),
-            Inside::UnreadableBytes => false,
-        })
-    }
-
-    const fn at_a_found(self, record: FoundMark) -> Self {
-        Self {
-            at: record.at,
-            inside: if record.mark == ARCHIVE {
-                Inside::AnArchive
-            } else {
-                Inside::TheRecords
-            },
-            ..self
-        }
-    }
-
-    fn unreadable(self) -> Self {
-        Self {
-            inside: Inside::UnreadableBytes,
-            ..self
-        }
-    }
-
-    fn unreadable_past_its_magic(self) -> Self {
-        Self {
-            last_head_ended_at: self.at.saturating_add(MAGIC_BYTES),
-            ..self.unreadable()
-        }
-    }
-}
-
-fn left_to_search(data: ObjectWindow, searched_up_to: u64) -> ObjectWindow {
-    let offset = data.offset.max(searched_up_to);
-    ObjectWindow {
-        offset,
-        length: data.end().saturating_sub(offset),
-    }
-}
-
-fn searched_up_to(searched: ObjectWindow, taken_in: Option<FoundMark>) -> u64 {
-    let could_go_on_past_the_end = MAGIC_BYTES.saturating_sub(1);
-    taken_in.map_or_else(
-        || {
-            let whole_up_to = searched.end().saturating_sub(could_go_on_past_the_end);
-            searched.offset.max(whole_up_to)
-        },
-        |record| record.at,
-    )
 }
 
 pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputError> {
     let mut place = from;
     loop {
-        let read = match place.inside {
-            Inside::AnArchive => archive_head(archive, place)?,
-            Inside::TheArchivesFields => field(archive, place, Holder::TheArchive)?,
-            Inside::AFilesFields => field(archive, place, Holder::AFile)?,
-            Inside::TheRecords => record(archive, place)?,
-            Inside::UnreadableBytes => return found_behind_unreadable_bytes(archive, place),
+        let (stated, next) = match place.position.ahead(archive)? {
+            Ahead::ARecord(position) => match record(archive, place.to(position))? {
+                Read::Stated(step) => return Ok(Some(step)),
+                Read::OnlyStructure(next) => {
+                    place = next;
+                    continue;
+                }
+            },
+            Ahead::AnUnreadMark {
+                found,
+                after_the_end: true,
+                ..
+            } if found.mark == ARCHIVE => {
+                place = place.at_a_mark(found);
+                continue;
+            }
+            Ahead::AnUnreadMark { found, unread, .. } => {
+                (Stated::Unreadable(unread), place.at_a_mark(found))
+            }
+            Ahead::NoRecord { unread, next } => (Stated::Unreadable(unread), place.to(next)),
+            Ahead::Nothing => return Ok(None),
         };
-        match read {
-            Read::Stated(step) => return Ok(Some(step)),
-            Read::OnlyStructure(next) => place = next,
-        }
+        return Ok(Some(Step { stated, next }));
     }
 }
 
@@ -245,97 +149,124 @@ const fn stated(stated: Stated, next: Place) -> Read {
     Read::Stated(Step { stated, next })
 }
 
-fn only_starts_as_an_archive_does(archive: &Object<'_>) -> Result<bool, InputError> {
-    let version = bytes_at(archive, VERSION_AT)?.map(u16::from_le_bytes);
-    Ok(version != Some(VERSION)
-        && !goes_on_at(archive, ARCHIVE_HEADER_BYTES)?
-        && next_record_from(archive, MAGIC_BYTES)?.is_none())
+fn record(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
+    match place.inside {
+        Inside::AnArchive => archive_head(archive, place),
+        Inside::TheArchivesFields => field(archive, place, Holder::TheArchive),
+        Inside::AFilesFields => field(archive, place, Holder::AFile),
+        Inside::TheRecords => record_of_an_archive(archive, place),
+    }
 }
 
 fn archive_head(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
-    if place == Place::THE_START && only_starts_as_an_archive_does(archive)? {
-        return Ok(Read::OnlyStructure(place.beyond_the_end_from(MAGIC_BYTES)));
+    let at = place.position.at;
+    if at == 0 && only_starts_as_an_archive_does(archive)? {
+        return Ok(Read::OnlyStructure(
+            place
+                .inside(Inside::TheArchivesFields)
+                .to(Position::after_the_end(archive, MAGIC_BYTES)),
+        ));
     }
-    if magic_at(archive, place.at)? != Some(ARCHIVE)
-        || !holds(archive, place.at, ARCHIVE_HEADER_BYTES)
-    {
-        return Ok(Read::OnlyStructure(place.unreadable_past_its_magic()));
+    if magic_at(archive, at)? != Some(ARCHIVE) || !holds(archive, at, ARCHIVE_HEADER_BYTES) {
+        return Ok(place.inside(Inside::TheRecords).no_record_here(archive));
     }
-    let fields_at = place.at.saturating_add(ARCHIVE_HEADER_BYTES);
+    let fields_at = at.saturating_add(ARCHIVE_HEADER_BYTES);
     Ok(Read::OnlyStructure(Place {
         solid: false,
-        beyond_the_end: false,
-        ..place.after_a_head(fields_at, Inside::TheArchivesFields)
+        ..place.behind_a_head(fields_at, Inside::TheArchivesFields)
     }))
 }
 
-fn record(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
-    let at = place.at;
-    let unreadable = Ok(Read::OnlyStructure(place.unreadable()));
-    let Some(magic) = magic_at(archive, at)? else {
-        return unreadable;
-    };
-    match magic {
-        END => {
-            let next = place.beyond_the_end_from(at.saturating_add(MAGIC_BYTES));
+fn only_starts_as_an_archive_does(archive: &Object<'_>) -> Result<bool, InputError> {
+    let version = bytes_at(archive, VERSION_AT)?.map(u16::from_le_bytes);
+    Ok(version != Some(VERSION) && !goes_on_at(archive, ARCHIVE_HEADER_BYTES)?)
+}
+
+fn record_of_an_archive(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
+    let at = place.position.at;
+    match magic_at(archive, at)? {
+        Some(END) if place.position.is_known_by_the_record_before() => {
+            let next = place.after_the_end(archive, at.saturating_add(MAGIC_BYTES));
             Ok(stated(Stated::TheEnd, next))
         }
-        FILE => {
+        Some(FILE) => {
             let fields_at = at.saturating_add(FILE_HEADER_BYTES);
             Ok(match file_head_at(archive, at)? {
                 Some(head) => stated(
                     Stated::File(head),
-                    place.after_a_head(fields_at, Inside::AFilesFields),
+                    place.behind_a_head(fields_at, Inside::AFilesFields),
                 ),
-                None => Read::OnlyStructure(place.unreadable_past_its_magic()),
+                None => place.no_record_here(archive),
             })
         }
-        BLOCK => {
-            let Some(block) = block_at(archive, at)? else {
-                return Ok(Read::OnlyStructure(place.unreadable_past_its_magic()));
-            };
-            let present = block.data_present_in(archive);
-            let after = place.after_a_head(block.data_at, Inside::TheRecords);
-            let next = Place {
-                at: present.end(),
-                inside: if block.is_cut_short_in(archive) {
-                    Inside::UnreadableBytes
-                } else {
-                    after.inside
-                },
-                ..after
-            };
-            let (bytes, next) = next.behind_bytes_of_its_own(present, archive)?;
-            Ok(stated(Stated::Block { block, bytes }, next))
+        Some(BLOCK) => match block_at(archive, at)? {
+            Some(block) => behind_a_block(archive, place, block),
+            None => Ok(place.no_record_here(archive)),
+        },
+        Some(COMMENT) => comment(archive, place, Holder::TheArchive),
+        _ => Ok(place.no_record_here(archive)),
+    }
+}
+
+fn behind_a_block(archive: &Object<'_>, place: Place, block: Block) -> Result<Read, InputError> {
+    let present = block.data_present_in(archive);
+    let its_size_holds = !block.is_cut_short_in(archive)
+        && matches!(
+            magic_at(archive, present.end())?,
+            Some(END | FILE | BLOCK | COMMENT)
+        );
+    if its_size_holds {
+        let next = place.to(Position::behind_a_record(block.data_at, present));
+        let bytes = Bytes::ReadHere;
+        return Ok(stated(Stated::Block { block, bytes }, next));
+    }
+    let bytes = Bytes::beginning_at(block.data_at, place.blocks_unproved_up_to);
+    let next = Place {
+        blocks_unproved_up_to: place.blocks_unproved_up_to.max(present.end()),
+        ..place.to(Position::no_record_from(archive, block.data_at))
+    };
+    Ok(stated(Stated::Block { block, bytes }, next))
+}
+
+impl Bytes {
+    const fn beginning_at(at: u64, handed_on_up_to: u64) -> Self {
+        if at < handed_on_up_to {
+            Self::InsideAnUnreadableRecord
+        } else {
+            Self::ReadHere
         }
-        COMMENT => comment(archive, place, Holder::TheArchive),
-        _ => unreadable,
     }
 }
 
 fn comment(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, InputError> {
-    let FieldRead::Head(head) = field_head_at(archive, place.at)? else {
-        return Ok(Read::OnlyStructure(place.unreadable_past_its_magic()));
+    let FieldRead::Head(head) = field_head_at(archive, place.position.at)? else {
+        return Ok(place.no_record_here(archive));
     };
     let stored = head.data();
-    let after = place.after_a_head(stored.offset, place.inside);
     if stored.end() > archive.length() {
-        return Ok(Read::OnlyStructure(after.unreadable()));
+        return Ok(behind_a_field_cut_short(archive, place));
     }
-    let (taken_in, after) = after.taken_in_by_a_comment(stored, archive)?;
-    let next = if taken_in.is_some() {
-        after.unreadable()
-    } else {
-        Place {
-            at: stored.end(),
-            ..after
+    let encrypted = head.is_encrypted();
+    let bytes = Bytes::beginning_at(stored.offset, place.comments_handed_on_up_to);
+    let is_opened_as_an_archive = !encrypted
+        && bytes == Bytes::ReadHere
+        && stored.length >= MAGIC_BYTES
+        && matches!(
+            magic_at(archive, stored.offset)?,
+            Some(ARCHIVE | alz::ARCHIVE)
+        );
+    let next = Place {
+        comments_handed_on_up_to: place.comments_handed_on_up_to.max(stored.end()),
+        ..if is_opened_as_an_archive {
+            place.to(Position::behind_a_record(stored.offset, stored))
+        } else {
+            behind_a_field(place, stored.offset, stored.end())
         }
     };
-    let (bytes, next) = next.behind_bytes_of_its_own(stored, archive)?;
     Ok(stated(
         Stated::Comment {
             stored,
-            encrypted: head.is_encrypted(),
+            encrypted,
             of,
             bytes,
         },
@@ -343,58 +274,56 @@ fn comment(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, Input
     ))
 }
 
-fn field(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, InputError> {
-    let at = place.at;
-    let Some(magic) = magic_at(archive, at)? else {
-        return Ok(Read::OnlyStructure(place.unreadable()));
+fn behind_a_field(place: Place, read_up_to: u64, ends_at: u64) -> Place {
+    let nothing_handed_on = ObjectWindow {
+        offset: ends_at,
+        length: 0,
     };
-    match magic {
-        END => {
-            let behind = place.after_a_head(at.saturating_add(MAGIC_BYTES), Inside::TheRecords);
-            return Ok(Read::OnlyStructure(behind));
+    place.to(Position::behind_a_record(read_up_to, nothing_handed_on))
+}
+
+fn behind_a_field_cut_short(archive: &Object<'_>, place: Place) -> Read {
+    let behind_its_mark = place.position.at.saturating_add(MAGIC_BYTES);
+    Read::OnlyStructure(place.to(Position::no_record_from(archive, behind_its_mark)))
+}
+
+fn field(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, InputError> {
+    let at = place.position.at;
+    match magic_at(archive, at)? {
+        Some(END) => {
+            let fields_end = at.saturating_add(MAGIC_BYTES);
+            return Ok(Read::OnlyStructure(
+                place.behind_a_head(fields_end, Inside::TheRecords),
+            ));
         }
-        COMMENT => return comment(archive, place, of),
-        FILE | BLOCK => {
-            return Ok(Read::OnlyStructure(Place {
-                inside: Inside::TheRecords,
-                ..place
-            }));
+        Some(COMMENT) => return comment(archive, place, of),
+        Some(FILE | BLOCK) => {
+            return record_of_an_archive(archive, place.inside(Inside::TheRecords));
         }
-        _ => {}
+        None
+        | Some(
+            ARCHIVE
+            | alz::ARCHIVE
+            | alz::MEMBER
+            | alz::CENTRAL_PART
+            | alz::END
+            | alz::END_OF_A_VOLUME,
+        ) => return Ok(place.no_record_here(archive)),
+        Some(_) => {}
     }
     let FieldRead::Head(head) = field_head_at(archive, at)? else {
-        return Ok(Read::OnlyStructure(place.unreadable_past_its_magic()));
+        return Ok(place.no_record_here(archive));
     };
-    let after = Place {
-        solid: place.solid || (magic == SOLID && of == Holder::TheArchive),
-        ..place.after_a_head(head.data_at, place.inside)
+    let place = Place {
+        solid: place.solid || (head.magic == SOLID && of == Holder::TheArchive),
+        ..place
     };
     let ends_at = end_of_the_field(archive, head)?;
     if ends_at > archive.length() {
-        return Ok(Read::OnlyStructure(after.unreadable()));
+        return Ok(behind_a_field_cut_short(archive, place));
     }
-    let data = ObjectWindow {
-        offset: head.data_at,
-        length: ends_at.saturating_sub(head.data_at),
-    };
-    let (taken_in, after) = after.taken_in_by_a_field(data, archive)?;
-    if let Some(taken_in) = taken_in {
-        return Ok(stated(
-            unreadable_from(at, taken_in.at),
-            Place {
-                at: taken_in.at,
-                ..after
-            },
-        ));
-    }
-    let next = Place {
-        at: ends_at,
-        ..after
-    };
-    Ok(match (magic, of) {
-        (SOLID, Holder::TheArchive) if data.length > 0 => {
-            stated(unreadable_from(at, ends_at), next)
-        }
+    let next = behind_a_field(place, head.data_at, ends_at);
+    Ok(match (head.magic, of) {
         (SPLIT, Holder::TheArchive) if joins_another_volume(archive, head)? => {
             stated(Stated::SeveralVolumes, next)
         }
@@ -403,14 +332,14 @@ fn field(archive: &Object<'_>, place: Place, of: Holder) -> Result<Read, InputEr
             SOLID | SPLIT | ENCRYPTION | FILE_NAME | WINDOWS_INFORMATION | UNIX_INFORMATION | DUMMY,
             Holder::TheArchive | Holder::AFile,
         ) => Read::OnlyStructure(next),
-        (_, Holder::TheArchive | Holder::AFile) => stated(unreadable_from(at, ends_at), next),
-    })
-}
-
-fn unreadable_from(at: u64, up_to: u64) -> Stated {
-    Stated::Unreadable(ObjectWindow {
-        offset: at,
-        length: up_to.saturating_sub(at),
+        (_, Holder::TheArchive | Holder::AFile) => {
+            let unknown = ObjectWindow {
+                offset: at,
+                length: ends_at.saturating_sub(at),
+            };
+            let next = behind_a_field(place, at, ends_at);
+            stated(Stated::Unreadable(unknown), next)
+        }
     })
 }
 
@@ -477,67 +406,4 @@ fn goes_on_at(archive: &Object<'_>, at: u64) -> Result<bool, InputError> {
                 | DUMMY
         )
     }))
-}
-
-fn found_behind_unreadable_bytes(
-    archive: &Object<'_>,
-    place: Place,
-) -> Result<Option<Step>, InputError> {
-    if place.last_head_ended_at > archive.length() {
-        return Ok(None);
-    }
-    if place.beyond_the_end {
-        return found_beyond_the_end(archive, place);
-    }
-    let next = match next_record_from(archive, place.last_head_ended_at)? {
-        Some(record) => place.at_a_found(record),
-        None => Place {
-            at: archive.length(),
-            last_head_ended_at: u64::MAX,
-            ..place
-        },
-    };
-    let unreadable = left_from(archive, place.at);
-    Ok(Some(Step {
-        stated: unreadable_from(place.at, next.at.min(unreadable.end())),
-        next,
-    }))
-}
-
-fn found_beyond_the_end(archive: &Object<'_>, place: Place) -> Result<Option<Step>, InputError> {
-    let Some(found) = next_record_of_either_kind_from(archive, place.last_head_ended_at)? else {
-        return Ok(None);
-    };
-    let past_the_mark = found.at.saturating_add(MAGIC_BYTES);
-    if is_of_an_alz(found) {
-        return Ok(Some(unreadable_mark(
-            found,
-            place.beyond_the_end_from(past_the_mark),
-        )));
-    }
-    let at_the_mark = Place {
-        beyond_the_end: false,
-        ..place.at_a_found(found)
-    };
-    let read = match at_the_mark.inside {
-        Inside::AnArchive => archive_head(archive, at_the_mark)?,
-        Inside::TheRecords
-        | Inside::TheArchivesFields
-        | Inside::AFilesFields
-        | Inside::UnreadableBytes => record(archive, at_the_mark)?,
-    };
-    match read {
-        Read::Stated(step) => Ok(Some(step)),
-        Read::OnlyStructure(next) if next.inside == Inside::UnreadableBytes => Ok(Some(
-            unreadable_mark(found, place.beyond_the_end_from(past_the_mark)),
-        )),
-        Read::OnlyStructure(next) => step_at(archive, next),
-    }
-}
-
-fn unreadable_mark(found: FoundMark, next: Place) -> Step {
-    Step {
-        stated: unreadable_from(found.at, found.at.saturating_add(MAGIC_BYTES)),
-        next,
-    }
 }

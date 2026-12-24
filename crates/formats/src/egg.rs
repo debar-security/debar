@@ -6,7 +6,6 @@ mod decoder_calls;
 mod files;
 mod listed_files;
 mod lzma_block;
-mod record_search;
 pub(crate) mod records;
 mod solid_files;
 mod texts;

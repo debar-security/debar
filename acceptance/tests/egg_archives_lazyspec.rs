@@ -448,7 +448,9 @@ fn the_files_of_a_solid_egg_are_scanned() {
         ]
         .concat()
     };
+    let of_no_bytes = Entry::of("a", Vec::new());
     let alone = solid(&[without_its_block.bytes()]);
+    let before_one_of_no_bytes = solid(&[without_its_block.bytes(), of_no_bytes.bytes()]);
     let behind_another = solid(&[with_its_block.bytes(), without_its_block.bytes()]);
     let before_another_archive = [
         alone.clone(),
@@ -457,6 +459,7 @@ fn the_files_of_a_solid_egg_are_scanned() {
     .concat();
     for (archive, found, how) in [
         (&alone, [].as_slice(), "alone"),
+        (&before_one_of_no_bytes, &[], "before a file of no bytes"),
         (&behind_another, &[SECOND], "behind a file with its bytes"),
         (&before_another_archive, &[SECOND], "before another archive"),
     ] {
@@ -469,13 +472,34 @@ fn the_files_of_a_solid_egg_are_scanned() {
             );
         }
     }
-    let of_no_bytes = Entry::of("a", Vec::new());
     let seen = fixture.seen(&solid(&[
         of_no_bytes.bytes(),
         with_its_block.bytes(),
         of_no_bytes.bytes(),
     ]));
     assert!(seen.limits().is_empty(), "{REQUIREMENT}: files of no bytes");
+
+    let behind_one_without_its_bytes = [alone, solid_egg_archive(&files, &blocks)].concat();
+    let seen = fixture.seen(&behind_one_without_its_bytes);
+    assert_eq!(
+        seen.members(),
+        hashes(&[&first, &second, &last]),
+        "{REQUIREMENT}: behind one without its bytes"
+    );
+
+    let behind_two_others = [
+        solid(&[of_no_bytes.bytes()]),
+        egg_archive(&[Entry::deflated("third", &last)]),
+        solid_egg_archive(&files, &blocks),
+    ]
+    .concat();
+    let seen = fixture.seen(&behind_two_others);
+    assert_eq!(
+        seen.members(),
+        hashes(&[&last, &first, &second, &last]),
+        "{REQUIREMENT}: behind two others"
+    );
+    assert!(seen.limits().is_empty(), "{REQUIREMENT}: behind two others");
 }
 
 #[test]
@@ -517,9 +541,25 @@ fn a_field_of_an_egg_that_takes_in_a_record_is_named() {
         );
     }
 
+    let archive = egg_archive(&[good.clone(), last.clone()]);
+    let [its_name, ..] = FIELDS_OF_A_FILE;
+    let end = head().len() + good.bytes().len();
+    for end in [end, archive.len() - END_MARK.len()] {
+        let seen = fixture.seen(&with_the_first_field_ending_at(&archive, its_name, end));
+        assert_eq!(
+            seen.found(),
+            [FIRST, SECOND],
+            "{REQUIREMENT}: its own block"
+        );
+        assert_eq!(
+            seen.limits(),
+            ["damaged-structure"],
+            "{REQUIREMENT}: its own block"
+        );
+    }
+
     let without_bytes = Entry::of("a", Vec::new()).commented(b"BESIDEBODY of a file");
     let archive = egg_archive(&[without_bytes]);
-    let [its_name, ..] = FIELDS_OF_A_FILE;
     let end = archive.len() - 2 * END_MARK.len();
     let seen = fixture.seen(&with_the_first_field_ending_at(&archive, its_name, end));
     assert_eq!(
@@ -528,23 +568,61 @@ fn a_field_of_an_egg_that_takes_in_a_record_is_named() {
         "{REQUIREMENT}: a comment"
     );
     assert_eq!(seen.found(), [BESIDE], "{REQUIREMENT}: a comment");
+}
 
-    let solid = [
-        head_of_a_solid_archive(b"no data"),
+#[test]
+fn four_bytes_of_a_record_nobody_read_are_named() {
+    const REQUIREMENT: &str = "A Damaged EGG Is Never Clean";
+    let fixture = Fixture::new("egg-holding-marks", "");
+    let good = Entry::deflated("first.txt", &first());
+    let last = Entry::deflated("second.txt", &second());
+    for (holds, limits) in [
+        (b"a few words".as_slice(), [].as_slice()),
+        (b"a mark, \xe3\x90\x85\x0a", &["damaged-structure"]),
+        (b"a mark, \x72\x36\xc6\x04", &["damaged-structure"]),
+        (b"a mark, BLZ\x01", &["damaged-structure"]),
+    ] {
+        let in_the_head = [
+            head_of_a_solid_archive(holds),
+            good.bytes(),
+            END_MARK.to_vec(),
+        ]
+        .concat();
+        let in_a_comment = egg_archive(&[good.clone().commented(holds)]);
+        let in_a_name = egg_archive(&[good.clone().named_at_length(holds)]);
+        for (archive, how) in [
+            (in_the_head, "a solid field"),
+            (in_a_comment, "a comment"),
+            (in_a_name, "a name"),
+        ] {
+            let seen = fixture.seen(&archive);
+            assert_eq!(seen.found(), [FIRST], "{REQUIREMENT}: {how}");
+            assert_eq!(seen.limits(), limits, "{REQUIREMENT}: {how}");
+        }
+    }
+
+    let an_egg = egg_archive(std::slice::from_ref(&last));
+    let encrypted = [
+        head(),
         good.bytes(),
+        encrypted_comment(&an_egg),
         END_MARK.to_vec(),
     ]
     .concat();
-    let seen = fixture.seen(&solid);
+    assert_eq!(
+        fixture.seen(&encrypted).limits(),
+        ["encrypted", "damaged-structure"],
+        "{REQUIREMENT}: marks in an encrypted comment"
+    );
+    let seen = fixture.seen(&egg_archive(&[good.commented(&an_egg)]));
     assert_eq!(
         seen.found(),
-        [FIRST],
-        "{REQUIREMENT}: a solid field with data"
+        [FIRST, SECOND],
+        "{REQUIREMENT}: an EGG in a comment"
     );
-    assert_eq!(
-        seen.limits(),
-        ["damaged-structure"],
-        "{REQUIREMENT}: a solid field with data"
+    assert!(
+        seen.limits().is_empty(),
+        "{REQUIREMENT}: an EGG in a comment"
     );
 }
 
@@ -717,7 +795,8 @@ fn an_egg_changed_in_one_byte_is_never_clean() {
     const REQUIREMENT: &str = "A Damaged EGG Is Never Clean";
     let fixture = Fixture::new("egg-one-byte", "");
     let good = Entry::deflated("first.txt", &first());
-    let of_two = [
+    let of_three = [
+        egg_archive(&[Entry::of("a", Vec::new())]),
         egg_archive(&[Entry::deflated("a", &unremarkable(60))]),
         egg_archive(std::slice::from_ref(&good)),
     ]
@@ -729,7 +808,7 @@ fn an_egg_changed_in_one_byte_is_never_clean() {
         END_MARK.to_vec(),
     ]
     .concat();
-    for (archive, how) in [(&of_two, "two archives"), (&solid, "a solid archive")] {
+    for (archive, how) in [(&of_three, "three archives"), (&solid, "a solid archive")] {
         for at in HEADER_BYTES_RECOGNISED_AS_AN_EGG..archive.len() {
             for damaged in each_change(archive, at) {
                 assert_ne!(
@@ -1029,7 +1108,7 @@ fn an_archive(numbers: &mut Numbers) -> Vec<u8> {
 fn damaged_egg_archives_hold_what_the_reference_scanner_reads_in_them() {
     const REQUIREMENT: &str = "A Damaged EGG Is Never Clean";
     const READ_ALIKE_BY_THE_REFERENCE_SCANNER: &str =
-        "8447ef1080180b29bc58417e68a5216f53824946fe6ea3b27dc750c9d8659848";
+        "b5ca850ca17aa418c4302ae8e728eff78dfceffb6e456e7aacf92bdd82b71b65";
     let fixture = Fixture::new("egg-damaged-many", WHERE_EACH_FILE_WAS_COUNTED);
     let mut numbers = Numbers::from_the_start();
     let mut read = ReadInAll::nothing_yet();

@@ -27,7 +27,10 @@ const UNITS_FOR_THE_ZEROS_IN_BZIP2: usize = ZEROS / 2;
 const UNITS_FOR_THE_ZEROS_IN_LZMA: usize = ZEROS * 5;
 const UNITS_FOR_A_BYTE_THROUGH_LZMA: usize = 13;
 const RUNS: usize = 500;
-const UNITS_FOR_A_RUN_NOT_HANDED_ON: usize = 2_000;
+const UNITS_FOR_A_RUN_NOT_HANDED_ON: usize = 1_900;
+const BYTES_SEARCHED_FOR_A_UNIT: usize = 3;
+const UNITS_FOR_A_MARK_FOUND: usize = 80;
+const MARKS: usize = 2_000;
 const EGG_DEFLATE: u8 = 1;
 const EGG_BZIP2: u8 = 2;
 const EGG_LZMA: u8 = 4;
@@ -165,4 +168,27 @@ fn the_runs_of_a_solid_egg_are_paid_for() {
     let archive = [egg_archive::head_of_a_solid_archive(&[]), runs].concat();
     let units = RUNS * UNITS_FOR_A_RUN_NOT_HANDED_ON;
     decoding_is_paid_for(&EGG_ARCHIVES, &archive, units, "runs");
+}
+
+fn what_no_record_reads_is_paid_for(
+    by: &dyn FormatModule,
+    archive: &[u8],
+    mark: &[u8],
+    named: &str,
+) {
+    let of_zeros = [archive, &vec![0; ZEROS]].concat();
+    decoding_is_paid_for(by, &of_zeros, ZEROS / BYTES_SEARCHED_FOR_A_UNIT, named);
+    let of_marks = [archive, &mark.repeat(MARKS)].concat();
+    decoding_is_paid_for(by, &of_marks, MARKS * UNITS_FOR_A_MARK_FOUND, named);
+}
+
+#[test]
+fn what_no_record_of_an_archive_reads_is_paid_for_by_the_byte_and_by_the_mark() {
+    let without_its_block = egg_archive::Entry::of("a", Vec::new()).declaring(9);
+    let an_egg = egg_archive::egg_archive(&[without_its_block]);
+    what_no_record_reads_is_paid_for(&EGG_ARCHIVES, &an_egg, b"\x07\x33\x46\x07", "EGG");
+    let without_its_bytes =
+        alz_archive::Entry::packed_as("a", ALZ_DEFLATE, b"", Vec::new()).declaring(9);
+    let an_alz = alz_archive::alz_archive(&[without_its_bytes]);
+    what_no_record_reads_is_paid_for(&ALZ_ARCHIVES, &an_alz, b"BLZ\x01", "ALZ");
 }

@@ -1,17 +1,16 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::alz::member_search::{next_mark_from, next_member_from};
 use crate::alz::records::{
     ARCHIVE, ARCHIVE_HEADER_BYTES, CENTRAL_PART, CENTRAL_PART_BYTES, END, END_OF_A_VOLUME, MEMBER,
     Member, SIGNATURE_BYTES, member_at, signature_at,
 };
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::unread_bytes::{Ahead, Position};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
-    at: u64,
-    inside: Inside,
+    position: Position,
     reference: Reference,
     a_member_was_cut_short: bool,
 }
@@ -20,13 +19,6 @@ pub struct Place {
 pub enum Bytes {
     ReadHere,
     InsideAMemberCutShort,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Inside {
-    TheRecords,
-    UnreadableBytes { search_from: u64 },
-    TheBytesAfterTheEnd,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,7 +34,6 @@ pub enum Stated {
         reference: Reference,
         bytes: Bytes,
     },
-    NoEnd,
     Unreadable(ObjectWindow),
 }
 
@@ -53,26 +44,19 @@ pub struct Step {
 
 impl Place {
     pub const THE_START: Self = Self {
-        at: ARCHIVE_HEADER_BYTES,
-        inside: Inside::TheRecords,
+        position: Position::behind_a_record_read_up_to(ARCHIVE_HEADER_BYTES),
         reference: Reference::StillReads,
         a_member_was_cut_short: false,
     };
 
-    const fn after_the_end_at(self, at: u64) -> Self {
-        Self {
-            at,
-            inside: Inside::TheBytesAfterTheEnd,
-            reference: Reference::HasStopped,
-            ..self
-        }
+    const fn to(self, position: Position) -> Self {
+        Self { position, ..self }
     }
 
-    const fn unreadable_searched_from(self, search_from: u64) -> Self {
+    const fn past_the_reference_to(self, position: Position) -> Self {
         Self {
-            inside: Inside::UnreadableBytes { search_from },
             reference: Reference::HasStopped,
-            ..self
+            ..self.to(position)
         }
     }
 }
@@ -80,116 +64,91 @@ impl Place {
 pub fn step_at(archive: &Object<'_>, from: Place) -> Result<Option<Step>, InputError> {
     let mut place = from;
     loop {
-        let search_from = match place.inside {
-            Inside::TheRecords => {
-                match record(archive, place)? {
-                    Read::Stated(step) => return Ok(Some(step)),
-                    Read::OnlyStructure(next) => place = next,
-                }
-                continue;
-            }
-            Inside::UnreadableBytes { search_from } => search_from,
-            Inside::TheBytesAfterTheEnd => match behind_the_end(archive, place)? {
-                Behind::Records(next) => {
+        let (stated, next) = match place.position.ahead(archive)? {
+            Ahead::ARecord(position) => match record(archive, place.to(position))? {
+                Read::Member(step) => return Ok(Some(step)),
+                Read::OnlyStructure(next) => {
                     place = next;
                     continue;
                 }
-                Behind::AnUnreadableMark(step) => return Ok(Some(step)),
-                Behind::Nothing => return Ok(None),
             },
+            Ahead::AnUnreadMark { unread, .. }
+                if place.position.is_known_by_the_record_before() =>
+            {
+                let past_it = Position::behind_a_record_read_up_to(place.position.at);
+                (Stated::Unreadable(unread), place.to(past_it))
+            }
+            Ahead::AnUnreadMark {
+                found,
+                after_the_end: true,
+                ..
+            } if found.mark == ARCHIVE => {
+                let behind_its_head = found.at.saturating_add(ARCHIVE_HEADER_BYTES);
+                place = place.to(Position::behind_a_record_read_up_to(behind_its_head));
+                continue;
+            }
+            Ahead::AnUnreadMark { found, unread, .. } => (
+                Stated::Unreadable(unread),
+                place.to(Position::at_a_mark(found)),
+            ),
+            Ahead::NoRecord { unread, next } => (Stated::Unreadable(unread), place.to(next)),
+            Ahead::Nothing => return Ok(None),
         };
-        let found = next_member_from(archive, search_from)?;
-        let goes_on_at = found.unwrap_or_else(|| archive.length());
-        return Ok(Some(Step {
-            stated: Stated::Unreadable(ObjectWindow {
-                offset: place.at,
-                length: goes_on_at.saturating_sub(place.at),
-            }),
-            next: Place {
-                at: goes_on_at,
-                inside: if found.is_some() {
-                    Inside::TheRecords
-                } else {
-                    Inside::TheBytesAfterTheEnd
-                },
-                ..place
-            },
-        }));
+        return Ok(Some(Step { stated, next }));
     }
 }
 
-enum Behind {
-    Records(Place),
-    AnUnreadableMark(Step),
-    Nothing,
-}
-
-fn behind_the_end(archive: &Object<'_>, place: Place) -> Result<Behind, InputError> {
-    let Some(mark) = next_mark_from(archive, place.at)? else {
-        return Ok(Behind::Nothing);
-    };
-    let records_at = match mark.mark {
-        MEMBER => Some(mark.at),
-        ARCHIVE => Some(mark.at.saturating_add(ARCHIVE_HEADER_BYTES)),
-        _ => None,
-    };
-    if let Some(at) = records_at
-        && a_record_is_readable_at(archive, at)?
-    {
-        return Ok(Behind::Records(Place {
-            at,
-            inside: Inside::TheRecords,
-            ..place
-        }));
+pub fn next_member_of_the_reference(
+    archive: &Object<'_>,
+    from: Place,
+) -> Result<Option<(Member, Place)>, InputError> {
+    let mut place = from;
+    while place.reference == Reference::StillReads {
+        match record(archive, place)? {
+            Read::Member(Step {
+                stated: Stated::Member { member, .. },
+                next,
+            }) => return Ok(Some((member, next))),
+            Read::Member(_) => break,
+            Read::OnlyStructure(next) => place = next,
+        }
     }
-    Ok(Behind::AnUnreadableMark(Step {
-        stated: Stated::Unreadable(ObjectWindow {
-            offset: mark.at,
-            length: SIGNATURE_BYTES,
-        }),
-        next: place.after_the_end_at(mark.at.saturating_add(SIGNATURE_BYTES)),
-    }))
-}
-
-fn a_record_is_readable_at(archive: &Object<'_>, at: u64) -> Result<bool, InputError> {
-    Ok(match signature_at(archive, at)? {
-        Some(MEMBER) => member_at(archive, at)?.is_some(),
-        Some(CENTRAL_PART | END | END_OF_A_VOLUME) => true,
-        Some(_) | None => false,
-    })
+    Ok(None)
 }
 
 enum Read {
-    Stated(Step),
+    Member(Step),
     OnlyStructure(Place),
 }
 
 fn record(archive: &Object<'_>, place: Place) -> Result<Read, InputError> {
-    let at = place.at;
-    let after = at.saturating_add(SIGNATURE_BYTES);
-    let Some(signature) = signature_at(archive, at)? else {
-        return Ok(Read::Stated(Step {
-            stated: Stated::NoEnd,
-            next: place.after_the_end_at(at),
-        }));
-    };
-    Ok(match signature {
-        MEMBER => match member_at(archive, at)? {
-            Some(member) => Read::Stated(after_a_member(archive, place, member)),
-            None => Read::OnlyStructure(place.unreadable_searched_from(after)),
-        },
-        CENTRAL_PART => Read::OnlyStructure(Place {
-            at: after
+    let position = place.position;
+    let behind_its_mark = position.at.saturating_add(SIGNATURE_BYTES);
+    let next = match signature_at(archive, position.at)? {
+        Some(MEMBER) => {
+            if let Some(member) = member_at(archive, position.at)? {
+                return Ok(Read::Member(behind_a_member(archive, place, member)));
+            }
+            place.past_the_reference_to(position.no_record_here(archive))
+        }
+        Some(CENTRAL_PART) if position.is_known_by_the_record_before() => {
+            let ends_at = behind_its_mark
                 .saturating_add(CENTRAL_PART_BYTES)
-                .min(archive.length()),
-            ..place
-        }),
-        END | END_OF_A_VOLUME => Read::OnlyStructure(place.after_the_end_at(after)),
-        _ => Read::OnlyStructure(place.unreadable_searched_from(after)),
-    })
+                .min(archive.length());
+            place.to(Position::behind_a_record(
+                behind_its_mark,
+                nothing_handed_on(ends_at),
+            ))
+        }
+        Some(END | END_OF_A_VOLUME) if position.is_known_by_the_record_before() => {
+            place.past_the_reference_to(Position::after_the_end(archive, behind_its_mark))
+        }
+        _ => place.past_the_reference_to(position.no_record_here(archive)),
+    };
+    Ok(Read::OnlyStructure(next))
 }
 
-fn after_a_member(archive: &Object<'_>, place: Place, member: Member) -> Step {
+fn behind_a_member(archive: &Object<'_>, place: Place, member: Member) -> Step {
     let is_cut_short = member.is_cut_short_in(archive);
     let stated = Stated::Member {
         member,
@@ -201,17 +160,23 @@ fn after_a_member(archive: &Object<'_>, place: Place, member: Member) -> Step {
         },
     };
     let next = if is_cut_short {
+        let behind_its_mark = place.position.at.saturating_add(SIGNATURE_BYTES);
         Place {
-            at: member.data_at,
             a_member_was_cut_short: true,
-            ..place
+            ..place.past_the_reference_to(Position::no_record_from(archive, behind_its_mark))
         }
-        .unreadable_searched_from(place.at.saturating_add(SIGNATURE_BYTES))
     } else {
-        Place {
-            at: member.data_in(archive).end(),
-            ..place
-        }
+        place.to(Position::behind_a_record(
+            member.name.offset,
+            member.data_in(archive),
+        ))
     };
     Step { stated, next }
+}
+
+const fn nothing_handed_on(at: u64) -> ObjectWindow {
+    ObjectWindow {
+        offset: at,
+        length: 0,
+    }
 }

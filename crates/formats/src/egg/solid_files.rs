@@ -11,7 +11,7 @@ use crate::object::Object;
 pub struct SolidFiles {
     pub run: DecodedRun,
     pub kept: Rc<dyn ObjectBytes>,
-    pub files_at: stated::Place,
+    pub files_at: Option<stated::Place>,
     pub blocks_start_at: u64,
     pub at: u64,
 }
@@ -30,20 +30,26 @@ pub enum Sliced {
 
 impl SolidFiles {
     pub fn next(&mut self, archive: &Object<'_>) -> Result<Sliced, InputError> {
-        while self.files_at.at < self.blocks_start_at {
-            let Some(step) = stated::step_at(archive, self.files_at)? else {
+        while let Some(place) = self.files_at.take() {
+            let Some(step) = stated::step_at(archive, place)? else {
                 break;
             };
-            self.files_at = step.next;
-            if let Stated::File(head) = step.stated
-                && head.length > 0
-            {
-                return Ok(self
-                    .slice_of(head.length)
-                    .map_or(Sliced::LacksBytes, Sliced::File));
+            match step.stated {
+                Stated::Block { block, .. } if block.data_at >= self.blocks_start_at => break,
+                Stated::File(head) if head.length > 0 => {
+                    let sliced = self.slice_of(head.length);
+                    self.files_at = sliced.is_some().then_some(step.next);
+                    return Ok(sliced.map_or(Sliced::LacksBytes, Sliced::File));
+                }
+                Stated::File(_)
+                | Stated::Block { .. }
+                | Stated::Comment { .. }
+                | Stated::TheFileIsEncrypted
+                | Stated::SeveralVolumes
+                | Stated::TheEnd
+                | Stated::Unreadable(_) => self.files_at = Some(step.next),
             }
         }
-        self.files_at.at = self.blocks_start_at;
         let left = self.kept.length().saturating_sub(self.at);
         if left > 0 {
             return Ok(self
@@ -58,10 +64,7 @@ impl SolidFiles {
             offset: self.at,
             length,
         };
-        let Some(kept) = KeptWindow::of(&self.kept, window.offset, length) else {
-            self.files_at.at = self.blocks_start_at;
-            return None;
-        };
+        let kept = KeptWindow::of(&self.kept, window.offset, length)?;
         self.at = window.end();
         Some(SolidFile {
             kept: Rc::new(kept),

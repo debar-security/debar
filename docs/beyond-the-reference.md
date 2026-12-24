@@ -247,7 +247,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## What the reference scanner goes past in an EGG archive is scanned
 
-- **Debar reports**: the detections in the files of an EGG archive that the reference scanner loses: the files of a solid archive, a file with a block compressed by LZMA, the files behind a record it does not know or a header it cannot read, what follows the end mark, and the comments in the archive's head or of a file. Each is extra content (`specs/extra-content.lazyspec.md`). A file is handed on only when every block of it gives the size and CRC-32 it lists; one that does not is named.
+- **Debar reports**: the detections in the files of an EGG archive that the reference scanner loses: the files of a solid archive, a file with a block compressed by LZMA, the files behind a record it does not know or a header it cannot read, the records that a wrong size takes into a field, what follows the end mark, and the comments in the archive's head or of a file. Each is extra content (`specs/extra-content.lazyspec.md`). A file is handed on only when every block of it gives the size and CRC-32 it lists; one that does not is named.
 - **The reference scanner reports**: nothing in those files, and only what the archive's own bytes match in those comments.
 - **Settings that matter**: EGG archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/egg-archives.lazyspec.md`, "An EGG's Files Are Scanned As Objects Of Their Own", "The Files Of A Solid EGG Are Scanned" and "What An EGG Holds Beside Its Files' Own Bytes Is Scanned".

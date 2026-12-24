@@ -39,7 +39,6 @@ pub struct Files<'o> {
     position: u64,
     format: Option<FormatFiles>,
     stated: Option<StatedFile>,
-    solid_files_at: Option<stated::Place>,
     solid: Option<SolidFiles>,
     owed_for_the_run: Option<ContentOwed>,
     tested: Option<Tested>,
@@ -71,7 +70,6 @@ impl<'o> Files<'o> {
             position: 0,
             format: Some(FormatFiles::from_the_start()),
             stated: None,
-            solid_files_at: None,
             solid: None,
             owed_for_the_run: None,
             tested: None,
@@ -97,7 +95,7 @@ impl<'o> PartSource<'o> for Files<'o> {
                 return Ok(Some(output));
             }
             if let Some(tested) = self.tested.take() {
-                if let Some(part) = self.after_the_test(tested, context)? {
+                if let Some(part) = self.after_the_test(&tested, context)? {
                     self.awaiting_the_references_part = true;
                     return Ok(Some(part));
                 }
@@ -231,7 +229,7 @@ impl<'o> Files<'o> {
             return Ok(true);
         };
         let stated = if same { self.stated.take() } else { None };
-        self.test(Tested { file, stated }, context)?;
+        self.test(&Tested { file, stated }, context)?;
         Ok(true)
     }
 
@@ -245,11 +243,8 @@ impl<'o> Files<'o> {
     fn beside_the_files(&mut self, beside: Beside, context: &mut ModuleContext) {
         match beside {
             Beside::SeveralVolumes => context.reached_beyond_the_reference(Limit::MissingVolume),
-            Beside::SolidFilesWithoutTheirBytes => {
-                self.solid_files_at = None;
-                context.reached_beyond_the_reference(Limit::DamagedStructure);
-            }
-            Beside::Unreadable
+            Beside::SolidFilesWithoutTheirBytes
+            | Beside::Unreadable
             | Beside::Comment {
                 bytes: Bytes::InsideAnUnreadableRecord,
                 ..
@@ -270,8 +265,8 @@ impl<'o> Files<'o> {
         }
     }
 
-    fn test(&mut self, tested: Tested, context: &mut ModuleContext) -> Result<(), ModuleError> {
-        let Tested { file, stated } = tested;
+    fn test(&mut self, tested: &Tested, context: &mut ModuleContext) -> Result<(), ModuleError> {
+        let Tested { file, stated } = *tested;
         let Some(name) = file.file.name else {
             self.reference_at = None;
             self.is_read_again(stated, context);
@@ -300,16 +295,16 @@ impl<'o> Files<'o> {
                 decryptable: false,
             }));
         }
-        self.tested = Some(tested);
+        self.tested = Some(*tested);
         Ok(())
     }
 
     fn after_the_test(
         &mut self,
-        tested: Tested,
+        tested: &Tested,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let Tested { file, stated } = tested;
+        let Tested { file, stated } = *tested;
         if context.files_left() == Some(0) {
             context.reached(Limit::MostFiles);
             self.nothing_more_is_read();
@@ -454,8 +449,8 @@ impl<'o> Files<'o> {
         owed: ContentOwed,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        if stated.in_a_solid_archive {
-            return self.file_in_a_solid_archive(stated, owed, context);
+        if let Some(files_at) = stated.solid_files_at {
+            return self.file_in_a_solid_archive(stated, files_at, owed, context);
         }
         let length = stated.head.map(|head| head.length);
         let length_holds = length.is_none_or(|length| length == stated.blocks.unpacked);
@@ -551,20 +546,14 @@ impl<'o> Files<'o> {
     fn file_in_a_solid_archive(
         &mut self,
         stated: StatedFile,
+        files_at: stated::Place,
         owed: ContentOwed,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let files_at =
-            *self
-                .solid_files_at
-                .get_or_insert(stated::Place::at_the_file_of_a_solid_archive(
-                    stated.starts_at,
-                ));
         if stated.blocks.count == 0 {
             holds_no_bytes(owed);
             return Ok(());
         }
-        self.solid_files_at = None;
         if is_larger_than_any_file(stated.blocks.unpacked, context) {
             context
                 .left_out_where_found(FoundBy::DebarAlone, Limit::LargestFile)
@@ -616,8 +605,8 @@ impl<'o> Files<'o> {
         self.solid = Some(SolidFiles {
             run,
             kept: assembled.kept,
-            files_at,
-            blocks_start_at: stated.blocks_at.at,
+            files_at: Some(files_at),
+            blocks_start_at: stated.first_block_starts_at,
             at: 0,
         });
         Ok(())

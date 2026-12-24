@@ -435,13 +435,14 @@ fn a_damaged_alz_is_never_clean() {
         );
     }
 
-    let of_two = [
+    let of_three = [
+        alz_archive(&[Entry::directory("a")]),
         alz_archive(&[Entry::deflated("a", &unremarkable(60))]),
         alz_archive(std::slice::from_ref(&good)),
     ]
     .concat();
-    for at in HEADER_BYTES_RECOGNISED_AS_AN_ALZ..of_two.len() {
-        for damaged in each_change(&of_two, at) {
+    for at in HEADER_BYTES_RECOGNISED_AS_AN_ALZ..of_three.len() {
+        for damaged in each_change(&of_three, at) {
             assert_ne!(
                 fixture.verdict_of(&damaged),
                 "clean",
@@ -496,6 +497,23 @@ fn a_file_an_alz_name_takes_in_is_named() {
             seen.limits(),
             ["damaged-structure"],
             "{REQUIREMENT}: a name that takes in a file"
+        );
+    }
+    let in_the_central_part =
+        [head(), good.bytes(), b"CLZ\x01 BLZ\x01   CLZ\x02".to_vec()].concat();
+    assert_eq!(
+        fixture.seen(&in_the_central_part).limits(),
+        ["damaged-structure"],
+        "{REQUIREMENT}: a mark in the central part"
+    );
+    for mark in [b"EGGA", b"CLZ\x02", b"BLZ\x01", b"\x13\x0c\xb5\x02"] {
+        let named = good.clone().with_a_name_that_takes_in(mark);
+        let seen = fixture.seen(&alz_archive(&[named]));
+        assert_eq!(seen.found(), [FIRST], "{REQUIREMENT}: {mark:?}");
+        assert_eq!(
+            seen.limits(),
+            ["damaged-structure"],
+            "{REQUIREMENT}: a name that holds a mark"
         );
     }
 }
@@ -621,7 +639,7 @@ fn an_archive(numbers: &mut Numbers) -> Vec<u8> {
 fn damaged_alz_archives_hold_what_the_reference_scanner_reads_in_them() {
     const REQUIREMENT: &str = "A Damaged ALZ Is Never Clean";
     const READ_ALIKE_BY_THE_REFERENCE_SCANNER: &str =
-        "b49170ba243f9b4306a66c408630498aa1c974fd70a075ea42094c4242b2627b";
+        "fa2bdc47179d1e9ae73193121c359dd989e5dd17236877f2f0601bb863f26bd8";
     let fixture = Fixture::new("alz-damaged-many", WHERE_EACH_FILE_WAS_COUNTED);
     let mut numbers = Numbers::from_the_start();
     let mut read = ReadInAll::nothing_yet();

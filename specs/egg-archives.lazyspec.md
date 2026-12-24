@@ -46,8 +46,9 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 - The files before the damage are scanned, and those after it are when their blocks give the size and check they list.
 - What decodes of a damaged block is scanned as far as the scanner whose signatures Debar supports hands it on.
 - A block with more bytes than its stream is long and a name of more than 65,535 bytes leave the archive `incomplete`.
-- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`, solid archives included.
-- A field whose size takes in a file, a block or a comment names `damaged-structure`, and what it takes in is read. So does a solid field that holds data.
+- With one byte of any header changed, taken out or doubled, a detection in a file is still made or the archive is not `clean`, solid archives included, and also when up to two more EGG or ALZ archives stand behind it.
+- Every byte that is neither a file's data nor read as part of a record is searched for the four bytes that start a record of an EGG or of an ALZ: what fields, names and comments hold, what follows a record that cannot be read, and what stands behind the end mark. Where one is found, the archive names `damaged-structure`, and a record of an EGG is read there.
+- So a name, a comment or another field that holds such four bytes by chance names `damaged-structure`; a comment that is itself an EGG or an ALZ does not.
 - Records, fields and comments that each list more bytes than they hold are gone through in step with the size of the archive.
 - The files of damaged archives are those that the scanner whose signatures Debar supports finds in them.
 - A file that starts with the letters of an EGG and holds nothing else of one names nothing.
@@ -55,7 +56,7 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 ## What An EGG Holds Beside Its Files' Own Bytes Is Scanned
 
 - The comment of the archive, in its head or behind its files, and of each file is scanned.
-- Another EGG behind the end mark is opened too. An ALZ there, and the mark of an EGG that cannot be read there, name `damaged-structure`; other bytes there leave no finding.
+- Another EGG behind the end mark is opened too. An EGG that cannot be read there, and the four bytes that start any other record of an EGG or of an ALZ, name `damaged-structure`; other bytes there leave no finding.
 
 ## An EGG File A Limit Refuses Is Named
 

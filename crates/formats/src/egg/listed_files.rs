@@ -85,7 +85,8 @@ pub struct StatedFile {
     pub encrypted: bool,
     pub blocks_at: stated::Place,
     pub blocks: BlockTotals,
-    pub in_a_solid_archive: bool,
+    pub first_block_starts_at: u64,
+    pub solid_files_at: Option<stated::Place>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -104,6 +105,7 @@ pub enum Beside {
 pub struct FormatFiles {
     place: Option<stated::Place>,
     gathered: Option<StatedFile>,
+    solid_files_at: Option<stated::Place>,
     solid_files_await_their_bytes: bool,
 }
 
@@ -118,6 +120,7 @@ impl FormatFiles {
         Self {
             place: Some(stated::Place::THE_START),
             gathered: None,
+            solid_files_at: None,
             solid_files_await_their_bytes: false,
         }
     }
@@ -133,31 +136,33 @@ impl FormatFiles {
                     if let Some(file) = self.file_gathered() {
                         return Ok(file);
                     }
-                    if !step.next.solid
-                        && let Some(files) = self.solid_files_left_without_their_bytes()
-                    {
-                        return Ok(files);
-                    }
+                    self.solid_files_at = step
+                        .next
+                        .solid
+                        .then(|| self.solid_files_at.unwrap_or(place));
                     self.gathered = Some(StatedFile {
                         head: Some(head),
                         starts_at: head.record_at,
                         encrypted: false,
                         blocks_at: step.next,
                         blocks: BlockTotals::default(),
-                        in_a_solid_archive: step.next.solid,
+                        first_block_starts_at: 0,
+                        solid_files_at: self.solid_files_at,
                     });
                 }
                 Stated::Block { block, .. } => {
                     let file = self.gathered.get_or_insert(StatedFile {
                         head: None,
-                        starts_at: place.at,
+                        starts_at: block.data_at,
                         encrypted: false,
                         blocks_at: place,
                         blocks: BlockTotals::default(),
-                        in_a_solid_archive: place.solid,
+                        first_block_starts_at: block.data_at,
+                        solid_files_at: step.next.solid.then_some(place),
                     });
                     if file.blocks.count == 0 {
                         file.blocks_at = place;
+                        file.first_block_starts_at = block.data_at;
                     }
                     file.blocks.add(&block);
                 }
@@ -207,23 +212,22 @@ impl FormatFiles {
             }
             self.place = Some(step.next);
         }
-        Ok(self
-            .file_gathered()
-            .or_else(|| self.solid_files_left_without_their_bytes())
-            .unwrap_or(Found::Nothing))
+        Ok(self.file_gathered().unwrap_or(Found::Nothing))
     }
 
     fn file_gathered(&mut self) -> Option<Found> {
         let file = self.gathered.take()?;
-        if file.in_a_solid_archive {
-            self.solid_files_await_their_bytes = file.blocks.count == 0
-                && (self.solid_files_await_their_bytes
-                    || file.head.is_some_and(|head| head.length > 0));
+        if file.blocks.count > 0 {
+            self.solid_files_at = None;
+            self.solid_files_await_their_bytes = false;
+        } else if file.solid_files_at.is_some() {
+            self.solid_files_await_their_bytes |= file.head.is_some_and(|head| head.length > 0);
         }
         Some(Found::File(file))
     }
 
     fn solid_files_left_without_their_bytes(&mut self) -> Option<Found> {
+        self.solid_files_at = None;
         std::mem::take(&mut self.solid_files_await_their_bytes)
             .then_some(Found::Beside(Beside::SolidFilesWithoutTheirBytes))
     }
