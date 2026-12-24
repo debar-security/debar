@@ -242,6 +242,26 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 OLE2 documents account for themselves this way.
 
+### When a mail message is opened, and when it is read again
+
+This is the one place these rules are written. A change that opens more objects as mail, or reads more of one, changes this section in the same pull request.
+
+**What is opened as mail.** An object typed as mail, the first file or a part of another. A part handed on as mail although its bytes do not type as mail: one whose own headers, or the section around it, state that it is a message, and a decoded text that announces an encoded block.
+
+**What happens to an opened object**, in this order:
+
+1. It is not opened at all when it is extra content and a message with the same first content header, and the same bytes from there on, was opened before.
+2. `mail/walk.rs` plans the parts the supported format's scanner finds, and they are handed on. What each gave, line by line, is noted.
+3. `mail/generous_reader.rs` reads the object once more, forward, as widely as mail readers do. It hands on, as extra content, whatever it finds that the notes do not show as given.
+
+**What the second reading opens in place, and what it hands on.** An attached message that is written as it is has its headers and parts read in place. One that is encoded is handed on as a message, and is opened by the same three steps. Every other part is handed on as the file it holds and typed like any file.
+
+**Where one message ends and another begins.** A dated `From ` line begins another message, after a blank line or outside headers. One without a date does so only when a content header follows it. An encoded body or part open at the first such line of a file is also read on past it, as one message: up to the end of the file or the next delimiter of its section, and for base64 up to its first padding. When such a delimiter does come and belongs to the message before, the file is named `damaged-structure`, since the two readings then disagree on more than one part.
+
+**Where data ends.** Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it. Text ends only at a declared delimiter.
+
+**What is not settled.** The second reading takes every object it is given for mail. That holds for what the types and the headers state, not for a file that only resembles mail at its beginning. A rule that opens such files as mail must say whether the second reading applies: with it, ordinary files are named or detected; without it, a message stated by its part can stay `clean` unread. The case to keep apart is a part that a message states to be a message.
+
 ### Compatibility mode
 
 - **A compatibility package cannot set `memory-only`,** and refuses caps that do not hold required content's worst case: start refuses `P` below `S_w + S_o` for the limits it maps, and so does each request whose limits it maps, with an error, never a verdict. So I1 holds for every compatibility scan, no limit of Debar's own room is ever reported to a compatibility client, and a shortage reaches it only by the failure rule.
