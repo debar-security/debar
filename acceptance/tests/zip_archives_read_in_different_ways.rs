@@ -83,12 +83,30 @@ fn extra_field(kind: u16, value: &[u8]) -> Vec<u8> {
 }
 
 fn named_in_each(directory: &str, files_scanned: &[&[u8]], setting: &str) -> Vec<Vec<String>> {
+    named_with_types(directory, FILE_TYPES, files_scanned, setting)
+}
+
+fn named_with_no_marks_searched(directory: &str, files_scanned: &[&[u8]]) -> Vec<Vec<String>> {
+    named_with_types(
+        directory,
+        FILE_TYPES.lines().next().unwrap(),
+        files_scanned,
+        EVERY_MATCH,
+    )
+}
+
+fn named_with_types(
+    directory: &str,
+    file_types: &str,
+    files_scanned: &[&[u8]],
+    setting: &str,
+) -> Vec<Vec<String>> {
     let scratch = scratch_directory(directory).unwrap();
     let databases = scratch.join("databases");
     let files = scratch.join("files");
     std::fs::create_dir(&databases).unwrap();
     std::fs::create_dir(&files).unwrap();
-    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("types.ftm"), file_types.as_bytes()).unwrap();
     write_file(
         &databases.join("local.ndb"),
         b"Test.Second:0:*:7365636f6e6420627261766f207365636f6e6420627261766f20\n",
@@ -310,6 +328,441 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             ),
         ],
     );
+}
+
+struct Hiding {
+    bytes: Vec<u8>,
+    of_the_first: Vec<u8>,
+    of_the_hidden: Vec<u8>,
+}
+
+impl Hiding {
+    fn in_an_extra_field(host: &[u8], member: &AnyMember) -> Self {
+        let held = extra_field(0x4242, &member.local_record());
+        let other = first().whose(|other| other.local.extra = held);
+        let member_at = host.len() + 30 + other.local.name.len() + 4;
+        Self {
+            bytes: [host, &other.local_record()].concat(),
+            of_the_first: other.central_record(host.len()),
+            of_the_hidden: member.central_record(member_at),
+        }
+    }
+
+    fn of_both(&self) -> Vec<u8> {
+        [&self.of_the_first[..], &self.of_the_hidden].concat()
+    }
+
+    fn ended_by(&self, directory: &[u8], end: &[u8]) -> Vec<u8> {
+        [&self.bytes[..], directory, end].concat()
+    }
+}
+
+fn listed_by_the_one_directory(host: &[u8], member: &AnyMember) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(host, member);
+    let both = hiding.of_both();
+    hiding.ended_by(&both, &end_of(2, both.len(), hiding.bytes.len(), b""))
+}
+
+fn whose_last_record_reaches_past_the_end(of_length: usize) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let mut both = hiding.of_both();
+    let at = hiding.of_the_first.len() + of_length;
+    both[at..at + 2].copy_from_slice(&60_000u16.to_le_bytes());
+    hiding.ended_by(&both, &end_of(2, both.len(), hiding.bytes.len(), b""))
+}
+
+fn followed_in_its_comment(comment: &[u8]) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let bytes = [&hiding.bytes[..], &hiding.of_the_first].concat();
+    let both = hiding.of_both();
+    let end = end_of(2, both.len(), bytes.len(), comment);
+    [bytes, both, end].concat()
+}
+
+fn told_by_two_zip64_records(the_locator_leads_to_both: bool) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let both = hiding.of_both();
+    let [one, two] = if the_locator_leads_to_both {
+        [&both, &hiding.of_the_first]
+    } else {
+        [&hiding.of_the_first, &both]
+    };
+    let entries = |directory: &[u8]| if directory.len() == both.len() { 2 } else { 1 };
+    let mut file = [&hiding.bytes[..], one].concat();
+    let led_to = file.len();
+    let at = |ends: Vec<u8>| ends[..56].to_vec();
+    file.extend(at(zip64_ends(
+        entries(one),
+        one.len(),
+        hiding.bytes.len(),
+        0,
+    )));
+    let directory_at = file.len();
+    file.extend_from_slice(two);
+    file.extend(zip64_ends(entries(two), two.len(), directory_at, led_to));
+    file
+}
+
+fn found_beside_a_zip64_record_told_elsewhere() -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let both = hiding.of_both();
+    let bytes = hiding.bytes.len();
+    let ends = zip64_ends(2, both.len(), bytes, bytes + both.len());
+    let (record, rest) = ends.split_at(56);
+    hiding.ended_by(&both, &[record, b"more bytes", rest].concat())
+}
+
+fn one_directory_told_to_start_at_two_places() -> Vec<u8> {
+    let plain = AnyMember::stored("b.txt", &text("second alpha "));
+    let hidden = AnyMember::stored("b.txt", &text("second bravo "));
+    let shown = plain.local_record();
+    let holding = first().whose(|other| {
+        other.local.extra = extra_field(0x4242, &hidden.local_record());
+    });
+    let bytes = [&shown[..], &holding.local_record()].concat();
+    let moved = shown.len() + 30 + holding.local.name.len() + 4;
+    let directory = plain.central_record(0);
+    let [starts_at, ends_at] = [bytes.len(), bytes.len() + directory.len()];
+    let ends = zip64_ends(1, directory.len(), starts_at - moved, ends_at);
+    let last = end_of(1, directory.len(), starts_at, b"");
+    [&bytes[..], &directory, &ends[..76], &last].concat()
+}
+
+fn a_first_member_listed_a_little_off_its_place() -> Vec<u8> {
+    let filling = AnyMember::stored("fill.bin", &vec![b'f'; 900_000]).unlisted();
+    let shown = AnyMember::stored("b.txt", &text("second alpha "));
+    let hidden = AnyMember::stored("b.txt", &text("second bravo "));
+    let holding = first().whose(|other| {
+        other.local.extra = extra_field(0x4242, &hidden.local_record());
+    });
+    let mut bytes = [HOST, &filling.local_record()].concat();
+    let first_at = bytes.len();
+    bytes.extend(first().local_record());
+    let hidden_at = bytes.len() + 30 + holding.local.name.len() + 4;
+    bytes.extend(holding.local_record());
+    let off = bytes.len() - hidden_at;
+    bytes.extend(shown.local_record());
+    let directory = [
+        first().central_record(first_at - off),
+        hidden.central_record(hidden_at),
+    ]
+    .concat();
+    let end = end_of(2, directory.len(), bytes.len(), b"");
+    [bytes, directory, end].concat()
+}
+
+fn a_start_a_few_bytes_before_the_directory(count: u16, after: &[u8]) -> Vec<u8> {
+    const SHORT: usize = 40;
+    let hiding = Hiding::in_an_extra_field(&[b'h'; SHORT], &second());
+    let mut both = hiding.of_both();
+    for listed_at in [42, hiding.of_the_first.len() + 42] {
+        let field = &mut both[listed_at..listed_at + 4];
+        let at = u32::from_le_bytes(field.try_into().unwrap());
+        field.copy_from_slice(&(at - u32::try_from(SHORT).unwrap()).to_le_bytes());
+    }
+    let end = end_of(count, 0, hiding.bytes.len(), after);
+    let mut file = hiding.ended_by(&[&[b'x'; SHORT][..], &both].concat(), &end);
+    if !after.is_empty() {
+        let comment_length_at = file.len() - after.len() - 2;
+        file[comment_length_at..comment_length_at + 2].fill(0);
+    }
+    file
+}
+
+#[test]
+fn an_archive_whose_end_records_leave_a_choice_is_named() {
+    let no_size_listed = |member: AnyMember| member.whose(|member| member.listed.real = 0);
+    let to_nowhere = end_of(0, 0, 0, b"");
+    check_each(
+        "zip-end-records-that-leave-a-choice",
+        &[
+            case(
+                "one directory at one shift",
+                listed_by_the_one_directory(HOST, &second()),
+                &[SECOND_SCANNED],
+            ),
+            case(
+                "no real size listed",
+                listed_by_the_one_directory(HOST, &no_size_listed(second().streamed(MARKED))),
+                &[DAMAGED],
+            ),
+            case(
+                "no real size listed nor in the header",
+                listed_by_the_one_directory(
+                    HOST,
+                    &no_size_listed(second().whose(|member| member.local.real = 0)),
+                ),
+                &[DAMAGED],
+            ),
+            case(
+                "a first member listed a little off its place",
+                a_first_member_listed_a_little_off_its_place(),
+                &[DAMAGED],
+            ),
+            case(
+                "an end record of no use ending its comment",
+                followed_in_its_comment(&to_nowhere),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "an end record of no use in its comment",
+                followed_in_its_comment(&[&to_nowhere[..], b"tail"].concat()),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "a last record whose name reaches past the end",
+                whose_last_record_reaches_past_the_end(28),
+                &[DAMAGED],
+            ),
+            case(
+                "a last record whose extra field reaches past the end",
+                whose_last_record_reaches_past_the_end(30),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "a last record whose comment reaches past the end",
+                whose_last_record_reaches_past_the_end(32),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "two ZIP64 end records, the last telling of more",
+                told_by_two_zip64_records(false),
+                &[DAMAGED],
+            ),
+            case(
+                "two ZIP64 end records, the one led to telling of more",
+                told_by_two_zip64_records(true),
+                &[DAMAGED],
+            ),
+            case(
+                "a ZIP64 end record only where the locator says",
+                found_beside_a_zip64_record_told_elsewhere(),
+                &[DAMAGED],
+            ),
+            case(
+                "one directory told to start at two places",
+                one_directory_told_to_start_at_two_places(),
+                &[DAMAGED],
+            ),
+            case(
+                "more behind it than a comment can take",
+                [
+                    listed_by_the_one_directory(HOST, &second()),
+                    vec![b'\n'; 66_000],
+                ]
+                .concat(),
+                &[SECOND_SCANNED],
+            ),
+            case(
+                "a start before the directory, listing none",
+                a_start_a_few_bytes_before_the_directory(0, b""),
+                &[DAMAGED],
+            ),
+            case(
+                "a start before the directory, bytes behind",
+                a_start_a_few_bytes_before_the_directory(2, b"more"),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+fn on_another_volume(volume: u16) -> Vec<u8> {
+    let mut whole = of_another_volume()[9..].to_vec();
+    let end = whole.len() - 22;
+    whole[end + 4..end + 6].copy_from_slice(&volume.to_le_bytes());
+    whole
+}
+
+fn placed_before_the_file() -> Vec<u8> {
+    let laid = laid_out(&[first(), second()]);
+    let told_too_far = laid.members.len() + 5_000;
+    let end = end_of(2, laid.directory.len(), told_too_far, b"");
+    [laid.members, laid.directory, end].concat()
+}
+
+fn told_by_two_directories(the_last_is_whole: bool) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let both = hiding.of_both();
+    let [earlier, last] = if the_last_is_whole {
+        [&hiding.of_the_first, &both]
+    } else {
+        [&both, &hiding.of_the_first]
+    };
+    let bytes = [&hiding.bytes[..], earlier].concat();
+    let end = end_of(1, last.len(), hiding.bytes.len(), b"");
+    [&bytes[..], last, &end].concat()
+}
+
+#[test]
+fn a_member_told_of_where_it_cannot_be_read_is_named() {
+    let named_at_length = |last: u8| [vec![b'n'; 300], vec![last]].concat();
+    let long_names = second().whose(|member| {
+        member.local.name = named_at_length(b'a');
+        member.listed.name = named_at_length(b'b');
+    });
+    let sizes_told_nowhere = second().whose(|member| member.listed.compressed = TOLD_ELSEWHERE);
+    check_each(
+        "zip-told-of-and-not-readable",
+        &[
+            case(
+                "a third volume that starts inside a member",
+                on_another_volume(2),
+                &[DAMAGED],
+            ),
+            case(
+                "every member placed before the file",
+                placed_before_the_file(),
+                &[DAMAGED],
+            ),
+            case(
+                "every member placed before the file that holds it",
+                in_a_file(&placed_before_the_file()),
+                &[DAMAGED],
+            ),
+            case(
+                "two directories, the first telling of more",
+                told_by_two_directories(false),
+                &[DAMAGED],
+            ),
+            case(
+                "two directories, the last telling of more",
+                told_by_two_directories(true),
+                &[DAMAGED],
+            ),
+            case(
+                "sizes told nowhere",
+                listed_by_the_one_directory(HOST, &sizes_told_nowhere),
+                &[DAMAGED],
+            ),
+            case(
+                "long names that differ at their end",
+                archive_of(&[first(), long_names.clone()]),
+                &[DAMAGED],
+            ),
+            case(
+                "long names that differ at their end, in a file",
+                in_a_file(&archive_of(&[first(), long_names])),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+fn streamed_archive() -> Vec<u8> {
+    let members: Vec<AnyMember> = (0..40)
+        .map(|index| AnyMember::deflated(&format!("m{index}"), &text("plain words ")))
+        .chain([second()])
+        .map(|member| member.streamed(MARKED))
+        .collect();
+    archive_of(&members)
+}
+
+#[test]
+fn a_streamed_archive_behind_other_bytes_is_scanned_whole_and_names_nothing() {
+    let one_listed_otherwise = {
+        let member = second().streamed(MARKED).whose(|member| {
+            member.listed.compressed /= 2;
+        });
+        archive_of(&[first().streamed(MARKED), member])
+    };
+    check_each(
+        "zip-streamed-behind-other-bytes",
+        &[
+            case(
+                "behind the mark of a module file",
+                [&b"JM\x01\x00"[..], &streamed_archive()].concat(),
+                &[SECOND_SCANNED],
+            ),
+            case(
+                "behind other bytes",
+                in_a_file(&streamed_archive()),
+                &[SECOND_SCANNED],
+            ),
+            case(
+                "one after another",
+                [HOST, &streamed_archive(), HOST, &streamed_archive()].concat(),
+                &[SECOND_SCANNED],
+            ),
+            case(
+                "one member listed as half as long",
+                in_a_file(&one_listed_otherwise),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+fn starts_of_files_of_each_kind() -> Vec<(&'static str, Vec<u8>)> {
+    let tar = {
+        let mut header = vec![0; 1024];
+        header[..5].copy_from_slice(b"a.txt");
+        header[100..108].copy_from_slice(b"0000644\0");
+        header[124..136].copy_from_slice(b"00000000005\0");
+        header[156] = b'0';
+        header[257..265].copy_from_slice(b"ustar\x0000");
+        header[148..156].fill(b' ');
+        let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+        header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        header[512..517].copy_from_slice(b"hello");
+        header
+    };
+    let zeros_after = |start: &[u8], zeros: usize| [start, &vec![0; zeros]].concat();
+    vec![
+        ("MP3", zeros_after(b"ID3\x03", 106)),
+        ("tar", tar),
+        ("PNG", zeros_after(b"\x89PNG\r\n\x1a\n", 60)),
+        ("GIF", zeros_after(b"GIF89a", 60)),
+        ("JPEG", zeros_after(b"\xff\xd8\xff\xe0\x00\x10JFIF", 60)),
+        ("BMP", zeros_after(b"BM", 60)),
+        ("RIFF", zeros_after(b"RIFF\x24\0\0\0WAVEfmt ", 40)),
+        ("ELF", zeros_after(b"\x7fELF\x02\x01\x01", 60)),
+        ("Java class", zeros_after(b"\xca\xfe\xba\xbe\0\0\0\x34", 40)),
+        (
+            "OLE2",
+            zeros_after(b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", 600),
+        ),
+        ("RTF", b"{\\rtf1\\ansi hello}\n".to_vec()),
+        (
+            "PDF",
+            b"%PDF-1.4\n1 0 obj<<>>endobj\ntrailer<<>>\n%%EOF\n".to_vec(),
+        ),
+        (
+            "HTML",
+            b"<html><body><p>hello</p></body></html>\n".repeat(5),
+        ),
+        (
+            "mail",
+            b"From: a\r\nTo: b\r\nSubject: x\r\n\r\nhello\r\n".to_vec(),
+        ),
+        ("text", b"some words of plain text\n".repeat(20)),
+        ("script", b"#!/bin/sh\nexit\n".to_vec()),
+        ("binary data", HOST.to_vec()),
+        ("Ogg", zeros_after(b"OggS", 60)),
+        ("Flash", zeros_after(b"FWS\x05", 40)),
+    ]
+}
+
+#[test]
+fn a_member_behind_a_file_of_any_kind_is_accounted_for_under_the_longest_comment() {
+    let cases: Vec<Case> = starts_of_files_of_each_kind()
+        .into_iter()
+        .map(|(kind, start)| {
+            let hiding = Hiding::in_an_extra_field(&start, &second());
+            let both = hiding.of_both();
+            let end = end_of(2, both.len(), hiding.bytes.len(), &[b'c'; 0xffff]);
+            case(kind, hiding.ended_by(&both, &end), &[SECOND_SCANNED])
+        })
+        .collect();
+    let files: Vec<&[u8]> = cases.iter().map(|case| case.file.as_slice()).collect();
+    let named = named_with_no_marks_searched("zip-behind-files-of-any-kind", &files);
+    let missed: Vec<_> = cases
+        .iter()
+        .zip(named)
+        .filter(|(_, named)| !named.iter().any(|name| name == SECOND_SCANNED))
+        .map(|(case, named)| format!("{}: {named:?}", case.shape))
+        .collect();
+    assert!(missed.is_empty(), "{missed:#?}");
 }
 
 fn between_two(more: &[u8]) -> Vec<u8> {
