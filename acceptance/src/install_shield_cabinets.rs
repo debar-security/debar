@@ -30,6 +30,10 @@ const SPLIT: u16 = 1;
 const SCRAMBLED: u16 = 2;
 const COMPRESSED: u16 = 4;
 pub const INVALID: u16 = 8;
+const LINKED_TO_THE_PREVIOUS: u8 = 1;
+const VERSION_AT: usize = 4;
+const DATA_START_AT: usize = 20;
+const RECORDS_AT: usize = TABLES_AT + TABLES_BYTES;
 const NO_PLACE: u64 = 0x7fff_ffff;
 const POINTED_AT_BYTES: usize = 0x3a;
 const RECORD_BYTES: usize = 0x57;
@@ -40,6 +44,7 @@ pub struct CabinetFile {
     pub data: Vec<u8>,
     pub expanded: u64,
     pub flags: u16,
+    pub linked_to: Option<u32>,
 }
 
 impl CabinetFile {
@@ -61,6 +66,7 @@ impl CabinetFile {
             data,
             expanded: length_of(contents),
             flags,
+            linked_to: None,
         }
     }
 
@@ -71,6 +77,7 @@ impl CabinetFile {
             data: chunks.iter().flat_map(|chunk| in_a_chunk(chunk)).collect(),
             expanded,
             flags: COMPRESSED,
+            linked_to: None,
         }
     }
 
@@ -80,6 +87,12 @@ impl CabinetFile {
             *byte = byte.wrapping_add(turn).rotate_left(2) ^ 0xd5;
         }
         self.flags |= SCRAMBLED;
+        self
+    }
+
+    #[must_use]
+    pub fn linked_to(mut self, index: u32) -> Self {
+        self.linked_to = Some(index);
         self
     }
 
@@ -304,6 +317,12 @@ fn tables(
                 }
                 table.resize(from + 58, 0);
                 table.extend(text_at.to_le_bytes());
+                if let Some(index) = file.linked_to {
+                    table.resize(from + 76, 0);
+                    table.extend(index.to_le_bytes());
+                    table.resize(from + 84, 0);
+                    table.push(LINKED_TO_THE_PREVIOUS);
+                }
                 table.resize(from + 85, 0);
                 table.extend(volume.to_le_bytes());
             }
@@ -311,7 +330,7 @@ fn tables(
         table.resize(from + record_bytes, 0);
     }
     table.extend(names);
-    let mut bytes = common_header(edition, TABLES_AT, TABLES_BYTES + table.len());
+    let mut bytes = common_header(edition, TABLES_AT, TABLES_BYTES);
     bytes.resize(TABLES_AT + TABLES_BYTES, 0);
     let mut put = |at: usize, number: usize| {
         let number = u32::try_from(number).unwrap_or(u32::MAX).to_le_bytes();
@@ -323,4 +342,40 @@ fn tables(
     put(0x28, files.len());
     bytes.extend(table);
     bytes
+}
+
+#[must_use]
+pub fn of_the_version(mut cabinet: Vec<u8>, version: u32) -> Vec<u8> {
+    cabinet[VERSION_AT..VERSION_AT + 4].copy_from_slice(&version.to_le_bytes());
+    cabinet
+}
+
+#[must_use]
+pub fn with_data_starting_at(mut cabinet: Vec<u8>, data_at: usize) -> Vec<u8> {
+    let data_at = u32::try_from(data_at).unwrap_or(u32::MAX);
+    cabinet[DATA_START_AT..DATA_START_AT + 4].copy_from_slice(&data_at.to_le_bytes());
+    cabinet
+}
+
+pub fn place_in_the_cabinet(
+    tables: &mut [u8],
+    edition: Edition,
+    files: usize,
+    file: usize,
+    at: usize,
+) {
+    let (first, bytes_a_record, place_in_a_record) = match edition {
+        Edition::FilesPointedAt => (RECORDS_AT + files * 4, POINTED_AT_BYTES, 0x26),
+        Edition::FilesInRecords => (RECORDS_AT, RECORD_BYTES, 18),
+    };
+    let from = first + file * bytes_a_record + place_in_a_record;
+    let at = u32::try_from(at).unwrap_or(u32::MAX);
+    tables[from..from + 4].copy_from_slice(&at.to_le_bytes());
+}
+
+pub fn not_marked_as_split(tables: &mut [u8], files: usize) {
+    for file in 0..files {
+        let flags = RECORDS_AT + files * 4 + file * POINTED_AT_BYTES + 8;
+        tables[flags] &= !SPLIT.to_le_bytes()[0];
+    }
 }

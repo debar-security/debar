@@ -5,14 +5,16 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::path::Path;
 
 use acceptance::install_shield::{
-    EncodedFile, encoded_package, encoded_package_declaring, record, records, setup_stream,
-    stored_package, zlib_stream,
+    EncodedFile, encoded_package, encoded_package_declaring, record, record_at, records,
+    setup_stream, stored_package, zlib_stream,
 };
 use acceptance::install_shield_cabinets::{
-    CabinetFile, CabinetSet, Edition, INVALID, Packed, raw_stream,
+    CabinetFile, CabinetSet, Edition, INVALID, Packed, not_marked_as_split, of_the_version,
+    place_in_the_cabinet, raw_stream, with_data_starting_at,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_with_resources};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -26,6 +28,9 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "\
 0:0:4d5a:MS-EXE/DLL:CL_TYPE_ANY:CL_TYPE_MSEXE
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+1:0,1024:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML
+1:0,1024:3c7363726970743e:HTML-SCRIPT:CL_TYPE_ANY:CL_TYPE_HTML
+1:0,1024:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF
 1:*:496e7374616c6c536869656c6400{292}0600000000000000????????????????0000000001:ISHIELD-MSI:CL_TYPE_ANY:CL_TYPE_ISHIELD_MSI
 ";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
@@ -107,6 +112,64 @@ impl Scanner {
     }
 }
 
+impl Scanner {
+    fn finds_the_member_and_names_nothing(&self, contents: &[u8], case: &str) {
+        let native = self.native(contents, &[]);
+        assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
+        assert!(
+            native.limits_named.is_empty(),
+            "{case}: {:?}",
+            native.findings
+        );
+    }
+
+    fn names(&self, contents: &[u8], limit: &str, case: &str) -> Native {
+        let native = self.native(contents, &[]);
+        assert!(
+            native.limits_named.iter().any(|named| named == limit),
+            "{case}: {:?}",
+            native.findings
+        );
+        native
+    }
+
+    fn finds_nothing_to_name(&self, contents: &[u8], case: &str) {
+        let native = self.native(contents, &[]);
+        assert_eq!(native.verdict, "clean", "{case}: {:?}", native.findings);
+    }
+
+    fn scans_each_of(&self, contents: &[u8], files: &[&[u8]], case: &str) {
+        let databases = self.directory.join("databases-of-whole-files");
+        std::fs::create_dir_all(&databases).unwrap();
+        let names: Vec<String> = (0..files.len())
+            .map(|number| format!("Test.File{number}"))
+            .collect();
+        let mut known = String::new();
+        for (name, file) in names.iter().zip(files) {
+            writeln!(known, "{}:{}:{name}", sha256(file), file.len()).unwrap();
+        }
+        for (name, lines) in [("types.ftm", FILE_TYPES), ("known.hsb", &known)] {
+            write_file(&databases.join(name), lines.as_bytes()).unwrap();
+        }
+        let image = compile(&databases, &self.directory, "whole-files")
+            .unwrap()
+            .image;
+        let record = native_scan(
+            &image,
+            &["--matching.every-match=true"],
+            &self.input(contents),
+        )
+        .unwrap();
+        let found = record["detections"].to_string();
+        for name in names {
+            assert!(
+                found.contains(&format!("\"{name}.UNOFFICIAL\"")),
+                "{case}: {name} is not scanned by itself: {record}"
+            );
+        }
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     lowercase_hex(&Sha256::digest(bytes))
 }
@@ -154,6 +217,18 @@ fn the_files_of_an_installshield_package_are_each_scanned_as_one_object() {
         "{REQUIREMENT}"
     );
 
+    let short = holding_the_member(2, 60);
+    let mut marked_like_a_cabinet = encoded_package(&[EncodedFile::holding("a.exe", &short)]);
+    marked_like_a_cabinet[..14].copy_from_slice(b"ISc(\0\x60\0\x01\0\0\0\0\0\0");
+    marked_like_a_cabinet.extend(encoded_package(&[EncodedFile::holding("b.exe", &short)]));
+    let case = format!("{REQUIREMENT}: a package whose mark is that of a cabinet");
+    assert!(
+        scanner
+            .hashes_below(&marked_like_a_cabinet, &[])
+            .contains(&sha256(&short)),
+        "{case}"
+    );
+
     for file in [&package, &installer] {
         let native = scanner.native(file, &[]);
         assert_eq!(native.detections, [MEMBER], "{REQUIREMENT}");
@@ -165,6 +240,25 @@ fn the_files_of_an_installshield_package_are_each_scanned_as_one_object() {
             native.findings
         );
     }
+}
+
+fn holding_no_data(name: &[u8]) -> Vec<u8> {
+    let wide: Vec<u8> = name.iter().flat_map(|byte| [*byte, 0]).collect();
+    let mut bytes = u32::try_from(wide.len()).unwrap().to_le_bytes().to_vec();
+    bytes.extend([6, 0, 0, 0]);
+    bytes.resize(24, 0);
+    bytes[22] = 1;
+    bytes.extend(wide);
+    bytes
+}
+
+fn with_an_entry_of_no_data(name: &str, after: &[u8]) -> [(&'static str, Vec<u8>); 2] {
+    let mut stream = setup_stream(&[]);
+    stream[14] = 2;
+    stream.extend(holding_no_data(name.as_bytes()));
+    stream.extend_from_slice(&setup_stream(&[("after.msi", after)])[46..]);
+    let stored = stored_package(&[(name, b""), ("after.msi", after)]);
+    [("a stored package", stored), ("a setup stream", stream)]
 }
 
 #[test]
@@ -252,6 +346,19 @@ fn an_installshield_package_is_read_as_far_as_its_files_go_whatever_is_damaged()
             native.findings
         );
     }
+
+    for (name, is_garbage) in [("\u{1}\u{2}", true), ("empty.txt", false)] {
+        for (form, contents) in with_an_entry_of_no_data(name, &member) {
+            let installer = behind_a_program(&contents);
+            let case = format!("{REQUIREMENT}: {form} with {name:?} and no data");
+            if is_garbage {
+                let native = scanner.names(&installer, "damaged-structure", &case);
+                assert_eq!(native.detections, [MEMBER], "{case}");
+            } else {
+                scanner.finds_the_member_and_names_nothing(&installer, &case);
+            }
+        }
+    }
 }
 
 fn behind_a_program(contents: &[u8]) -> Vec<u8> {
@@ -260,6 +367,36 @@ fn behind_a_program(contents: &[u8]) -> Vec<u8> {
 
 const COUNT_AT: usize = 512 + 0x28;
 const EDITIONS: [Edition; 2] = [Edition::FilesPointedAt, Edition::FilesInRecords];
+
+fn files_that_end_like_a_certificate_without_being_one(scanner: &Scanner, requirement: &str) {
+    let member = holding_the_member(2, 2_000);
+    for (case, length, revision) in [
+        ("whose content does not fill it", 16u32, 2u8),
+        ("of no known revision", 256, 3),
+        ("that is longer than the file", 256, 2),
+    ] {
+        let mut start = certificates()[..16].to_vec();
+        start[..4].copy_from_slice(&length.to_le_bytes());
+        start[5] = revision;
+        if length == 16 {
+            start[10] = 0x07;
+        }
+        let ending = if revision == 3 {
+            let mut whole = certificates();
+            whole[5] = revision;
+            whole
+        } else {
+            start
+        };
+        let file = [member.as_slice(), &ending].concat();
+        let installer = behind_a_program(&stored_package(&[("a.exe", &file)]));
+        let claimed_from = installer.len() - ending.len();
+        let installer = claiming_certificates(installer, claimed_from);
+        let case = format!("{requirement}: a file ending in a certificate header {case}");
+        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.scans_each_of(&installer, &[&file], &case);
+    }
+}
 
 #[test]
 fn the_files_that_follow_an_installshield_program_are_each_scanned_as_one_object() {
@@ -308,6 +445,133 @@ fn the_files_that_follow_an_installshield_program_are_each_scanned_as_one_object
         [sha256(&first), sha256(&set.header), sha256(&set.volumes[0])],
         "{REQUIREMENT}: the header and the cabinets too, where a file is not read whole"
     );
+
+    one_form_of_setup_after_another(&scanner, REQUIREMENT);
+    records_that_end_the_installer(&scanner, REQUIREMENT);
+    files_that_end_like_a_certificate_without_being_one(&scanner, REQUIREMENT);
+    setups_beside_certificate_tables(&scanner, REQUIREMENT);
+}
+
+type Form = (&'static str, fn(&[u8]) -> Vec<u8>);
+
+const FORMS: [Form; 4] = [
+    ("a package", |contents| {
+        encoded_package(&[EncodedFile::holding("a.exe", contents)])
+    }),
+    ("a stored package", |contents| {
+        stored_package(&[("b.exe", contents)])
+    }),
+    ("a setup stream", |contents| {
+        setup_stream(&[("c.exe", contents)])
+    }),
+    ("records", |contents| record("d.exe", contents)),
+];
+
+fn one_form_of_setup_after_another(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    for (before, write_before) in FORMS {
+        for (after, write_after) in FORMS {
+            let installer =
+                behind_a_program(&[write_before(&first), write_after(&second)].concat());
+            let case = format!("{requirement}: {after} after {before}");
+            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.scans_each_of(&installer, &[&first, &second], &case);
+        }
+    }
+}
+
+fn records_that_end_the_installer(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let files = two_files(&first, &second);
+    let without_a_path = |name: &str, contents: &[u8]| record_at(name, "", contents);
+    let pathless = [
+        without_a_path("a.exe", &first),
+        without_a_path("b.exe", &second),
+    ]
+    .concat();
+    let set_of = |edition| records(&CabinetSet::of(edition, &files, usize::MAX / 2).named());
+    for (case, carried) in [
+        (
+            "one record without a path",
+            without_a_path("a.exe", &second),
+        ),
+        ("records without a path", pathless.clone()),
+        (
+            "records without a path, then a byte",
+            [pathless, vec![0]].concat(),
+        ),
+        (
+            "a record that ends the file",
+            [record("a.exe", &first), record("b.exe", &second)].concat(),
+        ),
+        (
+            "a set of the first edition that ends the file",
+            set_of(Edition::FilesPointedAt),
+        ),
+        (
+            "a set of the later edition that ends the file",
+            set_of(Edition::FilesInRecords),
+        ),
+    ] {
+        let installer = behind_a_program(&carried);
+        let case = format!("{requirement}: {case}");
+        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.scans_each_of(&installer, &[&second], &case);
+    }
+}
+
+fn setups_beside_certificate_tables(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let claiming = |write: fn(&[u8]) -> Vec<u8>, between: Vec<u8>| {
+        let before = behind_a_program(&write(&first));
+        let claimed_from = before.len();
+        claiming_certificates([before, between, write(&second)].concat(), claimed_from)
+    };
+    let is_read = |installer: Vec<u8>, case: &str| {
+        let native = scanner.native(&installer, &[]);
+        assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
+        scanner.scans_each_of(&installer, &[&second], case);
+    };
+    let signed_names_nothing = |(form, write): Form| {
+        let case = format!("{requirement}: {form} before its certificates");
+        scanner.finds_nothing_to_name(&signed(behind_a_program(&write(&first))), &case);
+        let installer = signed(behind_a_program(&write(&second)));
+        scanner.finds_the_member_and_names_nothing(&installer, &case);
+    };
+    for (form, write) in FORMS {
+        let case = format!("{requirement}: {form} claimed as certificates");
+        is_read(claiming(write, Vec::new()), &case);
+    }
+    for form in &FORMS[1..] {
+        signed_names_nothing(*form);
+    }
+    for (form, write) in FORMS {
+        let case = format!("{requirement}: {form} claimed with the certificate before it");
+        is_read(claiming(write, certificates()), &case);
+    }
+    signed_names_nothing(FORMS[0]);
+}
+
+fn old_volumes_whose_files_are_not_marked_as_split(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 30_000);
+    let second = holding_the_member(2, 25_000);
+    let third = unlike_anything(3, 20_000);
+    let files = [
+        CabinetFile::holding("a.exe", &first, Packed::InChunks),
+        CabinetFile::holding("b.dll", &second, Packed::InChunks),
+        CabinetFile::holding("c.dll", &third, Packed::InChunks),
+    ];
+    for bytes_a_volume in [7_001, 40_000] {
+        let mut set = CabinetSet::of(Edition::FilesPointedAt, &files, bytes_a_volume);
+        not_marked_as_split(&mut set.header, files.len());
+        let case = format!("{requirement}: split files without their flag, {bytes_a_volume}");
+        let installer = behind_a_program_as_records(&set);
+        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.scans_each_of(&installer, &[&first, &second, &third], &case);
+    }
 }
 
 #[test]
@@ -367,6 +631,281 @@ fn the_files_of_an_installshield_cabinet_are_scanned_in_native_mode_as_its_forma
             }
         }
     }
+
+    cabinets_of_every_known_version(&scanner, REQUIREMENT);
+    old_volumes_whose_files_are_not_marked_as_split(&scanner, REQUIREMENT);
+    cabinets_that_start_like_another_type(&scanner, REQUIREMENT);
+    valid_installers_of_sets(&scanner, REQUIREMENT);
+    bytes_of_a_cabinet_that_hold_no_file(&scanner, REQUIREMENT);
+    sets_whose_cabinets_are_not_all_read_from(&scanner, REQUIREMENT);
+}
+
+fn two_files(first: &[u8], second: &[u8]) -> [CabinetFile; 2] {
+    [
+        CabinetFile::holding("a.exe", first, Packed::InChunks),
+        CabinetFile::holding("b.dll", second, Packed::InChunks),
+    ]
+}
+
+fn behind_a_program_as_records(set: &CabinetSet) -> Vec<u8> {
+    behind_a_program(&records(&set.named()))
+}
+
+fn cabinets_of_every_known_version(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let files = two_files(&first, &second);
+    for (version, edition) in [
+        (0x0100_5100, Edition::FilesPointedAt),
+        (0x0100_6000, Edition::FilesInRecords),
+        (0x0200_01f4, Edition::FilesPointedAt),
+        (0x0200_03e8, Edition::FilesInRecords),
+        (0x0400_01f4, Edition::FilesPointedAt),
+        (0x0400_0640, Edition::FilesInRecords),
+        (0x0300_0000, Edition::FilesPointedAt),
+    ] {
+        let case = format!("{requirement}: version {version:#x}");
+        let alone = of_the_version(CabinetSet::in_one_cabinet(edition, &files), version);
+        let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+        set.header = of_the_version(set.header, version);
+        set.volumes = set
+            .volumes
+            .into_iter()
+            .map(|volume| of_the_version(volume, version))
+            .collect();
+        for holder in [alone, behind_a_program_as_records(&set)] {
+            scanner.finds_the_member_and_names_nothing(&holder, &case);
+            scanner.scans_each_of(&holder, &[&first, &second], &case);
+        }
+    }
+}
+
+fn cabinets_that_start_like_another_type(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let files = two_files(&first, &second);
+    for edition in EDITIONS {
+        for (mark, typed_as) in [
+            (b"<html>".as_slice(), "CL_TYPE_HTML"),
+            (b"<script>", "CL_TYPE_HTML"),
+            (b"%PDF-1.4", "CL_TYPE_PDF"),
+        ] {
+            let mut cabinet = CabinetSet::in_one_cabinet(edition, &files);
+            cabinet[0x80..0x80 + mark.len()].copy_from_slice(mark);
+            let case = format!("{requirement}: {edition:?} starting a {typed_as} file");
+            assert_eq!(
+                scanner.objects(&cabinet, &[])[0]["type"],
+                typed_as,
+                "{case}"
+            );
+            scanner.finds_the_member_and_names_nothing(&cabinet, &case);
+            scanner.scans_each_of(&cabinet, &[&first, &second], &case);
+        }
+    }
+}
+
+fn valid_installers_of_sets(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 30_000);
+    let second = holding_the_member(2, 25_000);
+    let files = two_files(&first, &second);
+    for edition in EDITIONS {
+        let set = CabinetSet::of(edition, &files, 7_001);
+        let mut header_last = set.named();
+        header_last.rotate_left(1);
+        let mut after_a_file = set.named();
+        after_a_file.insert(0, ("setup.exe".to_owned(), &first[..900]));
+        let alone = CabinetSet::in_one_cabinet(edition, &files);
+        let lone = vec![("data1.cab".to_owned(), alone.as_slice())];
+        for (case, named) in [
+            ("over several volumes", set.named()),
+            ("with its header last", header_last),
+            ("after another file", after_a_file),
+            ("in a cabinet by itself", lone),
+        ] {
+            let case = format!("{requirement}: {edition:?}: a set {case}");
+            let installer = behind_a_program(&[records(&named), vec![0]].concat());
+            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.scans_each_of(&installer, &[&first, &second], &case);
+        }
+    }
+}
+
+fn bytes_of_a_cabinet_that_hold_no_file(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let left_over = unlike_anything(9, 300);
+    let files = two_files(&first, &second);
+    for edition in EDITIONS {
+        let case = format!("{requirement}: {edition:?}: leftovers below offset 512");
+        let mut alone = CabinetSet::in_one_cabinet(edition, &files);
+        alone[100..100 + left_over.len()].copy_from_slice(&left_over);
+        scanner.finds_the_member_and_names_nothing(&alone, &case);
+        let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+        set.volumes[0][100..100 + left_over.len()].copy_from_slice(&left_over);
+        scanner.finds_the_member_and_names_nothing(&behind_a_program_as_records(&set), &case);
+
+        let case = format!("{requirement}: {edition:?}: the files all beside the cabinet");
+        let mut alone = CabinetSet::in_one_cabinet(edition, &files);
+        let data_at = alone.len() - files[0].data.len() - files[1].data.len();
+        alone.truncate(data_at);
+        for file in 0..files.len() {
+            place_in_the_cabinet(&mut alone, edition, files.len(), file, data_at);
+        }
+        scanner.finds_nothing_to_name(&alone, &case);
+    }
+}
+
+fn sets_whose_cabinets_are_not_all_read_from(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 30_000);
+    let second = holding_the_member(2, 25_000);
+    let files = two_files(&first, &second);
+    for edition in EDITIONS {
+        let cut_up = CabinetSet::of(edition, &files, 7_001);
+        let mut named = cut_up.named();
+        named.reverse();
+        let case = format!("{requirement}: {edition:?}: a set in the reverse order");
+        let installer = behind_a_program(&[records(&named), vec![0]].concat());
+        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.scans_each_of(&installer, &[&first, &second], &case);
+
+        let mut beside = CabinetSet::of(edition, &files, usize::MAX / 2);
+        let data_at = beside.volumes[0].len() - files[0].data.len() - files[1].data.len();
+        beside.volumes[0].truncate(data_at);
+        for file in 0..files.len() {
+            place_in_the_cabinet(&mut beside.header, edition, files.len(), file, data_at);
+        }
+        let case = format!("{requirement}: {edition:?}: a set whose files all lie beside it");
+        scanner.finds_nothing_to_name(&behind_a_program_as_records(&beside), &case);
+    }
+}
+
+fn hidden_whatever_holds_the_cabinet(scanner: &Scanner, requirement: &str, edition: Edition) {
+    let first = unlike_anything(1, 3_000);
+    let member = holding_the_member(2, 2_000);
+    let files = two_files(&first, &member);
+    let of = |second: CabinetFile| vec![files[0].clone(), second];
+    let unlisted = "a file no table lists, the last";
+    let no_size = CabinetFile {
+        expanded: 0,
+        ..files[1].clone()
+    };
+    let mut cases = vec![
+        (
+            "a file marked as deleted",
+            of(files[1].clone().flagged(INVALID)),
+        ),
+        ("a file of no size in the tables", of(no_size)),
+        (unlisted, of(files[1].clone())),
+    ];
+    if edition == Edition::FilesInRecords {
+        let other = files[1].clone().linked_to(0);
+        cases.push(("a file linked to one with other data", of(other)));
+        cases.push(("a file linked to itself", of(files[1].clone().linked_to(1))));
+    }
+    for (case, files) in cases {
+        let mut alone = CabinetSet::in_one_cabinet(edition, &files);
+        let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+        if case == unlisted {
+            alone[COUNT_AT] = 1;
+            set.header[COUNT_AT] = 1;
+        }
+        for (holder_name, holder) in [
+            ("alone", alone),
+            ("behind a program", behind_a_program_as_records(&set)),
+        ] {
+            let case = format!("{requirement}: {edition:?}: {case}, {holder_name}");
+            let native = scanner.native(&holder, &[]);
+            assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
+            if case.contains("linked to") {
+                scanner.finds_the_member_and_names_nothing(&holder, &case);
+            }
+            if case.contains("deleted") {
+                assert!(
+                    !scanner
+                        .hashes_below(&holder, &[])
+                        .contains(&sha256(&member)),
+                    "{case}: left out of a comparison report"
+                );
+            }
+        }
+    }
+    files_linked_to_the_same_data(scanner, requirement, edition);
+    data_no_table_lists(scanner, requirement, edition);
+}
+
+fn files_linked_to_the_same_data(scanner: &Scanner, requirement: &str, edition: Edition) {
+    if edition == Edition::FilesPointedAt {
+        return;
+    }
+    let member = holding_the_member(2, 2_000);
+    let other = unlike_anything(3, 1_000);
+    let stored =
+        |name: &str, contents: &[u8]| CabinetFile::holding(name, contents, Packed::NotAtAll);
+    let files = [
+        stored("a.exe", &member),
+        stored("b.dll", &other),
+        CabinetFile {
+            data: Vec::new(),
+            ..stored("c.dll", &member).linked_to(0)
+        },
+    ];
+    let case = format!("{requirement}: a file linked to one with the same data");
+    let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+    let data_at = set.volumes[0].len() - files[0].data.len() - files[1].data.len();
+    place_in_the_cabinet(&mut set.header, edition, files.len(), 2, data_at);
+    let holder = behind_a_program_as_records(&set);
+    scanner.finds_the_member_and_names_nothing(&holder, &case);
+    let below = scanner.hashes_below(&holder, &[UNPROVED]);
+    let times = below
+        .iter()
+        .filter(|hash| **hash == sha256(&member))
+        .count();
+    assert_eq!(times, 1, "{case}: {below:?}");
+}
+
+fn data_no_table_lists(scanner: &Scanner, requirement: &str, edition: Edition) {
+    let first = unlike_anything(1, 3_000);
+    let member = holding_the_member(2, 2_000);
+    let files = two_files(&first, &member);
+    for is_said_to_start_past_it in [false, true] {
+        let case = format!(
+            "{requirement}: {edition:?}: a file no table lists, data start past it \
+             {is_said_to_start_past_it}"
+        );
+        let mut alone = CabinetSet::in_one_cabinet(edition, &files);
+        alone[COUNT_AT] = 1;
+        let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+        set.header[COUNT_AT] = 1;
+        if is_said_to_start_past_it {
+            let length = alone.len();
+            alone = with_data_starting_at(alone, length);
+            let length = set.volumes[0].len();
+            set.volumes[0] = with_data_starting_at(set.volumes[0].clone(), length);
+        }
+        for holder in [alone, behind_a_program_as_records(&set)] {
+            let native = scanner.names(&holder, "damaged-structure", &case);
+            assert_eq!(native.detections, [MEMBER], "{case}");
+        }
+    }
+}
+
+fn several_files_no_table_lists(scanner: &Scanner, requirement: &str) {
+    for edition in EDITIONS {
+        for first_length in [3_000, 12_288] {
+            let first = unlike_anything(1, first_length);
+            let second = holding_the_member(2, 2_000);
+            let third = unlike_anything(3, 1_000);
+            let files = [
+                CabinetFile::holding("a.exe", &first, Packed::InChunks),
+                CabinetFile::holding("b.dll", &second, Packed::InChunks),
+                CabinetFile::holding("c.dll", &third, Packed::InChunks),
+            ];
+            let mut cabinet = CabinetSet::in_one_cabinet(edition, &files);
+            cabinet[COUNT_AT] = 0;
+            let case = format!("{requirement}: {edition:?}: unlisted, the first {first_length}");
+            scanner.scans_each_of(&cabinet, &[&first, &second, &third], &case);
+        }
+    }
 }
 
 #[test]
@@ -388,6 +927,7 @@ fn a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too() {
         let mut named = no_file.named();
         let of_no_table = CabinetSet::in_one_cabinet(edition, &files[1..]);
         named.push(("data7.cab".to_owned(), &of_no_table));
+        hidden_whatever_holds_the_cabinet(&scanner, REQUIREMENT, edition);
         for (case, holder) in [
             (
                 "a file marked as deleted",
@@ -412,6 +952,7 @@ fn a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too() {
             );
         }
     }
+    several_files_no_table_lists(&scanner, REQUIREMENT);
 }
 
 fn section(virtual_address: u32, raw_pointer: u32, raw_size: usize) -> WindowsSection {
@@ -488,6 +1029,20 @@ fn installers_keeping_their_files_elsewhere(contents: &[u8]) -> [(&'static str, 
     ]
 }
 
+fn after_certificates_longer_than_the_table_says(scanner: &Scanner, requirement: &str) {
+    let member = holding_the_member(2, 2_000);
+    let program = program_with_resources(&[]);
+    let certificates_at = program.len();
+    let mut installer = [program, certificates(), setup_stream(&[("a.msi", &member)])].concat();
+    for (at, field) in [(0, certificates_at), (4, 16)] {
+        installer[CERTIFICATE_TABLE_AT + at..][..4]
+            .copy_from_slice(&u32::try_from(field).unwrap().to_le_bytes());
+    }
+    let case = format!("{requirement}: after certificates longer than their table says");
+    scanner.finds_the_member_and_names_nothing(&installer, &case);
+    scanner.scans_each_of(&installer, &[&member], &case);
+}
+
 #[test]
 fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     const REQUIREMENT: &str =
@@ -556,6 +1111,117 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
         [MEMBER],
         "{REQUIREMENT}: signed"
     );
+    after_certificates_longer_than_the_table_says(&scanner, REQUIREMENT);
+}
+
+fn left_out_of_a_set_behind_a_program(scanner: &Scanner, requirement: &str, edition: Edition) {
+    let first = unlike_anything(1, 30_000);
+    let member = holding_the_member(2, 25_000);
+    let files = two_files(&first, &member);
+    let set = CabinetSet::of(edition, &files, 7_001);
+    for left_out in 1..=set.volumes.len() {
+        let mut named = set.named();
+        named.remove(left_out);
+        let case = format!("{requirement}: {edition:?}: without volume {left_out}");
+        scanner.names(&behind_a_program(&records(&named)), "missing-volume", &case);
+    }
+    let damaged = [
+        files[0].clone(),
+        CabinetFile::of_the_chunks("b.dll", &[raw_stream(&first[..500]), vec![0xff; 40]], 900),
+    ];
+    let set = CabinetSet::of(edition, &damaged, 7_001);
+    let case = format!("{requirement}: {edition:?}: a damaged file of a set");
+    scanner.names(
+        &behind_a_program_as_records(&set),
+        "damaged-structure",
+        &case,
+    );
+
+    let whole = CabinetSet::in_one_cabinet(edition, &files);
+    let cut = whole[..whole.len() - files[1].data.len()].to_vec();
+    let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+    let kept = set.volumes[0].len() - files[1].data.len();
+    set.volumes[0].truncate(kept);
+    for holder in [cut, behind_a_program_as_records(&set)] {
+        let case = format!("{requirement}: {edition:?}: cut right before its last file");
+        scanner.names(&holder, "missing-volume", &case);
+    }
+}
+
+fn records_that_are_not_well_formed(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let too_long = "n".repeat(261);
+    for (case, name, path) in [
+        ("a control character in its name", "b\u{1}.exe", "Disk1"),
+        ("a control character in its path", "b.exe", "Disk\u{1}"),
+        ("a name of more than 260 bytes", too_long.as_str(), "Disk1"),
+        ("a path of more than 260 bytes", "b.exe", too_long.as_str()),
+    ] {
+        let carried = [
+            record("a.exe", &first),
+            record_at(name, path, &second),
+            vec![0],
+        ]
+        .concat();
+        let case = format!("{requirement}: a record with {case}");
+        scanner.names(&behind_a_program(&carried), "damaged-structure", &case);
+    }
+}
+
+fn bytes_and_sizes_that_do_not_fit(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    for edition in EDITIONS {
+        let stored =
+            |name: &str, contents: &[u8]| CabinetFile::holding(name, contents, Packed::NotAtAll);
+        let files = [stored("a.exe", &first), stored("b.dll", &second)];
+        let longer_than_its_data = CabinetFile {
+            expanded: 3_100,
+            ..files[0].clone()
+        };
+        let whole = CabinetSet::in_one_cabinet(edition, &files);
+        for (case, holder) in [
+            (
+                "a stored file whose two sizes differ",
+                CabinetSet::in_one_cabinet(edition, &[longer_than_its_data, files[1].clone()]),
+            ),
+            (
+                "a stored file cut short",
+                whole[..whole.len() - 500].to_vec(),
+            ),
+            (
+                "a few bytes after the files",
+                [whole.as_slice(), &[1, 2, 3]].concat(),
+            ),
+        ] {
+            let case = format!("{requirement}: {edition:?}: {case}");
+            scanner.names(&holder, "damaged-structure", &case);
+        }
+    }
+    let carried = [record("a.exe", &first), vec![0], second.clone()].concat();
+    let case = format!("{requirement}: bytes that form no record after one of a setup");
+    scanner.names(&behind_a_program(&carried), "damaged-structure", &case);
+}
+
+fn files_of_a_package_past_a_limit(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 30_000);
+    let second = holding_the_member(2, 2_000);
+    let package = encoded_package(&[
+        EncodedFile::holding("a.exe", &first),
+        EncodedFile::holding("b.dll", &second),
+    ]);
+    for (setting, named) in [
+        ("--limits.files=2", "files"),
+        ("--limits.file-size=20KiB", "file-size"),
+    ] {
+        let native = scanner.native(&package, &[setting]);
+        assert!(
+            native.limits_named.iter().any(|limit| limit == named),
+            "{requirement}: {setting}: {:?}",
+            native.findings
+        );
+    }
 }
 
 #[test]
@@ -616,6 +1282,7 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
                 native.findings
             );
         }
+        left_out_of_a_set_behind_a_program(&scanner, REQUIREMENT, edition);
         let native = scanner.native(
             &CabinetSet::in_one_cabinet(edition, &files),
             &["--limits.extra-size=20KiB"],
@@ -629,6 +1296,9 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
             native.findings
         );
     }
+    records_that_are_not_well_formed(&scanner, REQUIREMENT);
+    bytes_and_sizes_that_do_not_fit(&scanner, REQUIREMENT);
+    files_of_a_package_past_a_limit(&scanner, REQUIREMENT);
 }
 
 fn symbol_table() -> Vec<u8> {

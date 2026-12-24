@@ -150,8 +150,13 @@ pub fn setup_stream(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 #[must_use]
 pub fn record(name: &str, contents: &[u8]) -> Vec<u8> {
+    record_at(name, "Disk1\\setup", contents)
+}
+
+#[must_use]
+pub fn record_at(name: &str, path: &str, contents: &[u8]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for text in [name, "Disk1\\setup", "1.0.0.0", &contents.len().to_string()] {
+    for text in [name, path, "1.0.0.0", &contents.len().to_string()] {
         bytes.extend_from_slice(text.as_bytes());
         bytes.push(0);
     }
