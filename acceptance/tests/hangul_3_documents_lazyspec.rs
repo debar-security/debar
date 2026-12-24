@@ -10,9 +10,9 @@ mod hangul_scan;
 use acceptance::hangul_document::raw_deflate;
 use acceptance::hangul3_document::{
     BOOKING_BLOCK, Characters, HEADERS_END_AT, Hangul3Document, LINK_MACRO_BYTES, LINKS_BLOCK,
-    OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK, SIGNATURE, background_picture, block,
-    body, checksum_and_length, drawing, end_of_a_list, links, paragraph, picture,
-    special_character, text_box,
+    OLE2_BLOCK, PICTURE_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK, SIGNATURE,
+    background_picture, block, body, checksum_and_length, drawing, end_of_a_list, links, paragraph,
+    picture, special_character, text_box,
 };
 use acceptance::ole2_document::{Node, ole2_document};
 use hangul_scan::{Scanned, hashes, noise, text};
@@ -327,6 +327,7 @@ fn everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode() {
     a_body_not_as_the_format_says_is_scanned_whole_and_named(&scanned);
     a_whole_body_is_whole_wherever_its_last_copy_ends(&scanned);
     blocks_behind_a_booking_are_objects_too(&scanned);
+    no_byte_is_read_into_two_objects_behind_a_booking(&scanned);
     what_no_reader_of_the_format_passes_over_is_named(&scanned);
     what_real_documents_hold_behind_their_ends_names_nothing(&scanned);
 }
@@ -380,6 +381,75 @@ fn blocks_behind_a_booking_are_objects_too(scanned: &Scanned) {
     }
 }
 
+fn no_byte_is_read_into_two_objects_behind_a_booking(scanned: &Scanned) {
+    let photo = noise("a picture", 700);
+    let text = paragraph(b"t e x t ");
+    let in_step = body(
+        std::slice::from_ref(&text),
+        &[booking_both_readings_leave_together(), picture(&photo)],
+    );
+    let file = Hangul3Document::compressed(in_step).file();
+    let found = scanned.natively(&file);
+    assert_eq!(
+        found.iter().filter(|each| **each == hash(&photo)).count(),
+        1,
+        "{EVERYTHING}: a block both readings reach"
+    );
+
+    let hidden = noise("a picture", 90);
+    let header_of_another = [&[0; 20][..], &7u32.to_le_bytes(), &90u32.to_le_bytes()].concat();
+    let across = [&header_of_another[..], &[0; 4], &hidden].concat();
+    let out_of_step = body(
+        std::slice::from_ref(&text),
+        &[
+            block(
+                BOOKING_BLOCK,
+                &[&36u32.to_le_bytes()[..], &[0; 8], &[1; 8]].concat(),
+            ),
+            block(PICTURE_BLOCK, &across),
+        ],
+    );
+    assert_eq!(
+        scanned.findings(&Hangul3Document::compressed(out_of_step).file()),
+        [DAMAGED],
+        "{EVERYTHING}: blocks the two readings share in part"
+    );
+
+    let empty = block(BOOKING_BLOCK, &[0; BOOKING_BYTES]);
+    let never_ends = body(&[text], &[]);
+    let without_an_end = &never_ends[..never_ends.len() - 8];
+    for odd in [&[9, 0, 0, 0, 0xff, 0xff, 0xff, 0x7f][..], &[0; 0]] {
+        let reference_fails = block(BOOKING_BLOCK, &[0xff; 44]);
+        let contents = [
+            without_an_end,
+            &reference_fails,
+            &empty,
+            &picture(&photo),
+            &[0; 8],
+            odd,
+        ]
+        .concat();
+        let file = Hangul3Document::compressed(contents.clone()).file();
+        let found = scanned.natively(&file);
+        for object in [&photo, &contents] {
+            assert_eq!(
+                found.iter().filter(|each| **each == hash(object)).count(),
+                1,
+                "{EVERYTHING}: a booking the reference scanner fails behind"
+            );
+        }
+        assert_eq!(
+            scanned.findings(&file).is_empty(),
+            odd.is_empty(),
+            "{EVERYTHING}: behind a booking the reference scanner fails behind"
+        );
+    }
+}
+
+fn booking_both_readings_leave_together() -> Vec<u8> {
+    block(BOOKING_BLOCK, &[&4u32.to_le_bytes()[..], &[0; 4]].concat())
+}
+
 fn holding_a_marked_object(compressed: bool) -> Vec<u8> {
     let marked = ole2_document(&[Node::stream("Contents", b"BODYTOFIND")]);
     Hangul3Document {
@@ -421,6 +491,10 @@ fn what_no_reader_of_the_format_passes_over_is_named(scanned: &Scanned) {
                 block(OLE2_BLOCK, b"an object"),
             ]
             .concat(),
+        ),
+        (
+            "far behind the end",
+            [body(&[text.clone()], &[]), vec![0; 20_000], vec![1]].concat(),
         ),
         (
             "a booking without its length",
@@ -579,8 +653,32 @@ fn an_hwp_3_document_with_a_password_is_named_as_encrypted() {
 
 type BodyOf = fn(usize) -> Vec<u8>;
 
-fn bodies_that_multiply_work() -> [(&'static str, BodyOf); 8] {
+fn documents_in_documents(depth: usize) -> Vec<u8> {
+    (0..depth).fold(body(&[paragraph(b"d e e p ")], &[]), |within, _| {
+        let within = Hangul3Document {
+            body: within,
+            ..Hangul3Document::default()
+        };
+        body(
+            &[],
+            &[
+                booking_both_readings_leave_together(),
+                block(UNKNOWN_BLOCK, &within.file()),
+            ],
+        )
+    })
+}
+
+fn bodies_that_multiply_work() -> [(&'static str, BodyOf); 10] {
     [
+        ("documents in documents, behind bookings", |scale| {
+            documents_in_documents(3 * scale)
+        }),
+        ("pictures of nothing behind a booking", |scale| {
+            let mut blocks = vec![block(BOOKING_BLOCK, &[0; BOOKING_BYTES])];
+            blocks.extend(vec![block(PICTURE_BLOCK, &[1; 6]); 500 * scale]);
+            body(&[], &blocks)
+        }),
         ("text", |scale| {
             body(&[paragraph(&b"a ".repeat(200_000 * scale))], &[])
         }),

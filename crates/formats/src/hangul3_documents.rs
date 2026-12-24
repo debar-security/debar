@@ -136,6 +136,16 @@ struct Body<'o> {
     reading: ReadingAhead<'o>,
     whole_still_to_hand_on: bool,
     read_by_the_reference: bool,
+    scanned_up_to: Option<u64>,
+}
+
+impl Body<'_> {
+    fn passed_over_before(&mut self, scanned: ObjectWindow) -> Option<ObjectWindow> {
+        let up_to = self.scanned_up_to.as_mut()?;
+        let passed_over = onward_from(*up_to, scanned.offset);
+        *up_to = scanned.end().max(*up_to);
+        (passed_over.length > 0).then_some(passed_over)
+    }
 }
 
 enum BodyBytes {
@@ -191,9 +201,10 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                 Step::Body(stated) => self.body(&stated, context)?,
                 Step::Paragraphs(body, paragraphs) => self.paragraphs(body, paragraphs, context)?,
                 Step::Blocks(body, blocks) => self.blocks(body, blocks, context)?,
-                Step::Links(body, blocks, mut links) => match links.next() {
+                Step::Links(mut body, blocks, mut links) => match links.next() {
                     Some(link) => {
                         let found_by = blocks.found_by(FoundBy::TheReference);
+                        self.hand_on_what_is_passed_over_before(link, &mut body, context);
                         self.hand_on_from_the_body(&body, link, found_by, context);
                         Step::Links(body, blocks, links)
                     }
@@ -319,6 +330,7 @@ impl<'o> DocumentParts<'o> {
                 reading: ReadingAhead::of(source),
                 whole_still_to_hand_on: true,
                 read_by_the_reference: true,
+                scanned_up_to: None,
             })
         };
         let Some(mut body) = body else {
@@ -408,6 +420,7 @@ impl<'o> DocumentParts<'o> {
             },
             whole_still_to_hand_on: read_by_the_reference,
             read_by_the_reference,
+            scanned_up_to: None,
         };
         if let Some(whole) = body
             .bytes
@@ -449,10 +462,19 @@ impl<'o> DocumentParts<'o> {
     ) -> Result<Step<'o>, ModuleError> {
         match blocks.next_found(&mut body.reading)? {
             Block::Data(data, found_by) => {
+                let found_by = blocks.found_by(found_by);
+                self.hand_on_what_is_passed_over_before(data, &mut body, context);
                 self.hand_on_from_the_body(&body, data, found_by, context);
                 Ok(Step::Blocks(body, blocks))
             }
             Block::Links(links) => Ok(Step::Links(body, blocks, links)),
+            Block::ScannedByTheReference { data, alike } => {
+                self.hand_on_what_is_passed_over_before(data, &mut body, context);
+                if !alike {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+                Ok(Step::Blocks(body, blocks))
+            }
             Block::TheEnd { at } => {
                 if body.whole_still_to_hand_on {
                     self.hand_on_from_the_body(
@@ -461,17 +483,18 @@ impl<'o> DocumentParts<'o> {
                         FoundBy::TheReference,
                         context,
                     );
-                    let behind = onward_from(at, body.reading.length());
-                    self.hand_on_from_the_body(&body, behind, FoundBy::DebarAlone, context);
+                    body.scanned_up_to = Some(at);
                     body.whole_still_to_hand_on = false;
                 }
                 if let Some(as_the_format_states) = read_otherwise(&blocks, context) {
                     return Ok(Step::Blocks(body, as_the_format_states));
                 }
+                self.hand_on_what_is_left(&mut body, context);
                 Ok(Step::BehindTheText(body, BlocksBehindTheText::from(at)))
             }
             Block::NotAsTheFormatSays => {
                 let Some(as_the_format_states) = read_otherwise(&blocks, context) else {
+                    self.hand_on_what_is_left(&mut body, context);
                     return self.not_as_the_format_says(&body, context);
                 };
                 if std::mem::take(&mut body.whole_still_to_hand_on) {
@@ -480,6 +503,22 @@ impl<'o> DocumentParts<'o> {
                 }
                 Ok(Step::Blocks(body, as_the_format_states))
             }
+        }
+    }
+
+    fn hand_on_what_is_left(&mut self, body: &mut Body<'o>, context: &ModuleContext) {
+        let the_end = onward_from(body.reading.length(), body.reading.length());
+        self.hand_on_what_is_passed_over_before(the_end, body, context);
+    }
+
+    fn hand_on_what_is_passed_over_before(
+        &mut self,
+        scanned: ObjectWindow,
+        body: &mut Body<'o>,
+        context: &ModuleContext,
+    ) {
+        if let Some(passed_over) = body.passed_over_before(scanned) {
+            self.hand_on_from_the_body(body, passed_over, FoundBy::DebarAlone, context);
         }
     }
 

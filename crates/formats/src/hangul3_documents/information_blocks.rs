@@ -26,8 +26,108 @@ const BLOCK_HEADER_BYTES: u64 = 8;
 pub enum Block {
     Data(ObjectWindow, FoundBy),
     Links(Links),
+    ScannedByTheReference { data: ObjectWindow, alike: bool },
     TheEnd { at: u64 },
     NotAsTheFormatSays,
+}
+
+impl Block {
+    fn contents(&self) -> Option<Contents> {
+        match self {
+            Self::Data(window, _) => Some(Contents::Data(*window)),
+            Self::Links(links) => Some(Contents::Links(links.left)),
+            Self::ScannedByTheReference { .. } | Self::TheEnd { .. } | Self::NotAsTheFormatSays => {
+                None
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Contents {
+    Data(ObjectWindow),
+    Links(ObjectWindow),
+}
+
+impl Contents {
+    const fn window(self) -> ObjectWindow {
+        match self {
+            Self::Data(window) | Self::Links(window) => window,
+        }
+    }
+}
+
+pub struct InformationBlocks {
+    walk: Walk,
+    beside_the_references: Option<HandedOnByTheReference>,
+}
+
+impl InformationBlocks {
+    pub const fn as_the_reference_reads_them(at: u64) -> Self {
+        Self {
+            walk: Walk::from(at, Read::AsTheReferenceDoes),
+            beside_the_references: None,
+        }
+    }
+
+    pub fn the_reference_reads_otherwise(&self) -> Option<Self> {
+        self.walk.booking_at.map(|at| Self {
+            walk: Walk::from(at, Read::AsTheFormatStates),
+            beside_the_references: Some(HandedOnByTheReference {
+                walk: Walk::from(at, Read::AsTheReferenceDoes),
+                contents: None,
+                ended: false,
+            }),
+        })
+    }
+
+    pub const fn found_by(&self, of_this_kind: FoundBy) -> FoundBy {
+        match self.walk.read {
+            Read::AsTheReferenceDoes => of_this_kind,
+            Read::AsTheFormatStates => FoundBy::DebarAlone,
+        }
+    }
+
+    pub fn next_found(&mut self, body: &mut ReadingAhead<'_>) -> Result<Block, InputError> {
+        let block = self.walk.next_found(body)?;
+        let (Some(the_references), Some(contents)) =
+            (&mut self.beside_the_references, block.contents())
+        else {
+            return Ok(block);
+        };
+        let data = contents.window();
+        Ok(match the_references.next_not_before(data, body)? {
+            Some(theirs) if theirs.window().offset < data.end() => Block::ScannedByTheReference {
+                data,
+                alike: theirs == contents,
+            },
+            Some(_) | None => block,
+        })
+    }
+}
+
+struct HandedOnByTheReference {
+    walk: Walk,
+    contents: Option<Contents>,
+    ended: bool,
+}
+
+impl HandedOnByTheReference {
+    fn next_not_before(
+        &mut self,
+        window: ObjectWindow,
+        body: &mut ReadingAhead<'_>,
+    ) -> Result<Option<Contents>, InputError> {
+        while !self.ended
+            && self
+                .contents
+                .is_none_or(|contents| contents.window().end() <= window.offset)
+        {
+            self.contents = self.walk.next_found(body)?.contents();
+            self.ended = self.contents.is_none();
+        }
+        Ok(self.contents)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,37 +136,22 @@ enum Read {
     AsTheFormatStates,
 }
 
-pub struct InformationBlocks {
+struct Walk {
     at: u64,
     read: Read,
     booking_at: Option<u64>,
 }
 
-impl InformationBlocks {
-    pub const fn as_the_reference_reads_them(at: u64) -> Self {
+impl Walk {
+    const fn from(at: u64, read: Read) -> Self {
         Self {
             at,
-            read: Read::AsTheReferenceDoes,
+            read,
             booking_at: None,
         }
     }
 
-    pub fn the_reference_reads_otherwise(&self) -> Option<Self> {
-        self.booking_at.map(|at| Self {
-            at,
-            read: Read::AsTheFormatStates,
-            booking_at: None,
-        })
-    }
-
-    pub fn found_by(&self, of_this_kind: FoundBy) -> FoundBy {
-        match self.read {
-            Read::AsTheReferenceDoes => of_this_kind,
-            Read::AsTheFormatStates => FoundBy::DebarAlone,
-        }
-    }
-
-    pub fn next_found(&mut self, body: &mut ReadingAhead<'_>) -> Result<Block, InputError> {
+    fn next_found(&mut self, body: &mut ReadingAhead<'_>) -> Result<Block, InputError> {
         loop {
             body.work_on_a_step(UNITS_FOR_A_BLOCK)?;
             let starts_at = self.at;
@@ -95,7 +180,11 @@ impl InformationBlocks {
             if block.length == 0 {
                 continue;
             }
-            let behind = |header| behind_the_header(block, header, body.length());
+            let ends_without_a_header = match self.read {
+                Read::AsTheReferenceDoes => body.length(),
+                Read::AsTheFormatStates => block.end(),
+            };
+            let behind = |header| behind_the_header(block, header, ends_without_a_header);
             let (data, found_by) = match id {
                 PICTURE => (behind(PICTURE_STARTS_AT), FoundBy::TheReference),
                 BACKGROUND_PICTURE => (behind(BACKGROUND_PICTURE_STARTS_AT), FoundBy::TheReference),
@@ -106,18 +195,22 @@ impl InformationBlocks {
                 _ => (Some(block), FoundBy::TheReference),
             };
             if let Some(data) = data {
-                return Ok(Block::Data(data, self.found_by(found_by)));
+                return Ok(Block::Data(data, found_by));
             }
         }
     }
 }
 
-fn behind_the_header(block: ObjectWindow, header: u64, body_end: u64) -> Option<ObjectWindow> {
+fn behind_the_header(
+    block: ObjectWindow,
+    header: u64,
+    end_without_a_header: u64,
+) -> Option<ObjectWindow> {
     let offset = block.offset.saturating_add(header);
     let end = if block.length > header {
         block.end()
     } else {
-        body_end
+        end_without_a_header
     };
     end.checked_sub(offset)
         .filter(|length| *length > 0)
