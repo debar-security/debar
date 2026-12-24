@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T02:14:43Z",
+ "generatedAt": "2026-12-24T03:37:03Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -111,7 +111,7 @@
       "conflicts": false,
       "gates": {
        "ci": "fail",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -149,8 +149,8 @@
    "counts": {
     "open": 11,
     "closed14d": 1,
-    "active": 5,
-    "waiting": 0
+    "active": 3,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -223,17 +223,17 @@
      "url": "https://github.com/debar-security/debar/issues/931",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 943,
       "title": "Scan the streams of HWP 5 documents inflated",
       "url": "https://github.com/debar-security/debar/pull/943",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "none",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -284,7 +284,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -306,11 +306,11 @@
      "number": 958,
      "title": "Scan what HWP 3 documents hold",
      "url": "https://github.com/debar-security/debar/pull/958",
-     "draft": true,
+     "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
-      "review": "none",
+      "ci": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     }
@@ -423,7 +423,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
@@ -463,9 +463,9 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 25,
+    "open": 27,
     "closed14d": 1,
-    "active": 9,
+    "active": 11,
     "waiting": 3
    },
    "measurement": null,
@@ -555,7 +555,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pass",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -660,7 +660,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -850,8 +850,32 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "none",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 963,
+     "title": "Scan the files inside XAR archives",
+     "url": "https://github.com/debar-security/debar/pull/963",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 964,
+     "title": "Scan the forks a BinHex file carries",
+     "url": "https://github.com/debar-security/debar/pull/964",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
       "harness": "pending"
      }
     }
@@ -1444,8 +1468,8 @@
    "counts": {
     "open": 38,
     "closed14d": 14,
-    "active": 13,
-    "waiting": 8
+    "active": 11,
+    "waiting": 10
    },
    "measurement": null,
    "issues": [
@@ -1679,7 +1703,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1733,17 +1757,17 @@
      "url": "https://github.com/debar-security/debar/issues/851",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 886,
       "title": "Name what a 7z archive holds and no scanned file was read from",
       "url": "https://github.com/debar-security/debar/pull/886",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1921,17 +1945,17 @@
      "url": "https://github.com/debar-security/debar/issues/952",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 886,
       "title": "Name what a 7z archive holds and no scanned file was read from",
       "url": "https://github.com/debar-security/debar/pull/886",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2083,7 +2107,7 @@
      "title": "Name what a RAR archive holds unscanned, and scan all of its comments",
      "url": "https://github.com/debar-security/debar/pull/887",
      "draft": false,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -2145,8 +2169,8 @@
    "counts": {
     "open": 47,
     "closed14d": 12,
-    "active": 12,
-    "waiting": 1
+    "active": 11,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -2555,17 +2579,17 @@
      "url": "https://github.com/debar-security/debar/issues/916",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 920,
       "title": "Charge what decoding a cabinet or a RAR archive costs, whether its bytes are kept or not",
       "url": "https://github.com/debar-security/debar/pull/920",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -3063,7 +3087,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -3238,7 +3262,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -3953,7 +3977,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pass"
       }
