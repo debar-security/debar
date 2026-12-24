@@ -18,14 +18,15 @@ use serde_json::Value;
 
 const FILE_TYPES: &[u8] = b"0:0:49545346:Help:CL_TYPE_ANY:CL_TYPE_MSCHM\n";
 const ONE_SIGNATURE: &[u8] = b"Own.Mark:0:*:5a5a5a51\n";
-const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 14;
-const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 70;
+const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 18;
+const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 60;
 const WINDOW_BITS: u32 = 15;
 const LONGEST_MATCH: usize = 257;
 const DIRECTORY_PLACE_AT: usize = 72;
 const DECLARED_LENGTH_AT: usize = 104;
 const DIRECTORY_AT: usize = 120;
 const DIRECTORY_HEADER_BYTES: usize = 84;
+const BYTES_FROM_EITHER_END: usize = 4_000;
 const MEASURED_AT_ONCE: usize = 4;
 
 struct Shape {
@@ -482,14 +483,14 @@ fn sections_read_again_and_again() -> Vec<Shape> {
         .take(8 * FRAME_BYTES)
         .collect();
     let from_either_end = |help: HelpFile| {
-        (0..32).fold(help, |help, entry| {
-            let from_the_start = entry * 9;
+        (0..8).fold(help, |help, entry| {
+            let from_the_start = entry * BYTES_FROM_EITHER_END;
             let offset = if entry % 2 == 0 {
                 from_the_start
             } else {
-                text.len() - 9 - from_the_start
+                text.len() - BYTES_FROM_EITHER_END - from_the_start
             };
-            help.with_entry(&format!("/{entry:02}"), 1, offset, 9)
+            help.with_entry(&format!("/{entry:02}"), 1, offset, BYTES_FROM_EITHER_END)
         })
     };
     let section = HelpFile::default().with_unlisted_compressed(&text);
