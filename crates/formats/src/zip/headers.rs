@@ -233,9 +233,8 @@ pub fn local_record_at(
     }
     let follow_the_data = flags & SIZES_IN_A_DATA_DESCRIPTOR != 0;
     let sizes = match told {
-        SizesTold::ByTheListingItIsReadBy(sizes) => sizes,
         SizesTold::Nowhere | SizesTold::BesideIt(_) if !follow_the_data => local_sizes,
-        SizesTold::BesideIt(sizes) => sizes,
+        SizesTold::ByTheListingItIsReadBy(sizes) | SizesTold::BesideIt(sizes) => sizes,
         SizesTold::Nowhere => return rejected(entry, Rejection::SizesNowhereGiven),
     };
     remaining = remaining.saturating_sub(name_length);

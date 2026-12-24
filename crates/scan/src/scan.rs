@@ -1236,13 +1236,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
-            Ok(Settled::Contradicted { .. }) => self.damage_named_where_it_matters(),
+            Ok(Settled::Contradicted { .. })
+            | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
+                self.damage_named_where_it_matters();
+            }
             Err(ModuleError::Input(InputError::WorkSpent)) => {
                 if named {
                     self.record_left_unscanned(ACCOUNT_NOT_CHECKED);
                 }
             }
-            Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {}
             Err(ModuleError::Input(failure)) => return Err(failure.into()),
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
                 return Err(ScanFailure::Store(fault));

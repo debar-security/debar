@@ -36,7 +36,7 @@ pub struct Members<'o> {
 }
 
 enum Phase {
-    Indexing(Catalogue),
+    Indexing(Box<Catalogue>),
     TheOneRecordAtTheStart,
     Extracting(Extraction),
     Finished,
@@ -53,7 +53,7 @@ impl<'o> Members<'o> {
         let phase = if context.found_inside_another() {
             Phase::TheOneRecordAtTheStart
         } else {
-            Phase::Indexing(Catalogue::new(context.regenerated_reading()))
+            Phase::Indexing(Box::new(Catalogue::new(context.regenerated_reading())))
         };
         Self {
             object,

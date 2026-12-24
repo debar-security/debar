@@ -334,6 +334,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet.
 - **Status**: Not yet ([#824](https://github.com/debar-security/debar/issues/824)).
 
+## What the end records of a ZIP archive tell of differently
+
+- **What**: A member that only one of several statements in a ZIP archive tells of, where the archive's end records do not agree on one directory, or a member its directory lists that is not where it says or not as it says.
+- **What Debar does instead**: Every member found by its own header is scanned, and the scan names `damaged-structure`, so with nothing detected the file is not wholly scanned. `debar comparison-report --unproved-extra-content` scans what can be read by the other statement (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan").
+- **Why**: Programs that open such an archive differ in what they extract, so no comparison proves what it holds.
+- **Status**: Not planned.
+
 ## What lies behind the end of a ZIP archive
 
 - **What**: Bytes behind a ZIP archive's end record and its comment, such as a 7z, tar or gzip file joined to it.

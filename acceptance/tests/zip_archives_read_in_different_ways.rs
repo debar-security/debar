@@ -1051,7 +1051,7 @@ fn a_member_behind_a_file_of_any_kind_is_accounted_for_under_the_longest_comment
         .map(|(kind, start)| {
             let hiding = Hiding::in_an_extra_field(&start, &second());
             let both = hiding.of_both();
-            let end = end_of(2, both.len(), hiding.bytes.len(), &[b'c'; 0xffff]);
+            let end = end_of(2, both.len(), hiding.bytes.len(), &vec![b'c'; 0xffff]);
             case(kind, hiding.ended_by(&both, &end), &[SECOND_SCANNED])
         })
         .collect();

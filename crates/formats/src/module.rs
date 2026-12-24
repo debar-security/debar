@@ -149,7 +149,6 @@ pub struct ListedMember {
     pub starts_at: u64,
     pub length: u64,
     pub told: ToldByItsListing,
-    pub how_it_is_told: HowItIsTold,
 }
 
 impl ListedMember {
@@ -164,12 +163,6 @@ pub struct ToldByItsListing {
     pub compressed_size: u64,
     pub real_size: u64,
     pub method: u16,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HowItIsTold {
-    InOneWay,
-    InSeveralWays,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

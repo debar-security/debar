@@ -2,7 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
-    HowItIsTold, ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
+    ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
 };
 use crate::object::Object;
 use crate::zip::directories::{
@@ -386,20 +386,14 @@ impl Settling<'_, '_> {
             match self.standing_of(&record, place)? {
                 Standing::AsListed | Standing::NothingLiesThere => {}
                 Standing::NotRead { length } | Standing::ToldOtherwise { length } => {
-                    self.handed_on(&record, place, length, HowItIsTold::InSeveralWays);
+                    self.handed_on(&record, place, length);
                 }
             }
         }
         Ok(())
     }
 
-    fn handed_on(
-        &mut self,
-        record: &CentralRecord,
-        starts_at: u64,
-        length: u64,
-        how_it_is_told: HowItIsTold,
-    ) {
+    fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, length: u64) {
         if let Some(sizes) = record.sizes {
             (self.not_read)(ListedMember {
                 starts_at,
@@ -409,7 +403,6 @@ impl Settling<'_, '_> {
                     real_size: sizes.real,
                     method: Fields::of(&record.fixed).u16_at(10),
                 },
-                how_it_is_told,
             });
         }
     }
@@ -444,7 +437,7 @@ impl Settling<'_, '_> {
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
                 Standing::NotRead { length } => {
-                    self.handed_on(&record, place, length, HowItIsTold::InOneWay);
+                    self.handed_on(&record, place, length);
                     found_after = place.saturating_add(1);
                 }
                 Standing::ToldOtherwise { .. } => return Ok(Followed::Contradicted),
@@ -462,7 +455,7 @@ impl Settling<'_, '_> {
                             if directory
                                 .is_moved_no_further_than_a_spreadsheet_does(told_at, found_at) =>
                         {
-                            found_after = found_at.saturating_add(1)
+                            found_after = found_at.saturating_add(1);
                         }
                         _ => return Ok(Followed::Contradicted),
                     }

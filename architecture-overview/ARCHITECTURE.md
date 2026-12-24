@@ -242,6 +242,8 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 
 OLE2 documents and 7z, RAR and ZIP archives account for themselves this way. A 7z archive says that everything between its start header and its header is in use, notes the packed bytes its own header was decoded from as read, and opens a decoded run for each folder. A RAR archive says that the data of every block is in use, up to its end block, but copies of its own headers and recovery records, each only when it is made as one; its files are packed apart even in a solid archive, so each is owed on its own and no run is opened. A ZIP archive says that everything between its start and its end record is in use, but its own headers, directory, descriptors and signing block.
 
+Where a format can state its content more than once, one step settles whether the statements agree. For ZIP it runs over every object no other layer searches, whatever its kind: `Settled` says that each listed member is accounted for, or that the statements contradict each other, which names `damaged-structure`. A listed member that was not read is handed to the core to scan as extra content.
+
 The scan core owes the same for an object it finds by its mark in a file's own bytes. The format's header check answers that the object is there, that it holds nothing of the format, with a reason that is listed in the same test, or that it is left out, with what names it. An object left out is named, unless a part already scanned holds the place it starts at.
 
 ### Compatibility mode
