@@ -1,7 +1,8 @@
-use debar_matching::DecodingWork;
+use debar_matching::Codec;
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
+use crate::decoding_tally::DecodingTally;
 use crate::object::Object;
 
 const INPUT_READ_BYTES: usize = 4096;
@@ -26,24 +27,24 @@ pub struct DecoderInput<'o> {
     used: usize,
     ended: bool,
     data_taken_past_its_end: bool,
-    work_taking: fn(u64) -> DecodingWork,
+    tally: DecodingTally,
 }
 
 impl<'o> DecoderInput<'o> {
-    pub fn new(
-        cabinet: Object<'o>,
-        blocks: DataBlocks,
-        work_taking: fn(u64) -> DecodingWork,
-    ) -> Self {
+    pub fn new(cabinet: Object<'o>, blocks: DataBlocks, codec: Codec) -> Self {
         Self {
+            tally: DecodingTally::new(cabinet.work(), codec),
             cabinet,
             blocks,
             held: Vec::with_capacity(INPUT_HELD_BYTES),
             used: 0,
             ended: false,
             data_taken_past_its_end: false,
-            work_taking,
         }
+    }
+
+    pub const fn tally(&mut self) -> &mut DecodingTally {
+        &mut self.tally
     }
 
     pub const fn read_up_to(&self) -> u64 {
@@ -95,7 +96,7 @@ impl<'o> DecoderInput<'o> {
             return Err(InputHalt::Failed);
         }
         let taken = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
-        self.cabinet.charge_decoding((self.work_taking)(taken))?;
+        self.tally.bytes_taken(taken)?;
         if self.held.is_empty() {
             if self.ended {
                 return Err(InputHalt::Failed);
@@ -104,5 +105,29 @@ impl<'o> DecoderInput<'o> {
             self.held.extend_from_slice(&BYTES_AFTER_THE_INPUT);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{Codec, WorkMeter};
+
+    use super::DecoderInput;
+    use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
+    use crate::object::Object;
+
+    #[test]
+    fn every_byte_taken_from_the_data_blocks_is_tallied() {
+        let block = [0, 0, 0, 0, 3, 0, 3, 0, b'a', b'b', b'c'];
+        let cabinet = Object::held(block.to_vec(), WorkMeter::unlimited());
+        let layout = BlockLayout {
+            data_at: 0,
+            blocks: 1,
+            reserve: 0,
+        };
+        let blocks = DataBlocks::opened(&cabinet, layout, 0).unwrap();
+        let mut input = DecoderInput::new(cabinet, blocks, Codec::Mszip);
+        assert!(matches!(input.byte(), Ok(b'a')));
+        assert_eq!(input.tally().uncharged().bytes_taken, 3);
     }
 }

@@ -1,7 +1,44 @@
 #![forbid(unsafe_code)]
+#![allow(clippy::arithmetic_side_effects)]
 
+#[allow(dead_code)]
+#[path = "../../../acceptance/src/lzx_compression.rs"]
+mod lzx_compression;
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+mod prefix_code_lengths;
+mod repeated_strings {
+    pub struct Matcher<'c>(&'c [u8]);
+
+    impl<'c> Matcher<'c> {
+        pub const fn new(contents: &'c [u8], _start: usize, _farthest: usize) -> Self {
+            Self(contents)
+        }
+
+        pub fn longest(&self, at: usize, most: usize) -> (usize, usize) {
+            (self.length_at(at, 1, most), 1)
+        }
+
+        pub fn length_at(&self, at: usize, offset: usize, most: usize) -> usize {
+            let Some(earlier) = at.checked_sub(offset) else {
+                return 0;
+            };
+            self.0
+                .iter()
+                .skip(at)
+                .zip(self.0.iter().skip(earlier))
+                .take(most)
+                .take_while(|(next, before)| next == before)
+                .count()
+        }
+
+        #[allow(clippy::unused_self, clippy::needless_pass_by_ref_mut)]
+        pub const fn remember(&mut self, _at: usize) {}
+    }
+}
+#[path = "work_budget/stopping.rs"]
+mod stopping;
 
 use std::alloc::System;
 use std::cell::{Cell, RefCell};
@@ -15,9 +52,11 @@ use debar_formats::{
     StoreFault,
 };
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_matching::{Codec, Decoded, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
+use lzx_compression::{LzxBlocks, LzxSettings, lzx_copying_from_a_loaded_offset, lzx_frames};
 use mszip_frames::mszip_deflated;
+use stopping::{Walk, assert_the_work_budget_stops_inside_the_entry};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -1511,6 +1550,397 @@ fn an_lzx_folder_whose_history_cannot_be_held_between_its_files_is_decoded_again
     assert!(
         again_work.saturating_sub(held_work) >= first_frame_charged,
         "decoding the first frame again is charged: {again_work} units against {held_work}"
+    );
+    Ok(())
+}
+
+const LONG_ENTRY_FRAMES: usize = 32;
+const MSZIP_FINAL_STORED_BLOCK: u8 = 1;
+const LZX_WINDOW_15_BITS: u32 = 15;
+const LZX_FRAME_REQUESTS_BYTES: u64 = 9 * 4096;
+
+fn walk_of(cabinet: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
+    move |work| {
+        let held = ProducedBytesHeld::default();
+        let mut parts = 0usize;
+        let ended = (|| {
+            let mut files = CABINET_ARCHIVES.open(
+                Object::held(cabinet.to_vec(), work.clone()),
+                &mut context(&held),
+            )?;
+            while let Some(output) = files.next(&mut context(&held))? {
+                if matches!(output, ModuleOutput::Part(_)) {
+                    parts = parts.saturating_add(1);
+                }
+            }
+            Ok(())
+        })();
+        Walk { parts, ended }
+    }
+}
+
+fn varied_letters(length: usize, seed: u64) -> Vec<u8> {
+    incompressible(length, seed)
+        .into_iter()
+        .map(|byte| b'0' + (byte & 0x3f))
+        .collect()
+}
+
+fn mszip_block(frame: &[u8]) -> Result<Block, Box<dyn std::error::Error>> {
+    Ok(Block {
+        payload: [MSZIP_MARK, mszip_deflated(frame)?.as_slice()].concat(),
+        decoded_length: frame.len(),
+    })
+}
+
+fn lzx_blocks(contents: &[u8]) -> Result<Vec<Block>, Box<dyn std::error::Error>> {
+    let settings = LzxSettings {
+        window_bits: LZX_WINDOW_15_BITS,
+        blocks: LzxBlocks::Verbatim,
+        translation_size: None,
+    };
+    let frames = lzx_frames(contents, settings).ok_or("the contents are coded")?;
+    Ok(frames
+        .into_iter()
+        .zip(contents.chunks(BLOCK_DATA_BYTES))
+        .map(|(payload, frame)| Block {
+            payload,
+            decoded_length: frame.len(),
+        })
+        .collect())
+}
+
+fn one_member_cabinet(compression: u16, blocks: &[Block], length: usize) -> Built {
+    one_folder_cabinet(
+        compression,
+        blocks,
+        &[Member {
+            offset: 0,
+            length: u32::try_from(length)?,
+        }],
+    )
+}
+
+#[test]
+fn one_long_mszip_or_lzx_entry_stops_inside_the_entry_when_the_work_budget_runs_out() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let length = LONG_ENTRY_FRAMES * BLOCK_DATA_BYTES;
+    for (name, contents) in [
+        ("literals", varied_letters(length, 5)),
+        ("long matches", vec![b'x'; length]),
+    ] {
+        let mszip = contents
+            .chunks(BLOCK_DATA_BYTES)
+            .map(mszip_block)
+            .collect::<Result<Vec<_>, _>>()?;
+        for (codec, compression, blocks) in [
+            ("MSZIP", MSZIP, mszip),
+            ("LZX", LZX_WINDOW_15, lzx_blocks(&contents)?),
+        ] {
+            let cabinet = one_member_cabinet(compression, &blocks, length)?;
+            assert_the_work_budget_stops_inside_the_entry(
+                &format!("{codec} {name}"),
+                walk_of(&cabinet),
+            );
+        }
+    }
+    Ok(())
+}
+
+fn work_walking(cabinet: Vec<u8>) -> Result<u64, ModuleError> {
+    let work = WorkMeter::unlimited();
+    walked(cabinet, work.clone(), UNBOUNDED)?;
+    Ok(work.spent())
+}
+
+fn price_of(work: DecodingWork, times: usize) -> u64 {
+    let meter = WorkMeter::unlimited();
+    for _ in 0..times {
+        meter.charge_decoding(work);
+    }
+    meter.spent()
+}
+
+const MORE_FILES: usize = 200;
+
+#[test]
+fn each_cabinet_file_is_charged() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let listing = |files: usize| {
+        let members = (0..files)
+            .map(|_| Member {
+                offset: 0,
+                length: 0,
+            })
+            .collect::<Vec<_>>();
+        one_folder_cabinet(STORED, &stored_blocks(1), &members)
+    };
+
+    let added = work_walking(listing(1 + MORE_FILES)?)? - work_walking(listing(1)?)?;
+
+    let price = price_of(DecodingWork::CabinetFile, MORE_FILES);
+    assert!(added >= price, "{added} units for files priced at {price}");
+    Ok(())
+}
+
+fn one_byte_stored_in_a_block(compression: u16) -> Result<Block, Box<dyn std::error::Error>> {
+    let payload = if compression == MSZIP {
+        [
+            MSZIP_MARK,
+            &[MSZIP_FINAL_STORED_BLOCK],
+            &1u16.to_le_bytes(),
+            &(!1u16).to_le_bytes(),
+            b"x",
+        ]
+        .concat()
+    } else {
+        lzx_uncompressed_frame(b"x")?
+    };
+    Ok(Block {
+        payload,
+        decoded_length: 1,
+    })
+}
+
+#[test]
+fn opening_an_mszip_or_lzx_folder_is_charged() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    for (name, compression, opening) in [
+        ("MSZIP", MSZIP, DecodingWork::MszipFolderOpened),
+        ("LZX", LZX_WINDOW_15, DecodingWork::LzxFolderOpened),
+    ] {
+        let extracting = |length: usize| {
+            let block = one_byte_stored_in_a_block(compression)?;
+            one_member_cabinet(compression, &[block], length)
+        };
+
+        let added = work_walking(extracting(1)?)? - work_walking(extracting(0)?)?;
+
+        let price = price_of(opening, 1);
+        assert!(
+            added >= price,
+            "{name}: {added} units to open a folder priced at {price}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn an_mszip_folder_opened_again_for_an_earlier_file_is_charged_again() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let listing = |offsets: [u32; 2]| {
+        let blocks = [
+            one_byte_stored_in_a_block(MSZIP)?,
+            one_byte_stored_in_a_block(MSZIP)?,
+        ];
+        let members = offsets.map(|offset| Member { offset, length: 1 });
+        one_folder_cabinet(MSZIP, &blocks, &members)
+    };
+
+    let added = work_walking(listing([1, 0])?)? - work_walking(listing([0, 1])?)?;
+
+    let price = price_of(DecodingWork::MszipFolderOpened, 1);
+    assert!(
+        added >= price,
+        "{added} units to open it again, priced at {price}"
+    );
+    Ok(())
+}
+
+fn work_walking_holding_history(
+    cabinet: Vec<u8>,
+    largest_decoder_history: u64,
+) -> Result<u64, ModuleError> {
+    let held = ProducedBytesHeld::default();
+    let work = WorkMeter::unlimited();
+    let holding = || context_holding_history(&held, UNBOUNDED, largest_decoder_history);
+    let mut files = CABINET_ARCHIVES.open(Object::held(cabinet, work.clone()), &mut holding())?;
+    let mut parts = 0usize;
+    while let Some(output) = files.next(&mut holding())? {
+        if matches!(output, ModuleOutput::Part(_)) {
+            parts = parts.saturating_add(1);
+        }
+    }
+    assert_eq!(parts, 2, "both files are extracted");
+    Ok(work.spent())
+}
+
+#[test]
+fn an_lzx_folder_whose_decoder_could_not_be_set_aside_is_charged_for_opening_it_again() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let raw = incompressible(2 * BLOCK_DATA_BYTES, 13);
+    let mut first = lzx_uncompressed_frame(&raw)?;
+    let second = first.split_off(first.len().saturating_sub(BLOCK_DATA_BYTES));
+    let blocks = [first, second].map(|payload| Block {
+        payload,
+        decoded_length: BLOCK_DATA_BYTES,
+    });
+    let members = [0, u32::try_from(BLOCK_DATA_BYTES)?].map(|offset| Member { offset, length: 1 });
+    let cabinet = one_folder_cabinet(LZX_WINDOW_15, &blocks, &members)?;
+
+    let set_aside = work_walking_holding_history(cabinet.clone(), DEFAULT_DECODER_HISTORY)?;
+    let opened_again = work_walking_holding_history(cabinet, 0)?;
+
+    let first_frame_decoded_again = DecodingWork::Decoded {
+        by: Codec::Lzx,
+        decoded: Decoded {
+            bytes_taken: LZX_FRAME_REQUESTS_BYTES,
+            bytes_made: 2 * u64::try_from(BLOCK_DATA_BYTES)?,
+            ..Decoded::default()
+        },
+    };
+    let price = price_of(first_frame_decoded_again, 1) + price_of(DecodingWork::LzxFolderOpened, 1);
+    let added = opened_again - set_aside;
+    assert!(
+        added >= price,
+        "{added} units to open it again, priced at {price}"
+    );
+    Ok(())
+}
+
+fn extracted(cabinet: Vec<u8>) -> Result<(Vec<Vec<u8>>, Vec<Reached>), ModuleError> {
+    let held = ProducedBytesHeld::default();
+    let object = Object::held(cabinet, WorkMeter::unlimited());
+    let mut opening = context(&held);
+    let mut files = CABINET_ARCHIVES.open(object.clone(), &mut opening)?;
+    let mut reached = opening.into_refusals();
+    let mut parts = Vec::new();
+    loop {
+        let mut walking = context(&held);
+        let output = files.next(&mut walking)?;
+        reached.extend(walking.into_refusals());
+        match output {
+            Some(ModuleOutput::Part(part)) => {
+                let bytes = match part.bytes {
+                    PartBytes::Kept(kept) => {
+                        let mut all = vec![0u8; usize::try_from(kept.length()).unwrap_or(0)];
+                        kept.read_at(0, &mut all)?;
+                        all
+                    }
+                    PartBytes::Produced(produced) => produced,
+                    _ => Vec::new(),
+                };
+                parts.push(bytes);
+            }
+            Some(_) => {}
+            None => return Ok((parts, reached)),
+        }
+    }
+}
+
+#[test]
+fn an_lzx_match_reaching_before_the_first_byte_made_is_not_accepted() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let raw = varied_letters(100, 17);
+    let copying_from = |offset: u32| {
+        let payload = lzx_copying_from_a_loaded_offset(LZX_WINDOW_15_BITS, &raw, offset, 8)
+            .ok_or("the match is coded")?;
+        let length = raw.len() + 8;
+        let block = Block {
+            payload,
+            decoded_length: length,
+        };
+        one_member_cabinet(LZX_WINDOW_15, &[block], length)
+    };
+
+    let (from_the_first_byte, _) = extracted(copying_from(100)?)?;
+    let (from_before_it, reached) = extracted(copying_from(101)?)?;
+
+    assert_eq!(from_the_first_byte, [[raw.as_slice(), &raw[..8]].concat()]);
+    assert_eq!(from_before_it, Vec::<Vec<u8>>::new());
+    assert!(
+        reached.contains(&Reached::Silently(Limit::DamagedStructure)),
+        "{reached:?}"
+    );
+    Ok(())
+}
+
+#[derive(Default)]
+struct DeflateBits {
+    bytes: Vec<u8>,
+    used: usize,
+}
+
+impl DeflateBits {
+    fn bit(&mut self, bit: u32) {
+        if self.used.is_multiple_of(8) {
+            self.bytes.push(0);
+        }
+        if let Some(last) = self.bytes.last_mut()
+            && bit & 1 == 1
+        {
+            *last |= 1 << (self.used % 8);
+        }
+        self.used += 1;
+    }
+
+    fn fixed_code(&mut self, code: u32, length: u32) {
+        for at in (0..length).rev() {
+            self.bit(code >> at);
+        }
+    }
+
+    fn fixed_literal(&mut self, byte: u8) {
+        self.fixed_code(0x30 + u32::from(byte), 8);
+    }
+}
+
+#[test]
+fn an_mszip_match_is_cut_where_the_32_kib_frame_ends() -> Outcome {
+    let _measured_alone = MEASURING_THE_ALLOCATOR
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stored = varied_letters(BLOCK_DATA_BYTES - 2, 19);
+    let length = u16::try_from(stored.len())?;
+    let mut last_block = DeflateBits::default();
+    last_block.bit(1);
+    last_block.bit(1);
+    last_block.bit(0);
+    let length_10 = 264 - 256;
+    last_block.fixed_code(length_10, 7);
+    let distance_1 = 0;
+    last_block.fixed_code(distance_1, 5);
+    for byte in *b"XYZ" {
+        last_block.fixed_literal(byte);
+    }
+    let end_of_block = 0;
+    last_block.fixed_code(end_of_block, 7);
+    let payload = [
+        MSZIP_MARK,
+        &[0],
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        &stored,
+        &last_block.bytes,
+    ]
+    .concat();
+    let block = Block {
+        payload,
+        decoded_length: BLOCK_DATA_BYTES,
+    };
+    let repeated = *stored.last().ok_or("bytes are stored")?;
+    let mut expected = stored.clone();
+    expected.extend([repeated; 2]);
+    expected[..8].fill(repeated);
+    expected[8..11].copy_from_slice(b"XYZ");
+
+    let (parts, _) = extracted(one_member_cabinet(MSZIP, &[block], BLOCK_DATA_BYTES)?)?;
+
+    assert!(
+        parts == [expected],
+        "the frame holds what was written past its end at its start"
     );
     Ok(())
 }

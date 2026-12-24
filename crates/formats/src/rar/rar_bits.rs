@@ -1,15 +1,14 @@
-use debar_matching::{Decoded, DecodingWork, WorkMeter};
+use debar_matching::Codec;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::compressed_bits::CompressedBytes;
+use crate::decoding_tally::DecodingTally;
 use crate::object::Object;
 
 const HELD_BITS: u32 = 64;
 const BYTE_BITS: u32 = 8;
 const BYTES_BITS_U64: u64 = 8;
 pub const PEEKED_BITS: u32 = 16;
-const SYMBOLS_CHARGED_TOGETHER: u64 = 64;
-const BYTES_CHARGED_TOGETHER: u64 = 4096;
 
 pub struct PackedBits<'o> {
     bytes: CompressedBytes<'o>,
@@ -18,46 +17,12 @@ pub struct PackedBits<'o> {
     consumed: u64,
     bits_in_the_data: u64,
     a_byte_past_the_data: u64,
-    decoding: UnchargedDecoding,
-}
-
-struct UnchargedDecoding {
-    work: WorkMeter,
-    decoded: Decoded,
-}
-
-impl UnchargedDecoding {
-    #[inline]
-    fn add(&mut self, symbols: u64, bytes: u64) -> Result<(), InputError> {
-        self.decoded.symbols = self.decoded.symbols.saturating_add(symbols);
-        self.decoded.bytes = self.decoded.bytes.saturating_add(bytes);
-        if self.decoded.symbols >= SYMBOLS_CHARGED_TOGETHER
-            || self.decoded.bytes >= BYTES_CHARGED_TOGETHER
-        {
-            return self.charge();
-        }
-        Ok(())
-    }
-
-    fn charge(&mut self) -> Result<(), InputError> {
-        let decoded = std::mem::take(&mut self.decoded);
-        self.work
-            .charge_decoding_within_the_budget(DecodingWork::Rar(decoded))
-    }
-}
-
-impl Drop for UnchargedDecoding {
-    fn drop(&mut self) {
-        self.work.charge_decoding(DecodingWork::Rar(self.decoded));
-    }
+    tally: DecodingTally,
 }
 
 impl<'o> PackedBits<'o> {
     pub fn new(packed: Object<'o>) -> Self {
-        let decoding = UnchargedDecoding {
-            work: packed.work(),
-            decoded: Decoded::default(),
-        };
+        let tally = DecodingTally::new(packed.work(), Codec::Rar);
         let bits_in_the_data = packed.length().saturating_mul(u64::from(BYTE_BITS));
         Self {
             bytes: CompressedBytes::new(packed),
@@ -66,7 +31,7 @@ impl<'o> PackedBits<'o> {
             consumed: 0,
             bits_in_the_data,
             a_byte_past_the_data: bits_in_the_data.saturating_add(BYTES_BITS_U64),
-            decoding,
+            tally,
         }
     }
 
@@ -74,12 +39,8 @@ impl<'o> PackedBits<'o> {
         self.consumed
     }
 
-    pub fn note_symbols_decoded(&mut self, symbols: u64) -> Result<(), InputError> {
-        self.decoding.add(symbols, 0)
-    }
-
-    pub fn note_bytes_copied(&mut self, bytes: u64) -> Result<(), InputError> {
-        self.decoding.add(0, bytes)
+    pub const fn tally(&mut self) -> &mut DecodingTally {
+        &mut self.tally
     }
 
     pub const fn beyond_the_data(&self) -> bool {
@@ -120,6 +81,7 @@ impl<'o> PackedBits<'o> {
         if self.held_count == 0 {
             let byte = self.bytes.next_byte()?.unwrap_or(0);
             self.consumed = self.consumed.saturating_add(BYTES_BITS_U64);
+            self.tally.bytes_taken(1)?;
             return Ok(byte);
         }
         Ok(u8::try_from(self.bits(BYTE_BITS)?).unwrap_or(0))
@@ -143,6 +105,10 @@ impl<'o> PackedBits<'o> {
     }
 
     fn hold(&mut self, count: u32) -> Result<(), InputError> {
+        if self.held_count >= count {
+            return Ok(());
+        }
+        let mut bytes = 0u64;
         while self.held_count < count {
             let byte = self.bytes.next_byte()?.unwrap_or(0);
             let shift = HELD_BITS
@@ -150,8 +116,9 @@ impl<'o> PackedBits<'o> {
                 .saturating_sub(self.held_count);
             self.held |= u64::from(byte).checked_shl(shift).unwrap_or(0);
             self.held_count = self.held_count.saturating_add(BYTE_BITS);
+            bytes = bytes.saturating_add(1);
         }
-        Ok(())
+        self.tally.bytes_taken(bytes)
     }
 }
 
@@ -175,6 +142,15 @@ mod tests {
         bits.skip_to_a_byte_boundary();
         assert_eq!(bits.consumed(), 8);
         assert_eq!(bits.bits(8).unwrap(), 0xff);
+    }
+
+    #[test]
+    fn every_byte_taken_from_the_packed_data_is_tallied() {
+        let mut bits = bits_of(&[1, 2, 3, 4]);
+        for (read, taken) in [(8, 1), (1, 2), (7, 2), (16, 4)] {
+            bits.bits(read).unwrap();
+            assert_eq!(bits.tally().uncharged().bytes_taken, taken);
+        }
     }
 
     #[test]

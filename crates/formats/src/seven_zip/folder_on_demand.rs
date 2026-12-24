@@ -290,7 +290,7 @@ impl<'o> FolderOnDemand<'o> {
         {
             return MemberBytes::Failed;
         }
-        match self.kept.window(place.offset, size) {
+        match self.kept.window(place.offset, size, &self.object.work()) {
             Some(window) => MemberBytes::Bytes(self.member_kept(window, place.offset, size)),
             None => MemberBytes::Failed,
         }

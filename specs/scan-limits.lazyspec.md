@@ -102,9 +102,14 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
 - Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
 - Cabinets whose content is decoded and not kept: of the last byte of a folder of MSZIP or LZX content, or of LZX matches, of files each before the one listed ahead of it, of MSZIP blocks without a mark, and of files of two MSZIP or two LZX folders in turn.
+- Cabinets of LZX literals of the shortest or longest codes, of LZX repeats of two or eight bytes, of LZX far matches of few, aligned or many offset bits, or of LZX calls that are translated, all decoded and not kept.
+- Cabinets of MSZIP literals of the shortest or longest codes, of MSZIP repeats of three or eight bytes or of the longest codes, or of MSZIP near or far matches of the longest codes, all decoded and not kept.
+- Cabinets of files that each hold the start of one LZX folder, each a byte longer.
+- RAR archives of repeats or of matches of the longest codes in RAR 2.0, and of repeats of six bytes, literals of short codes or prefixes no code covers in RAR 3.x.
+- RAR5 archives of repeats of two or six bytes, of matches of an old distance, of far matches of short or of the longest codes, or of x86 or delta filters over small blocks or single bytes.
 - RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
 - RAR archives of literals in RAR 2.0, RAR 3.x (also of the longest codes) and RAR5, of RAR 2.0 four-channel audio, and of repeats of no match in RAR 3.x and RAR5.
-- RAR 3.x archives of a block passed through eight audio, picture, delta, x86 or Itanium filters, of filters behind one never released, and of filters of empty blocks; RAR5 archives of filters never reached, or of a solid entry with a larger window than the one before it.
+- RAR 3.x archives of a block passed through eight audio, picture, delta, x86 or Itanium filters, every Itanium bundle holding branches that are translated, of filters behind one never released, and of filters of empty blocks; RAR5 archives of filters never reached, or of a solid entry with a larger window than the one before it.
 - RAR 3.x archives of PPMd content that is noise, that is irregular letters past its declared size, that makes a context at every order or that is all of the shortest runs, and of PPMd blocks that each restart the model or make one of another size.
 - A bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
@@ -131,7 +136,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit
 
 - Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan time limit, however many signatures share the bytes there.
-- A file of 256 KiB whose every byte starts a candidate for each of 400 signatures stops at the default scan time limit and names `scan-time`.
+- A file of 1 MiB whose every byte starts a candidate for each of 400 signatures stops at the default scan time limit and names `scan-time`.
 - With a scan time limit of 1 second, scanning a file of 16 KiB of the same kind runs between 24 and 42 instructions for each unit of that limit's work more than scanning a small clean file.
 
 ## An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Time Limit

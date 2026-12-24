@@ -35,21 +35,22 @@ const INSTRUCTIONS_FOR_A_RAR15_STEP: u64 = 240;
 const INSTRUCTIONS_FOR_A_CABINET_FILE: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
-const INSTRUCTIONS_FOR_A_COPIED_BYTE: u64 = 2;
-const INSTRUCTIONS_FOR_AN_MSZIP_SYMBOL: u64 = 90;
-const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_MSZIP: u64 = 70;
-const INSTRUCTIONS_FOR_AN_LZX_SYMBOL: u64 = 80;
-const INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_LZX: u64 = 25;
-const INSTRUCTIONS_FOR_A_RAR_SYMBOL: u64 = 100;
-const INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL: u64 = 140;
+const INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED: u64 = 600;
+const INSTRUCTIONS_FOR_A_BYTE_MADE: u64 = 1;
+const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
+const INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE: u64 = 170;
+const INSTRUCTIONS_FOR_A_BYTE_SEARCHED_FOR_CALLS: u64 = 6;
+const INSTRUCTIONS_FOR_A_CALL_TRANSLATED: u64 = 30;
+const INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL: u64 = 120;
 const INSTRUCTIONS_FOR_A_RAR_PPMD_STEP: u64 = 3;
 const INSTRUCTIONS_FOR_A_RAR_FILTER_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ: u64 = 120;
 const INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED: u64 = 20;
+const INSTRUCTIONS_FOR_A_RAR_FILTER_APPLIED: u64 = 1_000;
 const INSTRUCTIONS_FOR_A_BYTE_COPIED_TO_A_RAR_FILTER: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_OF_RAR_AUDIO_FILTERED: u64 = 90;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_PICTURE_FILTERED: u64 = 65;
-const INSTRUCTIONS_FOR_A_BYTE_OF_ITANIUM_CODE_FILTERED: u64 = 60;
+const INSTRUCTIONS_FOR_A_BYTE_OF_ITANIUM_CODE_FILTERED: u64 = 140;
 const INSTRUCTIONS_FOR_A_BYTE_OF_CODE_FILTERED: u64 = 25;
 const INSTRUCTIONS_FOR_A_DELTA_BYTE_FILTERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_BZIP2_BLOCK: u64 = 5_000;
@@ -197,17 +198,81 @@ impl ByteWork {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Mszip,
+    Lzx,
+    Rar,
+}
+
+struct CodecInstructions {
+    byte_taken: u64,
+    symbol: u64,
+    code_bit_walked: u64,
+    copied_match: u64,
+}
+
+impl Codec {
+    const fn instructions(self) -> CodecInstructions {
+        match self {
+            Self::Mszip => CodecInstructions {
+                byte_taken: 50,
+                symbol: 85,
+                code_bit_walked: 35,
+                copied_match: 230,
+            },
+            Self::Lzx => CodecInstructions {
+                byte_taken: 50,
+                symbol: 135,
+                code_bit_walked: 10,
+                copied_match: 205,
+            },
+            Self::Rar => CodecInstructions {
+                byte_taken: 18,
+                symbol: 130,
+                code_bit_walked: 34,
+                copied_match: 215,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Decoded {
+    pub bytes_taken: u64,
     pub symbols: u64,
-    pub bytes: u64,
+    pub code_bits_walked: u64,
+    pub matches: u64,
+    pub copying_runs: u64,
+    pub bytes_made: u64,
+    pub audio_bytes_predicted: u64,
+    pub bytes_searched_for_calls: u64,
+    pub calls_translated: u64,
 }
 
 impl Decoded {
-    const fn instructions(self, for_a_symbol: u64) -> u64 {
-        self.symbols
-            .saturating_mul(for_a_symbol)
-            .saturating_add(self.bytes.saturating_mul(INSTRUCTIONS_FOR_A_COPIED_BYTE))
+    fn instructions(self, by: Codec) -> u64 {
+        let of_the_codec = by.instructions();
+        [
+            (self.bytes_taken, of_the_codec.byte_taken),
+            (self.symbols, of_the_codec.symbol),
+            (self.code_bits_walked, of_the_codec.code_bit_walked),
+            (self.matches, of_the_codec.copied_match),
+            (self.copying_runs, INSTRUCTIONS_FOR_A_COPYING_RUN),
+            (self.bytes_made, INSTRUCTIONS_FOR_A_BYTE_MADE),
+            (
+                self.audio_bytes_predicted,
+                INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE,
+            ),
+            (
+                self.bytes_searched_for_calls,
+                INSTRUCTIONS_FOR_A_BYTE_SEARCHED_FOR_CALLS,
+            ),
+            (self.calls_translated, INSTRUCTIONS_FOR_A_CALL_TRANSLATED),
+        ]
+        .iter()
+        .map(|(count, instructions)| count.saturating_mul(*instructions))
+        .fold(0, u64::saturating_add)
     }
 }
 
@@ -222,6 +287,15 @@ pub enum RarFilter {
 }
 
 impl RarFilter {
+    const fn instructions_for_a_block(self) -> u64 {
+        match self {
+            Self::Audio | Self::Picture | Self::Itanium | Self::Code | Self::Delta => {
+                INSTRUCTIONS_FOR_A_RAR_FILTER_APPLIED
+            }
+            Self::Copied => 0,
+        }
+    }
+
     const fn instructions_for_a_byte(self) -> u64 {
         match self {
             Self::Audio => INSTRUCTIONS_FOR_A_BYTE_OF_RAR_AUDIO_FILTERED,
@@ -239,11 +313,8 @@ pub enum DecodingWork {
     CabinetFile,
     MszipFolderOpened,
     LzxFolderOpened,
-    Mszip(Decoded),
-    Lzx(Decoded),
-    BytesTakenByMszip { bytes: u64 },
-    BytesTakenByLzx { bytes: u64 },
-    Rar(Decoded),
+    KeptStretchesJoined { stretches: u64 },
+    Decoded { by: Codec, decoded: Decoded },
     RarPpmd { symbols: u64, steps: u64 },
     RarFilterRead { bytes: u64 },
     RarFiltersWalked { filters: u64 },
@@ -256,15 +327,10 @@ impl DecodingWork {
             Self::CabinetFile => INSTRUCTIONS_FOR_A_CABINET_FILE,
             Self::MszipFolderOpened => INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED,
             Self::LzxFolderOpened => INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED,
-            Self::Mszip(decoded) => decoded.instructions(INSTRUCTIONS_FOR_AN_MSZIP_SYMBOL),
-            Self::Lzx(decoded) => decoded.instructions(INSTRUCTIONS_FOR_AN_LZX_SYMBOL),
-            Self::BytesTakenByMszip { bytes } => {
-                bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_MSZIP)
+            Self::KeptStretchesJoined { stretches } => {
+                stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED)
             }
-            Self::BytesTakenByLzx { bytes } => {
-                bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_TAKEN_BY_LZX)
-            }
-            Self::Rar(decoded) => decoded.instructions(INSTRUCTIONS_FOR_A_RAR_SYMBOL),
+            Self::Decoded { by, decoded } => decoded.instructions(by),
             Self::RarPpmd { symbols, steps } => symbols
                 .saturating_mul(INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL)
                 .saturating_add(steps.saturating_mul(INSTRUCTIONS_FOR_A_RAR_PPMD_STEP)),
@@ -274,7 +340,9 @@ impl DecodingWork {
             Self::RarFiltersWalked { filters } => {
                 filters.saturating_mul(INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED)
             }
-            Self::RarFiltered { by, bytes } => bytes.saturating_mul(by.instructions_for_a_byte()),
+            Self::RarFiltered { by, bytes } => bytes
+                .saturating_mul(by.instructions_for_a_byte())
+                .saturating_add(by.instructions_for_a_block()),
         })
     }
 }

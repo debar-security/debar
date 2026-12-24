@@ -391,3 +391,105 @@ impl<'s> EntryOutput<'s> {
         (self.sink)(bytes)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{DecodingWork, RarFilter, WorkMeter};
+
+    use super::*;
+
+    const BLOCK: u32 = 30_000;
+    const MANY: usize = 2_000;
+    const WINDOW: usize = 0x4_0000;
+
+    fn history(length: usize) -> DecoderHistory {
+        let Ok(history) = DecoderHistory::held_alone(length) else {
+            panic!("a history of its own holds any length");
+        };
+        history
+    }
+
+    fn delta_over(start: u32, length: u32) -> FilterRecord {
+        FilterRecord {
+            program: Program::Delta,
+            start,
+            length,
+            registers: [1, 0, 0, 0, length, 0, 0],
+            discards_the_waiting_filters: false,
+        }
+    }
+
+    fn walked_over(filters: usize) -> DecodingWork {
+        DecodingWork::RarFiltersWalked {
+            filters: u64::try_from(filters).unwrap(),
+        }
+    }
+
+    fn work_of(charges: &[DecodingWork]) -> u64 {
+        let work = WorkMeter::unlimited();
+        for charge in charges {
+            work.charge_decoding(*charge);
+        }
+        work.spent()
+    }
+
+    #[test]
+    fn a_release_is_charged_for_the_filters_walked_moved_copied_to_and_run() {
+        let filtered = |by| DecodingWork::RarFiltered {
+            by,
+            bytes: u64::from(BLOCK),
+        };
+        let applied = [filtered(RarFilter::Copied), filtered(RarFilter::Delta)];
+        let later = (100_000, 1);
+        let each_walked = |count| vec![walked_over(1); count];
+        for (name, records, charges) in [
+            ("filters not yet due", vec![later; MANY], each_walked(MANY)),
+            (
+                "a block not yet whole",
+                std::iter::once((0, 50_000))
+                    .chain(vec![later; MANY])
+                    .collect(),
+                vec![walked_over(1), walked_over(MANY + 1)],
+            ),
+            (
+                "one filter",
+                vec![(0, BLOCK)],
+                [vec![walked_over(1), walked_over(0)], applied.to_vec()].concat(),
+            ),
+            (
+                "a filter taken out from between others",
+                [vec![later; MANY], vec![(0, BLOCK)], vec![later; MANY]].concat(),
+                [
+                    each_walked(MANY + 1),
+                    vec![walked_over(MANY / 8)],
+                    applied.to_vec(),
+                    each_walked(MANY),
+                ]
+                .concat(),
+            ),
+            (
+                "a filter run over what the one before it left",
+                vec![(0, BLOCK), (0, BLOCK)],
+                [
+                    vec![walked_over(1), walked_over(0)],
+                    applied.to_vec(),
+                    vec![walked_over(0), filtered(RarFilter::Delta)],
+                ]
+                .concat(),
+            ),
+        ] {
+            let window = RarWindow::of(history(WINDOW));
+            let mut releases = Releases::new(history(FILTER_MEMORY_BYTES));
+            for (start, length) in records {
+                releases.add(&delta_over(start, length), &window, 0);
+            }
+            let packed = Object::held(Vec::new(), WorkMeter::unlimited());
+            let mut sink = |_: &[u8]| Ok(());
+            let mut output = EntryOutput::new(DeclaredSize::Unknown, &mut sink);
+            releases
+                .release(&window, 40_000, &packed, &mut output)
+                .unwrap();
+            assert_eq!(packed.work().spent(), work_of(&charges), "{name}");
+        }
+    }
+}

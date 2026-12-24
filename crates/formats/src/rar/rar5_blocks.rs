@@ -2,7 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::object::Object;
 use crate::rar::headers::Rar5Distances;
-use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_codes::RarCode;
 
 const FLAG_BITS: u32 = 8;
@@ -161,9 +161,7 @@ pub fn tables(
         if bits.beyond_the_data() {
             return Ok(TablesRead::Refused);
         }
-        let symbol = length_code.decoded(bits.peek(PEEKED_BITS)?);
-        bits.skip(symbol.bits);
-        let (value, run) = match symbol.symbol {
+        let (value, run) = match length_code.read_from(bits)? {
             literal if literal < LITERAL_LENGTHS => (u8::try_from(literal).unwrap_or(0), 1),
             repeat @ (SHORT_REPEAT | LONG_REPEAT) => {
                 let Some(previous) = at.checked_sub(1).and_then(|before| lengths.get(before))

@@ -33,6 +33,8 @@ const SHORTEST_PPMD_RUN: usize = 4;
 const PPMD_RESTARTS: usize = 1000;
 const PPMD_MODELS: usize = 16;
 const RAR3_VERSION: u8 = 29;
+const ITANIUM_BRANCH_TEMPLATE: u8 = 0x16;
+const ITANIUM_BRANCH_OPERATION: u8 = 5;
 const RAR20_VERSION: u8 = 20;
 const RAR20_AUDIO_CHANNELS: usize = 4;
 const LARGER_DICTIONARY_SHIFT: u64 = 8;
@@ -109,38 +111,39 @@ fn rar3(contents: &[u8], block: &rar3_compression::Block) -> Vec<u8> {
     )
 }
 
-fn rar3_run(byte: u8, length: usize) -> Vec<rar3_compression::Token> {
-    let matches = (length - 1) / LONGEST_RAR3_MATCH;
-    let mut tokens = vec![rar3_compression::Token::Literal(byte)];
-    tokens.extend(vec![
-        rar3_compression::Token::Match {
+fn rar3_repeating(pattern: &[u8], length: usize) -> Vec<rar3_compression::Token> {
+    let mut tokens = rar3_compression::literals(pattern);
+    let mut left = length - pattern.len();
+    while left >= LONGEST_RAR3_MATCH {
+        tokens.push(rar3_compression::Token::Match {
             length: LONGEST_RAR3_MATCH,
-            distance: 1,
-        };
-        matches
-    ]);
-    tokens.extend(vec![
-        rar3_compression::Token::Literal(byte);
-        length - 1 - matches * LONGEST_RAR3_MATCH
-    ]);
+            distance: u64::try_from(pattern.len()).unwrap(),
+        });
+        left -= LONGEST_RAR3_MATCH;
+    }
+    let written = length - left;
+    tokens.extend(
+        (written..length).map(|at| rar3_compression::Token::Literal(pattern[at % pattern.len()])),
+    );
     tokens
 }
 
-fn rar3_filtered(records: Vec<FilterRecord>, byte: u8, length: usize) -> Vec<u8> {
+fn rar3_filtered(records: Vec<FilterRecord>, pattern: &[u8], length: usize) -> Vec<u8> {
     let mut tokens: Vec<_> = records
         .into_iter()
         .map(rar3_compression::Token::Filter)
         .collect();
-    tokens.extend(rar3_run(byte, length));
+    tokens.extend(rar3_repeating(pattern, length));
     tokens.push(rar3_compression::Token::EndOfFile { new_tables: false });
-    rar3(&vec![byte; length], &rar3_compression::Block::of(tokens))
+    let contents: Vec<u8> = pattern.iter().copied().cycle().take(length).collect();
+    rar3(&contents, &rar3_compression::Block::of(tokens))
 }
 
 fn rar3_block_filtered_again_and_again(
     filter: StandardFilter,
     size: u32,
     registers: &[(usize, u32)],
-    byte: u8,
+    pattern: &[u8],
 ) -> Vec<u8> {
     let first = FilterRecord::new_program(filter.program(), 0, size).with_registers(registers);
     let again = FilterRecord {
@@ -150,7 +153,7 @@ fn rar3_block_filtered_again_and_again(
     };
     let mut records = vec![first.numbered(0)];
     records.extend((1..FILTERS_ON_ONE_BLOCK).map(|_| again.clone()));
-    rar3_filtered(records, byte, usize::try_from(size).unwrap())
+    rar3_filtered(records, pattern, usize::try_from(size).unwrap())
 }
 
 pub fn rar3_audio_filtered_again_and_again() -> Vec<u8> {
@@ -158,7 +161,7 @@ pub fn rar3_audio_filtered_again_and_again() -> Vec<u8> {
         StandardFilter::Audio,
         LARGEST_PREDICTED_BLOCK,
         &[(0, 1)],
-        0x55,
+        &[0x55],
     )
 }
 
@@ -167,7 +170,7 @@ pub fn rar3_picture_filtered_again_and_again() -> Vec<u8> {
         StandardFilter::Picture,
         LARGEST_PREDICTED_BLOCK,
         &[(0, 6)],
-        0x55,
+        &[0x55],
     )
 }
 
@@ -176,7 +179,7 @@ pub fn rar3_delta_filtered_again_and_again() -> Vec<u8> {
         StandardFilter::Delta,
         LARGEST_PREDICTED_BLOCK,
         &[(0, 1)],
-        0x55,
+        &[0x55],
     )
 }
 
@@ -185,12 +188,25 @@ pub fn rar3_calls_filtered_again_and_again() -> Vec<u8> {
         StandardFilter::X86CallsAndJumps,
         LARGEST_CONVERTED_BLOCK,
         &[],
-        0x55,
+        &[0x55],
     )
 }
 
 pub fn rar3_itanium_branches_filtered_again_and_again() -> Vec<u8> {
-    rar3_block_filtered_again_and_again(StandardFilter::Itanium, LARGEST_CONVERTED_BLOCK, &[], 0x16)
+    rar3_block_filtered_again_and_again(
+        StandardFilter::Itanium,
+        LARGEST_CONVERTED_BLOCK,
+        &[],
+        &bundle_of_three_branches(),
+    )
+}
+
+fn bundle_of_three_branches() -> [u8; 16] {
+    (0..3)
+        .fold(u128::from(ITANIUM_BRANCH_TEMPLATE), |bundle, slot| {
+            bundle | u128::from(ITANIUM_BRANCH_OPERATION) << (5 + 41 * slot + 37)
+        })
+        .to_le_bytes()
 }
 
 fn rar3_filters_waiting(first: FilterRecord, start: u32, length: usize) -> Vec<u8> {
@@ -200,7 +216,7 @@ fn rar3_filters_waiting(first: FilterRecord, start: u32, length: usize) -> Vec<u
     };
     let mut records = vec![first.numbered(0)];
     records.extend(vec![waiting; FILTERS_WAITING]);
-    rar3_filtered(records, 0x55, length)
+    rar3_filtered(records, &[0x55], length)
 }
 
 pub fn rar3_of_filters_behind_one_never_released() -> Vec<u8> {

@@ -9,6 +9,7 @@ mod lzx_codes;
 mod lzx_folder;
 mod lzx_window;
 mod mszip;
+mod mszip_codes;
 
 use debar_image::ObjectKind;
 
