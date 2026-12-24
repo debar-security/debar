@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T03:37:03Z",
+ "generatedAt": "2026-12-24T05:29:13Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -284,7 +284,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -463,10 +463,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 27,
+    "open": 28,
     "closed14d": 1,
-    "active": 11,
-    "waiting": 3
+    "active": 10,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -546,17 +546,17 @@
      "url": "https://github.com/debar-security/debar/issues/888",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 918,
       "title": "Scan the files inside ARJ archives",
       "url": "https://github.com/debar-security/debar/pull/918",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -616,9 +616,9 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -637,9 +637,9 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -703,17 +703,17 @@
      "url": "https://github.com/debar-security/debar/issues/897",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 906,
       "title": "Open Apple disk images",
       "url": "https://github.com/debar-security/debar/pull/906",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -785,7 +785,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -874,7 +874,19 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 965,
+     "title": "Scan the files a Symbian installation package holds",
+     "url": "https://github.com/debar-security/debar/pull/965",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
@@ -1766,7 +1778,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1954,7 +1966,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -3087,7 +3099,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -3262,7 +3274,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "pending"
      }
