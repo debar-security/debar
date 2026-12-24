@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T23:41:32Z",
+ "generatedAt": "2026-12-24T23:45:32Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -834,7 +834,7 @@
      "title": "Scan the files of UDF disk images",
      "url": "https://github.com/debar-security/debar/pull/919",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pass",
       "review": "none",
@@ -2074,7 +2074,7 @@
      "draft": true,
      "conflicts": true,
      "gates": {
-      "ci": "fail",
+      "ci": "none",
       "review": "pending",
       "harness": "pending"
      }
@@ -2767,7 +2767,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pending",
       "harness": "pending"
      }
@@ -3213,9 +3213,9 @@
      "title": "Name settings for what they bound, and the limits in results after them",
      "url": "https://github.com/debar-security/debar/pull/829",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
