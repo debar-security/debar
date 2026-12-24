@@ -88,7 +88,7 @@ fn a_section_is_read_for_work_in_proportion_to_its_length() {
         charged_and_ended(&list, 1 << 22).0
     };
     let refused_behind_its_first_part = "x".repeat(300) + "\u{1}";
-    for (ahead, repeated) in [(refused_behind_its_first_part.as_str(), "x"), ("", "]")] {
+    for (ahead, repeated) in [(refused_behind_its_first_part.as_str(), ">"), ("", "]>")] {
         let once = of(ahead, repeated, 1 << 18);
         let twice = of(ahead, repeated, 1 << 19);
         assert!(twice <= once * 21 / 10, "{twice} for twice {once}");
