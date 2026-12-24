@@ -352,6 +352,7 @@ pub(crate) const fn limit_name(limit: Limit) -> &'static str {
         Limit::HeldTypeFinds => "type-finds",
         Limit::TypeFindsLeftOut => "type-finds-left-out",
         Limit::ProgramWork => "program-work",
+        Limit::ProgramTime => "program-time",
         Limit::ProgramState => "program-state",
         Limit::ProgramBuffers => "program-buffers",
         Limit::PictureMemory => "picture",

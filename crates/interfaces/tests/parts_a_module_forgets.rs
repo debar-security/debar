@@ -36,10 +36,13 @@ mod scans_by_one_module;
 #[path = "../../../acceptance/src/seven_zip_archive.rs"]
 #[allow(dead_code)]
 mod seven_zip_archive;
+#[path = "../../../acceptance/src/szdd_file.rs"]
+#[allow(dead_code)]
+mod szdd_file;
 
 use debar_formats::{
     AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, Stage,
+    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -48,6 +51,7 @@ use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
+use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -144,6 +148,30 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
         .map(|(name, length)| Node::stream(&format!("Stream{name}"), &text(name, length)))
         .collect();
     each_part_forgotten_is_named(&OLE2_DOCUMENTS, &ole2_document(&streams), lengths.len());
+}
+
+#[test]
+fn a_reading_of_an_szdd_file_a_module_forgets_is_named_whichever_it_is() {
+    let contents = text(0, 6_000);
+    let read_alike = compressed(NO_LETTER, &contents);
+    let for_debar_alone = compressed(b'l', &contents);
+    let a_copy_of_spaces = szdd_file(
+        NO_LETTER,
+        6_005,
+        &data_of(
+            &[
+                vec![Token::Copy {
+                    back: 100,
+                    length: 5,
+                }],
+                tokens_with_copies(&contents),
+            ]
+            .concat(),
+        ),
+    );
+    for (file, readings) in [(read_alike, 1), (for_debar_alone, 1), (a_copy_of_spaces, 2)] {
+        each_part_forgotten_is_named(&SZDD_FILES, &file, readings);
+    }
 }
 
 #[test]

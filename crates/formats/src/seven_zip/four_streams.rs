@@ -2,14 +2,13 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::DecodingEnd;
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading, WindowSource};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
 use crate::seven_zip::folder::MainCoder;
-use crate::seven_zip::folder_bytes::{Ending, PackedRead, PackedStream};
+use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
 
 const PIECE_BYTES: u64 = 64 * 1024;
@@ -182,17 +181,15 @@ impl<'o> FourStreamBytes<'o> {
         self.ending
     }
 
-    pub fn packed_read(&self) -> PackedRead {
-        PackedRead {
-            windows: self.packed_read.clone(),
-            ended: if self.converted_from == Some(ConvertedFrom::EveryByteOfItsStreams)
-                && !self.ended_short
-            {
-                DecodingEnd::WhereTheFormatEndsIt
-            } else {
-                DecodingEnd::BeforeIt
-            },
-        }
+    pub fn packed_read(&self) -> Vec<ObjectWindow> {
+        self.packed_read.clone()
+    }
+
+    pub const fn used_its_streams_up(&self) -> bool {
+        matches!(
+            self.converted_from,
+            Some(ConvertedFrom::EveryByteOfItsStreams)
+        )
     }
 
     fn note_what_was_converted(&mut self, conversion: &Conversion<'_>) {
@@ -825,12 +822,11 @@ mod tests {
     use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 
     use super::{FourStreamBytes, FourStreamSource, SubStream};
-    use crate::accounts::DecodingEnd;
     use crate::decoder_history::DecoderMemory;
     use crate::object::Object;
     use crate::pulled::{Pull, Reading};
     use crate::seven_zip::folder::MainCoder;
-    use crate::seven_zip::folder_bytes::{Ending, PackedRead, PackedStream};
+    use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 
     const LARGEST_HISTORY: u64 = 64 << 20;
 
@@ -886,10 +882,7 @@ mod tests {
         assert_eq!(decoded, vec![0; contents.len()]);
     }
 
-    fn read_with_bytes_added_to_a_stream(
-        contents: &[u8],
-        added_to: usize,
-    ) -> (Vec<u64>, PackedRead) {
+    fn read_with_bytes_added_to_a_stream(contents: &[u8], added_to: usize) -> (Vec<u64>, bool) {
         let options = Bcj2Options {
             uncompressed_size: None,
             relative_limit: Bcj2Options::RELATIVE_LIMIT_MAX,
@@ -924,20 +917,19 @@ mod tests {
         while bytes.pull(&mut decoded).unwrap() {}
         assert_eq!(bytes.ending(), Ending::Whole);
         assert_eq!(decoded.len(), contents.len());
-        let read = bytes.packed_read();
+        let windows = bytes.packed_read();
         let left_in_the_archive = [0, calls_at, jumps_at, range_at]
             .into_iter()
             .zip(&streams)
             .map(|(offset, stream)| {
-                let window = read
-                    .windows
+                let window = windows
                     .iter()
                     .find(|window| usize::try_from(window.offset).unwrap() == offset)
                     .unwrap();
                 u64::try_from(stream.len()).unwrap() - window.length
             })
             .collect();
-        (left_in_the_archive, read)
+        (left_in_the_archive, bytes.used_its_streams_up())
     }
 
     #[test]
@@ -947,13 +939,13 @@ mod tests {
         let calls_and_jumps = [0xe8, 0x10, 0, 0, 0, 0xe9, 0x20, 0, 0, 0, 0x41];
         for repeated in [64, 20_000] {
             let contents = calls_and_jumps.repeat(repeated);
-            let (left, read) = read_with_bytes_added_to_a_stream(&contents, NO_STREAM);
-            assert_eq!(read.ended, DecodingEnd::WhereTheFormatEndsIt);
+            let (left, used_up) = read_with_bytes_added_to_a_stream(&contents, NO_STREAM);
+            assert!(used_up);
             assert_eq!(left[..RANGE_CODED], [0, 0, 0]);
             assert!(left[RANGE_CODED] <= 1, "{left:?}");
             for added_to in 0..RANGE_CODED {
-                let (_, read) = read_with_bytes_added_to_a_stream(&contents, added_to);
-                assert_eq!(read.ended, DecodingEnd::BeforeIt, "{added_to}");
+                let (_, used_up) = read_with_bytes_added_to_a_stream(&contents, added_to);
+                assert!(!used_up, "{added_to}");
             }
             let (left, _) = read_with_bytes_added_to_a_stream(&contents, RANGE_CODED);
             assert!(left[RANGE_CODED] >= 8, "{left:?}");

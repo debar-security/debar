@@ -5,6 +5,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
+use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome, UnprovedExtraContent};
 use crate::facts::{EncryptedContent, Fact};
@@ -1679,33 +1680,6 @@ enum CommentDecoded {
     Whole(Vec<u8>, ContentExtent, Reading, WholeComment),
     FailingItsCheck(Vec<u8>, ContentExtent, Reading, WholeComment),
     NotDecoded(Vec<Limit>),
-}
-
-fn contained_beyond_the_reference<T>(
-    found_by: FoundBy,
-    read: Result<T, ModuleError>,
-    context: &mut ModuleContext,
-) -> Result<Option<T>, ModuleError> {
-    match read {
-        Ok(read) => Ok(Some(read)),
-        Err(ModuleError::Input(InputError::WorkSpent))
-            if found_by == FoundBy::DebarAlone && !context.scan_stopped() =>
-        {
-            context.reached_beyond_the_reference(Limit::AddedScanTime);
-            Ok(None)
-        }
-        Err(ModuleError::Store(StoreError::Refused(limit))) if found_by == FoundBy::DebarAlone => {
-            context.reached_beyond_the_reference(limit);
-            Ok(None)
-        }
-        Err(ModuleError::Input(failure))
-            if found_by == FoundBy::DebarAlone && failure.ends_only_the_object_read() =>
-        {
-            context.reached_beyond_the_reference(Limit::ExtraContentFailed);
-            Ok(None)
-        }
-        Err(failure) => Err(failure),
-    }
 }
 
 #[cfg(test)]

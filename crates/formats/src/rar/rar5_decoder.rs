@@ -1,4 +1,4 @@
-use debar_matching::SetupWork;
+use debar_matching::{DecodingWork, SetupWork};
 
 use crate::module::ModuleError;
 use crate::object::Object;
@@ -10,7 +10,6 @@ use crate::rar::rar5_filters::FilterKind;
 use crate::rar::rar5_output::{EntryOutput, FilteredBlock, Releases, StreamPoint};
 
 const LITERALS: u16 = 256;
-const BYTES_A_FILTER_COSTS: usize = 20;
 const FILTER_SYMBOL: u16 = 256;
 const REPEAT_LAST_SYMBOL: u16 = 257;
 const FIRST_OLD_DISTANCE_SYMBOL: u16 = 258;
@@ -82,13 +81,10 @@ impl Rar5Decoder {
         larger: RarWindow,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
-        packed.charge_decoded(usize::try_from(larger.size()).unwrap_or(usize::MAX))?;
-        packed.charge_decoded_byte_by_byte(
-            usize::try_from(self.window.size()).unwrap_or(usize::MAX),
-        )?;
-        self.releases
-            .window_grown(&self.window, &larger, self.reached());
-        self.window = self.window.grown_into(larger, self.position);
+        let reached = self.reached();
+        let smaller = &self.window;
+        self.releases.window_grown(smaller, &larger, reached);
+        self.window = smaller.grown_into(larger, self.position, packed)?;
         Ok(())
     }
 
@@ -245,9 +241,9 @@ impl Rar5Decoder {
         packed: &Object<'_>,
         output: &mut EntryOutput<'_>,
     ) -> Result<Step, ModuleError> {
-        let symbol = tables.main.read_from(bits, packed)?;
+        let symbol = tables.main.read_from(bits)?;
         if symbol < LITERALS {
-            self.put(u8::try_from(symbol).unwrap_or(0));
+            self.put(u8::try_from(symbol).unwrap_or(0), bits);
             return Ok(Step::Going);
         }
         let (length, distance) = match symbol {
@@ -265,14 +261,14 @@ impl Rar5Decoder {
                 if let Some(moved) = self.old_distances.get_mut(..=index) {
                     moved.rotate_right(1);
                 }
-                let slot = tables.length.read_from(bits, packed)?;
+                let slot = tables.length.read_from(bits)?;
                 let length = length_of(bits, slot)?;
                 self.last_length = length;
                 (length, distance)
             }
             slot => {
                 let mut length = length_of(bits, slot.saturating_sub(FIRST_LENGTH_SYMBOL))?;
-                let distance = distance_of(bits, tables, self.distances, packed)?;
+                let distance = distance_of(bits, tables, self.distances)?;
                 for longer_from in LONGER_FROM_DISTANCES {
                     if distance > longer_from {
                         length = length.saturating_add(1);
@@ -286,21 +282,20 @@ impl Rar5Decoder {
                 (length, distance)
             }
         };
-        packed.charge_decoded_byte_by_byte(usize::try_from(length).unwrap_or(usize::MAX))?;
-        let mask = self.window.mask();
-        for _ in 0..length {
-            let from = self.position.wrapping_sub(distance) & mask;
-            let byte = self.window.byte(from);
-            self.put(byte);
-        }
+        self.window
+            .copy_from_behind(self.position, distance, u64::from(length), bits.tally())?;
+        self.moved_on(u64::from(length));
         Ok(Step::Going)
     }
 
-    fn put(&mut self, byte: u8) {
-        let mask = self.window.mask();
-        self.window.set(self.position & mask, byte);
-        self.position = self.position.wrapping_add(1) & mask;
-        self.decoded_in_the_stream = self.decoded_in_the_stream.saturating_add(1);
+    fn put(&mut self, byte: u8, bits: &mut PackedBits<'_>) {
+        self.window.set(self.position, byte, bits.tally());
+        self.moved_on(1);
+    }
+
+    fn moved_on(&mut self, count: u64) {
+        self.position = self.position.wrapping_add(count) & self.window.mask();
+        self.decoded_in_the_stream = self.decoded_in_the_stream.saturating_add(count);
     }
 
     fn filter(
@@ -309,7 +304,7 @@ impl Rar5Decoder {
         packed: &Object<'_>,
         output: &mut EntryOutput<'_>,
     ) -> Result<Step, ModuleError> {
-        packed.charge_decoded_byte_by_byte(BYTES_A_FILTER_COSTS)?;
+        packed.charge_decoding(DecodingWork::RarFilterRead { bytes: 0 })?;
         if bits.beyond_the_data() {
             return Ok(Step::InputEnded);
         }
@@ -352,9 +347,8 @@ fn distance_of(
     bits: &mut PackedBits<'_>,
     tables: &Tables,
     distances: Rar5Distances,
-    packed: &Object<'_>,
 ) -> Result<u64, ModuleError> {
-    let slot = u32::from(tables.distance.read_from(bits, packed)?);
+    let slot = u32::from(tables.distance.read_from(bits)?);
     if slot < DIRECT_DISTANCE_SLOTS {
         return Ok(u64::from(slot).wrapping_add(1));
     }
@@ -367,7 +361,7 @@ fn distance_of(
             .wide_bits(extra_bits.saturating_sub(LOW_DISTANCE_BITS))?
             .checked_shl(LOW_DISTANCE_BITS)
             .unwrap_or(0);
-        high.wrapping_add(u64::from(tables.low_distance.read_from(bits, packed)?))
+        high.wrapping_add(u64::from(tables.low_distance.read_from(bits)?))
     } else {
         u64::from(bits.bits(extra_bits)?)
     };

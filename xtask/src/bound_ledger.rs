@@ -33,6 +33,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/inflater/end_of_block_check.rs",
+        name: "LONGEST_CODE_LENGTH_CODE",
+        basis: Basis::Format {
+            fact: "a Deflate block gives each code of its code lengths in 3 bits, so the longest is 7 bits",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/mail.rs",
         name: "LARGEST_TEXT_CHECKED_FOR_LINKS",
         basis: Basis::Observed {
@@ -1169,10 +1176,6 @@ pub const UNSETTLED: &[UnsettledBound] = &[
     UnsettledBound {
         path: "crates/formats/src/seven_zip/header_reader.rs",
         name: "LARGEST_COUNT",
-    },
-    UnsettledBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "LARGEST_PROPERTY_ID",
     },
     UnsettledBound {
         path: "crates/formats/src/seven_zip/archive_header.rs",

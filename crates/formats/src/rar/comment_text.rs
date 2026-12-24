@@ -50,7 +50,7 @@ pub fn utf8_of_utf16(
         let taken = length.saturating_sub(at).min(PIECE_LENGTH);
         let piece = bytes_present(comment, at, taken)?;
         at = at.saturating_add(taken);
-        comment.charge_decoded_byte_by_byte(piece.len())?;
+        comment.charge_read_as_comment_text(piece.len())?;
         let units = piece.chunks(2).map(|unit| match unit {
             [low, high] => u16::from_le_bytes([*low, *high]),
             _ => UNPAIRED_BYTE,
@@ -209,7 +209,7 @@ impl CommentTextOfAStream {
     pub fn take(&mut self, bytes: &[u8], work: &WorkMeter) -> Result<(), InputError> {
         if !self.done() {
             work.charge_bytes_within_the_budget(
-                ByteWork::DecodedByteByByte,
+                ByteWork::ReadAsCommentText,
                 u64::try_from(bytes.len()).unwrap_or(u64::MAX),
             )?;
             self.decode(bytes, false);

@@ -1,8 +1,8 @@
 use debar_image::{
     Argument, ArgumentRange, Arithmetic, Comparison, DivisionOverflow, Fact, FactField, FactRegion,
-    GlobalSpan, HostCall, MOST_OPERAND_OFFSET, Operand, PointerNumbering, ProgramBody,
-    ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered, ProgramKind, ProgramRules,
-    SectionRecord, Shift, Width,
+    GlobalSpan, HandBackAnswers, HookRules, HostCall, MOST_OPERAND_OFFSET, Operand,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction as Lowered,
+    ProgramKind, ProgramRules, SectionRecord, Shift, Width,
 };
 
 use crate::disassembled_instructions::disassembled_instruction_record;
@@ -48,6 +48,31 @@ const LARGEST_FRAME: u32 = 65_535;
 const LARGEST_BUFFER: u32 = 134_217_725;
 const EXECUTABLE_FACTS_BYTES: u32 = 648;
 const SECTION_RECORD_BYTES: u32 = 36;
+const HOOK_POINTS_REACHED: [ProgramKind; 2] = [
+    ProgramKind::EveryExecutable,
+    ProgramKind::ExecutableUnpacker,
+];
+const RESULT_THAT_STOPS: u32 = 0xc_ea5e;
+const HAND_BACK_ANSWERS: HandBackAnswers = HandBackAnswers {
+    scanned: 0,
+    too_deep: 23,
+};
+const HOST_DESCRIPTION_BYTES: usize = 492;
+const HOST_DESCRIPTION: [(usize, &[u8]); 13] = [
+    (0, &0x0a21_eaea_u32.to_le_bytes()),
+    (4, &0x0800_0000_u32.to_le_bytes()),
+    (8, &0x000e_0200_u32.to_le_bytes()),
+    (12, &0x000e_0200_u32.to_le_bytes()),
+    (20, &FUNCTIONALITY_LEVEL_ANSWER.to_le_bytes()),
+    (24, &DYNAMIC_CONFIGURATION_LEVEL_ANSWER.to_le_bytes()),
+    (28, b"1.5.4"),
+    (223, b"Linux"),
+    (418, b"x86_64"),
+    (484, &[8]),
+    (485, &[2]),
+    (486, &[0x0a]),
+    (488, &[1]),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ProgramNeed {
@@ -101,6 +126,7 @@ pub fn program_rules() -> ProgramRules {
                 ]
                 .into_iter()
                 .map(|(fact, offset, width)| one_fact(fact, offset, width))
+                .chain(facts_of_a_hook_point())
                 .collect(),
             },
             FactRegion {
@@ -129,7 +155,41 @@ pub fn program_rules() -> ProgramRules {
         most_active_frames: MOST_ACTIVE_FRAMES,
         largest_frame: LARGEST_FRAME,
         name_classes: reported_name_classes(),
+        hooks: HookRules {
+            result_that_stops: Some(RESULT_THAT_STOPS),
+            hand_back_answers: HAND_BACK_ANSWERS,
+            host_description: host_description(),
+        },
     }
+}
+
+fn facts_of_a_hook_point() -> impl Iterator<Item = FactField> {
+    [
+        (Fact::ExecutableFileHeader, 12, 6),
+        (Fact::ExecutableOptionalHeader, 36, 24),
+        (Fact::ExecutableDataDirectories, 132, 32),
+        (Fact::ExecutableOptionalHeader, 264, 24),
+        (Fact::ExecutableDataDirectories, 376, 32),
+        (Fact::ExecutableDataDirectories, 504, 32),
+        (Fact::ExecutableNewHeaderAt, 632, 1),
+        (Fact::ExecutableOverlayStart, 636, 1),
+        (Fact::ExecutableOverlayLength, 640, 1),
+    ]
+    .into_iter()
+    .map(|(fact, offset, count)| FactField {
+        count,
+        ..one_fact(fact, offset, Width::Word)
+    })
+}
+
+fn host_description() -> Vec<u8> {
+    let mut description = vec![0u8; HOST_DESCRIPTION_BYTES];
+    for (at, field) in HOST_DESCRIPTION {
+        for (place, byte) in description.iter_mut().skip(at).zip(field) {
+            *place = *byte;
+        }
+    }
+    description
 }
 
 const fn one_fact(fact: Fact, offset: u32, width: Width) -> FactField {
@@ -167,7 +227,11 @@ fn section_record() -> SectionRecord {
 pub fn lower(program: &ParsedProgram<'_>, triggered: bool) -> Lowering {
     let types = Types::new(&program.types);
     let mut needs = Vec::new();
-    if program.kind != ProgramKind::Logical || !triggered {
+    let has_what_starts_it = match program.kind {
+        ProgramKind::Logical => triggered,
+        kind => HOOK_POINTS_REACHED.contains(&kind),
+    };
+    if !has_what_starts_it {
         needs.push(ProgramNeed::HookPoint(program.kind));
     }
     for api in &program.apis {
@@ -206,7 +270,7 @@ enum CallMapping {
     AnswerWithDebugOutputOff(u32),
 }
 
-const HOST_CALLS: [(&str, CallMapping); 18] = [
+const HOST_CALLS: [(&str, CallMapping); 22] = [
     ("read", CallMapping::Host(HostCall::ReadObject)),
     ("seek", CallMapping::Host(HostCall::SeekObject)),
     ("file_find", CallMapping::Host(HostCall::FindInObject)),
@@ -246,6 +310,13 @@ const HOST_CALLS: [(&str, CallMapping); 18] = [
         CallMapping::Host(HostCall::ExecutableSection),
     ),
     ("disasm_x86", CallMapping::Host(HostCall::DecodeInstruction)),
+    ("write", CallMapping::Host(HostCall::WriteContent)),
+    ("extract_new", CallMapping::Host(HostCall::HandBackContent)),
+    (
+        "pe_rawaddr",
+        CallMapping::Host(HostCall::ExecutableOffsetOfAnAddress),
+    ),
+    ("get_environment", CallMapping::Host(HostCall::DescribeHost)),
 ];
 
 pub(crate) fn interface_function(api: u16) -> Option<(&'static str, u16)> {
@@ -973,7 +1044,11 @@ impl FunctionLowering<'_> {
             Op::CallApi => self.host_call(instruction, HOST_RESULT_WIDTH),
             Op::MemoryMove => Err(ProgramNeed::Operation("memory move")),
             Op::PointerDifference32 => Err(ProgramNeed::Operation("pointer difference")),
-            Op::PointerToInteger64 => Err(ProgramNeed::Operation("pointer value")),
+            Op::PointerToInteger64 => Ok(Lowered::MemberAddress {
+                destination: self.destination(instruction)?,
+                base: self.nth(instruction, 0)?,
+                offset: 0,
+            }),
             Op::ElementPointerNested => Err(ProgramNeed::Operation("nested element pointer")),
         }
     }
@@ -1345,7 +1420,7 @@ impl FunctionLowering<'_> {
 mod tests {
     #![allow(clippy::panic, clippy::indexing_slicing)]
 
-    use super::{Lowering, ProgramNeed, lower};
+    use super::{Lowering, ProgramNeed, lower, program_rules};
     use crate::parsed_program::{
         ProgramConstant, ProgramFunction, ProgramGlobal, ProgramInstruction, ProgramOperand,
         ProgramOperation, ProgramType, ProgramValue,
@@ -1357,6 +1432,15 @@ mod tests {
     const I32: u16 = 32;
     const POINTER_TO_I16: u16 = 66;
     const FIRST_DEFINED: u16 = 69;
+
+    #[test]
+    fn a_program_ends_a_reading_with_one_result_and_is_told_when_its_content_lies_too_deep() {
+        let hooks = program_rules().hooks;
+
+        assert_eq!(hooks.result_that_stops, Some(0xc_ea5e));
+        assert_eq!(hooks.hand_back_answers.scanned, 0);
+        assert_eq!(hooks.hand_back_answers.too_deep, 23);
+    }
 
     fn value(type_id: u16, stack_allocated: bool) -> ProgramValue {
         ProgramValue {

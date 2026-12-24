@@ -8,13 +8,13 @@ use debar::for_the_crates_own_tests::file_result;
 use debar::{EffectiveSettings, GivenSettings, Provenance, json_line};
 use debar_image::{
     Argument, ArgumentRange, ByteSet, Category, ContentSubsignature, EngineAlert, Expression,
-    ExpressionAnchoring, ExpressionForm, ExpressionMatches, HostCall, Image, ImageBuilder,
-    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MagicTable,
-    MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
+    ExpressionAnchoring, ExpressionForm, ExpressionMatches, HookRules, HostCall, Image,
+    ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MagicTable, MaskedByte, NameClasses, ObjectKind, Operand, OwnBytes, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
     ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, RecognitionRank,
     RegularExpressionSubsignature, SectionRecord, SignatureGroup, SignatureProgram, Subsignature,
-    TypingRules, Width, X86InstructionRecord,
+    TypingRules, Width, WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_platform::input::InputError;
 use debar_platform::threads::ThreadCount;
@@ -110,6 +110,7 @@ pub fn image() -> Vec<u8> {
 
 fn add_a_program_reading_its_first_byte_forever(builder: &mut ImageBuilder) {
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,
@@ -246,6 +247,7 @@ fn add_an_expression_after_its_mark(
                     anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
                     matches,
                     bounded_by_shift: false,
+                    with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
                 }),
             ],
             conditions: &LogicalConditions::default(),

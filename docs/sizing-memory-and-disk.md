@@ -99,7 +99,7 @@ Everything one scan keeps at once, in memory and spill together, is at most its 
 | `limits.scan-size` again | content a format keeps while it walks an object, such as a PDF's decoded object streams | 419,430,400 |
 | `limits.program-buffers`, in whole 128 KiB chunks | buffers that signature programs allocate | 134,217,728 |
 | (`limits.depth` + 1) × 1 MiB | how far a decoder may write past a limit before it stops, once per level | 17,825,792 |
-| `limits.solid-blocks-kept` | solid archive folders (7z, LZX CAB), kept decoded while their files are scanned | 2,147,483,648 |
+| `limits.solid-blocks-kept` | solid archive folders (7z, LZX and Quantum CAB), kept decoded while their files are scanned | 2,147,483,648 |
 | **total** | | **4,082,106,368** |
 
 The kept bound is the most that can be kept, not what a typical file keeps. Each term is the cap of one kind of content. A file built to reach every cap at once needs nesting the limits allow, such as a PDF holding a 7z archive holding web pages, so treat the sum as the worst case. It is unbounded when any term is.
@@ -137,6 +137,7 @@ Every row with a limit was reported `incomplete` with exit code 2, naming the li
 - **`limits.depth`** stops nesting deeper than it.
 - **`limits.files`** stops a scan once it has acted on that many objects.
 - **`limits.scan-time`** stops a scan that has spent its time.
+- **`limits.program-time`** ends the runs of signature programs for the rest of a scan, which goes on without them. Its work comes on top of `limits.scan-time`.
 - **`limits.solid-blocks-kept`** stops a solid folder that does not fit.
 - **`memory.picture`** leaves an oversized picture without a fingerprint.
 - **`spill.space`**, when it is below the worst case, stops what does not fit.
