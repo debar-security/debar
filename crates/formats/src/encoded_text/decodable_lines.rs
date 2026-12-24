@@ -1,4 +1,4 @@
-use super::is_base64;
+use super::{is_base64, is_blank};
 
 const FEWEST_LINES_WITHOUT_AN_END: u64 = 4;
 const CHARACTERS_OF_THE_LONGEST_LINE_TOLD_BY_ITS_END: usize = 61;
@@ -57,7 +57,14 @@ fn bytes_encoded_in(alphabet: Alphabet, line: &[u8]) -> Option<u64> {
         .iter()
         .take(whole)
         .all(|character| alphabet.value(*character).is_some());
-    ((fits || has_a_tail) && encoded).then_some(bytes)
+    let encoded_in_capitals = alphabet == Alphabet::Uuencoding
+        && bytes > 0
+        && line.len() > whole
+        && line
+            .iter()
+            .take(whole)
+            .all(|character| (b' '..=b'`').contains(character));
+    ((fits || has_a_tail) && encoded || encoded_in_capitals).then_some(bytes)
 }
 
 fn is_in_base64(line: &[u8]) -> bool {
@@ -118,7 +125,7 @@ impl DecodableLines {
     }
 
     fn are_shown_by(&mut self, line: &[u8]) -> bool {
-        if line.trim_ascii_start().is_empty() {
+        if line.iter().copied().all(is_blank) {
             return false;
         }
         if line.starts_with(END_LINE)

@@ -93,6 +93,10 @@ fn reading_what_follows_a_mark_of_encoded_data_is_charged_what_it_costs() {
             "a file of lines in base64",
             filled_with("begin a\n", &format!("{}?", "A".repeat(253))),
         ),
+        (
+            "a file of short lines of references",
+            filled_with("begin a\n", "A&\n"),
+        ),
         ("a file of references", filled_with("begin a\n", "&lt;")),
         ("a file of blank lines", filled_with("begin a\n", "\n")),
     ] {
