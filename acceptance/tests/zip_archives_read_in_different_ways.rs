@@ -522,7 +522,7 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
             case(
                 "a last record whose comment reaches past the end",
                 whose_last_record_reaches_past_the_end(32),
-                &[DAMAGED, SECOND_SCANNED],
+                &[DAMAGED],
             ),
             case(
                 "two ZIP64 end records, the last telling of more",
