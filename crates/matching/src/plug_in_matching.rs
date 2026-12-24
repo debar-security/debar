@@ -1,8 +1,9 @@
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
-    ReportWindows, SignatureGroup, automaton_in_place, compile_text, compile_text_lazily,
+    InPlaceAutomaton, LazyExpression, MatchingPass, Placement, PlugInSubsignatures,
+    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, automaton_in_place,
+    compile_text, compile_text_lazily,
 };
 use debar_platform::input::InputError;
 use regex_automata::dfa::Automaton as _;
@@ -15,16 +16,17 @@ use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
 use crate::executable_layout::{LayoutState, placed_starts};
+use crate::expression_search::{
+    ExpressionSearchFailure, FirstMatchEnd, LazyExpressionCache, SharedSearch,
+    first_match_ends_sharing_one_read, search_in_place, search_in_place_from_its_end,
+    search_lazily,
+};
 use crate::logical_state::ObjectContext;
 use crate::logical_state::{CountedMatches, LogicalState};
-use crate::paged_expression_search::{
-    FirstMatchEnd, PagedSearchFailure, SharedSearch, first_match_ends_sharing_one_read,
-    search_in_place, search_in_place_from_its_end, search_lazily,
-};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
-use crate::work_meter::WorkMeter;
+use crate::work_meter::{SetupWork, WorkMeter};
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
@@ -505,11 +507,11 @@ impl From<AutomatonMalformed> for ExpressionFailure {
     }
 }
 
-impl From<PagedSearchFailure> for ExpressionFailure {
-    fn from(failure: PagedSearchFailure) -> Self {
+impl From<ExpressionSearchFailure> for ExpressionFailure {
+    fn from(failure: ExpressionSearchFailure) -> Self {
         match failure {
-            PagedSearchFailure::Unsearchable => Self::Malformed,
-            PagedSearchFailure::Input(error) => Self::Input(error),
+            ExpressionSearchFailure::Unsearchable => Self::Malformed,
+            ExpressionSearchFailure::Input(error) => Self::Input(error),
         }
     }
 }
@@ -590,6 +592,35 @@ fn in_place<'a, 'm: 'a>(
     }
     *copy = aligned_copy(bytes);
     automaton_in_place(copy.as_bytes())
+}
+
+fn compiled_whole(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<regex_automata::meta::Regex, AutomatonMalformed> {
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let regex = compile_text(text)?;
+    work.charge_setup(SetupWork::ExpressionCompiled {
+        text: text.len(),
+        compiled_bytes: regex.memory_usage(),
+    });
+    Ok(regex)
+}
+
+fn compiled_lazily(
+    record: &ExpressionRecord<'_>,
+    work: &WorkMeter,
+) -> Result<LazyExpression, AutomatonMalformed> {
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let expression = compile_text_lazily(text)?;
+    work.charge_setup(SetupWork::ExpressionCompiled {
+        text: text.len(),
+        compiled_bytes: [expression.forward(), expression.reverse()]
+            .map(|direction| direction.get_nfa().memory_usage())
+            .into_iter()
+            .fold(0, usize::saturating_add),
+    });
+    Ok(expression)
 }
 
 fn held_match_end(
@@ -754,7 +785,7 @@ fn held_starts<'m>(
                     request, record, subject, held, anchored, work,
                 );
             }
-            let regex = compile_text(record.text().map_err(|_| AutomatonMalformed)?)?;
+            let regex = compiled_whole(record, work)?;
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,
@@ -864,8 +895,8 @@ fn paged_starts<'m>(
             )?)
         }
         RecordedForm::Text => {
-            let expression = compile_text_lazily(record.text().map_err(|_| AutomatonMalformed)?)?;
-            let mut cache = expression.create_cache();
+            let expression = compiled_lazily(record, work)?;
+            let mut cache = LazyExpressionCache::of(&expression);
             Starts::without_giving_up(matched_starts(
                 record,
                 subject,

@@ -202,13 +202,6 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A detection beyond the reference's must be one a comparison proves, and no extractor independent of Debar opens a RAR 1.4 archive: 7-Zip, the comparison harness's, does not.
 - **Status**: Not yet; scanned once an independent extractor that opens RAR 1.4 lets the comparison harness prove it.
 
-## CAB folders compressed with Quantum
-
-- **What**: The files of a cabinet folder compressed with the Quantum method.
-- **What Debar does instead**: The cabinet's other files are scanned. Each file of such a folder is tested against container signatures and not scanned, and a scan with nothing detected is reported not wholly scanned, naming `undecoded-compression` (`specs/cabinet-archives.lazyspec.md`, "A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned").
-- **Why**: Not built yet. Roadmap piece 6 lists it, after LZX.
-- **Status**: Not yet. Roadmap piece 6.
-
 ## ARJ files Debar cannot decode
 
 - **What**: Encrypted ("garbled") files of an ARJ archive, files compressed by a method other than 0 to 4, files that go on in another volume, and files whose content does not decode or does not match the size and check their header lists. Also what an ARJ behind a program holds past the place where the reference scanner ends it.
