@@ -1487,10 +1487,35 @@ fn a_parent_that_leads_to_no_entry_hides_no_file() {
     is_wholly_scanned(&disc, &["one", "two"]);
 
     disc.copy(PARTITION + ENTRY_OF_ONE, PARTITION + FREE_BLOCK, FREE_BLOCK);
-    disc.block(FREE_BLOCK)[200] ^= 1;
-    disc.block(FREE_BLOCK)[4] ^= 1;
+    disc.block(FREE_BLOCK)[..6].fill(0xee);
 
     is_named_as_damaged(&disc, &["one", "two"]);
+}
+
+#[test]
+fn a_directory_a_name_calls_a_file_is_read_and_named() {
+    let nodes = [
+        file("one"),
+        UdfNode::directory("inner", vec![file("two")]),
+        file("three"),
+    ];
+    let disc = Disc::of(&nodes);
+    let (inner, entry_of_three) = (ENTRY_OF_ONE + 1, ENTRY_OF_ONE + 2);
+    let is_a_directory = |entry: usize| disc.0[(PARTITION + entry) * SECTOR + 27] == 4;
+    let inner = [inner, entry_of_three, entry_of_three + 1]
+        .into_iter()
+        .find(|entry| is_a_directory(*entry))
+        .unwrap();
+
+    let mut called_a_file = Disc(disc.0.clone());
+    let name = called_a_file.name_of(inner);
+    called_a_file.0[name + 18] = 0;
+    called_a_file.name_leads(inner, inner, SECTOR);
+    is_named_as_damaged(&called_a_file, &["one", "two", "three"]);
+
+    let mut called_both = Disc(disc.0.clone());
+    called_both.name_leads(ENTRY_OF_ONE, inner, SECTOR);
+    is_named_as_damaged(&called_both, &["two", "three"]);
 }
 
 #[test]
