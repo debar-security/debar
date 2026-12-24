@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    AccountsForItself, BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    Object, PACKED_EXECUTABLES, PartSource, Stage,
+    AccountsForItself, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, FormatModule,
+    ModuleContext, ModuleError, ModuleOutput, Object, PACKED_EXECUTABLES, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
@@ -1312,7 +1312,8 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
             off,
             bytes_read(
                 &switched_off,
-                FormatModules::new(&without_sections),
+                FormatModules::new(&without_sections)
+                    .with_those_for_any_kind(BUILT_IN_MODULES_FOR_ANY_KIND),
                 not_scanned
             )?,
             "{not_scanned:?}"
@@ -1322,7 +1323,8 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
                 off,
                 bytes_read(
                     &switched_off,
-                    FormatModules::new(&without_reading_its_headers),
+                    FormatModules::new(&without_reading_its_headers)
+                        .with_those_for_any_kind(BUILT_IN_MODULES_FOR_ANY_KIND),
                     not_scanned
                 )?,
                 "with every unpacker off and no records wanted, nothing is read to unpack"

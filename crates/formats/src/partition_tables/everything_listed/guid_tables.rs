@@ -1,4 +1,4 @@
-use debar_platform::input::ObjectBytes as _;
+use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
@@ -9,14 +9,19 @@ use crate::partition_tables::walk::UNITS_FOR_AN_ENTRY;
 struct HeadersFound {
     any: bool,
     one_is_whole: bool,
-    tables_read: [Option<TableRead>; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct TableRead {
-    checksum: u32,
-    entries: u32,
-    lists_only_what_is_in_the_disk: bool,
+pub fn places_of_a_header(disk: &Object<'_>, sector_size: u64) -> Result<[u64; 4], InputError> {
+    let last = disk
+        .length()
+        .checked_div(sector_size)
+        .unwrap_or_default()
+        .saturating_sub(1);
+    let stated_by = |place: u64| {
+        GuidHeader::at(disk, place.saturating_mul(sector_size))
+            .map(|header| header.map_or(place, |header| header.other_place))
+    };
+    Ok([1, last, stated_by(1)?, stated_by(last)?])
 }
 
 pub fn guid_tables_read(
@@ -26,18 +31,9 @@ pub fn guid_tables_read(
     let mut found = HeadersFound {
         any: false,
         one_is_whole: false,
-        tables_read: [None; 3],
     };
     for sector_size in SECTOR_SIZES {
-        found.tables_read = [None; 3];
-        let last = disk
-            .length()
-            .checked_div(sector_size)
-            .unwrap_or_default()
-            .saturating_sub(1);
-        let first = GuidHeader::at(disk, sector_size)?;
-        let other = first.map_or(last, |header| header.other_place);
-        let places = [1, last, other];
+        let places = places_of_a_header(disk, sector_size)?;
         for (number, place) in places.into_iter().enumerate() {
             if places.iter().take(number).any(|earlier| *earlier == place) {
                 continue;
@@ -73,19 +69,6 @@ fn header_read(
         stride_is_read && header.table_is_whole(disk, sector_size, table_length)?;
     let is_whole =
         table_is_whole && header.own_place == place && header.is_whole(disk, at, sector_size)?;
-    if table_is_whole
-        && let Some(read) =
-            found.tables_read.iter().flatten().find(|read| {
-                read.checksum == header.table_checksum && read.entries == header.entries
-            })
-    {
-        found.one_is_whole |= is_whole && read.lists_only_what_is_in_the_disk;
-        listed.table(ObjectWindow {
-            offset: table_starts_at,
-            length: table_length,
-        })?;
-        return Ok(());
-    }
     let mut lists_only_what_is_in_the_disk = false;
     if stride_is_read {
         lists_only_what_is_in_the_disk = entries_read(
@@ -110,13 +93,6 @@ fn header_read(
             },
             listed,
         )?;
-    }
-    if table_is_whole && let Some(free) = found.tables_read.iter_mut().find(|read| read.is_none()) {
-        *free = Some(TableRead {
-            checksum: header.table_checksum,
-            entries: header.entries,
-            lists_only_what_is_in_the_disk,
-        });
     }
     found.one_is_whole |= is_whole && lists_only_what_is_in_the_disk;
     Ok(())

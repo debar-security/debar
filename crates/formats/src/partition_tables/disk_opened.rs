@@ -165,7 +165,12 @@ impl<'o> DiskOpened<'o> {
             .sort_by_key(|window| (window.offset, window.length));
         self.handed_on
             .join_neighbours(|before, next| before == next);
-        let windows = listed.partitions.len().saturating_add(self.handed_on.len());
+        let cuts = listed.tables.len().saturating_mul(2);
+        let windows = listed
+            .partitions
+            .len()
+            .saturating_add(self.handed_on.len())
+            .saturating_add(cuts);
         let halvings = u64::from(windows.checked_ilog2().unwrap_or(0)).saturating_add(1);
         self.disk.work().charge_within_the_budget(
             u64::try_from(windows)
@@ -187,14 +192,13 @@ impl<'o> DiskOpened<'o> {
             .chain(self.handed_on.as_slice())
         {
             if !scanned.pushed(*window) {
-                return Err(ModuleError::Store(StoreError::Refused(
-                    Limit::RegeneratedReadingMemory,
-                )));
+                return Err(no_room_for_the_list());
             }
         }
         Ok(Then::HandOnPartitions {
             partitions: listed.partitions.into_items(),
-            left_over: BytesLeftOver::outside(scanned, listed.tables),
+            left_over: BytesLeftOver::outside(scanned, listed.tables, ChargedList::within(memory))
+                .ok_or_else(no_room_for_the_list)?,
         })
     }
 
@@ -249,6 +253,10 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
             }
         }
     }
+}
+
+const fn no_room_for_the_list() -> ModuleError {
+    ModuleError::Store(StoreError::Refused(Limit::RegeneratedReadingMemory))
 }
 
 fn handed_on<'o>(

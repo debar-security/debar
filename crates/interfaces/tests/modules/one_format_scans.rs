@@ -1,12 +1,14 @@
 use debar_formats::{
     AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleContext,
-    ModuleError, ModuleOutput, Object, PARTITIONS_OF_ANY_KIND, PartSource, Stage,
+    ModuleError, ModuleOutput, Object, OpenedByAMarkAlone, PARTITIONS_OF_ANY_KIND, PartSource,
+    Stage,
 };
 use debar_image::{
     ByteSet, Category, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription, MagicTable,
     MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
     Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
+use debar_platform::input::InputError;
 use debar_scan::{
     FinishedObject, FormatModules, ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
 };
@@ -58,6 +60,7 @@ impl ObjectObserver for FirstLevel {
 
 pub struct OneFormat {
     pub modules: &'static [&'static dyn FormatModule],
+    pub for_any_kind: &'static [&'static dyn OpenedByAMarkAlone],
     pub typed_by: (u32, &'static [u8]),
 }
 
@@ -110,6 +113,39 @@ impl FormatModule for Forgetting {
         entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<Option<ObjectKind>, ModuleError> {
         self.module.refined_kind(object, typed_as, entries)
+    }
+}
+
+struct ForgettingForAnyKind {
+    marked: &'static dyn OpenedByAMarkAlone,
+    forgetting: Forgetting,
+}
+
+impl FormatModule for ForgettingForAnyKind {
+    fn kinds(&self) -> &[ObjectKind] {
+        self.forgetting.kinds()
+    }
+
+    fn stage(&self) -> Stage {
+        self.forgetting.stage()
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        self.forgetting.accounts_for_itself()
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        context: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        self.forgetting.open(object, context)
+    }
+}
+
+impl OpenedByAMarkAlone for ForgettingForAnyKind {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        self.marked.is_marked(object)
     }
 }
 
@@ -241,6 +277,21 @@ impl OneFormat {
         for module in &forgetting {
             modules.push(module);
         }
+        let forgetting_for_any_kind: Vec<_> = self
+            .for_any_kind
+            .iter()
+            .map(|marked| ForgettingForAnyKind {
+                marked: *marked,
+                forgetting: Forgetting {
+                    module: *marked,
+                    the_part,
+                },
+            })
+            .collect();
+        let for_any_kind: Vec<_> = forgetting_for_any_kind
+            .iter()
+            .map(|marked| -> &dyn OpenedByAMarkAlone { marked })
+            .collect();
         let mut seen = FirstLevel {
             objects: Vec::new(),
         };
@@ -248,7 +299,7 @@ impl OneFormat {
             &image,
             &file,
             &ScanSettings::default(),
-            FormatModules::new(&modules),
+            FormatModules::new(&modules).with_those_for_any_kind(&for_any_kind),
             &mut seen,
         );
         Scanned {

@@ -9,8 +9,8 @@ const ENTRIES_AT: u64 = 446;
 const ENTRY_BYTES: usize = 16;
 const ENTRIES: usize = 4;
 const MARK_AT: usize = ENTRY_BYTES * ENTRIES;
-const MARK: &[u8] = &[0x55, 0xaa];
-const MARK_IN_THE_FIRST_SECTOR: u64 = 510;
+pub const MARK: &[u8] = &[0x55, 0xaa];
+pub const MARK_IN_THE_FIRST_SECTOR: u64 = 510;
 const NOT_BOOTED: u8 = 0x00;
 const BOOTED: u8 = 0x80;
 const HOLDS_AT: usize = 4;
@@ -78,24 +78,30 @@ impl Entry {
         self.holds == NOTHING && (self.first == 0 || self.sectors == 0)
     }
 
+    pub const fn says_something(&self) -> bool {
+        !self.says_nothing() && !self.stands_for_a_guid_table()
+    }
+
     const fn lists_a_partition(&self) -> bool {
         self.holds != NOTHING && self.first > 0
     }
-}
 
-pub fn first_sector_is_marked(disk: &Object<'_>) -> Result<bool, InputError> {
-    if disk.length() < SHORTEST_DISK {
-        return Ok(false);
+    const fn starts_on(&self, disk_length: u64) -> bool {
+        self.first > 0 && self.first.saturating_mul(SECTOR_BYTES) < disk_length
     }
-    let mut mark = [0; MARK.len()];
-    disk.read_at(MARK_IN_THE_FIRST_SECTOR, &mut mark)?;
-    Ok(mark == MARK)
+
+    const fn lies_on(&self, disk_length: u64, sector_size: u64) -> bool {
+        self.first > 0 && self.end().saturating_mul(sector_size) <= disk_length
+    }
 }
 
 impl BootRecord {
     pub fn at_sector(disk: &Object<'_>, sector: u64) -> Result<Option<Self>, InputError> {
+        Self::at(disk, sector.saturating_mul(SECTOR_BYTES))
+    }
+
+    pub fn at(disk: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {
         disk.work().charge_within_the_budget(UNITS_FOR_A_RECORD)?;
-        let at = sector.saturating_mul(SECTOR_BYTES);
         if at.saturating_add(SECTOR_BYTES) > disk.length() {
             return Ok(None);
         }
@@ -128,32 +134,22 @@ impl BootRecord {
     }
 
     pub fn is_believed_on(&self, disk_length: u64) -> bool {
-        let unknown_statuses = self
-            .entries
-            .iter()
-            .filter(|entry| !entry.has_a_known_status())
-            .count();
-        let most_unknown_statuses = self
-            .entries
-            .iter()
-            .filter(|entry| {
-                entry.lists_a_partition() && entry.first.saturating_mul(SECTOR_BYTES) < disk_length
-            })
-            .count()
-            .min(1);
+        let every_status_is_known = self.entries.iter().all(Entry::has_a_known_status);
         self.is_marked
             && disk_length >= SHORTEST_DISK
-            && unknown_statuses <= most_unknown_statuses
-            && self.entries.iter().any(Entry::lists_a_partition)
+            && self.entries.iter().any(|entry| {
+                !entry.says_nothing() && entry.starts_on(disk_length)
+                    || every_status_is_known && entry.lists_a_partition()
+            })
     }
 
-    pub fn lists_the_whole_disk(&self, disk_length: u64) -> bool {
-        self.entries.iter().any(|entry| {
-            !entry.stands_for_a_guid_table()
-                && entry.first == 0
-                && (entry.sectors.saturating_mul(SECTOR_BYTES) >= disk_length
-                    || (entry.sectors == 0 && entry.holds != NOTHING))
-        })
+    pub fn lists_only_what_lies_on(&self, disk_length: u64, sector_size: u64) -> bool {
+        let mut listed = self
+            .entries
+            .iter()
+            .filter(|entry| entry.says_something())
+            .peekable();
+        listed.peek().is_some() && listed.all(|entry| entry.lies_on(disk_length, sector_size))
     }
 }
 
@@ -164,7 +160,7 @@ pub enum FirstSector {
     IsNoTable,
 }
 
-const SHORTEST_DISK: u64 = 1024;
+pub const SHORTEST_DISK: u64 = 1024;
 
 pub fn first_sector_as_the_reference_checks_it(
     disk: &Object<'_>,

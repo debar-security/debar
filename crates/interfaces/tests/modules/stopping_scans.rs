@@ -50,6 +50,7 @@ pub const WHOLE_OBJECT_BYTES_HOLDING_MOST_PAGES: [(&str, &str); 1] =
     [("memory.whole-object-bytes", "64MiB")];
 const LINES_OF_A_LARGE_FILE: u32 = 100_000;
 const LINES_OF_A_SMALL_FILE: u32 = 1_000;
+const LINES_OF_A_FILE_TOO_SHORT_FOR_A_DISK: u32 = 8;
 
 pub fn image() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
@@ -281,7 +282,11 @@ pub fn detected_file() -> Vec<u8> {
 }
 
 pub fn file_running_an_endless_program() -> Vec<u8> {
-    [&lines(LINES_OF_A_SMALL_FILE)[..], ENDLESS_PROGRAM_MARK].concat()
+    [
+        &lines(LINES_OF_A_FILE_TOO_SHORT_FOR_A_DISK)[..],
+        ENDLESS_PROGRAM_MARK,
+    ]
+    .concat()
 }
 
 pub fn file_searched_whole_by_an_expression_never_found() -> Vec<u8> {

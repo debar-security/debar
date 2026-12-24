@@ -6,16 +6,18 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::byte_store::StoreError;
 use crate::charged_list::ChargedList;
-use crate::file_system_volume::file_system_volume;
+use crate::file_system_volume::{FileSystemVolume, file_system_volume};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
-use crate::partition_tables::apple_map::DriverMap;
+use crate::partition_tables::apple_map::{BlockSizeStated, MapEntry};
 use crate::partition_tables::boot_record::{BootRecord, first_sector};
 use crate::partition_tables::everything_listed::apple_maps::apple_maps_read;
 use crate::partition_tables::everything_listed::boot_records::boot_records_read;
-use crate::partition_tables::everything_listed::guid_tables::guid_tables_read;
+use crate::partition_tables::everything_listed::guid_tables::{
+    guid_tables_read, places_of_a_header,
+};
 use crate::partition_tables::guid_header::{SECTOR_SIZES, is_marked_at};
 
 pub struct EverythingListed {
@@ -28,28 +30,42 @@ pub struct EverythingListed {
 pub fn holds_a_partition_table(disk: &Object<'_>) -> Result<bool, InputError> {
     Ok(holds_a_boot_record_believed(disk)?
         || holds_a_guid_header(disk)?
-        || DriverMap::of(disk)?.is_some())
+        || holds_an_apple_map(disk)?)
 }
 
 pub fn holds_a_boot_record_believed(disk: &Object<'_>) -> Result<bool, InputError> {
-    Ok(
-        BootRecord::at_sector(disk, 0)?.is_some_and(|record| record.is_believed_on(disk.length()))
-            && file_system_volume(disk)?.is_none(),
-    )
+    let is_believed =
+        BootRecord::at_sector(disk, 0)?.is_some_and(|record| record.is_believed_on(disk.length()));
+    if !is_believed {
+        return Ok(false);
+    }
+    Ok(match file_system_volume(disk)? {
+        Some(FileSystemVolume::ExFat | FileSystemVolume::Ntfs | FileSystemVolume::Fat) => false,
+        Some(FileSystemVolume::HfsPlus | FileSystemVolume::Hfs | FileSystemVolume::Apfs) | None => {
+            true
+        }
+    })
 }
 
 pub fn holds_a_guid_header(disk: &Object<'_>) -> Result<bool, InputError> {
     for sector_size in SECTOR_SIZES {
-        if is_marked_at(disk, sector_size)? {
-            return Ok(true);
+        for place in places_of_a_header(disk, sector_size)? {
+            if is_marked_at(disk, place.saturating_mul(sector_size))? {
+                return Ok(true);
+            }
         }
     }
     Ok(false)
 }
 
-pub fn lists_the_whole_disk(disk: &Object<'_>) -> Result<bool, InputError> {
-    Ok(BootRecord::at_sector(disk, 0)?
-        .is_some_and(|record| record.is_marked && record.lists_the_whole_disk(disk.length())))
+fn holds_an_apple_map(disk: &Object<'_>) -> Result<bool, InputError> {
+    let stated = BlockSizeStated::on(disk)?;
+    for block_size in stated.block_sizes() {
+        if MapEntry::starts_a_map_of(disk, block_size, stated)?.is_some() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl EverythingListed {

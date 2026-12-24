@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
+use debar_formats::{
+    ChargedRoom, EverythingInTheObject, ExecutableFacts, Object, Regenerable, ReleasedLater,
+};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, WorkMeter};
 use debar_platform::input::InputError;
@@ -58,6 +60,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
+    pub(crate) everything_in_it: EverythingInTheObject,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -115,6 +118,7 @@ impl<'o> Layer<'o> {
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
+            everything_in_it: EverythingInTheObject::IsNotReadYet,
             bytes,
             evidence: Evidence::default(),
             trusted: false,

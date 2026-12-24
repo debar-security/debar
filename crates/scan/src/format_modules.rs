@@ -44,6 +44,16 @@ impl<'r> FormatModules<'r> {
         self.for_any_kind.iter().copied()
     }
 
+    pub(crate) fn starting_with_the_first_for(self, kind: ObjectKind) -> Self {
+        let first = self.modules.iter().position(|module| module.claims(kind));
+        Self {
+            modules: first
+                .and_then(|first| self.modules.get(first..))
+                .unwrap_or_default(),
+            ..self
+        }
+    }
+
     pub(crate) fn for_kind(
         self,
         kind: ObjectKind,
@@ -122,6 +132,6 @@ impl<'r> FormatModules<'r> {
         self.modules
             .iter()
             .copied()
-            .filter(move |module| module.kinds().contains(&kind))
+            .filter(move |module| module.claims(kind))
     }
 }

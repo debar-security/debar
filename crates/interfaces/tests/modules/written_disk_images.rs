@@ -9,6 +9,7 @@ use crate::xz_files::{Check, compressed_xz_file};
 
 const DISK_IMAGES: OneFormat = OneFormat {
     modules: &[&APPLE_DISK_IMAGES],
+    for_any_kind: &[],
     typed_by: (0, &MARK),
 };
 

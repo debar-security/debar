@@ -1144,7 +1144,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.current_mut().hooks_reached_as = Some(kind);
         self.note_a_kind_left_unopened(kind)?;
-        if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
+        let modules = self.modules.starting_with_the_first_for(kind);
+        if self.run_those(modules.for_kind(kind, Stage::BeforeOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         if self.current().trusted_by_its_signature {
@@ -1157,7 +1158,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         else {
             return Ok(Flow::Abort);
         };
-        if self.steps_after_own_bytes(kind, &matched_groups)? == Flow::Abort {
+        if self.steps_after_own_bytes(kind, modules, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         self.found_at_offsets(waiting.passed_as, waiting.sought, &waiting.finds)
@@ -1166,6 +1167,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn steps_after_own_bytes(
         &mut self,
         kind: ObjectKind,
+        modules: FormatModules<'r>,
         matched_groups: &MatchedGroups,
     ) -> Result<Flow, ScanFailure> {
         if self.current().trusted_by_its_signature {
@@ -1175,7 +1177,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.extra_pass(kind, matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        if self.run_modules(kind, Stage::AfterOwnBytes)? == Flow::Abort {
+        if self.run_those(modules.for_kind(kind, Stage::AfterOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         self.run_the_modules_its_marks_alone_ask_for()
@@ -1191,10 +1193,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PassEnd::Aborted => Flow::Abort,
             },
         )
-    }
-
-    fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
-        self.run_those(self.modules.for_kind(kind, stage))
     }
 
     fn run_those(
@@ -1938,7 +1936,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .watching_the_room_of(room)
             .typing_by(self.image.type_magic()?)
             .unpacking_with(self.unpackers_switched_on()?)
-            .keeping_accounts(self.accounts_of_the_current());
+            .keeping_accounts(self.accounts_of_the_current())
+            .where_everything_in_the_object(self.current().everything_in_it);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -2031,6 +2030,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(fault) = self.store().take_fault() {
             return Err(ScanFailure::Store(fault));
         }
+        self.current_mut().everything_in_it = context.everything_in_the_object();
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
             if !matches!(reached, Reached::DecliningTrust(_)) {
@@ -3650,7 +3650,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn retype(&mut self, kind: ObjectKind) -> Result<Flow, ScanFailure> {
         self.current_mut().kind = Some(kind);
         self.note_a_kind_left_unopened(kind)?;
-        self.run_modules(kind, Stage::BeforeOwnBytes)
+        self.run_those(self.modules.for_kind(kind, Stage::BeforeOwnBytes))
     }
 
     fn extra_pass(

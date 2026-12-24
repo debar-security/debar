@@ -14,8 +14,8 @@ mod partition_tables;
 use std::ops::Range;
 
 use debar_formats::{
-    APPLE_PARTITION_MAPS, GUID_PARTITION_TABLES, GUID_PARTITION_TABLES_OF_LARGER_SECTORS,
-    MASTER_BOOT_RECORDS, MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES,
+    APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, GUID_PARTITION_TABLES,
+    GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS,
 };
 use debar_scan::{NotScannedCause, Verdict};
 use one_format_scans::{OneFormat, Scanned};
@@ -25,22 +25,23 @@ use partition_tables::{
 };
 
 const BOOT_RECORDS: OneFormat = OneFormat {
-    modules: &[
-        &MASTER_BOOT_RECORDS,
-        &MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES,
-    ],
+    modules: &[&MASTER_BOOT_RECORDS],
+    for_any_kind: &[&DISKS_OF_ANY_KIND],
     typed_by: (510, &[0x55, 0xaa]),
 };
 const GUID_TABLES: OneFormat = OneFormat {
     modules: &[&GUID_PARTITION_TABLES],
+    for_any_kind: &[&DISKS_OF_ANY_KIND],
     typed_by: (512, b"EFI PART"),
 };
 const LARGER_GUID_TABLES: OneFormat = OneFormat {
     modules: &[&GUID_PARTITION_TABLES_OF_LARGER_SECTORS],
+    for_any_kind: &[&DISKS_OF_ANY_KIND],
     typed_by: (510, &[0x55, 0xaa]),
 };
 const APPLE_MAPS: OneFormat = OneFormat {
     modules: &[&APPLE_PARTITION_MAPS],
+    for_any_kind: &[&DISKS_OF_ANY_KIND],
     typed_by: (512, b"PM\0\0"),
 };
 const DAMAGED: &str = "DamagedStructure";

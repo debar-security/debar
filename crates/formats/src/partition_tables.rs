@@ -7,30 +7,31 @@ mod disk_opened;
 mod everything_listed;
 mod guid_header;
 mod guid_table_walk;
+mod marks;
 mod walk;
 
 use debar_image::{EngineFeature, ObjectKind};
-use debar_platform::input::{InputError, ObjectBytes as _};
+use debar_platform::input::InputError;
 
 use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
-use crate::context::ModuleContext;
+use crate::context::{EverythingInTheObject, ModuleContext};
 use crate::module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
-    ModuleOutput, ObjectWindow, PartSource, Stage, nothing_left_unopened,
+    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, PartSource, Stage, nothing_left_unopened,
 };
 use crate::object::Object;
-use crate::partition_tables::apple_map::DriverMap;
 use crate::partition_tables::apple_map_walk::AppleMapWalk;
 use crate::partition_tables::boot_record::{
-    FirstSector, SECTOR_BYTES, first_sector_as_the_reference_checks_it, first_sector_is_marked,
+    FirstSector, SECTOR_BYTES, first_sector_as_the_reference_checks_it,
 };
 use crate::partition_tables::boot_record_walk::BootRecordWalk;
 use crate::partition_tables::disk_opened::{DiskOpened, Reads};
-use crate::partition_tables::everything_listed::{holds_a_partition_table, lists_the_whole_disk};
+use crate::partition_tables::everything_listed::holds_a_partition_table;
 use crate::partition_tables::guid_header::is_marked_at;
 use crate::partition_tables::guid_table_walk::GuidTableWalk;
+use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
 use crate::partition_tables::walk::WalkAsTheReferenceReads;
 
 pub struct DisksWithPartitionTables {
@@ -43,11 +44,10 @@ pub struct DisksWithPartitionTables {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Disks {
     StartingWithABootRecord,
-    StartingWithABootRecordTheReferenceRefuses,
     WithAGuidTableOfSmallSectors,
     WithAGuidTableOfLargerSectors,
     WithAnAppleMap,
-    OfAnotherKind,
+    OfAnyKind,
 }
 
 pub static MASTER_BOOT_RECORDS: DisksWithPartitionTables = DisksWithPartitionTables {
@@ -56,14 +56,6 @@ pub static MASTER_BOOT_RECORDS: DisksWithPartitionTables = DisksWithPartitionTab
     feature: EngineFeature::ArchiveMbr,
     disks: Disks::StartingWithABootRecord,
 };
-
-pub static MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES: DisksWithPartitionTables =
-    DisksWithPartitionTables {
-        kinds: &[ObjectKind::MasterBootRecord],
-        stage: Stage::AfterOwnBytes,
-        feature: EngineFeature::ArchiveMbr,
-        disks: Disks::StartingWithABootRecordTheReferenceRefuses,
-    };
 
 pub static GUID_PARTITION_TABLES: DisksWithPartitionTables = DisksWithPartitionTables {
     kinds: &[ObjectKind::GuidPartitionTable],
@@ -87,50 +79,27 @@ pub static APPLE_PARTITION_MAPS: DisksWithPartitionTables = DisksWithPartitionTa
     disks: Disks::WithAnAppleMap,
 };
 
-pub static DISKS_OF_ANOTHER_KIND: DisksWithPartitionTables = DisksWithPartitionTables {
-    kinds: &[
-        ObjectKind::BinaryData,
-        ObjectKind::WindowsExecutable,
-        ObjectKind::Elf,
-        ObjectKind::MachO,
-        ObjectKind::MachOUniversal,
-        ObjectKind::Pdf,
-        ObjectKind::Html,
-        ObjectKind::Ole2,
-        ObjectKind::RichText,
-        ObjectKind::Flash,
-        ObjectKind::Zip,
-        ObjectKind::PosixTar,
-        ObjectKind::OldTar,
-        ObjectKind::CpioOld,
-        ObjectKind::CpioOdc,
-        ObjectKind::CpioNewc,
-        ObjectKind::CpioCrc,
-        ObjectKind::Gzip,
-        ObjectKind::Bzip2,
-        ObjectKind::Xz,
-        ObjectKind::SevenZip,
-        ObjectKind::Rar,
-        ObjectKind::MicrosoftCabinet,
-        ObjectKind::AppleDiskImage,
-        ObjectKind::Graphics,
-        ObjectKind::Gif,
-        ObjectKind::Png,
-        ObjectKind::Jpeg,
-        ObjectKind::Tiff,
-        ObjectKind::Riff,
-        ObjectKind::JavaClass,
-        ObjectKind::PostScript,
-        ObjectKind::PythonCompiled,
-        ObjectKind::AiModel,
-        ObjectKind::WindowsShortcut,
-    ],
+pub static DISKS_OF_ANY_KIND: DisksWithPartitionTables = DisksWithPartitionTables {
+    kinds: &[],
     stage: Stage::AfterOwnBytes,
     feature: EngineFeature::ArchiveMbr,
-    disks: Disks::OfAnotherKind,
+    disks: Disks::OfAnyKind,
 };
 
 impl Disks {
+    fn are_opened_here(
+        self,
+        disk: &Object<'_>,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        Ok(match self {
+            Self::OfAnyKind => is_still_to_be_read_in_full(context),
+            Self::WithAGuidTableOfSmallSectors => is_marked_at(disk, SECTOR_BYTES)?,
+            Self::WithAGuidTableOfLargerSectors => !is_marked_at(disk, SECTOR_BYTES)?,
+            Self::StartingWithABootRecord | Self::WithAnAppleMap => true,
+        })
+    }
+
     fn walk_as_the_reference_reads(
         self,
         disk: &Object<'_>,
@@ -146,47 +115,13 @@ impl Disks {
                 GuidTableWalk::of(disk)?.map(WalkAsTheReferenceReads::GuidTables)
             }
             Self::WithAnAppleMap => AppleMapWalk::of(disk)?.map(WalkAsTheReferenceReads::AppleMap),
-            Self::StartingWithABootRecordTheReferenceRefuses | Self::OfAnotherKind => None,
+            Self::OfAnyKind => None,
         })
     }
-
-    fn reads(self, disk: &Object<'_>) -> Result<Reads, InputError> {
-        let is_read_here = match self {
-            Self::StartingWithABootRecord => {
-                !the_reference_refuses_its_boot_record(disk)?
-                    && !is_read_before_its_own_bytes(disk)?
-            }
-            Self::StartingWithABootRecordTheReferenceRefuses => {
-                the_reference_refuses_its_boot_record(disk)? && !is_read_before_its_own_bytes(disk)?
-            }
-            Self::WithAnAppleMap => true,
-            Self::WithAGuidTableOfSmallSectors => is_marked_at(disk, SECTOR_BYTES)?,
-            Self::WithAGuidTableOfLargerSectors => !is_marked_at(disk, SECTOR_BYTES)?,
-            Self::OfAnotherKind => first_sector_is_marked(disk)?,
-        };
-        Ok(
-            if is_read_here && holds_a_partition_table(disk)? && !lists_the_whole_disk(disk)? {
-                Reads::Everything
-            } else {
-                Reads::OnlyAsTheReferenceDoes
-            },
-        )
-    }
 }
 
-const fn is_opened_where_its_mark_is_found(kind: ObjectKind) -> bool {
-    matches!(
-        kind,
-        ObjectKind::MasterBootRecord | ObjectKind::GuidPartitionTable
-    )
-}
-
-fn the_reference_refuses_its_boot_record(disk: &Object<'_>) -> Result<bool, InputError> {
-    Ok(first_sector_as_the_reference_checks_it(disk)? == FirstSector::IsNoTable)
-}
-
-fn is_read_before_its_own_bytes(disk: &Object<'_>) -> Result<bool, InputError> {
-    Ok(is_marked_at(disk, SECTOR_BYTES)? || DriverMap::of(disk)?.is_some())
+fn is_still_to_be_read_in_full(context: &ModuleContext) -> bool {
+    context.everything_in_the_object() == EverythingInTheObject::IsNotReadYet
 }
 
 impl FormatModule for DisksWithPartitionTables {
@@ -199,7 +134,7 @@ impl FormatModule for DisksWithPartitionTables {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        if self.disks == Disks::OfAnotherKind {
+        if self.disks == Disks::OfAnyKind {
             AccountsForItself::ByItsParts
         } else {
             AccountsForItself::ByItsPartsAndItsBytesInUse(self)
@@ -218,26 +153,16 @@ impl FormatModule for DisksWithPartitionTables {
         disk: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let everything_is_wanted = context.content_the_reference_passes_over_is_scanned();
-        let is_read_here = match self.disks {
-            Disks::OfAnotherKind => {
-                everything_is_wanted
-                    && !is_opened_where_its_mark_is_found(context.current_kind())
-                    && first_sector_is_marked(&disk)?
-            }
-            Disks::StartingWithABootRecordTheReferenceRefuses => {
-                everything_is_wanted && the_reference_refuses_its_boot_record(&disk)?
-            }
-            Disks::WithAGuidTableOfSmallSectors => is_marked_at(&disk, SECTOR_BYTES)?,
-            Disks::WithAGuidTableOfLargerSectors => !is_marked_at(&disk, SECTOR_BYTES)?,
-            Disks::StartingWithABootRecord | Disks::WithAnAppleMap => true,
-        };
-        if !is_read_here {
+        if !self.disks.are_opened_here(&disk, context)? {
             return Ok(Box::new(NothingToRead));
         }
         let walk = self.disks.walk_as_the_reference_reads(&disk)?;
-        let reads = if everything_is_wanted {
-            self.disks.reads(&disk)?
+        let reads = if context.content_the_reference_passes_over_is_scanned()
+            && is_still_to_be_read_in_full(context)
+            && holds_a_partition_table(&disk)?
+        {
+            context.read_everything_in_the_object();
+            Reads::Everything
         } else {
             Reads::OnlyAsTheReferenceDoes
         };
@@ -277,14 +202,20 @@ impl FormatModule for DisksWithPartitionTables {
     }
 }
 
+impl OpenedByAMarkAlone for DisksWithPartitionTables {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        holds_the_mark_of_a_partition_table(object)
+    }
+}
+
 impl StatesBytesInUse for DisksWithPartitionTables {
     fn bytes_in_use(
         &self,
         disk: &Object<'_>,
-        _: &Accounts,
+        accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        if disk.length() > 0 && self.disks.reads(disk)? == Reads::Everything {
+        if accounts.are_all_its_bytes_in_use() {
             each(everything_in(disk));
         }
         Ok(BytesInUse::Stated)

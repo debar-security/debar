@@ -34,6 +34,10 @@ pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
+    fn claims(&self, kind: ObjectKind) -> bool {
+        self.kinds().contains(&kind)
+    }
+
     fn stage(&self) -> Stage;
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_>;

@@ -30,7 +30,7 @@ impl AppleMapWalk {
             block_size
         };
         Ok(MapEntry::at(disk, step)?
-            .filter(|map| map.is_marked && map.lists_the_map)
+            .filter(|map| map.is_marked() && map.lists_the_map)
             .map(|map| Self {
                 step,
                 has_a_map_for_each_block_size,

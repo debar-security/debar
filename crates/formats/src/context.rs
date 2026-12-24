@@ -61,6 +61,7 @@ pub struct ModuleContext<'s> {
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
+    everything_in_the_object: EverythingInTheObject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -217,6 +218,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EverythingInTheObject {
+    IsNotReadYet,
+    IsRead,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinksInMail {
     Checked,
     NotChecked,
@@ -295,6 +302,25 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            everything_in_the_object: EverythingInTheObject::IsNotReadYet,
+        }
+    }
+
+    #[must_use]
+    pub const fn where_everything_in_the_object(mut self, read: EverythingInTheObject) -> Self {
+        self.everything_in_the_object = read;
+        self
+    }
+
+    #[must_use]
+    pub const fn everything_in_the_object(&self) -> EverythingInTheObject {
+        self.everything_in_the_object
+    }
+
+    pub fn read_everything_in_the_object(&mut self) {
+        self.everything_in_the_object = EverythingInTheObject::IsRead;
+        if let Some(accounts) = &self.accounts {
+            accounts.all_its_bytes_are_in_use();
         }
     }
 

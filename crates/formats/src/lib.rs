@@ -97,8 +97,8 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
 pub use context::{
-    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
-    ModuleContext, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
+    ContentBeingScanned, ContextOfTheObject, EverythingInTheObject, LARGEST_OBJECT_LEFT_UNSCANNED,
+    LinksInMail, ModuleContext, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
     UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
@@ -151,9 +151,8 @@ pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use partition_tables::{
-    APPLE_PARTITION_MAPS, DISKS_OF_ANOTHER_KIND, DisksWithPartitionTables, GUID_PARTITION_TABLES,
+    APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, DisksWithPartitionTables, GUID_PARTITION_TABLES,
     GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS,
-    MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES,
 };
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,
@@ -193,7 +192,6 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &APPLE_DISK_IMAGES,
     &HFS_PLUS_VOLUMES,
     &MASTER_BOOT_RECORDS,
-    &MASTER_BOOT_RECORDS_THE_REFERENCE_REFUSES,
     &GUID_PARTITION_TABLES,
     &GUID_PARTITION_TABLES_OF_LARGER_SECTORS,
     &APPLE_PARTITION_MAPS,
@@ -211,7 +209,6 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &WINDOWS_EXECUTABLE_SIGNATURES,
     &PACKED_EXECUTABLES,
     &INSTALLER_PAYLOADS,
-    &DISKS_OF_ANOTHER_KIND,
 ];
 
-pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[];
+pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[&DISKS_OF_ANY_KIND];

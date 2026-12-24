@@ -9,26 +9,33 @@ const UNITS_FOR_A_PIECE: u64 = 8;
 
 pub struct BytesLeftOver {
     scanned: ChargedList<ObjectWindow>,
-    tables: ChargedList<ObjectWindow>,
+    cuts: ChargedList<u64>,
     at: u64,
     next_scanned: usize,
-    next_table: usize,
+    next_cut: usize,
 }
 
 impl BytesLeftOver {
     pub fn outside(
         mut scanned: ChargedList<ObjectWindow>,
-        mut tables: ChargedList<ObjectWindow>,
-    ) -> Self {
+        tables: ChargedList<ObjectWindow>,
+        mut cuts: ChargedList<u64>,
+    ) -> Option<Self> {
         joined_where_they_overlap(&mut scanned);
-        joined_where_they_overlap(&mut tables);
-        Self {
+        for table in tables.into_items() {
+            if !cuts.pushed(table.offset) || !cuts.pushed(table.end()) {
+                return None;
+            }
+        }
+        cuts.sort_by_key(|cut| *cut);
+        cuts.join_neighbours(|before, next| before == next);
+        Some(Self {
             scanned,
-            tables,
+            cuts,
             at: 0,
             next_scanned: 0,
-            next_table: 0,
-        }
+            next_cut: 0,
+        })
     }
 
     pub fn next(&mut self, disk: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
@@ -43,16 +50,12 @@ impl BytesLeftOver {
                 }
                 end = end.min(scanned.offset);
             }
-            if let Some(table) = self.tables.as_slice().get(self.next_table) {
-                if table.end() <= self.at {
-                    self.next_table = self.next_table.saturating_add(1);
+            if let Some(cut) = self.cuts.as_slice().get(self.next_cut) {
+                if *cut <= self.at {
+                    self.next_cut = self.next_cut.saturating_add(1);
                     continue;
                 }
-                end = end.min(if table.offset <= self.at {
-                    table.end()
-                } else {
-                    table.offset
-                });
+                end = end.min(*cut);
             }
             let piece = ObjectWindow {
                 offset: self.at,
