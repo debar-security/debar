@@ -279,3 +279,30 @@ fn folders_whose_data_lies_in_another_order_than_they_are_listed_are_no_loss() {
         assert_eq!(named_in(&bytes), Vec::<String>::new(), "{compression:?}");
     }
 }
+
+#[test]
+fn files_listed_after_those_that_lie_behind_them_are_no_loss() {
+    for compression in compressions() {
+        let folders = [folder(compression, &[40_000, 40_000, 900])];
+        let built = cabinet_listing(&folders, &[(0, 2), (0, 1), (0, 0)]).unwrap();
+        assert_eq!(
+            named_in(&built.bytes),
+            Vec::<String>::new(),
+            "{compression:?}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_no_file_lists_that_starts_past_the_cabinet_is_named() {
+    for compression in compressions() {
+        let folders = [folder(compression, &[900]), folder(compression, &[600])];
+        let mut bytes = cabinet_listing(&folders, &[(0, 0)]).unwrap().bytes;
+        let past_the_end = bytes.len() + 1;
+        put_u32(&mut bytes, FOLDERS_AT + FOLDER_BYTES, past_the_end);
+        assert!(
+            named_in(&bytes).iter().any(|name| name == DAMAGED),
+            "{compression:?}"
+        );
+    }
+}
