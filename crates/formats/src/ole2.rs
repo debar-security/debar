@@ -24,7 +24,6 @@ mod presentation_directory;
 mod project_text;
 mod project_text_reading;
 mod projects_left_out;
-mod raw_deflate_stream;
 mod sectors;
 mod stream_bytes;
 mod stream_decoding;

@@ -6,7 +6,6 @@ use crate::deflate_decoder::{DeflateDecoder, DeflateStop};
 use crate::limits::Extent;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::ole2::zlib_stream::{InflatedStream, Inflation};
 
 const BYTES_READ_AT_ONCE: u64 = 8192;
 const BYTES_INFLATED_AT_ONCE: usize = 8192;
@@ -74,14 +73,14 @@ impl<'c, 'o> RawDeflateStream<'c, 'o> {
         Ok((&self.inflated, after))
     }
 
-    fn end_of_what_was_read(&mut self) -> Result<EndOfWhatWasRead, ModuleError> {
+    fn end_of_what_was_read(&mut self) -> Result<AfterTheStep, ModuleError> {
         self.stops_at = StopsAt::TheEndOfWhatWasRead;
         let (inflated, after) = self.next_step()?;
         Ok(match after {
-            _ if !inflated.is_empty() => EndOfWhatWasRead::HoldsMore,
-            AfterTheStep::Ended => EndOfWhatWasRead::IsTheStreams,
+            _ if !inflated.is_empty() => AfterTheStep::More,
+            AfterTheStep::Ended => AfterTheStep::Ended,
             AfterTheStep::More | AfterTheStep::CutShort | AfterTheStep::Damaged => {
-                EndOfWhatWasRead::HoldsNothing
+                AfterTheStep::CutShort
             }
         })
     }
@@ -102,10 +101,11 @@ impl<'c, 'o> RawDeflateStream<'c, 'o> {
     }
 }
 
-enum EndOfWhatWasRead {
-    HoldsMore,
-    IsTheStreams,
-    HoldsNothing,
+pub struct RawInflated {
+    pub produced: u64,
+    pub ended: AfterTheStep,
+    pub extent: Extent,
+    pub read: u64,
 }
 
 pub fn inflate(
@@ -113,16 +113,16 @@ pub fn inflate(
     stops_at: StopsAt,
     largest_file: Option<u64>,
     production: &mut dyn Production,
-) -> Result<InflatedStream, ModuleError> {
+) -> Result<RawInflated, ModuleError> {
     let mut stream = RawDeflateStream::of(compressed, stops_at)?;
     let mut produced = 0u64;
-    let (inflation, extent) = loop {
+    let (ended, extent) = loop {
         let (inflated, after) = stream.next_step()?;
         let inflated_up_to = produced.saturating_add(inflated.length());
         if largest_file.is_some_and(|largest| inflated_up_to > largest) {
             let dropped_bytes_end_at = inflated_up_to;
             break (
-                Inflation::Whole,
+                after,
                 Extent::Cut {
                     dropped_bytes_end_at,
                 },
@@ -130,23 +130,18 @@ pub fn inflate(
         }
         production.write(inflated)?;
         produced = inflated_up_to;
-        let inflation = match after {
+        let ended = match after {
             AfterTheStep::More => continue,
-            AfterTheStep::Ended => Inflation::Whole,
             AfterTheStep::CutShort if stops_at == StopsAt::TheLastByteRead && produced > 0 => {
-                match stream.end_of_what_was_read()? {
-                    EndOfWhatWasRead::HoldsMore => Inflation::WithoutItsEnd,
-                    EndOfWhatWasRead::IsTheStreams => Inflation::Whole,
-                    EndOfWhatWasRead::HoldsNothing => Inflation::InPart,
-                }
+                stream.end_of_what_was_read()?
             }
-            AfterTheStep::CutShort | AfterTheStep::Damaged if produced == 0 => Inflation::Failed,
-            AfterTheStep::CutShort | AfterTheStep::Damaged => Inflation::InPart,
+            AfterTheStep::Ended | AfterTheStep::CutShort | AfterTheStep::Damaged => after,
         };
-        break (inflation, Extent::Whole);
+        break (ended, Extent::Whole);
     };
-    Ok(InflatedStream {
-        inflation,
+    Ok(RawInflated {
+        produced,
+        ended,
         extent,
         read: stream.compressed_bytes_used(),
     })

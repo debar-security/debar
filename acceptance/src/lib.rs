@@ -17,6 +17,7 @@ pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
 pub mod database_container;
+pub mod hangul3_document;
 pub mod hangul_document;
 mod held_bytes_losses;
 pub mod image_swap_cost;

@@ -24,12 +24,12 @@ use crate::ole2::project_text::{ProjectSegment, ProjectText, ProjectUnread};
 use crate::ole2::project_text_reading::{
     LeftOutOfTheText, ModuleStreams, ProjectSources, ProjectTextReading,
 };
-use crate::ole2::raw_deflate_stream::{self, StopsAt};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, InsideAStream, StreamChain};
 use crate::ole2::stream_texts::SourceDamage;
 use crate::ole2::zlib_stream::{InflatedStream, Inflation, inflate};
 use crate::pulled::{Pull, Reading, pull_into};
+use crate::raw_deflate_stream::{self, AfterTheStep, RawInflated, StopsAt};
 
 const COMPRESSED_STREAM_MARK_AT: u64 = 4;
 const BYTES_THAT_INFLATE_ONLY_WHERE_COMPRESSED: u64 = 256;
@@ -69,10 +69,37 @@ impl CompressedAs {
         match self {
             Self::ZlibBehindItsSize => inflate(compressed, largest_file, production),
             Self::RawDeflate(stops_at) => {
-                raw_deflate_stream::inflate(compressed, stops_at, largest_file, production)
+                inflated_from_raw_deflate(compressed, stops_at, largest_file, production)
             }
         }
     }
+}
+
+fn inflated_from_raw_deflate(
+    compressed: &Object<'_>,
+    stops_at: StopsAt,
+    largest_file: Option<u64>,
+    production: &mut dyn Production,
+) -> Result<InflatedStream, ModuleError> {
+    let RawInflated {
+        produced,
+        ended,
+        extent,
+        read,
+    } = raw_deflate_stream::inflate(compressed, stops_at, largest_file, production)?;
+    let inflation = match (&extent, ended) {
+        (Extent::Cut { .. }, _) | (Extent::Whole, AfterTheStep::Ended) => Inflation::Whole,
+        (Extent::Whole, AfterTheStep::More) => Inflation::WithoutItsEnd,
+        (Extent::Whole, AfterTheStep::CutShort | AfterTheStep::Damaged) if produced == 0 => {
+            Inflation::Failed
+        }
+        (Extent::Whole, AfterTheStep::CutShort | AfterTheStep::Damaged) => Inflation::InPart,
+    };
+    Ok(InflatedStream {
+        inflation,
+        extent,
+        read,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

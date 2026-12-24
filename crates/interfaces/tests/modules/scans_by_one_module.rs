@@ -8,7 +8,7 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 6] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 7] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"SZDD", ObjectKind::MicrosoftSzdd),
     (
@@ -19,6 +19,11 @@ const MAGICS: [(u32, &[u8], ObjectKind); 6] = [
     (2, b"-lh", ObjectKind::Lha),
     (0, b"7z\xbc\xaf\x27\x1c", ObjectKind::SevenZip),
     (0, b"\x78\x9f\x3e\x22", ObjectKind::Tnef),
+    (
+        0,
+        b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05",
+        ObjectKind::Hangul3,
+    ),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -36,6 +41,7 @@ fn image_knowing_each_format() -> Vec<u8> {
         builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
     for kind in [
+        ObjectKind::Hangul3,
         ObjectKind::Ole2,
         ObjectKind::MicrosoftSzdd,
         ObjectKind::AutoIt,

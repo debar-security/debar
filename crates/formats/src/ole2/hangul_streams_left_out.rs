@@ -16,12 +16,12 @@ use crate::ole2::hangul_documents::{
     EntriesOfAHangulDocument, HangulHeader, StreamsBeginning, is_named_as_compressed,
     number_of_a_binary_item,
 };
-use crate::ole2::raw_deflate_stream::StopsAt;
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, ReadAlone, StreamChain, UnitsRead};
 use crate::ole2::stream_decoding::{
     Compressed, CompressedAs, InflatedUpTo, NotWhole, child_owed, inflated_stream,
 };
+use crate::raw_deflate_stream::StopsAt;
 
 const RAW_DEFLATE: CompressedAs = CompressedAs::RawDeflate(StopsAt::TheEndOfWhatWasRead);
 const STREAM_HELD_BYTES: u64 = 128;

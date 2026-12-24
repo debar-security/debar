@@ -5,9 +5,8 @@
     clippy::arithmetic_side_effects
 )]
 
-use std::process::Command;
-
 mod distribution;
+mod hangul_scan;
 
 use acceptance::hangul_document::{
     BYTES_BEFORE_THE_CIPHERED, COMPRESSED, DISTRIBUTED, PASSWORD, RIGHTS_MANAGED, binary_item,
@@ -16,141 +15,19 @@ use acceptance::hangul_document::{
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout,
 };
-use acceptance::{
-    CompiledImage, ScratchDirectory, comparison_report_objects, compile, lowercase_hex,
-    native_scan, release_binaries, run, scratch_directory, write_file,
-};
 use distribution::distributed;
-use serde_json::Value;
-use sha2::{Digest as _, Sha256};
+use hangul_scan::{Scanned, hashes, noise, text};
 
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2 container:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:4:d0cf11e0a1b11ae1:OLE2 container behind its size:CL_TYPE_ANY:CL_TYPE_HWPOLE2
 ";
-const SIGNATURES: &str = "Test.Body:0:*:424f4459544f46494e44\n";
 const DIRECTORY_START_FIELD: usize = 116;
 const DIRECTORY_SIZE_FIELD: usize = 120;
 const DAMAGED: &str = "damaged-structure";
 const MARKER: &[u8] = b"BODYTOFIND";
 const BYTES_INFLATED_AT_ONCE: usize = 8_192;
 const MOST_TIMES_THE_WORK_FOR_TWICE_THE_FILE: f64 = 2.5;
-
-struct Scanned {
-    directory: ScratchDirectory,
-    compiled: CompiledImage,
-}
-
-impl Scanned {
-    fn by(test: &str) -> Self {
-        let directory = scratch_directory(test).unwrap();
-        let databases = directory.join("databases");
-        std::fs::create_dir(&databases).unwrap();
-        write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
-        write_file(&databases.join("local.ndb"), SIGNATURES.as_bytes()).unwrap();
-        let compiled = compile(&databases, &directory, "hangul").unwrap();
-        Self {
-            directory,
-            compiled,
-        }
-    }
-
-    fn objects(&self, document: &[u8], options: &[&str]) -> Vec<Value> {
-        let input = self.directory.join("input");
-        write_file(&input, document).unwrap();
-        let all = [&["--every-match"], options].concat();
-        comparison_report_objects(&self.compiled.image, &all, &input, &self.directory).unwrap()
-    }
-
-    fn children(&self, document: &[u8], options: &[&str]) -> Vec<String> {
-        let found = self.objects(document, options);
-        let top = found[0]["id"].clone();
-        sorted(
-            found
-                .iter()
-                .filter(|object| object["parent"] == top)
-                .map(|object| object["sha256"].as_str().unwrap().to_owned()),
-        )
-    }
-
-    fn as_the_reference(&self, document: &[u8]) -> Vec<String> {
-        self.children(document, &[])
-    }
-
-    fn natively(&self, document: &[u8]) -> Vec<String> {
-        self.children(document, &["--unproved-extra-content"])
-    }
-
-    fn findings(&self, document: &[u8]) -> Vec<String> {
-        self.findings_under(&[], document)
-    }
-
-    fn findings_under(&self, settings: &[&str], document: &[u8]) -> Vec<String> {
-        let input = self.directory.join("input");
-        write_file(&input, document).unwrap();
-        let result = native_scan(&self.compiled.image, settings, &input).unwrap();
-        result["findings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|finding| {
-                ["limit", "what"]
-                    .iter()
-                    .find_map(|named| finding[*named].as_str())
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect()
-    }
-
-    fn detects(&self, document: &[u8]) -> bool {
-        let input = self.directory.join("input");
-        write_file(&input, document).unwrap();
-        let result = native_scan(&self.compiled.image, &[], &input).unwrap();
-        !result["detections"].as_array().unwrap().is_empty()
-    }
-
-    fn work(&self, document: &[u8]) -> f64 {
-        let input = self.directory.join("input");
-        write_file(&input, document).unwrap();
-        let output = run(Command::new(&release_binaries().unwrap().debar)
-            .arg("measure-scan")
-            .arg("--image")
-            .arg(&self.compiled.image)
-            .arg(&input))
-        .unwrap();
-        let measured: Value = serde_json::from_slice(&output).unwrap();
-        measured["work_units"].as_f64().unwrap()
-    }
-}
-
-fn sorted(hashes: impl Iterator<Item = String>) -> Vec<String> {
-    let mut hashes: Vec<String> = hashes.collect();
-    hashes.sort();
-    hashes
-}
-
-fn hashes(objects: &[&[u8]]) -> Vec<String> {
-    sorted(
-        objects
-            .iter()
-            .map(|object| lowercase_hex(&Sha256::digest(object))),
-    )
-}
-
-fn text(name: &str, length: usize) -> Vec<u8> {
-    (0u32..)
-        .flat_map(|line| format!("line {line} of {name}\n").into_bytes())
-        .take(length)
-        .collect()
-}
-
-fn noise(name: &str, length: usize) -> Vec<u8> {
-    (0u32..)
-        .flat_map(|part| Sha256::digest(format!("{part} of {name}")))
-        .take(length)
-        .collect()
-}
 
 fn header_stream(flags: u32) -> Node {
     Node::stream("FileHeader", &header(flags))
@@ -160,7 +37,7 @@ fn header_stream(flags: u32) -> Node {
 fn a_compressed_hwp_5_documents_streams_are_scanned_as_their_inflated_bytes() {
     const REQUIREMENT: &str =
         "A Compressed HWP 5 Document's Streams Are Scanned As Their Inflated Bytes";
-    let scanned = Scanned::by("hangul-inflated");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-inflated");
     let names = [
         "DocInfo",
         "Section0",
@@ -232,7 +109,7 @@ fn a_compressed_hwp_5_documents_streams_are_scanned_as_their_inflated_bytes() {
 #[test]
 fn an_ole2_document_behind_its_size_is_scanned_as_an_object_of_its_own() {
     const REQUIREMENT: &str = "An OLE2 Document Behind Its Size Is Scanned As An Object Of Its Own";
-    let scanned = Scanned::by("hangul-behind-its-size");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-behind-its-size");
     let inner = ole2_document(&[Node::stream(
         "Contents",
         b"BODYTOFIND in an embedded object",
@@ -268,7 +145,7 @@ fn an_ole2_document_behind_its_size_is_scanned_as_an_object_of_its_own() {
 #[test]
 fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
     const REQUIREMENT: &str = "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode";
-    let scanned = Scanned::by("hangul-native");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-native");
     let section = text("section", 9_000);
     let history = text("history", 9_000);
     let after = b"what follows the compressed data".to_vec();
@@ -492,7 +369,7 @@ fn what_inflates_before_the_damage_is_scanned_and_the_damage_named(
 #[test]
 fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
     const REQUIREMENT: &str = "What An HWP 5 Document Keeps Uncompressed Is No Damage";
-    let scanned = Scanned::by("hangul-kept-as-it-is");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-kept-as-it-is");
     let bitmap = |length: usize| {
         let mut bitmap = b"BM".to_vec();
         bitmap.extend(u32::try_from(length).unwrap().to_le_bytes());
@@ -683,7 +560,7 @@ fn what_a_document_lists_decides_only_what_is_damage(scanned: &Scanned, requirem
 fn the_streams_of_a_distribution_copy_are_scanned_deciphered_in_native_mode() {
     const REQUIREMENT: &str =
         "The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode";
-    let scanned = Scanned::by("hangul-distributed");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-distributed");
     let contents = text("a section only readers see", 20_000);
     for seed in [0u32, 1, 0xf, 0x1234_567d, u32::MAX] {
         for flags in [COMPRESSED | DISTRIBUTED, DISTRIBUTED] {
@@ -754,7 +631,7 @@ fn the_streams_of_a_distribution_copy_are_scanned_deciphered_in_native_mode() {
 fn an_hwp_5_document_that_needs_a_password_or_a_licence_is_named_as_encrypted() {
     const REQUIREMENT: &str =
         "An HWP 5 Document That Needs A Password Or A Licence Is Named As Encrypted";
-    let scanned = Scanned::by("hangul-encrypted");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-encrypted");
     for flags in [PASSWORD, RIGHTS_MANAGED, 0x100, 0x400] {
         let document = ole2_document(&[
             header_stream(COMPRESSED | flags),
@@ -828,7 +705,7 @@ fn documents_that_multiply_work() -> [(&'static str, DocumentOf); 6] {
 #[test]
 fn work_on_an_hwp_5_document_grows_with_the_file_whatever_it_holds() {
     const REQUIREMENT: &str = "Work On An HWP 5 Document Grows With The File, Whatever It Holds";
-    let scanned = Scanned::by("hangul-work");
+    let scanned = Scanned::by(FILE_TYPES, "hangul-work");
     for (what, document_of) in documents_that_multiply_work() {
         let [one, two, four] = [1, 2, 4].map(|scale| scanned.work(&document_of(scale)));
         for (less, more) in [(one, two), (two, four)] {

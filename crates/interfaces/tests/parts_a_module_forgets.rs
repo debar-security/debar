@@ -9,6 +9,9 @@
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "../../../acceptance/src/hangul3_document.rs"]
+#[allow(dead_code)]
+mod hangul3_document;
 #[path = "../../../acceptance/src/hangul_document.rs"]
 #[allow(dead_code)]
 mod hangul_document;
@@ -35,13 +38,17 @@ use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
 use debar_formats::{
-    AUTOIT_SCRIPTS, AccountsForItself, FormatModule, LHA_ARCHIVES, ModuleContext, ModuleError,
-    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage,
-    TNEF_FILES,
+    AUTOIT_SCRIPTS, AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS, LHA_ARCHIVES,
+    ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource,
+    SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use hangul_document::{COMPRESSED, document_information, header, raw_deflate};
+use hangul3_document::{
+    Hangul3Document, LINK_MACRO_BYTES, OLE2_BLOCK, PRESENTATION_BLOCK, PREVIEW_PICTURE_BLOCK,
+    background_picture, block, body, checksum_and_length, drawing, links, paragraph, picture,
+};
 use lha_archive::{Entry as LhaEntry, lha_archive};
 use ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
@@ -57,6 +64,7 @@ use tnef_file::{
 const END_OF_CHAIN: u32 = 0xffff_fffe;
 
 const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 8;
+const PARTS_OF_THE_HANGUL_3_DOCUMENT: usize = 12;
 const THE_HISTORY_AS_STORED: usize = 4;
 
 struct Forgetting {
@@ -350,4 +358,40 @@ fn a_stream_of_a_hangul_document_a_module_forgets_is_named_whichever_it_is() {
         forgotten_silently(&OLE2_DOCUMENTS, &document, PARTS_OF_THE_HANGUL_DOCUMENT),
         [THE_HISTORY_AS_STORED]
     );
+}
+
+#[test]
+fn a_part_of_a_hangul_3_document_a_module_forgets_is_named_whichever_it_is() {
+    let link = text(2, LINK_MACRO_BYTES).try_into().unwrap();
+    let whole = [
+        body(
+            &[paragraph(drawing(&text(3, 90)))],
+            &[
+                picture(&text(4, 700)),
+                block(OLE2_BLOCK, &text(1, 900)),
+                links(&[link]),
+                block(PRESENTATION_BLOCK, &text(5, 80)),
+                background_picture(&text(6, 90)),
+            ],
+        ),
+        vec![0; 60],
+    ]
+    .concat();
+    let document = Hangul3Document {
+        first_block: text(8, 50),
+        behind_the_body: [
+            checksum_and_length(&whole),
+            block(PREVIEW_PICTURE_BLOCK, &text(9, 300)),
+        ]
+        .concat(),
+        ..Hangul3Document::compressed(whole)
+    };
+
+    let silent = forgotten_silently(
+        &HANGUL_3_DOCUMENTS,
+        &document.file(),
+        PARTS_OF_THE_HANGUL_3_DOCUMENT,
+    );
+
+    assert_eq!(silent, []);
 }

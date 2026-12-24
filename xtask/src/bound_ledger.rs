@@ -488,6 +488,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/hangul3_documents/paragraphs.rs",
+        name: "DEEPEST_PARAGRAPH",
+        basis: Basis::Observed {
+            note: "knowledge/hangul-documents.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/ole2/walk.rs",
         name: "DEEPEST_WALKED_LEVEL",
         basis: Basis::Observed {

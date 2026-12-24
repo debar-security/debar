@@ -253,6 +253,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hangul_3_documents"
+path = "../crates/formats/fuzz_targets/hangul_3_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "html_pages"
 path = "../crates/formats/fuzz_targets/html_pages.rs"
 test = false
