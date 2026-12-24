@@ -24,6 +24,7 @@ const END_OF_A_TRANSACTION: u32 = 1;
 const END_OF_A_FRAGMENT: u32 = 0xff;
 const FILE_DATA: u32 = 0x094;
 const ENCRYPTION_KEY: u32 = 0x07c;
+const COUNTS_OF_REFERENCES: u32 = 0x084;
 const REFERS_TO_DATA: u32 = 1;
 const REFERS_TO_A_LIST: u32 = 2;
 const BYTES_NOTED_BY_A_WORD: u64 = 8 * 64;
@@ -286,7 +287,16 @@ impl Lists<'_, '_> {
             }
             REFERS_TO_DATA if id != ENCRYPTION_KEY => {
                 let chunk = chunk_of_a_node(node, header)?;
-                if !chunk.is_nowhere() {
+                if id == COUNTS_OF_REFERENCES {
+                    let start = chunk.start.min(self.object.length());
+                    let end = chunk.start.saturating_add(chunk.length);
+                    contents.damaged |= !chunk.is_nowhere() && end > self.object.length();
+                    let window = ObjectWindow {
+                        offset: start,
+                        length: end.min(self.object.length()).saturating_sub(start),
+                    };
+                    contents.hold(window)?;
+                } else if !chunk.is_nowhere() {
                     let of_its_kind = if id == FILE_DATA {
                         &mut self.referred_to
                     } else {

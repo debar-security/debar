@@ -4,6 +4,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::onenote::bytes::{Cursor, Id, Read, Unread, holds};
 
+const IDENTITIES_AT: u64 = 16;
 const BEFORE_THE_PACKAGE: u64 = 64;
 const UNITS_FOR_AN_ELEMENT: u64 = 8;
 
@@ -228,6 +229,11 @@ fn read_elements(
     read_up_to: &mut u64,
     seen: &mut dyn FnMut(Seen) -> Read<()>,
 ) -> Read<()> {
+    if grammar == Grammar::OfTheReference {
+        let mut identities = Cursor::between(object, IDENTITIES_AT, BEFORE_THE_PACKAGE);
+        let of_the_file: [u8; 16] = identities.take()?;
+        holds(of_the_file == identities.take()?)?;
+    }
     let padding = cursor.u32()?;
     holds(padding == 0)?;
     cursor.expect(Width::ThirtyTwo, PACKAGE)?;

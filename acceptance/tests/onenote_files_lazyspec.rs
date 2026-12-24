@@ -41,6 +41,7 @@ const EXPECTED_LENGTH_AT: usize = 196;
 const LENGTH_OF_FILE_DATA_AT: usize = 16;
 const FILE_DATA_STARTS_AFTER: usize = 36;
 const FORM_ENDS_AT: usize = 64;
+const IDENTITY_AT: usize = 16;
 const ROLE_OF_A_KEY: u32 = 3;
 
 fn databases(test: &str, more: &[(&str, &str)]) -> (ScratchDirectory, CompiledImage) {
@@ -625,6 +626,33 @@ fn a_onenote_section_whose_structure_is_damaged_is_named_and_scanned_as_far_as_i
     for file in [&longer_than_the_file, &cut] {
         let seen = scanned(&directory, &compiled.image, file, &[]);
         assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
+    }
+}
+
+#[test]
+fn a_section_of_two_identities_or_with_properties_of_no_form_is_not_as_the_format_defines_it() {
+    const REQUIREMENT: &str =
+        "A OneNote Section Whose Structure Is Damaged Is Named And Scanned As Far As It Is Read";
+    let (directory, compiled) = databases("onenote-not-as-defined", &[]);
+    let mut two_identities = section_saved_online(&[FIRST]);
+    two_identities[IDENTITY_AT] ^= 1;
+    two_identities.extend_from_slice(&file_data_object(HOLDING));
+    let found = objects(&directory, &compiled.image, &two_identities, &[]);
+    assert_eq!(
+        contents_reported(&found),
+        digests(&[HOLDING]),
+        "{REQUIREMENT}: two identities"
+    );
+
+    let of_no_form = [(0x2222, Value::Bytes(HOLDING.to_vec()))];
+    let mut on_disk = section_on_disk_with_properties(&of_no_form);
+    let objects_of_a_page = vec![Object::new(id(ATTACHED), 0x0012_0001, of_no_form.to_vec())];
+    let mut saved_online = paragraph(Vec::new(), Vec::new(), objects_of_a_page).bytes();
+    for file in [&mut on_disk, &mut saved_online] {
+        let form_at = first_place_of(HOLDING, file) - 5;
+        file[form_at] = 0x7c;
+        let seen = scanned(&directory, &compiled.image, file, &[]);
+        assert_eq!(seen.limits_named, ["damaged-structure"], "{REQUIREMENT}");
     }
 }
 

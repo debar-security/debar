@@ -20,11 +20,18 @@ const PACKAGED_FORM: [u8; 16] = [
     0x2f, 0xe9, 0x8d, 0x63, 0xd4, 0xa6, 0xc1, 0x4b, 0x9a, 0x36, 0xb3, 0xfc, 0x25, 0x11, 0xa5, 0xb7,
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Properties {
+    AllRead,
+    SomeNotAsTheFormatHasThem,
+}
+
 pub struct Contents {
     windows: ChargedList<ObjectWindow>,
     pub damaged: bool,
     pub encrypted: bool,
     pub in_pieces: bool,
+    properties: Properties,
 }
 
 impl Contents {
@@ -34,11 +41,13 @@ impl Contents {
             damaged: false,
             encrypted: false,
             in_pieces: false,
+            properties: Properties::AllRead,
         };
         let read = contents.were_read_from_a_package(object, memory)?;
         if !read || !says_it_is_a_package(object)? {
             revision_store::read_its_contents(object, memory, &mut contents)?;
         }
+        contents.damaged |= contents.properties != Properties::AllRead && !contents.encrypted;
         charge_an_ordering(&object.work(), contents.windows.len())?;
         contents
             .windows
@@ -129,7 +138,10 @@ impl Contents {
             })
         });
         let used = match end {
-            Err(Unread::NotAsTheFormatHasIt) => 0,
+            Err(Unread::NotAsTheFormatHasIt) => {
+                self.properties = Properties::SomeNotAsTheFormatHasThem;
+                0
+            }
             end => end?.saturating_sub(window.offset),
         };
         self.hold_what_is_not_padding(object, after(window, used))
