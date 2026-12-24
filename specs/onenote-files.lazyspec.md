@@ -21,12 +21,13 @@ What a scan finds inside a OneNote section (`.one`), as a user of the supported 
 - In a section kept on a disk that is the embedded files after one that does not fit, whether a list of the section still names them or not, and what follows the section's own end.
 - In a section handed out by OneDrive or SharePoint that is every other file it holds: pictures, files attached to a paragraph below another, on an earlier version of a page or on none, and what follows the section's end or the properties of an object.
 - In both forms it is also each value of an object that is a run of bytes, unless it is shorter than 64 bytes or a text of two-byte characters: a value none of whose characters lies above U+20FF. Those are matched as bytes of the section only.
+- So it is each list of 64 bytes or more of the objects an object refers to, unless the last of the four bytes of every entry is zero, and in a section kept on a disk what a list of the section holds that is not read, under the same rule as a value, and what lies behind the last entry of such a list.
 - An embedded file scanned above is not scanned again where the format gives it the same bytes, and zeros that fill up the file are nothing.
 - A comparison report leaves it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
 
 ## A OneNote Section Whose Structure Is Damaged Is Named And Scanned As Far As It Is Read
 
-- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where the section ends before its own structure does, a list or an object of it is not as the format defines it, or the data of an embedded file has no end mark where its length puts it, or an object names a file the section does not hold.
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where the section ends before its own structure does, a list or an object of it is not as the format defines it, or the data of an embedded file has no end mark where its length puts it, or an object names a file the section does not hold, or a list ends before the number of its entries that the section states.
 - So it is where the pages of a section share their objects so often that reading each page would take more than 4 times the length of the section and 1 MiB. Its embedded files are then scanned as extra content.
 - What of an embedded file is left is scanned as extra content.
 - A file that only starts with the 16 bytes of a section names `damaged-structure`.

@@ -228,6 +228,26 @@ impl<'a, 'o> Cursor<'a, 'o> {
 }
 
 pub fn is_text_of_two_byte_characters(object: &Object<'_>, start: u64, length: u64) -> Read<bool> {
+    every_last_byte_is_at_most(
+        object,
+        start,
+        length,
+        2,
+        LAST_ROW_OF_TEXT_TOLD_FROM_ANY_FILE,
+    )
+}
+
+pub fn are_short_identities(object: &Object<'_>, start: u64, length: u64) -> Read<bool> {
+    every_last_byte_is_at_most(object, start, length, 4, 0)
+}
+
+fn every_last_byte_is_at_most(
+    object: &Object<'_>,
+    start: u64,
+    length: u64,
+    apart: usize,
+    most: u8,
+) -> Read<bool> {
     let mut piece = Vec::new();
     let mut at = start;
     let end = start.saturating_add(length);
@@ -242,9 +262,9 @@ pub fn is_text_of_two_byte_characters(object: &Object<'_>, start: u64, length: u
         object.read_at(at, &mut piece)?;
         if piece
             .iter()
-            .skip(1)
-            .step_by(2)
-            .any(|byte| *byte > LAST_ROW_OF_TEXT_TOLD_FROM_ANY_FILE)
+            .skip(apart.saturating_sub(1))
+            .step_by(apart)
+            .any(|byte| *byte > most)
         {
             return Ok(false);
         }

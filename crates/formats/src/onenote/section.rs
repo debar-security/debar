@@ -142,7 +142,10 @@ pub fn files_of_a_section(object: &Object<'_>, memory: &BoundedMemory) -> Read<F
     }
     drop(section);
     for (order, page) in from_the_last.as_slice().iter().enumerate() {
-        let at = store.position_of_cell(*page)?;
+        let at = match store.position_of_cell(*page) {
+            Err(Unread::NotAsTheFormatHasIt) => continue,
+            at => at?,
+        };
         if let Some(cell) = store.cells.get_mut(at) {
             cell.named_last.get_or_insert(order);
         }

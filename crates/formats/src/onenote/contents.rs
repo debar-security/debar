@@ -5,14 +5,16 @@ use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::onenote::bytes::{
-    Cursor, Id, Read, Unread, first_byte_set, is_text_of_two_byte_characters, room_was_found,
+    Cursor, Id, Read, Unread, are_short_identities, first_byte_set, is_text_of_two_byte_characters,
+    room_was_found,
 };
 use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
 use crate::onenote::package::{Element, ElementKind, Grammar, Seen, read_package};
-use crate::onenote::property_sets::{PropertySets, identities_of};
+use crate::onenote::property_sets::{Identities, PropertySets, identities_of};
 use crate::onenote::revision_store;
 
 const LENGTH_OF_A_KIND: u64 = 4;
+const LENGTH_OF_AN_IDENTITY: u64 = 4;
 const PACKAGED_FORM_AT: u64 = 64;
 const FORM_AT: u64 = 48;
 const SHORTEST_VALUE_SCANNED: u64 = 64;
@@ -128,13 +130,11 @@ impl Contents {
         sets: &mut PropertySets,
     ) -> Read<()> {
         let end = identities_of(object, window.offset, window.end()).and_then(|identities| {
+            for stream in [identities.objects, identities.spaces, identities.contexts] {
+                self.hold_what_are_no_identities(object, stream)?;
+            }
             sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
-                if value.length < SHORTEST_VALUE_SCANNED
-                    || is_text_of_two_byte_characters(object, value.offset, value.length)?
-                {
-                    return Ok(());
-                }
-                self.hold(value)
+                self.hold_a_value(object, value)
             })
         });
         let used = match end {
@@ -145,6 +145,28 @@ impl Contents {
             end => end?.saturating_sub(window.offset),
         };
         self.hold_what_is_not_padding(object, after(window, used))
+    }
+
+    pub fn hold_a_value(&mut self, object: &Object<'_>, value: ObjectWindow) -> Read<()> {
+        if value.length < SHORTEST_VALUE_SCANNED
+            || is_text_of_two_byte_characters(object, value.offset, value.length)?
+        {
+            return Ok(());
+        }
+        self.hold(value)
+    }
+
+    fn hold_what_are_no_identities(&mut self, object: &Object<'_>, stream: Identities) -> Read<()> {
+        let window = ObjectWindow {
+            offset: stream.at,
+            length: stream.count.saturating_mul(LENGTH_OF_AN_IDENTITY),
+        };
+        if window.length < SHORTEST_VALUE_SCANNED
+            || are_short_identities(object, window.offset, window.length)?
+        {
+            return Ok(());
+        }
+        self.hold(window)
     }
 
     pub fn hold_what_is_not_padding(

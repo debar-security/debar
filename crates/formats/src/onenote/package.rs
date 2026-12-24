@@ -402,6 +402,7 @@ pub fn each_part_of_a_revision(
 pub struct Declared {
     pub id: Id,
     pub partition: u64,
+    pub blob: Option<Id>,
 }
 
 pub fn next_declared(cursor: &mut Cursor<'_, '_>) -> Read<Option<Declared>> {
@@ -410,20 +411,22 @@ pub fn next_declared(cursor: &mut Cursor<'_, '_>) -> Read<Option<Declared>> {
     }
     let kind = cursor.any_start()?;
     let id = cursor.id()?;
-    match kind {
-        OBJECT_DECLARED => {}
-        BLOB_DECLARED => {
-            cursor.id()?;
-        }
+    let blob = match kind {
+        OBJECT_DECLARED => None,
+        BLOB_DECLARED => Some(cursor.id()?),
         _ => return Err(Unread::NotAsTheFormatHasIt),
-    }
+    };
     let partition = cursor.compact()?;
     if kind == OBJECT_DECLARED {
         cursor.compact()?;
     }
     cursor.compact()?;
     cursor.compact()?;
-    Ok(Some(Declared { id, partition }))
+    Ok(Some(Declared {
+        id,
+        partition,
+        blob,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -465,8 +468,16 @@ pub fn next_data(cursor: &mut Cursor<'_, '_>) -> Read<Option<DataOfAnObject>> {
     }))
 }
 
-pub fn past_the_declarations(cursor: &mut Cursor<'_, '_>, grammar: Grammar) -> Read<()> {
-    while next_declared(cursor)?.is_some() {}
+pub fn past_the_declarations(
+    cursor: &mut Cursor<'_, '_>,
+    grammar: Grammar,
+    named_blob: &mut dyn FnMut(Id) -> Read<()>,
+) -> Read<()> {
+    while let Some(declared) = next_declared(cursor)? {
+        if let Some(blob) = declared.blob {
+            named_blob(blob)?;
+        }
+    }
     let mut kind = cursor.any_start()?;
     if kind == METADATA_BLOCK {
         while !cursor.metadata_ended(grammar)? {
@@ -488,7 +499,7 @@ fn read_a_group(
 ) -> Read<()> {
     cursor.expect_a_start(DECLARATIONS)?;
     let mut declared_beside = Cursor::between(object, cursor.at(), cursor.end());
-    past_the_declarations(cursor, grammar)?;
+    past_the_declarations(cursor, grammar, &mut |blob| seen(Seen::NamedBlob(blob)))?;
     let mut more_are_declared = true;
     while let Some(data) = next_data(cursor)? {
         let declared = if more_are_declared {

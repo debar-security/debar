@@ -38,6 +38,18 @@ struct Chunk {
     length: u64,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldsProperties {
+    Yes,
+    No,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct OfAnObject {
+    chunk: Chunk,
+    holds_properties: HoldsProperties,
+}
+
 impl Chunk {
     const fn is_nowhere(self) -> bool {
         self.length == 0 || self.start == u64::MAX
@@ -89,7 +101,7 @@ struct Lists<'a, 'o> {
     committed: ChargedList<Committed>,
     waiting: ChargedList<Fragment>,
     referred_to: ChargedList<Chunk>,
-    properties: ChargedList<Chunk>,
+    of_objects: ChargedList<OfAnObject>,
 }
 
 pub fn read_its_contents(
@@ -103,7 +115,7 @@ pub fn read_its_contents(
         committed: ChargedList::within(memory),
         waiting: ChargedList::within(memory),
         referred_to: ChargedList::within(memory),
-        properties: ChargedList::within(memory),
+        of_objects: ChargedList::within(memory),
     };
     contents.damaged |= was_damaged(lists.read_the_log())?;
     let mut root = Cursor::between(object, ROOT_LIST_AT, u64::MAX);
@@ -118,7 +130,7 @@ pub fn read_its_contents(
         contents.damaged |= was_damaged(lists.read_a_fragment(&fragment, contents))?;
     }
     lists.hand_over_what_is_referred_to(contents)?;
-    lists.hand_over_what_properties_hold(memory, contents)?;
+    lists.hand_over_what_objects_hold(memory, contents)?;
     search_for_what_no_list_names(object, contents)?;
     read_past_its_expected_end(object, contents)
 }
@@ -239,6 +251,7 @@ impl Lists<'_, '_> {
         let mut read = fragment.nodes_before;
         let mut nodes = Cursor::between(self.object, start_of_the_list.at(), end_of_the_nodes);
         let mut whole = footer == LIST_FOOTER;
+        let mut read_up_to = nodes.at();
         while read < in_use && nodes.left() >= 4 {
             self.object
                 .work()
@@ -255,8 +268,24 @@ impl Lists<'_, '_> {
                 break;
             }
             self.read_a_node(id, header, &mut nodes, contents)?;
+            let body = ObjectWindow {
+                offset: nodes.at(),
+                length: at.saturating_add(size).saturating_sub(nodes.at()),
+            };
+            contents.hold_a_value(self.object, body)?;
             nodes.go_to(at.saturating_add(size));
+            read_up_to = nodes.at();
             read = read.saturating_add(1);
+        }
+        contents.hold_what_is_not_padding(
+            self.object,
+            ObjectWindow {
+                offset: read_up_to,
+                length: end_of_the_nodes.saturating_sub(read_up_to),
+            },
+        )?;
+        if read < in_use && next.is_nowhere() && in_use != u32::MAX {
+            whole = false;
         }
         if read < in_use && !next.is_nowhere() {
             room_was_found(self.waiting.pushed(Fragment {
@@ -287,43 +316,42 @@ impl Lists<'_, '_> {
             }
             REFERS_TO_DATA if id != ENCRYPTION_KEY => {
                 let chunk = chunk_of_a_node(node, header)?;
-                if id == COUNTS_OF_REFERENCES {
-                    let start = chunk.start.min(self.object.length());
-                    let end = chunk.start.saturating_add(chunk.length);
-                    contents.damaged |= !chunk.is_nowhere() && end > self.object.length();
-                    let window = ObjectWindow {
-                        offset: start,
-                        length: end.min(self.object.length()).saturating_sub(start),
-                    };
-                    contents.hold(window)?;
-                } else if !chunk.is_nowhere() {
-                    let of_its_kind = if id == FILE_DATA {
-                        &mut self.referred_to
-                    } else {
-                        &mut self.properties
-                    };
-                    room_was_found(of_its_kind.pushed(chunk))?;
+                if chunk.is_nowhere() {
+                    return Ok(());
                 }
+                room_was_found(if id == FILE_DATA {
+                    self.referred_to.pushed(chunk)
+                } else {
+                    self.of_objects.pushed(OfAnObject {
+                        chunk,
+                        holds_properties: if id == COUNTS_OF_REFERENCES {
+                            HoldsProperties::No
+                        } else {
+                            HoldsProperties::Yes
+                        },
+                    })
+                })?;
             }
             _ => {}
         }
         Ok(())
     }
 
-    fn hand_over_what_properties_hold(
+    fn hand_over_what_objects_hold(
         &mut self,
         memory: &BoundedMemory,
         contents: &mut Contents,
     ) -> Read<()> {
         let object = self.object;
-        charge_an_ordering(&object.work(), self.properties.len())?;
-        self.properties
-            .sort_by_key(|chunk| (chunk.start, std::cmp::Reverse(chunk.length)));
-        self.properties
-            .join_neighbours(|before, next| before.start == next.start);
+        charge_an_ordering(&object.work(), self.of_objects.len())?;
+        self.of_objects
+            .sort_by_key(|held| (held.chunk.start, std::cmp::Reverse(held.chunk.length)));
+        self.of_objects
+            .join_neighbours(|before, next| before.chunk.start == next.chunk.start);
         let mut sets = PropertySets::within(memory);
         let mut read_up_to = 0;
-        for chunk in self.properties.as_slice() {
+        for held in self.of_objects.as_slice() {
+            let chunk = held.chunk;
             let end = chunk.start.saturating_add(chunk.length);
             if chunk.start < read_up_to || end > object.length() {
                 contents.damaged = true;
@@ -333,7 +361,12 @@ impl Lists<'_, '_> {
                 offset: start,
                 length: end.min(object.length()).saturating_sub(start),
             };
-            contents.hold_what_properties_hold(object, window, &mut sets)?;
+            match held.holds_properties {
+                HoldsProperties::Yes => {
+                    contents.hold_what_properties_hold(object, window, &mut sets)?;
+                }
+                HoldsProperties::No => contents.hold_what_is_not_padding(object, window)?,
+            }
             read_up_to = read_up_to.max(window.end());
         }
         Ok(())
@@ -346,9 +379,14 @@ impl Lists<'_, '_> {
             .sort_by_key(|chunk| (chunk.start, std::cmp::Reverse(chunk.length)));
         self.referred_to
             .join_neighbours(|before, next| before.start == next.start);
-        for chunk in self.referred_to.as_slice() {
-            let length = object.length();
-            let end = chunk.start.saturating_add(chunk.length).min(length);
+        let referred_to = self.referred_to.as_slice();
+        let next = referred_to.iter().skip(1).map(|chunk| chunk.start);
+        for (chunk, next) in referred_to.iter().zip(next.chain([u64::MAX])) {
+            let end = chunk
+                .start
+                .saturating_add(chunk.length)
+                .min(object.length())
+                .min(next);
             if let Some(found) = file_data_at(object, chunk.start)? {
                 if let Some(window) = found.whole_in(object)? {
                     contents.hold(window)?;

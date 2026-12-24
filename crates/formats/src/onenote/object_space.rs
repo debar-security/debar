@@ -396,7 +396,7 @@ impl<'a, 'o> Store<'a, 'o> {
     fn declarations_of(&self, group: &mut Cursor<'a, 'o>) -> Read<Cursor<'a, 'o>> {
         group.expect_a_start(starts::DECLARATIONS)?;
         let declared = self.cursor_at(group.at());
-        past_the_declarations(group, Grammar::OfTheReference)?;
+        past_the_declarations(group, Grammar::OfTheReference, &mut |_| Ok(()))?;
         Ok(declared)
     }
 
@@ -415,6 +415,9 @@ impl<'a, 'o> Store<'a, 'o> {
             if self.alone(at) == Alone::Sound {
                 break;
             }
+            if self.is_read_for_this_space(at) {
+                return Ok(false);
+            }
             room_was_found(revisions.pushed(at))?;
             next = self.next_revision(revision, &mut groups, &mut |_, _| {})?;
             for group in groups.as_slice() {
@@ -427,6 +430,13 @@ impl<'a, 'o> Store<'a, 'o> {
             }
         }
         Ok(all_sound)
+    }
+
+    fn is_read_for_this_space(&self, at: usize) -> bool {
+        self.elements
+            .as_slice()
+            .get(at)
+            .is_some_and(|placed| placed.read_for == Some(self.spaces_read))
     }
 
     fn alone(&self, at: usize) -> Alone {
@@ -515,6 +525,11 @@ impl<'a, 'o> Store<'a, 'o> {
         let mut groups_read = 0u32;
         let mut next = Some(self.revision_of_the_cell_at(cell_at)?);
         while let Some(revision) = next {
+            let at = self.position_of(ElementKind::RevisionManifest, revision)?;
+            if self.is_read_for_this_space(at) {
+                self.each_object_of(&mut in_groups, sets, &mut |_| Ok(()))?;
+                return Err(Unread::LeavesTheReferenceWithoutAnAnswer);
+            }
             next = self.next_revision(revision, &mut groups, &mut |role, object| match role {
                 Role::Content => space.content = Some(object),
                 Role::Metadata => space.metadata = Some(object),
@@ -546,7 +561,7 @@ impl<'a, 'o> Store<'a, 'o> {
         let first = in_groups.len();
         let mut declared = self.declarations_of(&mut data)?;
         let mut more_data = true;
-        while let Some(Declared { id, partition }) = next_declared(&mut declared)? {
+        while let Some(Declared { id, partition, .. }) = next_declared(&mut declared)? {
             let found = if more_data {
                 next_data(&mut data)?
             } else {
