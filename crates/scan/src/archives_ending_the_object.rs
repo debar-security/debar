@@ -10,7 +10,7 @@ use debar_platform::input::InputError;
 use crate::format_modules::FormatModules;
 use crate::report::ScanFailure;
 use crate::scan::{
-    KINDS_A_VOLUME_IS_TYPED_AS, KINDS_OF_PLAIN_TEXT, extra_content_left_out_by, kind_described,
+    KINDS_OF_PLAIN_TEXT, extra_content_left_out_by, kind_described, may_be_a_volume,
 };
 
 #[derive(Default)]
@@ -157,7 +157,7 @@ pub(crate) struct MarksNamedIn<'o> {
 impl<'o> MarksNamedIn<'o> {
     pub(crate) fn an_object(kind: ObjectKind, text: Option<Object<'o>>) -> Self {
         Self {
-            may_be_a_volume: KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind),
+            may_be_a_volume: may_be_a_volume(kind),
             text: text.map(EncodedDataInAText::new),
         }
     }

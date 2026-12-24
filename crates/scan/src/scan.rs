@@ -2838,7 +2838,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
-        if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind) || KINDS_OF_PLAIN_TEXT.contains(&kind) {
+        let opened_by_a_mark = KINDS_OPENED_BY_A_MARK_ANOTHER_FORMAT_MAY_HOLD.contains(&kind);
+        if may_be_a_volume(kind) || KINDS_OF_PLAIN_TEXT.contains(&kind) {
             let first_bytes = match first_bytes {
                 Some(read) => read,
                 None => self.first_bytes()?,
@@ -2846,15 +2847,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let bytes = &self.current().bytes;
             if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)? {
                 self.record_left_unscanned(left);
-                return Ok(());
+                if !opened_by_a_mark {
+                    return Ok(());
+                }
+            } else if opened_by_a_mark {
+                self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
             }
         }
-        let Some(unopened) = kind_left_unopened(kind) else {
-            return Ok(());
-        };
         if self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none() {
             return Ok(());
         }
+        self.note_an_unopened_kind(kind)
+    }
+
+    fn note_an_unopened_kind(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {
+        let Some(unopened) = kind_left_unopened(kind) else {
+            return Ok(());
+        };
         let mut start = Vec::new();
         if unopened.depends_on_its_start() {
             let bytes = &self.current().bytes;
@@ -5004,12 +5013,12 @@ fn left_unopened_by_its_own_marks(
     first_bytes: &[u8],
     object: &Object<'_>,
 ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-    if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind)
+    if may_be_a_volume(kind)
         && let Some(volume) = file_system_volume(first_bytes, object)?
     {
         return Ok(Some(volume_left_unopened(volume)));
     }
-    if kind == ObjectKind::BinaryData {
+    if matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt) {
         return Ok(unopened_format(first_bytes).map(format_left_unopened));
     }
     if !KINDS_OF_PLAIN_TEXT.contains(&kind) {
@@ -5061,8 +5070,14 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
-pub(crate) const KINDS_A_VOLUME_IS_TYPED_AS: [ObjectKind; 2] =
-    [ObjectKind::BinaryData, ObjectKind::MasterBootRecord];
+const KINDS_OPENED_BY_A_MARK_ANOTHER_FORMAT_MAY_HOLD: [ObjectKind; 2] =
+    [ObjectKind::AutoIt, ObjectKind::Lha];
+
+pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
+    matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord)
+        || KINDS_OPENED_BY_A_MARK_ANOTHER_FORMAT_MAY_HOLD.contains(&kind)
+}
+
 pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::Text,
     ObjectKind::TextUtf8,

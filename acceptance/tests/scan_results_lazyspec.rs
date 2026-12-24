@@ -2889,6 +2889,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
     a_volume_is_named_by_its_header(REQUIREMENT)?;
+    a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(REQUIREMENT)?;
     a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
     a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
@@ -3392,6 +3393,79 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
             &directory.join(name),
             &contents,
             named,
+        )?;
+    }
+    Ok(())
+}
+
+type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
+
+const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"\x17--lh0-\x05\0\0\0\x05\0\0\0\0\0\0\0 \0\x01a\x22!words\0";
+
+fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
+    requirement: &str,
+) -> Checked<()> {
+    const FREE_IN_EACH: usize = 200;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-behind-a-mark")?;
+    let one_partition = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
+    let hfs_plus = [(1_024, b"H+\0\x04".as_slice()), (1_064, b"\0\0\x10\0")];
+    let hfs = [
+        (1_024, b"BD".as_slice()),
+        (1_042, b"\x1f\xf9\0\0\x02\0"),
+        (1_060, b"\x05words"),
+    ];
+    let ext = [
+        (1_024, b"\x10".as_slice()),
+        (1_056, b"\0\x20"),
+        (1_080, b"\x53\xef"),
+        (1_100, b"\x01"),
+    ];
+    let behind_either: [Marked<'_>; 5] = [
+        ("hfs-plus-partition", &hfs_plus),
+        ("hfs-volume", &hfs),
+        ("ext-volume", &ext),
+        ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        (
+            "mbr-partition-table",
+            &[(446, one_partition), (510, b"\x55\xaa")],
+        ),
+    ];
+    let behind_the_autoit_mark: [Marked<'_>; 6] = [
+        ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
+        ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
+        ("sis-file", &[(0, b"\x7a\x1a\x20\x10")]),
+        (
+            "onenote-document",
+            &[(
+                0,
+                b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
+            )],
+        ),
+        ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
+        ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
+    ];
+    let files = behind_either
+        .iter()
+        .flat_map(|(what, marks)| {
+            [
+                (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
+                (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+            ]
+        })
+        .chain(
+            behind_the_autoit_mark
+                .iter()
+                .map(|(what, marks)| (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit")),
+        );
+    for (what, marks, at, opened, by) in files {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(format!("{what}-behind-{by}")),
+            &disk_image(&[marks, &[(at, opened)]].concat()),
+            Some((what, NOT_BUILT)),
         )?;
     }
     Ok(())
