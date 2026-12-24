@@ -172,7 +172,7 @@ pub fn opened(
     let Ok(streams_taken) = Walk::streams_taken_by_every_file(&header) else {
         return Ok(damaged);
     };
-    if header.streams_counted() > streams_taken
+    if header.streams.held_by_folders() > u64::from(streams_taken)
         || beside_the_packed_streams == BesideTheList::Content
     {
         reader.holds_content_beside_the_list();
@@ -190,10 +190,6 @@ pub fn opened(
 }
 
 impl ArchiveHeader {
-    fn streams_counted(&self) -> u32 {
-        self.streams.unpack_streams.as_ref().map_or(0, |s| s.count)
-    }
-
     fn packs_reach_past(&self, header_at: u64) -> bool {
         let data_start = self.streams.data_offset.wrapping_add(START_HEADER_BYTES);
         self.streams
@@ -315,7 +311,7 @@ fn encoded_header(
             return Ok(Decoded::Refused(Opened::HeaderBeyondTheDecoderLimit));
         }
     };
-    if streams.unpack_streams.as_ref().is_some_and(|s| s.count > 1) {
+    if streams.held_by_folders() > 1 {
         reader.holds_content_beside_the_list();
     }
     let ([folder], Some(pack_sizes)) = (streams.folders.as_slice(), &streams.pack_sizes) else {

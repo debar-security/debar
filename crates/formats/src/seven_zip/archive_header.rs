@@ -64,6 +64,15 @@ pub struct StreamsInfo {
     pub unpack_streams: Option<UnpackStreams>,
 }
 
+impl StreamsInfo {
+    pub fn held_by_folders(&self) -> u64 {
+        self.folders
+            .iter()
+            .map(|folder| u64::from(folder.unpack_stream_count))
+            .fold(0, u64::saturating_add)
+    }
+}
+
 #[derive(Debug)]
 pub struct UnpackStreams {
     pub count: u32,

@@ -12,7 +12,8 @@ mod scans_by_one_module;
 #[allow(dead_code)]
 mod seven_zip_archive;
 
-use debar_formats::SEVEN_ZIP_ARCHIVES;
+use debar_formats::{Limit, SEVEN_ZIP_ARCHIVES};
+use debar_scan::ScanTime;
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{
     Archive, BesideThePackedHeader, Entry, Folder, Method, crc32, seven_zip_archive, start_header,
@@ -411,38 +412,242 @@ fn an_empty_stream_debar_does_not_decode_is_no_loss_and_anything_more_is_named()
     assert_eq!(named_in(&an_empty_file_beside(&[unknown])), [NOT_HANDED_ON]);
 }
 
+fn an_empty_file_beside_a_folder(
+    packed_lengths: &[u8],
+    folder: &[&[u8]],
+    unpack_sizes: &[u8],
+    streams_of_folders: &[u8],
+) -> Vec<u8> {
+    const PACKED: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    let packed: usize = packed_lengths.iter().copied().map(usize::from).sum();
+    let mut header = vec![1, 4];
+    if !packed_lengths.is_empty() {
+        header.extend_from_slice(&[6, 0, byte(packed_lengths.len()), 9]);
+        header.extend_from_slice(packed_lengths);
+        header.push(0);
+    }
+    header.extend_from_slice(&[7, 0x0b, 1, 0]);
+    header.extend(folder.concat());
+    header.push(0x0c);
+    header.extend_from_slice(unpack_sizes);
+    header.push(0);
+    header.extend_from_slice(streams_of_folders);
+    header.extend_from_slice(&[0, 5, 1]);
+    header.extend(property(EMPTY_STREAM, &[0x80]));
+    header.extend(property(0x0f, &[0x80]));
+    header.extend(property(0x11, &[0, b'a', 0, 0, 0]));
+    header.extend_from_slice(&[0, 0]);
+    let start = start_header(u64::try_from(packed).unwrap(), &header);
+    [&start, &PACKED[..packed], &header].concat()
+}
+
+const NO_STREAM_OF_THE_FOLDER: &[u8] = &[8, 0x0d, 0, 0];
+const COPY_CODER: &[u8] = &[1, 0];
+const FOUR_STREAMS_CODER: &[u8] = &[0x14, 3, 3, 1, 0x1b, 4, 1];
+
 #[test]
 fn a_folder_of_nothing_whose_streams_do_not_join_up_is_named() {
-    const COPY_CODER: &[u8] = &[1, 0];
-    for (said, folder, unpack_sizes) in [
+    let two = |bound: &'static [u8]| vec![&[2][..], COPY_CODER, COPY_CODER, bound];
+    let three = |bound: &'static [u8]| vec![&[3][..], COPY_CODER, COPY_CODER, COPY_CODER, bound];
+    let whole =
+        an_empty_file_beside_a_folder(&[0], &two(&[1, 0]), &[0, 0], NO_STREAM_OF_THE_FOLDER);
+    assert_eq!(named_in(&whole), Vec::<String>::new());
+    for (said, packed_lengths, folder, unpack_sizes) in [
         (
-            "bound to streams there are none of",
-            [&[2], COPY_CODER, COPY_CODER, &[0x7f, 0x7e]].concat(),
+            "streams there are none of",
+            &[0][..],
+            two(&[0x7f, 0x7e]),
             &[0, 0][..],
         ),
+        ("a coder nothing leads to", &[0], two(&[1, 1]), &[0, 0]),
         (
-            "a coder nothing leads to",
-            [&[2], COPY_CODER, COPY_CODER, &[1, 1]].concat(),
+            "a stream bound twice",
+            &[0],
+            three(&[1, 0, 1, 1]),
+            &[0, 0, 0],
+        ),
+        (
+            "a coder bound twice",
+            &[0],
+            three(&[1, 0, 2, 0]),
+            &[0, 0, 0],
+        ),
+        (
+            "a packed stream the header does not list",
+            &[],
+            two(&[1, 0]),
             &[0, 0],
         ),
         (
             "coders of no packed stream",
-            [&[2], COPY_CODER, &[0x11, 0, 0, 1], &[0, 1]].concat(),
+            &[],
+            vec![&[2], COPY_CODER, &[0x11, 0, 0, 1], &[0, 1]],
             &[0, 0],
         ),
+        (
+            "a coder that unpacks to two streams and one that unpacks to none",
+            &[0],
+            vec![&[2], &[0x11, 0, 1, 2], &[0x11, 0, 1, 0], &[1, 0]],
+            &[0, 0],
+        ),
+        (
+            "one of four streams bound twice",
+            &[0, 5, 0, 0],
+            vec![
+                &[3],
+                FOUR_STREAMS_CODER,
+                COPY_CODER,
+                COPY_CODER,
+                &[0, 1, 0, 2],
+                &[1, 3, 4, 5],
+            ],
+            &[0, 0, 0],
+        ),
+        (
+            "one stream of four packed four times",
+            &[0, 0, 0, 0],
+            vec![&[1], FOUR_STREAMS_CODER, &[0, 0, 0, 0]],
+            &[0],
+        ),
     ] {
-        let mut header = vec![1, 4, 6, 0, 1, 9, 0, 0, 7, 0x0b, 1, 0];
-        header.extend(folder);
-        header.push(0x0c);
-        header.extend_from_slice(unpack_sizes);
-        header.extend_from_slice(&[0, 8, 0x0d, 0, 0, 0, 5, 1]);
-        header.extend(property(EMPTY_STREAM, &[0x80]));
-        header.extend(property(0x0f, &[0x80]));
-        header.extend(property(0x11, &[0, b'a', 0, 0, 0]));
-        header.extend_from_slice(&[0, 0]);
-        let archive = [start_header(0, &header), header].concat();
+        let archive = an_empty_file_beside_a_folder(
+            packed_lengths,
+            &folder,
+            unpack_sizes,
+            NO_STREAM_OF_THE_FOLDER,
+        );
         assert_eq!(named_in(&archive), [NOT_HANDED_ON], "{said}");
     }
+}
+
+#[test]
+fn only_what_a_method_writes_for_nothing_is_taken_for_nothing() {
+    let encrypted_in_four_streams = [
+        &[5][..],
+        ENCRYPTED,
+        ENCRYPTED,
+        ENCRYPTED,
+        ENCRYPTED,
+        FOUR_STREAMS_CODER,
+        &[4, 0, 5, 1, 6, 2, 7, 3],
+        &[0, 1, 2, 3],
+    ];
+    let whole = an_empty_file_beside_a_folder(
+        &[0, 0, 0, 16],
+        &encrypted_in_four_streams,
+        &[0, 0, 0, 5, 0],
+        NO_STREAM_OF_THE_FOLDER,
+    );
+    assert_eq!(named_in(&whole), Vec::<String>::new());
+    for (said, packed_lengths, folder, unpack_sizes) in [
+        (
+            "bytes in the first of four streams",
+            &[16, 0, 0, 0][..],
+            encrypted_in_four_streams.to_vec(),
+            &[0, 0, 0, 5, 0][..],
+        ),
+        (
+            "bytes in the third of four streams",
+            &[0, 0, 16, 16],
+            encrypted_in_four_streams.to_vec(),
+            &[0, 0, 0, 5, 0],
+        ),
+        (
+            "a method of nothing unpacking what another takes",
+            &[1],
+            vec![&[2], LZMA2_CODER, BZIP2_CODER, &[1, 0]],
+            &[14, 0],
+        ),
+        (
+            "four streams unpacking what another method takes",
+            &[0, 0, 0, 5],
+            vec![
+                &[2],
+                FOUR_STREAMS_CODER,
+                BZIP2_CODER,
+                &[4, 0],
+                &[0, 1, 2, 3],
+            ],
+            &[14, 0],
+        ),
+        (
+            "the method of four streams given two",
+            &[0, 0],
+            vec![&[1], &[0x14, 3, 3, 1, 0x1b, 2, 1], &[0, 1]],
+            &[0],
+        ),
+    ] {
+        let archive = an_empty_file_beside_a_folder(
+            packed_lengths,
+            &folder,
+            unpack_sizes,
+            NO_STREAM_OF_THE_FOLDER,
+        );
+        assert_eq!(named_in(&archive), [NOT_HANDED_ON], "{said}");
+    }
+}
+
+#[test]
+fn many_folders_of_nothing_in_long_chains_stop_at_the_scan_time_limit() {
+    const FOLDERS: usize = 2_000;
+    const TWO_THOUSAND: [u8; 2] = [0x87, 0xd0];
+    const CODERS: u8 = 32;
+    let each_folder = |bytes: &[u8]| bytes.repeat(FOLDERS);
+    let bound: Vec<u8> = (1..CODERS).flat_map(|coder| [coder, coder - 1]).collect();
+    let folder = [&[CODERS], &COPY_CODER.repeat(CODERS.into())[..], &bound].concat();
+    let header = [
+        &[1, 4, 6, 0][..],
+        &TWO_THOUSAND,
+        &[9],
+        &each_folder(&[0]),
+        &[0, 7, 0x0b],
+        &TWO_THOUSAND,
+        &[0],
+        &each_folder(&folder),
+        &[0x0c],
+        &each_folder(&[0].repeat(CODERS.into())),
+        &[0, 8, 0x0d],
+        &each_folder(&[0]),
+        &[0, 0, 5, 1],
+        &property(EMPTY_STREAM, &[0x80]),
+        &property(0x0f, &[0x80]),
+        &property(0x11, &[0, b'a', 0, 0, 0]),
+        &[0, 0],
+    ]
+    .concat();
+    let archive = [start_header(0, &header), header].concat();
+    let stopped_within = |milliseconds| {
+        let longest_scan = Some(ScanTime::from_milliseconds(milliseconds));
+        let report = scanned_by(&SEVEN_ZIP_ARCHIVES, &archive, longest_scan);
+        report
+            .limits
+            .iter()
+            .any(|event| event.limit == Limit::ScanTime)
+    };
+    assert!(stopped_within(20));
+    assert!(!stopped_within(200));
+}
+
+#[test]
+fn a_folder_no_file_leads_to_is_named_though_no_list_says_what_streams_it_holds() {
+    let folder = [&[1][..], COPY_CODER];
+    for (said, streams_of_folders) in [("no list", &[][..]), ("a list of none", &[8, 0])] {
+        for unpack_size in [0, 99] {
+            let archive =
+                an_empty_file_beside_a_folder(&[0], &folder, &[unpack_size], streams_of_folders);
+            assert_eq!(named_in(&archive), [NOT_HANDED_ON], "{said}, {unpack_size}");
+        }
+    }
+    let after = an_empty_file_beside_a_folder(&[0], &folder, &[99], &[]);
+    let header = &after[START_HEADER_BYTES..];
+    let (before, sections) = header.split_at(2);
+    let list_first = [before, &[8, 0x0d, 0], sections].concat();
+    let archive = [&start_header(0, &list_first), &list_first[..]].concat();
+    assert_eq!(
+        named_in(&archive),
+        [NOT_HANDED_ON],
+        "a list before the folders"
+    );
 }
 
 #[test]
