@@ -1,9 +1,9 @@
 use std::collections::VecDeque;
 
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::after_an_archives_end::{HandedOn, HandedOnAfterTheEnd};
+use crate::after_an_archives_end::HandedOn;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
 use crate::module::{
@@ -14,11 +14,11 @@ use crate::tar::after_the_end::after_the_end;
 use crate::tar::cut_short::EndedWithZeros;
 use crate::tar::header::{
     BLOCK_BYTES, BLOCK_LENGTH, Block, EntryType, blocks_for, checksum_holds, declared_size,
-    entry_type, has_posix_magic, name, size_is_oddly_written, size_of_the_data_after,
-    size_the_format_declares, skipped_for,
+    entry_type, has_posix_magic, name, size_of_the_data_after, size_the_format_declares,
+    skipped_for,
 };
 use crate::tar::headers_passed_over::HeadersPassedOver;
-use crate::tar::stated_again::{OfASparseFile, StatedAgain};
+use crate::tar::where_readers_differ::{OfASparseFile, WhereReadersDiffer};
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -28,7 +28,7 @@ pub struct Entries<'o> {
     position: u64,
     member: Option<PartBytes<'o>>,
     after_the_end: HandedOn,
-    stated_again: StatedAgain,
+    readers_differ: WhereReadersDiffer,
     passed_over: Option<HeadersPassedOver>,
     of_headers_passed_over: VecDeque<ObjectWindow>,
     awaiting_the_member: bool,
@@ -58,7 +58,7 @@ impl<'o> Entries<'o> {
             position: 0,
             member: None,
             after_the_end: HandedOn::default(),
-            stated_again: StatedAgain::default(),
+            readers_differ: WhereReadersDiffer::default(),
             passed_over: None,
             of_headers_passed_over: VecDeque::new(),
             awaiting_the_member: false,
@@ -74,7 +74,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if let Some(bytes) = self.member.take() {
             self.awaiting_the_member = true;
-            return Ok(Some(child_of_kind(None, FoundBy::TheReference, bytes)));
+            return Ok(Some(child_found_by(FoundBy::TheReference, bytes)));
         }
         if std::mem::take(&mut self.awaiting_the_member)
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
@@ -102,15 +102,9 @@ impl<'o> PartSource<'o> for Entries<'o> {
         Ok(self
             .of_headers_passed_over
             .pop_front()
-            .map(|window| HandedOnAfterTheEnd { window, kind: None })
             .or_else(|| self.after_the_end.next())
-            .map(|HandedOnAfterTheEnd { window, kind }| {
-                let ObjectWindow { offset, length } = window;
-                child_of_kind(
-                    kind,
-                    FoundBy::DebarAlone,
-                    PartBytes::Window { offset, length },
-                )
+            .map(|ObjectWindow { offset, length }| {
+                child_found_by(FoundBy::DebarAlone, PartBytes::Window { offset, length })
             }))
     }
 }
@@ -148,7 +142,7 @@ impl<'o> Entries<'o> {
         if self.posix && !has_posix_magic(&block) {
             return Ok(Header::Damaged { at: header_at });
         }
-        self.note_what_is_stated_again(header_at, &block, context)?;
+        self.note_where_readers_differ(header_at, &block, context)?;
         let entry_type = entry_type(&block);
         if entry_type == EntryType::NotFollowed {
             return Ok(Header::Skipped);
@@ -190,40 +184,40 @@ impl<'o> Entries<'o> {
         &mut self,
         header_at: u64,
         block: &Block,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Header, ModuleError> {
-        let Some(accounts) = context.accounts() else {
+        let Some(accounts) = context.accounts().cloned() else {
             return Ok(Header::EndedByAZero);
         };
-        if let Some(from) = self.stated_again.read_in_another_way_past_the_end_from() {
-            self.passed_over
-                .get_or_insert_with(|| HeadersPassedOver::from_the_header_at(from));
+        let archive = accounts.read_apart(&self.object);
+        match self.readers_differ.the_end(&archive, header_at, block) {
+            Err(InputError::WorkSpent) => {}
+            noted => noted?,
         }
+        self.read_every_header_where_readers_differ(context);
         let mut end = header_at;
         if checksum_holds(block) && block.iter().any(|byte| *byte != 0) {
             let data_at = header_at.saturating_add(BLOCK_LENGTH);
             let size = size_of_the_data_after(block);
             end = data_at.saturating_add(blocks_for(size));
             if entry_type(block) == EntryType::Member {
-                self.after_the_end.add(
-                    ObjectWindow {
-                        offset: data_at,
-                        length: size.min(self.object.length().saturating_sub(data_at)),
-                    },
-                    None,
-                );
+                self.after_the_end.add(ObjectWindow {
+                    offset: data_at,
+                    length: size.min(self.object.length().saturating_sub(data_at)),
+                });
             }
         }
-        let after = after_the_end(&self.object, end, accounts)?;
+        let after = after_the_end(&self.object, end, &accounts)?;
         self.after_the_end.add_all(after.handed_on);
-        if let Some(from) = after.read_in_another_way_from {
+        if let Some(from) = after.readers_differ_from {
+            named_as_damaged(context);
             self.passed_over
                 .get_or_insert_with(|| HeadersPassedOver::after_the_end_from(from));
         }
         Ok(Header::EndedByAZero)
     }
 
-    fn note_what_is_stated_again(
+    fn note_where_readers_differ(
         &mut self,
         header_at: u64,
         block: &Block,
@@ -233,22 +227,30 @@ impl<'o> Entries<'o> {
             return Ok(());
         };
         let archive = accounts.read_apart(&self.object);
-        let of_a_sparse_file = match self.stated_again.header(&archive, header_at, block) {
+        let of_a_sparse_file = match self.readers_differ.header(&archive, header_at, block) {
             Ok(OfASparseFile(of_a_sparse_file)) => of_a_sparse_file,
             Err(InputError::WorkSpent) => false,
             Err(error) => return Err(error.into()),
         };
-        if let Some(from) = self.stated_again.read_in_another_way_from() {
-            self.passed_over
-                .get_or_insert_with(|| HeadersPassedOver::from_the_header_at(from));
-        }
         if of_a_sparse_file {
             let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::NotBuilt);
         }
-        if entry_type(block) == EntryType::NotFollowed && size_is_oddly_written(block) {
-            let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure);
-        }
+        self.read_every_header_where_readers_differ(context);
         Ok(())
+    }
+
+    fn read_every_header_where_readers_differ(&mut self, context: &mut ModuleContext) {
+        let from = self
+            .readers_differ
+            .from()
+            .or(self.readers_differ.read_quietly_from());
+        if let Some(from) = from {
+            self.passed_over
+                .get_or_insert_with(|| HeadersPassedOver::from_the_header_at(from));
+        }
+        if self.readers_differ.is_told_first() {
+            named_as_damaged(context);
+        }
     }
 
     fn read_the_next_header_passed_over(
@@ -268,13 +270,8 @@ impl<'o> Entries<'o> {
             return Ok(());
         };
         self.of_headers_passed_over.extend(found.files());
-        for (is_named, limit) in [
-            (found.sizes_contradict, Limit::DamagedStructure),
-            (found.a_sparse_file, Limit::NotBuilt),
-        ] {
-            if is_named {
-                let _named = context.left_out_where_found(FoundBy::DebarAlone, limit);
-            }
+        if found.a_sparse_file {
+            let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::NotBuilt);
         }
         Ok(())
     }
@@ -337,14 +334,17 @@ impl<'o> Entries<'o> {
     }
 }
 
-const fn child_of_kind(
-    kind: Option<ObjectKind>,
-    found_by: FoundBy,
-    bytes: PartBytes<'_>,
-) -> ModuleOutput<'_> {
+fn named_as_damaged(context: &mut ModuleContext) {
+    let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure);
+}
+
+const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
     ModuleOutput::Part(Part {
         bytes,
-        role: PartRole::Child { kind, found_by },
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
     })
 }
 

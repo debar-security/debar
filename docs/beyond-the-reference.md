@@ -150,10 +150,10 @@ Each case is one `##` section with the same fields, in this order:
 
 ## What follows a tar or CPIO archive's end is scanned
 
-- **Debar reports**: the detections in what follows the end of a tar or CPIO archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds behind headers the reference scanner passes over, where the archive states a size twice, and in the data of an old binary CPIO entry that is not a regular file.
+- **Debar reports**: the detections in what follows the end of a tar or CPIO archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds behind headers the reference scanner passes over, where programs could read the archive differently, and in the data of an old binary CPIO entry that is not a regular file.
 - **The reference scanner reports**: only what matches in the archive's own bytes there.
 - **Settings that matter**: native mode only, with archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`. The comparison report does not change.
-- **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content" and "A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content".
+- **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content" and "A TAR That Readers Could Take Differently Is Named And Its Other Files Are Scanned"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content".
 - **Never a false positive because**: the bytes matched are the file's own, uncompressed, from where the archive ends; programs told to read past zeros, such as GNU tar with `--ignore-zeros`, give the same files, and GNU tar, bsdtar and Python go by the size in the extended header.
 
 ## A tar or CPIO archive holding data no file was read from is named as not wholly scanned

@@ -501,9 +501,9 @@ fn extended(type_flag: u8, name: &str, value: &str) -> Entry {
 }
 
 #[test]
-fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
+fn a_tar_that_readers_could_take_differently_is_named_and_its_other_files_are_scanned() {
     const REQUIREMENT: &str =
-        "A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files";
+        "A TAR That Readers Could Take Differently Is Named And Its Other Files Are Scanned";
     let (directory, compiled) = databases("tar-sizes-disagree", "");
     let marked = |mark: &str| {
         let mut contents = mark.as_bytes().to_vec();
@@ -563,12 +563,11 @@ fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
         let native = native_scan(&directory, &compiled.image, &archive);
         assert_eq!(native.0, expected, "{REQUIREMENT}: {what}");
         let names_damage = native.1.contains(&"damaged-structure".to_owned());
-        if what.starts_with("a size for every file") {
-            assert!(names_damage, "{REQUIREMENT}: {what}");
-        }
-        if what.ends_with("smaller than its header's") || expected.is_empty() {
-            assert!(!names_damage, "{REQUIREMENT}: {what}");
-        }
+        assert_eq!(
+            names_damage,
+            what.ends_with("than its header's") || what.ends_with("than a header's"),
+            "{REQUIREMENT}: {what}"
+        );
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(
             reported.iter().all(|object| distinct(object).is_empty()),
