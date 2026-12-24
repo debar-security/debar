@@ -312,6 +312,18 @@ fn everything_an_hwp_3_document_holds_is_scanned_or_named_in_native_mode() {
             "{EVERYTHING}"
         );
     }
+    let large = Hangul3Document::compressed(vec![0; 3_000_000]).file();
+    for (setting, named) in [
+        ("--limits.file-size=1MiB", "file-size"),
+        ("--limits.scan-size=1MiB", "scan-size"),
+    ] {
+        assert!(
+            scanned
+                .findings_under(&[setting], &large)
+                .contains(&named.to_owned()),
+            "{EVERYTHING}: a body larger than a limit"
+        );
+    }
     a_body_not_as_the_format_says_is_scanned_whole_and_named(&scanned);
     a_whole_body_is_whole_wherever_its_last_copy_ends(&scanned);
     blocks_behind_a_booking_are_objects_too(&scanned);
@@ -423,6 +435,18 @@ fn what_no_reader_of_the_format_passes_over_is_named(scanned: &Scanned) {
         assert_eq!(scanned.findings(&file), [DAMAGED], "{EVERYTHING}: {what}");
     }
     let whole = body(&[text], &[]);
+    let preview = noise("a preview", 90);
+    let without_a_checksum = Hangul3Document {
+        behind_the_body: block(PREVIEW_PICTURE_BLOCK, &preview),
+        ..Hangul3Document::compressed(whole.clone())
+    }
+    .file();
+    assert!(
+        scanned
+            .natively(&without_a_checksum)
+            .contains(&hash(&preview)),
+        "{EVERYTHING}: a block straight behind the compressed data"
+    );
     let mut past_the_end = block(PREVIEW_PICTURE_BLOCK, b"a preview");
     past_the_end[4] += 1;
     for behind in [
