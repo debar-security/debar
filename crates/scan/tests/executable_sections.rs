@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    AccountsForItself, BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    Object, PACKED_EXECUTABLES, PartSource, Stage,
+    AccountsForItself, BUILT_IN_MODULES, FormatModule, INSTALL_SHIELD_PROGRAMS, ModuleContext,
+    ModuleError, ModuleOutput, Object, PACKED_EXECUTABLES, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
@@ -1271,6 +1271,7 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
         })
         .collect();
     assert_eq!(without_sections.len() + 1, BUILT_IN_MODULES.len());
+    let installers_read_whether_or_not_unpacking: &dyn FormatModule = &INSTALL_SHIELD_PROGRAMS;
     let without_reading_its_headers: Vec<&dyn FormatModule> = without_sections
         .iter()
         .copied()
@@ -1279,6 +1280,7 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
                 || module.stage() != PACKED_EXECUTABLES.stage()
                 || module.feature_switch().is_some()
         })
+        .chain([installers_read_whether_or_not_unpacking])
         .collect();
     assert_eq!(
         without_reading_its_headers.len() + UNPACKING_AND_INSTALLERS,
