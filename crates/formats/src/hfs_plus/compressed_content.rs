@@ -8,6 +8,7 @@ use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
 use crate::decoding::{Decoding, Filled};
 use crate::hfs_plus::compression_header::CompressionHeader;
+use crate::hfs_plus::set_aside::holds_more_than_one_byte_value;
 use crate::limits::Limit;
 use crate::little_endian::Fields;
 use crate::lzfse::Lzfse;
@@ -55,6 +56,7 @@ const METHODS: [(u32, Method, HeldIn); 9] = [
 pub struct CompressedContent<'o> {
     held: Object<'o>,
     method: Method,
+    held_in: HeldIn,
     chunks: ChargedList<ObjectWindow>,
     chunk_bytes: u64,
     declared: u64,
@@ -132,6 +134,7 @@ pub fn compressed_content<'o>(
     let mut content = CompressedContent {
         held,
         method,
+        held_in,
         chunks,
         chunk_bytes,
         declared: header.size,
@@ -287,6 +290,24 @@ impl<'o> CompressedContent<'o> {
         })
     }
 
+    fn goes_on_behind(&self, chunk: usize, decoder: &ChunkDecoder<'_>) -> Result<bool, InputError> {
+        let taken = match decoder {
+            ChunkDecoder::Stored { .. } => return Ok(false),
+            ChunkDecoder::Zlib(_, stream) => stream.bytes_taken(),
+            ChunkDecoder::Lz(decoder) => decoder.bytes_taken(),
+        };
+        let Some(packed) = self.chunks.as_slice().get(chunk) else {
+            return Ok(false);
+        };
+        holds_more_than_one_byte_value(
+            &self.held,
+            ObjectWindow {
+                offset: packed.offset.saturating_add(taken),
+                length: packed.length.saturating_sub(taken),
+            },
+        )
+    }
+
     fn measured(&mut self) -> Result<bool, InputError> {
         let mut every_chunk_is_whole = true;
         let mut piece = vec![0u8; PIECE_BYTES];
@@ -314,6 +335,8 @@ impl<'o> CompressedContent<'o> {
                 }
             };
             every_chunk_is_whole &= measured == declared
+                && !(self.held_in == HeldIn::TheAttribute
+                    && self.goes_on_behind(chunk, &decoder)?)
                 && beyond_it.written == 0
                 && beyond_it.decoding != Decoding::Failed;
             if measured > 0 {

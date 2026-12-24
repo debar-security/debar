@@ -2,8 +2,9 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::accounts::{Accounts, AfterTheWindow, BytesInUse, everything_in};
 use crate::charged_list::ChargedList;
-use crate::hfs_plus::forks::{Forks, KindOfFork};
-use crate::hfs_plus::set_aside::both_headers;
+use crate::hfs_plus::forks::Forks;
+use crate::hfs_plus::own_files::{OWN_FILES, OwnFile};
+use crate::hfs_plus::set_aside::headers_read;
 use crate::hfs_plus::tree::LeavesRead;
 use crate::hfs_plus::volume::Volume;
 use crate::module::ObjectWindow;
@@ -13,15 +14,13 @@ const BITMAP_BYTES_READ_AT_ONCE: usize = 4096;
 const BLOCKS_IN_A_BYTE: u64 = 8;
 const UNITS_FOR_A_BITMAP_PIECE: u64 = 64;
 const UNITS_FOR_A_STRETCH: u64 = 4;
-const THE_ALLOCATION_FILE: u32 = 6;
-const NUMBERS_OF_THE_OWN_FILES: [u32; 5] = [3, 4, THE_ALLOCATION_FILE, 7, 8];
 
 pub fn blocks_allocated(
     object: &Object<'_>,
     accounts: &Accounts,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
 ) -> Result<BytesInUse, InputError> {
-    let Some(volume) = Volume::of(object)? else {
+    let Some((volume, _)) = Volume::of(object)? else {
         each(everything_in(object));
         return Ok(BytesInUse::Stated);
     };
@@ -31,23 +30,15 @@ pub fn blocks_allocated(
     }
     let mut own = ChargedList::within(accounts.memory());
     let mut has_room = true;
-    for header in both_headers(&volume) {
+    for header in headers_read(object, &volume)?.into_iter().flatten() {
         has_room &= own.pushed(header);
     }
-    let files = [
-        volume.extents,
-        volume.catalog,
-        volume.allocation,
-        volume.startup,
-        volume.attributes,
-    ];
     let mut bitmap = None;
-    for (file, number) in files.iter().zip(NUMBERS_OF_THE_OWN_FILES) {
-        let found = forks.fork(file, number, KindOfFork::Data)?;
-        found
-            .bytes
-            .each_window(|window| has_room &= own.pushed(window));
-        if number == THE_ALLOCATION_FILE {
+    for file in OWN_FILES {
+        let found = file.surveyed(&volume, &forks, accounts.memory())?;
+        has_room &= found.read != LeavesRead::NoRoom;
+        found.each_used(&mut |window| has_room &= own.pushed(window))?;
+        if file == OwnFile::Allocation {
             bitmap = Some(found);
         }
     }
@@ -55,7 +46,7 @@ pub fn blocks_allocated(
         return Ok(BytesInUse::NotLearnedForWantOfRoom);
     }
     let wanted = u64::from(volume.blocks).div_ceil(BLOCKS_IN_A_BYTE);
-    let Some(bitmap) = bitmap.filter(|bitmap| bitmap.is_whole && bitmap.bytes.length() >= wanted)
+    let Some(bitmap) = bitmap.filter(|bitmap| bitmap.is_whole && bitmap.fork.length() >= wanted)
     else {
         each(everything_in(object));
         return Ok(BytesInUse::Stated);
@@ -73,7 +64,7 @@ pub fn blocks_allocated(
         own: &own,
         each,
     };
-    stretches.each_allocated(&volume, &bitmap.bytes.into_an_object())?;
+    stretches.each_allocated(&volume, &bitmap.fork.into_an_object())?;
     Ok(BytesInUse::Stated)
 }
 

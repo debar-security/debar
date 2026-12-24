@@ -4,14 +4,15 @@ use sha2::{Digest as _, Sha256};
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::hfs_plus::bytes_of_a_tree::{BytesOfARecord, key_and_body};
 use crate::hfs_plus::compression_header::ATTRIBUTE_NAME;
 use crate::hfs_plus::forks::{Forks, KindOfFork};
+use crate::hfs_plus::own_files::THE_ATTRIBUTES_FILE;
 use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
 use crate::hfs_plus::volume::{Fork, Volume, extents_at};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const THE_ATTRIBUTES_FILE: u32 = 8;
 const NUMBER_AT: usize = 4;
 const FIRST_BLOCK_AT: usize = 8;
 const UNITS_AT: usize = 12;
@@ -186,6 +187,25 @@ pub fn next_attribute(
         }
     }
     Ok(None)
+}
+
+pub fn bytes_of_an_attribute(record: &[u8]) -> BytesOfARecord {
+    let found = key_and_body(record, Some((UNITS_AT, NAME_AT)));
+    let ends_at = match record_in(record) {
+        Held::Within { at, length, .. } => at.saturating_add(length).next_multiple_of(2),
+        Held::InAFork { .. } => found
+            .body_start
+            .saturating_add(FORK_IN_THE_BODY_AT)
+            .saturating_add(FORK_BYTES),
+        Held::InFurtherExtents { body, .. } => body
+            .saturating_add(FORK_IN_THE_BODY_AT)
+            .saturating_add(EXTENT_RECORD_BYTES),
+        Held::Nowhere => found.body_start,
+    };
+    BytesOfARecord {
+        record_end: ends_at,
+        ..found
+    }
 }
 
 fn record_in(bytes: &[u8]) -> Held<'_> {

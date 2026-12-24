@@ -110,7 +110,7 @@ impl Decompression<'_, '_> {
                 ..filled
             }
         };
-        if behind_it.decoding == Decoding::Failed && behind_it.written == 0 {
+        if filled.decoding == Decoding::Failed {
             return Ok(Decompressed::EndsTheWalk);
         }
         *self.a_file_was_decompressed = true;

@@ -4,12 +4,17 @@ use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const NODE_HEADER_BYTES: usize = 14;
+pub const NODE_HEADER_BYTES: usize = 14;
 const TREE_HEADER_BYTES: usize = 40;
 const KIND_AT: usize = 8;
 const HEIGHT_AT: usize = 9;
 const RECORDS_AT: usize = 10;
 const HEADER_NODE: u8 = 1;
+const MAP_NODE: u8 = 2;
+const INDEX_NODE: u8 = 0;
+const DEPTH_AT: usize = 14;
+const ROOT_AT: usize = 16;
+const MAP_OF_THE_HEADER: usize = 2;
 const LEAF_NODE: u8 = 0xff;
 const RECORDS_OF_ALL_LEAVES_AT: usize = 20;
 const FIRST_LEAF_AT: usize = 24;
@@ -34,6 +39,8 @@ pub struct Tree<'o> {
     file: Object<'o>,
     node_size: u16,
     nodes: u32,
+    depth: u16,
+    root: u32,
     first_leaf: u32,
     records_of_all_leaves: u32,
 }
@@ -48,6 +55,67 @@ pub struct Leaves<'o> {
     pub node: Vec<u8>,
     next_record: usize,
     records: usize,
+}
+
+pub struct Node {
+    pub number: u32,
+    pub bytes: Vec<u8>,
+}
+
+impl Node {
+    fn is_of(&self, kind: u8, height: u16) -> bool {
+        self.bytes.get(KIND_AT) == Some(&kind)
+            && self.bytes.get(HEIGHT_AT).copied().map(u16::from) == Some(height)
+            && self.records().saturating_mul(4) <= self.bytes.len()
+    }
+
+    pub fn is_a_leaf(&self) -> bool {
+        self.is_of(LEAF_NODE, 1)
+    }
+
+    pub fn is_an_index_of(&self, height: u16) -> bool {
+        self.is_of(INDEX_NODE, height)
+    }
+
+    pub fn is_a_map(&self) -> bool {
+        self.is_of(MAP_NODE, 0)
+    }
+
+    pub fn next(&self) -> u32 {
+        big_endian_u32(&self.bytes, 0)
+    }
+
+    pub fn records(&self) -> usize {
+        usize::from(big_endian_u16(&self.bytes, RECORDS_AT))
+    }
+
+    pub fn offsets_start_at(&self) -> usize {
+        self.bytes
+            .len()
+            .saturating_sub(self.records().saturating_add(1).saturating_mul(2))
+    }
+
+    pub fn record(&self, index: usize) -> Option<RecordPlace> {
+        let at = self.offset_of(index);
+        let ends_at = self.offset_of(index.saturating_add(1));
+        (at >= NODE_HEADER_BYTES && at < ends_at && ends_at <= self.offsets_start_at())
+            .then_some(RecordPlace { index, at, ends_at })
+    }
+
+    pub fn map_of_a_header(&self) -> (usize, usize) {
+        self.record(MAP_OF_THE_HEADER)
+            .map_or((self.bytes.len(), self.bytes.len()), |place| {
+                (place.at, place.ends_at)
+            })
+    }
+
+    fn offset_of(&self, index: usize) -> usize {
+        let back = index.saturating_add(1).saturating_mul(2);
+        usize::from(big_endian_u16(
+            &self.bytes,
+            self.bytes.len().saturating_sub(back),
+        ))
+    }
 }
 
 pub struct RecordPlace {
@@ -73,9 +141,60 @@ impl<'o> Tree<'o> {
             file,
             node_size,
             nodes,
+            depth: big_endian_u16(&header, DEPTH_AT),
+            root: big_endian_u32(&header, ROOT_AT),
             first_leaf: big_endian_u32(&header, FIRST_LEAF_AT),
             records_of_all_leaves: big_endian_u32(&header, RECORDS_OF_ALL_LEAVES_AT),
         }))
+    }
+
+    pub const fn nodes(&self) -> u32 {
+        self.nodes
+    }
+
+    pub const fn root(&self) -> u32 {
+        self.root
+    }
+
+    pub const fn depth(&self) -> u16 {
+        self.depth
+    }
+
+    pub const fn first_leaf(&self) -> u32 {
+        self.first_leaf
+    }
+
+    pub fn charge(&self, units: u64) -> Result<(), InputError> {
+        self.file.work().charge_within_the_budget(units)
+    }
+
+    pub fn charge_a_node(&self) -> Result<(), InputError> {
+        self.charge(UNITS_FOR_A_NODE)
+    }
+
+    pub fn node(&self, number: u32) -> Result<Node, InputError> {
+        self.charge_a_node()?;
+        let mut node = Node {
+            number,
+            bytes: vec![0; usize::from(self.node_size)],
+        };
+        self.file
+            .read_at(self.window_of(number, 0, 0).offset, &mut node.bytes)?;
+        let records = node.records().min(node.bytes.len() / 4);
+        self.charge(
+            u64::try_from(records)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(UNITS_FOR_A_RECORD),
+        )?;
+        Ok(node)
+    }
+
+    pub fn window_of(&self, node: u32, at: usize, length: usize) -> ObjectWindow {
+        let node = u64::from(node).saturating_mul(u64::from(self.node_size));
+        ObjectWindow {
+            offset: node.saturating_add(u64::try_from(at).unwrap_or(u64::MAX)),
+            length: u64::try_from(length).unwrap_or(u64::MAX),
+        }
     }
 
     pub fn leaves(self) -> Leaves<'o> {
@@ -141,11 +260,7 @@ impl Leaves<'_> {
     }
 
     pub fn window_of(&self, at: usize, length: usize) -> ObjectWindow {
-        let node = u64::from(self.number).saturating_mul(u64::from(self.tree.node_size));
-        ObjectWindow {
-            offset: node.saturating_add(u64::try_from(at).unwrap_or(u64::MAX)),
-            length: u64::try_from(length).unwrap_or(u64::MAX),
-        }
+        self.tree.window_of(self.number, at, length)
     }
 
     pub const fn a_record_is_damaged(&mut self) {

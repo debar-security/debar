@@ -3,8 +3,9 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
 use crate::big_endian::big_endian_u16;
-use crate::charged_list::ChargedList;
+use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::ModuleContext;
+use crate::held_bytes::BoundedMemory;
 use crate::hfs_plus::attributes::{Attribute, Attributes, next_attribute};
 use crate::hfs_plus::catalog_record::{
     DigestOfWhatWasRead, FILE, FILE_RECORD_BYTES, FOLDER, FileRecord, HandedOn, PIECES_OF_A_FILE,
@@ -12,15 +13,17 @@ use crate::hfs_plus::catalog_record::{
 };
 use crate::hfs_plus::compressed_content::{ContentRead, compressed_content};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
+use crate::hfs_plus::fork_in_place::ForkInPlace;
 use crate::hfs_plus::forks::{Forks, KindOfFork};
-use crate::hfs_plus::set_aside::{BytesSetAside, holds_more_than_one_byte_value};
+use crate::hfs_plus::journal::waits_to_be_replayed;
+use crate::hfs_plus::own_files::{OWN_FILES, OwnFile, THE_CATALOG_FILE, THE_STARTUP_FILE};
+use crate::hfs_plus::set_aside::{BytesLookedAt, BytesSetAside, a_header_describes_another_volume};
 use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
-const THE_CATALOG_FILE: u32 = 4;
 const LARGEST_COMPRESSION_ATTRIBUTE: u64 = 65536;
 const KEY_WITHOUT_A_NAME: usize = 6;
 const UNITS_FOR_A_LOOK: u64 = 4;
@@ -31,17 +34,29 @@ pub struct EverythingInTheVolume<'o> {
     attributes: Attributes<'o>,
     handed_on: ChargedList<HandedOn>,
     behind_a_fork: Option<ModuleOutput<'o>>,
+    looked_at: BytesLookedAt,
+    memory: BoundedMemory,
     phase: Phase<'o>,
 }
 
 enum Phase<'o> {
     SetAside(BytesSetAside),
+    OwnFiles {
+        left: std::slice::Iter<'static, OwnFile>,
+        unused: Option<UnusedInAnOwnFile<'o>>,
+    },
+    TheStartupFile,
     Catalog {
         leaves: Leaves<'o>,
         file: Option<File>,
     },
     Attributes(Leaves<'o>),
     Finished,
+}
+
+struct UnusedInAnOwnFile<'o> {
+    fork: ForkInPlace<'o>,
+    windows: ChargedItems<ObjectWindow>,
 }
 
 struct File {
@@ -71,18 +86,26 @@ impl<'o> EverythingInTheVolume<'o> {
         if object.length() < volume.length() {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
+        if a_header_describes_another_volume(&object, volume)? {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
+        if waits_to_be_replayed(&object, volume)? {
+            context.reached_beyond_the_reference(Limit::NotBuilt);
+        }
         let mut forks = Forks::of(&object, volume, &memory);
         named_if_not_read(forks.further_extents_read()?, context);
         let (attributes, read) = Attributes::read(&object, volume, &mut forks, &memory)?;
         named_if_not_read(read, context);
         handed_on.sort_by_key(|handed_on| handed_on.place);
         Ok(Self {
-            phase: Phase::SetAside(BytesSetAside::of(&object, volume)),
+            phase: Phase::SetAside(BytesSetAside::of(&object, volume)?),
             object,
             forks,
             attributes,
             handed_on,
             behind_a_fork: None,
+            looked_at: BytesLookedAt::none(),
+            memory,
         })
     }
 
@@ -102,44 +125,58 @@ impl<'o> EverythingInTheVolume<'o> {
                         self.phase = Phase::SetAside(set_aside);
                         Some(window_handed_on(window, context))
                     } else {
-                        self.phase = self.catalog_opened(volume, context)?;
+                        self.phase = Phase::OwnFiles {
+                            left: OWN_FILES.iter(),
+                            unused: None,
+                        };
                         None
                     }
                 }
-                Phase::Catalog {
-                    leaves,
-                    file: Some(mut file),
+                Phase::OwnFiles {
+                    mut left,
+                    unused: None,
                 } => {
-                    let piece = file.pieces.next().copied();
-                    let handed = match piece {
-                        Some(piece) => self.piece_of(&file, piece, context, beyond)?,
+                    if let Some(file) = left.next() {
+                        let unused = self.unused_in(*file, volume, context)?;
+                        self.phase = Phase::OwnFiles {
+                            left,
+                            unused: Some(unused),
+                        };
+                    } else {
+                        self.phase = Phase::TheStartupFile;
+                    }
+                    None
+                }
+                Phase::OwnFiles {
+                    left,
+                    unused: Some(mut unused),
+                } => {
+                    let window = unused.windows.next();
+                    let handed = match window {
+                        Some(window) => self.unused_handed_on(&unused.fork, window, context)?,
                         None => None,
                     };
-                    self.phase = Phase::Catalog {
-                        leaves,
-                        file: piece.is_some().then_some(file),
+                    self.phase = Phase::OwnFiles {
+                        left,
+                        unused: window.is_some().then_some(unused),
                     };
                     handed
                 }
-                Phase::Catalog {
-                    mut leaves,
-                    file: None,
-                } => {
-                    self.phase = if let Some(file) = next_file(&mut leaves)? {
-                        Phase::Catalog {
-                            leaves,
-                            file: file.0,
-                        }
-                    } else {
-                        named_if_not_read(leaves.were_read(), context);
-                        if !self.attributes.every_compression_is_of_a_file() {
-                            context.reached_beyond_the_reference(Limit::DamagedStructure);
-                        }
-                        self.attributes
-                            .leaves()?
-                            .map_or(Phase::Finished, Phase::Attributes)
-                    };
-                    None
+                Phase::TheStartupFile => {
+                    self.phase = self.catalog_opened(volume, context)?;
+                    self.fork_handed_on(
+                        &ForkWanted {
+                            fork: volume.startup,
+                            number: THE_STARTUP_FILE,
+                            kind: KindOfFork::Data,
+                            known_at: None,
+                        },
+                        context,
+                        beyond,
+                    )?
+                }
+                Phase::Catalog { leaves, file } => {
+                    self.next_in_the_catalog(leaves, file, context, beyond)?
                 }
                 Phase::Attributes(mut leaves) => {
                     let Some(attribute) = next_attribute(&self.object, &mut leaves)? else {
@@ -154,6 +191,90 @@ impl<'o> EverythingInTheVolume<'o> {
                 return Ok(handed);
             }
         }
+    }
+
+    fn next_in_the_catalog(
+        &mut self,
+        mut leaves: Leaves<'o>,
+        file: Option<File>,
+        context: &mut ModuleContext,
+        beyond: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if let Some(mut file) = file {
+            let piece = file.pieces.next().copied();
+            let handed = match piece {
+                Some(piece) => self.piece_of(&file, piece, context, beyond)?,
+                None => None,
+            };
+            self.phase = Phase::Catalog {
+                leaves,
+                file: piece.is_some().then_some(file),
+            };
+            return Ok(handed);
+        }
+        self.phase = if let Some((file,)) = next_file(&mut leaves)? {
+            Phase::Catalog { leaves, file }
+        } else {
+            named_if_not_read(leaves.were_read(), context);
+            if !self.attributes.every_compression_is_of_a_file() {
+                context.reached_beyond_the_reference(Limit::DamagedStructure);
+            }
+            self.attributes
+                .leaves()?
+                .map_or(Phase::Finished, Phase::Attributes)
+        };
+        Ok(None)
+    }
+
+    fn unused_in(
+        &mut self,
+        file: OwnFile,
+        volume: &Volume,
+        context: &mut ModuleContext,
+    ) -> Result<UnusedInAnOwnFile<'o>, ModuleError> {
+        let surveyed = file.surveyed(volume, &self.forks, &self.memory)?;
+        named_if_not_read(surveyed.read, context);
+        if !surveyed.is_whole {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
+        self.behind_an_end(surveyed.behind_its_end, context)?;
+        Ok(UnusedInAnOwnFile {
+            fork: surveyed.fork,
+            windows: surveyed.unused.into_items(),
+        })
+    }
+
+    fn unused_handed_on(
+        &self,
+        fork: &ForkInPlace<'o>,
+        window: ObjectWindow,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let Some(part) = fork.part(window, &self.memory)? else {
+            context.reached_beyond_the_reference(Limit::ExtraSize);
+            return Ok(None);
+        };
+        if !part.holds_more_than_one_byte_value()? {
+            return Ok(None);
+        }
+        let bytes = part.accounted_for_in(context.accounts());
+        Ok(Some(context.content_owed().handed_on_as(
+            found_by_debar_alone(PartBytes::Regenerable(Box::new(bytes))),
+        )))
+    }
+
+    fn behind_an_end(
+        &mut self,
+        window: ObjectWindow,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        if self
+            .looked_at
+            .hold_more_than_one_value(&self.object, window)?
+        {
+            self.behind_a_fork = Some(window_handed_on(window, context));
+        }
+        Ok(())
     }
 
     fn catalog_opened(
@@ -213,9 +334,7 @@ impl<'o> EverythingInTheVolume<'o> {
         }
         let owed = context.content_owed();
         let found = self.forks.fork(&wanted.fork, wanted.number, wanted.kind)?;
-        if holds_more_than_one_byte_value(&self.object, found.behind_its_end)? {
-            self.behind_a_fork = Some(window_handed_on(found.behind_its_end, context));
-        }
+        self.behind_an_end(found.behind_its_end, context)?;
         if !found.is_whole {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }

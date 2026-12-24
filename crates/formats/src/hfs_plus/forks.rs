@@ -3,7 +3,9 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::big_endian::big_endian_u32;
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::hfs_plus::bytes_of_a_tree::{BytesOfARecord, key_and_body};
 use crate::hfs_plus::fork_in_place::{ForkInPlace, Placed};
+use crate::hfs_plus::own_files::THE_EXTENTS_FILE;
 use crate::hfs_plus::tree::{LeafRecord, LeavesRead, Tree};
 use crate::hfs_plus::volume::{ExtentRecord, Fork, Volume, extents_at};
 use crate::module::ObjectWindow;
@@ -49,6 +51,17 @@ pub struct ForkFound<'o> {
     pub behind_its_end: ObjectWindow,
 }
 
+pub fn bytes_of_an_extent_record(record: &[u8]) -> BytesOfARecord {
+    let found = key_and_body(record, None);
+    BytesOfARecord {
+        key_end: found.body_start.min(KEY_BYTES),
+        record_end: found
+            .body_start
+            .saturating_add(RECORD_BYTES.saturating_sub(KEY_BYTES)),
+        ..found
+    }
+}
+
 impl<'o> Forks<'o> {
     pub fn of(object: &Object<'o>, volume: &Volume, memory: &BoundedMemory) -> Self {
         Self {
@@ -60,7 +73,6 @@ impl<'o> Forks<'o> {
     }
 
     pub fn further_extents_read(&mut self) -> Result<LeavesRead, InputError> {
-        const THE_EXTENTS_FILE: u32 = 3;
         let fork = self.volume.extents;
         if fork.length == 0 {
             return Ok(LeavesRead::ToTheEnd);

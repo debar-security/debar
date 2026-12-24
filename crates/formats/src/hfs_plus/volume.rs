@@ -1,13 +1,20 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::big_endian::{big_endian_u32, big_endian_u64};
+use crate::big_endian::{big_endian_u16, big_endian_u32, big_endian_u64};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
 pub const HEADER_AT: u64 = 1024;
 pub const HEADER_BYTES: usize = 512;
 pub const EXTENTS_IN_A_RECORD: usize = 8;
-const MARKS: [&[u8]; 2] = [b"H+\0\x04", b"HX\0\x05"];
+const SPARE_HEADER_FROM_THE_END: u64 = 1024;
+const MARKS_AS_THE_REFERENCE_READS_THEM: [&[u8]; 2] = [b"H+\0\x04", b"HX\0\x05"];
+const MARKS: [&[u8]; 2] = [b"H+", b"HX"];
+const VERSIONS: [u16; 2] = [4, 5];
+const VERSION_AT: usize = 2;
+const ATTRIBUTES_OF_THE_VOLUME_AT: usize = 4;
+const HAS_A_JOURNAL: u32 = 0x2000;
+const JOURNAL_BLOCK_AT: usize = 12;
 const BLOCK_SIZE_AT: usize = 40;
 const BLOCKS_AT: usize = 44;
 const ALLOCATION_AT: usize = 112;
@@ -37,6 +44,8 @@ pub struct Fork {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Volume {
+    pub mark: [u8; 4],
+    pub journal_block: Option<u32>,
     pub block_size: u32,
     pub blocks: u32,
     pub allocation: Fork,
@@ -56,30 +65,71 @@ impl Fork {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReadFrom {
+    ItsHeader,
+    ItsSpareHeader,
+}
+
 impl Volume {
-    pub fn of(object: &Object<'_>) -> Result<Option<Self>, InputError> {
+    pub fn of(object: &Object<'_>) -> Result<Option<(Self, ReadFrom)>, InputError> {
+        if let Some(volume) = Self::at(object, HEADER_AT)? {
+            return Ok(Some((volume, ReadFrom::ItsHeader)));
+        }
+        let spare_at = object.length().saturating_sub(SPARE_HEADER_FROM_THE_END);
+        let spare = Self::at(object, spare_at)?.filter(|spare| spare.fills(object.length()));
+        Ok(spare.map(|spare| (spare, ReadFrom::ItsSpareHeader)))
+    }
+
+    pub fn at(object: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {
         let mut header = [0u8; HEADER_BYTES];
-        let ends_at = HEADER_AT.saturating_add(header.length());
-        if object.length() < ends_at {
+        if object.length() < at.saturating_add(header.length()) {
             return Ok(None);
         }
-        object.read_at(HEADER_AT, &mut header)?;
-        let block_size = big_endian_u32(&header, BLOCK_SIZE_AT);
-        if !MARKS.iter().any(|mark| header.starts_with(mark))
-            || !block_size.is_power_of_two()
-            || block_size < SMALLEST_BLOCK
-        {
-            return Ok(None);
+        object.read_at(at, &mut header)?;
+        Ok(Self::described_by(&header))
+    }
+
+    pub fn described_by(header: &[u8]) -> Option<Self> {
+        let block_size = big_endian_u32(header, BLOCK_SIZE_AT);
+        let is_marked = MARKS.iter().any(|mark| header.starts_with(mark))
+            && VERSIONS.contains(&big_endian_u16(header, VERSION_AT));
+        if !is_marked || !block_size.is_power_of_two() || block_size < SMALLEST_BLOCK {
+            return None;
         }
-        Ok(Some(Self {
+        let has_a_journal =
+            big_endian_u32(header, ATTRIBUTES_OF_THE_VOLUME_AT) & HAS_A_JOURNAL != 0;
+        Some(Self {
+            mark: header.first_chunk().copied().unwrap_or_default(),
+            journal_block: has_a_journal.then(|| big_endian_u32(header, JOURNAL_BLOCK_AT)),
             block_size,
-            blocks: big_endian_u32(&header, BLOCKS_AT),
-            allocation: Fork::at(&header, ALLOCATION_AT),
-            extents: Fork::at(&header, EXTENTS_AT),
-            catalog: Fork::at(&header, CATALOG_AT),
-            attributes: Fork::at(&header, ATTRIBUTES_AT),
-            startup: Fork::at(&header, STARTUP_AT),
-        }))
+            blocks: big_endian_u32(header, BLOCKS_AT),
+            allocation: Fork::at(header, ALLOCATION_AT),
+            extents: Fork::at(header, EXTENTS_AT),
+            catalog: Fork::at(header, CATALOG_AT),
+            attributes: Fork::at(header, ATTRIBUTES_AT),
+            startup: Fork::at(header, STARTUP_AT),
+        })
+    }
+
+    pub fn is_marked_as_the_reference_reads(&self) -> bool {
+        MARKS_AS_THE_REFERENCE_READS_THEM.contains(&self.mark.as_slice())
+    }
+
+    pub fn fills(&self, length: u64) -> bool {
+        self.length() <= length && length.saturating_sub(self.length()) < u64::from(self.block_size)
+    }
+
+    pub fn is_laid_out_as(&self, other: &Self) -> bool {
+        let without_its_journal = |volume: &Self| Self {
+            journal_block: None,
+            ..*volume
+        };
+        without_its_journal(self) == without_its_journal(other)
+    }
+
+    pub fn places_of_a_spare_header(&self, object: &Object<'_>) -> [u64; 2] {
+        [self.length(), object.length()].map(|end| end.saturating_sub(SPARE_HEADER_FROM_THE_END))
     }
 
     pub fn length(&self) -> u64 {

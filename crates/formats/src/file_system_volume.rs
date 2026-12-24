@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::big_endian::{big_endian_u16, big_endian_u32};
+use crate::hfs_plus::Volume;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -11,8 +12,6 @@ const APFS_MARK_AT: usize = 32;
 const APFS_BLOCK_SIZE_AT: usize = 36;
 const APFS_BLOCK_SIZES: std::ops::RangeInclusive<u32> = 4096..=65536;
 const HFS_PLUS_HEADER_AT: u64 = 1024;
-const HFS_PLUS_HEADER_BYTES: usize = 44;
-const HFS_PLUS_BLOCK_SIZE_AT: usize = 40;
 const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
@@ -45,9 +44,9 @@ const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [
 
 pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume>, InputError> {
     let mut start = [0u8; BOOT_SECTOR_BYTES];
-    let mut header = [0u8; HFS_PLUS_HEADER_BYTES];
+    let mut header = [0u8; WRAPPER_HEADER_BYTES];
     let header_end =
-        HFS_PLUS_HEADER_AT.saturating_add(u64::try_from(HFS_PLUS_HEADER_BYTES).unwrap_or(u64::MAX));
+        HFS_PLUS_HEADER_AT.saturating_add(u64::try_from(WRAPPER_HEADER_BYTES).unwrap_or(u64::MAX));
     if object.length() < header_end {
         return Ok(None);
     }
@@ -57,7 +56,12 @@ pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume
         return Ok(begun);
     }
     object.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
-    Ok(marked_as_hfs_plus(&header).or_else(|| marked_as_hfs(&header)))
+    let marked = marked_as_hfs_plus(&header).or_else(|| marked_as_hfs(&header));
+    if marked.is_some() {
+        return Ok(marked);
+    }
+    let is_told_by_its_spare_header = Volume::of(object)?.is_some();
+    Ok(is_told_by_its_spare_header.then_some(FileSystemVolume::HfsPlus))
 }
 
 pub fn hfs_plus_volume_within(object: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
@@ -77,7 +81,7 @@ fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, 
         return Ok(None);
     }
     wrapper.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
-    if !holds(&header, WRAPPED_MARK_AT, b"H+") && !holds(&header, WRAPPED_MARK_AT, b"HX") {
+    if !wraps_a_volume(&header) {
         return Ok(None);
     }
     let block_size = u64::from(big_endian_u32(&header, HFS_BLOCK_SIZE_AT));
@@ -116,20 +120,20 @@ fn marked_as_apfs(start: &[u8]) -> Option<FileSystemVolume> {
 }
 
 fn marked_as_hfs_plus(header: &[u8]) -> Option<FileSystemVolume> {
-    let block_size = word_at(header, HFS_PLUS_BLOCK_SIZE_AT).map(u32::from_be_bytes)?;
-    let marked = (holds(header, 0, b"H+\0\x04") || holds(header, 0, b"HX\0\x05"))
-        && block_size.is_power_of_two()
-        && block_size >= SMALLEST_HFS_PLUS_BLOCK;
-    marked.then_some(FileSystemVolume::HfsPlus)
+    Volume::described_by(header).map(|_| FileSystemVolume::HfsPlus)
 }
 
 fn marked_as_hfs(header: &[u8]) -> Option<FileSystemVolume> {
     let block_size = word_at(header, HFS_BLOCK_SIZE_AT).map(u32::from_be_bytes)?;
     let marked = holds(header, 0, b"BD")
-        && holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START)
+        && (holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START) || wraps_a_volume(header))
         && block_size > 0
         && block_size.is_multiple_of(SMALLEST_HFS_PLUS_BLOCK);
     marked.then_some(FileSystemVolume::Hfs)
+}
+
+fn wraps_a_volume(header: &[u8]) -> bool {
+    holds(header, WRAPPED_MARK_AT, b"H+") || holds(header, WRAPPED_MARK_AT, b"HX")
 }
 
 fn holds(bytes: &[u8], at: usize, mark: &[u8]) -> bool {
@@ -199,7 +203,13 @@ mod tests {
         }
         let version_of_the_other: [(usize, &[u8]); 2] =
             [(1024, b"H+\0\x05"), (1064, &4096u32.to_be_bytes())];
-        assert_eq!(volume_marked(&version_of_the_other), None);
+        assert_eq!(
+            volume_marked(&version_of_the_other),
+            Some(FileSystemVolume::HfsPlus)
+        );
+        let of_no_version: [(usize, &[u8]); 2] =
+            [(1024, b"H+\0\x06"), (1064, &4096u32.to_be_bytes())];
+        assert_eq!(volume_marked(&of_no_version), None);
     }
 
     #[test]
@@ -239,10 +249,10 @@ mod tests {
 
     #[test]
     fn a_file_too_short_for_a_volume_s_header_is_none() {
-        let mut bytes = vec![0u8; 1068];
+        let mut bytes = vec![0u8; 1154];
         bytes[1024..1028].copy_from_slice(b"H+\0\x04");
         bytes[1064..1068].copy_from_slice(&4096u32.to_be_bytes());
         assert_eq!(volume_in(&bytes), Some(FileSystemVolume::HfsPlus));
-        assert_eq!(volume_in(&bytes[..1067]), None);
+        assert_eq!(volume_in(&bytes[..1153]), None);
     }
 }

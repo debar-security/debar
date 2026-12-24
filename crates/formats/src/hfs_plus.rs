@@ -2,11 +2,14 @@ mod as_the_reference_reads;
 mod attributes;
 mod beyond_the_reference;
 mod bytes_in_use;
+mod bytes_of_a_tree;
 mod catalog_record;
 mod compressed_content;
 mod compression_header;
 mod fork_in_place;
 mod forks;
+mod journal;
+mod own_files;
 mod set_aside;
 mod tree;
 mod volume;
@@ -22,7 +25,8 @@ use crate::hfs_plus::as_the_reference_reads::ReferenceWalk;
 use crate::hfs_plus::beyond_the_reference::EverythingInTheVolume;
 use crate::hfs_plus::bytes_in_use::blocks_allocated;
 use crate::hfs_plus::catalog_record::HandedOn;
-use crate::hfs_plus::volume::Volume;
+use crate::hfs_plus::volume::ReadFrom;
+pub use crate::hfs_plus::volume::Volume;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage,
@@ -62,14 +66,23 @@ impl FormatModule for HfsPlusVolumes {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let Some(volume) = Volume::of(&object)? else {
+        let Some((volume, read_from)) = Volume::of(&object)? else {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
             return Ok(Box::new(Nothing));
         };
-        let phase = ReferenceWalk::of(&object, &volume, context)?
-            .map_or(Phase::ReferenceWalkEnded, |walk| {
-                Phase::AsTheReferenceReads(Box::new(walk))
-            });
+        let the_reference_opens_it =
+            read_from == ReadFrom::ItsHeader && volume.is_marked_as_the_reference_reads();
+        if read_from == ReadFrom::ItsSpareHeader {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
+        let walk = if the_reference_opens_it {
+            ReferenceWalk::of(&object, &volume, context)?
+        } else {
+            None
+        };
+        let phase = walk.map_or(Phase::ReferenceWalkEnded, |walk| {
+            Phase::AsTheReferenceReads(Box::new(walk))
+        });
         Ok(Box::new(VolumeOpened {
             object,
             volume,
