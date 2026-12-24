@@ -801,7 +801,9 @@ pub fn counted_at_growing_scales(
                 at_the_largest = Counted::AgainByCallgrind {
                     tenths_of_the_charge,
                 };
-                if looking_for.is_past_what_is_allowed(tenths_of_the_charge) {
+                if looking_for == LookingFor::Dear
+                    && looking_for.is_past_what_is_allowed(tenths_of_the_charge)
+                {
                     break;
                 }
             }

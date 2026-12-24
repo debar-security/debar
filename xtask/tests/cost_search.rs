@@ -216,6 +216,19 @@ fn a_cheap_file_is_one_charged_more_than_twice_what_callgrind_counts() {
 }
 
 #[test]
+fn a_file_cheap_only_while_it_is_small_is_no_finding() {
+    let counted = counted_at_growing_scales(LookingFor::Cheap, FOUND_AT, |scale| {
+        let work = scale.saturating_mul(100_000);
+        Ok(Replayed {
+            units: work.min(100_000 * FOUND_AT / 64).saturating_mul(4) + work,
+            ..charged_as_it_costs(work)
+        })
+    });
+
+    assert!(looked_for_then(LookingFor::Cheap, &counted).is_clean());
+}
+
+#[test]
 fn a_doubling_that_adds_hardly_a_charge_shows_no_cheap_file() {
     let counted = counted_at_growing_scales(LookingFor::Cheap, FOUND_AT, |scale| {
         Ok(Replayed {
