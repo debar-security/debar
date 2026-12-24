@@ -138,7 +138,8 @@ impl CabinetSet {
         Self::with_data_at(DATA_AT, edition, files, bytes_a_volume)
     }
 
-    fn with_data_at(
+    #[must_use]
+    pub fn with_data_at(
         data_at: usize,
         edition: Edition,
         files: &[CabinetFile],

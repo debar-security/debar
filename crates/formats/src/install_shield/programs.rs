@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -17,7 +19,8 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, setup_read_by_the_format, setup_starting_at, what_a_setup_is_followed_by,
+    FollowedBy, SetupForm, form_marked_at, setup_read_by_the_format, setup_starting_at,
+    what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -64,7 +67,6 @@ impl FormatModule for InstallShieldPrograms {
         Ok(Box::new(Carried {
             object,
             records_start_at,
-            records_end_at: 0,
             certificates_at,
             header: None,
             cabinets: KeptCabinets::none_yet(
@@ -108,6 +110,7 @@ enum Step<'o> {
     CabinetsWhole { next: usize },
     TheWholeChainByTheFormat,
     PlacesTheReferencePassesOver,
+    SetupsOnlyDebarFinds { places: BTreeSet<u64> },
     Finished,
 }
 
@@ -126,7 +129,6 @@ enum StringsHold {
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
-    records_end_at: u64,
     certificates_at: Option<u64>,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
@@ -180,7 +182,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
                 }
                 Step::TheWholeChainByTheFormat => {
                     if let Some(at) = self.records_start_at.filter(|_| self.left_to_the_format) {
-                        self.step = Step::Finished;
+                        self.step = Step::PlacesTheReferencePassesOver;
                         self.read_by_the_format_from(at, context)?
                     } else {
                         self.step = Step::PlacesTheReferencePassesOver;
@@ -188,8 +190,24 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     }
                 }
                 Step::PlacesTheReferencePassesOver => {
-                    self.step = Step::Finished;
-                    self.found_only_by_debar(context)?
+                    self.step = if context.content_the_reference_passes_over_is_scanned() {
+                        Step::SetupsOnlyDebarFinds {
+                            places: self.places_not_read()?,
+                        }
+                    } else {
+                        Step::Finished
+                    };
+                    None
+                }
+                Step::SetupsOnlyDebarFinds { places } => {
+                    let mut places = std::mem::take(places);
+                    let setup = self.found_only_by_debar(&mut places, context)?;
+                    self.step = if setup.is_some() {
+                        Step::SetupsOnlyDebarFinds { places }
+                    } else {
+                        Step::Finished
+                    };
+                    setup
                 }
                 Step::Finished => return Ok(None),
             };
@@ -259,11 +277,8 @@ impl<'o> Carried<'o> {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
         if let Step::Records(records) = &self.step {
-            self.records_end_at = records.next_at();
-            let after_them = what_follows(
-                self.records_end_at,
-                self.end_of_what_starts_at(self.records_end_at)?,
-            );
+            let end = records.next_at();
+            let after_them = what_follows(end, self.end_of_what_starts_at(end)?);
             let goes_on = match what_a_setup_is_followed_by(&self.object, after_them)? {
                 FollowedBy::NothingButPaddingAndCertificates => false,
                 FollowedBy::ASetup { .. } => true,
@@ -402,7 +417,7 @@ impl<'o> Carried<'o> {
             let Some(volume) = Volume::read_from(&self.object, FIRST_VOLUME, window)? else {
                 return Ok(true);
             };
-            let mut gaps = Gaps::in_both_windows(volume.everything_beside_its_headers());
+            let mut gaps = Gaps::in_both_windows(volume.everything_beside_its_tables());
             while let Some(gap) = gaps.next(context)? {
                 if holds_more_than_padding(&self.object, gap)? {
                     return Ok(true);
@@ -454,23 +469,68 @@ impl<'o> Carried<'o> {
         Ok(Some(setup_read_by_the_format(what_follows(at, ends_at))))
     }
 
+    fn places_not_read(&self) -> Result<BTreeSet<u64>, InputError> {
+        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&self.object)?
+            .into_iter()
+            .collect();
+        if let Some(starts_at) = self.records_start_at {
+            if self.records_are == RecordsAre::OfASetup {
+                self.are_read_with_the_records_at(
+                    starts_at,
+                    LastRecord::IsFollowedByAByte,
+                    &mut places,
+                )?;
+            }
+            if self.left_to_the_format {
+                places.remove(&starts_at);
+            }
+        }
+        Ok(places)
+    }
+
+    fn are_read_with_the_records_at(
+        &self,
+        starts_at: u64,
+        last_record: LastRecord,
+        places: &mut BTreeSet<u64>,
+    ) -> Result<(), InputError> {
+        places.remove(&starts_at);
+        let mut records = Records::starting_at(self.object.clone(), starts_at, last_record);
+        let mut strings_start_at = starts_at;
+        while places.last().is_some_and(|last| *last > strings_start_at)
+            && let Some(record) = records.next()?
+        {
+            let in_the_strings: Vec<u64> = places
+                .range(strings_start_at..record.data.offset)
+                .copied()
+                .collect();
+            for place in in_the_strings {
+                if form_marked_at(&self.object, place)?.is_none() {
+                    places.remove(&place);
+                }
+            }
+            strings_start_at = records.next_at();
+            places.remove(&strings_start_at);
+        }
+        Ok(())
+    }
+
     fn found_only_by_debar(
         &self,
+        places: &mut BTreeSet<u64>,
         context: &ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        let was_read = |at: u64| {
-            self.records_start_at
-                .is_some_and(|starts_at| (starts_at..self.records_end_at).contains(&at))
-                && self.records_are == RecordsAre::OfASetup
-        };
-        for at in places_an_install_shield_setup_is_looked_for(&self.object)? {
-            let is_passed_over = was_read(at)
-                || match setup_starting_at(&self.object, at)? {
-                    Some(SetupForm::Package) => is_opened_by_the_reference_at(&self.object, at)?,
-                    Some(SetupForm::Stream | SetupForm::Records) => false,
-                    None => true,
-                };
-            if !is_passed_over {
+        while let Some(at) = places.pop_first() {
+            let is_read_by_the_format = match setup_starting_at(&self.object, at)? {
+                Some(SetupForm::Package) => !is_opened_by_the_reference_at(&self.object, at)?,
+                Some(SetupForm::Stream) => true,
+                Some(SetupForm::Records) => {
+                    self.are_read_with_the_records_at(at, LastRecord::MayEndTheObject, places)?;
+                    true
+                }
+                None => false,
+            };
+            if is_read_by_the_format {
                 return Ok(self.read_by_the_format_from(at, context)?);
             }
         }

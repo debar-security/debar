@@ -16,29 +16,52 @@ pub enum SetupForm {
     Records,
 }
 
-pub fn setup_starting_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
+pub fn form_marked_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
     let mark_bytes = u64::try_from(PACKAGE_MARK.len()).unwrap_or(u64::MAX);
-    if let Some(start) = read_within(object, at, mark_bytes)? {
-        if start == SETUP_STREAM_MARK {
-            return Ok(Some(SetupForm::Stream));
-        }
-        if start == PACKAGE_MARK {
-            return Ok(Some(SetupForm::Package));
-        }
+    let start = read_within(object, at, mark_bytes)?.unwrap_or_default();
+    Ok(if start == SETUP_STREAM_MARK {
+        Some(SetupForm::Stream)
+    } else if start == PACKAGE_MARK {
+        Some(SetupForm::Package)
+    } else {
+        None
+    })
+}
+
+fn nothing_but_padding_and_certificates(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<bool, InputError> {
+    if !holds_more_than_padding(object, window)? {
+        return Ok(true);
+    }
+    Ok(match where_whole_certificates_end(object, window)? {
+        Some(end) => !holds_more_than_padding(object, what_follows(end, window.end()))?,
+        None => false,
+    })
+}
+
+pub fn setup_starting_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
+    if let Some(form) = form_marked_at(object, at)? {
+        return Ok(Some(form));
     }
     let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
     let mut one_was_seen = false;
     while let Some(record) = records.next()? {
         let is_a_file = record.is_named_and_holds_something();
         if record.is_plausibly_a_file()
-            || is_a_file && (one_was_seen || record.data.end() == object.length())
+            || is_a_file && one_was_seen
             || is_a_file && record.named_as != NamedAs::AnyOtherFile
         {
             return Ok(Some(SetupForm::Records));
         }
         one_was_seen |= is_a_file;
     }
-    Ok(None)
+    let after_them = what_follows(records.next_at(), object.length());
+    let ends_like_a_setup = after_them.offset > at
+        && (one_was_seen && nothing_but_padding_and_certificates(object, after_them)?
+            || form_marked_at(object, after_them.offset)?.is_some());
+    Ok(ends_like_a_setup.then_some(SetupForm::Records))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

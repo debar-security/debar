@@ -12,7 +12,7 @@ use crate::object::Object;
 pub const FIRST_VOLUME: u32 = 1;
 const OLD_VOLUME_HEADER_BYTES: u64 = 40;
 const VOLUME_HEADER_BYTES: u64 = 64;
-const HEADERS_END_AT: u64 = 512;
+const USUAL_END_OF_THE_HEADERS: u64 = 512;
 const NO_PLACE: u64 = 0x7fff_ffff;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 4;
 const UNITS_FOR_A_VOLUME: u64 = 8;
@@ -52,10 +52,7 @@ impl Volume {
         let Some(header) = common_header(&bytes) else {
             return Ok(None);
         };
-        let needed = match header.generation {
-            Generation::PointedAt => OLD_VOLUME_HEADER_BYTES,
-            Generation::InRecords => VOLUME_HEADER_BYTES,
-        };
+        let needed = volume_header_bytes(header.generation);
         if window.length < COMMON_HEADER_BYTES.saturating_add(needed) {
             return Ok(None);
         }
@@ -63,7 +60,7 @@ impl Volume {
         let short = |at: usize| u64::from(fields.u32_at(at));
         let long = |at: usize| long_at(&fields, at);
         let tables = ObjectWindow {
-            offset: header.tables.unwrap_or(HEADERS_END_AT),
+            offset: header.tables.unwrap_or(USUAL_END_OF_THE_HEADERS),
             length: header.length_of_all_its_tables(object, window)?,
         };
         let segment = |at, expanded, compressed| Segment {
@@ -116,7 +113,28 @@ impl Volume {
         }
     }
 
-    pub fn everything_beside_its_headers(&self) -> [ObjectWindow; 2] {
+    pub fn everything_beside_its_tables(&self) -> [ObjectWindow; 2] {
+        self.everything_from(self.header_ends_at())
+    }
+
+    pub fn everything_from_its_data_on(&self) -> [ObjectWindow; 2] {
+        let stated = [self.first, self.last]
+            .into_iter()
+            .filter(|segment| has_a_place(*segment))
+            .map(|segment| segment.at)
+            .fold(self.data_at, u64::min);
+        self.everything_from(
+            stated
+                .min(USUAL_END_OF_THE_HEADERS)
+                .max(self.header_ends_at()),
+        )
+    }
+
+    const fn header_ends_at(&self) -> u64 {
+        COMMON_HEADER_BYTES.saturating_add(volume_header_bytes(self.generation))
+    }
+
+    fn everything_from(&self, first_at: u64) -> [ObjectWindow; 2] {
         let from_to = |starts_at: u64, ends_at: u64| {
             let ends_at = ends_at.min(self.window.length);
             let starts_at = starts_at.min(ends_at);
@@ -126,9 +144,9 @@ impl Volume {
             }
         };
         [
-            from_to(HEADERS_END_AT, self.tables.offset.min(self.data_at)),
+            from_to(first_at, self.tables.offset.min(self.data_at)),
             from_to(
-                self.tables.end().min(self.data_at).max(HEADERS_END_AT),
+                self.tables.end().min(self.data_at).max(first_at),
                 self.window.length,
             ),
         ]
@@ -187,6 +205,13 @@ impl Volume {
                 length: length.min(self.window.length.saturating_sub(at)),
             },
         }
+    }
+}
+
+const fn volume_header_bytes(generation: Generation) -> u64 {
+    match generation {
+        Generation::PointedAt => OLD_VOLUME_HEADER_BYTES,
+        Generation::InRecords => VOLUME_HEADER_BYTES,
     }
 }
 

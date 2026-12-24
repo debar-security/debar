@@ -29,6 +29,12 @@ enum ReadAs {
     TheFormatDefines,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LeftOfAGap {
+    ASetup(ObjectWindow),
+    WhatFollowsTheFiles(ObjectWindow),
+}
+
 enum Step {
     Files,
     FromItsMark { starts_at: u64 },
@@ -52,7 +58,8 @@ pub struct Package<'o> {
     files_scanned: u64,
     awaiting_the_file: bool,
     whole_again: bool,
-    setup_after_a_gap: Option<ObjectWindow>,
+    went_past_its_count: bool,
+    left_of_a_gap: Option<LeftOfAGap>,
     step: Step,
 }
 
@@ -89,7 +96,8 @@ impl<'o> Package<'o> {
             files_scanned: 0,
             awaiting_the_file: false,
             whole_again: false,
-            setup_after_a_gap: None,
+            went_past_its_count: false,
+            left_of_a_gap: None,
             step: Step::Files,
         }
     }
@@ -263,9 +271,12 @@ impl<'o> Package<'o> {
             file.is_named() && file.data.length > 0 && file.lies_within(&self.object)
         });
         if self.files_left == 0 {
-            if !whole {
+            let goes_on =
+                whole && (self.went_past_its_count || !self.a_setup_or_nothing_follows()?);
+            if !goes_on {
                 return Ok(None);
             }
+            self.went_past_its_count = true;
             self.left_unread_under(Limit::DamagedStructure, context);
             return Ok(file.filter(|_| self.read_as == ReadAs::TheFormatDefines));
         }
@@ -283,6 +294,14 @@ impl<'o> Package<'o> {
             self.left_unread_under(Limit::DamagedStructure, context);
         }
         Ok(file)
+    }
+
+    fn a_setup_or_nothing_follows(&self) -> Result<bool, InputError> {
+        let after_the_files = what_follows(self.next_file_at, self.object.length());
+        Ok(
+            what_a_setup_is_followed_by(&self.object, after_the_files)?
+                != FollowedBy::SomethingElse,
+        )
     }
 
     fn unpacked(
@@ -375,14 +394,19 @@ impl<'o> Package<'o> {
         context: &mut ModuleContext,
     ) -> Result<ModuleOutput<'o>, ModuleError> {
         if gap.offset < self.next_file_at {
-            return Ok(scanned_by_debar_alone(gap));
+            let in_the_headers = what_follows(gap.offset, gap.end().min(self.next_file_at));
+            let after_the_files = what_follows(self.next_file_at, gap.end());
+            if after_the_files.length > 0 {
+                self.left_of_a_gap = Some(LeftOfAGap::WhatFollowsTheFiles(after_the_files));
+            }
+            return Ok(scanned_by_debar_alone(in_the_headers));
         }
         match what_a_setup_is_followed_by(&self.object, gap)? {
             FollowedBy::ASetup { before_it, itself } if gap.offset > 0 => {
                 if before_it.length == 0 {
                     return Ok(setup_read_by_the_format(itself));
                 }
-                self.setup_after_a_gap = Some(itself);
+                self.left_of_a_gap = Some(LeftOfAGap::ASetup(itself));
                 return Ok(scanned_by_debar_alone(before_it));
             }
             FollowedBy::NothingButPaddingAndCertificates => {}
@@ -406,8 +430,14 @@ impl<'o> PartSource<'o> for Package<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
-            if let Some(setup) = self.setup_after_a_gap.take() {
-                return Ok(Some(setup_read_by_the_format(setup)));
+            match self.left_of_a_gap.take() {
+                Some(LeftOfAGap::ASetup(setup)) => {
+                    return Ok(Some(setup_read_by_the_format(setup)));
+                }
+                Some(LeftOfAGap::WhatFollowsTheFiles(gap)) => {
+                    return self.unread_handed_on(gap, context).map(Some);
+                }
+                None => {}
             }
             let output = match &mut self.step {
                 Step::Files => self.next_file(context)?,

@@ -32,18 +32,23 @@ pub struct Record {
     pub name: Vec<u8>,
     pub named_as: NamedAs,
     says_where_it_belongs: bool,
+    name_is_plain: bool,
     pub strings_hold_more_than_a_path: bool,
     pub data: ObjectWindow,
 }
 
 impl Record {
     pub fn is_named_and_holds_something(&self) -> bool {
-        self.data.length > 0 && !self.name.is_empty() && !self.strings_hold_more_than_a_path
+        self.data.length > 0 && !self.name.is_empty() && self.name_is_plain
     }
 
     pub fn is_plausibly_a_file(&self) -> bool {
-        self.says_where_it_belongs && self.is_named_and_holds_something()
+        self.says_where_it_belongs && !self.name.is_empty() && self.name_is_plain
     }
+}
+
+fn is_plain(text: &[u8]) -> bool {
+    text.len() <= LONGEST_PATH_OF_WINDOWS && text.iter().all(|byte| *byte >= b' ')
 }
 
 fn named_as(name: &[u8]) -> NamedAs {
@@ -173,15 +178,14 @@ impl<'o> Records<'o> {
         self.next_at = at.saturating_add(end);
         Ok(Some(Record {
             named_as: named_as(&name),
+            name_is_plain: is_plain(&name),
             name,
             says_where_it_belongs: path_ends > name_ends.saturating_add(1),
             strings_hold_more_than_a_path: held
                 .get(..size_ends)
                 .unwrap_or_default()
                 .split(|byte| *byte == 0)
-                .any(|text| {
-                    text.len() > LONGEST_PATH_OF_WINDOWS || text.iter().any(|byte| *byte < b' ')
-                }),
+                .any(|text| !is_plain(text)),
             data: ObjectWindow {
                 offset: at.saturating_add(strings_length),
                 length,

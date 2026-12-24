@@ -305,8 +305,7 @@ impl<'o> CabinetSet<'o> {
         let next = next.saturating_add(1);
         self.step = match Volume::read_from(&self.object, FIRST_VOLUME, window)? {
             Some(volume) => {
-                self.gaps_in_the_data =
-                    Gaps::in_both_windows(volume.everything_beside_its_headers());
+                self.gaps_in_the_data = Gaps::in_both_windows(volume.everything_from_its_data_on());
                 Step::GapsInItsData { next }
             }
             None => Step::DataNoTableLists { next },
