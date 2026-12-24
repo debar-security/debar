@@ -1,6 +1,9 @@
 [profile.default]
 fail-fast = false
 
+[profile.without-ipv6]
+default-filter = "not (binary(daemon_listeners_lazyspec) & test(=a_tcp_listener_listens_only_on_the_address_it_names))"
+
 [test-groups]
 memory-filesystem = { max-threads = 1 }
 

@@ -1,4 +1,4 @@
-use debar_image::SignaturesLeftOut;
+use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LineOutcome {
@@ -12,10 +12,11 @@ pub enum LineOutcome {
     NeverReports,
     ShadowedByDuplicate,
     NotYetCompiled,
+    SwitchedOff,
 }
 
 impl LineOutcome {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Compiled,
         Self::OutsideFunctionalityLevel,
         Self::Ignored,
@@ -26,6 +27,7 @@ impl LineOutcome {
         Self::NeverReports,
         Self::ShadowedByDuplicate,
         Self::NotYetCompiled,
+        Self::SwitchedOff,
     ];
 }
 
@@ -40,15 +42,28 @@ pub struct FileAccount {
 
 impl FileAccount {
     #[must_use]
-    pub fn signatures_left_out(&self) -> Option<SignaturesLeftOut> {
-        let lines = self.count(LineOutcome::NotYetCompiled);
-        (lines > 0).then(|| SignaturesLeftOut {
+    pub fn signatures_left_out(&self) -> Vec<SignaturesLeftOut> {
+        [
+            (
+                LeftOutBecause::NotSupported,
+                self.count(LineOutcome::NotYetCompiled),
+            ),
+            (
+                LeftOutBecause::SwitchedOff,
+                self.count(LineOutcome::SwitchedOff),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, lines)| *lines > 0)
+        .map(|(because, lines)| SignaturesLeftOut {
             file: self.file.clone(),
             member: self.member.clone(),
             holds: self.kind.to_owned(),
             lines: u64::try_from(lines).unwrap_or(u64::MAX),
             signed_by_the_publisher: self.signed,
+            because,
         })
+        .collect()
     }
 
     #[must_use]
@@ -63,6 +78,7 @@ pub struct Account {
     pub not_databases: Vec<String>,
     pub default_file_types: Vec<LineOutcome>,
     pub programs: Vec<ProgramAccount>,
+    pub switched_off: Vec<SwitchedOffByALine>,
 }
 
 impl Account {
@@ -70,7 +86,7 @@ impl Account {
     pub fn signatures_left_out(&self) -> Vec<SignaturesLeftOut> {
         self.files
             .iter()
-            .filter_map(FileAccount::signatures_left_out)
+            .flat_map(FileAccount::signatures_left_out)
             .collect()
     }
 

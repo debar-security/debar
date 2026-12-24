@@ -13,7 +13,7 @@ use debar_platform::mapped_file::{
     Overlay, SharedFolder,
 };
 
-const PROGRAM_WORK: u64 = 4_400_000_000;
+const PROGRAM_WORK: u64 = 1_200_000_000;
 const PROGRAM_STATE: u64 = 1 << 20;
 
 fn main() -> ExitCode {
@@ -110,7 +110,9 @@ fn compare(image: &Path, inputs: &Path) -> Result<bool, Box<dyn std::error::Erro
                     detection: None,
                     result,
                 } => format!("returned {result}"),
-                RunEnd::Fault(_) | RunEnd::LimitReached(_) => "failed".to_owned(),
+                RunEnd::Fault(_) | RunEnd::LimitReached(_) | RunEnd::ScanEnded => {
+                    "failed".to_owned()
+                }
             };
             let wanted = expected
                 .get(index)

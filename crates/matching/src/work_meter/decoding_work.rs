@@ -1,0 +1,207 @@
+use super::instructions::{all_of, parts_for_instructions};
+
+const INSTRUCTIONS_FOR_A_CABINET_FILE: u64 = 4_000;
+const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
+const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
+const INSTRUCTIONS_FOR_LZX_STARTED_AFRESH: u64 = 500;
+const INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK: u64 = 600;
+const INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY: u64 = 145;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY: u64 = 16;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH: u64 = 500;
+const INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH: u64 = 50;
+const INSTRUCTIONS_FOR_A_HELP_FILE_STEP: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP: u64 = 150;
+const INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED: u64 = 13_000;
+const INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED: u64 = 600;
+const INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ: u64 = 150;
+const INSTRUCTIONS_FOR_A_BYTE_MADE: u64 = 1;
+const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
+const INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE: u64 = 170;
+const INSTRUCTIONS_FOR_A_BYTE_SEARCHED_FOR_CALLS: u64 = 6;
+const INSTRUCTIONS_FOR_A_CALL_TRANSLATED: u64 = 30;
+const INSTRUCTIONS_FOR_A_RAR_FILTER_READ: u64 = 500;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ: u64 = 120;
+const INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED: u64 = 20;
+const INSTRUCTIONS_FOR_A_RAR_FILTER_APPLIED: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_BYTE_COPIED_TO_A_RAR_FILTER: u64 = 8;
+const INSTRUCTIONS_FOR_A_BYTE_OF_RAR_AUDIO_FILTERED: u64 = 90;
+const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_PICTURE_FILTERED: u64 = 65;
+const INSTRUCTIONS_FOR_A_BYTE_OF_ITANIUM_CODE_FILTERED: u64 = 140;
+const INSTRUCTIONS_FOR_A_BYTE_OF_CODE_FILTERED: u64 = 25;
+const INSTRUCTIONS_FOR_A_DELTA_BYTE_FILTERED: u64 = 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Codec {
+    Mszip,
+    Lzx,
+    Quantum,
+    Rar,
+}
+
+struct CodecInstructions {
+    byte_taken: u64,
+    symbol: u64,
+    code_bit_walked: u64,
+    copied_match: u64,
+}
+
+impl Codec {
+    const fn instructions(self) -> CodecInstructions {
+        match self {
+            Self::Mszip => CodecInstructions {
+                byte_taken: 50,
+                symbol: 85,
+                code_bit_walked: 35,
+                copied_match: 230,
+            },
+            Self::Lzx => CodecInstructions {
+                byte_taken: 50,
+                symbol: 135,
+                code_bit_walked: 10,
+                copied_match: 205,
+            },
+            Self::Quantum => CodecInstructions {
+                byte_taken: 0,
+                symbol: 400,
+                code_bit_walked: 0,
+                copied_match: 205,
+            },
+            Self::Rar => CodecInstructions {
+                byte_taken: 18,
+                symbol: 130,
+                code_bit_walked: 34,
+                copied_match: 215,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Decoded {
+    pub bytes_taken: u64,
+    pub symbols: u64,
+    pub code_bits_walked: u64,
+    pub matches: u64,
+    pub copying_runs: u64,
+    pub bytes_made: u64,
+    pub audio_bytes_predicted: u64,
+    pub bytes_searched_for_calls: u64,
+    pub calls_translated: u64,
+}
+
+impl Decoded {
+    fn instructions(self, by: Codec) -> u64 {
+        let of_the_codec = by.instructions();
+        all_of(&[
+            (self.bytes_taken, of_the_codec.byte_taken),
+            (self.symbols, of_the_codec.symbol),
+            (self.code_bits_walked, of_the_codec.code_bit_walked),
+            (self.matches, of_the_codec.copied_match),
+            (self.copying_runs, INSTRUCTIONS_FOR_A_COPYING_RUN),
+            (self.bytes_made, INSTRUCTIONS_FOR_A_BYTE_MADE),
+            (
+                self.audio_bytes_predicted,
+                INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE,
+            ),
+            (
+                self.bytes_searched_for_calls,
+                INSTRUCTIONS_FOR_A_BYTE_SEARCHED_FOR_CALLS,
+            ),
+            (self.calls_translated, INSTRUCTIONS_FOR_A_CALL_TRANSLATED),
+        ])
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RarFilter {
+    Audio,
+    Picture,
+    Itanium,
+    Code,
+    Delta,
+    Copied,
+}
+
+impl RarFilter {
+    const fn instructions_for_a_block(self) -> u64 {
+        match self {
+            Self::Audio | Self::Picture | Self::Itanium | Self::Code | Self::Delta => {
+                INSTRUCTIONS_FOR_A_RAR_FILTER_APPLIED
+            }
+            Self::Copied => 0,
+        }
+    }
+
+    const fn instructions_for_a_byte(self) -> u64 {
+        match self {
+            Self::Audio => INSTRUCTIONS_FOR_A_BYTE_OF_RAR_AUDIO_FILTERED,
+            Self::Picture => INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_PICTURE_FILTERED,
+            Self::Itanium => INSTRUCTIONS_FOR_A_BYTE_OF_ITANIUM_CODE_FILTERED,
+            Self::Code => INSTRUCTIONS_FOR_A_BYTE_OF_CODE_FILTERED,
+            Self::Delta => INSTRUCTIONS_FOR_A_DELTA_BYTE_FILTERED,
+            Self::Copied => INSTRUCTIONS_FOR_A_BYTE_COPIED_TO_A_RAR_FILTER,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodingWork {
+    CabinetFile,
+    MszipFolderOpened,
+    LzxFolderOpened,
+    LzxStartedAfresh,
+    HelpFileChunk,
+    HelpFileEntry { bytes: u64 },
+    HelpFileStretch,
+    HelpFileStretchesSorted { looks: u64 },
+    HelpFileStep,
+    HelpFileIntervalBegun,
+    HelpFileIntervalLookedUp,
+    QuantumFolderOpened,
+    KeptStretchesJoined { stretches: u64 },
+    KeptStretchesRead { stretches: u64 },
+    Decoded { by: Codec, decoded: Decoded },
+    RarFilterRead { bytes: u64 },
+    RarFiltersWalked { filters: u64 },
+    RarFiltered { by: RarFilter, bytes: u64 },
+}
+
+impl DecodingWork {
+    pub(super) fn parts(self) -> u64 {
+        parts_for_instructions(match self {
+            Self::CabinetFile => INSTRUCTIONS_FOR_A_CABINET_FILE,
+            Self::MszipFolderOpened => INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED,
+            Self::LzxFolderOpened => INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED,
+            Self::LzxStartedAfresh => INSTRUCTIONS_FOR_LZX_STARTED_AFRESH,
+            Self::HelpFileChunk => INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK,
+            Self::HelpFileEntry { bytes } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY)
+                .saturating_add(INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY),
+            Self::HelpFileStretch => INSTRUCTIONS_FOR_A_HELP_FILE_STRETCH,
+            Self::HelpFileStretchesSorted { looks } => {
+                looks.saturating_mul(INSTRUCTIONS_FOR_A_LOOK_AT_A_HELP_FILE_STRETCH)
+            }
+            Self::HelpFileStep => INSTRUCTIONS_FOR_A_HELP_FILE_STEP,
+            Self::HelpFileIntervalBegun => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_BEGUN,
+            Self::HelpFileIntervalLookedUp => INSTRUCTIONS_FOR_A_HELP_FILE_INTERVAL_LOOKED_UP,
+            Self::QuantumFolderOpened => INSTRUCTIONS_FOR_A_QUANTUM_FOLDER_OPENED,
+            Self::KeptStretchesJoined { stretches } => {
+                stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_JOINED)
+            }
+            Self::KeptStretchesRead { stretches } => {
+                stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ)
+            }
+            Self::Decoded { by, decoded } => decoded.instructions(by),
+            Self::RarFilterRead { bytes } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ)
+                .saturating_add(INSTRUCTIONS_FOR_A_RAR_FILTER_READ),
+            Self::RarFiltersWalked { filters } => {
+                filters.saturating_mul(INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED)
+            }
+            Self::RarFiltered { by, bytes } => bytes
+                .saturating_mul(by.instructions_for_a_byte())
+                .saturating_add(by.instructions_for_a_block()),
+        })
+    }
+}

@@ -7,7 +7,7 @@
 )]
 
 #[path = "../../../acceptance/src/quantum_compression.rs"]
-#[allow(dead_code, unreachable_pub)]
+#[allow(dead_code)]
 mod quantum_compression;
 
 use std::alloc::System;
