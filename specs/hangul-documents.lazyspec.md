@@ -29,7 +29,8 @@ What a scan finds inside an HWP 5 document of the Hangul word processor, as a us
 
 ## What An HWP 5 Document Keeps Uncompressed Is No Damage
 
-- A stream of an embedded item that the document's own list says is never compressed, or that starts as a picture or an OLE2 document, is scanned as it is stored, also where its first bytes inflate, and names nothing.
+- A stream of an embedded item is scanned as it is stored, and as what it inflates to where it inflates, whatever the document's list says of it.
+- One that the list says is never compressed, or that starts as a picture or an OLE2 document, names nothing where it does not inflate. The list says so of an item only where the document holds one list and no entry of it says otherwise.
 - A stream of an embedded item that does neither, in a compressed document, and does not inflate names `damaged-structure`.
 
 ## The Streams Of A Distribution Copy Are Scanned Deciphered In Native Mode

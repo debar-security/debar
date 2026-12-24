@@ -52,6 +52,19 @@ pub fn record(tag: u32, contents: &[u8]) -> Vec<u8> {
 }
 
 #[must_use]
+pub fn binary_item(kind: u16, number: u16) -> Vec<u8> {
+    record(
+        BINARY_ITEM_TAG,
+        &[
+            &kind.to_le_bytes()[..],
+            &number.to_le_bytes(),
+            &[3, 0, 0x62, 0],
+        ]
+        .concat(),
+    )
+}
+
+#[must_use]
 pub fn document_information(items_never_compressed: &[u16]) -> Vec<u8> {
     let mut records = record(PROPERTIES_TAG, &[1; 26]);
     records.extend(record(ITEM_COUNTS_TAG, &[1; 72]));
@@ -60,11 +73,7 @@ pub fn document_information(items_never_compressed: &[u16]) -> Vec<u8> {
         &[EMBEDDED.to_le_bytes(), 0x7777u16.to_le_bytes()].concat(),
     ));
     for item in items_never_compressed {
-        let kept_as_it_is = (EMBEDDED | NEVER_COMPRESSED).to_le_bytes();
-        records.extend(record(
-            BINARY_ITEM_TAG,
-            &[&kept_as_it_is[..], &item.to_le_bytes(), &[3, 0, 0x62, 0]].concat(),
-        ));
+        records.extend(binary_item(EMBEDDED | NEVER_COMPRESSED, *item));
     }
     records.extend(record(FONT_TAG, &[2; 40]));
     records

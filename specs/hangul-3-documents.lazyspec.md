@@ -18,7 +18,9 @@ What a scan finds inside an HWP 3 document of the Hangul word processor, as a us
 
 - As extra content: the headers after the signature, the first information block, the data behind the special characters of the text, the presentation, table and press blocks, what follows the end of the blocks in the body, and what follows the body in the file, whose own blocks, such as the preview picture, are also objects of their own.
 - Where the paragraphs or the blocks are not as the format says, the whole body is extra content, and the document names `damaged-structure`. So does one whose compressed data is damaged or cut short.
-- One changed byte never makes a part go missing with nothing named.
+- The reference scanner reads a booking block as if it stated no length, and loses the blocks that follow it. Native mode reads on from there as the format states them, as extra content.
+- The document names `damaged-structure` too where a paragraph holds another number of characters than it states, where a special character is not closed by its own code, and where something other than zeros follows the last block that can be read, in the body or behind it.
+- One changed byte never makes a part go missing with nothing named. A changed kind can still make a block one of another kind the format has, which is scanned as that kind is.
 
 ## An HWP 3 Document With A Password Is Named As Encrypted
 

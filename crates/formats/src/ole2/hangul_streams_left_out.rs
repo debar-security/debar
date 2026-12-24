@@ -10,6 +10,7 @@ use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::ole2::distributed_stream::{
     BYTES_BEFORE_THE_CIPHERED, DistributedStream, starts_as_a_distributed_stream,
 };
+use crate::ole2::findings::DocumentInformation;
 use crate::ole2::hangul_document_information::ItemsNeverCompressed;
 use crate::ole2::hangul_documents::{
     EntriesOfAHangulDocument, HangulHeader, StreamsBeginning, is_named_as_compressed,
@@ -41,7 +42,7 @@ pub struct HangulStreamsLeftOut {
 
 pub struct HangulDocument {
     pub header: Option<HangulHeader>,
-    pub document_information: Option<StreamChain>,
+    pub document_information: DocumentInformation,
 }
 
 impl HangulStreamsLeftOut {

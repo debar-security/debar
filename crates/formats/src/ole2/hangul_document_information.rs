@@ -2,13 +2,16 @@ use crate::context::ModuleContext;
 use crate::held_bytes::GrowingRoom;
 use crate::little_endian::Fields;
 use crate::module::ModuleError;
+use crate::ole2::findings::DocumentInformation;
 use crate::ole2::sectors::Sectors;
-use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
+use crate::ole2::stream_bytes::ChainedStream;
 use crate::raw_deflate_stream::{AfterTheStep, RawDeflateStream, StopsAt};
 use std::rc::Rc;
 
 const NUMBERS_OF_BINARY_ITEMS: usize = 0x1_0000;
 const NUMBERS_IN_A_WORD: usize = 64;
+const KIND_MASK: u16 = 0xf;
+const LINK_TO_ANOTHER_FILE: u16 = 0;
 const RECORD_HEADER_BYTES: usize = 4;
 const LONG_RECORD_HEADER_BYTES: usize = 8;
 const LONG_RECORD: u32 = 0xfff;
@@ -21,34 +24,37 @@ const COMPRESSION_MASK: u16 = 0x30;
 const NEVER_COMPRESSED: u16 = 0x20;
 
 pub struct ItemsNeverCompressed {
-    numbers: Vec<u64>,
+    never_compressed: Vec<u64>,
+    otherwise: Vec<u64>,
     _held: Option<GrowingRoom>,
 }
 
 impl ItemsNeverCompressed {
     const fn none() -> Self {
         Self {
-            numbers: Vec::new(),
+            never_compressed: Vec::new(),
+            otherwise: Vec::new(),
             _held: None,
         }
     }
 
     pub fn listed_in(
-        document_information: Option<StreamChain>,
+        document_information: DocumentInformation,
         sectors: &Rc<Sectors<'_>>,
         context: &ModuleContext,
     ) -> Result<Self, ModuleError> {
-        let Some(chain) = document_information else {
+        let DocumentInformation::In(chain) = document_information else {
             return Ok(Self::none());
         };
         let words = NUMBERS_OF_BINARY_ITEMS.div_ceil(NUMBERS_IN_A_WORD);
         let mut held = context.regenerated_reading().growing_room();
-        let bytes = u64::try_from(words.saturating_mul(size_of::<u64>())).unwrap_or(u64::MAX);
+        let bytes = u64::try_from(words.saturating_mul(size_of::<[u64; 2]>())).unwrap_or(u64::MAX);
         if !held.grown_by(bytes) {
             return Ok(Self::none());
         }
         let mut items = Self {
-            numbers: vec![0; words],
+            never_compressed: vec![0; words],
+            otherwise: vec![0; words],
             _held: Some(held),
         };
         let Some(document) = ChainedStream::measured(Rc::clone(sectors), chain)?
@@ -68,14 +74,22 @@ impl ItemsNeverCompressed {
 
     pub fn list(&self, number: u16) -> bool {
         let number = usize::from(number);
-        self.numbers
-            .get(number / NUMBERS_IN_A_WORD)
-            .is_some_and(|word| word & (1u64 << (number % NUMBERS_IN_A_WORD)) != 0)
+        let is_in = |numbers: &[u64]| {
+            numbers
+                .get(number / NUMBERS_IN_A_WORD)
+                .is_some_and(|word| word & (1u64 << (number % NUMBERS_IN_A_WORD)) != 0)
+        };
+        is_in(&self.never_compressed) && !is_in(&self.otherwise)
     }
 
-    fn add(&mut self, number: u16) {
-        let number = usize::from(number);
-        if let Some(word) = self.numbers.get_mut(number / NUMBERS_IN_A_WORD) {
+    fn add(&mut self, item: BinaryItem) {
+        let number = usize::from(item.number);
+        let numbers = if item.never_compressed {
+            &mut self.never_compressed
+        } else {
+            &mut self.otherwise
+        };
+        if let Some(word) = numbers.get_mut(number / NUMBERS_IN_A_WORD) {
             *word |= 1u64 << (number % NUMBERS_IN_A_WORD);
         }
     }
@@ -98,8 +112,8 @@ impl Records {
             if !FIRST_RECORDS.contains(&record.tag) {
                 return false;
             }
-            if let Some(number) = record.item_never_compressed {
-                items.add(number);
+            if let Some(item) = record.item {
+                items.add(item);
             }
             at = at.saturating_add(record.length);
         }
@@ -114,7 +128,13 @@ impl Records {
 struct Record {
     tag: u32,
     length: usize,
-    item_never_compressed: Option<u16>,
+    item: Option<BinaryItem>,
+}
+
+#[derive(Clone, Copy)]
+struct BinaryItem {
+    number: u16,
+    never_compressed: bool,
 }
 
 impl Record {
@@ -133,16 +153,20 @@ impl Record {
         };
         let tag = header & TAG_MASK;
         let body_length = usize::try_from(body_length).unwrap_or(usize::MAX);
-        let item_never_compressed = if tag == BINARY_ITEM && body_length >= BYTES_OF_AN_ITEM_READ {
-            let item = Fields::of(bytes.get(body_at..body_at.checked_add(BYTES_OF_AN_ITEM_READ)?)?);
-            (item.u16_at(0) & COMPRESSION_MASK == NEVER_COMPRESSED).then(|| item.u16_at(2))
+        let item = if tag == BINARY_ITEM && body_length >= BYTES_OF_AN_ITEM_READ {
+            let read = Fields::of(bytes.get(body_at..body_at.checked_add(BYTES_OF_AN_ITEM_READ)?)?);
+            let kind = read.u16_at(0);
+            (kind & KIND_MASK != LINK_TO_ANOTHER_FILE).then(|| BinaryItem {
+                number: read.u16_at(2),
+                never_compressed: kind & COMPRESSION_MASK == NEVER_COMPRESSED,
+            })
         } else {
             None
         };
         Some(Self {
             tag,
             length: body_at.saturating_add(body_length),
-            item_never_compressed,
+            item,
         })
     }
 }

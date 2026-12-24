@@ -164,6 +164,8 @@ fn what_an_hwp_3_document_holds_is_scanned_as_objects_of_their_own() {
     );
 }
 
+type Odd<'a> = (&'static str, Vec<u8>, Vec<&'a [u8]>);
+
 fn what_the_reference_makes_of_odd_blocks(scanned: &Scanned, requirement: &str) {
     let mut of_another_shape = paragraph(b"t e x t ");
     of_another_shape[5] = 1;
@@ -172,7 +174,7 @@ fn what_the_reference_makes_of_odd_blocks(scanned: &Scanned, requirement: &str) 
     let holds = |blocks: &[Vec<u8>]| body(&[paragraph(b"t e x t ")], blocks);
     let of_no_picture = holds(&[picture(b"")]);
     let wrapped = body(&[paragraph(wrapping)], &[]);
-    let odd: [(&str, Vec<u8>, Vec<&[u8]>); 5] = [
+    let odd: [Odd; 5] = [
         (
             "a picture block of no picture",
             of_no_picture.clone(),

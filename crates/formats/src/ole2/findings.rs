@@ -44,7 +44,7 @@ pub struct Findings {
     pub project: ProjectSigns,
     pub workbook: WorkbookSigns,
     pub hangul: Option<HangulHeader>,
-    pub document_information: Option<StreamChain>,
+    pub document_information: DocumentInformation,
     pub encrypted: bool,
 }
 
@@ -66,6 +66,24 @@ impl WorkbookSigns {
         self.has_macro_sheets
             && self.has_drawing_group
             && (stream_is_listed || self.has_macro_sheets_left_unlisted)
+    }
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentInformation {
+    #[default]
+    NotFound,
+    In(StreamChain),
+    InSeveralStreams,
+}
+
+impl DocumentInformation {
+    fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (found, Self::NotFound) | (Self::NotFound, found) => found,
+            (found, other) if found == other => found,
+            _ => Self::InSeveralStreams,
+        }
     }
 }
 
@@ -126,8 +144,10 @@ impl Findings {
     }
 
     pub fn note_a_document_information(&mut self, name: &str, chain: StreamChain) {
-        if self.document_information.is_none() && name == DOCUMENT_INFORMATION_STREAM {
-            self.document_information = Some(chain);
+        if name == DOCUMENT_INFORMATION_STREAM {
+            self.document_information = self
+                .document_information
+                .and(DocumentInformation::In(chain));
         }
     }
 
@@ -182,7 +202,7 @@ impl Findings {
                     || other.workbook.has_drawing_group,
             },
             hangul: self.hangul.or(other.hangul),
-            document_information: self.document_information.or(other.document_information),
+            document_information: self.document_information.and(other.document_information),
             encrypted: self.encrypted || other.encrypted,
         }
     }
