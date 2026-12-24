@@ -6,6 +6,8 @@
 
 #[path = "costly_archives.rs"]
 mod costly_archives;
+#[path = "costly_decoding.rs"]
+mod costly_decoding;
 #[path = "rar15_compression.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
 mod rar15_compression;
@@ -367,6 +369,151 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         format: "RAR",
         input: "a solid RAR5 entry with a larger window",
         build: costly_archives::rar5_solid_with_a_larger_window,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX literals of the shortest codes",
+        build: costly_decoding::lzx_literals_of_the_shortest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX literals of the longest codes",
+        build: costly_decoding::lzx_literals_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX repeats of two bytes",
+        build: costly_decoding::lzx_repeats_of_two_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX repeats of eight bytes",
+        build: costly_decoding::lzx_repeats_of_eight_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX far matches of few offset bits",
+        build: costly_decoding::lzx_far_matches_of_few_offset_bits,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX far matches of aligned offset bits",
+        build: costly_decoding::lzx_far_matches_of_aligned_offset_bits,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX far matches of many offset bits",
+        build: costly_decoding::lzx_far_matches_of_many_offset_bits,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX calls that are translated",
+        build: costly_decoding::lzx_translated_calls,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files that each hold the start of one LZX folder, each a byte longer",
+        build: costly_decoding::files_each_holding_the_start_of_an_lzx_folder,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP literals of the shortest codes",
+        build: costly_decoding::mszip_literals_of_the_shortest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP literals of the longest codes",
+        build: costly_decoding::mszip_literals_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP repeats of three bytes",
+        build: costly_decoding::mszip_repeats_of_three_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP repeats of eight bytes",
+        build: costly_decoding::mszip_repeats_of_eight_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP repeats of the longest codes",
+        build: costly_decoding::mszip_repeats_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP near matches of the longest codes",
+        build: costly_decoding::mszip_near_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP far matches of the longest codes",
+        build: costly_decoding::mszip_far_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 repeats",
+        build: costly_decoding::rar20_repeats,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 matches of the longest codes",
+        build: costly_decoding::rar20_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x repeats of six bytes",
+        build: costly_decoding::rar3_repeats_of_six_bytes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x literals of short codes",
+        build: costly_decoding::rar3_literals_of_short_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x prefixes no code covers",
+        build: costly_decoding::rar3_prefixes_no_code_covers,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 repeats of two bytes",
+        build: costly_decoding::rar5_repeats_of_two_bytes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 repeats of six bytes",
+        build: costly_decoding::rar5_repeats_of_six_bytes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 matches of an old distance",
+        build: costly_decoding::rar5_matches_of_an_old_distance,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 far matches of short codes",
+        build: costly_decoding::rar5_far_matches_of_short_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 far matches of the longest codes",
+        build: costly_decoding::rar5_far_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 x86 filters over small blocks",
+        build: costly_decoding::rar5_x86_filters_over_small_blocks,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 delta filters over small blocks",
+        build: costly_decoding::rar5_delta_filters_over_small_blocks,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 delta filters of one byte",
+        build: costly_decoding::rar5_filters_of_one_byte,
     },
     CostlyInput {
         format: "bzip2",

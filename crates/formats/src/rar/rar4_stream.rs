@@ -47,15 +47,13 @@ impl Rar4Stream {
         larger: RarWindow,
         packed: &Object<'_>,
     ) -> Result<(), ModuleError> {
-        packed.charge_decoded(usize::try_from(larger.size()).unwrap_or(usize::MAX))?;
-        self.window = self.window.grown_into(larger, self.position);
+        self.window = self.window.grown_into(larger, self.position, packed)?;
         Ok(())
     }
 
-    pub fn put(&mut self, byte: u8) {
-        let mask = self.window.mask();
-        self.window.set(self.position & mask, byte);
-        self.position = self.position.wrapping_add(1) & mask;
+    pub fn put(&mut self, byte: u8, bits: &mut PackedBits<'_>) {
+        self.window.set(self.position, byte, bits.tally());
+        self.position = self.position.wrapping_add(1) & self.window.mask();
     }
 
     pub fn copied(
@@ -64,9 +62,12 @@ impl Rar4Stream {
         distance: u32,
         bits: &mut PackedBits<'_>,
     ) -> Result<(), ModuleError> {
-        bits.note_bytes_copied(u64::from(length))?;
-        self.window
-            .copy_from_behind(self.position, u64::from(distance), u64::from(length));
+        self.window.copy_from_behind(
+            self.position,
+            u64::from(distance),
+            u64::from(length),
+            bits.tally(),
+        )?;
         self.position = self.position.wrapping_add(u64::from(length)) & self.window.mask();
         Ok(())
     }

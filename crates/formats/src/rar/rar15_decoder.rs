@@ -416,6 +416,7 @@ impl Rar15State {
         }
         self.literal_at(
             lz,
+            bits,
             usize::try_from(place).unwrap_or(0) & (PLACES - 1),
             packed,
         )
@@ -429,7 +430,7 @@ impl Rar15State {
     ) -> Result<u64, ModuleError> {
         let place = self.literal_place(bits)?;
         if let Some(index) = place.checked_sub(1) {
-            return self.literal_at(lz, usize::try_from(index).unwrap_or(0), packed);
+            return self.literal_at(lz, bits, usize::try_from(index).unwrap_or(0), packed);
         }
         if bits.bits(1)? == 1 {
             self.literal_only = false;
@@ -451,6 +452,7 @@ impl Rar15State {
     fn literal_at(
         &mut self,
         lz: &mut Rar4Stream,
+        bits: &mut PackedBits<'_>,
         index: usize,
         packed: &Object<'_>,
     ) -> Result<u64, ModuleError> {
@@ -464,7 +466,7 @@ impl Rar15State {
             self.literal_weight = WEIGHT_AFTER_A_RESCALE;
             self.match_weight >>= 1;
         }
-        lz.put(byte);
+        lz.put(byte, bits);
         self.literals.used(index, packed)?;
         Ok(1)
     }
