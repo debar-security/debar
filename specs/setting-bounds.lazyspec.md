@@ -81,7 +81,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Its default is the touch model's 1,024 pages of 4 KiB, 4 MiB; a smaller value, a value above 1 GiB, or `unbounded`, is refused, naming the size it takes.
 - A gzip file holding a ZIP whose stored member is 3 MiB, its decompressed content spilled at `memory.produced-bytes` `0B`, opens each spilled page from the spill once, though the scan reads it as the ZIP and again as the member.
 - At a larger value that scan gives the same detections and is charged the same work.
-- A member of 6 MiB read the same way opens each spilled page twice at 4 MiB, the pages read least recently given up first, and once at 8 MiB.
+- A member of 6 MiB read the same way opens each spilled page three times at 4 MiB, as the search of the ZIP for its end records reads it too, the pages read least recently given up first, and once at 8 MiB.
 
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 

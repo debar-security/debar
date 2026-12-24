@@ -548,9 +548,12 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
     encoder.finish().unwrap()
 }
 
-fn its_end_looked_at_for_a_directory(document: &[u8]) -> u64 {
-    const LAST_BYTES_LOOKED_AT: usize = 1024;
-    u64::try_from(document.len().min(LAST_BYTES_LOOKED_AT)).unwrap()
+fn searched_for_an_end_record(document: &[u8]) -> u64 {
+    const SEARCHED_AT_ONCE: usize = 64 * 1024;
+    const SEARCHED_TWICE_WHERE_TWO_MEET: usize = 3;
+    let further = document.len().saturating_sub(SEARCHED_AT_ONCE);
+    let meetings = further.div_ceil(SEARCHED_AT_ONCE - SEARCHED_TWICE_WHERE_TWO_MEET);
+    u64::try_from(document.len() + meetings * SEARCHED_TWICE_WHERE_TWO_MEET).unwrap()
 }
 
 fn after_a_first_line_that_inflates_to_nothing(second_line: &[u8]) -> Vec<u8> {
@@ -577,12 +580,9 @@ fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filte
     let test = "reads-per-scanned-byte-pdf-stream-filters";
     let built_once =
         report_from_the_file(&image, test, &pdf_with_one_stream(&once, 1), &nothing_held);
-    let built_for_each_filter = report_from_the_file(
-        &image,
-        test,
-        &pdf_with_one_stream(&retried, RETRIED_FLATE_FILTERS),
-        &nothing_held,
-    );
+    let retried_document = pdf_with_one_stream(&retried, RETRIED_FLATE_FILTERS);
+    let built_for_each_filter =
+        report_from_the_file(&image, test, &retried_document, &nothing_held);
     for scanned in [&built_once, &built_for_each_filter] {
         assert!(
             matches!(scanned.report.completion, Completion::Complete),
@@ -592,12 +592,12 @@ fn a_pdf_stream_decoded_again_builds_its_source_at_most_once_more_for_each_filte
     }
     let filters = u64::try_from(RETRIED_FLATE_FILTERS).unwrap();
     let retried_length = u64::try_from(retried.len()).unwrap();
-    let most = (filters + 1) * retried_length;
-    let least = filters * retried_length;
+    let searched = searched_for_an_end_record(&retried_document);
+    let most = (filters + 1) * retried_length + searched;
+    let least = filters * retried_length + searched;
     let read_again = built_for_each_filter.bytes_read_again;
     assert!(
-        built_once.bytes_read_again
-            == its_end_looked_at_for_a_directory(&pdf_with_one_stream(&once, 1))
+        built_once.bytes_read_again == searched_for_an_end_record(&pdf_with_one_stream(&once, 1))
             && (least..most).contains(&read_again),
         "{requirement}: {test} read {read_again} bytes again for {RETRIED_FLATE_FILTERS} retried filters, outside {least}..{most}"
     );
@@ -1342,7 +1342,7 @@ fn memory_read_ahead_keeps_open_every_spilled_page_the_touch_model_holds() {
     assert_eq!(holding_it_all.detections, [IN_A_MEMBER], "{REQUIREMENT}");
     assert_eq!(
         at_the_default.pages_opened_from_the_spill,
-        2 * spilled,
+        3 * spilled,
         "{REQUIREMENT}: past the model each spilled page is given up before it is read again"
     );
     assert_eq!(
@@ -2371,7 +2371,10 @@ fn section_hashing_of_a_program_kept_from_a_zip_member_costs_what_hashing_the_pr
  {
     let program = SPREAD.program();
     let member = zip_file_with_a_member_sized_only_in_its_central_directory("program", &program);
-    let settings = settings(&[("memory.produced-bytes", "0B".to_owned())]);
+    let settings = ScanSettings {
+        not_scanned: NotScannedRecords::Dropped,
+        ..settings(&[("memory.produced-bytes", "0B".to_owned())])
+    };
     let work_with = |scanned: &[u8], listed: u32| {
         let image = SPREAD.image(&program, listed);
         let image = Image::open(&image).unwrap();
@@ -3308,7 +3311,8 @@ fn a_candidate_waiting_far_ahead_is_detected_at_any_value(requirement: &str) {
         );
     }
     let waiting = Image::open(&image).unwrap();
-    let nothing_waits = logical_builder(&[], &[]).finish().unwrap();
+    let nothing_waits = logical_builder(&[], &[("Test.NotHere", b"found nowhere")]);
+    let nothing_waits = nothing_waits.finish().unwrap();
     let nothing_waits = Image::open(&nothing_waits).unwrap();
     let path = file_holding("whole-object-bytes-waiting-far-ahead", &object);
     for (value, read_again) in [("64KiB", true), ("512KiB", false)] {
@@ -8839,7 +8843,7 @@ fn memory_decoder_bounds_the_input_a_retried_pdf_filter_holds_to_read_again() {
     }
     assert_eq!(
         held.bytes_read_again,
-        its_end_looked_at_for_a_directory(&document),
+        searched_for_an_end_record(&document),
         "{REQUIREMENT}: input held within the setting is read again from where it is held"
     );
     let failed_attempt = u64::try_from(FAILED_ATTEMPT_BYTES).unwrap();

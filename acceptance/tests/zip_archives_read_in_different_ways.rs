@@ -502,12 +502,12 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
             case(
                 "an end record of no use ending its comment",
                 followed_in_its_comment(&to_nowhere),
-                &[DAMAGED, SECOND_SCANNED],
+                &[DAMAGED],
             ),
             case(
                 "an end record of no use in its comment",
                 followed_in_its_comment(&[&to_nowhere[..], b"tail"].concat()),
-                &[DAMAGED, SECOND_SCANNED],
+                &[DAMAGED],
             ),
             case(
                 "a last record whose name reaches past the end",
@@ -517,7 +517,7 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
             case(
                 "a last record whose extra field reaches past the end",
                 whose_last_record_reaches_past_the_end(30),
-                &[DAMAGED, SECOND_SCANNED],
+                &[DAMAGED],
             ),
             case(
                 "a last record whose comment reaches past the end",
