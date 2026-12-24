@@ -1279,6 +1279,47 @@ fn scripts_that_take_long_to_unpack_are_matched_whatever_the_data_files_before_t
 }
 
 #[test]
+fn scripts_are_matched_whole_where_what_they_unpack_to_is_shorter_than_they_stood() {
+    const SHRINKING: usize = 8;
+    let (directory, compiled) = pattern_databases(
+        "web-pages-scripts-that-shrink",
+        TYPED_WITH_MAIL,
+        &[signature("Test.InAScript", 0, "*", b"debar_folded")],
+    );
+    let words_never_used = "w".repeat(100_000);
+    let comment = "c".repeat(100_000);
+    let long = padding("scripts packed with fractions", 24 * 1024);
+    for (name, shrinking) in [
+        (
+            "words never used",
+            format!("eval(function(p,a,c,k){{}}('b',10,1,'{words_never_used}',0,0));"),
+        ),
+        (
+            "a comment that is unpacked",
+            format!(";eval('/*{comment}*/b');"),
+        ),
+    ] {
+        let page = format!(
+            "<html><script>{}</script>{long}<script>x=\"debar_\"+\"folded\"</script>",
+            shrinking.repeat(SHRINKING)
+        );
+        for scan_work in ["500ms", "1s", "2s", "3s"] {
+            let result = native_result(
+                &directory,
+                &compiled.image,
+                &[&format!("--limits.scan-work={scan_work}")],
+                page.as_bytes(),
+            );
+            assert_eq!(
+                result.detections,
+                ["Test.InAScript.UNOFFICIAL"],
+                "{LONG_SCRIPTS_REQUIREMENT}: {name} within {scan_work}"
+            );
+        }
+    }
+}
+
+#[test]
 fn a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_unpack() {
     let (directory, compiled) = pattern_databases(
         "web-pages-long-and-cut",

@@ -39,7 +39,7 @@ use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
-use crate::html::view_work::UnpackingBound;
+use crate::html::view_work::{UnpackingBound, to_write_and_match};
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -500,6 +500,7 @@ fn kept_first_view(
     let scripts = if produced.unpacking_was_stopped {
         Scripts::UnpackedInPart(ScriptsUnpackedInPart {
             length: scripts.length,
+            most_bytes_as_they_stand: produced.most_bytes_of_the_scripts_as_they_stand,
             held: scripts.held,
             left_out: produced.left_out,
             instructions_but_for_unpacking,
@@ -582,6 +583,7 @@ impl ScriptsLeftOut {
 
 struct ScriptsUnpackedInPart {
     length: u64,
+    most_bytes_as_they_stand: u64,
     held: Option<HeldPieces>,
     left_out: ScriptsLeftOut,
     instructions_but_for_unpacking: u64,
@@ -604,7 +606,11 @@ impl ScriptsLeft {
         UnpackingBound {
             instructions: instructions(left)
                 .saturating_sub(scripts.instructions_but_for_unpacking)
-                .saturating_sub(scripts.length.saturating_mul(to_match_a_byte)),
+                .saturating_add(to_write_and_match(scripts.length, 0))
+                .saturating_sub(to_write_and_match(
+                    scripts.most_bytes_as_they_stand,
+                    to_match_a_byte,
+                )),
             to_match_a_byte_it_adds: to_match_a_byte,
         }
     }
@@ -615,14 +621,16 @@ impl ScriptsLeft {
     ) -> Result<(), ModuleError> {
         self.keep_what_is_held(context)?;
         let scripts = &self.unpacked_in_part;
-        let to_make_them_again = match self.kept {
-            Some(_) => 0,
-            None => scripts
-                .instructions_but_for_unpacking
-                .saturating_add(scripts.most_spent_on_unpacking),
+        let (most_bytes, to_make_them_again) = match self.kept {
+            Some(_) => (scripts.length, 0),
+            None => (
+                scripts.length.max(scripts.most_bytes_as_they_stand),
+                scripts
+                    .instructions_but_for_unpacking
+                    .saturating_add(scripts.most_spent_on_unpacking),
+            ),
         };
-        let to_match_them = scripts
-            .length
+        let to_match_them = most_bytes
             .max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER)
             .saturating_mul(self.instructions_to_match_a_byte());
         context.set_aside_for_later_views(
@@ -755,6 +763,7 @@ struct ProducedView {
     left_out: ScriptsLeftOut,
     unpacking_was_stopped: bool,
     spent_on_unpacking: u64,
+    most_bytes_of_the_scripts_as_they_stand: u64,
     data_uris: u64,
     style: StyleDataUris,
     later: [MeasuredView; 2],
@@ -860,6 +869,7 @@ fn produce_a_view(
         },
         unpacking_was_stopped: chunks.unpacking_was_stopped(),
         spent_on_unpacking: chunks.spent_on_unpacking(),
+        most_bytes_of_the_scripts_as_they_stand: chunks.most_bytes_of_the_scripts_as_they_stand(),
         data_uris: chunks.data_uri_files().opened(),
         style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
             (true, _) => StyleDataUris::CutShortAtAStyleEnd,
@@ -1382,14 +1392,12 @@ Content-transfer-encoding: base64\n\nQUJD"
         }
     }
 
-    #[test]
-    fn unpacking_needs_room_for_its_steps_and_for_the_text_written_in_the_end() {
-        const TO_MATCH_A_BYTE: u64 = 74;
+    const LONG_TEXT_BYTES: usize = 40_000;
+
+    fn scripts_unpacked_in_every_way() -> [(&'static str, String); 8] {
         const LAYERS: usize = 6;
-        const TEXT_BYTES: usize = 40_000;
-        const PARTS_OF_A_TEXT: u64 = 4;
-        let long = "a".repeat(TEXT_BYTES);
-        let half = "a".repeat(TEXT_BYTES / 2);
+        let long = "a".repeat(LONG_TEXT_BYTES);
+        let half = "a".repeat(LONG_TEXT_BYTES / 2);
         let quoted = |text: &str| text.replace('\\', "\\\\").replace('\'', "\\x27");
         let evaluated = |text: &str| format!(";eval('{}');", quoted(text));
         let shifted = |text: &str| {
@@ -1416,7 +1424,7 @@ Content-transfer-encoding: base64\n\nQUJD"
         let in_layers = |layer: &dyn Fn(&str) -> String| {
             (0..LAYERS).fold(format!("x='{long}';"), |text, _| layer(&text))
         };
-        let scripts = [
+        [
             ("strings evaluated", in_layers(&evaluated)),
             ("strings shifted", in_layers(&shifted)),
             ("text packed", in_layers(&|text| packed(text, ""))),
@@ -1434,41 +1442,64 @@ Content-transfer-encoding: base64\n\nQUJD"
                     packed(&"0 ".repeat(LAYERS), &long)
                 )),
             ),
-        ];
-        for (name, script) in scripts {
-            let page = format!("<html><script>{script}</script>").into_bytes();
+        ]
+    }
+
+    #[allow(clippy::arithmetic_side_effects)]
+    fn scripts_made_within(
+        script: &str,
+        instructions_allowed: u64,
+        to_match_a_byte_it_adds: u64,
+    ) -> (u64, ProducedView) {
+        let work = WorkMeter::unlimited();
+        let page = format!("<html><script>{script}</script>").into_bytes();
+        let produced = produce_a_view(
+            &Object::held(page, work.clone()),
+            View::Scripts,
+            Normalising::Again,
+            ScriptsOfThePage::Normalised {
+                bounds: ScriptBounds::default(),
+                unpacking: UnpackingBound {
+                    instructions: instructions_allowed,
+                    to_match_a_byte_it_adds,
+                },
+            },
+            &mut ProducedInMemory::default(),
+            u64::MAX,
+            &no_room,
+        )
+        .unwrap();
+        let to_match_it = produced.length * to_match_a_byte_it_adds;
+        (instructions(work.spent()) + to_match_it, produced)
+    }
+
+    #[test]
+    fn unpacking_needs_room_for_its_steps_and_for_the_text_written_in_the_end() {
+        const TO_MATCH_A_BYTE: u64 = 74;
+        const PARTS_OF_A_TEXT: u64 = 8;
+        let after_short_names = format!(
+            "eval(function(p,a,c,k){{}}('0 0 0 0 0 0 ',10,1,'{}',{},0));",
+            "a".repeat(LONG_TEXT_BYTES),
+            "a+".repeat(LONG_TEXT_BYTES / 20)
+        );
+        for (name, script) in scripts_unpacked_in_every_way().into_iter().chain([(
+            "text that grows where short names were dropped",
+            after_short_names,
+        )]) {
             let made_within = |instructions_allowed: u64| {
-                let work = WorkMeter::unlimited();
-                let produced = produce_a_view(
-                    &Object::held(page.clone(), work.clone()),
-                    View::Scripts,
-                    Normalising::Again,
-                    ScriptsOfThePage::Normalised {
-                        bounds: ScriptBounds::default(),
-                        unpacking: UnpackingBound {
-                            instructions: instructions_allowed,
-                            to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
-                        },
-                    },
-                    &mut ProducedInMemory::default(),
-                    u64::MAX,
-                    &no_room,
-                )
-                .unwrap();
-                let to_match_it = produced.length * TO_MATCH_A_BYTE;
-                (instructions(work.spent()) + to_match_it, produced)
+                scripts_made_within(&script, instructions_allowed, TO_MATCH_A_BYTE)
             };
 
             let (as_it_stands, _) = made_within(0);
             let (needed, whole) = made_within(u64::MAX);
             let unpacking = needed - as_it_stands;
             let part_of_a_text =
-                u64::try_from(TEXT_BYTES).unwrap() * TO_MATCH_A_BYTE / PARTS_OF_A_TEXT;
+                u64::try_from(LONG_TEXT_BYTES).unwrap() * TO_MATCH_A_BYTE / PARTS_OF_A_TEXT;
             let (_, with_room) = made_within(unpacking + part_of_a_text);
             let (_, without_room) = made_within(unpacking - part_of_a_text);
 
             assert!(
-                whole.length > u64::try_from(TEXT_BYTES).unwrap(),
+                whole.length > u64::try_from(LONG_TEXT_BYTES).unwrap(),
                 "{name}: {} bytes",
                 whole.length
             );
@@ -1481,6 +1512,127 @@ Content-transfer-encoding: base64\n\nQUJD"
             assert_eq!(with_room.length, whole.length, "{name}");
             assert!(without_room.unpacking_was_stopped, "{name}");
         }
+    }
+
+    #[test]
+    fn what_scripts_take_as_they_stand_is_known_once_they_are_unpacked() {
+        const PARTS_OF_WHAT_THEY_TAKE: u64 = 8;
+        let junk = "1.5 name 'text' ".repeat(2_000);
+        let shrinking = [
+            (
+                "words never used",
+                format!(
+                    "eval(function(p,a,c,k){{}}('b',10,1,'{}',0,0));",
+                    "w".repeat(LONG_TEXT_BYTES)
+                ),
+            ),
+            (
+                "arguments never read",
+                format!("eval(function(p,a,c,k){{}}('b',10,1,'',{junk},0));"),
+            ),
+            (
+                "a comment",
+                format!(";eval('/*{}*/a');b", "w".repeat(LONG_TEXT_BYTES)),
+            ),
+            (
+                "a string of many joined",
+                format!(";eval('{}\\x27c\\x27');b", "\\x27abc\\x27+".repeat(500)),
+            ),
+            (
+                "short names beside a short string evaluated",
+                format!("{};eval('b');", "a;".repeat(LONG_TEXT_BYTES / 2)),
+            ),
+        ];
+        for (name, script) in scripts_unpacked_in_every_way().into_iter().chain(shrinking) {
+            let (_, standing) = scripts_made_within(&script, 0, 0);
+            let (_, unpacked) = scripts_made_within(&script, u64::MAX, 0);
+            let most = unpacked.most_bytes_of_the_scripts_as_they_stand;
+
+            assert_ne!(unpacked.length, standing.length, "{name}");
+            assert_eq!(
+                standing.most_bytes_of_the_scripts_as_they_stand, standing.length,
+                "{name}"
+            );
+            assert!(
+                most >= standing.length,
+                "{name}: {most} for {}",
+                standing.length
+            );
+            assert!(
+                most <= standing.length + standing.length / PARTS_OF_WHAT_THEY_TAKE,
+                "{name}: {most} for {}",
+                standing.length
+            );
+        }
+    }
+
+    #[test]
+    fn what_a_script_left_out_for_its_memory_gave_back_is_known() {
+        const MOST_HELD: u64 = 1_000_000;
+        let shrinking = format!(
+            "eval(function(p,a,c,k){{}}('b',10,1,'{}',0,0));",
+            "w".repeat(LONG_TEXT_BYTES)
+        );
+        let growing = format!(
+            "eval(function(p,a,c,k){{}}('{}',10,1,'1.5;1.5;1.5;1.5;1.5;1.5;',0,0));",
+            "0 ".repeat(LONG_TEXT_BYTES)
+        );
+        let page = format!("<html><script>{shrinking}{growing}</script>").into_bytes();
+        let produced = produce_a_view(
+            &Object::held(page, WorkMeter::unlimited()),
+            View::Scripts,
+            Normalising::Again,
+            ScriptsOfThePage::Normalised {
+                bounds: ScriptBounds {
+                    most_held: Some(MOST_HELD),
+                    ..ScriptBounds::default()
+                },
+                unpacking: UnpackingBound::NONE,
+            },
+            &mut ProducedInMemory::default(),
+            u64::MAX,
+            &no_room,
+        )
+        .unwrap();
+
+        assert!(produced.left_out.for_their_memory);
+        assert_eq!(produced.length, 0);
+        assert!(
+            produced.most_bytes_of_the_scripts_as_they_stand
+                >= u64::try_from(LONG_TEXT_BYTES).unwrap()
+        );
+    }
+
+    #[test]
+    fn unpacking_in_its_own_pass_leaves_what_the_scripts_take_as_they_stand() {
+        const LEFT: u64 = 10_000_000;
+        const BUT_FOR_UNPACKING: u64 = 1_000;
+        let page = Object::held(Vec::new(), WorkMeter::allowing(LEFT));
+        let left_for_unpacking = |length: u64, most_bytes_as_they_stand: u64| {
+            let left = ScriptsLeft {
+                unpacked_in_part: ScriptsUnpackedInPart {
+                    length,
+                    most_bytes_as_they_stand,
+                    held: None,
+                    left_out: ScriptsLeftOut::default(),
+                    instructions_but_for_unpacking: BUT_FOR_UNPACKING
+                        + to_write_and_match(length, 0),
+                    most_spent_on_unpacking: 0,
+                },
+                rate: MatchingRate::default(),
+                kept: None,
+            };
+            let to_match_a_byte = left.instructions_to_match_a_byte();
+            assert_eq!(
+                left.unpacking_in_its_own_pass(&page).instructions,
+                instructions(LEFT)
+                    - BUT_FOR_UNPACKING
+                    - to_write_and_match(most_bytes_as_they_stand, to_match_a_byte)
+            );
+        };
+        left_for_unpacking(50_000, 50_000);
+        left_for_unpacking(1_000, 50_000);
+        left_for_unpacking(50_000, 1_000);
     }
 
     #[test]

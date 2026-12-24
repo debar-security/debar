@@ -1,11 +1,14 @@
 use debar_matching::PageStep;
 
 use crate::html::output::Output;
-use crate::html::script_numbers::{float_text, integer_text};
-use crate::html::script_scopes::NamesInView;
+use crate::html::script_memory::widened;
+use crate::html::script_numbers::{
+    float_text, integer_text, most_bytes_of_a_float, most_bytes_of_an_integer,
+};
+use crate::html::script_scopes::{NamesInView, Scopes};
 use crate::html::script_token_list::TokensInOrder;
 use crate::html::script_tokens::{NameId, ScriptText, TextRef, Token};
-use crate::html::view_work::ViewWork;
+use crate::html::view_work::{Exchanged, ToWriteAToken, ViewWork};
 
 const SCRIPT_START: &[u8] = b"<script>";
 const SCRIPT_END: &[u8] = b"</script>";
@@ -112,6 +115,10 @@ impl ScriptWriter {
         self.piece.drain(..kept);
         self.piece.shrink_to(WRITE_BUFFER_BYTES.saturating_mul(2));
         Written::InPart
+    }
+
+    pub fn bytes_written(&self) -> u64 {
+        widened(self.written.saturating_add(self.piece.len()))
     }
 
     fn needs_a_closing_tag(&self) -> bool {
@@ -243,6 +250,75 @@ impl WrittenAs<'_> {
                 write_padded_decimal(*number, written);
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Rewritten {
+    pub most_bytes_of_the_tokens_as_they_stood: u64,
+    pub exchanged: Exchanged,
+}
+
+impl Rewritten {
+    pub fn most_bytes_as_it_stood(self, written: u64) -> u64 {
+        let around_the_tokens = [
+            SCRIPT_START.len(),
+            SCRIPT_END.len(),
+            size_of_val(&SCRIPT_SEPARATOR),
+        ];
+        let by_its_tokens = around_the_tokens.into_iter().map(widened).fold(
+            self.most_bytes_of_the_tokens_as_they_stood,
+            u64::saturating_add,
+        );
+        let by_what_was_exchanged = written
+            .saturating_add(self.exchanged.most_bytes_taken_out)
+            .saturating_sub(self.exchanged.least_bytes_put_in);
+        by_its_tokens.min(by_what_was_exchanged)
+    }
+}
+
+pub fn to_write(token: Token, text: &ScriptText, scopes: &Scopes) -> ToWriteAToken {
+    const QUOTES: usize = 2;
+    const SPACE_BEFORE: usize = 1;
+    const FEWEST_BYTES_OF_A_NUMBERED_NAME: usize = 1 + NUMBERED_NAME_DIGITS;
+    let taking = |converting, least_bytes: usize, most_bytes: usize| ToWriteAToken {
+        converting,
+        least_bytes,
+        most_bytes,
+    };
+    let with_a_space = |bytes: usize| taking(None, bytes, bytes.saturating_add(SPACE_BEFORE));
+    match token {
+        Token::Name(name) => {
+            let bytes = text.name_text(name).len();
+            taking(
+                None,
+                bytes.min(FEWEST_BYTES_OF_A_NUMBERED_NAME),
+                bytes
+                    .max(scopes.most_bytes_of_a_numbered_name())
+                    .saturating_add(SPACE_BEFORE),
+            )
+        }
+        Token::String(content) => {
+            let bytes = text.text(content).len().saturating_add(QUOTES);
+            taking(None, bytes, bytes)
+        }
+        Token::Integer(value) => taking(
+            Some(PageStep::IntegerConverted),
+            1,
+            most_bytes_of_an_integer(value).saturating_add(SPACE_BEFORE),
+        ),
+        Token::Float(value) => taking(
+            Some(PageStep::FloatConverted),
+            1,
+            most_bytes_of_a_float(value).saturating_add(SPACE_BEFORE),
+        ),
+        Token::MemberName(name) => with_a_space(text.text(name).len()),
+        Token::Keyword(keyword) => with_a_space(keyword.text().len()),
+        Token::Operator(operator) => with_a_space(operator.text().len()),
+        Token::Var => with_a_space(b"var".len()),
+        Token::Function(_) => with_a_space(b"function".len()),
+        Token::Punctuation(_) => taking(None, 1, 1),
+        Token::FunctionEnd => taking(None, 0, 0),
     }
 }
 

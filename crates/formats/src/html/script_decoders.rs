@@ -3,12 +3,13 @@ use std::ops::Range;
 use debar_matching::PageStep;
 
 use crate::html::script_escapes::Unescaping;
-use crate::html::script_memory::{held_reading, most_held_to_read};
+use crate::html::script_memory::{held_reading, most_held_to_read, widened};
 use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
 use crate::html::script_tokens::{NameId, ScriptText, Token};
-use crate::html::view_work::ViewWork;
+use crate::html::script_writer::{Rewritten, to_write};
+use crate::html::view_work::{Exchanged, ViewWork};
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
@@ -29,7 +30,6 @@ enum Placement {
 struct Replacement {
     tokens: Range<usize>,
     decoded: Vec<u8>,
-    text_read: usize,
     placement: Placement,
 }
 
@@ -124,7 +124,6 @@ impl Script {
         let Replacement {
             tokens: range,
             decoded,
-            text_read,
             placement,
         } = replacement;
         let held = self.most_held_with(tokens);
@@ -144,7 +143,16 @@ impl Script {
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
-        let mut share = self.work.share_moving_from_text_of(text_read);
+        let start = range.start.min(end);
+        let as_they_stood = self.rewritten.map_or_else(
+            || self.most_bytes_of(tokens),
+            |rewritten| rewritten.most_bytes_of_the_tokens_as_they_stood,
+        );
+        let mut share = self.work.share_moving_from(
+            (start..end)
+                .map_while(|at| tokens.get(at))
+                .map(|token| to_write(token, &self.text, &self.scopes)),
+        );
         let fresh = self.tokenise_unpacked(&decoded, held_beside, &mut share);
         if self.left_out_for_its_memory {
             return;
@@ -153,8 +161,13 @@ impl Script {
             self.scopes.forget_what_was_declared_since(declared);
             return;
         }
-        share.give_back_what_the_replaced_text_still_has();
-        let start = range.start.min(end);
+        self.rewritten = Some(Rewritten {
+            most_bytes_of_the_tokens_as_they_stood: as_they_stood,
+            exchanged: share.give_back_what_the_replaced_text_still_has().and(
+                self.rewritten
+                    .map_or_else(Exchanged::default, |rewritten| rewritten.exchanged),
+            ),
+        });
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
             Placement::Appending => tokens.remove_and_append(start..end, fresh),
@@ -163,6 +176,15 @@ impl Script {
 }
 
 impl Script {
+    fn most_bytes_of(&self, tokens: &TokenList) -> u64 {
+        let mut most_bytes = 0u64;
+        tokens.visit_every(&mut |token| {
+            let to_write = to_write(token, &self.text, &self.scopes);
+            most_bytes = most_bytes.saturating_add(widened(to_write.most_bytes));
+        });
+        most_bytes
+    }
+
     fn within_the_decoding_allowance(&mut self, mut decoded: Vec<u8>) -> Vec<u8> {
         let Some(left) = self.decoding_allowance else {
             return decoded;
@@ -222,7 +244,6 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: at..end,
             decoded: decoded.to_vec(),
-            text_read: evaluated.len(),
             placement: Placement::Replacing,
         })
     }
@@ -247,7 +268,6 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: at..end,
             decoded: decoded.collect(),
-            text_read: encoded.len(),
             placement: Placement::Appending,
         })
     }
@@ -279,7 +299,6 @@ impl<'s> Reading<'s> {
         Some(Replacement {
             tokens: first_argument..after_the_arguments.saturating_add(trailing),
             decoded: unpacked.decoded,
-            text_read: unpacked.text_read,
             placement: Placement::Replacing,
         })
     }
@@ -316,11 +335,6 @@ impl<'s> Reading<'s> {
             .map_or(call.first_argument, |(first_argument, _)| first_argument);
         unpacked.arguments = Some((first_argument, call.last_argument));
         self.unpack_into(call, &mut unpacked.decoded);
-        let [packed, _, _, words, _, _] = call.arguments;
-        for argument in [packed, words] {
-            let read = self.string_at(argument).map_or(0, <[u8]>::len);
-            unpacked.text_read = unpacked.text_read.saturating_add(read);
-        }
     }
 
     fn packed_arguments_from(&self, mut at: usize) -> Option<PackedCall> {
@@ -449,7 +463,6 @@ impl<'s> Reading<'s> {
 struct Unpacked {
     arguments: Option<(usize, usize)>,
     decoded: Vec<u8>,
-    text_read: usize,
 }
 
 struct PackedWords<'t> {

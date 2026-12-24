@@ -8,7 +8,7 @@ use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
-use crate::html::script_writer::Written;
+use crate::html::script_writer::{Rewritten, Written};
 use crate::html::view_work::{UnpackingBound, ViewWork};
 use crate::object::Object;
 
@@ -45,6 +45,7 @@ pub struct PageInChunks<'o> {
     a_script_was_cut_by_the_decoding_allowance: bool,
     a_script_was_left_out_for_its_memory: bool,
     waiting_scripts_hold: u64,
+    most_bytes_of_the_scripts_as_they_stand: u64,
     read_to_the_end: bool,
     work: ViewWork,
 }
@@ -75,6 +76,7 @@ impl<'o> PageInChunks<'o> {
             a_script_was_cut_by_the_decoding_allowance: false,
             a_script_was_left_out_for_its_memory: false,
             waiting_scripts_hold: 0,
+            most_bytes_of_the_scripts_as_they_stand: 0,
             read_to_the_end: false,
             work,
         }
@@ -129,6 +131,10 @@ impl<'o> PageInChunks<'o> {
         self.work.spent_on_unpacking()
     }
 
+    pub const fn most_bytes_of_the_scripts_as_they_stand(&self) -> u64 {
+        self.most_bytes_of_the_scripts_as_they_stand
+    }
+
     pub fn left_to_read(&self) -> u64 {
         self.page.length().saturating_sub(self.next_chunk_at)
     }
@@ -153,6 +159,7 @@ impl<'o> PageInChunks<'o> {
                 && let Some(written) = self.being_written.pop_front()
             {
                 self.waiting_scripts_hold = self.waiting_scripts_hold.saturating_sub(written.held);
+                self.count_as_it_stood(written.rewritten, written.writer.bytes_written());
             }
             return Ok(true);
         }
@@ -272,7 +279,10 @@ impl<'o> PageInChunks<'o> {
         if let Some(open) = self.open_script.take() {
             match open.script.finish() {
                 ScriptEnd::Finished(finished) => self.write_the_script(finished),
-                ScriptEnd::LeftOutForItsMemory => self.a_script_was_left_out_for_its_memory = true,
+                ScriptEnd::LeftOutForItsMemory(rewritten) => {
+                    self.a_script_was_left_out_for_its_memory = true;
+                    self.count_as_it_stood(rewritten, 0);
+                }
             }
         }
     }
@@ -284,7 +294,18 @@ impl<'o> PageInChunks<'o> {
         if must_wait || finished.writer.write_a_piece(&mut self.scripts) == Written::InPart {
             self.waiting_scripts_hold = self.waiting_scripts_hold.saturating_add(finished.held);
             self.being_written.push_back(finished);
+        } else {
+            self.count_as_it_stood(finished.rewritten, finished.writer.bytes_written());
         }
+    }
+
+    fn count_as_it_stood(&mut self, rewritten: Option<Rewritten>, written: u64) {
+        let as_it_stood = rewritten.map_or(written, |rewritten| {
+            rewritten.most_bytes_as_it_stood(written)
+        });
+        self.most_bytes_of_the_scripts_as_they_stand = self
+            .most_bytes_of_the_scripts_as_they_stand
+            .saturating_add(as_it_stood);
     }
 
     const fn within_what_the_waiting_scripts_leave(&self, bounds: ScriptBounds) -> ScriptBounds {
