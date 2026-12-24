@@ -48,7 +48,7 @@ impl HighBitsFirst {
 
 #[must_use]
 pub fn bzip2_file(contents: &[u8]) -> Vec<u8> {
-    bzip2_file_listing_codes_longer_by(contents, 0)
+    bzip2_file_in_blocks_of(contents, LARGEST_RUN_LENGTH_CODED_BLOCK)
 }
 
 #[must_use]
@@ -66,6 +66,16 @@ pub fn bzip2_file_of_coded_runs(coded: &[u8], contents: &[u8]) -> Vec<u8> {
 
 #[must_use]
 pub fn bzip2_file_listing_codes_longer_by(contents: &[u8], spare_bits: u32) -> Vec<u8> {
+    bzip2_file_written(contents, LARGEST_RUN_LENGTH_CODED_BLOCK, spare_bits)
+}
+
+#[must_use]
+pub fn bzip2_file_in_blocks_of(contents: &[u8], largest_coded_block: usize) -> Vec<u8> {
+    let largest_coded_block = largest_coded_block.clamp(1, LARGEST_RUN_LENGTH_CODED_BLOCK);
+    bzip2_file_written(contents, largest_coded_block, 0)
+}
+
+fn bzip2_file_written(contents: &[u8], largest_coded_block: usize, spare_bits: u32) -> Vec<u8> {
     let mut out = HighBitsFirst::default();
     for byte in STREAM_MAGIC {
         out.bits(u64::from(*byte), 8);
@@ -73,7 +83,7 @@ pub fn bzip2_file_listing_codes_longer_by(contents: &[u8], spare_bits: u32) -> V
     let mut combined_crc = 0u32;
     let mut rest = contents;
     while !rest.is_empty() {
-        let (taken, run_length_coded) = run_length_coded_block(rest);
+        let (taken, run_length_coded) = run_length_coded_block(rest, largest_coded_block);
         let (block, after) = rest.split_at(taken.min(rest.len()));
         let crc = block_crc(block);
         combined_crc = combined_crc.rotate_left(1) ^ crc;
@@ -85,11 +95,11 @@ pub fn bzip2_file_listing_codes_longer_by(contents: &[u8], spare_bits: u32) -> V
     out.finish()
 }
 
-fn run_length_coded_block(contents: &[u8]) -> (usize, Vec<u8>) {
+fn run_length_coded_block(contents: &[u8], largest_coded_block: usize) -> (usize, Vec<u8>) {
     let mut coded = Vec::new();
     let mut taken = 0usize;
     while let Some(byte) = contents.get(taken).copied() {
-        if coded.len() >= LARGEST_RUN_LENGTH_CODED_BLOCK {
+        if coded.len() >= largest_coded_block {
             break;
         }
         let run = contents

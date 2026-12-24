@@ -84,11 +84,9 @@ enum RowEnd {
 }
 
 impl BaselineFrame {
-    pub(crate) fn of(object: &[u8]) -> Option<Self> {
-        let (mut state, entropy_start) =
-            DecoderState::through_the_first_scan_header(object).ok()?;
+    pub(crate) fn of(mut state: DecoderState, entropy_start: usize) -> Option<Self> {
         let count = state.components.len();
-        if state.progressive || state.motion_jpeg || usize::from(state.scan.components) != count {
+        if state.motion_jpeg || !state.every_component_is_in_the_first_scan() {
             return None;
         }
         state.colours = resolved_colours(state.colours, count)?;

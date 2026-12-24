@@ -1,5 +1,6 @@
 use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts};
 
+use crate::container_entries::container_tests_held_bytes;
 use crate::pattern_scan::{
     ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
     HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
@@ -32,6 +33,10 @@ impl std::fmt::Display for MatchingStateUnreadable {
 impl std::error::Error for MatchingStateUnreadable {}
 
 pub fn largest_matching_state_bytes(image: &Image<'_>) -> Result<u64, MatchingStateUnreadable> {
+    Ok(largest_of_any_kind(image)?.saturating_add(container_tests_of(image)?))
+}
+
+fn largest_of_any_kind(image: &Image<'_>) -> Result<u64, MatchingStateUnreadable> {
     let Some(kinds) = image
         .object_kinds()
         .map_err(MatchingStateUnreadable::Image)?
@@ -50,6 +55,16 @@ pub fn largest_matching_state_bytes(image: &Image<'_>) -> Result<u64, MatchingSt
         largest = largest.max(matching_state_of(description.matching_counts()));
     }
     Ok(largest)
+}
+
+fn container_tests_of(image: &Image<'_>) -> Result<u64, MatchingStateUnreadable> {
+    let signatures = image
+        .container_signatures()
+        .map_err(MatchingStateUnreadable::Image)?
+        .map_or(0, |signatures| signatures.count());
+    Ok(container_tests_held_bytes(
+        u64::try_from(signatures).unwrap_or(u64::MAX),
+    ))
 }
 
 fn matching_state_of(counts: MatchingCounts) -> u64 {
