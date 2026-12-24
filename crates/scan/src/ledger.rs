@@ -11,6 +11,7 @@ pub(crate) struct Ledger {
     limits: Limits,
     counts: Rc<Counts>,
     work: WorkMeter,
+    program_work: WorkMeter,
     stop: Option<ScanStop>,
     charged: ChargedWork,
 }
@@ -76,6 +77,7 @@ impl Ledger {
             limits: *limits,
             counts: Rc::new(Counts::default()),
             work: work_meter_for(limits.longest_scan, stop),
+            program_work: work_meter_for(limits.longest_program_time, stop),
             stop: stop.cloned(),
             charged: ChargedWork::TheScans,
         }
@@ -92,6 +94,7 @@ impl Ledger {
             },
             counts: Rc::new(Counts::default()),
             work,
+            program_work: self.program_work.clone(),
             stop: self.stop.clone(),
             charged: ChargedWork::TheScans,
         }
@@ -143,10 +146,12 @@ impl Ledger {
             limits: self.limits,
             counts: Rc::clone(&self.counts),
             work: self.work.clone(),
+            program_work: self.program_work.clone(),
             stop: self.stop.clone(),
             charged: self.charged,
         };
         self.counts = Rc::new(self.counts.copied());
+        self.program_work = trust_work.clone();
         self.work = trust_work;
         self.charged = ChargedWork::SignatureTrusts { ended: false };
         the_scans
@@ -170,12 +175,16 @@ impl Ledger {
         self.work.ran_out()
     }
 
-    pub(crate) fn work_left(&self) -> Option<u64> {
-        self.work.left()
+    pub(crate) fn program_work(&self) -> WorkMeter {
+        self.program_work.clone()
     }
 
     pub(crate) fn work_spent(&self) -> u64 {
         self.work.spent()
+    }
+
+    pub(crate) fn program_work_spent(&self) -> u64 {
+        self.program_work.spent()
     }
 
     pub(crate) const fn most_files(&self) -> Option<u64> {

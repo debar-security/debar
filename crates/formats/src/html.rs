@@ -32,12 +32,12 @@ use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::accounts::AccountsForItself;
 use crate::byte_store::{Production, StoreError, write_within};
-use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
-use crate::facts::{Fact, Unsupported};
+use crate::context::{CharacterReferences, ModuleContext, PageScripts, PartOutcome, ViewSizeBound};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::Ready;
-use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
+use crate::html::page_chunks::{PageInChunks, PageReading, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
@@ -306,7 +306,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 {
                     return Ok(ended.record());
                 }
-                *self = data_uris_next(page, data_uris);
+                let references = context.content_switches().character_references;
+                *self = data_uris_next(page, data_uris, references);
                 Ok(Some(view_part(kept, ObjectKind::Text)))
             }
             PageViews::DataUrisNext(page, data_uris, None) => {
@@ -368,9 +369,16 @@ impl<'o> PageViews<'o> {
         if let Some(ended) = ended_by_the_last_view(context, content_left) {
             return Ok(ended.record());
         }
+        let references = context.content_switches().character_references;
+        if scripts.length() > 0 && context.content_switches().page_scripts == PageScripts::LeftOut {
+            *self = data_uris_next(page, data_uris, references);
+            return Ok(Some(ModuleOutput::SwitchedOff(
+                LeftByASwitch::WebPageScripts,
+            )));
+        }
         let scripts = match scripts {
             Scripts::Whole(scripts) if scripts.length == 0 => {
-                *self = data_uris_next(page, data_uris);
+                *self = data_uris_next(page, data_uris, references);
                 return self.next(context);
             }
             Scripts::Whole(scripts) => scripts,
@@ -383,7 +391,7 @@ impl<'o> PageViews<'o> {
                 *self = match data_uris {
                     DataUrisFound::Some => {
                         left.keep_while_the_data_files_are_scanned(context)?;
-                        let files = Box::new(DataUrisOfAPage::new(page.clone()));
+                        let files = Box::new(DataUrisOfAPage::new(page.clone(), references));
                         PageViews::DataUrisNext(page, files, Some(left))
                     }
                     DataUrisFound::None => PageViews::ScriptsLeftNext(page, left),
@@ -436,17 +444,22 @@ fn ended_by_the_last_view(context: &ModuleContext, content_left: bool) -> Option
             | PartOutcome::Refused(_)
             | PartOutcome::Queued
             | PartOutcome::FailedOnItsOwn
-            | PartOutcome::StoppedByWhatIsSetAside,
+            | PartOutcome::StoppedByWhatIsSetAside
+            | PartOutcome::StoppedByAProgram,
         )
         | None => Some(EndedByAView::WithNothingToName),
     }
 }
 
-fn data_uris_next(page: Object<'_>, data_uris: DataUrisFound) -> PageViews<'_> {
+fn data_uris_next(
+    page: Object<'_>,
+    data_uris: DataUrisFound,
+    references: CharacterReferences,
+) -> PageViews<'_> {
     match data_uris {
         DataUrisFound::None => PageViews::Finished,
         DataUrisFound::Some => {
-            let files = Box::new(DataUrisOfAPage::new(page.clone()));
+            let files = Box::new(DataUrisOfAPage::new(page.clone(), references));
             PageViews::DataUrisNext(page, files, None)
         }
     }
@@ -486,9 +499,12 @@ fn kept_first_view(
         Normalising::First {
             hold_without_tags: without_tags_bound == WithoutTags::Matched,
         },
-        ScriptsOfThePage::Normalised {
-            bounds: context.script_bounds(),
-            unpacking,
+        PageReading {
+            references: context.content_switches().character_references,
+            scripts: ScriptsOfThePage::Normalised {
+                bounds: context.script_bounds(),
+                unpacking,
+            },
         },
         production.as_mut(),
         context.most_written_before_admission(),
@@ -697,9 +713,12 @@ fn scripts_unpacked_again_within(
         page,
         View::Scripts,
         Normalising::Again,
-        ScriptsOfThePage::Normalised {
-            bounds: context.script_bounds(),
-            unpacking,
+        PageReading {
+            references: context.content_switches().character_references,
+            scripts: ScriptsOfThePage::Normalised {
+                bounds: context.script_bounds(),
+                unpacking,
+            },
         },
         production.as_mut(),
         most_written,
@@ -728,12 +747,15 @@ fn kept_later_view(
                 page,
                 view,
                 Normalising::Again,
-                match view {
-                    View::Scripts => ScriptsOfThePage::Normalised {
-                        bounds: context.script_bounds(),
-                        unpacking: UnpackingBound::NONE,
+                PageReading {
+                    references: context.content_switches().character_references,
+                    scripts: match view {
+                        View::Scripts => ScriptsOfThePage::Normalised {
+                            bounds: context.script_bounds(),
+                            unpacking: UnpackingBound::NONE,
+                        },
+                        View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
                     },
-                    View::WithoutComments | View::WithoutTags => ScriptsOfThePage::PassedOver,
                 },
                 production.as_mut(),
                 most_written,
@@ -843,7 +865,7 @@ fn produce_a_view(
     page: &Object<'_>,
     view: View,
     normalising: Normalising,
-    scripts_of_the_page: ScriptsOfThePage,
+    reading: PageReading,
     production: &mut dyn Production,
     most_written: u64,
     charge: &dyn Fn(Growth) -> Option<ChargedRoom>,
@@ -852,7 +874,7 @@ fn produce_a_view(
         Normalising::First { .. } => Reread::No,
         Normalising::Again => Reread::Yes,
     };
-    let mut chunks = PageInChunks::new(page.clone(), scripts_of_the_page);
+    let mut chunks = PageInChunks::new(page.clone(), reading);
     let mut style = StyleDataWatch::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
         Normalising::First { hold_without_tags } if later != view => {
@@ -954,18 +976,25 @@ mod tests {
         page
     }
 
-    fn every_script() -> ScriptsOfThePage {
+    fn reading(scripts: ScriptsOfThePage) -> PageReading {
+        PageReading {
+            references: CharacterReferences::NamedAndNumeric,
+            scripts,
+        }
+    }
+
+    fn every_script() -> PageReading {
         unpacked_within(u64::MAX)
     }
 
-    fn unpacked_within(instructions: u64) -> ScriptsOfThePage {
-        ScriptsOfThePage::Normalised {
+    fn unpacked_within(instructions: u64) -> PageReading {
+        reading(ScriptsOfThePage::Normalised {
             bounds: ScriptBounds::default(),
             unpacking: UnpackingBound {
                 instructions,
                 to_match_a_byte_it_adds: 0,
             },
-        }
+        })
     }
 
     fn in_chunks(page: Object<'_>) -> PageInChunks<'_> {
@@ -991,7 +1020,7 @@ mod tests {
     ) -> (Vec<u8>, ProducedView) {
         let scripts = match (normalising, view) {
             (Normalising::Again, View::WithoutComments | View::WithoutTags) => {
-                ScriptsOfThePage::PassedOver
+                reading(ScriptsOfThePage::PassedOver)
             }
             (Normalising::First { .. }, _) | (Normalising::Again, View::Scripts) => every_script(),
         };
@@ -1249,13 +1278,13 @@ Content-transfer-encoding: base64\n\nQUJD"
             let page = format!("<html>{}", script.repeat(scripts)).into_bytes();
             let mut chunks = PageInChunks::new(
                 Object::held(page, WorkMeter::unlimited()),
-                ScriptsOfThePage::Normalised {
+                reading(ScriptsOfThePage::Normalised {
                     bounds: ScriptBounds {
                         decoding_allowance: None,
                         most_held: Some(MOST_HELD),
                     },
                     unpacking: UnpackingBound::NONE,
-                },
+                }),
             );
             while chunks.normalise_a_chunk(Reread::No).unwrap() {
                 chunks.output(View::Scripts).let_go_of(Ready::Every);
@@ -1376,13 +1405,13 @@ Content-transfer-encoding: base64\n\nQUJD"
                     &page,
                     View::Scripts,
                     Normalising::Again,
-                    ScriptsOfThePage::Normalised {
+                    reading(ScriptsOfThePage::Normalised {
                         bounds: ScriptBounds::default(),
                         unpacking: UnpackingBound {
                             instructions: instructions_allowed,
                             to_match_a_byte_it_adds: TO_MATCH_A_BYTE,
                         },
-                    },
+                    }),
                     &mut production,
                     u64::MAX,
                     &no_room,
@@ -1471,13 +1500,13 @@ Content-transfer-encoding: base64\n\nQUJD"
             &Object::held(page, work.clone()),
             View::Scripts,
             Normalising::Again,
-            ScriptsOfThePage::Normalised {
+            reading(ScriptsOfThePage::Normalised {
                 bounds: ScriptBounds::default(),
                 unpacking: UnpackingBound {
                     instructions: instructions_allowed,
                     to_match_a_byte_it_adds,
                 },
-            },
+            }),
             &mut ProducedInMemory::default(),
             u64::MAX,
             &no_room,
@@ -1626,13 +1655,13 @@ Content-transfer-encoding: base64\n\nQUJD"
             &Object::held(page, WorkMeter::unlimited()),
             View::Scripts,
             Normalising::Again,
-            ScriptsOfThePage::Normalised {
+            reading(ScriptsOfThePage::Normalised {
                 bounds: ScriptBounds {
                     most_held: Some(MOST_HELD),
                     ..ScriptBounds::default()
                 },
                 unpacking: UnpackingBound::NONE,
-            },
+            }),
             &mut ProducedInMemory::default(),
             u64::MAX,
             &no_room,
@@ -1842,7 +1871,7 @@ Content-transfer-encoding: base64\n\nQUJD"
             &page,
             View::WithoutTags,
             Normalising::Again,
-            ScriptsOfThePage::PassedOver,
+            PageReading::passing_over_scripts(CharacterReferences::NamedAndNumeric),
             &mut production,
             u64::MAX,
             &no_room,

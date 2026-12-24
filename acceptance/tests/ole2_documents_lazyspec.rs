@@ -19,8 +19,9 @@ use acceptance::produced_bytes::{
 use acceptance::rtf_document::{package, package_declaring};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::vba_project::{
-    Module, US_ASCII, WINDOWS_1252, compressed, dir_stream, dir_stream_in_codepage,
-    dir_stream_naming_one_stream_at, dir_stream_naming_streams_at, minimal_vba_project_stream,
+    Module, NameInACodepage, US_ASCII, WINDOWS_1252, compressed, dir_stream,
+    dir_stream_in_codepage, dir_stream_naming_a_module_in, dir_stream_naming_one_stream_at,
+    dir_stream_naming_streams_at, dir_stream_naming_streams_in, minimal_vba_project_stream,
 };
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -899,6 +900,335 @@ fn stream_named_at_many_offsets() -> Vec<u8> {
     )])
 }
 
+const RECORD_OF_THE_SECOND_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module2";
+const RECORD_OF_THE_FIRST_MODULES_NAME: &[u8] = b"\x19\0\x07\0\0\0Module1";
+const RECORD_OF_TWO_MODULES: &[u8] = b"\x0f\0\x02\0\0\0\x02\0";
+const TERMINATOR_RECORD: &[u8] = b"\x10\0\0\0\0\0";
+
+fn project_of_two_modules(directory: &[u8], streams: Vec<Node>) -> Vec<u8> {
+    let mut children = vec![
+        Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+        Node::stream("dir", &compressed(directory)),
+    ];
+    children.extend(streams);
+    ole2_document(&[Node::storage("VBA", children)])
+}
+
+const HARMLESS_SOURCE: &[u8] = b"Sub Other()\r\nEnd Sub\r\n";
+
+struct NotWhole {
+    case: &'static str,
+    document: Vec<u8>,
+    holds_the_first_module: bool,
+}
+
+fn not_whole(case: &'static str, document: Vec<u8>) -> NotWhole {
+    NotWhole {
+        case,
+        document,
+        holds_the_first_module: true,
+    }
+}
+
+fn place_of(record: &[u8], directory: &[u8]) -> usize {
+    directory
+        .windows(record.len())
+        .position(|window| window == record)
+        .unwrap()
+}
+
+fn ended_before(record: &[u8], directory: &[u8]) -> Vec<u8> {
+    [&directory[..place_of(record, directory)], TERMINATOR_RECORD].concat()
+}
+
+fn declaring_one_module(directory: &[u8]) -> Vec<u8> {
+    let mut lowered = directory.to_vec();
+    let count = place_of(RECORD_OF_TWO_MODULES, directory) + RECORD_OF_TWO_MODULES.len() - 2;
+    lowered[count] = 1;
+    lowered
+}
+
+fn projects_whose_directory_loses_a_module(first_source: &[u8]) -> [NotWhole; 6] {
+    let whole = dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]);
+    let mut second_unrecognised = whole.clone();
+    second_unrecognised[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)] = 0x18;
+    let with = |directory: &[u8]| {
+        project_of_two_modules(
+            directory,
+            vec![
+                Node::stream("Module1", &compressed(first_source)),
+                Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+            ],
+        )
+    };
+    [
+        not_whole(
+            "a module record of another kind",
+            with(&second_unrecognised),
+        ),
+        not_whole(
+            "a list of modules that ends early",
+            with(&ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)),
+        ),
+        not_whole(
+            "a module record of another kind in a project declaring one module fewer",
+            with(&declaring_one_module(&second_unrecognised)),
+        ),
+        not_whole(
+            "a module after the list's end in a project declaring one module fewer",
+            with(&declaring_one_module(
+                &[
+                    &ended_before(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)[..],
+                    &whole[place_of(RECORD_OF_THE_SECOND_MODULES_NAME, &whole)..],
+                ]
+                .concat(),
+            )),
+        ),
+        not_whole(
+            "a list of modules with no end",
+            with(&whole[..whole.len() - TERMINATOR_RECORD.len()]),
+        ),
+        NotWhole {
+            holds_the_first_module: false,
+            ..not_whole(
+                "a list of modules that ends before the first",
+                with(&ended_before(RECORD_OF_THE_FIRST_MODULES_NAME, &whole)),
+            )
+        },
+    ]
+}
+
+fn projects_whose_second_source_is_not_read(first_source: &[u8]) -> [NotWhole; 9] {
+    let mut not_decompressing = packed(
+        &(0..8)
+            .map(|_| Item::CopyOfThePrevious(3))
+            .collect::<Vec<_>>(),
+    );
+    not_decompressing.push(0x01);
+    let copying_from_before_its_beginning = packed(&[
+        Item::Literal(b'a'),
+        Item::CopyFromBack {
+            length: 3,
+            distance: 9,
+        },
+    ]);
+    let with = |second_offset: u32, second_streams: &[&[u8]]| {
+        let mut streams = vec![Node::stream("Module1", &compressed(first_source))];
+        streams.extend(
+            second_streams
+                .iter()
+                .map(|stream| Node::stream("Module2", stream)),
+        );
+        project_of_two_modules(
+            &dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", second_offset)]),
+            streams,
+        )
+    };
+    let harmless = compressed(HARMLESS_SOURCE);
+    let its_end = u32::try_from(harmless.len()).unwrap();
+    [
+        not_whole("a source at its stream's end", with(its_end, &[&harmless])),
+        not_whole(
+            "a source one byte before its stream's end",
+            with(its_end - 1, &[&harmless]),
+        ),
+        not_whole(
+            "a source three bytes before its stream's end",
+            with(its_end - 3, &[&harmless]),
+        ),
+        not_whole("a stream of one byte", with(0, &[&harmless[..1]])),
+        not_whole(
+            "a source cut short between two tokens",
+            with(0, &[&harmless[..harmless.len() - 4]]),
+        ),
+        not_whole("a source past its stream's end", with(9_999, &[&harmless])),
+        not_whole(
+            "a source copying from before its beginning",
+            with(0, &[&copying_from_before_its_beginning]),
+        ),
+        not_whole(
+            "a stream that does not decompress before one that does",
+            with(0, &[&not_decompressing, &harmless]),
+        ),
+        not_whole(
+            "a stream that does not decompress after one that does",
+            with(0, &[&harmless, &not_decompressing]),
+        ),
+    ]
+}
+
+#[test]
+fn a_vba_project_that_is_not_read_whole_names_what_is_missing() {
+    const REQUIREMENT: &str = "A VBA Project That Is Not Read Whole Names What Is Missing";
+    let (directory, compiled) =
+        databases_with("ole2-vba-not-whole", &[("module.ndb", MODULE_PATTERNS)]);
+    let verdict_and_limits = |document: &[u8]| {
+        let input = directory.join("project");
+        write_file(&input, document).unwrap();
+        let record = native_scan(&compiled.image, &input, &[]);
+        let mut limits: Vec<String> = limits_named(&record["findings"])
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        limits.dedup();
+        (record["verdict"].as_str().unwrap().to_owned(), limits)
+    };
+    let detected_in_a_report =
+        |document: &[u8]| detections(&objects(&directory, &compiled.image, document, &[])[0]);
+    let not_whole = |first_source: &[u8]| {
+        projects_whose_directory_loses_a_module(first_source)
+            .into_iter()
+            .chain(projects_whose_second_source_is_not_read(first_source))
+    };
+
+    let whole = project_of_two_modules(
+        &dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]),
+        vec![
+            Node::stream("Module1", &compressed(HARMLESS_SOURCE)),
+            Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+        ],
+    );
+    assert_eq!(
+        verdict_and_limits(&whole),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}: a whole project"
+    );
+    let padded = project_of_two_modules(
+        &[
+            dir_stream_naming_streams_at(&[("Module1", 0), ("Module2", 0)]),
+            vec![0; 4],
+        ]
+        .concat(),
+        vec![
+            Node::stream("Module1", &compressed(HARMLESS_SOURCE)),
+            Node::stream("Module2", &compressed(HARMLESS_SOURCE)),
+        ],
+    );
+    assert_eq!(
+        verdict_and_limits(&padded),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}: a whole project with padding after its closing record"
+    );
+    for NotWhole { case, document, .. } in not_whole(HARMLESS_SOURCE) {
+        assert_eq!(
+            verdict_and_limits(&document),
+            (
+                "incomplete".to_owned(),
+                vec!["damaged-structure".to_owned()]
+            ),
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(
+            detected_in_a_report(&document).is_empty(),
+            "{REQUIREMENT}: {case} in a comparison report"
+        );
+    }
+    for project in not_whole(HELLO_SOURCE) {
+        assert_eq!(
+            detected_in_a_report(&project.document).contains(&HELLO.to_owned()),
+            project.holds_the_first_module,
+            "{REQUIREMENT}: the first module's source beside {}",
+            project.case
+        );
+    }
+}
+
+const EBCDIC: u16 = 37;
+const WINDOWS_CONVERTED: usize = 2_048;
+const MODULES_OF_ONE_STREAM: usize = 1_000;
+
+fn a_stream_of_windows_named_at(codepage: u16, windows: usize, modules: usize) -> Vec<u8> {
+    let mut items = Vec::new();
+    for window in 0..windows {
+        if window > 0 {
+            items.push(Item::NextWindow);
+        }
+        letters_window(&mut items);
+    }
+    items.push(Item::NextWindow);
+    items.push(Item::Literal(b'\n'));
+    let stream = packed(&items);
+    let bytes_of_a_window = (stream.len() - 5) / windows;
+    let named: Vec<(&str, u32)> = (0..modules)
+        .map(|module| {
+            (
+                "Module1",
+                u32::try_from(module * bytes_of_a_window).unwrap(),
+            )
+        })
+        .collect();
+    project_of_two_modules(
+        &dir_stream_naming_streams_in(codepage, &named),
+        vec![Node::stream("Module1", &stream)],
+    )
+}
+
+fn looking_for_a_source_is_charged_for_each_place_it_is_looked_for(
+    requirement: &str,
+    image: &Path,
+) {
+    const MODULES: u32 = 100;
+    const UNITS_FOR_A_PLACE: u64 = 270;
+    let directory = scratch_directory("ole2-vba-places-charged").unwrap();
+    let source = compressed(HARMLESS_SOURCE);
+    let units_with_sources_at = |place: &dyn Fn(u32) -> u32| {
+        let named: Vec<(&str, u32)> = (0..MODULES)
+            .map(|module| ("Module1", 10_000 + place(module)))
+            .collect();
+        let input = directory.join("project");
+        write_file(
+            &input,
+            &project_of_two_modules(
+                &dir_stream_naming_streams_at(&named),
+                vec![Node::stream("Module1", &source)],
+            ),
+        )
+        .unwrap();
+        work_units_to_scan(image, &input)
+    };
+    let one_place = units_with_sources_at(&|_| 0);
+    let a_place_each = units_with_sources_at(&|module| module);
+    let least = u64::from(MODULES - 1) * UNITS_FOR_A_PLACE;
+    assert!(
+        a_place_each >= one_place + least,
+        "{requirement}: {MODULES} modules whose sources lie at {MODULES} places take {a_place_each} units, at one place {one_place}, and {least} are due for the places"
+    );
+}
+
+fn writing_a_source_out_is_charged_for_converting_and_for_normalising_it(
+    requirement: &str,
+    names_found: impl Fn(&[u8], &[&str]) -> Vec<String>,
+) {
+    for (codepage, milliseconds, what) in [
+        (
+            US_ASCII,
+            "240",
+            "normalised, after a conversion that costs little",
+        ),
+        (
+            EBCDIC,
+            "2400",
+            "converted once to check it and once to write it",
+        ),
+    ] {
+        let found = names_found(
+            &a_stream_of_windows_named_at(codepage, WINDOWS_CONVERTED, 1),
+            &[
+                "--max-scan-time",
+                milliseconds,
+                "--max-file-size",
+                "1048576",
+                "--alert-exceeds-max",
+            ],
+        );
+        assert_eq!(
+            found,
+            [MAX_SCAN_TIME],
+            "{requirement}: {WINDOWS_CONVERTED} windows {what} pass the scan work limit before the file size limit refuses their text"
+        );
+    }
+}
+
 #[test]
 fn decompressing_a_vba_project_counts_against_the_scan_work_limit() {
     const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Work Limit";
@@ -934,6 +1264,41 @@ fn decompressing_a_vba_project_counts_against_the_scan_work_limit() {
         [MAX_SCAN_TIME],
         "{REQUIREMENT}: {DAMAGED_STREAMS} streams of {DAMAGED_STREAM_COPIES} copies ending in a copy with no token, each named at every group"
     );
+    let within_a_second = |document: &[u8]| {
+        !matched(
+            document,
+            &[
+                "--max-scan-time",
+                "1000",
+                "--max-scan-size",
+                "1048576",
+                "--alert-exceeds-max",
+            ],
+        )
+        .contains(&MAX_SCAN_TIME.to_owned())
+    };
+    assert!(
+        within_a_second(&a_stream_of_windows_named_at(
+            WINDOWS_1252,
+            WINDOWS_CONVERTED,
+            1
+        )),
+        "{REQUIREMENT}: {WINDOWS_CONVERTED} windows of ASCII"
+    );
+    assert!(
+        within_a_second(&a_stream_of_windows_named_at(
+            WINDOWS_1252,
+            WINDOWS_CONVERTED,
+            MODULES_OF_ONE_STREAM
+        )),
+        "{REQUIREMENT}: a stream {MODULES_OF_ONE_STREAM} modules name, checked once"
+    );
+    assert!(
+        !within_a_second(&a_stream_of_windows_named_at(EBCDIC, WINDOWS_CONVERTED, 1)),
+        "{REQUIREMENT}: {WINDOWS_CONVERTED} windows converted a character at a time"
+    );
+    writing_a_source_out_is_charged_for_converting_and_for_normalising_it(REQUIREMENT, matched);
+    looking_for_a_source_is_charged_for_each_place_it_is_looked_for(REQUIREMENT, &compiled.image);
     let records = dir_stream(
         "VBAProject",
         &[Module {
@@ -2044,8 +2409,14 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
         .collect();
     let numbers = numbers.join(" ");
     let whole = zlib(&[MEMBER_BODY, numbers.as_bytes()].concat());
-    let mut damaged_at_its_end = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
-    *damaged_at_its_end.last_mut().unwrap() ^= 1;
+    let mut failing_only_its_check = zlib(&[numbers.as_bytes(), MEMBER_BODY].concat());
+    *failing_only_its_check.last_mut().unwrap() ^= 1;
+    let mut flushing = ZlibEncoder::new(Vec::new(), Compression::default());
+    flushing
+        .write_all(&[numbers.as_bytes(), MEMBER_BODY].concat())
+        .unwrap();
+    flushing.flush().unwrap();
+    let damaged_at_its_end = [flushing.get_ref().as_slice(), &[0x07]].concat();
     let cut_part_way = &whole[..whole.len() / 2];
     let mut damaged_at_its_start = whole.clone();
     damaged_at_its_start[2] = 0x07;
@@ -2061,6 +2432,12 @@ fn assert_damage_in_a_compressed_stream_is_named(requirement: &str) {
             "detected",
             ["Test.Member.UNOFFICIAL"].as_slice(),
             [].as_slice(),
+        ),
+        (
+            &failing_only_its_check,
+            "detected",
+            &["Test.Member.UNOFFICIAL"],
+            std::slice::from_ref(&damage),
         ),
         (
             cut_part_way,
@@ -3751,5 +4128,353 @@ fn a_cut_stream_of_an_excel_workbook_with_pictures_is_named() {
             "extra-not-scanned".to_owned(),
             "damaged-structure".to_owned()
         )]
+    );
+}
+
+struct InALanguage {
+    language: &'static str,
+    codepage: u16,
+    module: (&'static [u8], &'static str),
+    greeting: (&'static [u8], &'static str),
+}
+
+const LANGUAGES: [InALanguage; 19] = [
+    InALanguage {
+        language: "Japanese",
+        codepage: 932,
+        module: (
+            b"\x95W\x8f\x80\x83\x82\x83W\x83\x85\x81[\x83\x8b",
+            "標準モジュール",
+        ),
+        greeting: (
+            b"\x82\xb1\x82\xf1\x82\xc9\x82\xbf\x82\xcd\x90\xa2\x8aE",
+            "こんにちは世界",
+        ),
+    },
+    InALanguage {
+        language: "simplified Chinese",
+        codepage: 936,
+        module: (b"\xc4\xa3\xbf\xe9", "模块"),
+        greeting: (b"\xc4\xe3\xba\xc3\xca\xc0\xbd\xe7", "你好世界"),
+    },
+    InALanguage {
+        language: "traditional Chinese",
+        codepage: 950,
+        module: (b"\xbc\xd2\xb2\xd5", "模組"),
+        greeting: (b"\xb1z\xa6n\xa5@\xac\xc9", "您好世界"),
+    },
+    InALanguage {
+        language: "Korean",
+        codepage: 949,
+        module: (b"\xb8\xf0\xb5\xe2", "모듈"),
+        greeting: (
+            b"\xbe\xc8\xb3\xe7\xc7\xcf\xbc\xbc\xbf\xe4 \xbc\xbc\xb0\xe8",
+            "안녕하세요 세계",
+        ),
+    },
+    InALanguage {
+        language: "Korean of combined letters",
+        codepage: 1361,
+        module: (b"\xa1\xa1\x97I", "모듈"),
+        greeting: (b"\xb4e\x91w\xd0a\xadA\xb6a", "안녕하세요"),
+    },
+    InALanguage {
+        language: "Russian",
+        codepage: 1251,
+        module: (b"\xcc\xee\xe4\xf3\xeb\xfc", "Модуль"),
+        greeting: (b"\xcf\xf0\xe8\xe2\xe5\xf2 \xec\xe8\xf0", "Привет мир"),
+    },
+    InALanguage {
+        language: "Greek",
+        codepage: 1253,
+        module: (
+            b"\xcb\xe5\xe9\xf4\xef\xf5\xf1\xe3\xe9\xea\xde",
+            "Λειτουργική",
+        ),
+        greeting: (
+            b"\xc3\xe5\xe9\xdc \xf3\xef\xf5 \xea\xfc\xf3\xec\xe5",
+            "Γειά σου κόσμε",
+        ),
+    },
+    InALanguage {
+        language: "Polish",
+        codepage: 1250,
+        module: (b"Modu\xb3", "Moduł"),
+        greeting: (
+            b"Za\xbf\xf3\xb3\xe6 g\xea\x9cl\xb9 ja\x9f\xf1",
+            "Zażółć gęślą jaźń",
+        ),
+    },
+    InALanguage {
+        language: "Turkish",
+        codepage: 1254,
+        module: (b"Mod\xfcl", "Modül"),
+        greeting: (b"G\xfcnayd\xfdn d\xfcnya", "Günaydın dünya"),
+    },
+    InALanguage {
+        language: "Hebrew",
+        codepage: 1255,
+        module: (b"\xee\xe5\xe3\xe5\xec", "מודול"),
+        greeting: (b"\xf9\xec\xe5\xed \xf2\xe5\xec\xed", "שלום עולם"),
+    },
+    InALanguage {
+        language: "Arabic",
+        codepage: 1256,
+        module: (b"\xe6\xcd\xcf\xc9", "وحدة"),
+        greeting: (
+            b"\xe3\xd1\xcd\xc8\xc7 \xc8\xc7\xe1\xda\xc7\xe1\xe3",
+            "مرحبا بالعالم",
+        ),
+    },
+    InALanguage {
+        language: "Lithuanian",
+        codepage: 1257,
+        module: (b"Modulis_\xeb", "Modulis_ė"),
+        greeting: (b"Labas pasauli \xe0\xe8\xe6", "Labas pasauli ąčę"),
+    },
+    InALanguage {
+        language: "Vietnamese",
+        codepage: 1258,
+        module: (b"M\xf4_\xf0un", "Mô_đun"),
+        greeting: (b"Ch\xe0o th\xea\xec gi\xf5\xeci", "Chào thế giới"),
+    },
+    InALanguage {
+        language: "Thai",
+        codepage: 874,
+        module: (b"\xe2\xc1\xb4\xd9\xc5", "โมดูล"),
+        greeting: (
+            b"\xca\xc7\xd1\xca\xb4\xd5\xaa\xd2\xc7\xe2\xc5\xa1",
+            "สวัสดีชาวโลก",
+        ),
+    },
+    InALanguage {
+        language: "Western",
+        codepage: 10000,
+        module: (b"Mod\x8fle", "Modèle"),
+        greeting: (b"O\x9d \x90tes-vous", "Où êtes-vous"),
+    },
+    InALanguage {
+        language: "Japanese by escapes",
+        codepage: 50220,
+        module: (b"\x1b$BI8=`\x1b(B1", "\u{6a19}\u{6e96}1"),
+        greeting: (
+            b"\x1b$B$3$s$K$A$O\x1b(B",
+            "\u{3053}\u{3093}\u{306b}\u{3061}\u{306f}",
+        ),
+    },
+    InALanguage {
+        language: "Japanese and Korean by escapes",
+        codepage: 50221,
+        module: (b"\x1b$(C8p5b\x1b(B", "\u{baa8}\u{b4c8}"),
+        greeting: (b"\x1b$B$3\x1b$(C>H3g\x1b(B", "\u{3053}\u{c548}\u{b155}"),
+    },
+    InALanguage {
+        language: "Japanese of two planes by escapes",
+        codepage: 50222,
+        module: (b"\x1b$(QF|K\\\x1b(B", "\u{65e5}\u{672c}"),
+        greeting: (b"\x1b$(P!!\x1b(B", "\u{20089}"),
+    },
+    InALanguage {
+        language: "Korean by shifts",
+        codepage: 50225,
+        module: (b"\x1b$)C\x0e8p5b\x0f", "\u{baa8}\u{b4c8}"),
+        greeting: (b"\x0e>H3g\x0f", "\u{c548}\u{b155}"),
+    },
+];
+const ASCII_PATH: &[u8] = b"C:\\Temp\\Report.txt";
+const PATH_FOUND: &str = "Test.Path.UNOFFICIAL";
+const NO_TEXT_FOUND: &str = "Test.Undecodable.UNOFFICIAL";
+
+fn source_greeting(greeting: &[u8]) -> Vec<u8> {
+    [
+        b"Sub AutoOpen()\r\n    MsgBox \"".as_slice(),
+        greeting,
+        b"\"\r\n    Kill \"",
+        ASCII_PATH,
+        b"\"\r\nEnd Sub\r\n",
+    ]
+    .concat()
+}
+
+fn project_with_a_module_named(
+    codepage: u16,
+    (written, unicode): (&[u8], &str),
+    source: &[u8],
+) -> Vec<u8> {
+    let name = NameInACodepage {
+        written: written.to_vec(),
+        unicode: unicode.to_owned(),
+    };
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &minimal_vba_project_stream()),
+            Node::stream(
+                "dir",
+                &compressed(&dir_stream_naming_a_module_in(codepage, name)),
+            ),
+            Node::stream(unicode, &compressed(source)),
+        ],
+    )])
+}
+
+fn patterns_of_project_texts() -> String {
+    let pattern = |name: &str, text: &[u8]| format!("{name}:0:*:{}\n", lowercase_hex(text));
+    let languages = LANGUAGES.iter().enumerate().map(|(number, language)| {
+        let greeting = format!("msgbox \"{}\"", language.greeting.1);
+        pattern(&format!("Test.Greeting{number}"), greeting.as_bytes())
+    });
+    languages
+        .chain([
+            pattern("Test.Path", ASCII_PATH),
+            pattern("Test.Undecodable", b"<Error decoding module data>"),
+        ])
+        .collect()
+}
+
+#[test]
+fn a_vba_projects_text_is_converted_from_the_code_page_it_names() {
+    const REQUIREMENT: &str = "A VBA Project's Text Is Converted From The Code Page It Names";
+    let patterns = patterns_of_project_texts();
+    let (directory, compiled) =
+        databases_with("ole2-vba-code-pages", &[("text.ndb", patterns.as_str())]);
+    let found_by_the_reference = |document: &[u8]| {
+        let mut names = detections(&objects(&directory, &compiled.image, document, &[])[0]);
+        names.sort();
+        names.dedup();
+        names
+    };
+    let found_natively = |document: &[u8]| {
+        let (mut names, findings) = detected_natively(&directory, &compiled.image, document);
+        names.dedup();
+        (names, findings)
+    };
+    for (number, language) in LANGUAGES.iter().enumerate() {
+        let greeting = format!("Test.Greeting{number}.UNOFFICIAL");
+        let document = project_with_a_module_named(
+            language.codepage,
+            language.module,
+            &source_greeting(language.greeting.0),
+        );
+        let of_the_reference = found_by_the_reference(&document);
+        let (natively, findings) = found_natively(&document);
+        let what = language.language;
+        assert!(
+            of_the_reference.contains(&greeting),
+            "{REQUIREMENT}: {what} in a comparison report: {of_the_reference:?}"
+        );
+        assert_eq!(
+            of_the_reference.iter().any(|name| name == PATH_FOUND),
+            !matches!(language.codepage, 932 | 1361),
+            "{REQUIREMENT}: {what}: a backslash the code page gives another character"
+        );
+        assert_eq!(
+            natively,
+            [greeting, PATH_FOUND.to_owned()],
+            "{REQUIREMENT}: {what} in native mode"
+        );
+        assert_eq!(
+            findings,
+            serde_json::json!([]),
+            "{REQUIREMENT}: {what} is decoded whole"
+        );
+    }
+    assert_text_a_code_page_does_not_define_is_matched_as_written(
+        REQUIREMENT,
+        &found_by_the_reference,
+        &found_natively,
+    );
+    assert_a_code_page_debar_does_not_decode_is_named(REQUIREMENT, &directory, &compiled.image);
+}
+
+type DetectedAndNamed<'s> = dyn Fn(&[u8]) -> (Vec<String>, Value) + 's;
+
+fn assert_text_a_code_page_does_not_define_is_matched_as_written(
+    requirement: &str,
+    found_by_the_reference: &dyn Fn(&[u8]) -> Vec<String>,
+    found_natively: &DetectedAndNamed<'_>,
+) {
+    for (codepage, undefined) in [
+        (932, b"\x87\x40".as_slice()),
+        (932, b"\x82"),
+        (936, b"\x81\x40"),
+        (949, b"\xff"),
+        (950, b"\xfe\xfe"),
+        (1252, b"\x81"),
+        (1253, b"\xaa"),
+        (1200, b"of an odd length"),
+    ] {
+        let document = project_with_a_module_named(
+            codepage,
+            (b"Module1", "Module1"),
+            &source_greeting(undefined),
+        );
+        assert_eq!(
+            found_by_the_reference(&document),
+            [NO_TEXT_FOUND],
+            "{requirement}: {undefined:02x?} in {codepage}"
+        );
+        let (natively, findings) = found_natively(&document);
+        assert_eq!(
+            natively,
+            [PATH_FOUND, NO_TEXT_FOUND],
+            "{requirement}: {undefined:02x?} in {codepage} in native mode"
+        );
+        assert_eq!(
+            findings,
+            serde_json::json!([]),
+            "{requirement}: {undefined:02x?} in {codepage} leaves nothing out"
+        );
+    }
+}
+
+fn assert_a_code_page_debar_does_not_decode_is_named(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let (clean_directory, clean) = databases("ole2-vba-code-pages-clean");
+    for (codepage, greeting) in [
+        (0, b"\xe9".as_slice()),
+        (999, b"Hello"),
+        (10007, b"\x8f\xf0\xe8\xe2\xe5\xf2"),
+        (u16::MAX, b"Hello"),
+    ] {
+        let document = project_with_a_module_named(
+            codepage,
+            (b"Module1", "Module1"),
+            &source_greeting(greeting),
+        );
+        let (names, _) = detected_natively(directory, image, &document);
+        assert!(
+            names.iter().any(|name| name == PATH_FOUND),
+            "{requirement}: the text in code page {codepage} is matched as written: {names:?}"
+        );
+        let input = clean_directory.join("document");
+        write_file(&input, &document).unwrap();
+        let result = native_scan(&clean.image, &input, &[]);
+        assert_eq!(
+            result["verdict"], "incomplete",
+            "{requirement}: code page {codepage}: {result}"
+        );
+        assert!(
+            result["findings"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|finding| finding["what"] == "vba-project-code-page"),
+            "{requirement}: code page {codepage}: {result}"
+        );
+    }
+    let input = clean_directory.join("document");
+    write_file(
+        &input,
+        &project_with_a_module_named(0, (b"Module1", "Module1"), &source_greeting(b"Hello")),
+    )
+    .unwrap();
+    let result = native_scan(&clean.image, &input, &[]);
+    assert_eq!(
+        result["verdict"], "clean",
+        "{requirement}: a project of ASCII that names code page 0: {result}"
     );
 }

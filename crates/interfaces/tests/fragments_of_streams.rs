@@ -14,10 +14,10 @@ mod zip_archive;
 
 use debar::{EffectiveSettings, GivenSettings};
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
-    KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Pattern,
-    PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank, SignatureGroup,
-    TypeFinding, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{Completion, FinishedObject, ObjectObserver, scan};
@@ -117,8 +117,34 @@ fn image_finding_zips() -> Vec<u8> {
     builder.finish().unwrap()
 }
 
+fn stored_block(length: usize, last: u8) -> Vec<u8> {
+    const HEADER_BYTES: usize = 5;
+    let contents = vec![b'a'; length - HEADER_BYTES];
+    let stored = u16::try_from(contents.len()).unwrap();
+    [
+        &[last],
+        &stored.to_le_bytes()[..],
+        &(!stored).to_le_bytes(),
+        &contents,
+    ]
+    .concat()
+}
+
 fn document_holding_a_zip_across_exchanged_sectors() -> Vec<u8> {
-    let member = Member::deflated(&"n".repeat(NAME_FILLING_A_SECTOR), &vec![b'a'; 40_000]);
+    const DEFLATED: u16 = 8;
+    const BLOCK_BEFORE_THE_EXCHANGE: usize = 300;
+    let data = [
+        stored_block(BLOCK_BEFORE_THE_EXCHANGE, 0),
+        stored_block(4 * SECTOR_BYTES, 1),
+    ]
+    .concat();
+    let member = Member::coded(
+        &"n".repeat(NAME_FILLING_A_SECTOR - BLOCK_BEFORE_THE_EXCHANGE),
+        DEFLATED,
+        0,
+        &data,
+        &data,
+    );
     let mut stream = vec![b' '; SECTOR_BYTES];
     stream.extend(member.local_record());
     stream.resize(9 * SECTOR_BYTES, b' ');
@@ -131,12 +157,18 @@ fn document_holding_a_zip_across_exchanged_sectors() -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct ZipsFinished(Vec<bool>);
+struct ZipsFinished {
+    cacheable: Vec<bool>,
+    found_by_debar_alone: usize,
+}
 
 impl ObjectObserver for ZipsFinished {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
         if object.kind == Some(ObjectKind::Zip) {
-            self.0.push(object.cacheable);
+            self.cacheable.push(object.cacheable);
+        }
+        if object.found_by == FoundBy::DebarAlone {
+            self.found_by_debar_alone += 1;
         }
     }
 }
@@ -162,8 +194,12 @@ fn a_fragment_whose_damage_is_not_named_is_never_reused_for_the_same_bytes_elsew
         report.limits
     );
     assert_eq!(
-        finished.0,
+        finished.cacheable,
         [true, false],
         "the member in its stream, then its fragment in the document"
+    );
+    assert_eq!(
+        finished.found_by_debar_alone, 0,
+        "what the fragment holds of the member its stream gave whole"
     );
 }

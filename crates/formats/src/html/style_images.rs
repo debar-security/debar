@@ -8,7 +8,7 @@ use crate::byte_store::{Production, StoreError, released_unfinished, write_withi
 use crate::context::ModuleContext;
 use crate::html::kept_text::{Clusters, KeptText};
 use crate::html::output::Ready;
-use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
+use crate::html::page_chunks::{PageInChunks, PageReading, Reread};
 use crate::html::page_normaliser::View;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::object::Object;
@@ -113,7 +113,10 @@ pub struct StyleImages {
 
 impl StyleImages {
     pub fn of_the_page(page: &Object<'_>, context: &ModuleContext) -> Result<Self, ModuleError> {
-        let mut chunks = PageInChunks::new(page.clone(), ScriptsOfThePage::PassedOver);
+        let mut chunks = PageInChunks::new(
+            page.clone(),
+            PageReading::passing_over_scripts(context.content_switches().character_references),
+        );
         let mut style = StyleCollector::new(context.produce()?);
         while chunks.normalise_a_chunk(Reread::Yes)? {
             style.collect(chunks.style_text())?;

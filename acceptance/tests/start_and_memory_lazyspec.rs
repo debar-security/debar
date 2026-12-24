@@ -922,12 +922,14 @@ fn pdf_whose_second_flate_filter_retries(directory: &Path) -> PathBuf {
 
 fn pdf_whose_second_flate_filter_retries_near_its_start(directory: &Path) -> PathBuf {
     const HEADER_WHOSE_SECOND_BYTE_ENDS_A_LINE: &[u8] = &[0x48, 0x0d];
-    const BROKEN_BLOCK: u8 = 0xff;
+    const LAST_EMPTY_STORED_BLOCK: &[u8] = &[1, 0, 0, 0xff, 0xff];
+    const CHECKSUM_OF_NOTHING: &[u8] = &[0, 0, 0, 1];
     let mut retried = HEADER_WHOSE_SECOND_BYTE_ENDS_A_LINE.to_vec();
     while retried.len() < RETRIED_NEAR_THE_START_AFTER_BYTES {
         retried.extend_from_slice(EMPTY_STORED_BLOCK);
     }
-    retried.push(BROKEN_BLOCK);
+    retried.extend_from_slice(LAST_EMPTY_STORED_BLOCK);
+    retried.extend_from_slice(CHECKSUM_OF_NOTHING);
     pdf_of_a_stream_flated_twice(directory, "retried-near-the-start.pdf", &retried)
 }
 

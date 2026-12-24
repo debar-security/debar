@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use debar_clamav_update_rules::TEST_OBJECT;
-use debar_image::{SignaturesLeftOut, first_and_how_many_more};
+use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine, first_and_how_many_more};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
@@ -70,6 +70,7 @@ pub struct Publication {
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
+    pub switched_off: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -139,7 +140,13 @@ pub enum UpdateOutcome {
     },
 }
 
-pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<Vec<SignaturesLeftOut>, String>;
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CheckedImage {
+    pub signatures_left_out: Vec<SignaturesLeftOut>,
+    pub switched_off: Vec<SwitchedOffByALine>,
+}
+
+pub type ImageCheck<'a> = &'a dyn Fn(&Path, &[u8]) -> Result<CheckedImage, String>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnaccountedImage {
@@ -330,11 +337,9 @@ fn update_through(
         generation: finished.name().to_owned(),
         databases: set.records(),
         confinement: finished.confinement().clone(),
-        replaced_unreadable_image: match held {
-            HeldImage::Unreadable(reason) => Some(reason),
-            HeldImage::AsTheSettingsAsk(_) | HeldImage::ToBeCompiled => None,
-        },
+        replaced_unreadable_image: held.why_unreadable(),
         own_files_not_read: own_databases.not_read(),
+        switched_off: finished.lines_switching_off(),
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -352,7 +357,9 @@ fn warnings_known_so_far(
 ) -> Vec<AfterPublishing> {
     let publishers: Vec<SignaturesLeftOut> = signatures_left_out
         .iter()
-        .filter(|left_out| left_out.signed_by_the_publisher)
+        .filter(|left_out| {
+            left_out.signed_by_the_publisher && left_out.because == LeftOutBecause::NotSupported
+        })
         .cloned()
         .collect();
     let left_out = (!publishers.is_empty())
@@ -443,16 +450,24 @@ enum HeldImage {
 }
 
 impl HeldImage {
-    fn judged(
-        checked: Result<Vec<SignaturesLeftOut>, String>,
-        skip_unsupported_signatures: bool,
-    ) -> Self {
+    fn why_unreadable(self) -> Option<String> {
+        match self {
+            Self::Unreadable(reason) => Some(reason),
+            Self::AsTheSettingsAsk(_) | Self::ToBeCompiled => None,
+        }
+    }
+
+    fn judged(checked: Result<CheckedImage, String>, skip_unsupported_signatures: bool) -> Self {
         match checked {
             Err(reason) => Self::Unreadable(reason),
-            Ok(left_out) => {
-                let leaves_out_the_operators = left_out
-                    .iter()
-                    .any(|left_out| !left_out.signed_by_the_publisher);
+            Ok(CheckedImage {
+                signatures_left_out: left_out,
+                ..
+            }) => {
+                let leaves_out_the_operators = left_out.iter().any(|left_out| {
+                    !left_out.signed_by_the_publisher
+                        && left_out.because == LeftOutBecause::NotSupported
+                });
                 if leaves_out_the_operators && !skip_unsupported_signatures {
                     Self::ToBeCompiled
                 } else {
@@ -629,6 +644,7 @@ mod tests {
             holds: "logical signatures".to_owned(),
             lines: 2,
             signed_by_the_publisher,
+            because: LeftOutBecause::NotSupported,
         }
     }
 
@@ -664,7 +680,11 @@ mod tests {
             (&own, true, kept(&own)),
             (&own, false, HeldImage::ToBeCompiled),
         ] {
-            assert_eq!(HeldImage::judged(Ok(held.clone()), skip), judged);
+            let checked = CheckedImage {
+                signatures_left_out: held.clone(),
+                ..CheckedImage::default()
+            };
+            assert_eq!(HeldImage::judged(Ok(checked), skip), judged);
         }
         assert_eq!(
             HeldImage::judged(Err("damaged".to_owned()), false),

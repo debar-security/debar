@@ -156,6 +156,10 @@ pub enum HostCall {
     FindInMemory,
     ExecutableSection,
     DecodeInstruction,
+    WriteContent,
+    HandBackContent,
+    ExecutableOffsetOfAnAddress,
+    DescribeHost,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -354,6 +358,27 @@ pub enum Fact {
     SectionDeclaredVirtualSize,
     SectionDeclaredStart,
     SectionDeclaredLength,
+    ExecutableFileHeader,
+    ExecutableOptionalHeader,
+    ExecutableDataDirectories,
+    ExecutableNewHeaderAt,
+    ExecutableOverlayStart,
+    ExecutableOverlayLength,
+}
+
+impl Fact {
+    #[must_use]
+    pub const fn is_known_only_at_a_hook_point(self) -> bool {
+        matches!(
+            self,
+            Self::ExecutableFileHeader
+                | Self::ExecutableOptionalHeader
+                | Self::ExecutableDataDirectories
+                | Self::ExecutableNewHeaderAt
+                | Self::ExecutableOverlayStart
+                | Self::ExecutableOverlayLength
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -428,6 +453,19 @@ impl ProgramProofBounds {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandBackAnswers {
+    pub scanned: u32,
+    pub too_deep: u32,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HookRules {
+    pub result_that_stops: Option<u32>,
+    pub hand_back_answers: HandBackAnswers,
+    pub host_description: Vec<u8>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProgramRules {
     pub pointers: PointerNumbering,
@@ -438,6 +476,7 @@ pub struct ProgramRules {
     pub most_active_frames: u32,
     pub largest_frame: u32,
     pub name_classes: NameClasses,
+    pub hooks: HookRules,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -517,7 +556,7 @@ const COMPARISONS: [Comparison; 10] = [
     Comparison::SignedLess,
     Comparison::SignedLessOrEqual,
 ];
-const HOST_CALLS: [HostCall; 13] = [
+const HOST_CALLS: [HostCall; 17] = [
     HostCall::ReadObject,
     HostCall::SeekObject,
     HostCall::FindInObject,
@@ -531,8 +570,12 @@ const HOST_CALLS: [HostCall; 13] = [
     HostCall::FindInMemory,
     HostCall::ExecutableSection,
     HostCall::DecodeInstruction,
+    HostCall::WriteContent,
+    HostCall::HandBackContent,
+    HostCall::ExecutableOffsetOfAnAddress,
+    HostCall::DescribeHost,
 ];
-const FACTS: [Fact; 16] = [
+const FACTS: [Fact; 22] = [
     Fact::SubsignatureCount,
     Fact::SubsignatureFirstOffset,
     Fact::ObjectLength,
@@ -549,6 +592,12 @@ const FACTS: [Fact; 16] = [
     Fact::SectionDeclaredVirtualSize,
     Fact::SectionDeclaredStart,
     Fact::SectionDeclaredLength,
+    Fact::ExecutableFileHeader,
+    Fact::ExecutableOptionalHeader,
+    Fact::ExecutableDataDirectories,
+    Fact::ExecutableNewHeaderAt,
+    Fact::ExecutableOverlayStart,
+    Fact::ExecutableOverlayLength,
 ];
 const KINDS: [ProgramKind; 8] = ProgramKind::ALL;
 
@@ -1345,6 +1394,13 @@ fn put_rules(fields: &mut RecordFields, rules: &ProgramRules) -> Result<(), Reco
             .byte(indicator_code(class.indicator));
     }
     fields.byte(indicator_code(classes.otherwise));
+    let answers = &rules.hooks.hand_back_answers;
+    fields
+        .flag(rules.hooks.result_that_stops.is_some())
+        .u32(rules.hooks.result_that_stops.unwrap_or(0))
+        .u32(answers.scanned)
+        .u32(answers.too_deep)
+        .bytes(&rules.hooks.host_description)?;
     Ok(())
 }
 
@@ -1518,10 +1574,19 @@ impl<'m> SignaturePrograms<'m> {
             })
             .map(|(index, _)| index)
             .collect();
+        let hooks_not_proven_inert = programs
+            .iter()
+            .enumerate()
+            .filter(|(_, program)| {
+                !program.proven_inert && program.kind.hook_objects() != HookObjects::None
+            })
+            .map(|(index, _)| index)
+            .collect();
         Ok(ProgramIndex {
             rules: self.rules.clone(),
             programs,
             triggerless_hooks_not_proven_inert,
+            hooks_not_proven_inert,
         })
     }
 }
@@ -1530,6 +1595,7 @@ pub struct ProgramIndex<'m> {
     rules: ProgramRules,
     programs: Vec<IndexedProgram<'m>>,
     triggerless_hooks_not_proven_inert: Vec<usize>,
+    hooks_not_proven_inert: Vec<usize>,
 }
 
 impl<'m> ProgramIndex<'m> {
@@ -1544,6 +1610,19 @@ impl<'m> ProgramIndex<'m> {
     }
     pub fn programs(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
         self.programs.iter()
+    }
+
+    pub fn hooks_not_proven_inert(
+        &self,
+        kind: ProgramKind,
+    ) -> impl Iterator<Item = (SignatureProgramId, &IndexedProgram<'m>)> {
+        self.hooks_not_proven_inert
+            .iter()
+            .filter_map(|index| {
+                let id = SignatureProgramId(u32::try_from(*index).ok()?);
+                Some((id, self.programs.get(*index)?))
+            })
+            .filter(move |(_, program)| program.kind == kind)
     }
 
     pub fn triggerless_hooks_not_proven_inert(&self) -> impl Iterator<Item = &IndexedProgram<'m>> {
@@ -1623,6 +1702,7 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
     };
     let instruction_record = instruction_record_of(fields)?;
     let name_classes = name_classes_of(fields)?;
+    let hooks = hook_rules_of(fields)?;
     fields.finish()?;
     let rules = ProgramRules {
         pointers,
@@ -1633,6 +1713,7 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
         most_active_frames,
         largest_frame,
         name_classes,
+        hooks,
     };
     if numbering_is_apart(&rules)
         && rules.section_record.is_within_the_largest()
@@ -1646,6 +1727,19 @@ fn rules_of(fields: &mut FieldReader<'_>) -> Result<ProgramRules, ProgramsMalfor
     } else {
         Err(ProgramsMalformed)
     }
+}
+
+fn hook_rules_of(fields: &mut FieldReader<'_>) -> Result<HookRules, ProgramsMalformed> {
+    let stops = fields.flag()?;
+    let result = fields.u32()?;
+    Ok(HookRules {
+        result_that_stops: stops.then_some(result),
+        hand_back_answers: HandBackAnswers {
+            scanned: fields.u32()?,
+            too_deep: fields.u32()?,
+        },
+        host_description: fields.bytes()?.to_vec(),
+    })
 }
 
 fn instruction_record_of(
@@ -2025,6 +2119,11 @@ impl Arguments<'_> {
 
     pub fn get(&self, index: usize) -> Result<Argument, ProgramsMalformed> {
         argument_of(self.entries.get(index).ok_or(ProgramsMalformed)?)
+    }
+
+    #[must_use]
+    pub fn value(&self, index: usize) -> Option<Operand> {
+        Some(operand_of(self.entries.get(index)?.value))
     }
 
     pub fn each(&self) -> impl Iterator<Item = Result<Argument, ProgramsMalformed>> + '_ {

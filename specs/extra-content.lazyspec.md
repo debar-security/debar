@@ -31,13 +31,14 @@ What Debar scans beyond what the signature format's reference scanner scans, and
 
 - What `debar settings --describe` says `limits.scan-work` does and what it says `limits.extra-content-work` does each say that a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together.
 
-## limits.certificate-trust-work Says A Scan With Extra Content Can Do The Work Of It, limits.scan-work And limits.extra-content-work Together
+## limits.certificate-trust-work Says A Scan With Extra Content Can Do The Work Of It, limits.scan-work, limits.all-programs-work And limits.extra-content-work Together
 
-- What `debar settings --describe` says of the sizing of `limits.certificate-trust-work` is that a scan's processor work is at most the sum of it and `limits.scan-work`, and of `limits.extra-content-work` as well when the scan has extra content.
+- What `debar settings --describe` says of the sizing of `limits.certificate-trust-work` is that a scan's processor work is at most the sum of it, `limits.scan-work` and `limits.all-programs-work`, and of `limits.extra-content-work` as well when the scan has extra content.
 
 ## Extra Content No Comparison Has Proved Is Never Reported By A Scan
 
 - A RAR comment the reference drops is extra content no comparison has proved.
 - So are a RAR 5 archive inside another file that other bytes follow, or whose end block or headers cannot be read whole, a RAR 1.4 archive inside a self-extractor, a RAR 1.5 to 4.x or RAR 5 archive ending a partition object, and the entries after a file a size limit refuses that continues into a later volume (`specs/rar-archives.lazyspec.md`).
+- So is what a ZIP member compressed with deflate64, bzip2 or implode decodes to before its data is damaged (`specs/zip-archives.lazyspec.md`).
 - A scan does not scan it, whatever its settings: the limit its format names for it is named among the limits reached, and the scan is not wholly scanned.
 - `debar comparison-report --unproved-extra-content` scans it as extra content, under the extra-content limits, for that report alone.

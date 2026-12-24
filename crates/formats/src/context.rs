@@ -59,10 +59,54 @@ pub struct ModuleContext<'s> {
     no_place_beyond_the_reference: Option<Limit>,
     scanned_for: ScannedFor,
     content_being_scanned: ContentBeingScanned,
+    its_member: ItsMember,
     type_magic: Option<TypeMagic<'s>>,
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
+    hook_points: HookPoints,
+    content_switches: ContentSwitches,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentSwitches {
+    pub character_references: CharacterReferences,
+    pub page_scripts: PageScripts,
+    pub lzw_streams: LzwStreams,
+    pub normalised_text: NormalisedText,
+}
+
+impl ContentSwitches {
+    pub const EVERY_ONE_ON: Self = Self {
+        character_references: CharacterReferences::NamedAndNumeric,
+        page_scripts: PageScripts::Normalised,
+        lzw_streams: LzwStreams::Decoded,
+        normalised_text: NormalisedText::Matched,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PageScripts {
+    Normalised,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NormalisedText {
+    Matched,
+    LeftOut,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzwStreams {
+    Decoded,
+    LeftEncoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharacterReferences {
+    NamedAndNumeric,
+    NumericAlone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +183,13 @@ pub enum ContentBeingScanned {
     #[default]
     Required,
     Extra,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ItsMember {
+    #[default]
+    OnlyHere,
+    ScannedInAPart,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -219,6 +270,12 @@ pub struct ContextOfTheObject {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HookPoints {
+    Passed,
+    Given,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LinksInMail {
     Checked,
     NotChecked,
@@ -246,6 +303,7 @@ pub enum PartOutcome {
     Queued,
     FailedOnItsOwn,
     StoppedByWhatIsSetAside,
+    StoppedByAProgram,
 }
 
 impl<'s> ModuleContext<'s> {
@@ -295,10 +353,13 @@ impl<'s> ModuleContext<'s> {
             no_place_beyond_the_reference: None,
             scanned_for: ScannedFor::NativeMode,
             content_being_scanned: ContentBeingScanned::Required,
+            its_member: ItsMember::OnlyHere,
             type_magic: None,
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            hook_points: HookPoints::Passed,
+            content_switches: ContentSwitches::EVERY_ONE_ON,
         }
     }
 
@@ -328,6 +389,28 @@ impl<'s> ModuleContext<'s> {
     pub const fn unpacking_with(mut self, switched_on: UnpackersSwitchedOn) -> Self {
         self.unpackers_switched_on = switched_on;
         self
+    }
+
+    #[must_use]
+    pub const fn giving_its_hook_points(mut self, hook_points: HookPoints) -> Self {
+        self.hook_points = hook_points;
+        self
+    }
+
+    #[must_use]
+    pub const fn following(mut self, switches: ContentSwitches) -> Self {
+        self.content_switches = switches;
+        self
+    }
+
+    #[must_use]
+    pub fn gives_its_hook_points(&self) -> bool {
+        self.hook_points == HookPoints::Given
+    }
+
+    #[must_use]
+    pub const fn content_switches(&self) -> ContentSwitches {
+        self.content_switches
     }
 
     #[must_use]
@@ -387,6 +470,17 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn content_being_scanned(&self) -> ContentBeingScanned {
         self.content_being_scanned
+    }
+
+    #[must_use]
+    pub const fn whose_member_is(mut self, its_member: ItsMember) -> Self {
+        self.its_member = its_member;
+        self
+    }
+
+    #[must_use]
+    pub const fn its_member(&self) -> ItsMember {
+        self.its_member
     }
 
     #[must_use]
@@ -691,6 +785,14 @@ impl<'s> ModuleContext<'s> {
         match self.admit(needed) {
             Ok(()) | Err(_) => {}
         }
+    }
+
+    #[must_use]
+    pub(crate) fn length_past_which_every_length_is_refused_alike(&self) -> u64 {
+        let room = self.room();
+        room.scan_bytes_left
+            .or(room.largest_file)
+            .unwrap_or(u64::MAX)
     }
 
     #[must_use]

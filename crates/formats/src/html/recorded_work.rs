@@ -6,8 +6,8 @@ use debar_matching::{PageStep, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use super::{
-    Normalising, Object, Reread, ScriptBounds, ScriptsOfThePage, UnpackingBound, View,
-    produce_a_view,
+    CharacterReferences, Normalising, Object, PageReading, Reread, ScriptBounds, ScriptsOfThePage,
+    UnpackingBound, View, produce_a_view,
 };
 use crate::byte_store::ProducedInMemory;
 use crate::html::page_chunks::PageInChunks;
@@ -147,11 +147,18 @@ impl ObjectBytes for CountingReads {
     }
 }
 
-fn scripts_normalised() -> ScriptsOfThePage {
-    ScriptsOfThePage::Normalised {
-        bounds: ScriptBounds::default(),
-        unpacking: UnpackingBound::NONE,
+fn scripts_normalised() -> PageReading {
+    PageReading {
+        references: CharacterReferences::NamedAndNumeric,
+        scripts: ScriptsOfThePage::Normalised {
+            bounds: ScriptBounds::default(),
+            unpacking: UnpackingBound::NONE,
+        },
     }
+}
+
+fn scripts_passed_over() -> PageReading {
+    PageReading::passing_over_scripts(CharacterReferences::NamedAndNumeric)
 }
 
 fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
@@ -169,11 +176,7 @@ fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
             },
             scripts_normalised(),
         ),
-        (
-            View::WithoutTags,
-            Normalising::Again,
-            ScriptsOfThePage::PassedOver,
-        ),
+        (View::WithoutTags, Normalising::Again, scripts_passed_over()),
         (View::Scripts, Normalising::Again, scripts_normalised()),
     ] {
         let mut production = ProducedInMemory::default();
@@ -189,7 +192,7 @@ fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
         .unwrap();
     }
 
-    let mut chunks = PageInChunks::new(object, ScriptsOfThePage::PassedOver);
+    let mut chunks = PageInChunks::new(object, scripts_passed_over());
     while chunks.normalise_a_chunk(Reread::No).unwrap() {
         chunks.data_uri_files().let_go();
     }

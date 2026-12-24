@@ -212,6 +212,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::CertificateValidityTime
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
+            | SettingId::AllProgramsWork
             | SettingId::ProgramState
             | SettingId::ProgramBuffers
             | SettingId::Programs
@@ -315,6 +316,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::HeuristicPrecedence
             | SettingId::RawOnly
             | SettingId::ProgramWork
+            | SettingId::AllProgramsWork
             | SettingId::ProgramState
             | SettingId::ProgramBuffers
             | SettingId::Programs
@@ -469,6 +471,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::CertificateValidityTime
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
+            | SettingId::AllProgramsWork
             | SettingId::ProgramState
             | SettingId::ProgramBuffers
             | SettingId::Programs
@@ -1659,6 +1662,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
                 CertificateTrust::Never
             };
         }
+        (SettingId::AllProgramsWork, Value::Amount(amount)) => {
+            limits.longest_program_time = amount.limit().map(ScanTime::from_milliseconds);
+        }
         (SettingId::ProgramWork, Value::Amount(amount)) => {
             limits.most_program_work = amount.limit();
         }
@@ -1748,6 +1754,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::CertificateValidityTime
             | SettingId::CertificateTrust
             | SettingId::ProgramWork
+            | SettingId::AllProgramsWork
             | SettingId::ProgramState
             | SettingId::ProgramBuffers
             | SettingId::Programs

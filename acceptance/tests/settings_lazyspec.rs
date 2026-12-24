@@ -755,7 +755,7 @@ fn debar_settings_describe_ends_with_one_scans_peak_memory_kept_content_and_temp
     );
 }
 
-const SETTINGS_NO_LONGER_TAKEN: [(&str, &str, &str, &str); 16] = [
+const SETTINGS_NO_LONGER_TAKEN: [(&str, &str, &str, &str); 17] = [
     ("spill", "mode", "temp-file", "leave it out"),
     (
         "limits",
@@ -810,6 +810,7 @@ const SETTINGS_NO_LONGER_TAKEN: [(&str, &str, &str, &str); 16] = [
         "2m",
         "limits.extra-content-work",
     ),
+    ("limits", "program-time", "2m", "limits.all-programs-work"),
     (
         "memory",
         "regenerated-reading",

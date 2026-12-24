@@ -11,7 +11,7 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 ## A Web Page Is Matched Through Its Page Without Comments And Its Page Without Tags
 
 - Signatures for web pages and signatures for any kind of file are matched against the page without comments, then against the page without tags, and a detection in either is reported on the page.
-- The page's own bytes are not matched.
+- The page's own bytes are not matched, unless a switch line of the databases says so.
 - An offset in a signature counts from the start of the view it is matched in.
 
 ## The Page Without Comments Is The Page Lowercased, With Comments Left Out And References Decoded

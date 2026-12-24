@@ -156,6 +156,9 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                     first_and_how_many_more(&not_read, MOST_FILES_NAMED)
                 ));
             }
+            for switched in &compilation.account.switched_off {
+                say(switched);
+            }
             let left_out = compilation.account.signatures_left_out();
             if !left_out.is_empty() {
                 say(&format!(

@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use debar_matching::PageStep;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::context::CharacterReferences;
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
@@ -55,9 +56,24 @@ struct OpenScript {
     text_started: bool,
 }
 
+#[derive(Clone, Copy)]
+pub struct PageReading {
+    pub references: CharacterReferences,
+    pub scripts: ScriptsOfThePage,
+}
+
+impl PageReading {
+    pub const fn passing_over_scripts(references: CharacterReferences) -> Self {
+        Self {
+            references,
+            scripts: ScriptsOfThePage::PassedOver,
+        }
+    }
+}
+
 impl<'o> PageInChunks<'o> {
-    pub fn new(page: Object<'o>, scripts_of_the_page: ScriptsOfThePage) -> Self {
-        let unpacking = match scripts_of_the_page {
+    pub fn new(page: Object<'o>, reading: PageReading) -> Self {
+        let unpacking = match reading.scripts {
             ScriptsOfThePage::Normalised { unpacking, .. } => unpacking,
             ScriptsOfThePage::PassedOver => UnpackingBound::NONE,
         };
@@ -68,11 +84,11 @@ impl<'o> PageInChunks<'o> {
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(&work),
+            normaliser: PageNormaliser::new(reading.references, &work),
             open_script: None,
             scripts: Output::new(work.clone()),
             being_written: VecDeque::new(),
-            scripts_of_the_page,
+            scripts_of_the_page: reading.scripts,
             a_script_was_cut_by_the_decoding_allowance: false,
             a_script_was_left_out_for_its_memory: false,
             waiting_scripts_hold: 0,
@@ -82,9 +98,9 @@ impl<'o> PageInChunks<'o> {
         }
     }
 
-    pub fn for_its_links(page: Object<'o>) -> Self {
-        let mut chunks = Self::new(page, ScriptsOfThePage::PassedOver);
-        chunks.normaliser = PageNormaliser::new(&chunks.work).noting_its_links();
+    pub fn for_its_links(page: Object<'o>, references: CharacterReferences) -> Self {
+        let mut chunks = Self::new(page, PageReading::passing_over_scripts(references));
+        chunks.normaliser = PageNormaliser::new(references, &chunks.work).noting_its_links();
         chunks
     }
 

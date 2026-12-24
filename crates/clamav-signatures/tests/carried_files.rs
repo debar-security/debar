@@ -88,7 +88,6 @@ fn without_switch_files_every_feature_keeps_its_default() {
         .unwrap()
         .unwrap()
         .enabled()
-        .map(Result::unwrap)
         .collect();
     assert_eq!(enabled.len(), EngineFeature::ALL.len() - 5);
     for off in [
@@ -295,7 +294,7 @@ fn a_malformed_certificate_rule_fails_the_compile() {
 fn certificate_rules_are_not_loaded_when_a_switch_turns_certificates_off() {
     let compiled =
         compile_files(&[("daily.cfg", b"PE:0x0\n"), ("local.crb", b"garbage\n")]).unwrap();
-    assert_eq!(outcomes(&compiled, "local.crb"), [LineOutcome::NotLoaded]);
+    assert_eq!(outcomes(&compiled, "local.crb"), [LineOutcome::SwitchedOff]);
 }
 
 fn icon_hash(edge_length: u8, colour_x: u8, spread: &str) -> String {
@@ -555,7 +554,7 @@ fn url_rules_are_not_loaded_when_a_switch_turns_the_phishing_engine_off() {
         ("local.pdb", b"Q:bad\n"),
     ])
     .unwrap();
-    assert_eq!(outcomes(&compiled, "local.pdb"), [LineOutcome::NotLoaded]);
+    assert_eq!(outcomes(&compiled, "local.pdb"), [LineOutcome::SwitchedOff]);
 }
 
 fn number(value: u64) -> String {

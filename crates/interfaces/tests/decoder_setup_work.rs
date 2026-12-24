@@ -163,7 +163,11 @@ fn image_typing(kinds: &[(&[u8], ObjectKind)]) -> Result<Vec<u8>, Box<dyn std::e
         wide_text_retry: None,
         most_found_at_offsets: 0,
     });
-    builder.set_engine_features(&[EngineFeature::DocumentSwf]);
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveGzip,
+        EngineFeature::ArchiveZip,
+        EngineFeature::DocumentSwf,
+    ]);
     for (magic, kind) in kinds {
         builder.add_type_magic(MagicTable::Files, 0, magic, *kind);
     }
