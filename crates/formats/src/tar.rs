@@ -4,7 +4,7 @@ mod cut_short;
 mod entries;
 mod extended_records;
 mod header;
-mod other_readings;
+mod headers_passed_over;
 
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;

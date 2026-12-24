@@ -526,13 +526,20 @@ fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
     ] {
         let native = native_scan(&directory, &compiled.image, &archive).unwrap();
         assert_eq!(native.found, expected, "{REQUIREMENT}: {what}");
+        let names_damage = native.named.contains(&"damaged-structure".to_owned());
+        if what.starts_with("a size for every file") {
+            assert!(names_damage, "{REQUIREMENT}: {what}");
+        }
+        if what.ends_with("smaller than its header's") || expected.is_empty() {
+            assert!(!names_damage, "{REQUIREMENT}: {what}");
+        }
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(
             reported.iter().all(|object| distinct(object).is_empty()),
             "{REQUIREMENT}: {what}"
         );
     }
-    for size in ["511", "99999999", "x", "-1", "99999999999999999999999"] {
+    for size in ["99999999", "x", "-1", "99999999999999999999999"] {
         let unreadable = [
             sized(b'x', size),
             Entry::file(

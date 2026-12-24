@@ -12,13 +12,14 @@ use crate::module::{
 use crate::object::Object;
 use crate::tar::after_the_end::after_the_end;
 use crate::tar::cut_short::EndedWithZeros;
-use crate::tar::extended_records::{StatedSize, stated_by_the_records_in};
+use crate::tar::extended_records::{StatedSize, stated_in_the_blocks_of};
 use crate::tar::header::{
-    BLOCK_BYTES, BLOCK_LENGTH, Block, EntryType, as_signed_word, blocks_for, checksum_holds,
-    declared_size, entry_type, has_posix_magic, holds_a_sparse_file, holds_extended_records, name,
-    size_of_the_data_after, size_the_format_declares,
+    BLOCK_BYTES, BLOCK_LENGTH, Block, EntryType, blocks_for, checksum_holds, declared_size,
+    entry_type, has_posix_magic, holds_a_sparse_file, holds_extended_records,
+    is_for_every_file_after_it, is_of_the_entry_after_it, name, size_of_the_data_after,
+    size_the_format_declares, skipped_for,
 };
-use crate::tar::other_readings::{OtherReadings, may_be_read_in_another_way};
+use crate::tar::headers_passed_over::{HeadersPassedOver, may_be_read_in_another_way};
 
 pub struct Entries<'o> {
     object: Object<'o>,
@@ -28,8 +29,9 @@ pub struct Entries<'o> {
     position: u64,
     member: Option<PartBytes<'o>>,
     after_the_end: HandedOn,
-    other_readings: Option<OtherReadings>,
-    of_other_readings: VecDeque<ObjectWindow>,
+    size_stated_before: Option<(u64, StatedSize)>,
+    passed_over: Option<HeadersPassedOver>,
+    of_headers_passed_over: VecDeque<ObjectWindow>,
     awaiting_the_member: bool,
     finished: bool,
 }
@@ -57,8 +59,9 @@ impl<'o> Entries<'o> {
             position: 0,
             member: None,
             after_the_end: HandedOn::default(),
-            other_readings: None,
-            of_other_readings: VecDeque::new(),
+            size_stated_before: None,
+            passed_over: None,
+            of_headers_passed_over: VecDeque::new(),
             awaiting_the_member: false,
             finished: false,
         }
@@ -78,7 +81,7 @@ impl<'o> PartSource<'o> for Entries<'o> {
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
         {
             self.finished = true;
-            self.other_readings = None;
+            self.passed_over = None;
         }
         while !self.finished {
             match self.header(context)? {
@@ -94,11 +97,11 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 }
             }
         }
-        while self.of_other_readings.is_empty() && self.other_readings.is_some() {
-            self.read_on_in_another_way(context)?;
+        while self.of_headers_passed_over.is_empty() && self.passed_over.is_some() {
+            self.read_the_next_header_passed_over(context)?;
         }
         Ok(self
-            .of_other_readings
+            .of_headers_passed_over
             .pop_front()
             .or_else(|| self.after_the_end.next())
             .map(|ObjectWindow { offset, length }| {
@@ -187,6 +190,10 @@ impl<'o> Entries<'o> {
         let Some(accounts) = context.accounts() else {
             return Ok(Header::EndedByAZero);
         };
+        if let Some((from, _)) = self.size_stated_before.take() {
+            self.passed_over
+                .get_or_insert_with(|| HeadersPassedOver::from_the_header_at(from));
+        }
         let mut end = header_at;
         if checksum_holds(block) && block.iter().any(|byte| *byte != 0) {
             let data_at = header_at.saturating_add(BLOCK_LENGTH);
@@ -213,8 +220,18 @@ impl<'o> Entries<'o> {
         let Some(accounts) = context.accounts() else {
             return Ok(());
         };
-        let mut read_in_another_way = may_be_read_in_another_way(block);
         let mut of_a_sparse_file = holds_a_sparse_file(block);
+        let mut read_in_another_way_from = may_be_read_in_another_way(block).then_some(header_at);
+        if is_of_the_entry_after_it(block) {
+            read_in_another_way_from = self
+                .size_stated_before
+                .map(|(from, _)| from)
+                .or(read_in_another_way_from);
+        } else if let Some((from, stated)) = self.size_stated_before.take()
+            && size_the_format_declares(block).map(StatedSize::Of) != Some(stated)
+        {
+            read_in_another_way_from = Some(from);
+        }
         if holds_extended_records(block) {
             let offset = header_at.saturating_add(BLOCK_LENGTH);
             let present = self.object.length().saturating_sub(offset);
@@ -222,17 +239,24 @@ impl<'o> Entries<'o> {
                 offset,
                 length: size_of_the_data_after(block).min(present),
             };
-            match stated_by_the_records_in(&accounts.read_apart(&self.object), data) {
+            match stated_in_the_blocks_of(&accounts.read_apart(&self.object), data) {
                 Ok(stated) => {
-                    read_in_another_way |= stated.size != StatedSize::None;
                     of_a_sparse_file |= stated.of_a_sparse_file;
+                    if stated.size != StatedSize::None {
+                        if is_for_every_file_after_it(block) {
+                            read_in_another_way_from.get_or_insert(header_at);
+                        }
+                        self.size_stated_before
+                            .get_or_insert((header_at, stated.size));
+                    }
                 }
                 Err(InputError::WorkSpent) => {}
                 Err(error) => return Err(error.into()),
             }
         }
-        if read_in_another_way && self.other_readings.is_none() {
-            self.other_readings = Some(OtherReadings::from_the_header_at(header_at));
+        if let Some(from) = read_in_another_way_from {
+            self.passed_over
+                .get_or_insert_with(|| HeadersPassedOver::from_the_header_at(from));
         }
         if of_a_sparse_file {
             let _named = context.left_out_where_found(FoundBy::DebarAlone, Limit::NotBuilt);
@@ -240,20 +264,23 @@ impl<'o> Entries<'o> {
         Ok(())
     }
 
-    fn read_on_in_another_way(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
-        let (Some(accounts), Some(readings)) = (context.accounts(), &mut self.other_readings)
+    fn read_the_next_header_passed_over(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let (Some(accounts), Some(passed_over)) = (context.accounts(), &mut self.passed_over)
         else {
             return Ok(());
         };
-        let found = match readings.next_header(&accounts.read_apart(&self.object)) {
+        let found = match passed_over.next_header(&accounts.read_apart(&self.object)) {
             Err(InputError::WorkSpent) => None,
             found => found?,
         };
         let Some(found) = found else {
-            self.other_readings = None;
+            self.passed_over = None;
             return Ok(());
         };
-        self.of_other_readings.extend(found.files());
+        self.of_headers_passed_over.extend(found.files());
         for (is_named, limit) in [
             (found.sizes_contradict, Limit::DamagedStructure),
             (found.a_sparse_file, Limit::NotBuilt),
@@ -266,17 +293,9 @@ impl<'o> Entries<'o> {
     }
 
     fn data_skipped(&mut self) -> Header {
-        let size = self.carried_size;
-        let into_the_block = size.checked_rem(BLOCK_LENGTH).unwrap_or(0);
-        let past_the_block = BLOCK_LENGTH.saturating_sub(into_the_block);
-        let skipped = if into_the_block != 0 || size == 0 {
-            size.saturating_add(past_the_block)
-        } else {
-            size
-        };
-        if as_signed_word(skipped) < 0 {
+        let Some(skipped) = skipped_for(self.carried_size) else {
             return Header::Ended;
-        }
+        };
         self.at = self.at.saturating_add(skipped);
         Header::Skipped
     }

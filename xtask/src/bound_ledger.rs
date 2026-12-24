@@ -405,6 +405,20 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/formats/src/tar/extended_records.rs",
+        name: "LONGEST_KEY",
+        basis: Basis::Format {
+            fact: "the longest key read in an extended record is SCHILY.realsize with its equals sign, 16 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/tar/extended_records.rs",
+        name: "LONGEST_START_OF_A_LINE",
+        basis: Basis::Format {
+            fact: "a record's length, the key size and a 64-bit number take at most 47 bytes, and a record in which more digits or blanks come before is named",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/tar/extended_records.rs",
         name: "LONGEST_RECORD_START",
         basis: Basis::Format {
             fact: "the length that starts an extended record is a 64-bit number of at most 20 digits and a space",

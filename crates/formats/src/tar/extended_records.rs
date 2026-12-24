@@ -3,18 +3,21 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::tar::header::{blocks_for, is_c_space};
 
 const LONGEST_EXTENDED_RECORD: usize = 96 * 1024;
 const LONGEST_RECORD_START: usize = 32;
 const RECORDS_READ_AT_ONCE: u64 = 192 * 1024;
 const UNITS_FOR_A_RECORD: u64 = 4;
-const SIZE: &[u8] = b"size";
-const START_OF_A_SPARSE_FILES_KEYS: &[u8] = b"GNU.sparse.";
-const OTHER_KEYS_OF_A_SPARSE_FILE: [&[u8]; 2] = [b"SCHILY.realsize", b"SUN.holesdata"];
+const UNITS_FOR_A_LINE: u64 = 4;
+const SEARCHED_AT_ONCE: u64 = 64 * 1024;
+const LONGEST_START_OF_A_LINE: usize = 128;
+const LONGEST_KEY: usize = 16;
+const SIZE: &[u8] = b"size=";
+const KEYS_OF_A_SPARSE_FILE: [&[u8]; 3] = [b"GNU.sparse.", b"SCHILY.realsize=", b"SUN.holesdata="];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct StatedByRecords {
-    pub every_byte_is_of_a_record: bool,
+pub struct StatedInBlocks {
     pub size: StatedSize,
     pub of_a_sparse_file: bool,
 }
@@ -27,13 +30,6 @@ pub enum StatedSize {
 }
 
 impl StatedSize {
-    pub const fn or(self, other: Self) -> Self {
-        match self {
-            Self::None => other,
-            Self::Of(_) | Self::Unreadable => self,
-        }
-    }
-
     pub fn with(self, later: Self) -> Self {
         match (self, later) {
             (earlier, Self::None) => earlier,
@@ -54,15 +50,10 @@ impl StatedSize {
     }
 }
 
-pub fn stated_by_the_records_in(
+pub fn every_byte_is_of_a_record(
     archive: &Object<'_>,
     data: ObjectWindow,
-) -> Result<StatedByRecords, InputError> {
-    let mut stated = StatedByRecords {
-        every_byte_is_of_a_record: true,
-        size: StatedSize::None,
-        of_a_sparse_file: false,
-    };
+) -> Result<bool, InputError> {
     let mut at = data.offset;
     let mut piece = Vec::new();
     while at < data.end() {
@@ -78,34 +69,93 @@ pub fn stated_by_the_records_in(
             archive
                 .work()
                 .charge_within_the_budget(UNITS_FOR_A_RECORD)?;
-            stated.add(record);
             whole = whole.saturating_add(record.len());
         }
         if whole == 0 {
-            stated.every_byte_is_of_a_record = false;
-            break;
+            return Ok(false);
         }
         at = at.saturating_add(u64::try_from(whole).unwrap_or(u64::MAX));
     }
+    Ok(true)
+}
+
+pub fn stated_in_the_blocks_of(
+    archive: &Object<'_>,
+    data: ObjectWindow,
+) -> Result<StatedInBlocks, InputError> {
+    let mut stated = StatedInBlocks {
+        size: StatedSize::None,
+        of_a_sparse_file: false,
+    };
+    let end = data
+        .offset
+        .saturating_add(blocks_for(data.length))
+        .min(archive.length());
+    let mut at = data.offset;
+    let mut piece = Vec::new();
+    let mut start_of_a_line = Vec::with_capacity(LONGEST_START_OF_A_LINE);
+    while at < end {
+        let read = end.saturating_sub(at).min(SEARCHED_AT_ONCE);
+        archive
+            .work()
+            .charge_bytes_within_the_budget(ByteWork::Decoded, read)?;
+        piece.resize(usize::try_from(read).unwrap_or(0), 0);
+        archive.read_at(at, &mut piece)?;
+        let written = piece
+            .iter()
+            .rposition(|byte| *byte != 0)
+            .map_or(0, |last| last.saturating_add(1));
+        let ends_in_zeros = written < piece.len();
+        let mut lines = piece
+            .get(..written)
+            .unwrap_or_default()
+            .split(|byte| matches!(byte, b'\n' | 0))
+            .peekable();
+        while let Some(line) = lines.next() {
+            archive.work().charge_within_the_budget(UNITS_FOR_A_LINE)?;
+            let room = LONGEST_START_OF_A_LINE.saturating_sub(start_of_a_line.len());
+            start_of_a_line.extend_from_slice(line.get(..room).unwrap_or(line));
+            if ends_in_zeros || lines.peek().is_some() {
+                stated.add(&start_of_a_line);
+                start_of_a_line.clear();
+            }
+        }
+        at = at.saturating_add(read);
+    }
+    stated.add(&start_of_a_line);
     Ok(stated)
 }
 
-impl StatedByRecords {
-    fn add(&mut self, record: &[u8]) {
-        let mut key_and_value = record
-            .splitn(2, |byte| *byte == b' ')
-            .nth(1)
-            .unwrap_or_default()
-            .splitn(2, |byte| *byte == b'=');
-        let key = key_and_value.next().unwrap_or_default();
-        let value = key_and_value.next().unwrap_or_default();
-        if key == SIZE {
-            let value = value.strip_suffix(b"\n").unwrap_or(value);
-            self.size = self.size.with(StatedSize::written_as(value));
+impl StatedInBlocks {
+    fn add(&mut self, line: &[u8]) {
+        let is_cut = line.len() == LONGEST_START_OF_A_LINE;
+        let Some(key_and_value) = after_a_length(line) else {
+            return;
+        };
+        let may_hold_any_key = is_cut && key_and_value.len() < LONGEST_KEY;
+        if may_hold_any_key {
+            self.size = StatedSize::Unreadable;
+        } else if let Some(value) = key_and_value.strip_prefix(SIZE) {
+            self.size = self.size.with(if is_cut {
+                StatedSize::Unreadable
+            } else {
+                StatedSize::written_as(value)
+            });
         }
-        self.of_a_sparse_file |= key.starts_with(START_OF_A_SPARSE_FILES_KEYS)
-            || OTHER_KEYS_OF_A_SPARSE_FILE.contains(&key);
+        self.of_a_sparse_file |= KEYS_OF_A_SPARSE_FILE
+            .iter()
+            .any(|key| key_and_value.starts_with(key));
     }
+}
+
+fn after_a_length(line: &[u8]) -> Option<&[u8]> {
+    let is_of_a_length = |byte: &u8| byte.is_ascii_digit() || *byte == b'+' || is_c_space(*byte);
+    let length = line.iter().take_while(|byte| is_of_a_length(byte)).count();
+    let (length, key_and_value) = line.split_at_checked(length)?;
+    let is_a_length = length.iter().any(u8::is_ascii_digit)
+        && length.last().is_some_and(|byte| is_c_space(*byte));
+    let is_all_there_is = key_and_value.is_empty() && !length.is_empty();
+    (is_a_length || is_all_there_is).then_some(key_and_value)
 }
 
 fn first_record(rest: &[u8]) -> Option<&[u8]> {

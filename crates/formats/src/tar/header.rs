@@ -94,7 +94,7 @@ fn recognised_checksum(field: &[u8]) -> Option<u32> {
     }
 }
 
-const fn is_c_space(byte: u8) -> bool {
+pub const fn is_c_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r')
 }
 
@@ -114,12 +114,12 @@ pub fn is_for_every_file_after_it(block: &Block) -> bool {
     block.get(TYPE_AT) == Some(&b'g')
 }
 
-pub fn holds_a_sparse_file(block: &Block) -> bool {
-    block.get(TYPE_AT) == Some(&b'S')
+pub fn is_of_the_entry_after_it(block: &Block) -> bool {
+    holds_a_long_name(block) || holds_extended_records(block)
 }
 
-pub fn is_a_hard_link(block: &Block) -> bool {
-    block.get(TYPE_AT) == Some(&b'1')
+pub fn holds_a_sparse_file(block: &Block) -> bool {
+    block.get(TYPE_AT) == Some(&b'S')
 }
 
 pub fn holds_a_long_name(block: &Block) -> bool {
@@ -165,6 +165,16 @@ pub fn size_of_the_data_after(block: &Block) -> u64 {
     }
 }
 
+pub fn skipped_for(size: u64) -> Option<u64> {
+    let into_the_block = size.checked_rem(BLOCK_LENGTH).unwrap_or(0);
+    let skipped = if into_the_block != 0 || size == 0 {
+        size.saturating_add(BLOCK_LENGTH.saturating_sub(into_the_block))
+    } else {
+        size
+    };
+    (as_signed_word(skipped) >= 0).then_some(skipped)
+}
+
 pub const fn blocks_for(size: u64) -> u64 {
     size.div_ceil(BLOCK_LENGTH).saturating_mul(BLOCK_LENGTH)
 }
@@ -178,7 +188,7 @@ pub fn name(block: &Block) -> Vec<u8> {
     field(block, 0, NAME_BYTES).to_vec()
 }
 
-pub fn as_signed_word(value: u64) -> i32 {
+fn as_signed_word(value: u64) -> i32 {
     let low = u32::try_from(value & u64::from(u32::MAX)).unwrap_or(0);
     i32::from_ne_bytes(low.to_ne_bytes())
 }

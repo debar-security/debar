@@ -31,21 +31,20 @@ fn an_archive_in(
     layout: Layout,
     rest: ObjectWindow,
 ) -> Result<HandedOn, InputError> {
-    if let Some(cut) = entry_the_end_cuts(archive, rest)? {
-        return Ok(HandedOn::of(rest, rest.offset, Some(cut)));
-    }
-    let Some(first) = first_header_from(archive, layout, rest.offset)? else {
-        return Ok(HandedOn::only(rest));
+    let left_from = |offset: u64| ObjectWindow {
+        offset,
+        length: rest.end().saturating_sub(offset),
     };
-    let from_it = ObjectWindow {
-        offset: first,
-        length: rest.end().saturating_sub(first),
-    };
-    Ok(HandedOn::of(
+    HandedOn::archives_in(
         rest,
-        first,
-        entry_the_end_cuts(archive, from_it)?,
-    ))
+        |from| {
+            if entry_the_end_cuts(archive, left_from(from))?.is_some() {
+                return Ok(Some(from));
+            }
+            first_header_from(archive, layout, from)
+        },
+        |from| entry_the_end_cuts(archive, left_from(from)),
+    )
 }
 
 pub fn entry_the_end_cuts(
@@ -133,4 +132,22 @@ fn first_header_from(
         at = at.saturating_add(taken.saturating_sub(LARGEST_HEADER_BYTES.try_into().unwrap_or(0)));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    #[test]
+    fn the_search_for_a_later_header_is_charged_for_the_bytes_it_reads() {
+        const BYTES: usize = 512 * 1024;
+        let digested = WorkMeter::unlimited();
+        digested.charge_bytes(ByteWork::Digested, BYTES.try_into().unwrap());
+        let work = WorkMeter::unlimited();
+        let archive = Object::held(vec![b'x'; BYTES], work.clone());
+        assert_eq!(first_header_from(&archive, Layout::Newc, 0).unwrap(), None);
+        assert!(work.spent() >= digested.spent(), "{}", work.spent());
+    }
 }

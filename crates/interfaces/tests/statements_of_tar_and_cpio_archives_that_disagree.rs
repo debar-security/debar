@@ -124,7 +124,11 @@ impl ReaderOfTars {
                 }
                 link @ (b'1' | b'2' | b'5') => {
                     size = own.take().or(for_all).unwrap_or(size);
-                    let takes = link == b'1' && self.takes_the_data_of_hard_links;
+                    let goes_on_with_a_header = archive
+                        .get(data_at + 257..data_at + 262)
+                        .is_some_and(|magic| magic == b"ustar");
+                    let takes =
+                        link == b'1' && self.takes_the_data_of_hard_links && !goes_on_with_a_header;
                     if takes {
                         files.push(archive.get(data_at..data_at + size)?);
                     }
@@ -247,17 +251,196 @@ fn whichever_of_its_sizes_a_reader_follows_no_file_of_a_tar_is_left_out_unnamed(
     assert_eq!(lost, Vec::<String>::new(), "of {} archives", archives.len());
 }
 
+fn record_of(type_flag: u8, data: &[u8]) -> Vec<u8> {
+    Entry::of_type("PaxHeader", type_flag, data).record()
+}
+
+fn declaring_less_than_it_holds(records: &[u8], declared: usize) -> Vec<u8> {
+    let mut header = Entry::of_type("PaxHeader", b'x', records)
+        .declaring(declared)
+        .header();
+    header.extend(records);
+    header.resize(2 * BLOCK, 0);
+    header
+}
+
+#[test]
+fn a_file_only_another_size_leads_to_is_scanned_however_a_reader_comes_to_it() {
+    let contents = text("hidden", 700);
+    let size = b"12 size=100\n";
+    let hidden = |type_flag: u8| Entry::of_type("hidden", type_flag, &contents).record();
+    let covering = |data: Vec<u8>| {
+        let data = [text("cover", BLOCK), data].concat();
+        Entry::file("covers", &data).record()
+    };
+    let last = [
+        Entry::file("last", &text("last", 300)).record(),
+        vec![0; 2 * BLOCK],
+    ]
+    .concat();
+    let own = record_of(b'x', size);
+    let agreeing = extended(b'x', "size", &(BLOCK + hidden(b'0').len()).to_string());
+    let long_name = record_of(b'L', b"a name\0");
+    let zeros = vec![0; BLOCK];
+    let mut led_to = vec![
+        (
+            "two blanks",
+            record_of(b'x', b"13  size=100\n"),
+            hidden(b'0'),
+        ),
+        (
+            "a long length",
+            record_of(b'x', format!("{:0>90} size=100\n", 101).as_bytes()),
+            hidden(b'0'),
+        ),
+        ("a tab", record_of(b'x', b"13 \tsize=100\n"), hidden(b'0')),
+        (
+            "a blank before",
+            record_of(b'x', b" 13 size=100\n"),
+            hidden(b'0'),
+        ),
+        (
+            "records past the size",
+            declaring_less_than_it_holds(b"12 a=bcdefg\n12 size=100\n", 12),
+            hidden(b'0'),
+        ),
+        (
+            "a header of one byte",
+            declaring_less_than_it_holds(size, 1),
+            hidden(b'0'),
+        ),
+        (
+            "behind zeros",
+            own.clone(),
+            [zeros.clone(), hidden(b'0')].concat(),
+        ),
+        (
+            "behind rubbish",
+            own.clone(),
+            [text("no", BLOCK), hidden(b'0')].concat(),
+        ),
+        (
+            "two headers that agree",
+            [agreeing.clone(), agreeing.clone()].concat(),
+            hidden(b'0'),
+        ),
+        (
+            "a size, then a long name",
+            [agreeing, long_name.clone()].concat(),
+            hidden(b'0'),
+        ),
+        (
+            "a size, a long name, a size",
+            [own.clone(), long_name, own.clone()].concat(),
+            hidden(b'0'),
+        ),
+        (
+            "a size for every file over a folder",
+            [
+                extended(b'g', "size", "512"),
+                Entry::of_type("folder", b'5', b"").record(),
+                zeros,
+            ]
+            .concat(),
+            hidden(b'0'),
+        ),
+    ];
+    for type_flag in *b"AEIN7DMV" {
+        led_to.push(("a type of its own", own.clone(), hidden(type_flag)));
+    }
+    for (what, before, data) in led_to {
+        let archive = [before, covering(data), last.clone()].concat();
+        let scanned = scanned(&TAR_ARCHIVES, &archive);
+        assert!(scanned.objects.contains(&contents), "{what}");
+    }
+}
+
+#[test]
+fn a_size_stated_where_it_cannot_be_read_is_named() {
+    let hidden = Entry::file("hidden", &text("hidden", 700)).record();
+    let covers = Entry::file("covers", &[text("cover", BLOCK), hidden].concat()).record();
+    for record in [
+        format!("{:>200} size=100\n", 212),
+        format!("13{:200}size=100\n", ""),
+        format!("{:0>100}{:12}size=100\n", 123, ""),
+        format!("200 size={:0>190}\n", 100),
+        "12 size=1e2\n".to_owned(),
+        "12 size=100\n12 size=101\n".to_owned(),
+    ] {
+        let archive = [
+            record_of(b'x', record.as_bytes()),
+            covers.clone(),
+            vec![0; 2 * BLOCK],
+        ]
+        .concat();
+        assert!(scanned(&TAR_ARCHIVES, &archive).is_named, "{record}");
+    }
+}
+
+#[test]
+fn a_hard_link_that_declares_its_files_size_and_holds_nothing_names_nothing() {
+    let link = |size: usize| Entry::of_type("link", b'1', b"").declaring(size).header();
+    let archive = [
+        Entry::file("file", &text("file", 1815)).record(),
+        link(1815).repeat(9),
+        Entry::file("next", &text("next", 5000)).record(),
+        link(5000),
+        vec![0; 2 * BLOCK],
+    ]
+    .concat();
+    let scanned = scanned(&TAR_ARCHIVES, &archive);
+    assert!(!scanned.is_named);
+    assert_eq!(scanned.objects.len(), 3);
+}
+
+#[test]
+fn an_archive_behind_entries_cut_after_the_end_has_its_files_scanned_as_objects() {
+    let file = text("hidden", 900);
+    let first = tar_archive(&[Entry::file("a", &text("a", 40))]);
+    let cut = |name: &str| Entry::file(name, b"").declaring(1 << 30).header();
+    let appended = tar_archive(&[Entry::file("b", &file)]);
+    for between in [
+        cut("cut"),
+        [extended(b'x', "size", "100"), cut("cut"), text("no", BLOCK)].concat(),
+        [
+            cut("cut"),
+            cut("cut again"),
+            text("no", 3 * BLOCK),
+            cut("and again"),
+        ]
+        .concat(),
+    ] {
+        let archive = [first.clone(), between, appended.clone()].concat();
+        assert!(scanned(&TAR_ARCHIVES, &archive).objects.contains(&file));
+    }
+    for variant in Variant::ALL {
+        let ended = cpio_archive(variant, &[cpio_archive::Entry::file("a", &text("a", 40))]);
+        let long_name = "n".repeat(30_000);
+        let header = cpio_archive::Entry::file(&long_name, b"").record(variant);
+        let name_at = header.windows(9).position(|bytes| bytes == [b'n'; 9]);
+        let header = &header[..name_at.unwrap()];
+        let appended = cpio_archive(variant, &[cpio_archive::Entry::file("b", &file)]);
+        for cut in [header.to_vec(), header.repeat(3)] {
+            let archive = [ended.as_slice(), &[0; BLOCK], &cut, &appended].concat();
+            let scanned = scanned(&CPIO_ARCHIVES, &archive);
+            assert!(scanned.objects.contains(&file), "{variant:?}");
+        }
+    }
+}
+
 #[test]
 fn an_archive_after_other_bytes_past_the_end_has_its_files_scanned_as_objects() {
     let file = text("appended", 900);
-    let rubbish = text("rubbish", BLOCK);
+    let rubbish = [1, 127, 128, 129, 300].map(|blocks| text("rubbish", blocks * BLOCK));
     let archive = tar_archive(&[Entry::file("a", &text("a", 40))]);
     let appended = tar_archive(&[Entry::file("b", &file), Entry::file("c", &text("c", 900))]);
-    let whole = [archive, rubbish.clone(), appended].concat();
-    for kept in [whole.len(), whole.len() - 3 * BLOCK] {
-        let scanned = scanned(&TAR_ARCHIVES, &whole[..kept]);
-        assert!(scanned.objects.contains(&file), "{kept}");
-        assert!(!scanned.is_named, "{kept}");
+    for before in &rubbish {
+        let whole = [archive.as_slice(), before, &appended].concat();
+        for kept in [whole.len(), whole.len() - 3 * BLOCK] {
+            let scanned = scanned(&TAR_ARCHIVES, &whole[..kept]);
+            assert!(scanned.objects.contains(&file), "{kept}");
+            assert!(!scanned.is_named, "{kept}");
+        }
     }
     for variant in Variant::ALL {
         let ended = [
@@ -270,7 +453,7 @@ fn an_archive_after_other_bytes_past_the_end_has_its_files_scanned_as_objects() 
             cpio_archive::Entry::file("c", &text("c", 900)).record(variant),
         ]
         .concat();
-        for before in [&[][..], &rubbish] {
+        for before in rubbish.iter().map(Vec::as_slice).chain([&[][..]]) {
             let whole = [ended.as_slice(), before, &appended].concat();
             for kept in [whole.len(), whole.len() - 400] {
                 let scanned = scanned(&CPIO_ARCHIVES, &whole[..kept]);

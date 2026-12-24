@@ -5,7 +5,7 @@ use crate::after_an_archives_end::first_byte_not_zero;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tar::after_the_end::entry_the_end_cuts;
-use crate::tar::extended_records::stated_by_the_records_in;
+use crate::tar::extended_records::every_byte_is_of_a_record;
 use crate::tar::header::{
     BLOCK_BYTES, BLOCK_LENGTH, Block, EntryType, checksum_holds, entry_type, holds_a_long_name,
     holds_extended_records, size_the_format_declares,
@@ -107,7 +107,7 @@ fn holds_metadata(
         );
     }
     if holds_extended_records(header) {
-        return Ok(stated_by_the_records_in(archive, data)?.every_byte_is_of_a_record);
+        return every_byte_is_of_a_record(archive, data);
     }
     Ok(false)
 }

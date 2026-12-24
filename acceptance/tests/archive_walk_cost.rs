@@ -77,6 +77,13 @@ fn walks() -> Vec<(&'static str, Vec<u8>)> {
             ended(repeated(&sized.record())),
         ),
         (
+            "an extended header of many ends of lines",
+            tar_archive(&[
+                Entry::of_type("PaxHeader", b'x', &repeated(b"\0\n\0\0")),
+                file.clone(),
+            ]),
+        ),
+        (
             "files whose sizes disagree",
             ended(repeated(
                 &[
@@ -100,6 +107,12 @@ fn walks() -> Vec<(&'static str, Vec<u8>)> {
         (
             "headers after the end of a tar",
             after_a_tar(repeated(&Entry::of_type("d", b'5', b"").header())),
+        ),
+        (
+            "entries the end cuts, one after another",
+            after_a_tar(repeated(
+                &Entry::file("cut", b"").declaring(1 << 30).header(),
+            )),
         ),
         (
             "text after the end of a cpio",
