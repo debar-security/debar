@@ -1128,6 +1128,60 @@ fn a_find_is_named_by_what_is_left_of_its_header() {
 }
 
 #[test]
+fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
+    const REQUIREMENT: &str =
+        "Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode";
+    const LISTED_IN_ALL_AT: usize = 10;
+    let (directory, compiled) = databases("zip-told-of-by-its-directory", "");
+    let contents = text_holding(MEMBER_BODY, "a member behind a mark").repeat(4);
+    let member = Member::deflated("classes/A.class", &contents);
+    let mut archive = zip_archive(&[member, plain_members()[0].clone()]);
+    archive[FLAGS_AT] = 8;
+    archive[COMPRESSED_SIZE_AT..REAL_SIZE_AT + 4].fill(0);
+    let settled = [b"JM\x01\x00", &archive[..]].concat();
+    let mut unsettled = settled.clone();
+    let end_at = unsettled.len() - 22;
+    unsettled[end_at + LISTED_IN_ALL_AT] += 1;
+
+    let scan = |contents: &[u8], options: &[&str]| {
+        let input = directory.join("input");
+        write_file(&input, contents).unwrap();
+        native_scan(&compiled.image, &input, options)
+    };
+    let named = |result: &Value| -> Vec<String> {
+        result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|finding| finding["what"].as_str().or(finding["limit"].as_str()))
+            .map(str::to_owned)
+            .collect()
+    };
+    let found = scan(&settled, &[]);
+    assert_eq!(found["verdict"], "detected", "{REQUIREMENT}");
+    assert_eq!(named(&found), Vec::<String>::new(), "{REQUIREMENT}");
+    let found = scan(&settled, &["--limits.extra-files=0"]);
+    assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
+    assert_eq!(named(&found), ["extra-files"], "{REQUIREMENT}");
+    let found = scan(&unsettled, &[]);
+    assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
+    assert_eq!(named(&found), ["damaged-structure"], "{REQUIREMENT}");
+
+    let in_a_report = |file: &[u8], options: &[&str]| {
+        objects(&directory, &compiled.image, file, options)
+            .iter()
+            .any(|object| object["sha256"] == sha256(&contents))
+    };
+    for file in [&settled, &unsettled] {
+        assert!(!in_a_report(file, &[]), "{REQUIREMENT}");
+        assert!(
+            in_a_report(file, &["--unproved-extra-content"]),
+            "{REQUIREMENT}"
+        );
+    }
+}
+
+#[test]
 fn an_archive_found_inside_another_file_and_not_opened_is_named() {
     const REQUIREMENT: &str = "An Archive Found Inside Another File And Not Opened Is Named";
     let (directory, compiled) = databases_typing_archives_inside_other_files();
