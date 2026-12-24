@@ -13,7 +13,7 @@ use debar_image::{
     ImageBuilder, Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature,
     MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, Placement,
     RecognitionRank, RegularExpressionSubsignature, SignatureGroup, SignatureProgramId,
-    Subsignature, ValueComparison,
+    Subsignature, ValueComparison, WithItsOptionsSwitchedOff,
 };
 use debar_matching::{
     GroupSelection, MatchedGroups, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
@@ -319,6 +319,7 @@ fn a_regular_expression_in_a_trigger_counts_each_match_from_its_start() {
         anchoring: ExpressionAnchoring::AtAnUnshiftedPlacement,
         matches: ExpressionMatches::EveryOneNotOverlapping,
         bounded_by_shift: false,
+        with_its_options_switched_off: WithItsOptionsSwitchedOff::TheSame,
     };
     let image = trigger_image(
         &expression,
