@@ -9,6 +9,7 @@ on:
       - "!crates/interfaces/**"
       - "!crates/updater/**"
       - "fuzz/**"
+      - "acceptance/src/hangul3_document.rs"
       - "acceptance/src/hangul_document.rs"
       - "acceptance/src/held_bytes_losses.rs"
       - "acceptance/src/ole2_document.rs"
