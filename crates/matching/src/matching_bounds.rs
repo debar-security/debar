@@ -4,6 +4,7 @@ use crate::second_pass_search::DEFAULT_SECOND_PASS_PROGRAMS;
 use crate::whole_object::DEFAULT_WHOLE_OBJECT_BYTES;
 
 pub const DEFAULT_WAITING_CANDIDATES: u64 = 32_768;
+pub const BYTES_FOR_A_WAITING_CANDIDATE: u64 = 320;
 pub const DEFAULT_HELD_TYPE_FINDS: u64 = 131_072;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

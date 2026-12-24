@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::work_meter::{ByteWork, WorkMeter};
+use crate::work_meter::{ByteWork, ExpressionWork, Walked, WorkMeter};
 
 const BYTES_SEARCHED_PER_WORK_UNIT: u64 = 256;
 
@@ -24,6 +24,7 @@ fn least_units_searching(from: usize, searched_to: usize) -> u64 {
 pub(crate) struct SearchedWork<'w> {
     work: &'w WorkMeter,
     charged_bytes: u64,
+    charges_each_step: bool,
 }
 
 impl<'w> SearchedWork<'w> {
@@ -35,6 +36,27 @@ impl<'w> SearchedWork<'w> {
         Self {
             work,
             charged_bytes,
+            charges_each_step: false,
+        }
+    }
+
+    pub(crate) const fn charging_each_step(work: &'w WorkMeter) -> Self {
+        Self {
+            work,
+            charged_bytes: 0,
+            charges_each_step: true,
+        }
+    }
+
+    pub(crate) fn charged_by_the_step(&self) -> Option<&'w WorkMeter> {
+        self.charges_each_step.then_some(self.work)
+    }
+
+    pub(crate) fn walked(&mut self, bytes: usize, walked: Walked) -> Result<(), InputError> {
+        self.searched(bytes)?;
+        match self.charged_by_the_step() {
+            Some(work) => work.charge_expression_within_the_budget(ExpressionWork::Walked(walked)),
+            None => Ok(()),
         }
     }
 

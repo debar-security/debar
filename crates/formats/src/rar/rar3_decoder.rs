@@ -12,6 +12,7 @@ use crate::rar::rar3_tables::{ALL_LENGTHS, TableHeader, Tables, table_header};
 use crate::rar::rar4_stream::Rar4Stream;
 use crate::rar::rar15_decoder::Rar15State;
 use crate::rar::rar20_decoder::{Rar20State, Rar20Step};
+use debar_matching::SetupWork;
 
 const LITERALS: u16 = 256;
 const END_OF_BLOCK_SYMBOL: u16 = 256;
@@ -195,6 +196,7 @@ impl Rar3Decoder {
         };
         let mut bits = PackedBits::new(packed.clone());
         let until = output.decoded_until();
+        let work = packed.work();
         let decoded = (|| {
             rar15.entry_started(&mut bits, until, packed)?;
             let mut decoded = 0u64;
@@ -204,7 +206,7 @@ impl Rar3Decoder {
                     return Ok(EntryEnd::DataEnded);
                 }
                 self.released_when_due(output)?;
-                packed.charge_decoded(1)?;
+                work.charge_setup_within_the_budget(SetupWork::Rar15Step)?;
                 decoded = decoded.saturating_add(rar15.step(&mut self.lz, &mut bits, packed)?);
             }
             Ok::<_, ModuleError>(EntryEnd::Ended)

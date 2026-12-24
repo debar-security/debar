@@ -951,3 +951,94 @@ pub fn with_a_progressive_mark_only_the_header_walk_reads(jpeg: &[u8]) -> Vec<u8
     let short_application_segment = [0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xff, 0xc2];
     [&jpeg[..2], &short_application_segment[..], &jpeg[2..]].concat()
 }
+
+pub enum SegmentsPlace {
+    BeforeTheFrame,
+    BeforeTheSecondScan,
+}
+
+pub fn with_segments(jpeg: &[u8], segments: &[u8], place: &SegmentsPlace) -> Vec<u8> {
+    let at = match place {
+        SegmentsPlace::BeforeTheFrame => 2,
+        SegmentsPlace::BeforeTheSecondScan => jpeg
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| *pair == [0xff, SOS])
+            .nth(1)
+            .map(|(position, _)| position)
+            .unwrap(),
+    };
+    [&jpeg[..at], segments, &jpeg[at..]].concat()
+}
+
+pub fn repeated_to(segment: &[u8], length: usize) -> Vec<u8> {
+    segment.repeat(length.div_ceil(segment.len()))
+}
+
+pub fn segments_of_every_kind() -> Vec<(&'static str, Vec<u8>)> {
+    let table = |class: u8, lengths: &[u8], symbol: u8| {
+        let mut table = vec![class];
+        table.extend((0..16).map(|index| lengths.get(index).copied().unwrap_or(0)));
+        let symbols: usize = lengths.iter().map(|count| usize::from(*count)).sum();
+        table.extend(vec![symbol; symbols]);
+        table
+    };
+    let short_codes = table(0x10, &[1; 9], 0x11);
+    let segments: [(&'static str, u8, Vec<u8>); 24] = [
+        (
+            "a huffman table of nine short codes",
+            DHT,
+            short_codes.clone(),
+        ),
+        (
+            "huffman tables sharing segments",
+            DHT,
+            short_codes.repeat(1_000),
+        ),
+        ("a huffman table of one code", DHT, table(0x10, &[1], 0)),
+        ("a huffman table of one direct code", DHT, table(0, &[1], 0)),
+        ("a huffman table of no code", DHT, table(0x10, &[], 0)),
+        (
+            "a huffman table of 256 symbols",
+            DHT,
+            table(0x10, &[0, 0, 0, 0, 0, 0, 0, 200, 56], 0x11),
+        ),
+        ("ordinary huffman tables", DHT, huffman_tables()),
+        ("no huffman table", DHT, Vec::new()),
+        ("a quantisation table", DQT, quantisation_table()),
+        ("no quantisation table", DQT, Vec::new()),
+        ("a restart interval", DRI, vec![0, 0]),
+        ("an empty comment", 0xfe, Vec::new()),
+        ("a long comment", 0xfe, vec![b'x'; 60_000]),
+        ("an empty first application segment", 0xe0, Vec::new()),
+        ("exif", 0xe1, b"Exif\0\0a".to_vec()),
+        ("xmp", 0xe1, b"http://ns.adobe.com/xap/1.0/\0a".to_vec()),
+        ("a colour profile", 0xe2, b"ICC_PROFILE\0\x01\x01a".to_vec()),
+        ("several pictures", 0xe2, b"MPF\0a".to_vec()),
+        (
+            "a gain map",
+            0xe2,
+            b"urn:iso:std:iso:ts:21496:-1\0\0\0\0\0".to_vec(),
+        ),
+        ("an empty unknown application segment", 0xe5, Vec::new()),
+        ("photoshop", 0xed, b"Photoshop 3.0\0a".to_vec()),
+        ("adobe", APP14, b"Adobe\0d\0\0\0\0\x01".to_vec()),
+        ("a segment marked as a restart", 0xd0, Vec::new()),
+        ("a segment marked as a start", SOI, Vec::new()),
+    ];
+    segments
+        .into_iter()
+        .map(|(name, marker, data)| {
+            let mut bytes = Vec::new();
+            segment(&mut bytes, marker, &data);
+            (name, bytes)
+        })
+        .chain([
+            ("fill bytes", vec![0xff; 1_000]),
+            (
+                "bytes of no segment",
+                [vec![0xff, 0xfe, 0, 2], vec![1; 1_000]].concat(),
+            ),
+        ])
+        .collect()
+}

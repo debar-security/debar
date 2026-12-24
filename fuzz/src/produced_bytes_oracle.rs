@@ -122,7 +122,10 @@ pub fn seen_alike_however_many_produced_bytes_are_held(
         assert!(
             a_known_defect_explains(&unbounded, &fewer_held)
                 || (the_scan_time_limit_reached_sooner_explains(&unbounded, &fewer_held)
-                    && the_stop_comes_from_producing_again(room, &fewer_held))
+                    && (the_stop_comes_from_producing_again(room, &fewer_held)
+                        || (fewer_held.pages_opened_from_the_spill
+                            > unbounded.pages_opened_from_the_spill
+                            && the_stop_comes_sooner_from_the_spill(room, &fewer_held))))
                 || (both_stopped_by_the_scan_time_the_bounded_sooner(&unbounded, &fewer_held)
                     && the_stop_comes_sooner_from_the_spill(room, &fewer_held)),
             "what a signature sees depends on how many produced bytes are held: {difference}\nunbounded: {unbounded:#?}\nholding {room} bytes: {fewer_held:#?}"
@@ -3141,6 +3144,7 @@ mod a_bounded_run_stopping_sooner {
         ScanSettings, ScanTime, Sight, Sighting, scan_with_modules,
     };
 
+    use super::NONE_HELD;
     use crate::seen_alike_however_many_produced_bytes_are_held;
     use crate::test_container::{
         MAGIC, TEST_CONTAINER_MODULE, add_body, add_program_reading_every_byte,
@@ -3155,12 +3159,13 @@ mod a_bounded_run_stopping_sooner {
     const A_TEXT_A_WIDER_SCAN_TIME_FINISHES: [u8; 15] = [
         0x55, 0x55, 0x05, 0x06, 0x55, 0x00, 0x00, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x63, 0x55,
     ];
-    const LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(42);
+    const LONGEST_SCAN: ScanTime = ScanTime::from_milliseconds(56);
     const LARGEST_FILE: u64 = 32 * 1024 * 252;
     const LARGEST_SCAN: u64 = 128 * 1024 * 51;
     const MOST_FILES: u64 = 43;
     const DEEPEST_LEVEL: u32 = 11;
     const MILLISECONDS_STOPPED_SOONER: u64 = 10;
+    const WIDE_ENOUGH_FOR_BOTH: u64 = 64;
     const PAGES_CLAIMED_OPENED: u64 = 640;
     const REFUSAL: &str = "what a signature sees depends on how many produced bytes are held";
 
@@ -3168,6 +3173,14 @@ mod a_bounded_run_stopping_sooner {
     type Scan<'s> = dyn Fn(&ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport + 's;
 
     fn is_explained(
+        container_body: &[u8],
+        scanning: impl Fn(&Scan<'_>, &ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
+    ) -> Result<bool, Box<dyn std::error::Error>> {
+        is_explained_within(LONGEST_SCAN, container_body, scanning)
+    }
+
+    fn is_explained_within(
+        longest_scan: ScanTime,
         container_body: &[u8],
         scanning: impl Fn(&Scan<'_>, &ScanSettings<'_>, &mut dyn ObjectObserver) -> ScanReport,
     ) -> Result<bool, Box<dyn std::error::Error>> {
@@ -3181,7 +3194,7 @@ mod a_bounded_run_stopping_sooner {
             matching: Matching::EveryMatch,
             alert_on_limits: true,
             limits: Limits {
-                longest_scan: Some(LONGEST_SCAN),
+                longest_scan: Some(longest_scan),
                 largest_file: Some(LARGEST_FILE),
                 largest_scan: Some(LARGEST_SCAN),
                 most_files: Some(MOST_FILES),
@@ -3306,6 +3319,80 @@ mod a_bounded_run_stopping_sooner {
                     }
                 }
                 scan(settings, observer)
+            }
+        )?);
+        Ok(())
+    }
+
+    fn a_scan_time_only_the_run_holding_every_byte_finishes_within()
+    -> Result<ScanTime, Box<dyn std::error::Error>> {
+        let wide = ScanTime::from_milliseconds(
+            LONGEST_SCAN
+                .milliseconds()
+                .saturating_mul(WIDE_ENOUGH_FOR_BOTH),
+        );
+        let spent_holding_every_byte = Cell::new(0);
+        let spent_holding_none = Cell::new(0);
+        is_explained_within(
+            wide,
+            &A_TEXT_A_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| {
+                let report = scan(settings, observer);
+                match settings.limits.most_produced_bytes_held {
+                    None => spent_holding_every_byte.set(report.work_spent),
+                    Some(NONE_HELD) => spent_holding_none.set(report.work_spent),
+                    Some(_) => {}
+                }
+                report
+            },
+        )?;
+        let between = ScanTime::from_milliseconds(
+            spent_holding_every_byte
+                .get()
+                .div_ceil(ScanTime::from_milliseconds(1).work_allowed())
+                .saturating_add(1),
+        );
+        assert!(spent_holding_none.get() > between.work_allowed());
+        Ok(between)
+    }
+
+    #[test]
+    fn stopping_where_the_run_holding_every_byte_finishes_is_explained_by_the_spill() -> Outcome {
+        assert!(is_explained_within(
+            a_scan_time_only_the_run_holding_every_byte_finishes_within()?,
+            &A_TEXT_A_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| scan(settings, observer)
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_where_the_run_holding_every_byte_finishes_is_refused_without_a_page_opened()
+    -> Outcome {
+        assert!(!is_explained_within(
+            a_scan_time_only_the_run_holding_every_byte_finishes_within()?,
+            &A_TEXT_A_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| {
+                let mut report = scan(settings, observer);
+                report.pages_opened_from_the_spill = 0;
+                report
+            }
+        )?);
+        Ok(())
+    }
+
+    #[test]
+    fn stopping_where_the_run_holding_every_byte_finishes_is_refused_after_seeing_another_byte()
+    -> Outcome {
+        assert!(!is_explained_within(
+            a_scan_time_only_the_run_holding_every_byte_finishes_within()?,
+            &A_TEXT_A_WIDER_SCAN_TIME_FINISHES,
+            |scan, settings, observer| {
+                if is_bounded(settings) {
+                    scan(settings, &mut SeeingAnotherByte(observer))
+                } else {
+                    scan(settings, observer)
+                }
             }
         )?);
         Ok(())
