@@ -364,6 +364,21 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_part_of_a_joined_file_is_charged_for_the_units_it_lies_in_alone() {
+        let mut kept = kept_in(UNITS);
+        kept.extended_by(unit(&[b'A'; 400]));
+        let work = WorkMeter::unlimited();
+        let joined = joined_from(&kept, &work);
+        let of_one_unit = joined.window(UNITS * 2, 400).unwrap();
+        let of_every_unit = joined.window(0, UNITS * 2).unwrap();
+        let mut read = [0; 400];
+        let one = charged_to(&work, || of_one_unit.read_at(0, &mut read).unwrap());
+        let every = charged_to(&work, || of_every_unit.read_at(0, &mut read).unwrap());
+        assert!(one < 20, "{one}");
+        assert!(every > UNITS * 3, "{every}");
+    }
+
     const UNITS: u64 = 200;
 
     fn kept_in(units: u64) -> FolderKept {
