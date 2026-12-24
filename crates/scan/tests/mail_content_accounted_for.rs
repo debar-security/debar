@@ -1315,6 +1315,12 @@ fn a_base64_part_is_scanned_once_whatever_lines_without_data_stand_in_it() {
         objects_scanned_in(&part("\n\n\n;\n;\n \t \n")),
         objects_scanned_in(&part(""))
     );
+    let goes_on_after_its_padding = in_one_part("base64", "d29yZA==\nd29yZHM=\n");
+    let other_readings = 2;
+    assert_eq!(
+        objects_scanned_in(&goes_on_after_its_padding),
+        objects_scanned_in(&part("")) + other_readings
+    );
 }
 
 #[test]

@@ -104,9 +104,7 @@ impl Irregular {
     pub const fn another_reading_of(self, reading: Reading) -> bool {
         match reading {
             Reading::AsWritten => self.not_kept_as_written || self.cut_line,
-            Reading::Base64 => {
-                self.not_kept_as_written || matches!(self.base64, Padding::BeforeMoreData)
-            }
+            Reading::Base64 => self.not_kept_as_written,
             Reading::QuotedPrintable => {
                 self.not_kept_as_written
                     || self.quoted_printable_differs
