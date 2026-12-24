@@ -3,7 +3,7 @@
 
 use debar_image::{
     ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
-    ExecutableAnchor, HashPurpose, HashSignature, HashedSize, IconGroups, IconMetrics,
+    ExecutableAnchor, HashPurpose, HashSignature, HashedSize, HookRules, IconGroups, IconMetrics,
     IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     NameClasses, ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement,
     PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
@@ -31,7 +31,11 @@ fn digest(seed: u8) -> [u8; 16] {
 }
 
 fn add_carried_sections(builder: &mut ImageBuilder) {
-    builder.set_engine_features(&[EngineFeature::ArchiveZip, EngineFeature::PhishingEngine]);
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveZip,
+        EngineFeature::DocumentHtml,
+        EngineFeature::PhishingEngine,
+    ]);
     builder.add_certificate_rule(CertificateRule {
         reported_name: "Fuzz.Certificate".to_owned(),
         indicator: Indicator::Strong,
@@ -70,6 +74,7 @@ fn add_carried_sections(builder: &mut ImageBuilder) {
         never_matches: false,
     });
     builder.set_program_rules(ProgramRules {
+        hooks: HookRules::default(),
         pointers: PointerNumbering {
             globals: 7,
             first_buffer: 8,

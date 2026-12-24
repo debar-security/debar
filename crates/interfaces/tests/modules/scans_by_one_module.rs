@@ -8,11 +8,12 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const MAGICS: [(&[u8], ObjectKind); 4] = [
+const MAGICS: [(&[u8], ObjectKind); 5] = [
     (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (b"<?xml version='1.0'?><w:wordDocument", ObjectKind::XmlWord),
     (b"<?xml version='1.0'?><HWPML", ObjectKind::XmlHangul),
     (b"<?xml version='1.0'?><xdp:xdp", ObjectKind::XmlDataPackage),
+    (b"SZDD", ObjectKind::MicrosoftSzdd),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -34,6 +35,7 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::XmlWord,
         ObjectKind::XmlHangul,
         ObjectKind::XmlDataPackage,
+        ObjectKind::MicrosoftSzdd,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,

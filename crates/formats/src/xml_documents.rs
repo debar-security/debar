@@ -14,7 +14,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::{AccountsForItself, DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -92,32 +92,32 @@ pub static XML_DATA_PACKAGES: XmlDocuments = XmlDocuments {
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn word_document_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::WordXmlDocument))
+const fn word_document_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::WordXmlDocument))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn excel_document_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::ExcelXmlDocument))
+const fn excel_document_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::ExcelXmlDocument))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn hangul_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::HangulXmlDocument))
+const fn hangul_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::HangulXmlDocument))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn data_package_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::XmlDataPackage))
+const fn data_package_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::XmlDataPackage))
 }
 
 impl FormatModule for XmlDocuments {

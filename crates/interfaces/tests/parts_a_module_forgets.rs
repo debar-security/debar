@@ -11,18 +11,23 @@ mod ole2_document;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
+#[path = "../../../acceptance/src/szdd_file.rs"]
+#[allow(dead_code)]
+mod szdd_file;
 #[path = "../../../acceptance/src/xml_document.rs"]
 #[allow(dead_code)]
 mod xml_document;
 
 use debar_formats::{
     AccountsForItself, FormatModule, HANGUL_XML_DOCUMENTS, ModuleContext, ModuleError,
-    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, Stage, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES,
+    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, SZDD_FILES, Stage, WORD_XML_DOCUMENTS,
+    XML_DATA_PACKAGES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use ole2_document::{Node, ole2_document};
 use scans_by_one_module::scanned_by;
+use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
 use xml_document::base64_lines;
 
 struct Forgetting {
@@ -164,5 +169,29 @@ fn a_file_in_an_xml_document_that_a_module_forgets_is_named_whichever_it_is() {
         }
         document.push_str(closes);
         each_part_forgotten_is_named(by, document.as_bytes(), lengths.len());
+    }
+}
+
+#[test]
+fn a_reading_of_an_szdd_file_a_module_forgets_is_named_whichever_it_is() {
+    let contents = text(0, 6_000);
+    let read_alike = compressed(NO_LETTER, &contents);
+    let for_debar_alone = compressed(b'l', &contents);
+    let a_copy_of_spaces = szdd_file(
+        NO_LETTER,
+        6_005,
+        &data_of(
+            &[
+                vec![Token::Copy {
+                    back: 100,
+                    length: 5,
+                }],
+                tokens_with_copies(&contents),
+            ]
+            .concat(),
+        ),
+    );
+    for (file, readings) in [(read_alike, 1), (for_debar_alone, 1), (a_copy_of_spaces, 2)] {
+        each_part_forgotten_is_named(&SZDD_FILES, &file, readings);
     }
 }

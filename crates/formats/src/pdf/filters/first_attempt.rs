@@ -8,13 +8,23 @@ pub enum Inflation {
     Producing,
     Ended,
     Broken,
+    Damaged,
     WorkSpent,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ending {
+    Whole,
+    Broken,
+    Damaged,
 }
 
 pub trait Inflater {
     fn restart(&mut self);
 
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
+
+    fn ran_out_inside_its_data(&self) -> bool;
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,6 +37,13 @@ pub enum LoneReturn {
 enum Attempt {
     First,
     Second,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstAttemptWithoutOutput {
+    NotSeen,
+    NotDamaged,
+    Damaged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +67,17 @@ pub struct FirstAttempt<I> {
     consumed: u64,
     second_line: SecondLine,
     read_again_from: Option<u64>,
+    earlier_attempt: FirstAttemptWithoutOutput,
     produced: u64,
     capacity: Capacity,
     finished: Option<StageOutcome>,
+    cut_short_by_damage: bool,
+    given_only_white_space: bool,
+    first_line_blank: bool,
+}
+
+const fn is_white_space(byte: u8) -> bool {
+    matches!(byte, b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
 }
 
 impl<I: Inflater> FirstAttempt<I> {
@@ -64,9 +89,13 @@ impl<I: Inflater> FirstAttempt<I> {
             consumed: 0,
             second_line: SecondLine::NoLineEndYet,
             read_again_from: None,
+            earlier_attempt: FirstAttemptWithoutOutput::NotSeen,
             produced: 0,
             capacity: Capacity::new(limit),
             finished: None,
+            cut_short_by_damage: false,
+            given_only_white_space: true,
+            first_line_blank: true,
         }
     }
 
@@ -111,21 +140,39 @@ impl<I: Inflater> FirstAttempt<I> {
                 (SecondLine::AfterALineEnd, false) => {
                     self.second_line = SecondLine::StartsAt(at);
                 }
-                (SecondLine::NoLineEndYet, false) => {}
+                (SecondLine::NoLineEndYet, false) => {
+                    self.first_line_blank &= is_white_space(*byte);
+                }
             }
         }
     }
 
-    fn ended(&mut self, attempt: Attempt, broken: bool) {
+    fn ended(&mut self, attempt: Attempt, ending: Ending) {
         if self.produced == 0 && attempt == Attempt::First {
+            self.earlier_attempt = match ending {
+                Ending::Whole | Ending::Broken => FirstAttemptWithoutOutput::NotDamaged,
+                Ending::Damaged => FirstAttemptWithoutOutput::Damaged,
+            };
             self.retry();
             return;
         }
-        self.finished = Some(if broken && self.produced == 0 {
-            StageOutcome::Failed
-        } else {
-            StageOutcome::Decoded
-        });
+        let outcome = match ending {
+            Ending::Broken | Ending::Damaged if self.produced == 0 => StageOutcome::Failed,
+            Ending::Whole | Ending::Broken | Ending::Damaged => StageOutcome::Decoded,
+        };
+        self.finish(outcome, ending == Ending::Damaged);
+    }
+
+    fn finish(&mut self, outcome: StageOutcome, met_damage: bool) {
+        self.finished = Some(outcome);
+        self.cut_short_by_damage = !self.given_only_white_space
+            && match self.earlier_attempt {
+                FirstAttemptWithoutOutput::NotSeen => met_damage,
+                FirstAttemptWithoutOutput::NotDamaged => met_damage && self.produced > 0,
+                FirstAttemptWithoutOutput::Damaged => {
+                    met_damage || self.produced == 0 && !self.first_line_blank
+                }
+            };
     }
 
     fn retry(&mut self) {
@@ -156,6 +203,8 @@ impl<I: Inflater> FirstAttempt<I> {
             } else if after_a_line_end {
                 self.phase = Phase::Decoding(Attempt::Second);
                 return at;
+            } else {
+                self.first_line_blank &= is_white_space(*byte);
             }
         }
         self.phase = Phase::FindingTheNextLine { after_a_line_end };
@@ -170,6 +219,7 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
+        self.given_only_white_space &= input.iter().copied().all(is_white_space);
         let consumed = self.decode_within(input, last, output)?;
         if self.read_again_from.is_none() {
             self.consumed = self
@@ -181,6 +231,10 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn cut_short_by_damage(&self) -> bool {
+        self.cut_short_by_damage
     }
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {
@@ -231,7 +285,7 @@ impl<I: Inflater> FirstAttempt<I> {
                     at = at.saturating_add(self.find_the_next_line(rest, after_a_line_end));
                     if matches!(self.phase, Phase::FindingTheNextLine { .. }) {
                         if last {
-                            self.finished = Some(StageOutcome::Failed);
+                            self.finish(StageOutcome::Failed, false);
                         }
                         return Ok(at);
                     }
@@ -260,13 +314,15 @@ impl<I: Inflater> FirstAttempt<I> {
                         return Ok(input.len());
                     }
                     match inflation {
-                        Inflation::Ended => self.ended(attempt, false),
-                        Inflation::Broken => self.ended(attempt, true),
+                        Inflation::Ended => self.ended(attempt, Ending::Whole),
+                        Inflation::Broken => self.ended(attempt, Ending::Broken),
+                        Inflation::Damaged => self.ended(attempt, Ending::Damaged),
                         Inflation::WorkSpent => return Err(InputError::WorkSpent),
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
                             if last {
-                                self.finished = Some(StageOutcome::Decoded);
+                                let cut_short = self.inflater.ran_out_inside_its_data();
+                                self.finish(StageOutcome::Decoded, cut_short);
                                 return Ok(input.len());
                             }
                             return Ok(at);

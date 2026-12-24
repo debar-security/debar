@@ -559,6 +559,13 @@ fn update_command(options: &[OsString]) -> ExitCode {
             if let Some(line) = own_files_not_read_line(&outcome) {
                 println!("{}", terminal_safe(&line));
             }
+            if let UpdateOutcome::Published(publication)
+            | UpdateOutcome::PublishedWithWarnings { publication, .. } = &outcome
+            {
+                for switched in &publication.switched_off {
+                    println!("debar: {}", terminal_safe(switched));
+                }
+            }
             let warnings = match &outcome {
                 UpdateOutcome::PublishedWithWarnings { warnings, .. }
                 | UpdateOutcome::NothingNew { warnings, .. } => warnings.as_slice(),
