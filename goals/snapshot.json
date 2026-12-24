@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T01:27:35Z",
+ "generatedAt": "2026-12-24T02:14:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -76,12 +76,12 @@
     "Every part of every message proven to be scanned or named"
    ],
    "label": "goal: Detection: mail",
-   "state": "active",
+   "state": "waiting",
    "counts": {
     "open": 2,
     "closed14d": 1,
-    "active": 1,
-    "waiting": 0
+    "active": 0,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -101,16 +101,16 @@
      "url": "https://github.com/debar-security/debar/issues/936",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 946,
       "title": "Open TNEF files (winmail.dat) and scan everything they hold",
       "url": "https://github.com/debar-security/debar/pull/946",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -232,7 +232,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -284,7 +284,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -553,7 +553,7 @@
       "title": "Scan the files inside ARJ archives",
       "url": "https://github.com/debar-security/debar/pull/918",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -660,7 +660,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "none",
        "harness": "pending"
       }
@@ -733,7 +733,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "fail",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -850,7 +850,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "fail",
       "review": "none",
       "harness": "pending"
      }
@@ -1444,8 +1444,8 @@
    "counts": {
     "open": 38,
     "closed14d": 14,
-    "active": 12,
-    "waiting": 9
+    "active": 13,
+    "waiting": 8
    },
    "measurement": null,
    "issues": [
@@ -1542,9 +1542,9 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1607,7 +1607,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -1628,7 +1628,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1909,7 +1909,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2094,10 +2094,10 @@
      "number": 909,
      "title": "Name what a ZIP archive holds unscanned, and archives found and not opened",
      "url": "https://github.com/debar-security/debar/pull/909",
-     "draft": false,
+     "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -2143,9 +2143,9 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 45,
+    "open": 47,
     "closed14d": 12,
-    "active": 11,
+    "active": 12,
     "waiting": 1
    },
    "measurement": null,
@@ -2463,7 +2463,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -2562,9 +2562,9 @@
       "title": "Charge what decoding a cabinet or a RAR archive costs, whether its bytes are kept or not",
       "url": "https://github.com/debar-security/debar/pull/920",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "fail",
        "review": "pending",
        "harness": "pending"
       }
@@ -2597,6 +2597,16 @@
      "number": 949,
      "title": "One signature program can use up the allowance all programs of a scan share",
      "url": "https://github.com/debar-security/debar/issues/949",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 962,
+     "title": "The lists of limits and facts in the scan core cost work that grows with the square of their length",
+     "url": "https://github.com/debar-security/debar/issues/962",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2769,6 +2779,18 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 956,
+     "title": "Decode RAR's PPMd as cheaply as 7z's, and charge what it does",
+     "url": "https://github.com/debar-security/debar/pull/956",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -3214,9 +3236,9 @@
      "title": "Name settings for what they bound, and the limits in results after them",
      "url": "https://github.com/debar-security/debar/pull/829",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "none",
+      "ci": "fail",
       "review": "pending",
       "harness": "pending"
      }
@@ -4049,23 +4071,22 @@
    "pullRequests": []
   }
  ],
- "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [
+ "issuesWithoutGoal": [
   {
-   "number": 956,
-   "title": "Decode RAR's PPMd as cheaply as 7z's, and charge what it does",
-   "url": "https://github.com/debar-security/debar/pull/956",
-   "draft": true,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "none"
-   }
+   "number": 961,
+   "title": "The compressed rich text body of an Outlook message (.msg) is not scanned, and nothing says so",
+   "url": "https://github.com/debar-security/debar/issues/961",
+   "state": "open",
+   "closedAt": null,
+   "progress": "Open",
+   "claim": null,
+   "pr": null
   }
  ],
+ "pullRequestsWithoutGoal": [],
  "problems": [
   "#940 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#692 is labelled claimed but its branch scan-standard-input no longer exists, so it reads as unclaimed"
+  "#692 is labelled claimed but its branch scan-standard-input no longer exists, so it reads as unclaimed",
+  "#961 has more than one goal label"
  ]
 }
