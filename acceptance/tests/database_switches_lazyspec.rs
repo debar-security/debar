@@ -514,30 +514,8 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     )])
     .unwrap();
     let rar = |format| rar_archive::rar_archive(format, &[rar_archive::Entry::file("a", MARK)]);
-    let autoit = |version| {
-        autoit_script::autoit_archive(
-            version,
-            &[autoit_script::Member::stored(
-                autoit_script::PLAIN_SCRIPT,
-                MARK,
-            )],
-        )
-        .bytes
-    };
     let mut files = Vec::new();
     for (archive, line, what, switch) in [
-        (
-            autoit(autoit_script::Version::Ea05),
-            "ARCHIVE:0x3fffdfff",
-            "autoit-script",
-            "archive-autoit",
-        ),
-        (
-            autoit(autoit_script::Version::Ea06),
-            "ARCHIVE:0x3fffdfff",
-            "autoit-script",
-            "archive-autoit",
-        ),
         (zip, "ARCHIVE:0x3ffffffd", "zip-archive", "archive-zip"),
         (
             seven_zip,
@@ -563,6 +541,11 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
         files.push(unopened(archive, line, what, switch));
     }
     files
+}
+
+fn compiled_autoit_script(version: autoit_script::Version) -> Vec<u8> {
+    let script = autoit_script::Member::stored(autoit_script::PLAIN_SCRIPT, MARK);
+    autoit_script::autoit_archive(version, &[script]).bytes
 }
 
 fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
@@ -649,6 +632,14 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             ));
         }
     }
+    files.extend(autoit_script::Version::ALL.map(|version| {
+        unopened(
+            compiled_autoit_script(version),
+            "ARCHIVE:0x3fffdfff",
+            "autoit-script",
+            "archive-autoit",
+        )
+    }));
     files.extend(archives_found_alone_and_after_other_bytes());
     files
 }
@@ -699,6 +690,16 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
             );
         }
     }
+
+    let native = databases.native(
+        &databases.image("off-autoit", &[("own.cfg", "ARCHIVE:0x3fffdfff")]),
+        &after_other_bytes(&compiled_autoit_script(autoit_script::Version::Ea05)),
+    );
+    assert_eq!(
+        native["findings"],
+        json!([finding("autoit-script", "archive-autoit")]),
+        "{REQUIREMENT}: a compiled script after other bytes"
+    );
 
     let text_read_as_mail = [
         &b"plain lines ahead of the message\n".repeat(80)[..],
