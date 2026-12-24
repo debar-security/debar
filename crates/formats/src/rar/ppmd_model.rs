@@ -18,9 +18,13 @@ const EXPONENTIAL_ESCAPES: [u8; 16] = [25, 14, 9, 7, 5, 5, 4, 4, 4, 3, 3, 3, 2, 
 const INITIAL_BINARY_ESCAPES: [u16; 8] = [
     0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0x6051,
 ];
-const STEPS_FOR_A_STATE_CODED: u32 = 4;
+const STEPS_FOR_A_STATE_CODED: u32 = 2;
+const STEPS_FOR_A_STATE_CODED_AFTER_AN_ESCAPE: u32 = 4;
+const STEPS_FOR_AN_ESCAPE: u32 = 75;
 const STEPS_FOR_A_CONTEXT_VISITED: u32 = 10;
-const STEPS_FOR_A_CONTEXT_CREATED: u32 = 24;
+const STEPS_FOR_A_CONTEXT_WIDENED: u32 = 30;
+const STEPS_FOR_A_CONTEXT_CREATED: u32 = 20;
+const STEPS_FOR_A_SEARCH: u32 = 10;
 const RESTART_STEPS: u32 = 40_000;
 const INITIAL_BINARY_ESCAPE_COLUMNS: usize = 7;
 const SUMMED_FREQUENCY_FIELD: u32 = 2;
@@ -392,7 +396,12 @@ impl PpmdModel {
         mask: &mut Mask,
         masked: u32,
     ) -> Result<Option<u8>, Stop> {
-        coding.take(context.count.wrapping_mul(STEPS_FOR_A_STATE_CODED))?;
+        coding.take(
+            context
+                .count
+                .wrapping_mul(STEPS_FOR_A_STATE_CODED_AFTER_AN_ESCAPE)
+                .wrapping_add(STEPS_FOR_AN_ESCAPE),
+        )?;
         let (escape, see) = self.escape_frequency(heap, context, masked)?;
         let states = states_mut(heap, context.first_state, context.count)?;
         let frequencies = unmasked_frequencies(states, mask);
@@ -615,7 +624,7 @@ impl PpmdModel {
         let mut at = highest;
         let mut visited = 0usize;
         while at != lowest {
-            steps.take(STEPS_FOR_A_CONTEXT_VISITED)?;
+            steps.take(STEPS_FOR_A_CONTEXT_WIDENED)?;
             visited = visited.wrapping_add(1);
             if visited > LONGEST_SUFFIX_CHAIN.wrapping_add(1) {
                 return Err(Stop::Broken);
@@ -962,7 +971,8 @@ fn states_mut(heap: &mut [u8], first_state: u32, count: u32) -> Result<&mut [Sta
 }
 
 fn index_of<S: Steps>(states: &[StateRecord], symbol: u8, steps: &mut S) -> Result<usize, Stop> {
-    steps.take(u32::try_from(states.len()).map_err(|_| Stop::Broken)?)?;
+    let count = u32::try_from(states.len()).map_err(|_| Stop::Broken)?;
+    steps.take((count >> STATES_WALKED_TOGETHER.ilog2()).wrapping_add(STEPS_FOR_A_SEARCH))?;
     let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
     let mut before = 0usize;
     for four in fours {
@@ -1139,10 +1149,10 @@ mod tests {
         };
         assert_eq!(root.count, 256);
         assert_eq!(
-            state_of(&heap, root, 255, &mut Funded(255)),
+            state_of(&heap, root, 255, &mut Funded(73)),
             Err(Stop::Refused)
         );
-        let mut funded = Funded(256);
+        let mut funded = Funded(74);
         assert!(state_of(&heap, root, 255, &mut funded).is_ok());
         assert_eq!(funded.0, 0);
     }

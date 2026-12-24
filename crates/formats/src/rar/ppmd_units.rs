@@ -11,6 +11,7 @@ const UNITS_OF_INDEX: [u8; INDEXES] = [
 const FREE_STAMP: u16 = 0;
 const GUARD_STAMP: u16 = 1;
 const GLUED_UNITS_BELOW: u32 = 0x1_0000;
+const STEPS_FOR_A_BLOCK_JOINED: u32 = 12;
 const GLUES_BEFORE_THE_NEXT: u32 = 255;
 const UNITS_FIELD: u32 = 2;
 const NEXT_FIELD: u32 = 4;
@@ -224,7 +225,7 @@ impl UnitArea {
             let units = units_of(index)?;
             let mut next = std::mem::take(self.free.get_mut(index).ok_or(Stop::Broken)?);
             while next != 0 {
-                steps.take(1)?;
+                steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
                 let node = next;
                 next = u32_at(heap, node)?;
                 set_u16(heap, node, FREE_STAMP)?;
@@ -245,7 +246,7 @@ impl UnitArea {
     ) -> Result<(), Stop> {
         let mut next = listed;
         while next != 0 {
-            steps.take(1)?;
+            steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
             let node = next;
             let units = units_at(heap, node)?;
             next = u32_at(heap, node.wrapping_add(NEXT_FIELD))?;
@@ -285,7 +286,7 @@ fn joined<S: Steps>(heap: &mut [u8], listed: u32, steps: &mut S) -> Result<u32, 
     let mut before: Option<u32> = None;
     let mut next = listed;
     while next != 0 {
-        steps.take(1)?;
+        steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
         let node = next;
         let mut units = units_at(heap, node)?;
         next = u32_at(heap, node.wrapping_add(NEXT_FIELD))?;
@@ -303,7 +304,7 @@ fn joined<S: Steps>(heap: &mut [u8], listed: u32, steps: &mut S) -> Result<u32, 
             if u16_at(heap, following)? != FREE_STAMP || units >= GLUED_UNITS_BELOW {
                 break;
             }
-            steps.take(1)?;
+            steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
             set_units(heap, node, units)?;
             set_units(heap, following, 0)?;
         }
@@ -416,5 +417,36 @@ mod tests {
         assert_eq!(u32_at(&heap, 8), Ok(0));
         assert_eq!(u32_at(&heap, 9), Err(Stop::Broken));
         assert_eq!(u32_at(&heap, u32::MAX), Err(Stop::Broken));
+    }
+    struct Counted(u32);
+
+    impl Steps for Counted {
+        fn take(&mut self, steps: u32) -> Result<(), Stop> {
+            self.0 = self.0.wrapping_add(steps);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn free_blocks_are_joined_for_a_charge_for_each_block_on_each_walk_over_them() {
+        const FREE_BLOCKS: u32 = 1_000;
+        let mut units = UnitArea::new(1 << 20);
+        units.restart();
+        let mut heap = vec![0u8; 1 << 20];
+        let blocks: Vec<u32> = (0..FREE_BLOCKS)
+            .map(|_| {
+                let block = units.low_units(1);
+                units.low_units(1);
+                block
+            })
+            .collect();
+        for block in &blocks {
+            assert_eq!(set_u16(&mut heap, block + UNIT_BYTES, GUARD_STAMP), Ok(()));
+            assert_eq!(units.inserted(&mut heap, *block, 0), Ok(()));
+        }
+        let mut steps = Counted(0);
+        assert_eq!(units.glued(&mut heap, &mut steps), Ok(()));
+        assert_eq!(steps.0, FREE_BLOCKS * 36);
+        assert!(units.has_free(0));
     }
 }

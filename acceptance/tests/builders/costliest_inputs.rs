@@ -328,6 +328,11 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
     },
     CostlyInput {
         format: "RAR",
+        input: "RAR 3.x PPMd content of irregular letters past its declared size",
+        build: costly_archives::rar3_ppmd_of_letters_past_the_declared_size,
+    },
+    CostlyInput {
+        format: "RAR",
         input: "RAR 3.x PPMd content of the shortest runs",
         build: costly_archives::rar3_ppmd_of_the_shortest_runs,
     },

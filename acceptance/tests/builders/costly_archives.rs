@@ -26,6 +26,8 @@ const LONGEST_RAR3_MATCH: usize = 257;
 const HIGHEST_PPMD_ORDER: u32 = 64;
 const PPMD_MEGABYTES_PAST_THE_FIRST: u8 = 7;
 const PPMD_CONTENT: usize = 64 * 1024;
+const PPMD_LETTERS: usize = 200 * 1024;
+const PPMD_LETTERS_DECLARED: u64 = 10;
 const PPMD_RUNS: usize = 16 * 1024;
 const SHORTEST_PPMD_RUN: usize = 4;
 const PPMD_RESTARTS: usize = 1000;
@@ -254,13 +256,19 @@ pub fn rar3_of_literals_of_the_longest_codes() -> Vec<u8> {
 }
 
 fn rar3_ppmd(contents: &[u8], symbols: impl FnOnce(&PpmdEncoder) -> Vec<PpmdSymbol>) -> Vec<u8> {
+    rar_archive(Format::Rar4, &[rar3_ppmd_entry(contents, symbols)])
+}
+
+fn rar3_ppmd_entry(
+    contents: &[u8],
+    symbols: impl FnOnce(&PpmdEncoder) -> Vec<PpmdSymbol>,
+) -> Entry {
     let mut encoder = PpmdEncoder::new();
     let mut symbols = symbols(&encoder);
     symbols.extend(encoder.end_of_file());
     let header = PpmdHeader::reset(HIGHEST_PPMD_ORDER, PPMD_MEGABYTES_PAST_THE_FIRST);
     let packed = encoder.block(header, &symbols);
-    let entry = Entry::file("ppmd", contents).packed_as(packed);
-    rar_archive(Format::Rar4, &[entry])
+    Entry::file("ppmd", contents).packed_as(packed)
 }
 
 fn irregular(length: usize) -> impl Iterator<Item = u32> {
@@ -283,6 +291,14 @@ pub fn rar3_ppmd_of_contexts_at_every_order() -> Vec<u8> {
         .map(|state| b'a' + u8::try_from(state >> 30).unwrap())
         .collect();
     rar3_ppmd(&contents, |encoder| encoder.text(&contents))
+}
+
+pub fn rar3_ppmd_of_letters_past_the_declared_size() -> Vec<u8> {
+    let contents: Vec<u8> = irregular(PPMD_LETTERS)
+        .map(|state| b'a' + u8::try_from((state >> 16) % 5).unwrap())
+        .collect();
+    let entry = rar3_ppmd_entry(&contents, |encoder| encoder.text(&contents));
+    rar_archive(Format::Rar4, &[entry.declaring(PPMD_LETTERS_DECLARED)])
 }
 
 pub fn rar3_ppmd_of_the_shortest_runs() -> Vec<u8> {

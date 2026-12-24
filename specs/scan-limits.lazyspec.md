@@ -105,7 +105,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - RAR archives of RAR 1.5 literals, and of empty blocks each with its tables in RAR 2.0 (also as four-channel audio), RAR 3.x and RAR5.
 - RAR archives of literals in RAR 2.0, RAR 3.x (also of the longest codes) and RAR5, of RAR 2.0 four-channel audio, and of repeats of no match in RAR 3.x and RAR5.
 - RAR 3.x archives of a block passed through eight audio, picture, delta, x86 or Itanium filters, of filters behind one never released, and of filters of empty blocks; RAR5 archives of filters never reached, or of a solid entry with a larger window than the one before it.
-- RAR 3.x archives of PPMd content that is noise, that makes a context at every order or that is all of the shortest runs, and of PPMd blocks that each restart the model or make one of another size.
+- RAR 3.x archives of PPMd content that is noise, that is irregular letters past its declared size, that makes a context at every order or that is all of the shortest runs, and of PPMd blocks that each restart the model or make one of another size.
 - A bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
 - It is not shown for LZMA or LZMA2 content of many literals or short repeats, PPMd-coded or BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
