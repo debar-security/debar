@@ -7,7 +7,6 @@ use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::little_endian::read_within;
 use crate::module::{ContainerEntry, ListedMember, Settled, ToldInSeveralWays};
 use crate::object::Object;
 use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
@@ -15,12 +14,12 @@ use crate::zip::headers::{
     CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, SizesTold,
     central_record_at, local_record_at,
 };
+use crate::zip::marks::SearchedForAMark;
 use crate::zip::members_left_out::named_as_left_out;
 use crate::zip::settlement::{HowRead, MembersRead, settled};
 
 const OVERLAP_ALLOWANCE: u64 = 2;
 const MOST_OVERLAPS_TOLERATED: u64 = 5;
-const SEARCH_CHUNK: u64 = 64 * 1024;
 const LARGEST_RECORD_END: u64 = 1 << 32;
 
 pub enum Indexed {
@@ -85,6 +84,7 @@ enum Phase {
 }
 
 struct Gaps {
+    marks: SearchedForAMark,
     current: usize,
     at: Option<u64>,
 }
@@ -137,7 +137,7 @@ impl Catalogue {
                             };
                             Phase::WalkingTheCentralDirectory { at }
                         }
-                        None => Phase::SearchingGaps(Gaps::FIRST),
+                        None => Phase::SearchingGaps(Gaps::from_the_first()),
                     };
                 }
                 Phase::WalkingTheCentralDirectory { at } => {
@@ -260,7 +260,7 @@ impl Catalogue {
         match ordered {
             Ordered::Kept => {
                 self.listed = self.records.len();
-                self.phase = Phase::SearchingGaps(Gaps::FIRST);
+                self.phase = Phase::SearchingGaps(Gaps::from_the_first());
                 return;
             }
             Ordered::TooManyOverlaps => {
@@ -275,7 +275,7 @@ impl Catalogue {
                 });
                 self.listed = 0;
                 self.counted = 0;
-                self.phase = Phase::SearchingGaps(Gaps::FIRST);
+                self.phase = Phase::SearchingGaps(Gaps::from_the_first());
                 return;
             }
             Ordered::Unordered => {}
@@ -283,7 +283,7 @@ impl Catalogue {
         self.records.clear();
         self.listed = 0;
         self.counted = 0;
-        self.phase = Phase::SearchingGaps(Gaps::FIRST);
+        self.phase = Phase::SearchingGaps(Gaps::from_the_first());
     }
 
     fn search_gaps(
@@ -324,7 +324,7 @@ impl Catalogue {
             }
             start
         };
-        let Some(candidate) = next_local_magic(object, at, end)? else {
+        let Some(candidate) = gaps.marks.next_between(object, at..end, &mut |_| Ok(()))? else {
             gaps.current = gaps.current.saturating_add(1);
             gaps.at = None;
             return Ok(());
@@ -537,10 +537,13 @@ fn note_as_named(named_at: &mut ChargedList<u64>, at: u64, context: &mut ModuleC
 }
 
 impl Gaps {
-    const FIRST: Self = Self {
-        current: 0,
-        at: None,
-    };
+    const fn from_the_first() -> Self {
+        Self {
+            marks: SearchedForAMark::new(&LOCAL_HEADER_MAGIC),
+            current: 0,
+            at: None,
+        }
+    }
 }
 
 fn gap_bounds(listed: &[Record], gap: usize, length: u64) -> Option<(u64, u64)> {
@@ -573,37 +576,6 @@ fn ordering_of(records: &[Record]) -> Ordered {
         }
     }
     Ordered::Kept
-}
-
-fn next_local_magic(
-    object: &dyn ObjectBytes,
-    from: u64,
-    gap_end: u64,
-) -> Result<Option<u64>, InputError> {
-    let magic_length = u64::try_from(LOCAL_HEADER_MAGIC.len()).unwrap_or(0);
-    let Some(last_start) = object.length().checked_sub(magic_length) else {
-        return Ok(None);
-    };
-    let search_end = gap_end.min(last_start.saturating_add(1));
-    let mut at = from;
-    while at < search_end {
-        let chunk_end = at
-            .saturating_add(SEARCH_CHUNK)
-            .min(search_end)
-            .saturating_add(magic_length.saturating_sub(1));
-        let Some(chunk) = read_within(object, at, chunk_end.saturating_sub(at))? else {
-            return Ok(None);
-        };
-        if let Some(index) = chunk
-            .windows(LOCAL_HEADER_MAGIC.len())
-            .position(|window| window == LOCAL_HEADER_MAGIC)
-        {
-            let found = at.saturating_add(u64::try_from(index).unwrap_or(u64::MAX));
-            return Ok((found < search_end).then_some(found));
-        }
-        at = chunk_end.saturating_sub(magic_length.saturating_sub(1));
-    }
-    Ok(None)
 }
 
 fn sizes_lent_at(
