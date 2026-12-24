@@ -39,6 +39,9 @@ impl FormatModule for PartitionsOfAnyKind {
         if !context.content_the_reference_passes_over_is_scanned() {
             return Ok(Box::new(TypedAgain::default()));
         }
+        if let Some(accounts) = context.accounts() {
+            accounts.all_its_bytes_are_in_use();
+        }
         let whole = everything_in(&partition);
         let volume = hfs_plus_volume_within(&partition)?;
         let is_the_whole = volume == Some(whole);
@@ -53,10 +56,12 @@ impl StatesBytesInUse for PartitionsOfAnyKind {
     fn bytes_in_use(
         &self,
         partition: &Object<'_>,
-        _: &Accounts,
+        accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        each(everything_in(partition));
+        if accounts.are_all_its_bytes_in_use() {
+            each(everything_in(partition));
+        }
         Ok(BytesInUse::Stated)
     }
 }

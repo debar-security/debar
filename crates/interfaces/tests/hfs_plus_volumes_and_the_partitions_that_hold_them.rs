@@ -81,7 +81,7 @@ fn a_volume_a_wrapper_holds_is_handed_on_as_far_as_the_wrapper_reaches() {
 }
 
 #[test]
-fn a_partition_read_only_as_the_reference_reads_it_leaves_its_bytes_in_use_named() {
+fn a_partition_read_only_as_the_reference_reads_it_names_nothing() {
     const PARTITIONS: OneFormat = OneFormat {
         module: &PARTITIONS_OF_ANY_KIND,
     };
@@ -89,7 +89,7 @@ fn a_partition_read_only_as_the_reference_reads_it_leaves_its_bytes_in_use_named
     let wrapper = in_a_wrapper(&volume, b"H+", 3, volume.len() / WRAPPED_BLOCK);
     let seen = PARTITIONS.compared_within(&wrapper, &Limits::default());
     assert_eq!(seen.objects, Vec::<Vec<u8>>::new());
-    assert_eq!(seen.named(), [BYTES_IN_USE]);
+    assert_eq!(seen.named(), Vec::<String>::new());
 }
 
 #[test]

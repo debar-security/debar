@@ -25,6 +25,7 @@ struct AccountOfOneObject {
     content_left_unsaid: Cell<bool>,
     debts_and_runs_open: Cell<u64>,
     a_run_was_not_checked: Cell<bool>,
+    all_its_bytes_are_in_use: Cell<bool>,
     scanned: RefCell<Covered>,
 }
 
@@ -38,6 +39,7 @@ impl Accounts {
             content_left_unsaid: Cell::new(false),
             debts_and_runs_open: Cell::new(0),
             a_run_was_not_checked: Cell::new(false),
+            all_its_bytes_are_in_use: Cell::new(false),
         }))
     }
 
@@ -70,6 +72,15 @@ impl Accounts {
 
     pub fn a_decoding_ended_early(&self) {
         self.0.content_left_unsaid.set(true);
+    }
+
+    pub fn all_its_bytes_are_in_use(&self) {
+        self.0.all_its_bytes_are_in_use.set(true);
+    }
+
+    #[must_use]
+    pub fn are_all_its_bytes_in_use(&self) -> bool {
+        self.0.all_its_bytes_are_in_use.get()
     }
 
     fn one_more_is_open(&self) {
