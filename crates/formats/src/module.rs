@@ -169,6 +169,20 @@ pub struct Part<'o> {
     pub role: PartRole,
 }
 
+impl Part<'_> {
+    #[must_use]
+    pub const fn is_read_as_any_other_reading_of_its_place(&self) -> bool {
+        matches!(self.role, PartRole::Child { kind: None, .. })
+            && !matches!(
+                self.bytes,
+                PartBytes::Decoded {
+                    ended: DecodingEnd::BeforeIt,
+                    ..
+                }
+            )
+    }
+}
+
 pub enum PartBytes<'o> {
     Window {
         offset: u64,

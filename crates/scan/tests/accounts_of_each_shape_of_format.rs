@@ -23,8 +23,8 @@ use debar_image::{
 };
 use debar_platform::input::{InputError, ObjectBytes};
 use debar_scan::{
-    CertificateTrust, FormatModules, NotScannedRecords, ScanSettings, SignaturePrograms,
-    Unobserved, Verdict, scan_with_modules,
+    CertificateTrust, ExtraContentLimits, FormatModules, NotScannedRecords, ScanSettings,
+    SignaturePrograms, Unobserved, Verdict, scan_with_modules,
 };
 use test_container::{
     MAGIC, TEST_CONTAINER, add_program_reading_every_byte, signed_test_container_image_builder,
@@ -71,6 +71,7 @@ enum Shape {
     DamagedAndAForgottenMember,
     FirstMemberReadShort,
     FirstMemberWithoutAPlace,
+    FirstMemberFoundByDebarAloneAndAForgottenOne,
 }
 
 const PIECES: u64 = 3;
@@ -366,6 +367,15 @@ impl<'o> Outputs<'o> {
                     ModuleOutput::Part(decoded(ReadFrom::TheObject(Box::new(lies))))
                 })
                 .collect(),
+            Shape::FirstMemberFoundByDebarAloneAndAForgottenOne => {
+                vec![ModuleOutput::Part(Part {
+                    role: PartRole::Child {
+                        kind: None,
+                        found_by: FoundBy::DebarAlone,
+                    },
+                    ..child(self.window(0))
+                })]
+            }
             Shape::FirstMemberWithoutAPlace => {
                 let mut outputs = vec![ModuleOutput::Part(child(PartBytes::Kept(Rc::new(
                     &b"a member that says nothing of its end"[..],
@@ -548,6 +558,10 @@ fn blocking_rule_that_has_certificates_listed_in_every_scan() -> CertificateRule
 }
 
 fn scanned_holding(shape: Shape, first_words: &[u8]) -> Seen {
+    scanned_with(shape, first_words, ExtraContentLimits::default())
+}
+
+fn scanned_with(shape: Shape, first_words: &[u8], extra_content: ExtraContentLimits) -> Seen {
     let mut builder = signed_test_container_image_builder().unwrap();
     add_program_reading_every_byte(&mut builder, PROGRAM_NAME, PROGRAM_TRIGGER).unwrap();
     builder.add_certificate_rule(blocking_rule_that_has_certificates_listed_in_every_scan());
@@ -557,12 +571,13 @@ fn scanned_holding(shape: Shape, first_words: &[u8]) -> Seen {
     let modules: &[&dyn FormatModule] = &[&toy];
     let mut file = [MAGIC, first_words].concat();
     file.extend((0u32..200).flat_map(|line| format!("line {line} of a member ").into_bytes()));
-    let settings = ScanSettings {
+    let mut settings = ScanSettings {
         not_scanned: NotScannedRecords::Kept,
         certificate_trust: CertificateTrust::ByTrustingRules,
         programs: SignaturePrograms::NotRun,
         ..ScanSettings::default()
     };
+    settings.limits.extra_content = extra_content;
     let report = scan_with_modules(
         &image,
         &file.as_slice(),
@@ -732,4 +747,20 @@ fn what_is_named_about_a_signature_and_not_about_content_hides_no_content_left_o
         scanned_holding(Shape::AFactOfAnotherKindAndAForgottenMember, b""),
         naming(BYTES_IN_USE)
     );
+}
+
+#[test]
+fn content_a_module_forgot_is_named_beside_a_part_the_queue_of_extra_content_left_out() {
+    let without_files = ExtraContentLimits {
+        most_files: 0,
+        ..ExtraContentLimits::default()
+    };
+    let seen = scanned_with(
+        Shape::FirstMemberFoundByDebarAloneAndAForgottenOne,
+        b"",
+        without_files,
+    );
+
+    assert_eq!(seen.not_scanned, [BYTES_IN_USE]);
+    assert_eq!(seen.limits, [Limit::ExtraFiles]);
 }

@@ -18,7 +18,9 @@ use debar_image::{
 };
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
-use debar_scan::{FormatModules, NotScannedRecords, ScanSettings, Unobserved, scan_with_modules};
+use debar_scan::{
+    FormatModules, NotScannedRecords, ScanSettings, ScanTime, Unobserved, scan_with_modules,
+};
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MARK: &[u8] = b"DISKIMAGEMARK";
@@ -53,6 +55,9 @@ enum HandsOn {
     PartFoundByDebarAlone,
     View,
     DamageAfterAWindow,
+    WindowOfAChosenKind,
+    PartCutShort,
+    ProducedPartFoundByDebarAlone,
 }
 
 const LARGEST_FILE: usize = 500;
@@ -85,7 +90,10 @@ impl HandsOn {
             | Self::WindowWithoutItsPlace
             | Self::PartFoundByDebarAlone
             | Self::View
-            | Self::DamageAfterAWindow => PlaceOfAPart::Window(WINDOW),
+            | Self::DamageAfterAWindow
+            | Self::WindowOfAChosenKind
+            | Self::PartCutShort
+            | Self::ProducedPartFoundByDebarAlone => PlaceOfAPart::Window(WINDOW),
         }
     }
 
@@ -104,6 +112,25 @@ impl HandsOn {
                 },
                 ..decoded(20)
             }),
+            Self::ProducedPartFoundByDebarAlone => owed.handed_on_as(Part {
+                bytes: PartBytes::Produced(vec![0; 20]),
+                role: PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::DebarAlone,
+                },
+            }),
+            Self::WindowOfAChosenKind => owed.handed_on_as(Part {
+                role: PartRole::Child {
+                    kind: Some(ObjectKind::BinaryData),
+                    found_by: FoundBy::TheReference,
+                },
+                ..window
+            }),
+            Self::PartCutShort => owed.handed_on_as(child(PartBytes::Decoded {
+                kept: Rc::new(CONTENT.get(..20).unwrap()),
+                from: ReadFrom::BytesOtherPartsHold,
+                ended: DecodingEnd::BeforeIt,
+            })),
             Self::View => owed.handed_on_as(Part {
                 role: PartRole::View {
                     matched_as: ObjectKind::BinaryData,
@@ -561,6 +588,8 @@ fn a_part_the_scan_did_not_take_was_not_handed_on() {
         HandsOn::OnlyAName,
         HandsOn::WindowWithoutItsPlace,
         HandsOn::View,
+        HandsOn::WindowOfAChosenKind,
+        HandsOn::PartCutShort,
     ] {
         let learned = whether_the_other_learns_of(
             left_out.place(),
@@ -796,4 +825,48 @@ fn a_part_the_databases_trust_was_handed_on() {
     );
 
     assert_eq!(others.was_handed_on.into_inner().unwrap(), [true, true]);
+}
+
+#[test]
+fn a_part_the_queue_of_extra_content_left_out_was_not_handed_on() {
+    let object = a_disk_image_and_then_another();
+    let judging_whether_the_object_is_trusted = image_with(|builder| {
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose: HashPurpose::WholeObjectTrust,
+                category: Category::Malware,
+                size: HashedSize::Exactly(u32::try_from(object.len()).unwrap()),
+                digest: Digest::Md5([0; 16]),
+                name: "Another.Of.Its.Size",
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+    });
+    let mut without_files = settings();
+    without_files.limits.extra_content.most_files = 0;
+    let mut without_room = settings();
+    without_room.limits.extra_content.most_bytes_held = 0;
+    let mut without_time = settings();
+    without_time.limits.extra_content.longest_added_scan = ScanTime::from_milliseconds(0);
+
+    for (left_out_for_want_of, settings, expected) in [
+        ("nothing", settings(), true),
+        ("files", without_files, false),
+        ("room", without_room, false),
+        ("time", without_time, false),
+    ] {
+        let part = HandsOn::ProducedPartFoundByDebarAlone;
+        let others = asking(part.place(), FoundBy::DebarAlone);
+        scan(
+            &judging_whether_the_object_is_trusted,
+            &[&disk_images_that_hand_on(&[part]), &others],
+            &object,
+            &settings,
+        );
+        assert_eq!(
+            others.was_handed_on.into_inner().unwrap().first(),
+            Some(&expected),
+            "{left_out_for_want_of}"
+        );
+    }
 }

@@ -1370,11 +1370,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             Ok(Some(ModuleOutput::Settling { owed, settlement })) => match settlement {
                 Settlement::Part(part) => {
-                    let is_an_object_of_its_own = matches!(part.role, PartRole::Child { .. });
+                    let speaks_for_its_place = part.is_read_as_any_other_reading_of_its_place();
                     let child = self.part_of_a_module_scanned(part, run)?;
                     if child.is_scanned_or_answered_for_by_the_queue()
                         && let Some(place) = owed.settled_by_a_part_the_scan_took()
-                        && is_an_object_of_its_own
+                        && speaks_for_its_place
                         && let Some(taken) = child.taken_by_the_scan()
                     {
                         run.handed_on
