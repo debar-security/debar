@@ -5,6 +5,9 @@ use acceptance::tar_archive::{self, tar_archive};
 use acceptance::zip_archive::{self, zip_archive};
 
 use crate::cpio_archive::{self, Variant, cpio_archive};
+use crate::help_file_of_chunks::help_file_of_chunks;
+use crate::help_file_of_intervals::help_file_of_intervals;
+use crate::help_file_of_pages::{PagesKept, help_file_of_pages};
 use crate::rar_archive::{self, Format, rar_archive};
 
 const PATH_SEPARATOR: char = '/';
@@ -30,10 +33,14 @@ pub enum Assembly {
     Rar4,
     Rar5,
     Ole2,
+    HelpFile,
+    HelpFileStored,
+    HelpFileOfIntervals,
+    HelpFileOfDirectoryChunks,
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 13] = [
+pub const EVERY_ASSEMBLY: [Assembly; 17] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -46,10 +53,19 @@ pub const EVERY_ASSEMBLY: [Assembly; 13] = [
     Assembly::Rar4,
     Assembly::Rar5,
     Assembly::Ole2,
+    Assembly::HelpFile,
+    Assembly::HelpFileStored,
+    Assembly::HelpFileOfIntervals,
+    Assembly::HelpFileOfDirectoryChunks,
     Assembly::SignaturesAndAnObject,
 ];
 
 impl Assembly {
+    #[must_use]
+    pub const fn decodes_far_more_than_is_written(self) -> bool {
+        matches!(self, Self::HelpFileOfIntervals)
+    }
+
     #[must_use]
     pub fn file(self, parts: &[FilePart]) -> Vec<u8> {
         match self {
@@ -80,6 +96,10 @@ impl Assembly {
             Self::Rar4 => rar(parts, Format::Rar4),
             Self::Rar5 => rar(parts, Format::Rar5),
             Self::Ole2 => ole2_document(&nodes(parts)),
+            Self::HelpFile => help_file_of_pages(parts, PagesKept::Compressed),
+            Self::HelpFileStored => help_file_of_pages(parts, PagesKept::Stored),
+            Self::HelpFileOfIntervals => help_file_of_intervals(parts),
+            Self::HelpFileOfDirectoryChunks => help_file_of_chunks(parts),
         }
     }
 }

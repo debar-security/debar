@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::assembling::{Assembly, FilePart};
+use crate::help_file_of_chunks::ordinary_chunks;
+use crate::help_file_of_intervals::ordinary_intervals;
 use crate::ole2_streams::ole2_parts;
 use crate::opened_seeds::{opened, tar_parts, zip_parts};
 use crate::recipe::{Code, NumberForm, Numbering, Part, Piece, Recipe, Times};
@@ -19,52 +21,73 @@ pub struct SeedFile {
 
 type PartsOf = fn(&[u8]) -> Vec<FilePart>;
 
+enum PartsFrom {
+    ItsOwnSeeds(PartsOf),
+    TheSeedsLentToEveryArchive,
+    WhatIsOrdinary(fn() -> Vec<FilePart>),
+}
+
 struct Rebuilt {
     format: &'static str,
-    parts: Option<PartsOf>,
+    parts: PartsFrom,
     assemblies: &'static [Assembly],
 }
 
-const REBUILT_FROM_PARTS: [Rebuilt; 8] = [
+const REBUILT_FROM_PARTS: [Rebuilt; 11] = [
     Rebuilt {
         format: "zip",
-        parts: Some(zip_parts),
+        parts: PartsFrom::ItsOwnSeeds(zip_parts),
         assemblies: &[Assembly::ZipStored, Assembly::ZipDeflated],
     },
     Rebuilt {
         format: "ooxml",
-        parts: Some(zip_parts),
+        parts: PartsFrom::ItsOwnSeeds(zip_parts),
         assemblies: &[Assembly::ZipDeflated],
     },
     Rebuilt {
         format: "tar",
-        parts: Some(tar_parts),
+        parts: PartsFrom::ItsOwnSeeds(tar_parts),
         assemblies: &[Assembly::Tar],
     },
     Rebuilt {
         format: "ole2",
-        parts: Some(ole2_parts),
+        parts: PartsFrom::ItsOwnSeeds(ole2_parts),
         assemblies: &[Assembly::Ole2],
     },
     Rebuilt {
         format: "cpio",
-        parts: None,
+        parts: PartsFrom::TheSeedsLentToEveryArchive,
         assemblies: &[Assembly::Cpio],
     },
     Rebuilt {
         format: "cabinet",
-        parts: None,
+        parts: PartsFrom::TheSeedsLentToEveryArchive,
         assemblies: &[Assembly::Cabinet, Assembly::CabinetDeflated],
     },
     Rebuilt {
         format: "7z",
-        parts: None,
+        parts: PartsFrom::TheSeedsLentToEveryArchive,
         assemblies: &[Assembly::SevenZipStored, Assembly::SevenZipSolid],
     },
     Rebuilt {
         format: "rar",
-        parts: None,
+        parts: PartsFrom::TheSeedsLentToEveryArchive,
         assemblies: &[Assembly::Rar4, Assembly::Rar5],
+    },
+    Rebuilt {
+        format: "help_file",
+        parts: PartsFrom::TheSeedsLentToEveryArchive,
+        assemblies: &[Assembly::HelpFile, Assembly::HelpFileStored],
+    },
+    Rebuilt {
+        format: "help_file",
+        parts: PartsFrom::WhatIsOrdinary(ordinary_intervals),
+        assemblies: &[Assembly::HelpFileOfIntervals],
+    },
+    Rebuilt {
+        format: "help_file",
+        parts: PartsFrom::WhatIsOrdinary(ordinary_chunks),
+        assemblies: &[Assembly::HelpFileOfDirectoryChunks],
     },
 ];
 
@@ -118,15 +141,18 @@ pub fn recipes_of(format: &str, seeds: &[SeedFile]) -> Vec<Recipe> {
         .iter()
         .filter(|rebuilt| rebuilt.format == format)
     {
-        let (from, parts_of): (&str, PartsOf) = match rebuilt.parts {
-            Some(parts_of) => (format, parts_of),
-            None => (LENT_TO_EVERY_ARCHIVE, zip_parts),
+        let of_each_seed = |from: &str, parts_of: PartsOf| {
+            of(from)
+                .map(|seed| parts_of(&seed.contents))
+                .filter(|parts| !parts.is_empty())
+                .collect()
         };
-        for seed in of(from) {
-            let parts = parts_of(&seed.contents);
-            if parts.is_empty() {
-                continue;
-            }
+        let lists: Vec<Vec<FilePart>> = match rebuilt.parts {
+            PartsFrom::ItsOwnSeeds(parts_of) => of_each_seed(format, parts_of),
+            PartsFrom::TheSeedsLentToEveryArchive => of_each_seed(LENT_TO_EVERY_ARCHIVE, zip_parts),
+            PartsFrom::WhatIsOrdinary(ordinary) => vec![ordinary()],
+        };
+        for parts in lists {
             recipes.extend(rebuilt.assemblies.iter().map(|assembly| Recipe {
                 assembly: *assembly,
                 parts: parts.iter().map(part_of).collect(),

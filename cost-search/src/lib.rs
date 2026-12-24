@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod assembling;
+pub mod choice_by_number;
 #[allow(
     clippy::arithmetic_side_effects,
     clippy::panic,
@@ -9,9 +10,16 @@ pub mod assembling;
 )]
 #[path = "../../acceptance/tests/builders/cpio_archive.rs"]
 pub mod cpio_archive;
+pub mod directory_chunk;
 pub mod elites;
 pub mod formats;
 pub mod found_stretches;
+pub mod help_file_of_chunks;
+pub mod help_file_of_intervals;
+pub mod help_file_of_pages;
+pub mod help_files_together;
+pub mod lzx_interval;
+pub mod lzx_steps;
 pub mod moves;
 pub mod ole2_streams;
 pub mod opened_seeds;
