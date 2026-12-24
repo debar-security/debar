@@ -307,6 +307,7 @@ impl BitReader {
         let mut position = 1_usize;
         while position <= LAST_COEFFICIENT {
             self.refill(cursor)?;
+            self.count_symbols_read(1);
             let step = self.step(tables.ac)?;
             if step.size() == 0 {
                 self.take_code(step)?;

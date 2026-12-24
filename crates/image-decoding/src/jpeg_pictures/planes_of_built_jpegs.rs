@@ -11,14 +11,14 @@ use zune_jpeg::JpegDecoder;
 use super::decoder_options;
 use super::held_decoder_planes::{Way, held_plane, way_read_as_the_held_decoder_reads};
 use super::written_jpegs::{
-    ADOBE, BASELINE_FRAME, BitWriter, END_OF_IMAGE, FrameEntry, PROGRESSIVE_FRAME,
-    QUANTISATION_TABLES, START_OF_IMAGE, START_OF_SCAN, TRANSFORM_YCBCR, adobe, frame_header,
-    huffman_table, scan_header, segment, size_of_magnitude,
+    ADOBE, BASELINE_FRAME, BitWriter, COMMENT, END_OF_IMAGE, FrameEntry, PROGRESSIVE_FRAME,
+    QUANTISATION_TABLES, RESTART_INTERVAL, START_OF_IMAGE, START_OF_SCAN, TRANSFORM_YCBCR, adobe,
+    frame_header, huffman_table, scan_header, segment, size_of_magnitude,
 };
 use crate::{NoFingerprint, PictureFormat, picture_fingerprint};
 
 #[path = "../../../../acceptance/tests/builders/jpegs.rs"]
-mod jpegs;
+pub(super) mod jpegs;
 
 const TRANSFORM_UNCONVERTED: u8 = 0;
 const COARSE_FIRST_QUANTISER: u8 = 40;
@@ -316,4 +316,43 @@ fn a_coefficient_at_a_zero_quantiser_leaves_a_progressive_block_flat() {
         let way = way_read_as_the_held_decoder_reads(&name, &out);
         assert_eq!(way, Way::EveryColour, "{name}");
     }
+}
+
+#[test]
+fn a_progressive_picture_with_tables_restarts_and_comments_between_its_scans_is_decoded_by_rows() {
+    let picture = jpegs::colour(96, 64, (1, 1)).progressive(0).encoded();
+    let between_scans = marker_at(&picture, START_OF_SCAN, 1);
+    let mut interval = Vec::new();
+    segment(&mut interval, RESTART_INTERVAL, &[0, 0]);
+    let mut comment = Vec::new();
+    segment(&mut comment, COMMENT, b"between two scans");
+    let mut table = Vec::new();
+    let mut counts = [0; 16];
+    counts[0] = 1;
+    huffman_table(&mut table, 0x13, counts, &[END_OF_BLOCK]);
+    for (name, segments) in [
+        ("a restart interval", interval),
+        ("a comment", comment),
+        ("a table", table),
+    ] {
+        let picture = inserted(&picture, between_scans, &segments);
+        let way = way_read_as_the_held_decoder_reads(name, &picture);
+        assert_eq!(way, Way::TheLumaWhereNoChannelIsClamped, "{name}");
+    }
+    let restarting = jpegs::colour(96, 64, (1, 1))
+        .progressive(0)
+        .restarting_every(5)
+        .encoded();
+    let way = way_read_as_the_held_decoder_reads("restarting", &restarting);
+    assert_eq!(way, Way::TheLumaWhereNoChannelIsClamped);
+}
+
+#[test]
+fn a_progressive_scan_of_one_component_over_the_first_place_and_others_is_not_decoded() {
+    let picture = jpegs::grey(96, 64).progressive(0).encoded();
+    let second_scan = marker_at(&picture, START_OF_SCAN, 1);
+    let mut widened = picture;
+    widened[second_scan + 7] = 0;
+    let way = way_read_as_the_held_decoder_reads("a band from the first place on", &widened);
+    assert_eq!(way, Way::EveryColour);
 }

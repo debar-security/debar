@@ -966,6 +966,10 @@ fn tiff_cost_cases() -> Vec<(&'static str, Vec<u8>)> {
             tiffs::tiff_declaring_a_large_picture(),
         ),
         (
+            "tiff of a progressive jpeg strip making up symbols of the longest code",
+            tiffs::tiff_of_a_progressive_jpeg_strip_making_up_symbols(98),
+        ),
+        (
             "tiff of one-row strips",
             tiffs::tiff_of_one_row_strips(100_000, tiffs::NONE),
         ),
@@ -1074,6 +1078,17 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
         (
             "jpeg of progressive scans without coded bytes, left to the whole-picture decoder",
             jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InScansOfTheWholePictureDecoder),
+        ),
+        (
+            "jpeg of progressive scans making up symbols of the longest code",
+            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::OfTheLongestCodeInFirstScans),
+        ),
+        (
+            "jpeg of progressive scans making up symbols of the longest code, left to the whole-picture decoder",
+            jpeg_of_scans_making_up_symbols(
+                98,
+                MadeUpSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder,
+            ),
         ),
         (
             "jpeg of progressive scans restarting after every three blocks",

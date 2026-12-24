@@ -1,9 +1,9 @@
 use std::ops::Range;
 
-use crate::jpeg_entropy::{BLOCK_SAMPLES, BitReader, Block, BlockTables, CoefficientsRead};
+use crate::jpeg_entropy::{BLOCK_SAMPLES, Block, BlockTables, CoefficientsRead};
 use crate::jpeg_inverse_transform::{BLOCK_SIDE, samples_of};
 use crate::jpeg_segments::{
-    ByteCursor, Corrupt, DecoderState, InputColours, MOST_COMPONENTS, Marker,
+    Corrupt, DecoderState, InputColours, MOST_COMPONENTS, Marker,
     only_scans_and_their_tables_follow,
 };
 use crate::luma_as_grey::{
@@ -12,10 +12,15 @@ use crate::luma_as_grey::{
 use crate::pixel_colours::{PixelLayout, grey_row};
 use crate::shrinking::PictureSize;
 
+mod block_grid;
+mod coded_units;
 mod progressive_scans;
 mod sample_plane;
 
-use progressive_scans::KeptBlocks;
+use block_grid::BlockGrid;
+use coded_units::CodedUnits;
+use progressive_scans::{KeptBlocks, ProgressiveScans};
+pub(crate) use progressive_scans::{ScansFollowed, follow_the_scans};
 use sample_plane::SamplePlane;
 
 const DAMAGED_ROW_LEVEL: u8 = 128;
@@ -70,12 +75,12 @@ struct ComponentLayout {
 pub(crate) struct JpegFrame {
     state: DecoderState,
     entropy_start: usize,
-    width: usize,
-    height: usize,
+    layout: FrameLayout,
+}
+
+struct FrameLayout {
+    grid: BlockGrid,
     padded_width: usize,
-    mcu_columns: usize,
-    mcu_rows: usize,
-    largest_vertical: usize,
     vertically_sampled: bool,
     components: Vec<ComponentLayout>,
     output: PixelLayout,
@@ -144,71 +149,38 @@ impl JpegFrame {
         if !state.progressive && !tables_present(&state) {
             return None;
         }
-        let width = usize::from(state.width);
-        let height = usize::from(state.height);
-        let largest_horizontal = state
-            .components
-            .iter()
-            .map(|component| usize::from(component.horizontal))
-            .max()?;
-        let largest_vertical = state
-            .components
-            .iter()
-            .map(|component| usize::from(component.vertical))
-            .max()?;
-        let interleaved = (largest_horizontal != 1 || largest_vertical != 1) && count != 1;
-        let (largest_across, largest_down) = if interleaved {
-            (largest_horizontal, largest_vertical)
-        } else {
-            (1, 1)
-        };
-        let components = component_layouts(&state, interleaved, largest_across, largest_down)?;
-        let mcu_width = largest_across.checked_mul(BLOCK_SIDE)?;
-        let padded_width = width.div_ceil(mcu_width).checked_mul(mcu_width)?;
+        let grid = BlockGrid::of(&state)?;
+        let components = component_layouts(&state, &grid)?;
+        let mcu_width = grid.largest_across.checked_mul(BLOCK_SIDE)?;
+        let padded_width = grid.mcu_columns.checked_mul(mcu_width)?;
         let vertically_sampled = components
             .iter()
             .any(|component| component.upsampling.is_vertical());
         Some(Self {
             entropy_start,
-            width,
-            height,
-            padded_width,
-            mcu_columns: width.div_ceil(mcu_width),
-            mcu_rows: height.div_ceil(largest_down.checked_mul(BLOCK_SIDE)?),
-            largest_vertical: largest_down,
-            vertically_sampled,
-            grey_from: GreyFrom::of(colours, &components),
-            components,
-            output,
+            layout: FrameLayout {
+                grid,
+                padded_width,
+                vertically_sampled,
+                grey_from: GreyFrom::of(colours, &components),
+                components,
+                output,
+            },
             state,
         })
     }
 
     #[cfg(test)]
     pub(crate) fn takes_the_luma_where_no_channel_is_clamped(&self) -> bool {
-        self.grey_from == GreyFrom::TheLumaWhereNoChannelIsClamped
+        self.layout.grey_from == GreyFrom::TheLumaWhereNoChannelIsClamped
     }
 
     pub(crate) const fn output(&self) -> PixelLayout {
-        self.output
+        self.layout.output
     }
 
     pub(crate) const fn is_progressive(&self) -> bool {
         self.state.progressive
-    }
-
-    fn blocks_kept(&self, component: &ComponentLayout) -> usize {
-        if self.state.progressive {
-            (component.stride / BLOCK_SIDE)
-                .saturating_mul(component.blocks_down)
-                .saturating_mul(self.mcu_rows)
-        } else {
-            0
-        }
-    }
-
-    fn unit_width(&self) -> usize {
-        self.padded_width.checked_div(self.mcu_columns).unwrap_or(0)
     }
 
     pub(crate) fn size(&self) -> PictureSize {
@@ -219,48 +191,48 @@ impl JpegFrame {
     }
 
     pub(crate) fn held_bytes(&self) -> u64 {
-        let planes: usize = self
+        let layout = &self.layout;
+        let planes: usize = layout
             .components
             .iter()
             .map(|component| SamplePlane::held_bytes(component.stride, component.rows))
             .fold(0, usize::saturating_add);
-        let carried: usize = self
+        let carried: usize = layout
             .components
             .iter()
             .map(|component| {
                 let rows = if component.upsampling.is_vertical() {
                     2
                 } else {
-                    self.largest_vertical
+                    layout.grid.largest_down
                 };
                 component.stride.saturating_mul(rows)
             })
             .fold(0, usize::saturating_add);
-        let widest_stride = self
+        let widest_stride = layout
             .components
             .iter()
             .map(|component| component.stride)
             .max()
             .unwrap_or(0);
-        let row_scratch = self
+        let row_scratch = layout
             .padded_width
-            .saturating_mul(self.components.len())
+            .saturating_mul(layout.components.len())
             .saturating_add(widest_stride);
-        let output_row = self
+        let output_row = layout
+            .grid
             .width
-            .saturating_mul(self.output.bytes_per_pixel().saturating_add(1));
-        let unit_columns = self
+            .saturating_mul(layout.output.bytes_per_pixel().saturating_add(1));
+        let unit_columns = layout
+            .grid
             .mcu_columns
-            .saturating_mul(self.components.len())
+            .saturating_mul(layout.components.len())
             .saturating_mul(UNIT_COLUMN_BYTES);
-        let coefficients = self
-            .components
-            .iter()
-            .map(|component| {
-                self.blocks_kept(component)
-                    .saturating_mul(KeptBlocks::BYTES_OF_A_BLOCK)
-            })
-            .fold(0, usize::saturating_add);
+        let coefficients = if self.state.progressive {
+            KeptBlocks::held_bytes(&layout.grid)
+        } else {
+            0
+        };
         u64::try_from(
             planes
                 .saturating_add(carried)
@@ -278,13 +250,28 @@ impl JpegFrame {
         pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
         emit: impl FnMut(&[u8]),
     ) -> Result<(), Stopped<Unpaid>> {
-        let progressive = self.state.progressive;
-        let mut decoding = Decoding::start(self, object, emit);
-        if progressive {
-            decoding.every_progressive_scan(pay_for_symbols)
+        let Self {
+            state,
+            entropy_start,
+            layout,
+        } = self;
+        if state.progressive {
+            let mut scans = ProgressiveScans::at(state, &layout.grid, object, entropy_start);
+            scans.read(pay_for_symbols)?;
+            let (coded, kept) = scans.into_coded_units_and_kept_blocks();
+            Ok(Decoding::start(layout, coded, emit).every_row_of(&kept)?)
         } else {
-            Ok(decoding.every_mcu_row()?)
+            let coded = CodedUnits::at(state, object, entropy_start);
+            Decoding::start(layout, coded, emit).every_mcu_row(pay_for_symbols)
         }
+    }
+}
+
+impl FrameLayout {
+    fn unit_width(&self) -> usize {
+        self.padded_width
+            .checked_div(self.grid.mcu_columns)
+            .unwrap_or(0)
     }
 }
 
@@ -316,12 +303,9 @@ struct Carried {
 }
 
 struct Decoding<'object, Emit: FnMut(&[u8])> {
-    frame: JpegFrame,
-    cursor: ByteCursor<'object>,
-    reader: BitReader,
-    dc_predictions: [i32; MOST_COMPONENTS],
+    frame: FrameLayout,
+    coded: CodedUnits<'object>,
     planes: Vec<SamplePlane>,
-    kept: Vec<KeptBlocks>,
     carried: Vec<Carried>,
     component_rows: Vec<Vec<u8>>,
     vertical_row: Vec<u8>,
@@ -333,7 +317,7 @@ struct Decoding<'object, Emit: FnMut(&[u8])> {
 }
 
 impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
-    fn start(frame: JpegFrame, object: &'object [u8], emit: Emit) -> Self {
+    fn start(frame: FrameLayout, coded: CodedUnits<'object>, emit: Emit) -> Self {
         let planes = frame
             .components
             .iter()
@@ -346,7 +330,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 let rows = if component.upsampling.is_vertical() {
                     1
                 } else {
-                    frame.largest_vertical
+                    frame.grid.largest_down
                 };
                 Carried {
                     last_rows: vec![0; component.stride.saturating_mul(rows)],
@@ -365,15 +349,8 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             .max()
             .unwrap_or(0);
         Self {
-            cursor: ByteCursor::at(object, frame.entropy_start),
-            reader: BitReader::new(),
-            dc_predictions: [0; MOST_COMPONENTS],
+            coded,
             planes,
-            kept: frame
-                .components
-                .iter()
-                .map(|component| KeptBlocks::all_zero(frame.blocks_kept(component)))
-                .collect(),
             carried,
             component_rows: frame
                 .components
@@ -381,8 +358,14 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 .map(|_| vec![0; frame.padded_width])
                 .collect(),
             vertical_row: vec![0; widest_stride],
-            colour_row: vec![0; frame.width.saturating_mul(frame.output.bytes_per_pixel())],
-            grey_row: vec![0; frame.width],
+            colour_row: vec![
+                0;
+                frame
+                    .grid
+                    .width
+                    .saturating_mul(frame.output.bytes_per_pixel())
+            ],
+            grey_row: vec![0; frame.grid.width],
             colour_matters: ColourMatters::in_the_units_of(&frame),
             rows_emitted: 0,
             emit,
@@ -390,14 +373,20 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         }
     }
 
-    fn every_mcu_row(&mut self) -> Result<(), Corrupt> {
-        let last = self.frame.mcu_rows.saturating_sub(1);
-        for mcu_row in 0..self.frame.mcu_rows {
-            if self.reader.overread {
+    fn every_mcu_row<Unpaid>(
+        &mut self,
+        mut pay_for_symbols: impl FnMut(u64) -> Result<(), Unpaid>,
+    ) -> Result<(), Stopped<Unpaid>> {
+        let last = self.frame.grid.mcu_rows.saturating_sub(1);
+        for mcu_row in 0..self.frame.grid.mcu_rows {
+            if self.coded.reader.overread {
                 self.fill_the_rest(DAMAGED_ROW_LEVEL);
                 return Ok(());
             }
-            let end = self.decode_mcu_row()?;
+            let end = self.decode_mcu_row();
+            pay_for_symbols(self.coded.reader.take_symbols_read_singly())
+                .map_err(Stopped::Unpaid)?;
+            let end = end?;
             self.emit_the_unit_row(mcu_row, mcu_row == last)?;
             match end {
                 RowEnd::Continue => {}
@@ -417,12 +406,12 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
 
     fn decode_mcu_row(&mut self) -> Result<RowEnd, Corrupt> {
         let mut block: Block = [0; BLOCK_SAMPLES];
-        let scanned = usize::from(self.frame.state.scan.components);
-        let subsampled = self.frame.state.scan.subsampled;
-        for mcu_column in 0..self.frame.mcu_columns {
+        let scanned = usize::from(self.coded.state.scan.components);
+        let subsampled = self.coded.state.scan.subsampled;
+        for mcu_column in 0..self.frame.grid.mcu_columns {
             for order in 0..scanned {
                 let position = self
-                    .frame
+                    .coded
                     .state
                     .scan
                     .order
@@ -451,12 +440,12 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                     }
                 }
             }
-            self.frame.state.units_left = self.frame.state.units_left.wrapping_sub(1);
-            if self.frame.state.units_left == 0 {
-                self.restart_where_due()?;
+            self.coded.state.units_left = self.coded.state.units_left.wrapping_sub(1);
+            if self.coded.state.units_left == 0 {
+                self.coded.restart_where_due()?;
                 continue;
             }
-            if self.reader.marker.is_some() && self.reader.has_used_every_bit() {
+            if self.coded.reader.marker.is_some() && self.coded.reader.has_used_every_bit() {
                 break;
             }
         }
@@ -468,7 +457,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         position: usize,
         block: &mut Block,
     ) -> Result<CoefficientsRead, Corrupt> {
-        let state = &self.frame.state;
+        let state = &self.coded.state;
         let component = state.components.get(position).ok_or(Corrupt)?;
         let layout = self.frame.components.get(position).ok_or(Corrupt)?;
         let tables = BlockTables {
@@ -484,9 +473,10 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
                 .ok_or(Corrupt)?,
             quantisation: &layout.quantisation,
         };
-        let prediction = self.dc_predictions.get_mut(position).ok_or(Corrupt)?;
-        self.reader
-            .decode_block(&mut self.cursor, tables, prediction, block)
+        let prediction = self.coded.dc_predictions.get_mut(position).ok_or(Corrupt)?;
+        self.coded
+            .reader
+            .decode_block(&mut self.coded.cursor, tables, prediction, block)
     }
 
     fn place_block(
@@ -510,48 +500,25 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         plane.place(block_row, column, &samples_of(block, read));
     }
 
-    fn restart_where_due(&mut self) -> Result<(), Corrupt> {
-        self.reader.refill_at_a_restart(&mut self.cursor)?;
-        if self.frame.state.restart_interval != 0
-            && self.reader.marker.is_none()
-            && !self.reader.seen_the_end_of_image
-            && let Some(marker) = self.cursor.next_marker()
-        {
-            self.reader.marker = Some(marker);
-        }
-        self.restart()
-    }
-
-    fn restart(&mut self) -> Result<(), Corrupt> {
-        self.frame.state.units_left = self.frame.state.restart_interval;
-        match self.reader.marker {
-            Some(Marker::Restart) => {
-                self.reader.restart();
-                self.dc_predictions = [0; MOST_COMPONENTS];
-                Ok(())
-            }
-            Some(Marker::EndOfImage) | None => Ok(()),
-            Some(_) => Err(Corrupt),
-        }
-    }
-
     fn marker_after_the_row(&mut self) -> Result<RowEnd, Corrupt> {
-        match self.reader.marker {
+        match self.coded.reader.marker {
             None => Ok(RowEnd::Continue),
             Some(Marker::EndOfImage) => {
-                self.reader.marker = None;
-                self.reader.seen_the_end_of_image = true;
+                self.coded.reader.marker = None;
+                self.coded.reader.seen_the_end_of_image = true;
                 Ok(RowEnd::Continue)
             }
             Some(Marker::Restart) => {
-                if self.frame.state.units_left == 0 {
-                    self.restart()?;
+                if self.coded.state.units_left == 0 {
+                    self.coded.restart()?;
                 }
                 Ok(RowEnd::Continue)
             }
             Some(marker) => {
-                self.frame.state.read_segment(marker, &mut self.cursor)?;
-                self.reader.restart();
+                self.coded
+                    .state
+                    .read_segment(marker, &mut self.coded.cursor)?;
+                self.coded.reader.restart();
                 if marker == Marker::StartOfScan {
                     Ok(RowEnd::AnotherScan)
                 } else {
@@ -565,7 +532,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         if let Some(matters) = &mut self.colour_matters {
             matters.judge(&self.frame, &self.planes, mcu_row == 0);
         }
-        let rows_of_a_unit = self.frame.largest_vertical.saturating_mul(BLOCK_SIDE);
+        let rows_of_a_unit = self.frame.grid.largest_down.saturating_mul(BLOCK_SIDE);
         if !self.frame.vertically_sampled {
             for row in 0..rows_of_a_unit {
                 self.emit_row(RowSource::Current { row, mcu_row })?;
@@ -573,11 +540,15 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             return Ok(());
         }
         if mcu_row > 0 {
-            for row in 0..self.frame.largest_vertical {
+            for row in 0..self.frame.grid.largest_down {
                 self.emit_row(RowSource::Carried { row })?;
             }
         }
-        let held_back = if last { 0 } else { self.frame.largest_vertical };
+        let held_back = if last {
+            0
+        } else {
+            self.frame.grid.largest_down
+        };
         for row in 0..rows_of_a_unit.saturating_sub(held_back) {
             self.emit_row(RowSource::Current { row, mcu_row })?;
         }
@@ -617,7 +588,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
     }
 
     fn emit_row(&mut self, source: RowSource) -> Result<(), Corrupt> {
-        if self.rows_emitted >= self.frame.height {
+        if self.rows_emitted >= self.frame.grid.height {
             return Ok(());
         }
         if self.colour_matters.is_some() {
@@ -665,9 +636,9 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
         for position in 0..self.frame.components.len() {
             self.fill_component_row(position, source, columns.clone());
         }
-        let columns = columns.start..columns.end.min(self.frame.width);
+        let columns = columns.start..columns.end.min(self.frame.grid.width);
         let grey = self.grey_row.get_mut(columns.clone()).ok_or(Corrupt)?;
-        if self.frame.state.colours == InputColours::YCbCr
+        if self.coded.state.colours == InputColours::YCbCr
             && let [luma, blue, red, ..] = self.component_rows.as_slice()
         {
             grey_of_coloured_luma(
@@ -683,7 +654,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
             columns.start.saturating_mul(pixel_bytes)..columns.end.saturating_mul(pixel_bytes);
         let colours = self.colour_row.get_mut(bytes).ok_or(Corrupt)?;
         let written = convert_colours(
-            self.frame.state.colours,
+            self.coded.state.colours,
             &self.component_rows,
             columns,
             colours,
@@ -738,7 +709,7 @@ impl<'object, Emit: FnMut(&[u8])> Decoding<'object, Emit> {
 
     fn fill_the_rest(&mut self, level: u8) {
         self.grey_row.fill(level);
-        while self.rows_emitted < self.frame.height {
+        while self.rows_emitted < self.frame.grid.height {
             (self.emit)(&self.grey_row);
             self.rows_emitted = self.rows_emitted.saturating_add(1);
         }
@@ -859,22 +830,22 @@ struct ColourMatters {
 }
 
 impl ColourMatters {
-    fn in_the_units_of(frame: &JpegFrame) -> Option<Self> {
+    fn in_the_units_of(frame: &FrameLayout) -> Option<Self> {
         match frame.grey_from {
             GreyFrom::EveryColour => None,
             GreyFrom::TheLumaWhereNoChannelIsClamped => {
-                let extremes = vec![vec![Extremes::NONE; frame.mcu_columns]; CHROMA_AND_LUMA];
+                let extremes = vec![vec![Extremes::NONE; frame.grid.mcu_columns]; CHROMA_AND_LUMA];
                 Some(Self {
                     carried_extremes: extremes.clone(),
                     extremes,
-                    in_the_current_rows: vec![true; frame.mcu_columns],
-                    in_the_carried_rows: vec![true; frame.mcu_columns],
+                    in_the_current_rows: vec![true; frame.grid.mcu_columns],
+                    in_the_carried_rows: vec![true; frame.grid.mcu_columns],
                 })
             }
         }
     }
 
-    fn judge(&mut self, frame: &JpegFrame, planes: &[SamplePlane], first: bool) {
+    fn judge(&mut self, frame: &FrameLayout, planes: &[SamplePlane], first: bool) {
         for ((layout, plane), extremes) in
             frame.components.iter().zip(planes).zip(&mut self.extremes)
         {
@@ -1065,42 +1036,26 @@ fn tables_present(state: &DecoderState) -> bool {
     })
 }
 
-fn component_layouts(
-    state: &DecoderState,
-    interleaved: bool,
-    largest_across: usize,
-    largest_down: usize,
-) -> Option<Vec<ComponentLayout>> {
+fn component_layouts(state: &DecoderState, grid: &BlockGrid) -> Option<Vec<ComponentLayout>> {
     let count = state.components.len();
-    let width = usize::from(state.width);
     let mut components = Vec::new();
-    for (position, component) in state.components.iter().enumerate() {
+    for (position, (component, blocks)) in state.components.iter().zip(&grid.components).enumerate()
+    {
         let quantisation = (*state
             .quantisation_tables
             .get(usize::from(component.quantisation_table))?)?;
-        let (blocks_across, blocks_down) = if interleaved {
-            (
-                usize::from(component.horizontal),
-                usize::from(component.vertical),
-            )
-        } else {
-            (1, 1)
-        };
-        let first_or_unsampled = position == 0 || (blocks_across, blocks_down) == (1, 1);
-        if count != 1 && (!first_or_unsampled || blocks_across > 2 || blocks_down > 2) {
+        let first_or_unsampled = position == 0 || (blocks.across, blocks.down) == (1, 1);
+        if count != 1 && (!first_or_unsampled || blocks.across > 2 || blocks.down > 2) {
             return None;
         }
-        let mcu_columns = width.div_ceil(largest_across.checked_mul(BLOCK_SIDE)?);
         components.push(ComponentLayout {
-            blocks_across,
-            blocks_down,
-            stride: blocks_across
-                .checked_mul(mcu_columns)?
-                .checked_mul(BLOCK_SIDE)?,
-            rows: blocks_down.checked_mul(BLOCK_SIDE)?,
+            blocks_across: blocks.across,
+            blocks_down: blocks.down,
+            stride: blocks.in_a_row.checked_mul(BLOCK_SIDE)?,
+            rows: blocks.down.checked_mul(BLOCK_SIDE)?,
             upsampling: Upsampling::of(
-                largest_across.checked_div(blocks_across)?,
-                largest_down.checked_div(blocks_down)?,
+                grid.largest_across.checked_div(blocks.across)?,
+                grid.largest_down.checked_div(blocks.down)?,
             )?,
             quantisation,
         });

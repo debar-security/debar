@@ -947,21 +947,43 @@ pub fn jpeg_of_restarted_scans(scans: usize, restarts_in_a_scan: usize) -> Vec<u
     out
 }
 
+pub const SIDE_OF_MADE_UP_SYMBOLS: u16 = 512;
+
 #[derive(Clone, Copy)]
 pub enum MadeUpSymbols {
     InFirstScans,
     InRefiningScans,
     InScansOfTheWholePictureDecoder,
     AroundRestarts,
+    OfTheLongestCodeInFirstScans,
+    OfTheLongestCodeInScansOfTheWholePictureDecoder,
 }
 
 pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> Vec<u8> {
-    const SIDE: u16 = 512;
+    const SIDE: u16 = SIDE_OF_MADE_UP_SYMBOLS;
     const BLOCKS: usize = 64 * 64;
     const BLOCKS_BETWEEN_RESTARTS: u16 = 3;
     const A_VALUE_OF_ONE_BIT: u8 = 0x01;
+    const A_VALUE_OF_FIFTEEN_BITS: u8 = 0x0f;
     const END_OF_BLOCK: u8 = 0x00;
     const BYTES_WITHOUT_A_SYMBOL_LEFT: usize = 4;
+    const SHORTEST_CODE: usize = 1;
+    const LONGEST_CODE: usize = 16;
+    let whole_picture = matches!(
+        symbols,
+        MadeUpSymbols::InScansOfTheWholePictureDecoder
+            | MadeUpSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+    );
+    let of_the_longest_code = matches!(
+        symbols,
+        MadeUpSymbols::OfTheLongestCodeInFirstScans
+            | MadeUpSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+    );
+    let value = if of_the_longest_code {
+        (A_VALUE_OF_FIFTEEN_BITS, LONGEST_CODE)
+    } else {
+        (A_VALUE_OF_ONE_BIT, SHORTEST_CODE)
+    };
     let mut out = vec![0xff, SOI];
     let mut flat_table = vec![0];
     flat_table.extend([1_u8; 64]);
@@ -971,13 +993,15 @@ pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> 
     frame.extend_from_slice(&SIDE.to_be_bytes());
     frame.extend_from_slice(&[1, 1, 0x11, 0]);
     segment(&mut out, SOF_PROGRESSIVE, &frame);
-    for (class_and_place, only_symbol) in [
-        (0x00_u8, END_OF_BLOCK),
-        (0x10, A_VALUE_OF_ONE_BIT),
-        (0x11, END_OF_BLOCK),
+    for (class_and_place, (only_symbol, length_of_its_code)) in [
+        (0x00_u8, (END_OF_BLOCK, SHORTEST_CODE)),
+        (0x10, value),
+        (0x11, (END_OF_BLOCK, SHORTEST_CODE)),
     ] {
-        let mut table = vec![class_and_place, 1];
-        table.extend([0_u8; 15]);
+        let mut table = vec![class_and_place];
+        table.extend(
+            (SHORTEST_CODE..=LONGEST_CODE).map(|length| u8::from(length == length_of_its_code)),
+        );
         table.push(only_symbol);
         segment(&mut out, DHT, &table);
     }
@@ -1001,7 +1025,7 @@ pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> 
         } else {
             out.extend([0; BYTES_WITHOUT_A_SYMBOL_LEFT]);
         }
-        if matches!(symbols, MadeUpSymbols::InScansOfTheWholePictureDecoder) {
+        if whole_picture {
             segment(&mut out, DQT, &flat_table);
         }
     };

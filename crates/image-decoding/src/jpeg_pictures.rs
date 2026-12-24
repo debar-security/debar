@@ -8,7 +8,7 @@ use zune_jpeg::JpegDecoder;
 use zune_jpeg::errors::DecodeErrors;
 
 use crate::fingerprint_bits::fingerprint_of;
-use crate::jpeg_frames::{JpegFrame, Stopped};
+use crate::jpeg_frames::{JpegFrame, ScansFollowed, Stopped, follow_the_scans};
 use crate::jpeg_segments::{DecoderState, MarksCounted};
 use crate::pixel_colours::{PixelLayout, grey_in_place};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
@@ -40,8 +40,9 @@ const MOST_PROGRESSIVE_SCANS_DECODED: u64 = 101;
 const MOST_BLOCK_ROWS_IN_A_UNIT: u64 = 4;
 const MOST_BLOCKS_OF_A_COMPONENT_IN_A_UNIT: u64 = 16;
 const MOST_BLOCKS_DECODED_FROM_A_BYTE: u64 = 4;
-const SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK: u64 = 4;
-const BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE: u64 = 8;
+const SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK: u64 = 3;
+const BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE: u64 = 24;
+const READERS_OF_A_PICTURE_DECODED_WHOLE: u64 = 2;
 const PROGRESSIVE_FRAME_MARKER: u8 = 0xc2;
 const PRECISION_READ: u8 = 8;
 const READINGS_OF_THE_HEADERS: u64 = 2;
@@ -94,6 +95,7 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
     }
 
     let frame = first_scan
+        .clone()
         .and_then(|(state, entropy_start)| JpegFrame::of(state, &object, entropy_start))
         .filter(|frame| header.is_read_alike_by(frame));
     if let Some(frame) = frame {
@@ -110,10 +112,11 @@ pub(crate) fn jpeg_fingerprint<R: Read, E>(
         .saturating_add(DECODER_FIXED_BYTES);
     allowance_after(memory, need)?;
     paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
-    let blocks_scanned = header
-        .frame
-        .blocks_scanned_by_the_whole_decoder(&marks, object_length);
+    let blocks_scanned = header.frame.blocks_scanned(&marks, object_length);
     paid(&mut pay, header.work(blocks_scanned, &plan))?;
+    if matches!(coding, Coding::Progressive) {
+        pay_for_the_symbols_of_every_scan(&object, &marks, &header.frame, first_scan, &mut pay)?;
+    }
 
     let mut picture = vec![0_u8; usize_of(picture_bytes)];
     let options = decoder_options().jpeg_set_out_colorspace(header.output);
@@ -165,9 +168,46 @@ fn fingerprint_by_mcu_rows<E>(
     Ok(fingerprint_of(&shrinking.finish()))
 }
 
+fn pay_for_the_symbols_of_every_scan<E>(
+    object: &[u8],
+    marks: &MarksCounted,
+    frame: &Frame,
+    first_scan: Option<(DecoderState, usize)>,
+    mut pay: impl FnMut(PictureWork) -> Result<(), E>,
+) -> Result<(), NoFingerprint<E>> {
+    let followed = match first_scan {
+        Some((state, entropy_start)) => {
+            paid(&mut pay, marks.read_times(READINGS_BY_THE_WHOLE_DECODER))?;
+            let blocks_followed = frame.blocks_scanned(marks, object_length_of(object));
+            paid(&mut pay, work_of_blocks(blocks_followed))?;
+            follow_the_scans(state, object, entropy_start, |symbols| {
+                pay(work_of_symbols_read_singly(
+                    symbols.saturating_mul(READERS_OF_A_PICTURE_DECODED_WHOLE),
+                ))
+            })
+            .map_err(NoFingerprint::Unpaid)?
+        }
+        None => ScansFollowed::UntilOneOfThem { begun: 0 },
+    };
+    match followed {
+        ScansFollowed::All => Ok(()),
+        ScansFollowed::UntilOneOfThem { begun } => {
+            let not_followed = marks.scans.saturating_sub(begun).saturating_add(1);
+            paid(
+                &mut pay,
+                work_of_blocks(frame.blocks_scanned_where_every_symbol_is_made_up(not_followed)),
+            )
+        }
+    }
+}
+
 const fn work_of_symbols_read_singly(symbols: u64) -> PictureWork {
+    work_of_blocks(symbols.div_ceil(SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK))
+}
+
+const fn work_of_blocks(blocks_scanned: u64) -> PictureWork {
     PictureWork {
-        blocks_scanned: symbols.div_ceil(SYMBOLS_READ_SINGLY_IN_THE_TIME_OF_A_BLOCK),
+        blocks_scanned,
         ..PictureWork::NONE
     }
 }
@@ -192,7 +232,7 @@ pub(crate) fn largest_frame_declared(
         held_bytes: frame
             .decoder_bytes()
             .saturating_add(frame.size.pixels().saturating_mul(frame.components)),
-        blocks_scanned: frame.blocks_scanned_by_the_whole_decoder(marks, object_length_of(object)),
+        blocks_scanned: frame.blocks_scanned_at_most(marks, object_length_of(object)),
     });
     bounds.reduce(|largest, bound| FrameBound {
         decoded_pixels: largest.decoded_pixels.max(bound.decoded_pixels),
@@ -364,14 +404,19 @@ impl Frame {
             .saturating_mul(MOST_BLOCK_ROWS_IN_A_UNIT)
     }
 
-    fn blocks_scanned_by_the_whole_decoder(&self, marks: &MarksCounted, object_length: u64) -> u64 {
+    fn blocks_scanned_at_most(&self, marks: &MarksCounted, object_length: u64) -> u64 {
         let scanned = self.blocks_scanned(marks, object_length);
         match self.coding {
             Coding::Sequential => scanned,
-            Coding::Progressive => {
-                scanned.saturating_mul(BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE)
-            }
+            Coding::Progressive => scanned
+                .saturating_add(self.blocks_scanned_where_every_symbol_is_made_up(marks.scans)),
         }
+    }
+
+    fn blocks_scanned_where_every_symbol_is_made_up(&self, scans: u64) -> u64 {
+        self.blocks()
+            .saturating_mul(scans.min(MOST_PROGRESSIVE_SCANS_DECODED))
+            .saturating_mul(BLOCKS_SCANNED_IN_THE_TIME_OF_EVERY_SYMBOL_OF_ONE)
     }
 
     fn blocks_scanned(&self, marks: &MarksCounted, object_length: u64) -> u64 {
