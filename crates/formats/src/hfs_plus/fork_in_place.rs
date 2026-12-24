@@ -64,6 +64,10 @@ impl<'o> ForkInPlace<'o> {
         })
     }
 
+    pub fn charge(&self, units: u64) -> Result<(), InputError> {
+        self.volume.work().charge_within_the_budget(units)
+    }
+
     pub fn digest(&self, work: &WorkMeter) -> Result<[u8; 32], InputError> {
         let pieces = u64::try_from(self.pieces.len()).unwrap_or(u64::MAX);
         work.charge_within_the_budget(pieces.saturating_add(2).saturating_mul(UNITS_FOR_A_PIECE))?;
@@ -89,10 +93,48 @@ impl<'o> ForkInPlace<'o> {
         self
     }
 
-    pub fn each_window(&self, mut each: impl FnMut(ObjectWindow)) {
-        for piece in self.pieces.as_slice() {
-            each(piece.lies);
+    pub fn each_window_of(
+        &self,
+        from: u64,
+        to: u64,
+        each: &mut dyn FnMut(ObjectWindow),
+    ) -> Result<(), InputError> {
+        let pieces = self.pieces.as_slice();
+        let first =
+            pieces.partition_point(|piece| piece.at.saturating_add(piece.lies.length) <= from);
+        for piece in pieces.get(first..).unwrap_or_default() {
+            if piece.at >= to {
+                break;
+            }
+            self.volume
+                .work()
+                .charge_within_the_budget(UNITS_FOR_A_PIECE)?;
+            let starts_at = from.max(piece.at);
+            let ends_at = to.min(piece.at.saturating_add(piece.lies.length));
+            each(ObjectWindow {
+                offset: piece
+                    .lies
+                    .offset
+                    .saturating_add(starts_at.saturating_sub(piece.at)),
+                length: ends_at.saturating_sub(starts_at),
+            });
         }
+        Ok(())
+    }
+
+    pub fn part(
+        &self,
+        window: ObjectWindow,
+        memory: &BoundedMemory,
+    ) -> Result<Option<Self>, InputError> {
+        let mut part = Self::empty(self.volume.clone(), memory);
+        let mut placed = Ok(Placed::Whole);
+        self.each_window_of(window.offset, window.end(), &mut |lies| {
+            if matches!(placed, Ok(Placed::Whole)) {
+                placed = part.goes_on_in(lies);
+            }
+        })?;
+        Ok((placed? == Placed::Whole).then_some(part))
     }
 }
 

@@ -108,6 +108,36 @@ impl Bench {
     }
 }
 
+fn volumes_that_hide_their_first_body(plain: &File) -> Vec<Vec<u8>> {
+    let whole = written(vec![plain.clone()]);
+    let spare_at = whole.bytes.len() - 1024;
+    let changed = |at: usize, bytes: &[u8]| {
+        let mut volume = whole.bytes.clone();
+        volume[at..at + bytes.len()].copy_from_slice(bytes);
+        volume
+    };
+    let mut without_a_header = volume(vec![File::holding("a", FIRST.as_bytes())]);
+    without_a_header[HEADER_AT + 40..HEADER_AT + 44].fill(0);
+    let mut startup = HfsPlusVolume::of(vec![plain.clone()]);
+    startup.blocks_of_nothing = vec![FIRST.as_bytes().to_vec()];
+    let mut startup = hfs_plus_volume(&startup).bytes;
+    let mut spare = whole.bytes[spare_at..spare_at + 512].to_vec();
+    spare[..FIRST.len()].copy_from_slice(FIRST.as_bytes());
+    for header in [HEADER_AT, startup.len() - 1024] {
+        for (at, byte) in [(439, 9), (447, 1), (451, 1), (455, 1)] {
+            startup[header + at] = byte;
+        }
+    }
+    vec![
+        without_a_header,
+        startup,
+        changed(spare_at, &spare),
+        changed(whole.catalog.end - 200, FIRST.as_bytes()),
+        changed(whole.catalog.start + 125, FIRST.as_bytes()),
+        changed(whole.allocation.end - 500, FIRST.as_bytes()),
+    ]
+}
+
 fn in_a_disk_image(volume: &[u8]) -> Vec<u8> {
     let mut volume = volume.to_vec();
     volume.resize(volume.len().next_multiple_of(SECTOR), 0);
@@ -255,6 +285,25 @@ fn an_hfs_volume_ends_at_the_first_file_that_cannot_be_read() {
         );
     }
 
+    let mut damaged_behind_its_size = zlib(&contents);
+    let end = damaged_behind_its_size.len();
+    damaged_behind_its_size[end - 30..].fill(0xff);
+    let goes_on = files(File::compressed(
+        "b",
+        3,
+        100,
+        Packed::InTheAttribute(damaged_behind_its_size),
+    ));
+    assert_eq!(
+        bench.members(&goes_on.bytes),
+        [
+            sha256(&before),
+            sha256(&contents[..100]),
+            sha256(&text_of(FIRST, 900))
+        ],
+        "{REQUIREMENT}"
+    );
+
     let large = [text_of("large", 400_000), FIRST.as_bytes().to_vec()].concat();
     let blocks = chunks_in_a_resource(&chunks_of(&large, zlib));
     let too_large = files(compressed(
@@ -324,6 +373,7 @@ fn what_the_reference_scanner_passes_over_in_an_hfs_volume_is_scanned_too() {
     let mut behind = HfsPlusVolume::of(vec![plain()]);
     behind.behind_the_volume.clone_from(&first);
     volumes.push(hfs_plus_volume(&behind).bytes);
+    volumes.extend(volumes_that_hide_their_first_body(&plain()));
     for (case, bytes) in volumes.iter().enumerate() {
         let compared = bench.compared(bytes, &[]);
         assert!(
@@ -375,6 +425,20 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
     ]);
     let mut lost_leaf = whole.bytes.clone();
     lost_leaf[whole.catalog.start + BLOCK + 8] = 7;
+    let mut another_catalog = whole.bytes.clone();
+    let spare_at = another_catalog.len() - 1024;
+    another_catalog[spare_at + 272 + 19] ^= 1;
+    let mut waits_to_be_replayed = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
+    let mut journal = vec![0u8; 600];
+    journal[3] = 1;
+    journal[42..44].copy_from_slice(&u16::try_from(BLOCK + 512).unwrap().to_be_bytes());
+    journal[512..516].copy_from_slice(b"JNLx");
+    journal[527] = 1;
+    waits_to_be_replayed.blocks_of_nothing = vec![journal];
+    let mut waits_to_be_replayed = hfs_plus_volume(&waits_to_be_replayed).bytes;
+    waits_to_be_replayed[HEADER_AT + 6] = 0x20;
+    waits_to_be_replayed[HEADER_AT + 15] = 1;
+    let behind_its_stream = [zlib(&plain), b"behind the stream".to_vec()].concat();
     let mut claimed_by_nobody = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
     claimed_by_nobody.blocks_of_nothing = vec![text_of(PLAIN, 90)];
     let cases = [
@@ -382,6 +446,9 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
         (packed(11, vec![b'b'; 40]), "damaged-structure"),
         (volume(vec![without_its_attribute]), "damaged-structure"),
         (lost_leaf, "damaged-structure"),
+        (another_catalog, "damaged-structure"),
+        (packed(3, behind_its_stream), "damaged-structure"),
+        (waits_to_be_replayed, "not-built"),
         (hfs_plus_volume(&claimed_by_nobody).bytes, "bytes-in-use"),
         (in_an_hfs_volume(&whole.bytes), "hfs-volume"),
     ];

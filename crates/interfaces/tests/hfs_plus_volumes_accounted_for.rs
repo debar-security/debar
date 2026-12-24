@@ -360,3 +360,198 @@ fn a_byte_changed_in_the_tables_never_hides_a_file_silently() {
     }
     assert_eq!(silent, []);
 }
+
+fn put_word(bytes: &mut [u8], at: usize, word: u32) {
+    bytes[at..at + 4].copy_from_slice(&word.to_be_bytes());
+}
+
+fn data_fork_of(volume: &Written, contents: &[u8]) -> usize {
+    let length = u64::try_from(contents.len()).unwrap().to_be_bytes();
+    let catalog = &volume.bytes[volume.catalog.clone()];
+    volume.catalog.start
+        + catalog
+            .windows(length.len())
+            .position(|window| window == length)
+            .unwrap()
+}
+
+#[test]
+fn a_fork_that_is_not_all_there_is_named_and_what_there_is_is_scanned() {
+    let contents = text(1, 9_001);
+    let whole = written(vec![
+        File::holding("one", &contents),
+        File::holding("more", &text(2, 30 * BLOCK)).in_pieces(30),
+    ]);
+    let fork = data_fork_of(&whole, &contents);
+    let blocks = u32::try_from(whole.bytes.len() / BLOCK).unwrap();
+    let holds = |changed: &[u8], length: usize| {
+        let seen = VOLUMES.scanned(changed);
+        assert_eq!(seen.named(), [DAMAGED], "{length}");
+        assert!(
+            seen.objects
+                .iter()
+                .any(|object| length > 0 && *object == contents[..length]),
+            "{length}"
+        );
+    };
+
+    let mut longer_than_its_extents = whole.bytes.clone();
+    put_word(&mut longer_than_its_extents, fork + 4, 9_001 + 3 * 4_096);
+    let seen = VOLUMES.scanned(&longer_than_its_extents);
+    assert_eq!(seen.named(), [DAMAGED]);
+    assert!(
+        seen.objects
+            .iter()
+            .any(|object| object.len() == 3 * BLOCK && object.starts_with(&contents))
+    );
+
+    let first = u32::from_be_bytes(whole.bytes[fork + 16..fork + 20].try_into().unwrap());
+    let mut ends_outside = whole.bytes.clone();
+    put_word(&mut ends_outside, fork + 20, 1);
+    put_word(&mut ends_outside, fork + 24, blocks + 7);
+    put_word(&mut ends_outside, fork + 28, 2);
+    assert!(first > 0);
+    let seen = VOLUMES.scanned(&ends_outside);
+    assert!(seen.named().contains(&DAMAGED.to_owned()));
+    assert_eq!(seen.times_holding(&contents[..BLOCK]), 1);
+
+    let further = whole.extents.start + NODE;
+    let mut without_its_further_extents = whole.bytes.clone();
+    without_its_further_extents[further + 8] = 0;
+    assert!(
+        VOLUMES
+            .scanned(&without_its_further_extents)
+            .named()
+            .contains(&DAMAGED.to_owned())
+    );
+    let mut cut = whole.bytes.clone();
+    put_word(&mut cut, fork + 4, 5_000);
+    put_word(&mut cut, fork + 20, 1);
+    holds(&cut, BLOCK);
+}
+
+#[test]
+fn a_tree_that_is_damaged_is_named_though_no_file_needs_it() {
+    let whole = written(vec![
+        File::holding("one", &text(1, 50))
+            .with_an_attribute("kind", Value::InTheRecord(text(2, 30))),
+    ]);
+    for tree in [&whole.extents, &whole.catalog, &whole.attributes] {
+        for (at, byte) in [(8, 9), (32, 3), (36, 0x7f)] {
+            let mut file = whole.bytes.clone();
+            file[tree.start + at] = byte;
+            let named = VOLUMES.scanned(&file).named();
+            assert!(named.contains(&DAMAGED.to_owned()), "{at}: {named:?}");
+        }
+    }
+    for tree in [&whole.catalog, &whole.attributes] {
+        for (at, byte) in [(3, 7), (8, 0), (9, 2), (23, 0), (NODE - 1, 0x7f)] {
+            let mut file = whole.bytes.clone();
+            file[tree.start + NODE + at] = byte;
+            let in_the_header = at == 23;
+            if in_the_header {
+                file = whole.bytes.clone();
+                file[tree.start + at] = byte;
+            }
+            let named = VOLUMES.scanned(&file).named();
+            assert!(named.contains(&DAMAGED.to_owned()), "{at}: {named:?}");
+        }
+    }
+}
+
+#[test]
+fn bytes_on_every_side_of_both_headers_are_scanned() {
+    let hidden = text(8, 200);
+    let whole = written(vec![File::holding("one", &text(1, 50))]).bytes;
+    let end = whole.len();
+    for (at, starts_at, ends_at) in [
+        (300, 0, HEADER_AT),
+        (HEADER_AT + 512, HEADER_AT + 512, BLOCK),
+        (end - BLOCK + 5, end - BLOCK, end - 1024),
+        (end - 512, end - 512, end),
+    ] {
+        let mut file = whole.clone();
+        file[at..at + hidden.len()].copy_from_slice(&hidden);
+        let seen = VOLUMES.scanned(&file);
+        assert_eq!(seen.times_holding(&file[starts_at..ends_at]), 1, "{at}");
+        let is_typed_as_a_volume_again = file[starts_at..].starts_with(&MARK);
+        if !is_typed_as_a_volume_again {
+            assert_eq!(seen.named(), Vec::<String>::new(), "{at}");
+        }
+    }
+}
+
+#[test]
+fn a_list_of_chunks_that_does_not_fit_its_file_is_named() {
+    let contents = text(1, 2 * CHUNK + 900);
+    let packed = |method: u32, change: &dyn Fn(&mut Vec<u8>)| {
+        let mut fork = match packed_by(method, &contents) {
+            Packed::InTheResourceFork(packed) | Packed::InTheAttribute(packed) => packed,
+        };
+        change(&mut fork);
+        let file = File::compressed(
+            "packed",
+            method,
+            contents.len(),
+            Packed::InTheResourceFork(fork),
+        );
+        scanned(vec![file]).named()
+    };
+    for method in [4, 8, 10, 12] {
+        assert_eq!(packed(method, &|_| {}), Vec::<String>::new(), "{method}");
+    }
+    let table = |fork: &[u8]| {
+        usize::try_from(u32::from_be_bytes(fork[..4].try_into().unwrap())).unwrap() + 4
+    };
+    for (entry, bytes) in [
+        (0, 2u32),
+        (0, 4),
+        (4, 0x00ff_ffff),
+        (8, 0x00ff_ffff),
+        (8, 0),
+    ] {
+        let changed = |fork: &mut Vec<u8>| {
+            let at = table(fork) + entry;
+            fork[at..at + 4].copy_from_slice(&bytes.to_le_bytes());
+        };
+        assert_eq!(packed(4, &changed), [DAMAGED], "{entry} {bytes}");
+    }
+    for method in [8, 10, 12] {
+        for (entry, bytes) in [(0, 8u32), (4, 0x00ff_ffff), (4, 1), (12, 0x00ff_ffff)] {
+            let changed = |fork: &mut Vec<u8>| {
+                fork[entry..entry + 4].copy_from_slice(&bytes.to_le_bytes());
+            };
+            assert_eq!(
+                packed(method, &changed),
+                [DAMAGED],
+                "{method} {entry} {bytes}"
+            );
+        }
+    }
+}
+
+#[test]
+fn zeros_before_and_inside_what_an_own_file_keeps_for_nobody_cost_nothing_of_it() {
+    let whole = written(vec![File::holding("one", &text(1, 50))]);
+    let leaf = whole.catalog.start + NODE;
+    let mut file = whole.bytes;
+    let records = usize::from(u16::from_be_bytes(
+        file[leaf + 10..leaf + 12].try_into().unwrap(),
+    ));
+    let offsets = leaf + NODE - 2 * (records + 1);
+    let free = usize::from(u16::from_be_bytes(
+        file[offsets..offsets + 2].try_into().unwrap(),
+    ));
+    let hidden = text(8, 100);
+    let at = leaf + free + 600;
+    file[at..at + hidden.len()].copy_from_slice(&hidden);
+    file[offsets - 9] = 7;
+    let seen = VOLUMES.scanned(&file);
+    for starts_at in [leaf + free, at] {
+        assert_eq!(
+            seen.times_holding(&file[starts_at..offsets]),
+            1,
+            "{starts_at}"
+        );
+    }
+}

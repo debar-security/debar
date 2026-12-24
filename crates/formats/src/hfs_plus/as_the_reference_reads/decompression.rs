@@ -10,8 +10,9 @@ use crate::hfs_plus::as_the_reference_reads::forks::{ForkRead, fork_as_the_refer
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::little_endian::Fields;
-use crate::module::ModuleError;
+use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
+use crate::repeated_byte::holds_more_than_one_byte_value;
 use crate::zlib_stream::ZlibStream;
 
 const ZLIB_IN_THE_ATTRIBUTE: u32 = 3;
@@ -110,15 +111,24 @@ impl Decompression<'_, '_> {
                 ..filled
             }
         };
-        if behind_it.decoding == Decoding::Failed && behind_it.written == 0 {
+        if filled.decoding == Decoding::Failed {
             return Ok(Decompressed::EndsTheWalk);
         }
         *self.a_file_was_decompressed = true;
+        let taken = stream.bytes_taken();
+        let goes_on = holds_more_than_one_byte_value(
+            &packed,
+            ObjectWindow {
+                offset: taken,
+                length: packed.length().saturating_sub(taken),
+            },
+        )?;
         let mut production = context.produce()?;
         written_to(production.as_mut(), &unpacked)?;
         Ok(Decompressed::Content {
             kept: production.finished(),
-            is_as_declared: behind_it.decoding == Decoding::Ended
+            is_as_declared: !goes_on
+                && behind_it.decoding == Decoding::Ended
                 && behind_it.written == 0
                 && filled.written == unpacked.len(),
         })

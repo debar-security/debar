@@ -163,6 +163,7 @@ enum Unit {
 enum Output {
     Literal(u8),
     Copy { distance: u32, left: u16 },
+    TooFarBack,
 }
 
 enum State {
@@ -351,6 +352,9 @@ impl DeflateDecoder {
         let limit = output.len().saturating_add(room);
         loop {
             if let Some(pending) = self.pending.take() {
+                if matches!(pending, Output::TooFarBack) && output.len() < limit {
+                    return self.stop(DeflateStop::Corrupt);
+                }
                 match self.emit(pending, output, limit) {
                     Some(rest) => {
                         self.pending = Some(rest);
@@ -793,7 +797,7 @@ impl DeflateDecoder {
         };
         let distance = base.checked_add(bits.bits(*extra_bits)?)?;
         if u64::from(distance) > reachable {
-            return Some(Unit::Corrupt);
+            return Some(Unit::Output(Output::TooFarBack));
         }
         Some(Unit::Output(Output::Copy {
             distance,
@@ -870,6 +874,7 @@ impl DeflateDecoder {
                 self.history.keep(&[byte], output);
                 None
             }
+            Output::TooFarBack => Some(pending),
             Output::Copy { distance, left } => {
                 let now = left.min(u16::try_from(room).unwrap_or(u16::MAX));
                 if now > 0 {
@@ -992,6 +997,24 @@ mod tests {
         let split = decoded(&[&prefix, &ending], data.len());
         assert_eq!(whole, (data.to_vec(), DeflateStop::StreamEnd));
         assert_eq!(split, whole);
+    }
+
+    #[test]
+    fn a_copy_from_before_the_start_is_corrupt_only_once_there_is_room_for_it() {
+        let packed = [0x78, 0x9c, 0x4b, 0x04, 0xa2, 0x00];
+        let mut decoder = DeflateDecoder::zlib(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        let first = decoder.decode(&packed, &mut output, 1);
+        assert_eq!(
+            (output.as_slice(), first.stop),
+            (b"a".as_slice(), DeflateStop::OutputFull)
+        );
+        let waiting = packed.get(first.used..).unwrap_or_default();
+        let next = decoder.decode(waiting, &mut output, 1);
+        assert_eq!(
+            (output.as_slice(), next.stop),
+            (b"a".as_slice(), DeflateStop::Corrupt)
+        );
     }
 
     #[test]
