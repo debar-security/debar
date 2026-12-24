@@ -14,10 +14,13 @@ mod onenote_file;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
+#[path = "../../../acceptance/src/szdd_file.rs"]
+#[allow(dead_code)]
+mod szdd_file;
 
 use debar_formats::{
     AccountsForItself, FormatModule, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    ONENOTE_SECTIONS, Object, PartSource, Stage,
+    ONENOTE_SECTIONS, Object, PartSource, SZDD_FILES, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -26,6 +29,7 @@ use onenote_file::{
     attachment, author, id, image, outline, outline_element, page, section_of, section_on_disk_with,
 };
 use scans_by_one_module::scanned_by;
+use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -147,4 +151,28 @@ fn a_file_or_picture_in_a_section_saved_online_that_a_module_forgets_is_named_wh
     objects.push(author(0x20_021));
     let section = section_of(vec![page(0, vec![id(0x20_010)], objects)]).bytes();
     each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section, 4);
+}
+
+#[test]
+fn a_reading_of_an_szdd_file_a_module_forgets_is_named_whichever_it_is() {
+    let contents = text(0, 6_000);
+    let read_alike = compressed(NO_LETTER, &contents);
+    let for_debar_alone = compressed(b'l', &contents);
+    let a_copy_of_spaces = szdd_file(
+        NO_LETTER,
+        6_005,
+        &data_of(
+            &[
+                vec![Token::Copy {
+                    back: 100,
+                    length: 5,
+                }],
+                tokens_with_copies(&contents),
+            ]
+            .concat(),
+        ),
+    );
+    for (file, readings) in [(read_alike, 1), (for_debar_alone, 1), (a_copy_of_spaces, 2)] {
+        each_part_forgotten_is_named(&SZDD_FILES, &file, readings);
+    }
 }

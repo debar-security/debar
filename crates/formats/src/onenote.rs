@@ -14,7 +14,7 @@ use debar_platform::input::InputError;
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -67,8 +67,8 @@ impl FormatModule for OneNoteSections {
 }
 
 #[expect(clippy::unnecessary_wraps)]
-const fn a_section_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::OneNoteSection))
+const fn a_section_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::OneNoteSection))
 }
 
 impl StatesBytesInUse for OneNoteSections {

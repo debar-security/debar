@@ -7,10 +7,10 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, HeldStarts, Hosts, Image, ImageBuilder,
-    Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
-    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
-    SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
@@ -176,8 +176,29 @@ fn one_coded_member(data: &[u8], method: u16, flags: u16, real_size: u32) -> Vec
 
 struct Bounds {
     deepest_level: u32,
-    most_files: u64,
+    required: Count,
+    extra: Count,
+}
+
+struct Count {
+    most: u64,
     finished: u64,
+}
+
+impl Count {
+    const fn allowing(most: u64) -> Self {
+        Self { most, finished: 0 }
+    }
+
+    fn one_more_finished(&mut self, content: &str) {
+        self.finished = self.finished.saturating_add(1);
+        assert!(
+            self.finished <= self.most,
+            "{} {content} objects finished where {} are allowed",
+            self.finished,
+            self.most
+        );
+    }
 }
 
 impl ObjectObserver for Bounds {
@@ -188,13 +209,10 @@ impl ObjectObserver for Bounds {
             object.depth,
             self.deepest_level
         );
-        self.finished = self.finished.saturating_add(1);
-        assert!(
-            self.finished <= self.most_files,
-            "{} objects finished where {} files are allowed",
-            self.finished,
-            self.most_files
-        );
+        match object.found_by {
+            FoundBy::TheReference => self.required.one_more_finished("required"),
+            FoundBy::DebarAlone => self.extra.one_more_finished("extra"),
+        }
     }
 }
 
@@ -254,8 +272,8 @@ fn fuzzed(input: &[u8]) {
     let image = opened_image();
     let mut bounds = Bounds {
         deepest_level: limits.deepest_level.level(),
-        most_files,
-        finished: 0,
+        required: Count::allowing(most_files),
+        extra: Count::allowing(limits.extra_content.most_files),
     };
     set_memory_limit(ALLOCATOR.allocated().saturating_add(MEMORY_BOUND_BYTES));
     let report = scan_with_modules(

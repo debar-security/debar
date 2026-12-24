@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::onenote_file::{section_on_disk, section_saved_online};
+use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 
@@ -24,7 +25,11 @@ const MARKERS: [&[u8]; 5] = [
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
+0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 ";
+const SZDD_MARK_BYTES: usize = 8;
+const BYTES_OF_EIGHT_LITERALS: usize = 9;
+const ONE_FLAG_BYTE_IN: usize = 8;
 const OLE2_MAGIC_BYTES: usize = 8;
 const SECTION_MARK_BYTES: usize = 16;
 const LARGE_STREAM_BYTES: usize = 5_000;
@@ -87,6 +92,24 @@ fn planted_section(name: &'static str, file: Vec<u8>, embedded: &Range<usize>) -
     Planted {
         name,
         structure: vec![SECTION_MARK_BYTES..embedded.start, embedded.end..file.len()],
+        file,
+    }
+}
+
+fn planted_szdd_file(name: &'static str, letter: u8) -> Planted {
+    let contents = planted_ole2_document().file;
+    let file = szdd_file(
+        letter,
+        u32::try_from(contents.len()).unwrap(),
+        &szdd_file::data_of(&literals(&contents)),
+    );
+    let flags =
+        (szdd_file::HEADER_BYTES..file.len()).step_by(BYTES_OF_EIGHT_LITERALS * ONE_FLAG_BYTE_IN);
+    Planted {
+        name,
+        structure: std::iter::once(SZDD_MARK_BYTES..szdd_file::HEADER_BYTES)
+            .chain(flags.map(|at| at..at + 1))
+            .collect(),
         file,
     }
 }
@@ -187,6 +210,8 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_ole2_document(),
         planted_section_kept_on_disk(),
         planted_section_saved_online(),
+        planted_szdd_file("szdd", NO_LETTER),
+        planted_szdd_file("szdd-keeping-a-letter", b'l'),
     ] {
         let silent = silent_losses(&scanner, &planted);
         write_file(&directory.join(planted.name), &planted.file).unwrap();
