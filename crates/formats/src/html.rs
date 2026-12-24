@@ -12,6 +12,7 @@ mod script_decoders;
 mod script_escapes;
 mod script_memory;
 mod script_normaliser;
+mod script_numbered_names;
 mod script_numbers;
 mod script_scopes;
 mod script_token_list;
@@ -1510,9 +1511,13 @@ Content-transfer-encoding: base64\n\nQUJD"
                 scripts_made_within(&script, instructions_allowed, TO_MATCH_A_BYTE)
             };
 
-            let (as_it_stands, _) = made_within(0);
+            let (as_it_stands, standing) = made_within(0);
             let (needed, whole) = made_within(u64::MAX);
-            let unpacking = needed - as_it_stands;
+            let kept_back_beyond_what_stands = to_write_and_match(
+                standing.most_to_write_the_scripts_own_tokens.bytes - standing.length,
+                TO_MATCH_A_BYTE,
+            );
+            let unpacking = needed - as_it_stands - kept_back_beyond_what_stands;
             let part_of_a_text =
                 u64::try_from(LONG_TEXT_BYTES).unwrap() * TO_MATCH_A_BYTE / PARTS_OF_A_TEXT;
             let (_, with_room) = made_within(unpacking + part_of_a_text);

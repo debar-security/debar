@@ -4,6 +4,7 @@ use std::ops::Range;
 use debar_matching::PageStep;
 
 use crate::html::script_escapes::unescaped;
+use crate::html::script_numbered_names::NumberedNames;
 use crate::html::script_scopes::{Declaring, GLOBAL, Scopes};
 use crate::html::script_token_list::TokenList;
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
@@ -108,11 +109,19 @@ impl Script {
         self.close_open_parentheses();
         self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         self.fold_unescape_calls();
-        let most_to_write_its_own_tokens = self.may_hold_a_call_to_decode().then(|| {
+        let most_to_write_its_own_tokens = self.unpack();
+        self.ready_to_write(most_to_write_its_own_tokens)
+    }
+
+    fn unpack(&mut self) -> Option<MostToWrite> {
+        self.may_hold_a_call_to_decode().then(|| {
             let most = self.most_to_write_its_own_tokens();
             self.decode();
             most
-        });
+        })
+    }
+
+    fn ready_to_write(mut self, most_to_write_its_own_tokens: Option<MostToWrite>) -> ScriptEnd {
         let held = self.most_held_with(&self.tokens);
         self.leave_out_if_past_its_memory(held);
         if self.left_out_for_its_memory {
@@ -121,9 +130,7 @@ impl Script {
             };
         }
         let distinct_names = self.text.distinct_names();
-        let names = self
-            .scopes
-            .into_names_in_view(distinct_names, self.work.clone());
+        let names = NumberedNames::of(self.scopes, distinct_names, self.work.clone());
         ScriptEnd::Finished(Box::new(FinishedScript {
             writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names, self.work),
             held,
@@ -445,12 +452,12 @@ impl Recording<'_> {
 
 #[cfg(test)]
 mod tests {
-    use debar_matching::WorkMeter;
+    use debar_matching::{INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, WorkMeter};
 
     use super::*;
     use crate::html::output::{Output, Ready};
     use crate::html::script_writer::Written;
-    use crate::html::view_work::{UnpackingBound, to_write_and_match};
+    use crate::html::view_work::UnpackingBound;
 
     fn written(script: &str, allowance: Option<u64>) -> (String, bool) {
         written_reading_what_is_unpacked_by(UNPACKED_BYTES_READ_AT_ONCE, script, allowance)
@@ -693,7 +700,7 @@ mod tests {
                 _ => random.code(pieces),
             };
             let junk = random.code(3);
-            match random.below(6) {
+            match random.below(7) {
                 0 => format!(";eval({});{junk}", quoted(&code)),
                 1 => format!(";eval({PACKER}({},9,1,'a|b',0,0));{junk}", quoted(&code)),
                 2 => format!(";eval({PACKER}('0 1',9,1,{},{junk},0));", quoted(&code)),
@@ -705,6 +712,11 @@ mod tests {
                     "function f(foo,a){{eval({PACKER}({},9,1,'',0,}}));{used_again}",
                     quoted(&code)
                 ),
+                5 => format!(
+                    ";eval('function f(a,foo,b,c,d,e,g,h){{');{};",
+                    format!(";eval(';function(){{{uses}}};;');function(){{{uses}}};;")
+                        .repeat(random.below(12))
+                ),
                 _ => format!("dF('{}0');", code.replace('\'', "%2527")),
             }
         });
@@ -715,39 +727,52 @@ mod tests {
     fn assert_what_is_kept_back_and_set_aside_covers(script: &str) {
         const NO_UNPACKING: u64 = 0;
         const EVERY_UNPACKING: u64 = u64::MAX / 4;
+        const UNITS_A_PAYMENT_IS_ROUNDED_UP_BY: u64 = 1;
+        const BYTES_OF_AN_EMPTY_SCRIPT: u64 = 17;
         for (instructions, to_match_a_byte) in [
             (NO_UNPACKING, 5),
             (NO_UNPACKING, 74),
             (EVERY_UNPACKING, 5),
             (EVERY_UNPACKING, 74),
         ] {
+            let meter = WorkMeter::unlimited();
             let work = ViewWork::unpacking_within(
-                WorkMeter::unlimited(),
+                meter.clone(),
                 UnpackingBound {
                     instructions,
                     to_match_a_byte_it_adds: to_match_a_byte,
                 },
             );
+            let units_spent = || {
+                work.paid().unwrap();
+                meter.spent()
+            };
             let mut reading = Script::new(ScriptBounds::default(), work.clone());
             reading.read(script.as_bytes());
-            let ScriptEnd::Finished(mut finished) = reading.finish() else {
-                panic!("left out: {script:?}");
-            };
-            let Some(own_tokens) = finished.most_to_write_its_own_tokens else {
+            let Some(own_tokens) = reading.unpack() else {
                 continue;
             };
             let covered = own_tokens
                 .instructions_with_matching(to_match_a_byte)
                 .saturating_add_signed(work.set_aside_of(instructions));
 
-            let unpacking = work.spent_on_unpacking();
+            let units_before = units_spent();
+            let ScriptEnd::Finished(mut finished) = reading.ready_to_write(Some(own_tokens)) else {
+                panic!("left out: {script:?}");
+            };
             let mut output = Output::new(work.clone());
-            work.while_unpacking(|| {
-                while finished.writer.write_a_piece(&mut output) == Written::InPart {}
-            });
-            let writing = work.spent_on_unpacking().saturating_sub(unpacking);
-            let needed =
-                writing.saturating_add(to_write_and_match(output.length(), to_match_a_byte));
+            while finished.writer.write_a_piece(&mut output) == Written::InPart {}
+            assert_eq!(output.length(), finished.writer.bytes_written());
+            assert!(
+                output.length() > BYTES_OF_AN_EMPTY_SCRIPT || instructions > NO_UNPACKING,
+                "nothing written of {script:?}"
+            );
+            let whole_units = units_spent()
+                .saturating_sub(units_before)
+                .saturating_sub(UNITS_A_PAYMENT_IS_ROUNDED_UP_BY);
+            let writing = whole_units.saturating_mul(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS);
+            let matching = output.length().saturating_mul(to_match_a_byte);
+            let needed = writing.saturating_add(matching);
 
             assert!(covered >= needed, "{covered} for {needed}: {script:?}");
         }

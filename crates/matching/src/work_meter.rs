@@ -126,8 +126,9 @@ const INSTRUCTIONS_FOR_A_SCRIPT_BLOCK_PASSED: u64 = 60;
 const INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED: u64 = 4;
 const INSTRUCTIONS_FOR_A_NAME_COMPARED: u64 = 250;
 const INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED: u64 = 1;
-const INSTRUCTIONS_FOR_A_SCOPE_CROSSED: u64 = 140;
-const INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED: u64 = 45;
+const INSTRUCTIONS_FOR_A_SCOPE_PLACED: u64 = 60;
+const INSTRUCTIONS_FOR_A_DECLARATION_PLACED: u64 = 200;
+const INSTRUCTIONS_FOR_A_NUMBER_SOUGHT: u64 = 10;
 const INSTRUCTIONS_FOR_A_FLOAT_CONVERTED: u64 = 2_800;
 const INSTRUCTIONS_FOR_AN_INTEGER_CONVERTED: u64 = 250;
 const INSTRUCTIONS_FOR_AN_OPERATOR_FOUND: u64 = 500;
@@ -317,8 +318,9 @@ pub enum PageStep {
     ScriptTextByteStored,
     NameCompared,
     NameByteCompared,
-    ScopeCrossed,
-    DeclarationExchanged,
+    ScopePlaced,
+    DeclarationPlaced,
+    NumberSought,
     FloatConverted,
     IntegerConverted,
     OperatorFound,
@@ -351,8 +353,9 @@ impl PageStep {
             Self::ScriptTextByteStored => INSTRUCTIONS_FOR_A_SCRIPT_TEXT_BYTE_STORED,
             Self::NameCompared => INSTRUCTIONS_FOR_A_NAME_COMPARED,
             Self::NameByteCompared => INSTRUCTIONS_FOR_A_NAME_BYTE_COMPARED,
-            Self::ScopeCrossed => INSTRUCTIONS_FOR_A_SCOPE_CROSSED,
-            Self::DeclarationExchanged => INSTRUCTIONS_FOR_A_DECLARATION_EXCHANGED,
+            Self::ScopePlaced => INSTRUCTIONS_FOR_A_SCOPE_PLACED,
+            Self::DeclarationPlaced => INSTRUCTIONS_FOR_A_DECLARATION_PLACED,
+            Self::NumberSought => INSTRUCTIONS_FOR_A_NUMBER_SOUGHT,
             Self::FloatConverted => INSTRUCTIONS_FOR_A_FLOAT_CONVERTED,
             Self::IntegerConverted => INSTRUCTIONS_FOR_AN_INTEGER_CONVERTED,
             Self::OperatorFound => INSTRUCTIONS_FOR_AN_OPERATOR_FOUND,

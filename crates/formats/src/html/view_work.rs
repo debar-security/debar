@@ -30,13 +30,6 @@ impl UnpackingBound {
     };
 }
 
-#[derive(Clone, Copy)]
-pub struct ToWriteAToken {
-    pub visiting_and_converting: u64,
-    pub least_bytes: usize,
-    pub most_bytes: usize,
-}
-
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MostToWrite {
     pub instructions_beside_the_bytes: u64,
@@ -44,16 +37,9 @@ pub struct MostToWrite {
 }
 
 impl MostToWrite {
-    pub fn and_a_token(self, token: ToWriteAToken) -> Self {
-        self.and(Self {
-            instructions_beside_the_bytes: token.visiting_and_converting,
-            bytes: widened(token.most_bytes),
-        })
-    }
-
     pub fn and_what_is_declared(self, declared: DeclaredSoFar) -> Self {
         self.and(Self {
-            instructions_beside_the_bytes: declared.instructions_to_come_into_view_and_leave_it(),
+            instructions_beside_the_bytes: declared.instructions_to_place_it(),
             bytes: 0,
         })
     }
@@ -64,6 +50,22 @@ impl MostToWrite {
                 .instructions_beside_the_bytes
                 .saturating_add(other.instructions_beside_the_bytes),
             bytes: self.bytes.saturating_add(other.bytes),
+        }
+    }
+
+    pub const fn for_every_one_of(self, count: u64) -> Self {
+        Self {
+            instructions_beside_the_bytes: self.instructions_beside_the_bytes.saturating_mul(count),
+            bytes: self.bytes.saturating_mul(count),
+        }
+    }
+
+    pub const fn beyond(self, before: Self) -> Self {
+        Self {
+            instructions_beside_the_bytes: self
+                .instructions_beside_the_bytes
+                .saturating_sub(before.instructions_beside_the_bytes),
+            bytes: self.bytes.saturating_sub(before.bytes),
         }
     }
 
@@ -135,16 +137,12 @@ impl ViewWork {
 
     pub fn share_moving_from(
         &self,
-        replaced: impl Iterator<Item = ToWriteAToken>,
+        replaced: impl Iterator<Item = MostToWrite>,
     ) -> ShareOfUnpackedText {
-        let least_bytes = replaced
-            .map(|token| widened(token.least_bytes))
-            .fold(0, u64::saturating_add);
+        let covered = replaced.fold(MostToWrite::default(), MostToWrite::and);
         ShareOfUnpackedText {
-            still_with_the_text_it_replaces: to_write_and_match(
-                least_bytes,
-                self.unpacking.to_match_a_byte_it_adds,
-            ),
+            still_with_the_text_it_replaces: covered
+                .instructions_with_matching(self.unpacking.to_match_a_byte_it_adds),
             unpacking: Rc::clone(&self.unpacking),
         }
     }
@@ -197,18 +195,22 @@ pub fn to_write_and_match(bytes: u64, to_match_a_byte: u64) -> u64 {
 }
 
 impl ShareOfUnpackedText {
-    pub fn cover_a_token(&mut self, token: ToWriteAToken) {
-        self.cover(self.of_a_token(token));
+    pub fn cover_a_token(&mut self, token: MostToWrite) {
+        self.cover(self.of(token));
     }
 
     pub fn cover_what_is_declared(&mut self, declared: DeclaredSoFar) {
-        self.cover(self.of(MostToWrite::default().and_what_is_declared(declared)));
+        self.cover_beside_its_tokens(MostToWrite::default().and_what_is_declared(declared));
     }
 
-    pub fn uncover_a_token(&mut self, token: ToWriteAToken) {
+    pub fn cover_beside_its_tokens(&mut self, to_write: MostToWrite) {
+        self.cover(self.of(to_write));
+    }
+
+    pub fn uncover_a_token(&mut self, token: MostToWrite) {
         self.still_with_the_text_it_replaces = self
             .still_with_the_text_it_replaces
-            .saturating_add(self.of_a_token(token));
+            .saturating_add(self.of(token));
     }
 
     pub fn cover_more_text(&mut self, bytes: usize) {
@@ -221,10 +223,6 @@ impl ShareOfUnpackedText {
     pub fn give_back_what_the_replaced_text_still_has(self) {
         self.unpacking
             .give_back(self.still_with_the_text_it_replaces);
-    }
-
-    fn of_a_token(&self, token: ToWriteAToken) -> u64 {
-        self.of(MostToWrite::default().and_a_token(token))
     }
 
     fn of(&self, to_write: MostToWrite) -> u64 {

@@ -3,7 +3,7 @@ use std::ops::Range;
 use debar_matching::PageStep;
 
 use crate::html::script_escapes::Unescaping;
-use crate::html::script_memory::{held_reading, most_held_to_read};
+use crate::html::script_memory::{held_reading, most_held_to_read, widened};
 use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
@@ -140,7 +140,7 @@ impl Script {
         }
         let decoded = self.within_the_decoding_allowance(decoded);
         let declared = self.scopes.declared_so_far();
-        let numbered_name = self.scopes.most_bytes_of_a_numbered_name();
+        let to_number_a_name = self.scopes.most_to_number_a_name();
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
@@ -155,12 +155,10 @@ impl Script {
             return;
         }
         share.cover_what_is_declared(self.scopes.declared_so_far().since(declared));
-        let longer_names = self
-            .scopes
-            .most_bytes_of_a_numbered_name()
-            .saturating_sub(numbered_name);
-        share
-            .cover_more_text(longer_names.saturating_mul(tokens.len().saturating_add(fresh.len())));
+        let more_for_a_name = self.scopes.most_to_number_a_name().beyond(to_number_a_name);
+        share.cover_beside_its_tokens(
+            more_for_a_name.for_every_one_of(widened(tokens.len().saturating_add(fresh.len()))),
+        );
         if self.work.ran_out() {
             self.scopes.forget_what_was_declared_since(declared);
             return;
@@ -177,7 +175,7 @@ impl Script {
     pub fn most_to_write_its_own_tokens(&self) -> MostToWrite {
         let mut most = most_to_write_the_tags().and_what_is_declared(self.scopes.declared_so_far());
         self.tokens.visit_every(&mut |token| {
-            most = most.and_a_token(to_write(token, &self.text, &self.scopes));
+            most = most.and(to_write(token, &self.text, &self.scopes));
         });
         most
     }

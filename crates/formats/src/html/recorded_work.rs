@@ -52,7 +52,7 @@ const SHAPES: &[Shape] = &[
     Shape {
         name: "small scripts",
         page: || format!("<html>{}", "<script>a</script>".repeat(300)),
-        units: 412_645,
+        units: 413_330,
     },
     Shape {
         name: "names declared in functions inside one another",
@@ -60,17 +60,17 @@ const SHAPES: &[Shape] = &[
             let declared = numbered(300, |at| format!("var n{at};function f{at}(g){{n{at};"));
             scripted(&format!("{declared}{}", "}".repeat(300)))
         },
-        units: 247_410,
+        units: 255_468,
     },
     Shape {
         name: "numbers, strings and operators",
         page: || scripted(&"1.5;27;'a'+'b';c>>>=d;".repeat(500)),
-        units: 409_570,
+        units: 412_998,
     },
     Shape {
         name: "escaped text",
         page: || scripted(&"unescape('%41%u0042 text');".repeat(400)),
-        units: 177_655,
+        units: 177_654,
     },
     Shape {
         name: "decoding calls among ordinary code",
@@ -78,7 +78,7 @@ const SHAPES: &[Shape] = &[
             let code = "a(b);c=d;".repeat(120);
             scripted(&format!("{code}eval('e=1;f()');dF('%61%620');").repeat(12))
         },
-        units: 729_329,
+        units: 749_159,
     },
     Shape {
         name: "a packed function called many times",
@@ -88,7 +88,7 @@ const SHAPES: &[Shape] = &[
                 "x('0 1',9,1,'a|b',0,0);".repeat(500)
             ))
         },
-        units: 465_599,
+        units: 467_376,
     },
     Shape {
         name: "packed functions without a call",
@@ -97,7 +97,7 @@ const SHAPES: &[Shape] = &[
                 format!("function x{at}(p,a,c,k,e,d){{}}")
             }))
         },
-        units: 336_197,
+        units: 362_424,
     },
     Shape {
         name: "a packed function called far away",
@@ -107,7 +107,7 @@ const SHAPES: &[Shape] = &[
                 "a+b;".repeat(3_000)
             ))
         },
-        units: 862_426,
+        units: 884_778,
     },
     Shape {
         name: "words packed among many separators",
@@ -118,7 +118,7 @@ const SHAPES: &[Shape] = &[
                 "47 ".repeat(1_000)
             ))
         },
-        units: 375_435,
+        units: 375_497,
     },
     Shape {
         name: "packed code decoded into many tokens",
@@ -127,7 +127,7 @@ const SHAPES: &[Shape] = &[
             let packed = format!("eval({PACKED}('{}',9,1,'{word}',0,0));", "0 ".repeat(40));
             scripted(&format!("{}{packed}", "a=b;".repeat(500)).repeat(3))
         },
-        units: 368_460,
+        units: 376_648,
     },
 ];
 

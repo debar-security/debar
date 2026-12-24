@@ -1320,6 +1320,36 @@ fn scripts_are_matched_whole_where_what_they_unpack_to_is_shorter_than_they_stoo
 }
 
 #[test]
+fn scripts_are_matched_whole_where_unpacking_leaves_a_function_open_among_the_pages_own() {
+    const DECLARED: usize = 10_000;
+    const TURNS: usize = 5_000;
+    let (directory, compiled) = pattern_databases(
+        "web-pages-functions-taking-turns",
+        TYPED_WITH_MAIL,
+        &[signature("Test.InAScript", 0, "*", b"debar_folded")],
+    );
+    let declared: Vec<String> = (0..DECLARED).map(|at| format!("v{at}")).collect();
+    let page = format!(
+        "<html><script>x=\"debar_\"+\"folded\"</script><script>eval('function f({}){{');{}</script>",
+        declared.join(","),
+        "eval(';function(){};;');function(){};;".repeat(TURNS)
+    );
+    for scan_work in ["500ms", "1s", "2s", "3s", "4s", "6s"] {
+        let result = native_result(
+            &directory,
+            &compiled.image,
+            &[&format!("--limits.scan-work={scan_work}")],
+            page.as_bytes(),
+        );
+        assert_eq!(
+            result.detections,
+            ["Test.InAScript.UNOFFICIAL"],
+            "{LONG_SCRIPTS_REQUIREMENT}: within {scan_work}"
+        );
+    }
+}
+
+#[test]
 fn a_script_cut_by_the_decoded_script_limit_is_named_where_scripts_take_long_to_unpack() {
     let (directory, compiled) = pattern_databases(
         "web-pages-long-and-cut",
