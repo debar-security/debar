@@ -45,7 +45,7 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 ## What Follows A TAR's End Is Scanned As Extra Content
 
 - An archive ends at its first header that starts with a zero byte. What follows that end, from its first block that is not all zeros, is an object one level below the archive.
-- Where a header whose checksum holds lies further on in it, what follows from the first such header is another object, so an archive appended to another is read.
+- Where a header lies further on in it, what follows from the first such header is another object, a TAR, so an archive appended to another is read.
 - An entry in what follows that the end of the archive cuts short is no damage of the archive, as old writers leave what an earlier write held after the end: the archive handed on ends before that entry, and what is left of the entry's data is an object of its own. Where a header lies further on in that data, the data ends there, and what follows from that header is read the same way.
 - An entry whose header holds but has no name has its data scanned as a file, and what follows it as the rest.
 - Each is extra content (`extra-content`), scanned after the archive's files; an archive ended by zeros alone has none.
@@ -63,8 +63,11 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 ## A TAR Whose Sizes Disagree Is Scanned As Each Of Them Gives Its Files
 
 - A file's size is stated by its header, and may be stated again by the extended header before it or by one for every file after it. The files the header's size gives are scanned as the reference scanner reads them.
-- Where an archive states a size again and not alike, for every file, before another extended header or long name, or where the reference scanner reads an entry otherwise than its header says, a link that declares a size or an extended header that declares none, a reader may take the next header to be elsewhere. From there on every block that is a header, with a checksum that holds, is read, wherever it lies: the data after each that the reference scanner's reading passes over is scanned, by its own size and by each size stated for it, as extra content (`extra-content`).
-- A link that declares a size has the data after it scanned too, unless a header or a block of zeros follows it: writers give a hard link the size of its file and no data.
+- A reader may take the next header to be elsewhere than the reference scanner does where an archive states a size that differs from the header's, states one for every file or before another extended header or long name, or has a link that declares a size or an extended header that declares none. From there on every block that is a header is read, wherever it lies, and past the archive's end too. The data after each header the reference scanner passes over is scanned as extra content (`extra-content`), by the header's own size and by each size stated for it.
+- A block is a header there, and in what follows the end, when its checksum holds in any way a reader takes it: the sum of its bytes, signed or not, in octal wherever the digits stand in the field, in base 64 or in base 256.
+- A header there, or a link anywhere, whose size is written otherwise than the format defines names `damaged-structure`.
+- A size stated for an entry the end of the archive cuts short, in what follows the end, is read in the same way.
+- A link that declares a size has the data after it scanned too, unless a header or nothing but zeros follows it: writers give a hard link the size of its file and no data.
 - A size counts as stated wherever a line of the extended header's blocks holds a length, blanks and `size=`, though it lies past the size the extended header declares.
 - A size in an extended header that is not a number, two that differ for one file, and one that is larger than what is left of the archive name `damaged-structure`, and so does a size for every file that differs from the size a header gives.
 - Sizes that agree add nothing.

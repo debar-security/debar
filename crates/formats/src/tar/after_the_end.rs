@@ -1,43 +1,73 @@
+use debar_image::ObjectKind;
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
-use crate::after_an_archives_end::{EntryTheEndCuts, HandedOn, what_follows_the_end};
+use crate::after_an_archives_end::{
+    ArchiveAfterTheEnd, EntryTheEndCuts, HandedOn, what_follows_the_end,
+};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tar::header::{
-    BLOCK_BYTES, BLOCK_LENGTH, Block, blocks_for, checksum_holds, size_of_the_data_after,
+    BLOCK_BYTES, BLOCK_LENGTH, Block, a_reader_finds_its_checksum, blocks_for, checksum_holds,
+    recognised_header, size_of_the_data_after,
 };
+use crate::tar::stated_again::StatedAgain;
 
 const UNITS_FOR_A_BLOCK: u64 = 64;
 const BLOCKS_READ_AT_ONCE: u64 = 128 * BLOCK_LENGTH;
+
+#[derive(Debug, Default)]
+pub struct AfterTheEnd {
+    pub handed_on: HandedOn,
+    pub read_in_another_way_from: Option<u64>,
+}
 
 pub fn after_the_end(
     archive: &Object<'_>,
     end: u64,
     accounts: &Accounts,
-) -> Result<HandedOn, InputError> {
+) -> Result<AfterTheEnd, InputError> {
     let Some(rest) = what_follows_the_end(archive, end, BLOCK_LENGTH, accounts)? else {
-        return Ok(HandedOn::default());
+        return Ok(AfterTheEnd::default());
     };
     let archive = accounts.read_apart(archive);
-    match an_archive_in(&archive, rest) {
-        Err(InputError::WorkSpent) => Ok(HandedOn::only(rest)),
+    match archives_in(&archive, rest) {
+        Err(InputError::WorkSpent) => Ok(AfterTheEnd {
+            handed_on: HandedOn::only(rest),
+            read_in_another_way_from: None,
+        }),
         found => found,
     }
 }
 
-fn an_archive_in(archive: &Object<'_>, rest: ObjectWindow) -> Result<HandedOn, InputError> {
-    HandedOn::archives_in(
+fn archives_in(archive: &Object<'_>, rest: ObjectWindow) -> Result<AfterTheEnd, InputError> {
+    let mut read_in_another_way_from = None;
+    let handed_on = HandedOn::archives_in(
         rest,
-        |from| first_header_from(archive, from),
-        |from| entry_the_end_cuts(archive, from),
-    )
+        |from| first_archive_from(archive, from),
+        |from| {
+            let mut stated = StatedAgain::default();
+            let cut = entry_the_end_cuts(archive, from, |at, block| {
+                stated.header(archive, at, block).map(drop)
+            })?;
+            if cut.is_some() {
+                read_in_another_way_from =
+                    read_in_another_way_from.or(stated.read_in_another_way_past_the_end_from());
+            }
+            Ok(cut)
+        },
+    )?;
+    Ok(AfterTheEnd {
+        handed_on,
+        read_in_another_way_from,
+    })
 }
 
 pub fn entry_the_end_cuts(
     archive: &Object<'_>,
     from: u64,
+    mut each_header: impl FnMut(u64, &Block) -> Result<(), InputError>,
 ) -> Result<Option<EntryTheEndCuts>, InputError> {
     let mut at = from;
     while at < archive.length() {
@@ -55,6 +85,7 @@ pub fn entry_the_end_cuts(
             at = header_end;
             continue;
         }
+        each_header(at, &block)?;
         let size = size_of_the_data_after(&block);
         if header_end.saturating_add(size) > archive.length() {
             return Ok(Some(EntryTheEndCuts::with_data_from(
@@ -66,7 +97,10 @@ pub fn entry_the_end_cuts(
     Ok(None)
 }
 
-fn first_header_from(archive: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
+fn first_archive_from(
+    archive: &Object<'_>,
+    from: u64,
+) -> Result<Option<ArchiveAfterTheEnd>, InputError> {
     let mut at = from;
     let mut blocks = Vec::new();
     while at < archive.length() {
@@ -77,9 +111,13 @@ fn first_header_from(archive: &Object<'_>, from: u64) -> Result<Option<u64>, Inp
             .charge_bytes_within_the_budget(ByteWork::Digested, taken)?;
         archive.read_at(at, &mut blocks)?;
         let (whole, _) = blocks.as_chunks::<BLOCK_BYTES>();
-        if let Some(found) = whole.iter().position(checksum_holds) {
-            let found = u64::try_from(found).unwrap_or(u64::MAX);
-            return Ok(Some(at.saturating_add(found.saturating_mul(BLOCK_LENGTH))));
+        for (block, at) in whole.iter().zip((at..).step_by(BLOCK_BYTES)) {
+            if a_reader_finds_its_checksum(block) {
+                let kind = recognised_header(block)
+                    .is_none()
+                    .then_some(ObjectKind::OldTar);
+                return Ok(Some(ArchiveAfterTheEnd { at, kind }));
+            }
         }
         at = at.saturating_add(taken);
     }
@@ -106,7 +144,7 @@ mod tests {
         let bytes = BLOCKS.saturating_mul(BLOCK_BYTES);
         digested.charge_bytes(ByteWork::Digested, bytes.try_into().unwrap());
         let searched = units_for(vec![b'x'; bytes], |archive| {
-            assert_eq!(first_header_from(archive, 0).unwrap(), None);
+            assert_eq!(first_archive_from(archive, 0).unwrap(), None);
         });
         assert!(searched >= digested.spent(), "{searched}");
     }
@@ -124,7 +162,7 @@ mod tests {
             .unwrap()
             .copy_from_slice(written.as_bytes());
         let walked = units_for(header.repeat(BLOCKS), |archive| {
-            assert_eq!(entry_the_end_cuts(archive, 0).unwrap(), None);
+            assert_eq!(entry_the_end_cuts(archive, 0, |_, _| Ok(())).unwrap(), None);
         });
         let headers = u64::try_from(BLOCKS).unwrap();
         assert!(walked >= headers.saturating_mul(32), "{walked}");

@@ -1,7 +1,7 @@
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
-use crate::after_an_archives_end::HandedOn;
+use crate::after_an_archives_end::{HandedOn, HandedOnAfterTheEnd};
 use crate::context::{ModuleContext, PartOutcome};
 use crate::cpio::after_the_end::after_the_end;
 use crate::cpio::header::{LARGEST_HEADER_BYTES, Layout};
@@ -110,7 +110,8 @@ impl<'o> PartSource<'o> for Entries<'o> {
         Ok(self
             .after_the_end
             .next()
-            .map(|ObjectWindow { offset, length }| {
+            .map(|HandedOnAfterTheEnd { window, .. }| {
+                let ObjectWindow { offset, length } = window;
                 child_found_by(FoundBy::DebarAlone, PartBytes::Window { offset, length })
             }))
     }
