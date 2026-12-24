@@ -12,7 +12,7 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
-    FinishedObject, FormatModules, Matching, ObjectObserver, ScanSettings, scan_with_modules,
+    FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings, scan_with_modules,
 };
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -158,6 +158,9 @@ struct Opened {
     hands_on: &'static str,
     header: HeaderCheck,
     refined: Option<ObjectKind>,
+    header_is_damaged: bool,
+    refining_is_damaged: bool,
+    opens_again_at_each_mark: bool,
 }
 
 impl Opened {
@@ -168,7 +171,25 @@ impl Opened {
             hands_on,
             header: HeaderCheck::NotNeeded,
             refined: None,
+            header_is_damaged: false,
+            refining_is_damaged: false,
+            opens_again_at_each_mark: false,
         }
+    }
+
+    const fn whose_header_is_damaged(mut self) -> Self {
+        self.header_is_damaged = true;
+        self
+    }
+
+    const fn whose_refining_is_damaged(mut self) -> Self {
+        self.refining_is_damaged = true;
+        self
+    }
+
+    const fn again_at_each_mark(mut self) -> Self {
+        self.opens_again_at_each_mark = true;
+        self
     }
 
     const fn whose_header(mut self, header: HeaderCheck) -> Self {
@@ -197,6 +218,10 @@ impl FormatModule for Opened {
         }
     }
 
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        self.opens_again_at_each_mark
+    }
+
     fn open<'o>(
         &self,
         _object: Object<'o>,
@@ -210,6 +235,9 @@ impl FormatModule for Opened {
         _from: &Object<'_>,
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
+        if self.header_is_damaged {
+            return Err(ModuleError::Damaged { at: 0 });
+        }
         Ok(self.header)
     }
 
@@ -219,6 +247,9 @@ impl FormatModule for Opened {
         _typed_as: ObjectKind,
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<Option<ObjectKind>, ModuleError> {
+        if self.refining_is_damaged {
+            return Err(ModuleError::Damaged { at: 0 });
+        }
         Ok(self.refined)
     }
 }
@@ -253,6 +284,7 @@ impl ObjectObserver for KindOfTheFile {
 struct Seen {
     kind: ObjectKind,
     in_order: Vec<String>,
+    names_a_broken_structure: bool,
 }
 
 fn scanned_matching(matching: Matching, object: &[u8], modules: &[Opened]) -> Seen {
@@ -274,6 +306,10 @@ fn scanned_matching(matching: Matching, object: &[u8], modules: &[Opened]) -> Se
     );
     Seen {
         kind: kind.0.unwrap(),
+        names_a_broken_structure: report
+            .limits
+            .iter()
+            .any(|reached| reached.limit == Limit::DamagedStructure),
         in_order: report
             .reported
             .into_iter()
@@ -430,4 +466,75 @@ fn an_object_refined_to_the_kind_it_has_is_not_opened_again_before_its_own_bytes
         seen.in_order,
         ["BEFOREBODY", "OWNBODY", "WHEREBODY", "AFTERBODY"]
     );
+}
+
+#[test]
+fn an_object_is_opened_once_however_many_marks_of_a_kind_are_found_in_it() {
+    let object = of(&[
+        TYPED_AS_BINARY_DATA,
+        DISK_MARK,
+        OWN_BODY,
+        DISK_MARK,
+        DISK_MARK,
+    ]);
+
+    for modules in [at_each_stage(DISK), refining_and_refined()] {
+        let seen = scanned(&object, &modules);
+
+        assert_eq!(seen.in_order, ["OWNBODY", "BEFOREBODY", "WHEREBODY"]);
+    }
+}
+
+#[test]
+fn an_object_typed_from_its_first_bytes_is_not_opened_before_its_own_bytes_again_at_a_mark() {
+    let object = of(&[TYPED_AS_A_DISK, OWN_BODY, DISK_MARK, DISK_MARK]);
+
+    let seen = scanned(&object, &at_each_stage(DISK));
+
+    assert_eq!(
+        seen.in_order,
+        ["BEFOREBODY", "OWNBODY", "WHEREBODY", "AFTERBODY"]
+    );
+}
+
+#[test]
+fn a_module_that_reads_from_its_mark_opens_the_object_at_each_one() {
+    let object = of(&[TYPED_AS_BINARY_DATA, DISK_MARK, ARCHIVE_MARK, DISK_MARK]);
+    let modules = [
+        Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY").again_at_each_mark(),
+        Opened::of(DISK, Stage::BeforeOwnBytes, "BEFOREBODY"),
+        Opened::of(ObjectKind::Rar, Stage::BeforeOwnBytes, "ARCHIVEBODY"),
+    ];
+
+    let seen = scanned(&object, &modules);
+
+    assert_eq!(
+        seen.in_order,
+        ["BEFOREBODY", "WHEREBODY", "ARCHIVEBODY", "WHEREBODY"]
+    );
+}
+
+#[test]
+fn a_mark_whose_header_is_damaged_leaves_the_kind_and_is_named() {
+    let modules = [
+        Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY").whose_header_is_damaged(),
+        Opened::of(ObjectKind::BinaryData, Stage::AfterOwnBytes, "DATABODY"),
+    ];
+
+    let seen = scanned(&of(&[TYPED_AS_BINARY_DATA, DISK_MARK]), &modules);
+
+    assert_eq!(seen.kind, ObjectKind::BinaryData);
+    assert_eq!(seen.in_order, ["DATABODY"]);
+    assert!(seen.names_a_broken_structure);
+}
+
+#[test]
+fn a_marked_kind_too_damaged_to_refine_is_opened_as_the_marked_one() {
+    let modules =
+        [Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY").whose_refining_is_damaged()];
+
+    let seen = scanned(&of(&[TYPED_AS_BINARY_DATA, DISK_MARK]), &modules);
+
+    assert_eq!(seen.kind, DISK);
+    assert_eq!(seen.in_order, ["WHEREBODY"]);
 }

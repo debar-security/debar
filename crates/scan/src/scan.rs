@@ -1194,7 +1194,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
-        for module in self.modules.for_kind(kind, stage) {
+        self.run_those(self.modules.for_kind(kind, stage))
+    }
+
+    fn run_those(
+        &mut self,
+        modules: impl Iterator<Item = &'r dyn FormatModule>,
+    ) -> Result<Flow, ScanFailure> {
+        for module in modules {
             let run_for = if self.module_runs(module)? {
                 ModuleRunFor::Scanning
             } else {
@@ -3597,14 +3604,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Stepped::On(kind) => kind,
             Stepped::Ended(flow) => return Ok(flow),
         };
-        let was_refined_to_the_kind_it_has = kind != marked && self.current().kind == Some(kind);
-        if !was_refined_to_the_kind_it_has && self.retype(kind)? == Flow::Abort {
-            return Ok(Flow::Abort);
+        let was_opened_at_a_mark = self.current().opened_at_a_mark_as.contains(&kind);
+        let was_opened_before_its_own_bytes =
+            was_opened_at_a_mark || self.current().hooks_reached_as == Some(kind);
+        if !was_opened_at_a_mark {
+            self.current_mut().opened_at_a_mark_as.push(kind);
         }
-        if self.current().trusted_by_its_signature {
-            return Ok(Flow::Continue);
+        self.current_mut().kind = Some(kind);
+        self.note_a_kind_left_unopened(kind)?;
+        for (stage, was_opened) in [
+            (Stage::BeforeOwnBytes, was_opened_before_its_own_bytes),
+            (Stage::WhereItsMarkIsFound, was_opened_at_a_mark),
+        ] {
+            let modules = self
+                .modules
+                .for_kind(kind, stage)
+                .filter(|module| !was_opened || module.opens_an_object_again_at_each_mark());
+            if self.run_those(modules)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+            if self.current().trusted_by_its_signature {
+                break;
+            }
         }
-        self.run_modules(kind, Stage::WhereItsMarkIsFound)
+        Ok(Flow::Continue)
     }
 
     fn kind_its_header_confirms(
@@ -3617,29 +3640,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut tested = Ok(Flow::Continue);
         let mut each_entry =
             |entry: ContainerEntry| self.entry_tested_while(host_kind, &entry, &mut tested);
-        let confirmed = modules
-            .header_check(marked, &bytes, &mut each_entry)
-            .and_then(|check| match check {
-                HeaderCheck::Fails => Ok(None),
-                HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd | HeaderCheck::Holds { .. } => {
-                    modules
-                        .refined_kind(marked, &bytes, &mut each_entry)
-                        .map(|refined| Some(refined.unwrap_or(marked)))
-                }
-            });
+        let checked = modules.header_check(marked, &bytes, &mut each_entry);
+        let refined = match checked {
+            Ok(HeaderCheck::Fails) | Err(_) => Ok(None),
+            Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd | HeaderCheck::Holds { .. }) => {
+                modules.refined_kind(marked, &bytes, &mut each_entry)
+            }
+        };
         if tested? == Flow::Abort {
             return Ok(Stepped::Ended(Flow::Abort));
         }
-        Ok(match confirmed {
-            Ok(Some(kind)) => Stepped::On(kind),
-            Ok(None) | Err(ModuleError::Damaged { .. }) => Stepped::Ended(Flow::Continue),
-            Err(ModuleError::Input(error)) => return Err(error.into()),
-            Err(ModuleError::Store(StoreError::Fault(fault))) => {
-                return Err(ScanFailure::Store(fault));
-            }
-            Err(ModuleError::Store(StoreError::Refused(limit))) => {
-                Stepped::Ended(self.limit_reached(limit)?)
-            }
+        Ok(match (checked, refined) {
+            (Ok(HeaderCheck::Fails), _) => Stepped::Ended(Flow::Continue),
+            (Ok(_), Ok(refined)) => Stepped::On(refined.unwrap_or(marked)),
+            (Ok(_), Err(ModuleError::Damaged { .. })) => Stepped::On(marked),
+            (Ok(_), Err(error)) | (Err(error), _) => Stepped::Ended(self.module_stopped(error)?),
         })
     }
 
