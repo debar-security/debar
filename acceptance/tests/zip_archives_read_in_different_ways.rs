@@ -745,6 +745,11 @@ fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
                 &[DAMAGED],
             ),
             case(
+                "a member listed at a place told nowhere, in a file",
+                in_a_file(&listed(|member| member.listed_at = Some(TOLD_ELSEWHERE))),
+                &[DAMAGED],
+            ),
+            case(
                 "a member not found, listed with no real size",
                 in_a_file(&unmarked_and_listed_empty),
                 &[DAMAGED],
@@ -843,6 +848,30 @@ fn telling_inside_a_member(
     [bytes, directory, end].concat()
 }
 
+fn told_of_from_stored_data_elsewhere() -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(HOST, &second());
+    let directory = &hiding.of_the_hidden;
+    let holding_it = AnyMember::stored("one", &[&directory[..], b"after it"].concat());
+    let holder_at = hiding.bytes.len();
+    let end = end_of(1, directory.len(), holder_at + 30 + "one".len(), b"");
+    let telling = AnyMember::stored("two", &[&end[..], b"after it"].concat());
+    let telling_at = holder_at + holding_it.local_record().len();
+    let bytes = [
+        &hiding.bytes[..],
+        &holding_it.local_record(),
+        &telling.local_record(),
+    ]
+    .concat();
+    let whole = [
+        &hiding.of_the_first[..],
+        &holding_it.central_record(holder_at),
+        &telling.central_record(telling_at),
+    ]
+    .concat();
+    let end = end_of(3, whole.len(), bytes.len(), b"");
+    [bytes, whole, end].concat()
+}
+
 #[test]
 fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
     let whole = archive_of(&[first(), AnyMember::stored("c.txt", &text("plain words "))]);
@@ -850,6 +879,16 @@ fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
     let of_the_hidden = |hiding: &Hiding, at: usize| {
         let directory = &hiding.of_the_hidden;
         [&directory[..], &end_of(1, directory.len(), at, b"")].concat()
+    };
+    let of_the_hidden_by_its_start = |hiding: &Hiding, at: usize| {
+        const DECOY: &[u8] = b"plain words that hide nothing";
+        let decoy = AnyMember::stored("d.txt", DECOY);
+        let hidden = &hiding.of_the_hidden;
+        let decoy_ends = hidden.len() + decoy.local_record().len();
+        let told_at = at + hidden.len() - decoy_ends;
+        let listed = decoy.central_record(told_at);
+        let end = end_of(1, listed.len(), at, b"");
+        [&hidden[..], &decoy.local_record(), &listed, &end].concat()
     };
     let of_two = |hiding: &Hiding, at: usize| {
         let one = &hiding.of_the_hidden;
@@ -877,6 +916,25 @@ fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
             case(
                 "a member outside, told of in two ways in stored data",
                 telling_inside_a_member(b"", false, of_two),
+                &[DAMAGED],
+            ),
+            case(
+                "a member outside, told of by the start alone in stored data",
+                telling_inside_a_member(&[b'h'; 400], false, of_the_hidden_by_its_start),
+                &[DAMAGED],
+            ),
+            case(
+                "a whole archive in a stored block, more bytes behind",
+                [
+                    telling_inside_a_member(HOST, true, its_own),
+                    b"more bytes".to_vec(),
+                ]
+                .concat(),
+                &[DAMAGED],
+            ),
+            case(
+                "a directory outside, told of in stored data",
+                told_of_from_stored_data_elsewhere(),
                 &[DAMAGED],
             ),
             case(
