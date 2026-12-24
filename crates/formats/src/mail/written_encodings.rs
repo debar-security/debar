@@ -12,10 +12,10 @@ const LETTERS_LOOKED_AT_TOGETHER: u32 = 16;
 const FEWEST_PIECES_OF_BASE64_AMONG_THEM: u32 = 8;
 const FEWEST_CHANGES_OF_KIND_IN_A_WORD_OF_BASE64: usize = 3;
 const SHORTEST_WORD_JUDGED_BY_ITS_CHANGES: usize = 8;
-const LONGEST_WORD_OF_A_TEXT: usize = 40;
+const FEWEST_LETTERS_TOGETHER_THAT_ARE_NO_WORD: usize = 40;
 const FEWEST_LETTERS_BEFORE_PADDING: usize = 4;
 const LETTERS_OF_A_GROUP: usize = 4;
-const LONGEST_SHORT_BODY: u64 = 256;
+const FEWEST_BYTES_OF_A_LONG_BODY: u64 = 257;
 const FEWEST_CHANGES_OF_KIND_IN_A_SHORT_BODY: usize = 2;
 const FEWEST_LETTERS_OF_A_SHORT_BODY: u32 = 4;
 
@@ -87,7 +87,7 @@ pub fn is_written_in(
 }
 
 const fn is_short(body: Span) -> bool {
-    body.to.saturating_sub(body.from.position) <= LONGEST_SHORT_BODY
+    body.to.saturating_sub(body.from.position) < FEWEST_BYTES_OF_A_LONG_BODY
 }
 
 fn begins_with_a_line_of_base64(object: &Object<'_>, body: Span) -> Result<bool, InputError> {
@@ -203,7 +203,7 @@ impl LettersOfBase64 {
         }
         let last_letters = self.starts_of_pieces & ((1 << LETTERS_LOOKED_AT_TOGETHER) - 1);
         last_letters.count_ones() >= FEWEST_PIECES_OF_BASE64_AMONG_THEM
-            || word.length >= LONGEST_WORD_OF_A_TEXT
+            || word.length >= FEWEST_LETTERS_TOGETHER_THAT_ARE_NO_WORD
             || word.length >= SHORTEST_WORD_JUDGED_BY_ITS_CHANGES
                 && word.changes_of_kind >= FEWEST_CHANGES_OF_KIND_IN_A_WORD_OF_BASE64
     }
