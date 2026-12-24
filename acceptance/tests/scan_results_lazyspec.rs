@@ -1953,6 +1953,8 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
+        } else if *type_name == "CL_TYPE_UUENCODED" {
+            [tagged(index), format!("\n{UUENCODED_LINES}").into_bytes()].concat()
         } else {
             tagged(index)
         };
@@ -2886,6 +2888,11 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
+    a_volume_is_named_by_its_header(REQUIREMENT)?;
+    a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
+    encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
+    a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
+    only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
@@ -2990,27 +2997,402 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             None,
         ),
     ] {
-        let file = directory.join(name);
-        write_file(&file, &contents)?;
-        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
-        let record = records.first().ok_or("no record")?;
-        let findings: Vec<&str> = record["findings"]
-            .as_array()
-            .ok_or("no findings")?
-            .iter()
-            .filter_map(|finding| finding["what"].as_str())
-            .collect();
-        assert_eq!(
-            findings,
-            named.into_iter().collect::<Vec<_>>(),
-            "{requirement}: {name}: {record}"
-        );
-        let (verdict, code) = match named {
-            Some(_) => ("incomplete", 2),
-            None => ("clean", 0),
-        };
-        assert_eq!(record["verdict"], verdict, "{requirement}: {name}");
-        assert_eq!(exit, Some(code), "{requirement}: {name}");
+        let named = named.map(|what| (what, "not-built"));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+fn only_what_is_named_is_left(
+    requirement: &str,
+    image: &Path,
+    file: &Path,
+    contents: &[u8],
+    named: Option<(&str, &str)>,
+) -> Checked<()> {
+    write_file(file, contents)?;
+    let (exit, records) = scanned(debar_scan(image)?.arg(file))?;
+    let record = records.first().ok_or("no record")?;
+    let expected: Vec<(String, String)> = named
+        .into_iter()
+        .map(|(what, cause)| (what.to_owned(), cause.to_owned()))
+        .collect();
+    assert_eq!(
+        content_findings(record)?,
+        expected,
+        "{requirement}: {}: {record}",
+        file.display()
+    );
+    let (verdict, code) = match named {
+        Some(_) => ("incomplete", 2),
+        None => ("clean", 0),
+    };
+    assert_eq!(
+        record["verdict"],
+        verdict,
+        "{requirement}: {}",
+        file.display()
+    );
+    assert_eq!(exit, Some(code), "{requirement}: {}", file.display());
+    Ok(())
+}
+
+const NOT_BUILT: &str = "not-built";
+const UUENCODED_LINES: &str = "begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@\n`\nend\n";
+const LINES_LIKE_UUENCODING: &str =
+    "begin 644 x\nbegin-base64 644 x\n(This file must be converted with BinHex\n#@~^\n";
+const SHORT_UUENCODED_EXAMPLE: &str = "begin 644 words.txt\n%=V]R9',`\n`\nend\n";
+const BASE64_LINES: &str = "begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
+const BINHEX_LINES: &str = "(This file must be converted with BinHex 4.0)\n\n:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\n";
+const ENCODED_SCRIPT: &str = "'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@\n";
+const WORKBOOK_ELEMENT: &str =
+    "<ss:Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"/>";
+
+fn after_a_line(contents: &str) -> Vec<u8> {
+    format!("The file you asked for:\n\n{contents}").into_bytes()
+}
+
+fn far_into_a_text(contents: &str) -> Vec<u8> {
+    format!("{}{contents}", "a line of a long text\n".repeat(20_000)).into_bytes()
+}
+
+fn in_utf_16(text: &str) -> Vec<u8> {
+    format!("\u{feff}{text}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-forms-of-a-kind")?;
+    let word = "<?xml version='1.0'?><w:wordDocument xmlns:w='http://schemas.microsoft.com/office/word/2003/wordml'/>";
+    let hangul = "<?xml version=\"1.0\" standalone=\"no\"?><HWPML Version=\"2.91\"></HWPML>";
+    let symbian = disk_image(&[(0, b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20")]);
+    let contents_of_a_notebook = disk_image(&[(
+        0,
+        b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
+    )]);
+    for (name, contents, what) in [
+        (
+            "uu-after-text",
+            after_a_line(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        ("uu-in-base64", BASE64_LINES.into(), "uuencoded-file"),
+        (
+            "binhex-after-text",
+            after_a_line(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-after-a-comment",
+            ENCODED_SCRIPT.into(),
+            "encoded-script",
+        ),
+        (
+            "excel-any-prefix",
+            WORKBOOK_ELEMENT.into(),
+            "excel-2003-xml-document",
+        ),
+        (
+            "excel-utf-16",
+            in_utf_16(WORKBOOK_ELEMENT),
+            "excel-2003-xml-document",
+        ),
+        ("word-other-quotes", word.into(), "word-2003-xml-document"),
+        (
+            "hwpml-without-a-byte-order-mark",
+            hangul.into(),
+            "hwp-xml-document",
+        ),
+        ("sis-of-symbian-9", symbian.clone(), "sis-file"),
+        (
+            "onenote-contents",
+            contents_of_a_notebook,
+            "onenote-document",
+        ),
+        (
+            "lha-by-pmarc",
+            disk_image(&[(0, b"!I-pm2-\xca\xeb")]),
+            "lha-archive",
+        ),
+        (
+            "dmg-sparse",
+            disk_image(&[(0, b"sprs\0\0\0\x03")]),
+            "dmg-image",
+        ),
+        (
+            "sis-inside-a-zip",
+            zip_archive(&[Member::stored("installer", &symbian)]),
+            "sis-file",
+        ),
+    ] {
+        let named = Some((what, NOT_BUILT));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-encoded-data-in-texts")?;
+    for (name, contents, what) in [
+        (
+            "uu-far-into-a-text",
+            far_into_a_text(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-base64-far-into-a-text",
+            far_into_a_text(BASE64_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "binhex-far-into-a-text",
+            far_into_a_text(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-far-into-a-text",
+            far_into_a_text(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-after-a-byte-order-mark",
+            [b"\xef\xbb\xbf", UUENCODED_LINES.as_bytes()].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-utf-16",
+            in_utf_16(&format!("caf\u{e9}\n{UUENCODED_LINES}")),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-a-text-in-utf-8",
+            format!("caf\u{e9} \u{2014} o\u{f9}\n{UUENCODED_LINES}").into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-quoted",
+            format!("You wrote:\n> {}", UUENCODED_LINES.replace('\n', "\n> ")).into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "script-in-a-text-like-utf-16",
+            [
+                b"' caf\xe9 \xa9 2014\n".as_slice(),
+                ENCODED_SCRIPT.as_bytes(),
+            ]
+            .concat(),
+            "encoded-script",
+        ),
+        (
+            "script-in-utf-16",
+            in_utf_16(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-far-into-an-sql-script",
+            [b"begin work;\n".to_vec(), far_into_a_text(UUENCODED_LINES)].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-after-many-lines-like-it",
+            format!("{}{UUENCODED_LINES}", LINES_LIKE_UUENCODING.repeat(4_000)).into_bytes(),
+            "uuencoded-file",
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            Some((what, NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
+fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
+    requirement: &str,
+) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-uuencoded-files")?;
+    for (name, contents) in [
+        ("no-mode", UUENCODED_LINES.replace(" 644", "")),
+        ("no-name", UUENCODED_LINES.replace(" words.txt", "")),
+        ("mode-of-one-digit", UUENCODED_LINES.replace("644", "0")),
+        ("mode-of-letters", UUENCODED_LINES.replace("644", "rw-")),
+        (
+            "blank-line-first",
+            UUENCODED_LINES.replacen('\n', "\n\n", 1),
+        ),
+        (
+            "words-first",
+            UUENCODED_LINES.replacen('\n', "\nHere it is\n", 1),
+        ),
+        ("ends-of-lines-cut", UUENCODED_LINES.replace("P@\n", "P\n")),
+        (
+            "ends-of-lines-added",
+            UUENCODED_LINES.replace("P@\n", "P@    \n"),
+        ),
+        (
+            "longer-lines",
+            UUENCODED_LINES
+                .replace("\nM", "\nP")
+                .replace("P@\n", "P@96YC\n"),
+        ),
+        (
+            "xxencoded",
+            "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
+        ),
+        (
+            "in-base64-with-no-mode",
+            format!("begin words.txt\n{}", "ZW5jb2RlZCB3b3Jkcywg\n".repeat(4)),
+        ),
+        (
+            "as-html-writes-it-with-no-mode",
+            "begin words.txt\n%=V&lt;9&gt;,`\n`\nend\n".to_owned(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            contents.as_bytes(),
+            Some(("uuencoded-file", NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
+fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-like-a-kind")?;
+    let encrypted = disk_image(&[(0, b"encrcdsa\0\0\0\x02")]);
+    only_what_is_named_is_left(
+        requirement,
+        &official.image,
+        &directory.join("dmg-encrypted"),
+        &encrypted,
+        Some(("dmg-image", "encrypted")),
+    )?;
+    for (name, contents) in [
+        (
+            "sql",
+            "begin transaction;\ncreate table zones (id int);\n".into(),
+        ),
+        ("ruby", "begin work do |line|\n  line\nend\n".into()),
+        (
+            "many-lines-like-uuencoding",
+            after_a_line(&LINES_LIKE_UUENCODING.repeat(4_000)),
+        ),
+        (
+            "example-of-uuencoding",
+            after_a_line(SHORT_UUENCODED_EXAMPLE),
+        ),
+        (
+            "words-on-binhex",
+            after_a_line(
+                "(This file must be converted with BinHex 4.0) is its first line.\nThe data follows.\n",
+            ),
+        ),
+        (
+            "another-workbook",
+            b"<?xml version='1.0'?><Workbook><Sheet/></Workbook>".to_vec(),
+        ),
+        (
+            "words-on-parsley",
+            b"sprs of parsley, chopped, and a little salt\n".to_vec(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
+    const AFTER_THE_BOOT_BLOCKS: usize = 1_024;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-volumes")?;
+    let hfs = |embedded: &[u8]| {
+        disk_image(&[
+            (AFTER_THE_BOOT_BLOCKS, b"BD"),
+            (AFTER_THE_BOOT_BLOCKS + 18, b"\x1f\xf9\0\0\x02\0"),
+            (AFTER_THE_BOOT_BLOCKS + 36, b"\x05words"),
+            (AFTER_THE_BOOT_BLOCKS + 124, embedded),
+        ])
+    };
+    let ext = |mark: &[u8]| {
+        disk_image(&[
+            (AFTER_THE_BOOT_BLOCKS, b"\x10"),
+            (AFTER_THE_BOOT_BLOCKS + 32, b"\0\x20"),
+            (AFTER_THE_BOOT_BLOCKS + 56, mark),
+            (AFTER_THE_BOOT_BLOCKS + 76, b"\x01"),
+        ])
+    };
+    for (name, contents, what) in [
+        ("hfs", hfs(b""), Some("hfs-volume")),
+        (
+            "hfs-around-hfs-plus",
+            hfs(b"H+"),
+            Some("hfs-plus-partition"),
+        ),
+        ("ext", ext(b"\x53\xef"), Some("ext-volume")),
+        ("ext-without-its-mark", ext(b""), None),
+        (
+            "xfs",
+            disk_image(&[(0, b"XFSB\0\0\x10\0")]),
+            Some("xfs-volume"),
+        ),
+        (
+            "xfs-without-a-block-size",
+            disk_image(&[(0, b"XFSB")]),
+            None,
+        ),
+        (
+            "btrfs",
+            disk_image(&[(65_600, b"_BHRfS_M")]),
+            Some("btrfs-volume"),
+        ),
+        (
+            "squashfs",
+            disk_image(&[(0, b"hsqs"), (28, b"\x04\0")]),
+            Some("squashfs-volume"),
+        ),
+        (
+            "squashfs-without-a-version",
+            disk_image(&[(0, b"hsqs")]),
+            None,
+        ),
+    ] {
+        let named = what.map(|what| (what, NOT_BUILT));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
     }
     Ok(())
 }
