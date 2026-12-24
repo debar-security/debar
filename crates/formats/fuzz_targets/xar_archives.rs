@@ -2,7 +2,7 @@
 #![no_main]
 
 use std::alloc::System;
-use std::io::Write as _;
+use std::io::Write;
 use std::sync::OnceLock;
 
 use cap::Cap;
