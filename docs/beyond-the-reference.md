@@ -292,6 +292,14 @@ Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/d
 - **Proved by**: `specs/iso-9660-images.lazyspec.md`, "What An ISO 9660 Image Holds Beside Its Two Main Trees Is Scanned As Extra Content".
 - **Never a false positive because**: the bytes scanned are those the image's own structures name as a file, and a detection in one is the detection the same file gives on its own.
 
+## A disk image that holds what nothing in it leads to is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use`, with the cause `not-accounted-for`, for an ISO 9660 image with a sector that is not one byte repeated, was scanned in none of the image's parts and is no structure Debar read, such as a file no directory lists. The image is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/iso-9660-images.lazyspec.md`, "What Nothing In An ISO 9660 Image Leads To Is Named".
+- **Never a false positive because**: no detection is added. An image is named only for bytes that are in it.
+
 ## A 7z file decoded before a later failure in its folder is found is scanned
 
 - **Debar reports**: the file as an object one level below the archive, and any detection in it, together with `damaged-structure` among the limits reached. This covers the first file the walk reaches in a 7z folder, when the folder fails to decode, or fails its own check, more than 64 KiB past that file's end, and a file of a folder after the x86 or ARM branch filter decoded before such a failure, which holds its filtered bytes. In a BCJ2 folder whose three streams together declare more than 64 KiB, the files in its first 64 KiB hold the bytes they hold when every stream decodes whole, even when its conversion fails there, and one of its streams failing later is found only after they are scanned.
