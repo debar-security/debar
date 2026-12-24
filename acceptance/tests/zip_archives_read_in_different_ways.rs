@@ -567,11 +567,13 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
     );
 }
 
-fn on_another_volume(volume: u16) -> Vec<u8> {
-    let mut whole = of_another_volume()[9..].to_vec();
-    let end = whole.len() - 22;
-    whole[end + 4..end + 6].copy_from_slice(&volume.to_le_bytes());
-    whole
+fn starting_inside_a_member_it_does_not_list(volume: u16) -> Vec<u8> {
+    let bytes = [&first().local_record()[9..], &second().local_record()].concat();
+    let second_at = first().local_record().len() - 9;
+    let directory = second().central_record(second_at);
+    let mut end = end_of(1, directory.len(), bytes.len(), b"");
+    end[4..6].copy_from_slice(&volume.to_le_bytes());
+    [bytes, directory, end].concat()
 }
 
 fn placed_before_the_file() -> Vec<u8> {
@@ -606,8 +608,13 @@ fn a_member_told_of_where_it_cannot_be_read_is_named() {
         "zip-told-of-and-not-readable",
         &[
             case(
-                "a third volume that starts inside a member",
-                on_another_volume(2),
+                "a second volume that starts inside a member not listed",
+                starting_inside_a_member_it_does_not_list(1),
+                &[DAMAGED],
+            ),
+            case(
+                "a third volume that starts inside a member not listed",
+                starting_inside_a_member_it_does_not_list(2),
                 &[DAMAGED],
             ),
             case(
@@ -643,6 +650,242 @@ fn a_member_told_of_where_it_cannot_be_read_is_named() {
             case(
                 "long names that differ at their end, in a file",
                 in_a_file(&archive_of(&[first(), long_names])),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+fn two_whole_members_ended_by(end: impl FnOnce(usize, usize) -> Vec<u8>) -> Vec<u8> {
+    let laid = laid_out(&[first(), second()]);
+    let end = end(laid.directory.len(), laid.members.len());
+    [laid.members, laid.directory, end].concat()
+}
+
+fn counted_otherwise_in_its_volume() -> Vec<u8> {
+    let mut whole = archive_of(&[first(), second()]);
+    let end = whole.len() - 22;
+    whole[end + 8] = 1;
+    whole
+}
+
+fn told_by_a_locator_leading_nowhere() -> Vec<u8> {
+    two_whole_members_ended_by(|directory, members| {
+        let ends = zip64_ends(2, directory, members, members + directory + 3);
+        let (record, rest) = ends.split_at(56);
+        [record, b"more bytes", rest].concat()
+    })
+}
+
+fn padded_before_a_directory_said_to_start_there() -> Vec<u8> {
+    let laid = laid_out(&[first(), second()]);
+    let end = laid.ended(b"")[laid.members.len() + laid.directory.len()..].to_vec();
+    [&laid.members[..], &[0; 4], &laid.directory, &end].concat()
+}
+
+#[test]
+fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
+    let listed = |change: fn(&mut AnyMember)| archive_of(&[first(), second().whose(change)]);
+    let unmarked_and_listed_empty =
+        archive_of(&[first(), unmarked().whose(|member| member.listed.real = 0)]);
+    let without_a_directory = {
+        let members = laid_out(&[first(), second()]).members;
+        [members, end_of(0, 99, 10_000_000, b"")].concat()
+    };
+    check_each(
+        "zip-end-records-wrong-in-one-field",
+        &[
+            case(
+                "a length one byte short",
+                two_whole_members_ended_by(|directory, at| end_of(2, directory - 1, at, b"")),
+                &[DAMAGED],
+            ),
+            case(
+                "one member more than listed",
+                two_whole_members_ended_by(|directory, at| end_of(3, directory, at, b"")),
+                &[DAMAGED],
+            ),
+            case(
+                "fewer in its volume than in all",
+                counted_otherwise_in_its_volume(),
+                &[DAMAGED],
+            ),
+            case(
+                "ZIP64 end records that agree",
+                two_whole_members_ended_by(|directory, at| {
+                    zip64_ends(2, directory, at, at + directory)
+                }),
+                &[],
+            ),
+            case(
+                "one member more than listed, in a ZIP64 end record",
+                two_whole_members_ended_by(|directory, at| {
+                    zip64_ends(3, directory, at, at + directory)
+                }),
+                &[DAMAGED],
+            ),
+            case(
+                "a ZIP64 end record the locator does not lead to",
+                told_by_a_locator_leading_nowhere(),
+                &[DAMAGED],
+            ),
+            case(
+                "a length that leads to no directory, listing none",
+                without_a_directory,
+                &[DAMAGED],
+            ),
+            case(
+                "a start before padding, members at the places listed",
+                padded_before_a_directory_said_to_start_there(),
+                &[DAMAGED],
+            ),
+            case(
+                "a member listed at a place told nowhere",
+                listed(|member| member.listed_at = Some(TOLD_ELSEWHERE)),
+                &[DAMAGED],
+            ),
+            case(
+                "a member not found, listed with no real size",
+                in_a_file(&unmarked_and_listed_empty),
+                &[DAMAGED],
+            ),
+            case(
+                "a real size told elsewhere, and nowhere",
+                listed(|member| member.local.real = TOLD_ELSEWHERE),
+                &[DAMAGED],
+            ),
+            case(
+                "a streamed member listed past the end",
+                in_a_file(&archive_of(&[
+                    first(),
+                    second().streamed(MARKED).whose(|member| {
+                        member.listed.compressed = 1_000_000;
+                    }),
+                ])),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_end_record_that_tells_of_nothing_here_names_nothing() {
+    let moved = many_moved_by_padding_before_the_directory();
+    check_each(
+        "zip-end-records-of-no-archive",
+        &[
+            case(
+                "a directory longer than the file",
+                in_a_file(&end_of(9, 90_000_000, 5_000_000, b"")),
+                &[],
+            ),
+            case(
+                "a directory not there, before more bytes",
+                in_a_file(&[&end_of(3, 10, 5_000_000, b"")[..], b"more bytes"].concat()),
+                &[],
+            ),
+            case(
+                "a directory not there, ending the file",
+                in_a_file(&end_of(3, 10, 5_000_000, b"")),
+                &[DAMAGED],
+            ),
+            case(
+                "two archives, each moved as a spreadsheet moves one",
+                [&moved[..], &moved].concat(),
+                &[],
+            ),
+        ],
+    );
+}
+
+fn in_a_stored_block(bytes: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(bytes.len()).unwrap();
+    [
+        &[1][..],
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        bytes,
+    ]
+    .concat()
+}
+
+fn holding(inner: &[u8], is_compressed: bool) -> AnyMember {
+    let holder = AnyMember::stored("inner.zip", inner);
+    if !is_compressed {
+        return holder;
+    }
+    holder.whose(|member| {
+        member.data = in_a_stored_block(inner);
+        let length = u32::try_from(member.data.len()).unwrap();
+        for header in [&mut member.local, &mut member.listed] {
+            header.method = 8;
+            header.compressed = length;
+        }
+    })
+}
+
+fn telling_inside_a_member(
+    host: &[u8],
+    is_compressed: bool,
+    tells: impl Fn(&Hiding, usize) -> Vec<u8>,
+) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(host, &second());
+    let before_the_data = 30 + "inner.zip".len() + if is_compressed { 5 } else { 0 };
+    let inner = tells(&hiding, hiding.bytes.len() + before_the_data);
+    let holder = holding(&inner, is_compressed);
+    let bytes = [&hiding.bytes[..], &holder.local_record()].concat();
+    let directory = [
+        &hiding.of_the_first[..],
+        &holder.central_record(hiding.bytes.len()),
+    ]
+    .concat();
+    let end = end_of(2, directory.len(), bytes.len(), b"");
+    [bytes, directory, end].concat()
+}
+
+#[test]
+fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
+    let whole = archive_of(&[first(), AnyMember::stored("c.txt", &text("plain words "))]);
+    let its_own = |_: &Hiding, _: usize| whole.clone();
+    let of_the_hidden = |hiding: &Hiding, at: usize| {
+        let directory = &hiding.of_the_hidden;
+        [&directory[..], &end_of(1, directory.len(), at, b"")].concat()
+    };
+    let of_two = |hiding: &Hiding, at: usize| {
+        let one = &hiding.of_the_hidden;
+        let other = &hiding.of_the_first;
+        [&one[..], other, &end_of(1, other.len(), at, b"")].concat()
+    };
+    check_each(
+        "zip-end-records-inside-members",
+        &[
+            case(
+                "a whole archive stored",
+                telling_inside_a_member(HOST, false, its_own),
+                &[],
+            ),
+            case(
+                "a whole archive in a stored block",
+                telling_inside_a_member(b"", true, its_own),
+                &[],
+            ),
+            case(
+                "a member outside, told of in stored data",
+                telling_inside_a_member(b"", false, of_the_hidden),
+                &[DAMAGED],
+            ),
+            case(
+                "a member outside, told of in two ways in stored data",
+                telling_inside_a_member(b"", false, of_two),
+                &[DAMAGED],
+            ),
+            case(
+                "a member outside, told of in a stored block, more bytes behind",
+                [
+                    telling_inside_a_member(b"", true, of_the_hidden),
+                    b"more bytes".to_vec(),
+                ]
+                .concat(),
                 &[DAMAGED],
             ),
         ],

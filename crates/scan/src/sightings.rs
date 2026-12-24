@@ -135,6 +135,10 @@ impl MarkSought {
         }
         self.searched_to = self.searched_to.saturating_add(new.length());
     }
+
+    fn is_known_to_be_missing_from(&self, length: u64) -> Option<bool> {
+        (self.searched_to == length).then_some(false)
+    }
 }
 
 fn last_bytes_of(bytes: &[u8], length: usize) -> &[u8] {
@@ -174,7 +178,7 @@ impl<'b> ReadsWatched<'b> {
         if let Some(in_memory) = self.bytes.bytes_in_memory() {
             return Some(holds(in_memory, sought.mark));
         }
-        (sought.searched_to == self.length()).then_some(false)
+        sought.is_known_to_be_missing_from(self.length())
     }
 
     fn look_for_the_mark_in(&self, offset: u64, read: &[u8]) {
@@ -269,5 +273,47 @@ impl EntrySeen {
             encrypted: entry.encrypted,
             position: entry.position,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sought_in_reads_of(bytes: &[u8], at_once: usize) -> MarkSought {
+        let mut sought = MarkSought::of(*b"MARK");
+        let mut offset = 0;
+        for read in bytes.chunks(at_once) {
+            sought.look_in(offset, read);
+            offset = offset.saturating_add(read.length());
+        }
+        sought
+    }
+
+    #[test]
+    fn a_mark_is_found_however_the_reads_cut_it() {
+        for before in 0..9 {
+            let bytes = [&b"MAMARMAR."[..before], b"MARK", b"after"].concat();
+            for at_once in 1..=bytes.len() {
+                assert!(sought_in_reads_of(&bytes, at_once).is_found, "{at_once}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_mark_is_missing_only_where_every_byte_was_read() {
+        let bytes = b"MAR and no other letter of it";
+        let length = bytes.as_slice().length();
+        for at_once in 1..=bytes.len() {
+            let sought = sought_in_reads_of(bytes, at_once);
+            assert!(!sought.is_found);
+            assert_eq!(sought.is_known_to_be_missing_from(length), Some(false));
+        }
+        let mut skipped = MarkSought::of(*b"MARK");
+        skipped.look_in(0, b"MA");
+        skipped.look_in(4, b" more");
+        assert_eq!(skipped.is_known_to_be_missing_from(9), None);
+        skipped.look_in(1, b"ARK, read again");
+        assert!(skipped.is_found);
     }
 }
