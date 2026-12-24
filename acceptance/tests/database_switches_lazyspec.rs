@@ -12,6 +12,9 @@ mod autoit_script;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/lha_archive.rs"]
+#[allow(dead_code)]
+mod lha_archive;
 #[path = "builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
@@ -621,6 +624,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "ARCHIVE:0x3fffffef",
             "szdd-file",
             "archive-szdd",
+        ),
+        unopened(
+            lha_archive::lha_archive(&[lha_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x2fffffff",
+            "lha-archive",
+            "archive-lha",
         ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];

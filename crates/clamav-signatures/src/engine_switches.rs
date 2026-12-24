@@ -305,6 +305,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveCpio
         | EngineFeature::ArchiveSevenZip
         | EngineFeature::ArchiveXz
+        | EngineFeature::ArchiveLha
         | EngineFeature::DocumentHtml
         | EngineFeature::DocumentRtf
         | EngineFeature::DocumentPdf
@@ -353,7 +354,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveApm
         | EngineFeature::ArchiveEgg
         | EngineFeature::ArchiveUdf
-        | EngineFeature::ArchiveLha
         | EngineFeature::ArchiveAlz
         | EngineFeature::DocumentMsXml
         | EngineFeature::DocumentHwp
