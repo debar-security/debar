@@ -33,13 +33,34 @@ pub fn every_volume_is_shown_by_a_table(
     tables: &[OnTheDisk],
 ) -> Result<bool, InputError> {
     let disk = DiskInTables { disk, tables };
-    if disk.a_table_shows(0, disk.length()) {
+    if disk.volume_at(0, disk.length()) == Volumes::EachShown {
         return Ok(true);
     }
-    Ok(!disk.is_one_volume()?
-        && disk.a_table_shows_each_partition_of_the_boot_record()?
-        && disk.a_table_shows_each_partition_of_the_guid_tables()?
-        && disk.a_table_shows_each_partition_of_the_apple_maps()?)
+    if disk.is_one_volume()? {
+        return Ok(false);
+    }
+    let volumes = disk
+        .volumes_of_the_boot_record()?
+        .with(disk.volumes_of_the_guid_tables()?)
+        .with(disk.volumes_of_the_apple_maps()?);
+    Ok(volumes == Volumes::EachShown)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Volumes {
+    NoneFound,
+    EachShown,
+    NotEachShown,
+}
+
+impl Volumes {
+    const fn with(self, others: Self) -> Self {
+        match (self, others) {
+            (Self::NotEachShown, _) | (_, Self::NotEachShown) => Self::NotEachShown,
+            (Self::EachShown, _) | (_, Self::EachShown) => Self::EachShown,
+            (Self::NoneFound, Self::NoneFound) => Self::NoneFound,
+        }
+    }
 }
 
 struct DiskInTables<'d, 'o> {
@@ -64,20 +85,26 @@ impl DiskInTables<'_, '_> {
         Ok(bytes)
     }
 
-    fn a_table_shows(&self, starts_at: u64, length: u64) -> bool {
+    fn volume_at(&self, starts_at: u64, length: u64) -> Volumes {
         let ends_at = starts_at.saturating_add(length).min(self.length());
         if starts_at >= ends_at {
-            return true;
+            return Volumes::NoneFound;
         }
-        self.tables
+        let is_shown = self
+            .tables
             .partition_point(|table| table.starts_at <= starts_at)
             .checked_sub(1)
             .and_then(|last| self.tables.get(last))
-            .is_some_and(|table| table.starts_at == starts_at && table.end() >= ends_at)
+            .is_some_and(|table| table.starts_at == starts_at && table.end() >= ends_at);
+        if is_shown {
+            Volumes::EachShown
+        } else {
+            Volumes::NotEachShown
+        }
     }
 
-    fn a_table_shows_sectors(&self, first: u64, count: u64, sector: u64) -> bool {
-        self.a_table_shows(first.saturating_mul(sector), count.saturating_mul(sector))
+    fn volume_of_sectors(&self, first: u64, count: u64, sector: u64) -> Volumes {
+        self.volume_at(first.saturating_mul(sector), count.saturating_mul(sector))
     }
 
     fn a_partition_is_looked_up(&self) -> Result<(), InputError> {
@@ -91,13 +118,14 @@ impl DiskInTables<'_, '_> {
         Ok(MARKS_OF_A_DISC.contains(&mark.as_slice()) || file_system_volume(self.disk)?.is_some())
     }
 
-    fn a_table_shows_each_partition_of_the_boot_record(&self) -> Result<bool, InputError> {
+    fn volumes_of_the_boot_record(&self) -> Result<Volumes, InputError> {
         let record: [u8; SECTOR] = self.read(0)?;
+        let mut volumes = Volumes::NoneFound;
         let is_marked = record
             .get(MASTER_BOOT_RECORD_MARK_AT..)
             .is_some_and(|mark| mark == MASTER_BOOT_RECORD_MARK);
         if !is_marked {
-            return Ok(true);
+            return Ok(volumes);
         }
         let entries = record
             .get(MASTER_BOOT_RECORD_ENTRIES_AT..MASTER_BOOT_RECORD_MARK_AT)
@@ -106,17 +134,17 @@ impl DiskInTables<'_, '_> {
             let kind = entry.get(4).copied().unwrap_or(0);
             let first = u64::from(Fields::of(entry).u32_at(8));
             let count = u64::from(Fields::of(entry).u32_at(12));
-            let is_shown = match kind {
-                0 => true,
-                KIND_THAT_POINTS_TO_A_GUID_TABLE => self.holds_a_guid_header()?,
-                kind if KINDS_THAT_HOLD_PARTITIONS.contains(&kind) => false,
-                _ => self.a_table_shows_sectors(first, count, SECTOR_BYTES),
-            };
-            if !is_shown {
-                return Ok(false);
-            }
+            volumes = volumes.with(match kind {
+                0 => Volumes::NoneFound,
+                KIND_THAT_POINTS_TO_A_GUID_TABLE if self.holds_a_guid_header()? => {
+                    Volumes::NoneFound
+                }
+                KIND_THAT_POINTS_TO_A_GUID_TABLE => Volumes::NotEachShown,
+                kind if KINDS_THAT_HOLD_PARTITIONS.contains(&kind) => Volumes::NotEachShown,
+                _ => self.volume_of_sectors(first, count, SECTOR_BYTES),
+            });
         }
-        Ok(true)
+        Ok(volumes)
     }
 
     fn guid_header(&self, at: u64) -> Result<Option<GuidHeader>, InputError> {
@@ -135,7 +163,8 @@ impl DiskInTables<'_, '_> {
         Ok(false)
     }
 
-    fn a_table_shows_each_partition_of_the_guid_tables(&self) -> Result<bool, InputError> {
+    fn volumes_of_the_guid_tables(&self) -> Result<Volumes, InputError> {
+        let mut volumes = Volumes::NoneFound;
         for sector in SECTOR_SIZES {
             let last = self
                 .length()
@@ -145,24 +174,22 @@ impl DiskInTables<'_, '_> {
             let first = self.guid_header(sector)?;
             let other = first.as_ref().map_or(last, |header| header.other_place);
             for place in BTreeSet::from([1, last, other]) {
-                if let Some(header) = self.guid_header(place.saturating_mul(sector))?
-                    && !self.a_table_shows_each_partition_listed_by(&header, sector)?
-                {
-                    return Ok(false);
+                if let Some(header) = self.guid_header(place.saturating_mul(sector))? {
+                    volumes = volumes.with(self.volumes_listed_by(&header, sector)?);
+                }
+                if volumes == Volumes::NotEachShown {
+                    return Ok(volumes);
                 }
             }
         }
-        Ok(true)
+        Ok(volumes)
     }
 
-    fn a_table_shows_each_partition_listed_by(
-        &self,
-        header: &GuidHeader,
-        sector: u64,
-    ) -> Result<bool, InputError> {
+    fn volumes_listed_by(&self, header: &GuidHeader, sector: u64) -> Result<Volumes, InputError> {
         if header.bytes_between_entries < FEWEST_BYTES_BETWEEN_GUID_ENTRIES {
-            return Ok(false);
+            return Ok(Volumes::NotEachShown);
         }
+        let mut volumes = Volumes::NoneFound;
         for number in 0..header.entries {
             let at = header
                 .entries_at
@@ -178,38 +205,42 @@ impl DiskInTables<'_, '_> {
                 continue;
             }
             let count = last.saturating_sub(first).saturating_add(1);
-            if last < first || !self.a_table_shows_sectors(first, count, sector) {
-                return Ok(false);
+            if last < first {
+                return Ok(Volumes::NotEachShown);
+            }
+            volumes = volumes.with(self.volume_of_sectors(first, count, sector));
+            if volumes == Volumes::NotEachShown {
+                break;
             }
         }
-        Ok(true)
+        Ok(volumes)
     }
 
-    fn a_table_shows_each_partition_of_the_apple_maps(&self) -> Result<bool, InputError> {
+    fn volumes_of_the_apple_maps(&self) -> Result<Volumes, InputError> {
         let driver: [u8; 4] = self.read(0)?;
         let said = if driver.starts_with(APPLE_DRIVER_MARK) {
             u64::from(big_endian_u32(&driver, 0) & 0xffff)
         } else {
             0
         };
+        let mut volumes = Volumes::NoneFound;
         let mut maps_end_at = 0u64;
         for block in SECTOR_SIZES.into_iter().chain([said]) {
             if block < maps_end_at && block != said {
                 continue;
             }
-            let Some(ends_at) = self.end_of_an_apple_map_a_table_shows_each_partition_of(block)?
-            else {
-                return Ok(false);
-            };
-            maps_end_at = maps_end_at.max(ends_at);
+            let map = self.apple_map(block)?;
+            volumes = volumes.with(map.volumes);
+            if volumes == Volumes::NotEachShown {
+                break;
+            }
+            maps_end_at = maps_end_at.max(map.ends_at);
         }
-        Ok(true)
+        Ok(volumes)
     }
 
-    fn end_of_an_apple_map_a_table_shows_each_partition_of(
-        &self,
-        block: u64,
-    ) -> Result<Option<u64>, InputError> {
+    fn apple_map(&self, block: u64) -> Result<AppleMap, InputError> {
+        let mut volumes = Volumes::NoneFound;
         let mut number = 1u64;
         let mut entries = 1u64;
         while number <= entries {
@@ -223,14 +254,23 @@ impl DiskInTables<'_, '_> {
                 entries = entries.max(u64::from(big_endian_u32(&entry, 4)));
                 let first = u64::from(big_endian_u32(&entry, 8));
                 let count = u64::from(big_endian_u32(&entry, 12));
-                if !self.a_table_shows_sectors(first, count, block) {
-                    return Ok(None);
+                volumes = volumes.with(self.volume_of_sectors(first, count, block));
+                if volumes == Volumes::NotEachShown {
+                    break;
                 }
             }
             number = number.saturating_add(1);
         }
-        Ok(Some(number.saturating_mul(block)))
+        Ok(AppleMap {
+            volumes,
+            ends_at: number.saturating_mul(block),
+        })
     }
+}
+
+struct AppleMap {
+    volumes: Volumes,
+    ends_at: u64,
 }
 
 struct GuidHeader {
@@ -278,7 +318,7 @@ mod tests {
         disk.resize(1024 + 128 * usize::try_from(ENTRIES).unwrap(), 0);
         let work = WorkMeter::unlimited();
         let disk = Object::held(disk, work.clone());
-        assert!(every_volume_is_shown_by_a_table(&disk, &[]).unwrap());
+        assert!(!every_volume_is_shown_by_a_table(&disk, &[]).unwrap());
         assert!(work.spent() >= u64::from(ENTRIES) * UNITS_FOR_A_PARTITION_LOOKED_UP);
     }
 }

@@ -548,7 +548,7 @@ fn guid_tables_of_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u
         ),
         (
             "guid whose last sector matters",
-            guid_partition_table(512, 31, 2),
+            guid_partition_table(512, 2, 31),
         ),
         (
             "guid that lists no kind",
@@ -563,6 +563,17 @@ fn guid_tables_of_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u
                     (9 * SECTOR, &guid_header(10, 1, 128, 1)),
                     (10 * SECTOR, &guid_entry(33, 8)),
                 ],
+            ),
+        ),
+        (
+            "guid of a partition outside the disk",
+            guid_partition_table(512, 99, 16),
+        ),
+        (
+            "guid of a table outside the disk",
+            written_over(
+                guid_partition_table(512, 32, 16),
+                &[(SECTOR, &guid_header(99, u32::MAX, 128, 0))],
             ),
         ),
         (
@@ -597,6 +608,11 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
             master_boot_record(0xaf, 0, 40),
         ),
         ("extended partition", master_boot_record(0x05, 32, 16)),
+        ("no map", Vec::new()),
+        (
+            "boot record that lists nothing",
+            master_boot_record(0, 33, 8),
+        ),
         ("guid without its table", master_boot_record(0xee, 1, 47)),
         ("apple", apple_partition_map(512, 33, 8)),
         ("apple of 1024", apple_partition_map(1024, 17, 4)),
@@ -620,6 +636,13 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
             ),
         ),
         (
+            "apple of the size said within another",
+            written_over(
+                apple_partition_map(2048, 9, 1),
+                &[(SECTOR, &apple_partition_entry(8, 32, 16))],
+            ),
+        ),
+        (
             "apple whose later entry counts more",
             written_over(
                 apple_partition_map(512, 32, 16),
@@ -629,6 +652,7 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
                 ],
             ),
         ),
+        ("volume over the disk", hfs_plus_volume(4)),
         (
             "data disc",
             written_over(Vec::new(), &[(64 * SECTOR + 1, b"CD001")]),
@@ -640,18 +664,35 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
     ]
 }
 
+const NAMED_FOR_WANT_OF_A_VOLUME: [&str; 4] = [
+    "guid of a table outside the disk",
+    "no map",
+    "boot record that lists nothing",
+    "guid of a partition outside the disk",
+];
+
+fn listing_a_shown_volume_too(map: Vec<u8>) -> Vec<u8> {
+    let shown = master_boot_record(0xaf, 32, 16);
+    written_over(map, &[(462, &shown[446..462]), (510, &shown[510..])])
+}
+
 #[test]
 fn a_partition_no_table_starts_with_brings_the_whole_disk() {
     let maps = disks_with_a_partition_no_table_starts_with()
         .into_iter()
         .chain(guid_tables_of_a_partition_no_table_starts_with());
     for (what, map) in maps {
-        let disk = mapped(map);
-        let cut = [1, 1, MAP_SECTORS - 2, disk.len() / SECTOR - MAP_SECTORS];
-        let mut image = cut_into_tables(&disk, &cut);
-        image.partitions.reverse();
-        let seen = whole(&image);
-        assert_eq!(seen.times_holding(&disk), 1, "{what}: {:?}", seen.named());
+        let beside_a_shown_volume = listing_a_shown_volume_too(map.clone());
+        let is_named_by_its_map = !NAMED_FOR_WANT_OF_A_VOLUME.contains(&what);
+        for map in std::iter::once(map).chain(is_named_by_its_map.then_some(beside_a_shown_volume))
+        {
+            let disk = mapped(map);
+            let cut = [1, 1, MAP_SECTORS - 2, disk.len() / SECTOR - MAP_SECTORS];
+            let mut image = cut_into_tables(&disk, &cut);
+            image.partitions.reverse();
+            let seen = whole(&image);
+            assert_eq!(seen.times_holding(&disk), 1, "{what}: {:?}", seen.named());
+        }
     }
 }
 
@@ -662,7 +703,7 @@ fn a_guid_table_known_by_its_last_sector_alone_brings_the_whole_disk() {
             Vec::new(),
             &[(SECTOR, &first_header), (2 * SECTOR, &guid_entry(33, 8))],
         );
-        let mut disk = mapped(map);
+        let mut disk = mapped(listing_a_shown_volume_too(map));
         let last = disk.len() - SECTOR;
         disk[last..].fill(0);
         let header = guid_header(2, 1, 128, 1);
@@ -688,13 +729,15 @@ fn zeros_that_only_the_trailer_counts_end_the_disk() {
     image.sectors_of_the_disk = 9;
     let seen = whole(&image);
     assert!(is_clean(&seen), "{:?}", seen.named());
-    assert_eq!(seen.objects.len(), 2);
+    assert_eq!(
+        seen.times_holding(&[text(1, 8), vec![0; SECTOR]].concat()),
+        1
+    );
 }
 
 #[test]
 fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
     for (what, map) in [
-        ("nothing", Vec::new()),
         ("boot record", master_boot_record(0xaf, 32, 16)),
         (
             "boot record of a partition past the end",
@@ -703,17 +746,12 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
         ("guid", guid_partition_table(512, 32, 16)),
         ("guid of 4096", guid_partition_table(4096, 4, 2)),
         (
-            "guid of a partition outside the disk",
-            guid_partition_table(512, 99, 16),
-        ),
-        (
-            "guid of a table outside the disk",
+            "boot record with an unused entry",
             written_over(
-                guid_partition_table(512, 32, 16),
-                &[(SECTOR, &guid_header(99, u32::MAX, 128, 0))],
+                master_boot_record(0xaf, 32, 16),
+                &[(462, &master_boot_record(0, 33, 8)[446..462])],
             ),
         ),
-        ("unused boot record entry", master_boot_record(0, 33, 8)),
         ("apple", apple_partition_map(512, 32, 16)),
         (
             "apple of many entries",
