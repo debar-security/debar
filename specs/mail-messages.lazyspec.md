@@ -65,6 +65,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - A body is written in base64 when its letters are, whatever a decoder passes over stands between or before them; in quoted-printable when it holds an escape; in yEnc from the line that begins it. A body that is not is a text, and is not handed on.
 - A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not, whatever the subtype, its place or its disposition. A boundary that is empty or only dashes states none.
 - A message attached to such an object, and one in its text, is opened under the same rule, however deep it lies.
+- What is opened in such an object is read as mail readers read it, and nothing in it is named only because it could be read in another way. A part of it that the databases type as mail is read as any mail message, and what "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean" states holds for it.
 - So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part, and nesting them reaches no limit, however long it is and however often it repeats them.
 
 ## Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean
