@@ -124,6 +124,10 @@ fn tags(bytes: usize) -> Vec<(&'static str, String)> {
             "a long attribute",
             format!("<a b='{}'/>", repeated("value ", bytes)),
         ),
+        (
+            "attributes of 510 ampersands",
+            repeated(&format!("<a b='{}'/>", "&amp;".repeat(102)), bytes),
+        ),
         ("spaces in a tag", format!("<a{}/>", repeated(" ", bytes))),
         (
             "long names",
@@ -203,6 +207,13 @@ fn after_a_fault(bytes: usize) -> Vec<(&'static str, String)> {
             format!("<a b></c><a{}/>", repeated(" ", bytes)),
         ),
         (
+            "after a fault, attributes of 510 ampersands",
+            format!(
+                "<a b>{}",
+                repeated(&format!("<a b='{}'/>", "&".repeat(510)), bytes)
+            ),
+        ),
+        (
             "after a fault, quotes",
             format!("<a b></c>{}", repeated("<a '", bytes)),
         ),
@@ -270,6 +281,14 @@ fn office(bytes: usize) -> Vec<(&'static str, String)> {
         (
             "content that is no base64",
             inside(&repeated("*!*!*", bytes)),
+        ),
+        (
+            "content of references of 200 digits",
+            inside(&repeated(&format!("&#{}65;", "0".repeat(198)), bytes)),
+        ),
+        (
+            "content of a reference without an end",
+            inside(&format!("&#{}", repeated("0", bytes))),
         ),
         ("content of references", inside(&repeated("&#65;", bytes))),
         ("content of padding", inside(&repeated("QQ==\n", bytes))),
@@ -499,6 +518,19 @@ fn declared_in(encoding: &str, document: &[u8]) -> Vec<u8> {
         .into_bytes()
 }
 
+fn declared_with(encoding: &str, characters: &[u8], bytes: usize) -> Vec<u8> {
+    let document = declared_in(encoding, &Language::Word.document("<t>~</t>"));
+    let at = document.iter().position(|byte| *byte == b'~');
+    let (before, after) = document.split_at(at.unwrap_or(0));
+    let times = bytes.div_euclid(characters.len());
+    [
+        before,
+        &characters.repeat(times),
+        after.get(1..).unwrap_or_default(),
+    ]
+    .concat()
+}
+
 fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
     let words = |text: &str| Language::Word.document(&format!("<t>{}</t>", repeated(text, bytes)));
     vec![
@@ -521,6 +553,36 @@ fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
             Language::Word,
             "a text in ISO-2022-JP",
             declared_in("ISO-2022-JP", &words("\u{1b}$B0!0!\u{1b}(B")),
+        ),
+        (
+            Language::Word,
+            "a text in ISO-2022-JP of escapes that lead nowhere",
+            declared_in("ISO-2022-JP", &words("\u{1b}$(")),
+        ),
+        (
+            Language::Word,
+            "a text in ISO-2022-JP-3 of Katakana",
+            declared_in("ISO-2022-JP-3", &words("\u{1b}(I0000000000000000")),
+        ),
+        (
+            Language::Word,
+            "a text in ISO-2022-CN of single shifts",
+            declared_in("ISO-2022-CN", &words("\u{1b}N0!")),
+        ),
+        (
+            Language::Word,
+            "a text in Shift JIS",
+            declared_with("Shift_JIS", b"\x83\x5d", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in Shift JIS of characters broken off",
+            declared_with("Shift_JIS", b"\x83 ", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in GB 18030",
+            declared_with("GB18030", b"\x81\x30\x81\x30", bytes),
         ),
         (
             Language::Hangul,

@@ -34,6 +34,7 @@ pub struct Surveyed {
     pub text_length: u64,
     pub holds_bytes_past_ascii: bool,
     pub blank: bool,
+    pub is_a_number_in_hexadecimal: bool,
     first: Option<u8>,
     last: Option<u8>,
 }
@@ -106,6 +107,7 @@ impl Source<'_, '_> {
         let mut reference = ReferenceSurvey::new();
         let mut surveyed = Surveyed {
             blank: true,
+            is_a_number_in_hexadecimal: true,
             ..Surveyed::default()
         };
         self.each_piece::<InputError>(&mut |text| {
@@ -120,6 +122,8 @@ impl Source<'_, '_> {
             }
             surveyed.last = shown.next_back().copied().or(surveyed.last);
             surveyed.blank = surveyed.blank && text.iter().all(u8::is_ascii_whitespace);
+            surveyed.is_a_number_in_hexadecimal =
+                surveyed.is_a_number_in_hexadecimal && text.iter().all(u8::is_ascii_hexdigit);
             reference.read(text);
             whole.decode(text, &mut |_| Ok(()))
         })?;

@@ -3,23 +3,15 @@ use debar_platform::input::InputError;
 use crate::xml::characters::{Broken, Encoding};
 use crate::xml::names::pass_a_name;
 use crate::xml::strict::{Entities, Event, Place, StrictReader, UNITS_FOR_A_STOP};
+use crate::xml::transcoded::CharactersToTranscode;
+use crate::xml::transcoded::switches::SwitchingFamily;
+use crate::xml::transcoded::two_bytes::TwoByteFamily;
 
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 const DECLARATION_OPENS: &[u8] = b"<?xml";
 pub const DECLARATION_READ: usize = 1_024;
 const DOCUMENT_TYPE_OPENS: &[u8] = b"<!DOCTYPE";
-const LATIN_1: [&[u8]; 9] = [
-    b"iso-8859-1",
-    b"iso_8859-1",
-    b"iso8859-1",
-    b"iso-ir-100",
-    b"latin1",
-    b"l1",
-    b"cp819",
-    b"ibm819",
-    b"csisolatin1",
-];
-const HOLD_ASCII_AND_ARE_KNOWN_TO_THE_REFERENCE: [&[u8]; 191] = [
+const HOLD_ASCII_AND_ARE_KNOWN_TO_THE_REFERENCE: [&[u8]; 150] = [
     b"ansi_x3.4-1968",
     b"iso646-us",
     b"iso-ir-6",
@@ -69,10 +61,8 @@ const HOLD_ASCII_AND_ARE_KNOWN_TO_THE_REFERENCE: [&[u8]; 191] = [
     b"latin6",
     b"l6",
     b"iso-8859-11",
-    b"iso_8859-11",
     b"iso8859-11",
     b"iso-8859-13",
-    b"iso_8859-13",
     b"iso8859-13",
     b"latin7",
     b"l7",
@@ -144,23 +134,11 @@ const HOLD_ASCII_AND_ARE_KNOWN_TO_THE_REFERENCE: [&[u8]; 191] = [
     b"cp775",
     b"ibm775",
     b"cp737",
-    b"cp1131",
     b"cp1133",
     b"cp1125",
     b"macintosh",
     b"mac",
-    b"macroman",
-    b"maccentraleurope",
-    b"maciceland",
-    b"maccroatian",
-    b"macromania",
     b"maccyrillic",
-    b"macukraine",
-    b"macgreek",
-    b"macturkish",
-    b"machebrew",
-    b"macarabic",
-    b"macthai",
     b"hp-roman8",
     b"roman8",
     b"r8",
@@ -172,47 +150,20 @@ const HOLD_ASCII_AND_ARE_KNOWN_TO_THE_REFERENCE: [&[u8]; 191] = [
     b"tcvn",
     b"tcvn5712-1",
     b"viscii",
-    b"viscii1.1-1",
     b"tscii",
     b"euc-jp",
     b"eucjp",
-    b"shift_jis",
-    b"shift-jis",
-    b"sjis",
-    b"ms_kanji",
-    b"csshiftjis",
-    b"cp932",
-    b"ms932",
-    b"windows-31j",
     b"euc-cn",
     b"euccn",
     b"gb2312",
     b"csgb2312",
-    b"gbk",
-    b"cp936",
-    b"ms936",
-    b"windows-936",
-    b"gb18030",
-    b"big5",
-    b"big-5",
-    b"big-five",
-    b"bigfive",
-    b"cn-big5",
-    b"csbig5",
-    b"cp950",
-    b"big5-hkscs",
-    b"big5hkscs",
     b"euc-tw",
     b"euctw",
     b"euc-kr",
     b"euckr",
     b"cseuckr",
-    b"cp949",
-    b"uhc",
-    b"johab",
-    b"cp1361",
 ];
-const HOLD_ASCII_AND_ARE_NOT_KNOWN_TO_THE_REFERENCE: [&[u8]; 47] = [
+const HOLD_ASCII_AND_ARE_NOT_KNOWN_TO_THE_REFERENCE: [&[u8]; 51] = [
     b"utf-16",
     b"utf-16le",
     b"utf-16be",
@@ -220,24 +171,13 @@ const HOLD_ASCII_AND_ARE_NOT_KNOWN_TO_THE_REFERENCE: [&[u8]; 47] = [
     b"ucs-2",
     b"iso-10646-ucs-2",
     b"cesu-8",
-    b"shiftjis",
-    b"x-sjis",
-    b"x-shift-jis",
     b"x-mac-roman",
     b"x-mac-cyrillic",
     b"x-mac-ce",
     b"x-macroman",
     b"mac-roman",
-    b"ks_c_5601-1987",
-    b"ksc5601",
-    b"ksc_5601",
-    b"ks_c_5601",
-    b"x-windows-949",
-    b"windows-949",
     b"x-euc-jp",
     b"x-euc-kr",
-    b"x-gbk",
-    b"x-big5",
     b"x-user-defined",
     b"8859-1",
     b"x-cp1250",
@@ -260,16 +200,155 @@ const HOLD_ASCII_AND_ARE_NOT_KNOWN_TO_THE_REFERENCE: [&[u8]; 47] = [
     b"ansi",
     b"mulelao-1",
     b"logical",
+    b"iso_8859-11",
+    b"iso_8859-13",
+    b"cp1131",
+    b"macroman",
+    b"maccentraleurope",
+    b"maciceland",
+    b"maccroatian",
+    b"macromania",
+    b"macukraine",
+    b"macgreek",
+    b"macturkish",
+    b"machebrew",
+    b"macarabic",
+    b"macthai",
+    b"viscii1.1-1",
 ];
-const SWITCH_AWAY_FROM_ASCII: [&[u8]; 8] = [
-    b"iso-2022-jp",
-    b"iso-2022-jp-1",
-    b"iso-2022-jp-2",
-    b"iso-2022-jp-3",
-    b"csiso2022jp",
-    b"iso-2022-kr",
-    b"iso-2022-cn",
-    b"iso-2022-cn-ext",
+const TRANSCODED: [NamesOfCharacters; 20] = [
+    NamesOfCharacters {
+        names: &[
+            b"iso-8859-1",
+            b"iso_8859-1",
+            b"iso8859-1",
+            b"iso-ir-100",
+            b"latin1",
+            b"l1",
+            b"cp819",
+            b"ibm819",
+            b"csisolatin1",
+        ],
+        characters: CharactersToTranscode::Latin1,
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"utf-7", b"utf7"],
+        characters: CharactersToTranscode::Utf7,
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[
+            b"shift_jis",
+            b"shift-jis",
+            b"sjis",
+            b"ms_kanji",
+            b"csshiftjis",
+        ],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::ShiftJis),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"cp932", b"ms932", b"windows-31j"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::ShiftJisOfWindows),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"shiftjis", b"x-sjis", b"x-shift-jis"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::ShiftJisOfWindows),
+        known_to_the_reference: false,
+    },
+    NamesOfCharacters {
+        names: &[b"gbk", b"cp936", b"ms936", b"windows-936"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Gbk),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"x-gbk"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Gbk),
+        known_to_the_reference: false,
+    },
+    NamesOfCharacters {
+        names: &[b"gb18030"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Gb18030),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[
+            b"big5",
+            b"big-5",
+            b"big-five",
+            b"bigfive",
+            b"cn-big5",
+            b"cp950",
+            b"big5-hkscs",
+            b"big5hkscs",
+        ],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Big5),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"csbig5", b"x-big5"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Big5),
+        known_to_the_reference: false,
+    },
+    NamesOfCharacters {
+        names: &[b"cp949", b"uhc"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Uhc),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[
+            b"windows-949",
+            b"x-windows-949",
+            b"ks_c_5601-1987",
+            b"ksc5601",
+            b"ksc_5601",
+            b"ks_c_5601",
+        ],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Uhc),
+        known_to_the_reference: false,
+    },
+    NamesOfCharacters {
+        names: &[b"johab", b"cp1361"],
+        characters: CharactersToTranscode::OfTwoBytes(TwoByteFamily::Johab),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-jp", b"csiso2022jp"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::Japanese),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-jp-1"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::Japanese1),
+        known_to_the_reference: false,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-jp-2"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::Japanese2),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-jp-3"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::Japanese3),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-kr"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::Korean),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-cn"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::Chinese),
+        known_to_the_reference: true,
+    },
+    NamesOfCharacters {
+        names: &[b"iso-2022-cn-ext"],
+        characters: CharactersToTranscode::AmongSwitches(SwitchingFamily::ChineseExtended),
+        known_to_the_reference: true,
+    },
 ];
 const UNITS_FOR_A_PART_OF_THE_SUBSET: u64 = 8;
 
@@ -279,10 +358,17 @@ pub enum DeclaredCharacters {
         encoding: Encoding,
         known_to_the_reference: bool,
     },
-    InLatin1,
-    InUtf7,
-    SwitchingAwayFromAscii,
+    ToTranscode {
+        characters: CharactersToTranscode,
+        known_to_the_reference: bool,
+    },
     Unknown,
+}
+
+struct NamesOfCharacters {
+    names: &'static [&'static [u8]],
+    characters: CharactersToTranscode,
+    known_to_the_reference: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -334,10 +420,13 @@ impl StrictReader<'_> {
                 encoding,
                 known_to_the_reference,
             } => (encoding, known_to_the_reference),
-            DeclaredCharacters::InLatin1 => (Encoding::HoldsAscii, true),
-            DeclaredCharacters::InUtf7
-            | DeclaredCharacters::SwitchingAwayFromAscii
-            | DeclaredCharacters::Unknown => return Ok(false),
+            DeclaredCharacters::ToTranscode {
+                characters: CharactersToTranscode::Latin1,
+                known_to_the_reference,
+            } => (Encoding::HoldsAscii, known_to_the_reference),
+            DeclaredCharacters::ToTranscode { .. } | DeclaredCharacters::Unknown => {
+                return Ok(false);
+            }
         };
         self.encoding = encoding;
         self.is_read_by_the_reference = known_to_the_reference;
@@ -515,21 +604,15 @@ fn characters_of(declaration: &[u8]) -> DeclaredCharacters {
 }
 
 fn named(encoding: &[u8]) -> DeclaredCharacters {
-    let is_one_of = |names: &[&[u8]]| names.iter().any(|name| encoding.eq_ignore_ascii_case(name));
-    let in_place = |encoding, known_to_the_reference| DeclaredCharacters::ReadInPlace {
+    let year = encoding.iter().position(|byte| *byte == b':');
+    let name = encoding
+        .get(..year.unwrap_or(encoding.len()))
+        .unwrap_or_default();
+    let is_one_of = |names: &[&[u8]]| names.iter().any(|known| name.eq_ignore_ascii_case(known));
+    let in_place = |encoding, known_to_the_reference: bool| DeclaredCharacters::ReadInPlace {
         encoding,
-        known_to_the_reference,
+        known_to_the_reference: known_to_the_reference && year.is_none(),
     };
-    if let Some(year) = encoding.iter().position(|byte| *byte == b':') {
-        return match named(encoding.get(..year).unwrap_or_default()) {
-            DeclaredCharacters::InLatin1 | DeclaredCharacters::ReadInPlace { .. } => {
-                in_place(Encoding::HoldsAscii, false)
-            }
-            DeclaredCharacters::InUtf7
-            | DeclaredCharacters::SwitchingAwayFromAscii
-            | DeclaredCharacters::Unknown => DeclaredCharacters::Unknown,
-        };
-    }
     if is_one_of(&[b"utf-8", b"utf8"]) {
         in_place(Encoding::Utf8, true)
     } else if is_one_of(&[b"us-ascii", b"ascii"]) {
@@ -538,13 +621,15 @@ fn named(encoding: &[u8]) -> DeclaredCharacters {
         in_place(Encoding::HoldsAscii, true)
     } else if is_one_of(&HOLD_ASCII_AND_ARE_NOT_KNOWN_TO_THE_REFERENCE) {
         in_place(Encoding::HoldsAscii, false)
-    } else if is_one_of(&LATIN_1) {
-        DeclaredCharacters::InLatin1
-    } else if is_one_of(&[b"utf-7", b"utf7"]) {
-        DeclaredCharacters::InUtf7
-    } else if is_one_of(&SWITCH_AWAY_FROM_ASCII) {
-        DeclaredCharacters::SwitchingAwayFromAscii
     } else {
-        DeclaredCharacters::Unknown
+        TRANSCODED
+            .iter()
+            .find(|transcoded| is_one_of(transcoded.names))
+            .map_or(DeclaredCharacters::Unknown, |transcoded| {
+                DeclaredCharacters::ToTranscode {
+                    characters: transcoded.characters,
+                    known_to_the_reference: transcoded.known_to_the_reference && year.is_none(),
+                }
+            })
     }
 }

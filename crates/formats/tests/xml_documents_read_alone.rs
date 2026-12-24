@@ -295,6 +295,13 @@ fn a_document_is_read_in_the_encoding_it_declares_or_named() {
         let (before, after) = document.split_once('~').unwrap_or_default();
         [before.as_bytes(), script, after.as_bytes()].concat()
     };
+    let among = |encoding: &str, before: &[u8], after: &str| {
+        let document =
+            String::from_utf8(declared(encoding, &format!("~{}{after}", holding(FIRST))))
+                .unwrap_or_default();
+        let (opening, rest) = document.split_once('~').unwrap_or_default();
+        [opening.as_bytes(), before, rest.as_bytes()].concat()
+    };
     let past_ascii = |encoding: &str| {
         let document =
             String::from_utf8_lossy(&declared(encoding, &format!("<t>~</t>{}", holding(FIRST))))
@@ -378,13 +385,9 @@ fn a_document_is_read_in_the_encoding_it_declares_or_named() {
             "firstone",
         ),
         (
-            "tags in UTF-7 that end their shifts by the next byte",
+            "tags in UTF-7 written as digits",
             word,
-            in_utf_7(
-                &holding(FIRST)
-                    .replace("<w:", "+ADw w:")
-                    .replace("+ADw w:", "+ADwAdwA6-"),
-            ),
+            in_utf_7(&holding(FIRST).replace("<w:", "+ADwAdwA6-")),
             "firstone",
         ),
         (
@@ -409,7 +412,7 @@ fn a_document_is_read_in_the_encoding_it_declares_or_named() {
             "a shift of nothing in UTF-7",
             word,
             in_utf_7(&format!("<t>+ </t>{}", holding(FIRST))),
-            "firstone DamagedStructure",
+            "firstone",
         ),
         (
             "bits left over in UTF-7",
@@ -434,6 +437,46 @@ fn a_document_is_read_in_the_encoding_it_declares_or_named() {
                 &format!("\u{1b}$)C<t>\u{e}<!0!\u{f}</t>{}", holding(FIRST)),
             ),
             "firstone",
+        ),
+        (
+            "a bracket in a character of Shift JIS",
+            word,
+            among("Shift_JIS", b"<t><![CDATA[\x83]]><!--]]></t>", "<t>--></t>"),
+            "firstone",
+        ),
+        (
+            "an opening mark in a character of Johab",
+            word,
+            among("JOHAB", b"<t>\xd9<!--</t>", "<t>--></t>"),
+            "firstone",
+        ),
+        (
+            "a digit in a character of GB 18030",
+            word,
+            among(
+                "GB18030",
+                b"<\x81\x30\x81\x30>\x81\x5d]></\x81\x30\x81\x30>",
+                "",
+            ),
+            "firstone",
+        ),
+        (
+            "opening marks among the Katakana of ISO-2022-JP-3",
+            word,
+            among("ISO-2022-JP-3", b"<t>\x1b(I<!--\x1b(B</t>", "<t>--></t>"),
+            "firstone",
+        ),
+        (
+            "Katakana where ISO-2022-JP has none",
+            word,
+            among("ISO-2022-JP", b"<t>\x1b(I0</t>", ""),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a script in ISO-2022-KR",
+            Language::Hangul,
+            raw("ISO-2022-KR", b"\x1b$)C\x0eGQ\x0f"),
+            "+3-bytes",
         ),
         (
             "a script in ISO-8859-1",
@@ -517,6 +560,11 @@ fn the_contents_of_office_documents_are_read_as_the_reference_reads_them() {
         word(
             "base64 in any short attribute",
             &wide(&format!("title='{}'", base64(FIRST))),
+            "",
+        ),
+        word(
+            "a digest in a long attribute",
+            &wide(&format!("title='{}'", "0123456789abcdef".repeat(4))),
             "",
         ),
         word(
@@ -1239,4 +1287,23 @@ fn a_fault_hides_from_the_reference_what_it_was_given_together_with_the_fault() 
             .collect();
         assert_eq!(seen, expected, "{named}");
     }
+}
+
+#[test]
+fn a_reference_is_read_alike_wherever_it_lies() {
+    const HELD_AT_ONCE: usize = 16 * 1024;
+    let cases = (0..180)
+        .step_by(3)
+        .flat_map(|short_of_the_edge| {
+            let blank = "\n".repeat(HELD_AT_ONCE.saturating_sub(short_of_the_edge));
+            ["", ";"].map(|end| {
+                word(
+                    "a long number near the edge of what is held",
+                    &office(&format!("{blank}Zml&#{}121{end}c3RvbmU=", "0".repeat(140))),
+                    "firstone",
+                )
+            })
+        })
+        .collect();
+    check(cases);
 }

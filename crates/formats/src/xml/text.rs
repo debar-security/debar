@@ -6,7 +6,7 @@ use crate::xml::bytes::XmlBytes;
 use crate::xml::strict::{NumbersOfReferences, Reference};
 
 const UNITS_FOR_A_STOP: u64 = 5;
-const LONGEST_REFERENCE: usize = 64;
+const UNITS_FOR_A_REFERENCE: u64 = 3;
 const MOST_BYTES_IN_A_CHARACTER: usize = 4;
 const ESCAPED_CARRIAGE_RETURN: &[u8] = b"&#13;";
 
@@ -124,8 +124,8 @@ impl<'o> TextOfAnElement<'o> {
         &mut self,
         each: &mut dyn FnMut(&[u8]) -> Result<(), E>,
     ) -> Result<(), E> {
-        let ahead = self.bytes.at_least(LONGEST_REFERENCE)?;
-        let Some(reference) = Reference::at_the_start_of(ahead, self.numbers) else {
+        self.bytes.charge(UNITS_FOR_A_REFERENCE)?;
+        let Some(reference) = Reference::next_in(&mut self.bytes, self.numbers)? else {
             return self.one_byte(b"&", each);
         };
         self.bytes.pass(reference.length);

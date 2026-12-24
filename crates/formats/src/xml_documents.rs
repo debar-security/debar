@@ -24,7 +24,7 @@ use crate::object::Object;
 use crate::xml::characters::Encoding;
 use crate::xml::strict::prolog::{DECLARATION_READ, DeclaredCharacters, declaration_in};
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
-use crate::xml::transcoded::transcode;
+use crate::xml::transcoded::{CharactersToTranscode, transcode};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
@@ -228,19 +228,28 @@ impl<'o> EmbeddedContent<'o> {
         let Some(declaration) = declaration_in(&starts) else {
             return Ok(());
         };
-        match declaration.characters {
-            DeclaredCharacters::InUtf7 | DeclaredCharacters::SwitchingAwayFromAscii => {}
-            DeclaredCharacters::InLatin1 if self.language == Language::Hangul => {}
-            DeclaredCharacters::InLatin1 | DeclaredCharacters::ReadInPlace { .. } => return Ok(()),
+        let (characters, known_to_the_reference) = match declaration.characters {
+            DeclaredCharacters::ToTranscode {
+                characters,
+                known_to_the_reference,
+            } if characters != CharactersToTranscode::Latin1
+                || self.language == Language::Hangul =>
+            {
+                (characters, known_to_the_reference)
+            }
+            DeclaredCharacters::ToTranscode { .. } | DeclaredCharacters::ReadInPlace { .. } => {
+                return Ok(());
+            }
             DeclaredCharacters::Unknown => {
                 context.reached_silently(Limit::DamagedStructure);
                 return Ok(());
             }
-        }
+        };
         let mut production = context.produce()?;
         let transcoded = transcode(
             &self.object,
-            declaration.characters,
+            characters,
+            known_to_the_reference,
             u64::try_from(declaration.ends_at).unwrap_or(0),
             production.as_mut(),
         )?;
@@ -251,7 +260,7 @@ impl<'o> EmbeddedContent<'o> {
         self.walk = Walk::of_a_transcoded_document(
             self.language,
             self.object.clone(),
-            transcoded.encoding,
+            transcoded,
             context.regenerated_reading(),
         );
         Ok(())
@@ -665,7 +674,7 @@ fn whole_reading<'o>(
             run.declared.encoding == DeclaredEncoding::Base64
                 || (run.declared.oddly && surveyed.whole.is_clean())
         }
-        Content::PerhapsBase64 => surveyed.whole.is_clean(),
+        Content::PerhapsBase64 => surveyed.whole.is_clean() && !surveyed.is_a_number_in_hexadecimal,
         Content::Picture if !is_a_document => surveyed.whole.is_clean(),
         Content::PictureOfNoSaidType => {
             surveyed.whole.is_clean()
