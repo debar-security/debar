@@ -69,6 +69,10 @@ impl RememberedEnds {
             .filter(|first| self.latest.iter().all(|latest| latest >= first))
     }
 
+    pub fn count(&self) -> usize {
+        usize::from(self.first.is_some()).saturating_add(self.latest.len())
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = u64> + '_ {
         self.first.into_iter().chain(self.latest.iter().copied())
     }

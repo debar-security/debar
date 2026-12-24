@@ -190,6 +190,7 @@ impl<'o> TolerantReader<'o> {
         let short_value = if written.len() > LONGEST_SHORT_VALUE_AS_WRITTEN {
             ShortValue::EMPTY
         } else {
+            self.bytes.charge(ShortValue::units_for(&written))?;
             ShortValue::as_written(&written, NumbersOfReferences::MayLackTheirSemicolon)
         };
         each_attribute(&Attribute {

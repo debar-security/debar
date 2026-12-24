@@ -176,10 +176,12 @@ impl StrictReader<'_> {
             return Ok(ShortValue::EMPTY);
         };
         if let Some(held) = self.bytes.held_between(value.offset, value.end()) {
+            self.bytes.charge(ShortValue::units_for(held))?;
             return Ok(ShortValue::as_written(held, self.numbers));
         }
         let mut read = vec![0u8; length];
         self.bytes.object().read_at(value.offset, &mut read)?;
+        self.bytes.charge(ShortValue::units_for(&read))?;
         Ok(ShortValue::as_written(&read, self.numbers))
     }
 }

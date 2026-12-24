@@ -14,7 +14,7 @@ What a scan finds inside a Word 2003 or Excel 2003 XML document, an HWP document
 - The element's name counts in any mix of capitals and small letters, with any prefix the document declares or with none.
 - A comment or another element inside the element splits its text into several objects, each decoded alone. Text of white space only is none.
 - A character written as a reference, such as `&#13;`, counts as that character.
-- The document is read in the encoding it declares, where that holds ASCII, and in UTF-7 and the ISO-2022 encodings. What stands in a document type, a quote or the opening of a comment included, hides nothing that follows it.
+- The document is read in the encoding it declares, where that holds ASCII, and in UTF-7, the ISO-2022 encodings and those of Chinese, Japanese and Korean whose characters end in a byte of ASCII. What stands in a document type, a quote or the opening of a comment included, hides nothing that follows it.
 
 ## The Binary Data And Scripts Of An HWPML Document Are Scanned As Objects Of Their Own
 
@@ -31,7 +31,7 @@ What a scan finds inside a Word 2003 or Excel 2003 XML document, an HWP document
 
 ## What Else An XML Document Holds Encoded Is Scanned In Native Mode As Extra Content
 
-- In a Word or Excel 2003 document that is the content below `styles` and `fonts`, below 20 other elements or more, in a CDATA section, without a line break, or with a prefix nothing declares, the values of `binaryData` elements and `gfxdata` attributes, and any attribute of 64 characters or more that is base64 throughout.
+- In a Word or Excel 2003 document that is the content below `styles` and `fonts`, below 20 other elements or more, in a CDATA section, without a line break, or with a prefix nothing declares, the values of `binaryData` elements and `gfxdata` attributes, and any attribute of 64 characters or more that is base64 throughout and no number in hexadecimal.
 - In an HWPML document it is the content below `BODY` and the lists of styles, and data that inflates though nothing says that it is compressed.
 - In an XDP package it is the chunks that hold no PDF, the chunks of one document joined, pictures, and every element that says it is base64.
 - An ActiveMime file, the form in which Word and Excel keep a macro project, is scanned unpacked as well.

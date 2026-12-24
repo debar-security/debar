@@ -140,6 +140,7 @@ fn check(requirement: &str, directory: &Path, image: &Path, cases: &[Case]) {
 }
 
 struct Layout {
+    encoding: &'static str,
     files: String,
     heap: Vec<u8>,
 }
@@ -147,9 +148,14 @@ struct Layout {
 impl Layout {
     fn of(files: String, heap: &[&[u8]]) -> Self {
         Self {
+            encoding: "UTF-8",
             files,
             heap: heap.concat(),
         }
+    }
+
+    fn declared_in(self, encoding: &'static str) -> Self {
+        Self { encoding, ..self }
     }
 
     fn case(
@@ -159,7 +165,10 @@ impl Layout {
         by_debar_alone: &[&[u8]],
         limits_named: &'static [&'static str],
     ) -> Case {
-        let table = table_of_contents(&self.files);
+        let table = String::from_utf8(table_of_contents(&self.files))
+            .unwrap()
+            .replacen("UTF-8", self.encoding, 1)
+            .into_bytes();
         let archive = archive(&table, &self.heap).unwrap();
         let mut in_order = vec![table];
         in_order.extend(owned(by_the_reference));
@@ -265,6 +274,17 @@ fn the_files_in_a_xar_archive_are_scanned_as_objects_of_their_own() {
         &[
             Layout::of(file("a", &(first.clone() + &second)), &[FIRST, SECOND]).case(
                 "an extended attribute",
+                &[FIRST, SECOND],
+                &[],
+                &[],
+            ),
+            Layout::of(
+                file("\u{1b}$B<!--\u{1b}(B", &first) + &file("c", &second),
+                &[FIRST, SECOND],
+            )
+            .declared_in("ISO-2022-JP")
+            .case(
+                "opening marks among the Kanji of a name",
                 &[FIRST, SECOND],
                 &[],
                 &[],

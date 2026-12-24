@@ -32,6 +32,7 @@ use crate::xar_archive::extent::{Encoding, Extent};
 use crate::xar_archive::heap::{BytesNotRead, BytesRead};
 use crate::xar_archive::table_of_contents::{Found, ReadBy, TableOfContents};
 use crate::xar_archive::unpacked::{Unpacked, inflate, unpack_lzma};
+use crate::xml::transcoded::{CharactersToTranscode, Opening, Transcoded, opening_of, transcode};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Xar];
 const HEADER_BYTES: usize = 28;
@@ -226,9 +227,11 @@ impl<'o> XarParts<'o> {
             context,
         )));
         self.the_reference_stopped = !is_read_by_the_reference;
+        let (kept, transcoded) = self.in_characters_that_are_read(kept, context)?;
         Ok(Step::Members(Box::new(Table {
             contents: TableOfContents::new(
                 Object::kept(Rc::clone(&kept), context.work()),
+                transcoded,
                 is_read_by_the_reference,
             ),
             kept,
@@ -237,6 +240,39 @@ impl<'o> XarParts<'o> {
                 at: table.end(),
             },
         })))
+    }
+
+    fn in_characters_that_are_read(
+        &self,
+        table: Rc<dyn ObjectBytes>,
+        context: &mut ModuleContext,
+    ) -> Result<(Rc<dyn ObjectBytes>, Option<Transcoded>), ModuleError> {
+        let as_written = Object::kept(Rc::clone(&table), self.archive.work());
+        match opening_of(&as_written)? {
+            Opening::ToTranscode {
+                characters,
+                known_to_the_reference,
+                starts_at,
+            } if characters != CharactersToTranscode::Latin1 => {
+                let mut production = context.produce()?;
+                let transcoded = transcode(
+                    &as_written,
+                    characters,
+                    known_to_the_reference,
+                    starts_at,
+                    production.as_mut(),
+                )?;
+                if transcoded.malformed {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+                Ok((production.finished(), Some(transcoded)))
+            }
+            Opening::InUnknownCharacters => {
+                context.reached_silently(Limit::DamagedStructure);
+                Ok((table, None))
+            }
+            Opening::ToTranscode { .. } | Opening::ReadInPlace => Ok((table, None)),
+        }
     }
 
     fn next_member(

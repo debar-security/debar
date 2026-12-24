@@ -1,0 +1,314 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -eq 0 ]; then
+    set -- runc
+fi
+
+repository="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$repository"
+context=target/serverless-recipe
+image=debar-serverless-recipe
+detected_name=Serverless.Recipe.Detected
+function_memory=1536m
+function_temporary_space=1g
+longest_sandbox_seconds=600
+blocks_of_one_spill_step=4112
+
+settings_of_the_page() {
+    awk -v part="$1" '
+        /^## / { on_gvisor = ($0 == "## On gVisor") }
+        /^ *```toml$/ { inside = 1; next }
+        /^ *```$/ { inside = 0 }
+        inside && on_gvisor == (part == "gvisor")
+    ' docs/serverless.md
+}
+
+build() {
+    ./in-toolchain cargo build --release --locked --bin debar --bin debar-compiler
+    ./in-toolchain sh -c 'rm -rf "$1" && install --directory --mode 777 "$1" "$1/databases"' sh "$context"
+    printf 'an object a serverless function was handed to scan\n' > "$context/detected"
+    printf 'an object that no signature matches\n' > "$context/clean"
+    head -c 16777216 /dev/zero > "$context/largest-stream"
+    head -c 17825792 /dev/zero > "$context/too-large-to-stream"
+    { cat "$context/too-large-to-stream"; echo detected; } > "$context/detected-too-large-to-stream"
+    head -c 419430400 /dev/zero | gzip -9 > "$context/bomb"
+    cat "$context/bomb" "$context/too-large-to-stream" > "$context/bomb-too-large-to-stream"
+    printf '0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n' > "$context/databases/types.ftm"
+    for object in detected detected-too-large-to-stream; do
+        printf '%s:%s:%s\n' \
+            "$(./in-toolchain md5sum "$context/$object" | cut -d' ' -f1)" \
+            "$(length_of "$context/$object")" "$detected_name"
+    done > "$context/databases/serverless.hdb"
+    ./in-toolchain target/release/debar-compiler --databases "$context/databases" \
+        --image "$context/debar.image" --account "$context/account"
+    cp target/release/debar serverless-recipe/handler "$context/"
+    settings_of_the_page linux > "$context/debar.toml"
+    docker build --quiet --tag "$image:linux" --file serverless-recipe/Dockerfile "$context"
+    settings_of_the_page gvisor >> "$context/debar.toml"
+    docker build --quiet --tag "$image:gvisor" --file serverless-recipe/Dockerfile "$context"
+}
+
+length_of() {
+    wc -c < "$1" | tr -d ' '
+}
+
+start_sandbox() {
+    sandbox="$(docker run --rm --detach --init \
+        --runtime "$runtime" $root_filesystem --network none \
+        --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 \
+        --memory "$1" --memory-swap "$1" \
+        --tmpfs "/tmp:rw,nosuid,nodev,size=$2,mode=1777" \
+        --entrypoint sleep "$image:$3" "$longest_sandbox_seconds")"
+}
+
+stop_sandbox() {
+    if [ -n "$sandbox" ]; then
+        docker kill "$sandbox" > "$context/stopped"
+        sandbox=
+    fi
+}
+
+invoke() {
+    object="$context/$1"
+    length="$2"
+    shift 2
+    docker exec --interactive --env "LENGTH=$length" "$sandbox" /var/task/handler "$@" < "$object"
+}
+
+expect() {
+    description="$1"
+    expected_exit="$2"
+    expected_text="$3"
+    object_name="$4"
+    shift 4
+    expect_of_length "$description" "$expected_exit" "$expected_text" \
+        "$object_name" "$(length_of "$context/$object_name")" "$@"
+}
+
+expect_of_length() {
+    description="$1"
+    expected_exit="$2"
+    expected_text="$3"
+    shift 3
+    outcome=0
+    invoke "$@" > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    report "$description" "$expected_exit" "$expected_text"
+}
+
+fail() {
+    echo "FAILED: $1" >&2
+    failures=$((failures + 1))
+}
+
+expect_in_sandbox() {
+    description="$1"
+    shift
+    if docker exec "$sandbox" timeout --kill-after 1 30 sh -c "$1" 2> "$context/stderr"; then
+        echo "ok: $description"
+    else
+        fail "$description"
+        cat "$context/stderr" >&2
+    fi
+}
+
+expect_each_its_own_result_at_once() {
+    for round in 1 2 3 4 5; do
+        invoke detected-too-large-to-stream "$(length_of "$context/detected-too-large-to-stream")" \
+            > "$context/stdout-of-detected" 2> "$context/stderr-of-detected" &
+        invocation_of_detected=$!
+        outcome=0
+        invoke too-large-to-stream "$(length_of "$context/too-large-to-stream")" \
+            > "$context/stdout" 2> "$context/stderr" || outcome=$?
+        report "a clean object is clean beside a detected one, round $round" 0 '"verdict":"clean"'
+        outcome=0
+        wait "$invocation_of_detected" || outcome=$?
+        mv "$context/stdout-of-detected" "$context/stdout"
+        mv "$context/stderr-of-detected" "$context/stderr"
+        report "a detected object is detected beside a clean one, round $round" 1 "$detected_name"
+    done
+}
+
+report() {
+    if [ "$outcome" = "$2" ] && cat "$context/stdout" "$context/stderr" | grep -qF -- "$3"; then
+        echo "ok: $1 (exit $outcome)"
+    else
+        echo "FAILED: $1: exit $outcome, expected $2 and $3" >&2
+        cat "$context/stdout" "$context/stderr" >&2
+        failures=$((failures + 1))
+    fi
+}
+
+expect_no_verdict_when_no_process_can_start() {
+    outcome=0
+    docker exec --interactive --env "LENGTH=$(length_of "$context/$1")" "$sandbox" \
+        prlimit --nproc=0 /var/task/handler < "$context/$1" \
+        > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    if [ "$outcome" -gt 2 ] && [ ! -s "$context/stdout" ]; then
+        echo "ok: no process can start, so $1 gets no verdict (exit $outcome)"
+    else
+        fail "no process can start, and $1 ended with exit $outcome"
+        cat "$context/stdout" "$context/stderr" >&2
+    fi
+}
+
+expect_refused() {
+    expect "$@"
+    if [ -s "$context/stdout" ]; then
+        fail "$1: something was scanned"
+    fi
+}
+
+kill_an_invocation_while_it_spills() {
+    outcome=0
+    docker exec --interactive --env "LENGTH=$(length_of "$context/bomb")" \
+        --env "BLOCKS_OF_ONE_SPILL_STEP=$blocks_of_one_spill_step" "$sandbox" sh -c '
+        free_blocks() { stat --file-system --format %f /tmp; }
+        free_before="$(free_blocks)"
+        exec 3<&0
+        /var/task/debar scan --settings-file /var/task/debar.toml --memory.produced-bytes=0B \
+            --limits.file-size=800MiB --limits.scan-size=800MiB --stdin-length "$LENGTH" - <&3 3<&- &
+        invocation=$!
+        while [ $((free_before - $(free_blocks))) -lt "$BLOCKS_OF_ONE_SPILL_STEP" ]; do
+            kill -0 "$invocation" || exit 1
+        done
+        kill -KILL "$invocation"
+        for left in /tmp/debar-spill-*; do
+            echo "$left" > /tmp/left-by-the-killed-invocation
+        done
+        wait "$invocation"
+    ' < "$context/bomb" > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    report "an invocation is killed while it spills" 137 ""
+    if [ -s "$context/stdout" ]; then
+        fail "the invocation gave a result before it was killed"
+    fi
+}
+
+kill_an_invocation_while_it_scans_an_object() {
+    outcome=0
+    docker exec --interactive --env "LENGTH=$(length_of "$context/bomb-too-large-to-stream")" \
+        --env "BLOCKS_OF_ONE_SPILL_STEP=$blocks_of_one_spill_step" "$sandbox" \
+        timeout --kill-after 1 30 sh -c "$space_of_the_sandbox"'
+        exec 3<&0
+        setsid /var/task/handler --memory.produced-bytes=0B \
+            --limits.file-size=800MiB --limits.scan-size=800MiB <&3 3<&- &
+        while [ $((free_before - $(free_blocks))) -lt $((LENGTH / 4096 + BLOCKS_OF_ONE_SPILL_STEP)) ]; do
+            kill -0 $! || exit 1
+        done
+        kill -s KILL -- -$!
+        killed=0
+        wait $! || killed=$?
+        printf x | LENGTH=1 /var/task/handler > /dev/null || exit 1
+        its_space_returns || exit 1
+        exit "$killed"
+    ' < "$context/bomb-too-large-to-stream" > "$context/stdout" 2> "$context/stderr" || outcome=$?
+    report "an invocation killed while it scans an object leaves nothing once the next has run" 137 ""
+    if [ -s "$context/stdout" ]; then
+        fail "the invocation gave a result before it was killed"
+    fi
+}
+
+check_recipe() {
+    runtime="$1"
+    echo "the serverless recipe under $runtime"
+    if [ "$runtime" = runsc ]; then
+        platform=gvisor
+        root_filesystem=
+        confinement=unconfined
+    else
+        platform=linux
+        root_filesystem=--read-only
+        confinement=confined
+    fi
+
+    start_sandbox "$function_memory" "$function_temporary_space" "$platform"
+    expect "a detected object is reported" 1 "$detected_name" detected
+    expect "a clean object is reported clean" 0 '"verdict":"clean"' clean
+    expect "the result says how the scan was confined" 0 "\"confinement\":\"$confinement\"" clean
+    expect "the image is mapped in place" 1 "$detected_name" detected --image.copy-directory=/proc/none
+    expect "an object too large to stream is scanned" 0 '"verdict":"clean"' too-large-to-stream
+    expect_in_sandbox "nothing of the object stays in temporary space" 'test -z "$(find /tmp -name "object*")"'
+    expect_of_length "a short stream is an error" 3 stream-cut-short clean 1000
+    expect_of_length "an object cut short on its way to temporary space is an error" 3 \
+        "received 17825792 bytes" too-large-to-stream 17825793
+    expect_of_length "a length that is no number is an error" 3 "not a number" clean -1
+    expect_of_length "an object longer than its length is an error" 3 \
+        "received 17825792 bytes" too-large-to-stream 17825791
+    expect_each_its_own_result_at_once
+    expect_in_sandbox "an invocation waits for the one before it" '
+        { printf x; exec sleep 2; } | { LENGTH=1 /var/task/handler; echo first >> /tmp/ended; } > /dev/null 2>&1 &
+        while flock --nonblock /tmp/one-invocation-at-a-time true; do
+            kill -0 $! || exit 1
+        done
+        printf x | { LENGTH=1 /var/task/handler; echo second >> /tmp/ended; } > /dev/null 2>&1
+        wait
+        test "$(tr "\n" " " < /tmp/ended)" = "first second "
+    '
+    expect "a decompression bomb ends its invocation not wholly scanned" 2 '"limit":"file-size"' bomb
+    expect "the invocation after a bomb is unaffected" 1 "$detected_name" detected
+    kill_an_invocation_while_it_spills
+    expect "the invocation after a killed one is unaffected" 1 "$detected_name" detected
+    expect_in_sandbox "what the killed invocation left is removed" \
+        'read -r left < /tmp/left-by-the-killed-invocation && test ! -e "$left"'
+    expect_in_sandbox "an invocation killed while it receives an object leaves nothing of it" "$space_of_the_sandbox"'
+        LENGTH=17825793 setsid sh -c "{ head -c 17825792 /dev/zero; exec sleep 60; } | /var/task/handler" &
+        while [ $((free_before - $(free_blocks))) -lt 4096 ]; do
+            kill -0 $! || exit 1
+        done
+        kill -s KILL -- -$!
+        its_space_returns
+    '
+    kill_an_invocation_while_it_scans_an_object
+    expect "the invocation after it is unaffected" 1 "$detected_name" detected
+    stop_sandbox
+
+    start_sandbox 256m "$function_temporary_space" "$platform"
+    expect_refused "a function with too little memory is refused at start" 4 "268435456 bytes of memory" detected
+    stop_sandbox
+
+    start_sandbox "$function_memory" 16m "$platform"
+    expect_refused "a function with too little temporary space is refused at start" 4 "16777216 bytes free" detected
+    expect "an object temporary space cannot hold is an error" 3 "No space left" too-large-to-stream
+    stop_sandbox
+
+    start_sandbox "$function_memory" 24m "$platform"
+    expect "the largest stream is scanned with none of it in temporary space" 0 '"verdict":"clean"' largest-stream
+    stop_sandbox
+
+    if [ "$platform" = linux ]; then
+        start_sandbox "$function_memory" "$function_temporary_space" linux
+        expect_no_verdict_when_no_process_can_start detected
+        expect_no_verdict_when_no_process_can_start detected-too-large-to-stream
+        stop_sandbox
+    else
+        start_sandbox "$function_memory" "$function_temporary_space" gvisor
+        expect "standard error says the scan is unconfined" 0 "scanning unconfined" clean
+        stop_sandbox
+
+        start_sandbox "$function_memory" "$function_temporary_space" linux
+        expect_refused "a function that cannot be confined is refused at start" 4 "refusing to scan unconfined" detected
+        stop_sandbox
+    fi
+}
+
+space_of_the_sandbox='
+    free_blocks() { stat --file-system --format %f /tmp; }
+    its_space_returns() {
+        for tenth_of_a_second in $(seq 100); do
+            if [ $((free_before - $(free_blocks))) -lt 16 ]; then
+                return 0
+            fi
+            sleep 0.1
+        done
+        return 1
+    }
+    free_before="$(free_blocks)"
+'
+failures=0
+sandbox=
+trap stop_sandbox EXIT
+build
+for runtime in "$@"; do
+    check_recipe "$runtime"
+done
+test "$failures" -eq 0

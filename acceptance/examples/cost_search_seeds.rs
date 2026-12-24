@@ -70,6 +70,7 @@ use acceptance::cabinet::{
 };
 use acceptance::lzx_compression::LzxBlocks;
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::quantum_compression::QuantumMatches;
 use acceptance::seven_zip_archive::{
     Archive as SevenArchive, Entry as SevenEntry, Folder as SevenFolder, Method as SevenMethod,
     seven_zip_archive,
@@ -189,6 +190,15 @@ fn archives() {
         "lzx.cab",
         &cabinet(&[CabFolder::of(
             CabCompression::lzx(15, LzxBlocks::Verbatim),
+            files(&[("notes.txt", TEXT), ("data.csv", CSV)]),
+        )])
+        .unwrap(),
+    );
+    out(
+        "cabinet",
+        "quantum.cab",
+        &cabinet(&[CabFolder::of(
+            CabCompression::quantum(10, QuantumMatches::WithinTheWindow),
             files(&[("notes.txt", TEXT), ("data.csv", CSV)]),
         )])
         .unwrap(),

@@ -23,9 +23,8 @@ use crate::module::{
 use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
 use crate::xml::characters::Encoding;
-use crate::xml::strict::prolog::{DECLARATION_READ, DeclaredCharacters, declaration_in};
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
-use crate::xml::transcoded::transcode;
+use crate::xml::transcoded::{CharactersToTranscode, Opening, opening_of, transcode};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
@@ -219,29 +218,28 @@ impl<'o> EmbeddedContent<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let read = self
-            .object
-            .length()
-            .min(u64::try_from(DECLARATION_READ).unwrap_or(0));
-        let mut starts = vec![0u8; usize::try_from(read).unwrap_or(0)];
-        self.object.read_at(0, &mut starts)?;
-        let Some(declaration) = declaration_in(&starts) else {
-            return Ok(());
-        };
-        match declaration.characters {
-            DeclaredCharacters::InUtf7 | DeclaredCharacters::SwitchingAwayFromAscii => {}
-            DeclaredCharacters::InLatin1 if self.language == Language::Hangul => {}
-            DeclaredCharacters::InLatin1 | DeclaredCharacters::ReadInPlace { .. } => return Ok(()),
-            DeclaredCharacters::Unknown => {
+        let (characters, known_to_the_reference, starts_at) = match opening_of(&self.object)? {
+            Opening::ToTranscode {
+                characters,
+                known_to_the_reference,
+                starts_at,
+            } if characters != CharactersToTranscode::Latin1
+                || self.language == Language::Hangul =>
+            {
+                (characters, known_to_the_reference, starts_at)
+            }
+            Opening::ToTranscode { .. } | Opening::ReadInPlace => return Ok(()),
+            Opening::InUnknownCharacters => {
                 context.reached_silently(Limit::DamagedStructure);
                 return Ok(());
             }
-        }
+        };
         let mut production = context.produce()?;
         let transcoded = transcode(
             &self.object,
-            declaration.characters,
-            u64::try_from(declaration.ends_at).unwrap_or(0),
+            characters,
+            known_to_the_reference,
+            starts_at,
             production.as_mut(),
         )?;
         if transcoded.malformed {
@@ -251,7 +249,7 @@ impl<'o> EmbeddedContent<'o> {
         self.walk = Walk::of_a_transcoded_document(
             self.language,
             self.object.clone(),
-            transcoded.encoding,
+            transcoded,
             context.regenerated_reading(),
         );
         Ok(())
@@ -643,7 +641,7 @@ fn whole_reading<'o>(
             run.declared.encoding == DeclaredEncoding::Base64
                 || (run.declared.oddly && surveyed.whole.is_clean())
         }
-        Content::PerhapsBase64 => surveyed.whole.is_clean(),
+        Content::PerhapsBase64 => surveyed.whole.is_clean() && !surveyed.is_a_number_in_hexadecimal,
         Content::Picture if !is_a_document => surveyed.whole.is_clean(),
         Content::PictureOfNoSaidType => {
             surveyed.whole.is_clean()

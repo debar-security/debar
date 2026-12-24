@@ -85,12 +85,11 @@
       "have": [
         "ZIP, gzip, bzip2, xz, TAR, CPIO",
         "7z: stored, LZMA, LZMA2, PPMd, branch filters, BCJ2",
-        "CAB: stored, MSZIP, LZX",
+        "CAB: stored, MSZIP, LZX, Quantum",
         "RAR 1.3 to 7: every method decoded",
         "XAR: files stored or compressed with zlib or LZMA"
       ],
       "gaps": [
-        "CAB Quantum",
         "Other archive and compressed-file formats",
         "Disk images and file systems",
         "Installers",
@@ -278,13 +277,13 @@
       "doneWhen": "release-check passes, no open security issue, deep security review and full audit done.",
       "have": [
         "Release workflow with attestation",
-        "cargo xtask release-check"
+        "cargo xtask release-check",
+        "Every release archive built twice and the same, byte for byte",
+        "cargo-vet audit set, checked on every change"
       ],
       "gaps": [
         "Deep security review of every piece",
-        "Full audit incl. ring's C/assembly",
-        "cargo-vet audit set",
-        "Reproducible build check"
+        "Full audit incl. ring's C/assembly"
       ]
     },
     {

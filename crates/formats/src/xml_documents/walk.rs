@@ -15,6 +15,7 @@ use crate::xml::strict::{
 };
 use crate::xml::text::Asides;
 use crate::xml::tolerant::TolerantReader;
+use crate::xml::transcoded::Transcoded;
 use crate::xml_documents::Language;
 use crate::xml_documents::content::{
     Content, ContentOfAnAttribute, Declared, content_of, is_left_alone_by_the_reference,
@@ -156,11 +157,11 @@ impl<'o> Walk<'o> {
     pub fn of_a_transcoded_document(
         language: Language,
         object: Object<'o>,
-        encoding: Encoding,
+        transcoded: Transcoded,
         memory: &BoundedMemory,
     ) -> Self {
         let length = object.length();
-        let reader = StrictReader::after_the_declaration(object, encoding, numbers_of(language));
+        let reader = StrictReader::after_the_declaration(object, transcoded, numbers_of(language));
         Self::reading_with(reader, language, length, memory)
     }
 

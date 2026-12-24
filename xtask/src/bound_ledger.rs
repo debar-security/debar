@@ -1161,13 +1161,6 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/formats/src/xml/strict.rs",
-        name: "LONGEST_REFERENCE",
-        basis: Basis::Security {
-            risk: "a reference spelled with endless zeros would be read again at every text it stands in",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/xml/strict.rs",
         name: "LONGEST_SHORT_VALUE_AS_WRITTEN",
         basis: Basis::Security {
             risk: "a value of the file's own length would be read a second time to resolve the references in it",
@@ -1185,13 +1178,6 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "MOST_PREFIXES_IN_SCOPE",
         basis: Basis::Security {
             risk: "each element would be compared with every prefix a hostile file declares",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/xml/text.rs",
-        name: "LONGEST_REFERENCE",
-        basis: Basis::Security {
-            risk: "a reference spelled with endless zeros would be read again at every text it stands in",
         },
     },
     RecordedBound {

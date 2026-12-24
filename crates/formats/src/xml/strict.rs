@@ -5,7 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::xml::bytes::XmlBytes;
+use crate::xml::bytes::{HELD_AT_ONCE, XmlBytes};
 use crate::xml::characters::{
     Broken, Encoding, IN_A_COMMENT, IN_AN_INSTRUCTION, IN_CHARACTER_DATA, IN_TEXT, is_space,
     pass_characters,
@@ -14,10 +14,11 @@ use crate::xml::names::{Name, NameHash, ShortText, pass_a_name};
 use crate::xml::pushes::{
     SeenIn, aside_seen_in, push_of, reference_seen_in, tag_seen_in, text_seen_in,
 };
+use crate::xml::transcoded::Transcoded;
 
 const DEEPEST_ELEMENTS: usize = 257;
 const LONGEST_PIECE_OF_TEXT: u64 = 10_000_000;
-const LONGEST_REFERENCE: u64 = 64;
+const REFERENCE_LOOKED_FOR_IN: usize = 64;
 const UNITS_FOR_A_CONSTRUCT: u64 = 16;
 const UNITS_FOR_A_STOP: u64 = 5;
 const UNITS_FOR_A_REFERENCE: u64 = 6;
@@ -54,8 +55,18 @@ pub struct Attribute {
 pub type ShortValue = ShortText<24>;
 
 pub const LONGEST_SHORT_VALUE_AS_WRITTEN: usize = 512;
+const BYTES_OF_A_SHORT_VALUE_READ_FOR_A_UNIT: usize = 12;
 
 impl ShortValue {
+    pub fn units_for(written: &[u8]) -> u64 {
+        u64::try_from(
+            written
+                .len()
+                .div_ceil(BYTES_OF_A_SHORT_VALUE_READ_FOR_A_UNIT),
+        )
+        .unwrap_or(u64::MAX)
+    }
+
     pub fn as_written(written: &[u8], numbers: NumbersOfReferences) -> Self {
         let mut short = Self::EMPTY;
         let mut rest = written;
@@ -142,12 +153,13 @@ pub struct StrictReader<'o> {
 impl<'o> StrictReader<'o> {
     pub fn after_the_declaration(
         object: Object<'o>,
-        encoding: Encoding,
+        transcoded: Transcoded,
         numbers: NumbersOfReferences,
     ) -> Self {
         Self {
             started: true,
-            encoding,
+            encoding: transcoded.encoding,
+            is_read_by_the_reference: transcoded.known_to_the_reference,
             ..Self::new(object, numbers)
         }
     }
@@ -410,10 +422,7 @@ impl<'o> StrictReader<'o> {
 
     fn pass_a_reference(&mut self) -> Result<(), Broken> {
         self.bytes.charge(UNITS_FOR_A_REFERENCE)?;
-        let ahead = self
-            .bytes
-            .at_least(usize::try_from(LONGEST_REFERENCE).unwrap_or(0))?;
-        let read = Reference::at_the_start_of(ahead, self.numbers);
+        let read = Reference::next_in(&mut self.bytes, self.numbers)?;
         let length = match read {
             Some(reference) => reference.length,
             None if (self.entities != Entities::NoneDeclared) => {
@@ -435,6 +444,24 @@ pub struct Reference {
 }
 
 impl Reference {
+    pub fn next_in(
+        bytes: &mut XmlBytes<'_>,
+        numbers: NumbersOfReferences,
+    ) -> Result<Option<Self>, InputError> {
+        let mut wanted = REFERENCE_LOOKED_FOR_IN;
+        loop {
+            let ahead = bytes.at_least(wanted)?;
+            if ahead.len() < wanted || !is_a_number_going_on(ahead) {
+                return Ok(Self::at_the_start_of(ahead, numbers));
+            }
+            let held = ahead.len();
+            wanted = held.saturating_add(REFERENCE_LOOKED_FOR_IN);
+            if held >= HELD_AT_ONCE {
+                return Ok(None);
+            }
+        }
+    }
+
     pub fn at_the_start_of(text: &[u8], numbers: NumbersOfReferences) -> Option<Self> {
         let after = text.strip_prefix(b"&")?;
         if let Some(number) = after.strip_prefix(b"#") {
@@ -485,5 +512,15 @@ impl Reference {
                 .saturating_add(length)
                 .saturating_add(usize::from(ended)),
         })
+    }
+}
+
+fn is_a_number_going_on(reference: &[u8]) -> bool {
+    let Some(number) = reference.strip_prefix(b"&#") else {
+        return false;
+    };
+    match number.strip_prefix(b"x") {
+        Some(digits) => digits.iter().all(u8::is_ascii_hexdigit),
+        None => number.iter().all(u8::is_ascii_digit),
     }
 }

@@ -13,6 +13,7 @@ use crate::xml::pushes::{SeenIn, push_of};
 use crate::xml::strict::{Attribute, Event, Fault, NumbersOfReferences, ShortValue, StrictReader};
 use crate::xml::text::{Markup, TextOfAnElement};
 use crate::xml::tolerant::TolerantReader;
+use crate::xml::transcoded::Transcoded;
 
 const UNITS_FOR_A_NODE: u64 = 4;
 const BYTES_OF_A_NUMBER_READ_FOR_A_UNIT: u64 = 4;
@@ -79,12 +80,19 @@ pub struct TableOfContents<'o> {
 }
 
 impl<'o> TableOfContents<'o> {
-    pub fn new(object: Object<'o>, is_read_by_the_reference: bool) -> Self {
+    pub fn new(
+        object: Object<'o>,
+        transcoded: Option<Transcoded>,
+        is_read_by_the_reference: bool,
+    ) -> Self {
+        let numbers = NumbersOfReferences::EndInASemicolon;
         Self {
-            reader: Reader::Strict(StrictReader::new(
-                object.clone(),
-                NumbersOfReferences::EndInASemicolon,
-            )),
+            reader: Reader::Strict(match transcoded {
+                Some(transcoded) => {
+                    StrictReader::after_the_declaration(object.clone(), transcoded, numbers)
+                }
+                None => StrictReader::new(object.clone(), numbers),
+            }),
             object,
             position: 0,
             reference: is_read_by_the_reference.then(AsTheReferenceReads::new),
