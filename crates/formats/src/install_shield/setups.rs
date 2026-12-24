@@ -16,7 +16,7 @@ pub enum SetupForm {
     Records,
 }
 
-pub fn form_marked_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
+fn form_marked_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
     let mark_bytes = u64::try_from(PACKAGE_MARK.len()).unwrap_or(u64::MAX);
     let start = read_within(object, at, mark_bytes)?.unwrap_or_default();
     Ok(if start == SETUP_STREAM_MARK {
@@ -58,9 +58,9 @@ pub fn setup_starting_at(object: &Object<'_>, at: u64) -> Result<Option<SetupFor
         one_was_seen |= is_a_file;
     }
     let after_them = what_follows(records.next_at(), object.length());
-    let ends_like_a_setup = after_them.offset > at
-        && (one_was_seen && nothing_but_padding_and_certificates(object, after_them)?
-            || form_marked_at(object, after_them.offset)?.is_some());
+    let ends_like_a_setup = one_was_seen
+        && nothing_but_padding_and_certificates(object, after_them)?
+        || form_marked_at(object, after_them.offset)?.is_some();
     Ok(ends_like_a_setup.then_some(SetupForm::Records))
 }
 

@@ -19,8 +19,7 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, form_marked_at, setup_read_by_the_format, setup_starting_at,
-    what_a_setup_is_followed_by,
+    FollowedBy, SetupForm, setup_read_by_the_format, setup_starting_at, what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -495,20 +494,22 @@ impl<'o> Carried<'o> {
         places: &mut BTreeSet<u64>,
     ) -> Result<(), InputError> {
         places.remove(&starts_at);
+        let mut leading_to = Vec::with_capacity(places.len());
+        for place in places.iter() {
+            let mut from_there = Records::starting_at(self.object.clone(), *place, last_record);
+            if let Some(record) = from_there.next()? {
+                leading_to.push((*place, record.data));
+            }
+        }
         let mut records = Records::starting_at(self.object.clone(), starts_at, last_record);
         let mut strings_start_at = starts_at;
-        while places.last().is_some_and(|last| *last > strings_start_at)
+        while !places.is_empty()
             && let Some(record) = records.next()?
         {
-            let in_the_strings: Vec<u64> = places
-                .range(strings_start_at..record.data.offset)
-                .copied()
-                .collect();
-            for place in in_the_strings {
-                if form_marked_at(&self.object, place)?.is_none() {
-                    places.remove(&place);
-                }
-            }
+            places.retain(|place| {
+                !(strings_start_at..record.data.offset).contains(place)
+                    && !leading_to.contains(&(*place, record.data))
+            });
             strings_start_at = records.next_at();
             places.remove(&strings_start_at);
         }

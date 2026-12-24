@@ -452,6 +452,28 @@ fn the_files_that_follow_an_installshield_program_are_each_scanned_as_one_object
     setups_beside_certificate_tables(&scanner, REQUIREMENT);
     certificates_of_every_length_between_setups(&scanner, REQUIREMENT);
     setups_after_a_package_whose_last_file_is_empty(&scanner, REQUIREMENT);
+    a_certificate_that_reads_like_one_more_file(&scanner, REQUIREMENT);
+}
+
+fn a_certificate_that_reads_like_one_more_file(scanner: &Scanner, requirement: &str) {
+    const LENGTH_OF_ITS_DATA_AT: usize = 260 + 8;
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let mut certificate = certificates();
+    certificate.resize(512, 0);
+    certificate[..4].copy_from_slice(&512u32.to_le_bytes());
+    certificate[10..12].copy_from_slice(&500u16.to_be_bytes());
+    certificate[LENGTH_OF_ITS_DATA_AT] = 100;
+    for (form, write) in &FORMS[..2] {
+        for (after, write_after) in FORMS {
+            let installer = behind_a_program(
+                &[write(&first), certificate.clone(), write_after(&second)].concat(),
+            );
+            let case = format!("{requirement}: {form}, a certificate like a file, {after}");
+            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.scans_each_of(&installer, &[&first, &second], &case);
+        }
+    }
 }
 
 fn certificates_of_every_length_between_setups(scanner: &Scanner, requirement: &str) {
@@ -694,7 +716,7 @@ fn two_files(first: &[u8], second: &[u8]) -> [CabinetFile; 2] {
 }
 
 fn behind_a_program_as_records(set: &CabinetSet) -> Vec<u8> {
-    behind_a_program(&records(&set.named()))
+    behind_a_program(&[records(&set.named()), vec![0]].concat())
 }
 
 fn cabinets_of_every_known_version(scanner: &Scanner, requirement: &str) {
@@ -914,6 +936,23 @@ fn hidden_right_behind_a_volume_header(scanner: &Scanner, requirement: &str, edi
         scanner.names(&holder, "damaged-structure", &case);
         scanner.scans_each_of(&holder, &[&first, &member], &case);
     }
+    let files = [
+        listed,
+        CabinetFile::holding("b.dll", &long_member, Packed::InChunks),
+    ];
+    let mut set = CabinetSet::with_data_at(100, edition, &files, 300);
+    set.header[COUNT_AT] = 1;
+    set.volumes = set
+        .volumes
+        .into_iter()
+        .map(|volume| with_data_starting_at(volume, 512))
+        .collect();
+    let case = format!("{requirement}: {edition:?}: unlisted where only its pieces are stated");
+    scanner.names(
+        &behind_a_program_as_records(&set),
+        "damaged-structure",
+        &case,
+    );
 }
 
 fn files_linked_to_the_same_data(scanner: &Scanner, requirement: &str, edition: Edition) {
@@ -1060,10 +1099,19 @@ fn program_of(sections: Vec<WindowsSection>, length: usize) -> Vec<u8> {
     .bytes()
 }
 
-fn claiming_certificates(mut installer: Vec<u8>, from: usize) -> Vec<u8> {
+fn where_its_certificate_table_is_stated(program: &[u8]) -> usize {
+    let is_of_64_bits = program[0x80 + 24..0x80 + 26] == 0x20bu16.to_le_bytes();
+    CERTIFICATE_TABLE_AT + if is_of_64_bits { 16 } else { 0 }
+}
+
+fn claiming_certificates(installer: Vec<u8>, from: usize) -> Vec<u8> {
+    claiming_certificates_at(CERTIFICATE_TABLE_AT, installer, from)
+}
+
+fn claiming_certificates_at(table_at: usize, mut installer: Vec<u8>, from: usize) -> Vec<u8> {
     let bytes = installer.len() - from;
     for (at, field) in [(0, from), (4, bytes)] {
-        installer[CERTIFICATE_TABLE_AT + at..][..4]
+        installer[table_at + at..][..4]
             .copy_from_slice(&u32::try_from(field).unwrap().to_le_bytes());
     }
     installer
@@ -1205,6 +1253,7 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     );
     after_certificates_longer_than_the_table_says(&scanner, REQUIREMENT);
     every_place_that_holds_a_setup(&scanner, REQUIREMENT);
+    places_within_records_already_read(&scanner, REQUIREMENT);
     records_only_debar_looks_for(&scanner, REQUIREMENT);
 }
 
@@ -1247,7 +1296,7 @@ fn every_place_that_holds_a_setup(scanner: &Scanner, requirement: &str) {
                 [MEMBER],
                 "{case}"
             );
-            scanner.scans_each_of(&installer, &[&second], &case);
+            scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
     let setup = setup_stream(&[("a.msi", &second)]);
@@ -1275,6 +1324,51 @@ fn every_place_that_holds_a_setup(scanner: &Scanner, requirement: &str) {
     let case = format!("{requirement}: after a certificate its content does not fill");
     scanner.finds_the_member_and_names_nothing(&installer, &case);
     scanner.scans_each_of(&installer, &[&second], &case);
+}
+
+fn places_within_records_already_read(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let files = two_files(&first, &second);
+    let set = CabinetSet::of(Edition::FilesInRecords, &files, 1_000);
+    let mut named = set.named();
+    let carried = [records(&named), vec![0]].concat();
+    let fourth_record_at = records(&named[..3]).len();
+    named.truncate(2);
+    let second_record_at = records(&named[..1]).len();
+    let third_record_at = records(&named).len();
+    for program in [program_with_resources(&[]), program_of_64_bits()] {
+        for place in [
+            second_record_at,
+            second_record_at + 5,
+            third_record_at,
+            third_record_at + 5,
+            fourth_record_at - 20,
+        ] {
+            let claimed_from = program.len() + place;
+            let table_at = where_its_certificate_table_is_stated(&program);
+            let installer = [program.as_slice(), &carried].concat();
+            let installer = claiming_certificates_at(table_at, installer, claimed_from);
+            let case = format!("{requirement}: certificates claimed at {place} of a set");
+            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.scans_each_of(&installer, &[&first, &second], &case);
+        }
+    }
+
+    let pathless = [
+        record_at("a.exe", "", &first),
+        record_at("b.exe", "", &second),
+    ]
+    .concat();
+    let package = encoded_package(&[EncodedFile::holding("b.exe", &second)]);
+    for (case, carried) in [("records without a path", pathless), ("a package", package)] {
+        let below = scanner.hashes_below(&behind_a_program(&carried), &[UNPROVED]);
+        let times = below
+            .iter()
+            .filter(|hash| **hash == sha256(&second))
+            .count();
+        assert_eq!(times, 1, "{requirement}: {case}: {below:?}");
+    }
 }
 
 fn records_only_debar_looks_for(scanner: &Scanner, requirement: &str) {
@@ -1320,6 +1414,20 @@ fn records_only_debar_looks_for(scanner: &Scanner, requirement: &str) {
         let case = format!("{requirement}: records: a path of {} bytes", path.len());
         scanner.names(&behind(&carried), "damaged-structure", &case);
         scanner.scans_each_of(&behind(&carried), &[&first, &second], &case);
+    }
+    let two_without_a_path = [
+        record_at("a.exe", "", &first),
+        record_at("b.exe", "", &second),
+        first[..100].to_vec(),
+    ]
+    .concat();
+    let case = format!("{requirement}: records: two without a path, then other bytes");
+    scanner.names(&behind(&two_without_a_path), "damaged-structure", &case);
+    scanner.scans_each_of(&behind(&two_without_a_path), &[&first, &second], &case);
+    for path in ["", "Disk1"] {
+        let no_name = record_at("a\u{1}.exe", path, &first);
+        let case = format!("{requirement}: bytes that only read like a record, path {path:?}");
+        scanner.finds_nothing_to_name(&behind(&no_name), &case);
     }
     let carried = [
         record("none.txt", b""),
