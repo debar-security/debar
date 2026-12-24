@@ -947,6 +947,77 @@ pub fn jpeg_of_restarted_scans(scans: usize, restarts_in_a_scan: usize) -> Vec<u
     out
 }
 
+#[derive(Clone, Copy)]
+pub enum MadeUpSymbols {
+    InFirstScans,
+    InRefiningScans,
+    InScansOfTheWholePictureDecoder,
+    AroundRestarts,
+}
+
+pub fn jpeg_of_scans_making_up_symbols(scans: usize, symbols: MadeUpSymbols) -> Vec<u8> {
+    const SIDE: u16 = 512;
+    const BLOCKS: usize = 64 * 64;
+    const BLOCKS_BETWEEN_RESTARTS: u16 = 3;
+    const A_VALUE_OF_ONE_BIT: u8 = 0x01;
+    const END_OF_BLOCK: u8 = 0x00;
+    const BYTES_WITHOUT_A_SYMBOL_LEFT: usize = 4;
+    let mut out = vec![0xff, SOI];
+    let mut flat_table = vec![0];
+    flat_table.extend([1_u8; 64]);
+    segment(&mut out, DQT, &flat_table);
+    let mut frame = vec![8];
+    frame.extend_from_slice(&SIDE.to_be_bytes());
+    frame.extend_from_slice(&SIDE.to_be_bytes());
+    frame.extend_from_slice(&[1, 1, 0x11, 0]);
+    segment(&mut out, SOF_PROGRESSIVE, &frame);
+    for (class_and_place, only_symbol) in [
+        (0x00_u8, END_OF_BLOCK),
+        (0x10, A_VALUE_OF_ONE_BIT),
+        (0x11, END_OF_BLOCK),
+    ] {
+        let mut table = vec![class_and_place, 1];
+        table.extend([0_u8; 15]);
+        table.push(only_symbol);
+        segment(&mut out, DHT, &table);
+    }
+    let around_restarts = matches!(symbols, MadeUpSymbols::AroundRestarts);
+    if around_restarts {
+        segment(&mut out, DRI, &BLOCKS_BETWEEN_RESTARTS.to_be_bytes());
+    }
+    let mut coded = |header: [u8; 6], bytes_of_a_block: usize| {
+        segment(&mut out, SOS, &header);
+        if around_restarts {
+            let intervals = BLOCKS.div_ceil(usize::from(BLOCKS_BETWEEN_RESTARTS));
+            for interval in 0..intervals {
+                out.extend(vec![
+                    0;
+                    bytes_of_a_block * usize::from(BLOCKS_BETWEEN_RESTARTS)
+                ]);
+                if interval + 1 < intervals {
+                    out.extend([0xff, 0xd0 + (interval % 8) as u8]);
+                }
+            }
+        } else {
+            out.extend([0; BYTES_WITHOUT_A_SYMBOL_LEFT]);
+        }
+        if matches!(symbols, MadeUpSymbols::InScansOfTheWholePictureDecoder) {
+            segment(&mut out, DQT, &flat_table);
+        }
+    };
+    coded([1, 1, 0x00, 0, 0, 0], 1);
+    let refining = matches!(symbols, MadeUpSymbols::InRefiningScans);
+    for scan in 1..scans {
+        if refining && scan > 1 {
+            coded([1, 1, 0x01, 1, 63, 0x10], 8);
+        } else {
+            coded([1, 1, 0x00, 1, 63, u8::from(refining)], 16);
+        }
+    }
+    out.extend_from_slice(&[0xff, EOI]);
+    out
+}
+
 pub fn with_a_progressive_mark_only_the_header_walk_reads(jpeg: &[u8]) -> Vec<u8> {
     let short_application_segment = [0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xff, 0xc2];
     [&jpeg[..2], &short_application_segment[..], &jpeg[2..]].concat()

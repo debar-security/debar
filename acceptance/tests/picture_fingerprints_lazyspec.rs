@@ -33,11 +33,11 @@ use bmps::{
     bmp_of_runs_past_a_full_row, tall_bmp,
 };
 use jpegs::{
-    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, SegmentsPlace, colour, grey,
-    jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures, jpeg_of_empty_scans,
-    jpeg_of_progressive_scans, jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
-    repeated_to, segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads,
-    with_segments,
+    Expected, JPEG_REFERENCE, MadeUpSymbols, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, SegmentsPlace,
+    colour, grey, jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures,
+    jpeg_of_empty_scans, jpeg_of_progressive_scans, jpeg_of_restarted_scans,
+    jpeg_of_scans_making_up_symbols, jpeg_restarting_after_every_block, repeated_to,
+    segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
@@ -1062,6 +1062,22 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
         (
             "jpeg of restarted scans behind a progressive mark the decoder skips",
             with_a_progressive_mark_only_the_header_walk_reads(&jpeg_of_restarted_scans(1_000, 1)),
+        ),
+        (
+            "jpeg of progressive scans without coded bytes",
+            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InFirstScans),
+        ),
+        (
+            "jpeg of refining scans without coded bytes",
+            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InRefiningScans),
+        ),
+        (
+            "jpeg of progressive scans without coded bytes, left to the whole-picture decoder",
+            jpeg_of_scans_making_up_symbols(98, MadeUpSymbols::InScansOfTheWholePictureDecoder),
+        ),
+        (
+            "jpeg of progressive scans restarting after every three blocks",
+            jpeg_of_scans_making_up_symbols(12, MadeUpSymbols::AroundRestarts),
         ),
         ("study bmp", bmps[STUDY_BMP].clone()),
         (
