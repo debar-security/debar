@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T10:12:05Z",
+ "generatedAt": "2026-12-24T23:02:01Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -108,7 +108,7 @@
       "title": "Open TNEF files (winmail.dat) and scan everything they hold",
       "url": "https://github.com/debar-security/debar/pull/946",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -230,7 +230,7 @@
       "title": "Scan the streams of HWP 5 documents inflated",
       "url": "https://github.com/debar-security/debar/pull/943",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "stale",
@@ -331,9 +331,9 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 7,
     "closed14d": 1,
-    "active": 3,
+    "active": 2,
     "waiting": 1
    },
    "measurement": null,
@@ -385,11 +385,19 @@
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "fix/826-attachments-after-a-name-holding-stream",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 843,
+      "title": "Scan PDF streams the reference reads from the wrong place",
+      "url": "https://github.com/debar-security/debar/pull/843",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "fail",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 842,
@@ -417,18 +425,6 @@
    ],
    "pullRequests": [
     {
-     "number": 843,
-     "title": "Scan PDF streams the reference reads from the wrong place",
-     "url": "https://github.com/debar-security/debar/pull/843",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "fail",
-      "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
      "number": 867,
      "title": "Scan the page text and objects held in PDF streams the reference misreads",
      "url": "https://github.com/debar-security/debar/pull/867",
@@ -452,6 +448,7 @@
     "ZIP, gzip, bzip2, xz, TAR, CPIO",
     "7z: stored, LZMA, LZMA2, PPMd, branch filters, BCJ2",
     "CAB: stored, MSZIP, LZX, Quantum",
+    "Files packed by COMPRESS.EXE (SZDD)",
     "RAR 1.3 to 7: every method decoded"
    ],
    "gaps": [
@@ -463,10 +460,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 28,
-    "closed14d": 1,
+    "open": 27,
+    "closed14d": 2,
     "active": 10,
-    "waiting": 5
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -553,7 +550,7 @@
       "title": "Scan the files inside ARJ archives",
       "url": "https://github.com/debar-security/debar/pull/918",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pass",
@@ -677,27 +674,6 @@
      "pr": null
     },
     {
-     "number": 895,
-     "title": "The file packed in a COMPRESS.EXE (SZDD) file is not scanned",
-     "url": "https://github.com/debar-security/debar/issues/895",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 910,
-      "title": "Unpack files packed by COMPRESS.EXE (SZDD) and scan what they hold",
-      "url": "https://github.com/debar-security/debar/pull/910",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 897,
      "title": "Scan what an Apple disk image (DMG) holds",
      "url": "https://github.com/debar-security/debar/issues/897",
@@ -710,7 +686,7 @@
       "title": "Open Apple disk images",
       "url": "https://github.com/debar-security/debar/pull/906",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pass",
@@ -731,7 +707,7 @@
       "title": "Open HFS+ volumes in disk images",
       "url": "https://github.com/debar-security/debar/pull/926",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -752,7 +728,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -837,6 +813,16 @@
      "url": "https://github.com/debar-security/debar/issues/882",
      "state": "closed",
      "closedAt": "2026-12-23T23:53:04Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 895,
+     "title": "The file packed in a COMPRESS.EXE (SZDD) file is not scanned",
+     "url": "https://github.com/debar-security/debar/issues/895",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:01:01Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1083,7 +1069,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1225,10 +1211,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 19,
-    "closed14d": 3,
+    "open": 18,
+    "closed14d": 4,
     "active": 1,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1353,27 +1339,6 @@
      "pr": null
     },
     {
-     "number": 791,
-     "title": "Some switches in a database's .cfg file have no effect",
-     "url": "https://github.com/debar-security/debar/issues/791",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 853,
-      "title": "Follow every switch of a .cfg database file, and name what each leaves out",
-      "url": "https://github.com/debar-security/debar/pull/853",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 830,
      "title": "A signature program can be told too small a count when one alternative reaches far ahead",
      "url": "https://github.com/debar-security/debar/issues/830",
@@ -1437,6 +1402,16 @@
      "pr": null
     },
     {
+     "number": 791,
+     "title": "Some switches in a database's .cfg file have no effect",
+     "url": "https://github.com/debar-security/debar/issues/791",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:01:00Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 810,
      "title": "Some rules that keep results independent of feeding have no test",
      "url": "https://github.com/debar-security/debar/issues/810",
@@ -1488,10 +1463,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 38,
-    "closed14d": 14,
+    "open": 34,
+    "closed14d": 18,
     "active": 11,
-    "waiting": 10
+    "waiting": 6
    },
    "measurement": null,
    "issues": [
@@ -1588,7 +1563,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1609,32 +1584,11 @@
       "title": "Match text and web pages of any size limits.file-size admits through every view",
       "url": "https://github.com/debar-security/debar/pull/800",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pass",
        "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 788,
-     "title": "Damage in compressed data can go unnamed where zlib would refuse it",
-     "url": "https://github.com/debar-security/debar/issues/788",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 804,
-      "title": "Stop inflating where zlib would, and name the damage in a PDF",
-      "url": "https://github.com/debar-security/debar/pull/804",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass-merges",
-       "harness": "stale"
       }
      }
     },
@@ -1651,7 +1605,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1672,7 +1626,7 @@
       "title": "Name each kind Debar does not open in the forms real programs write",
       "url": "https://github.com/debar-security/debar/pull/862",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1732,48 +1686,6 @@
      }
     },
     {
-     "number": 822,
-     "title": "Signature programs attached to Windows executables cannot run because their hook points are not built",
-     "url": "https://github.com/debar-security/debar/issues/822",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 854,
-      "title": "Run the signature programs attached to Windows executables",
-      "url": "https://github.com/debar-security/debar/pull/854",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 824,
-     "title": "Macros written in some languages are not scanned, and the result does not say so",
-     "url": "https://github.com/debar-security/debar/issues/824",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 850,
-      "title": "Convert a VBA project's text from any code page it names",
-      "url": "https://github.com/debar-security/debar/pull/850",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 851,
      "title": "A 7z archive can lose content without the result saying so",
      "url": "https://github.com/debar-security/debar/issues/851",
@@ -1786,7 +1698,7 @@
       "title": "Name what a 7z archive holds and no scanned file was read from",
       "url": "https://github.com/debar-security/debar/pull/886",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1803,27 +1715,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 858,
-     "title": "A VBA module whose source cannot be read is not always named",
-     "url": "https://github.com/debar-security/debar/issues/858",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 850,
-      "title": "Convert a VBA project's text from any code page it names",
-      "url": "https://github.com/debar-security/debar/pull/850",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 859,
@@ -1953,7 +1844,7 @@
       "title": "Do not call an OLE2 document incomplete for its own tables",
       "url": "https://github.com/debar-security/debar/pull/951",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1974,7 +1865,7 @@
       "title": "Name what a 7z archive holds and no scanned file was read from",
       "url": "https://github.com/debar-security/debar/pull/886",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -2073,6 +1964,16 @@
      "pr": null
     },
     {
+     "number": 788,
+     "title": "Damage in compressed data can go unnamed where zlib would refuse it",
+     "url": "https://github.com/debar-security/debar/issues/788",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:00:58Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 789,
      "title": "A real UDF disk image is reported clean",
      "url": "https://github.com/debar-security/debar/issues/789",
@@ -2118,6 +2019,36 @@
      "url": "https://github.com/debar-security/debar/issues/819",
      "state": "closed",
      "closedAt": "2026-12-23T12:42:21Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 822,
+     "title": "Signature programs attached to Windows executables cannot run because their hook points are not built",
+     "url": "https://github.com/debar-security/debar/issues/822",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:01:00Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 824,
+     "title": "Macros written in some languages are not scanned, and the result does not say so",
+     "url": "https://github.com/debar-security/debar/issues/824",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:00:59Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 858,
+     "title": "A VBA module whose source cannot be read is not always named",
+     "url": "https://github.com/debar-security/debar/issues/858",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:00:59Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -2608,7 +2539,7 @@
       "title": "Charge what decoding a cabinet or a RAR archive costs, whether its bytes are kept or not",
       "url": "https://github.com/debar-security/debar/pull/920",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -3128,7 +3059,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -3318,10 +3249,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "9bd14127ee405e99314553aca4b097ebe1e80b47",
-     "committedAt": "2026-12-23T21:29:39Z",
+     "sha": "bbc6a344030a62acc90606e5c30c056a8e3303b0",
+     "committedAt": "2026-12-23T23:53:55Z",
      "commitsBehindMain": 1,
-     "mainHead": "12a7cf99709562f20e67a7091e3e02ae8fa251da"
+     "mainHead": "435e7bc7f0c55e3a8c7ac38cc5cca0e6f21246c3"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3409,7 +3340,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3836,10 +3767,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 16,
-    "closed14d": 4,
+    "open": 13,
+    "closed14d": 6,
     "active": 0,
-    "waiting": 4
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -3964,48 +3895,6 @@
      "pr": null
     },
     {
-     "number": 878,
-     "title": "Long CI jobs run once for each pull request that is ready to merge, not once for each push",
-     "url": "https://github.com/debar-security/debar/issues/878",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 883,
-      "title": "Run CI's long jobs once a pull request is ready, and everything it runs in one command",
-      "url": "https://github.com/debar-security/debar/pull/883",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
-    },
-    {
-     "number": 950,
-     "title": "A refused request to GitHub turns the workflows check red on every branch",
-     "url": "https://github.com/debar-security/debar/issues/950",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 960,
-      "title": "Bundle 2: Deflate read as zlib reads it, VBA in every code page, programs on executables, SZDD, database switches, CI on ready pull requests",
-      "url": "https://github.com/debar-security/debar/pull/960",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pass"
-      }
-     }
-    },
-    {
      "number": 535,
      "title": "The swap-cost budget test's result depends on the wording of the repository's documents",
      "url": "https://github.com/debar-security/debar/issues/535",
@@ -4044,6 +3933,26 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 878,
+     "title": "Long CI jobs run once for each pull request that is ready to merge, not once for each push",
+     "url": "https://github.com/debar-security/debar/issues/878",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:01:00Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 950,
+     "title": "A refused request to GitHub turns the workflows check red on every branch",
+     "url": "https://github.com/debar-security/debar/issues/950",
+     "state": "closed",
+     "closedAt": "2026-12-24T23:01:00Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -4056,18 +3965,6 @@
      "gates": {
       "ci": "pass",
       "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 953,
-     "title": "Keep a refused request to GitHub from turning the workflows check red",
-     "url": "https://github.com/debar-security/debar/pull/953",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "fail",
-      "review": "pass",
       "harness": "none"
      }
     }
