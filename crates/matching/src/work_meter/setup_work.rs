@@ -7,7 +7,6 @@ const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_QUANTUM_BLOCK: u64 = 150;
 const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
-const INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL: u64 = 400;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
@@ -61,7 +60,6 @@ pub enum SetupWork {
     LzxBlock,
     QuantumBlock,
     BytePassedOverAfterAQuantumFrame,
-    QuantumSymbol,
     QuantumModelShrunk {
         symbols: usize,
         sorted: bool,
@@ -155,7 +153,6 @@ impl SetupWork {
             Self::BytePassedOverAfterAQuantumFrame => {
                 INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME
             }
-            Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
                 instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
