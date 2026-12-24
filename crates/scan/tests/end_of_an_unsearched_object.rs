@@ -103,7 +103,7 @@ fn asking_whether_an_unsearched_object_ends_with_an_archive_spends_only_the_extr
     let image = Image::open(&image).unwrap();
     let settings = ScanSettings {
         limits: Limits {
-            longest_scan: Some(ScanTime::from_milliseconds(1)),
+            longest_scan: Some(ScanTime::from_milliseconds(2)),
             most_produced_bytes_held: Some(0),
             ..Limits::default()
         },

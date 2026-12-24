@@ -10,17 +10,16 @@ const BYTES_READ_AT_ONCE: usize = 2048;
 const UNITS_FOR_A_BYTE: u64 = 4;
 const BYTES_SHOWING_THE_ENCODING: usize = 4;
 pub const NOT_ASCII: u8 = 0x80;
-const LAST_BYTE_OF_THE_LAST_CHARACTER: u8 = 0xbd;
 const FIRST_OF_A_LIST_IN_EBCDIC: [u8; 4] = [0x4c, 0x6f, 0xa7, 0x94];
-const NAMES_OF_EBCDIC: [&[u8]; 8] = [
-    b"CP037",
-    b"CP273",
-    b"CP500",
-    b"EBCDIC-US",
-    b"IBM037",
-    b"IBM1047",
-    b"IBM424",
-    b"IBM500",
+const NAMES_OF_EBCDIC: [(&[u8], CodePage); 8] = [
+    (b"CP037", CodePage::UnitedStatesWithLatin),
+    (b"CP273", CodePage::Germany),
+    (b"CP500", CodePage::International),
+    (b"EBCDIC-US", CodePage::UnitedStates),
+    (b"IBM037", CodePage::UnitedStatesWithLatin),
+    (b"IBM1047", CodePage::OpenSystems),
+    (b"IBM424", CodePage::Hebrew),
+    (b"IBM500", CodePage::International),
 ];
 const EBCDIC_SIGNS: [(u8, u8); 33] = [
     (0x40, b' '),
@@ -59,22 +58,112 @@ const EBCDIC_SIGNS: [(u8, u8); 33] = [
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CodePage {
+    UnitedStates,
+    UnitedStatesWithLatin,
+    Germany,
+    International,
+    OpenSystems,
+    Hebrew,
+}
+
+impl CodePage {
+    fn called(name: &[u8]) -> Option<Self> {
+        NAMES_OF_EBCDIC
+            .iter()
+            .find(|(known, _)| *known == name)
+            .map(|(_, page)| *page)
+    }
+
+    pub fn ascii_of(self, byte: u8) -> Option<u8> {
+        let shared = ascii_of_ebcdic(byte);
+        match self {
+            Self::UnitedStates => match byte {
+                0x4a | 0x5f | 0x6a | 0xff => Some(NOT_ASCII),
+                0xb0 | 0xba | 0xbb => None,
+                0x40.. if shared == NOT_ASCII => None,
+                _ => Some(shared),
+            },
+            Self::UnitedStatesWithLatin => Some(shared),
+            Self::Germany => Some(match byte {
+                0x43 => b'{',
+                0x4f => b'!',
+                0x59 => b'~',
+                0x5f => b'^',
+                0x63 => b'[',
+                0xb5 => b'@',
+                0xbb => b'|',
+                0xdc => b'}',
+                0xec => b'\\',
+                0xfc => b']',
+                0x5a | 0x7c | 0xa1 | 0xb0 | 0xba | 0xc0 | 0xd0 | 0xe0 => NOT_ASCII,
+                _ => shared,
+            }),
+            Self::International => Some(match byte {
+                0x4a => b'[',
+                0x4f => b'!',
+                0x5a => b']',
+                0x5f => b'^',
+                0xbb => b'|',
+                0xb0 | 0xba => NOT_ASCII,
+                _ => shared,
+            }),
+            Self::OpenSystems => Some(match byte {
+                0x5f => b'^',
+                0xad => b'[',
+                0xbd => b']',
+                0xb0 | 0xba | 0xbb => NOT_ASCII,
+                _ => shared,
+            }),
+            Self::Hebrew => match byte {
+                0x70
+                | 0x72
+                | 0x73
+                | 0x75..=0x77
+                | 0x80
+                | 0x8c..=0x8f
+                | 0x9a..=0x9c
+                | 0x9e
+                | 0xaa..=0xae
+                | 0xcb..=0xcf
+                | 0xdb..=0xdf
+                | 0xeb..=0xef
+                | 0xfb..=0xfe => None,
+                _ => Some(shared),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Encoding {
     Utf8,
     OneByteACharacter,
     Utf16LittleEndian,
     Utf16BigEndian,
     FourBytesBigEndian,
-    Ebcdic,
+    Ebcdic(CodePage),
 }
 
 impl Encoding {
     const fn bytes_in_a_unit(self) -> usize {
         match self {
-            Self::Utf8 | Self::OneByteACharacter | Self::Ebcdic => 1,
+            Self::Utf8 | Self::OneByteACharacter | Self::Ebcdic(_) => 1,
             Self::Utf16LittleEndian | Self::Utf16BigEndian => 2,
             Self::FourBytesBigEndian => 4,
         }
+    }
+
+    pub fn called(name: &[u8]) -> Option<Self> {
+        [
+            Self::OneByteACharacter,
+            Self::Utf16LittleEndian,
+            Self::Utf16BigEndian,
+            Self::FourBytesBigEndian,
+        ]
+        .into_iter()
+        .find(|encoding| encoding.may_be_called(name))
+        .or_else(|| CodePage::called(name).map(Self::Ebcdic))
     }
 
     fn may_be_called(self, name: &[u8]) -> bool {
@@ -91,7 +180,7 @@ impl Encoding {
             Self::FourBytesBigEndian => {
                 is_called_utf16 || matches!(name, b"UCS-4" | b"UCS-4BE" | b"UTF-32BE" | b"UTF32BE")
             }
-            Self::Ebcdic => is_called_utf16 || NAMES_OF_EBCDIC.contains(&name),
+            Self::Ebcdic(_) => is_called_utf16 || CodePage::called(name).is_some(),
         }
     }
 }
@@ -99,8 +188,6 @@ impl Encoding {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Character {
     pub ascii: u8,
-    pub at: u64,
-    pub is_allowed: bool,
 }
 
 #[derive(Clone)]
@@ -110,33 +197,6 @@ pub struct ListCharacters<'o> {
     held: Rc<Vec<u8>>,
     held_from: u64,
     taken: usize,
-    following: FollowingBytes,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FollowingBytes {
-    wanted: u8,
-    lowest: u8,
-    highest: u8,
-    may_be_no_character: bool,
-}
-
-impl FollowingBytes {
-    const NONE: Self = Self {
-        wanted: 0,
-        lowest: 0x80,
-        highest: 0xbf,
-        may_be_no_character: false,
-    };
-
-    const fn after(wanted: u8, lowest: u8, highest: u8) -> Self {
-        Self {
-            wanted,
-            lowest,
-            highest,
-            may_be_no_character: false,
-        }
-    }
 }
 
 impl<'o> ListCharacters<'o> {
@@ -152,39 +212,36 @@ impl<'o> ListCharacters<'o> {
             [0xfe, 0xff, ..] => (Encoding::Utf16BigEndian, 2),
             [b'<', 0, _, 0] => (Encoding::Utf16LittleEndian, 0),
             [0, 0, 0, b'<'] => (Encoding::FourBytesBigEndian, 0),
-            FIRST_OF_A_LIST_IN_EBCDIC => (Encoding::Ebcdic, 0),
+            FIRST_OF_A_LIST_IN_EBCDIC => (Encoding::Ebcdic(CodePage::UnitedStates), 0),
             [0, b'<', 0, _] => (Encoding::Utf16BigEndian, 0),
             _ => (Encoding::Utf8, 0),
         };
         Ok(Self::from(list, encoding, mark))
     }
 
-    pub fn from(list: Object<'o>, encoding: Encoding, at: u64) -> Self {
+    fn from(list: Object<'o>, encoding: Encoding, at: u64) -> Self {
         Self {
             list,
             encoding,
             held: Rc::new(Vec::new()),
             held_from: at,
             taken: 0,
-            following: FollowingBytes::NONE,
         }
     }
 
-    pub fn are_said_to_be_in(&mut self, name: &[u8]) -> bool {
-        let is_so = self.encoding.may_be_called(name);
-        if self.encoding == Encoding::Utf8 && !matches!(name, b"UTF-8" | b"UTF8") {
-            self.encoding = Encoding::OneByteACharacter;
+    pub fn are_said_to_be_in(&mut self, name: &[u8]) {
+        match (self.encoding, CodePage::called(name)) {
+            (Encoding::Ebcdic(_), Some(page)) => self.encoding = Encoding::Ebcdic(page),
+            (Encoding::Utf8, _) if !matches!(name, b"UTF-8" | b"UTF8") => {
+                self.encoding = Encoding::OneByteACharacter;
+            }
+            _ => {}
         }
-        is_so
     }
 
-    pub fn at(&self) -> u64 {
+    fn at(&self) -> u64 {
         self.held_from
             .saturating_add(u64::try_from(self.taken).unwrap_or(u64::MAX))
-    }
-
-    pub fn read_again_from(&self, at: u64) -> Self {
-        Self::from(self.list.clone(), self.encoding, at)
     }
 
     pub fn metered_by(&self, work: WorkMeter) -> Self {
@@ -203,22 +260,16 @@ impl<'o> ListCharacters<'o> {
             .held
             .get(self.taken..self.taken.saturating_add(unit))
             .unwrap_or_default();
-        let (ascii, is_allowed) = match (self.encoding, bytes) {
-            (Encoding::Utf8, [byte]) => (*byte, self.continues_utf8(*byte)),
-            (Encoding::Ebcdic, [byte]) => (ascii_of_ebcdic(*byte), true),
-            (Encoding::OneByteACharacter, [byte])
+        let ascii = match (self.encoding, bytes) {
+            (Encoding::Ebcdic(page), [byte]) => page.ascii_of(*byte).unwrap_or(NOT_ASCII),
+            (Encoding::Utf8 | Encoding::OneByteACharacter, [byte])
             | (Encoding::Utf16LittleEndian, [byte, 0])
             | (Encoding::Utf16BigEndian, [0, byte])
-            | (Encoding::FourBytesBigEndian, [0, 0, 0, byte]) => (*byte, true),
-            (Encoding::Utf16LittleEndian, [0xfe | 0xff, 0xff])
-            | (Encoding::Utf16BigEndian, [0xff, 0xfe | 0xff])
-            | (Encoding::FourBytesBigEndian, [0, 0, 0xff, 0xfe | 0xff]) => (NOT_ASCII, false),
-            _ => (NOT_ASCII, true),
+            | (Encoding::FourBytesBigEndian, [0, 0, 0, byte]) => *byte,
+            _ => NOT_ASCII,
         };
         Ok(Some(Character {
             ascii: ascii.min(NOT_ASCII),
-            at: self.at(),
-            is_allowed: is_allowed && (ascii >= b' ' || matches!(ascii, b'\t' | b'\n' | b'\r')),
         }))
     }
 
@@ -231,12 +282,6 @@ impl<'o> ListCharacters<'o> {
     }
 
     pub fn pass_the_one_peeked(&mut self) {
-        if self.encoding == Encoding::Utf8 {
-            let byte = self.held.get(self.taken).copied().unwrap_or(0);
-            if byte >= NOT_ASCII || self.following.wanted > 0 {
-                self.following = following_bytes(byte, self.following);
-            }
-        }
         self.taken = self.taken.saturating_add(self.encoding.bytes_in_a_unit());
     }
 
@@ -259,20 +304,11 @@ impl<'o> ListCharacters<'o> {
     }
 
     fn held_a_byte_a_character(&self) -> &[u8] {
-        let is_so = matches!(self.encoding, Encoding::Utf8 | Encoding::OneByteACharacter)
-            && self.following.wanted == 0;
+        let is_so = matches!(self.encoding, Encoding::Utf8 | Encoding::OneByteACharacter);
         self.held
             .get(self.taken..)
             .filter(|_| is_so)
             .unwrap_or_default()
-    }
-
-    fn continues_utf8(&self, byte: u8) -> bool {
-        let following = self.following;
-        if following.wanted > 0 {
-            return (following.lowest..=following.highest).contains(&byte);
-        }
-        matches!(byte, 0..=0x7f | 0xc2..=0xf4)
     }
 
     fn holds_more(&mut self, unit: usize) -> Result<bool, InputError> {
@@ -302,8 +338,19 @@ fn ascii_of_ebcdic(byte: u8) -> u8 {
     match byte {
         0x05 => return b'\t',
         0x0d => return b'\r',
-        0x15 | 0x25 => return b'\n',
-        0x00..=0x3f => return 0,
+        0x25 => return b'\n',
+        0x00..=0x03
+        | 0x0b..=0x0c
+        | 0x0e..=0x13
+        | 0x16
+        | 0x18..=0x19
+        | 0x1c..=0x1f
+        | 0x26..=0x27
+        | 0x2d..=0x2f
+        | 0x32
+        | 0x37
+        | 0x3c..=0x3d
+        | 0x3f => return 0,
         _ => {}
     }
     let letter = byte & 0x0f;
@@ -320,31 +367,6 @@ fn ascii_of_ebcdic(byte: u8) -> u8 {
             .iter()
             .find(|(sign, _)| *sign == byte)
             .map_or(NOT_ASCII, |(_, ascii)| *ascii),
-    }
-}
-
-const fn following_bytes(byte: u8, before: FollowingBytes) -> FollowingBytes {
-    if before.wanted > 0 && matches!(byte, 0x80..=0xbf) {
-        let highest = if before.may_be_no_character && byte == 0xbf {
-            LAST_BYTE_OF_THE_LAST_CHARACTER
-        } else {
-            0xbf
-        };
-        return FollowingBytes::after(before.wanted.saturating_sub(1), 0x80, highest);
-    }
-    match byte {
-        0xc2..=0xdf => FollowingBytes::after(1, 0x80, 0xbf),
-        0xe0 => FollowingBytes::after(2, 0xa0, 0xbf),
-        0xed => FollowingBytes::after(2, 0x80, 0x9f),
-        0xef => FollowingBytes {
-            may_be_no_character: true,
-            ..FollowingBytes::after(2, 0x80, 0xbf)
-        },
-        0xe1..=0xee => FollowingBytes::after(2, 0x80, 0xbf),
-        0xf0 => FollowingBytes::after(3, 0x90, 0xbf),
-        0xf4 => FollowingBytes::after(3, 0x80, 0x8f),
-        0xf1..=0xf3 => FollowingBytes::after(3, 0x80, 0xbf),
-        _ => FollowingBytes::NONE,
     }
 }
 

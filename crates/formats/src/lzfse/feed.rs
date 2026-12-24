@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, LzfseWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::compressed_bits::CompressedBytes;
@@ -35,9 +35,9 @@ impl<'o> Feed<'o> {
 
     pub fn pay_for_a_command(&mut self) -> Result<(), InputError> {
         if self.commands_paid == 0 {
-            self.pay(SetupWork::LzfseCommands {
+            self.pay(SetupWork::Lzfse(LzfseWork::Commands {
                 commands: COMMANDS_PAID_AT_ONCE,
-            })?;
+            }))?;
             self.commands_paid = COMMANDS_PAID_AT_ONCE;
         }
         self.commands_paid = self.commands_paid.saturating_sub(1);

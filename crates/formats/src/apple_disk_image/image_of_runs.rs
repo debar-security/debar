@@ -111,6 +111,9 @@ pub fn image_of_the_runs<'o>(
         damaged: false,
         undecoded: false,
     };
+    if let Err(limit) = beyond.admit_a_declared_size(end_declared(image, table)?) {
+        return Ok(Err(limit));
+    }
     let data_starts_at = data_fork_starts_at.saturating_add(table.data_starts_at);
     for run in table.runs.as_mut_slice() {
         image
@@ -176,6 +179,18 @@ pub fn image_of_the_runs<'o>(
     }
     measured.image.lies = Cell::new(Some(Box::new(lies)));
     Ok(Ok(measured))
+}
+
+fn end_declared(image: &Object<'_>, table: &BlockTable) -> Result<Option<u64>, InputError> {
+    table.charge_a_look_at_each_run(image)?;
+    let mut holding = table
+        .runs
+        .as_slice()
+        .iter()
+        .filter(|run| run.holding != Holding::Nothing);
+    Ok(holding.try_fold(0u64, |end, run| {
+        end.max(run.first_byte()).checked_add(run.bytes_declared())
+    }))
 }
 
 struct RunEnding {

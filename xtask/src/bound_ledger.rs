@@ -19,6 +19,90 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "DEEPEST_ENTITY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "MOST_REFERENCES_TO_NO_ENTITY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "MOST_REFERENCES_FOR_EACH_BYTE_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/entities.rs",
+        name: "LONGEST_VALUE_OF_ANY_AMPLITUDE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/input.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/input.rs",
+        name: "LONGEST_SYSTEM_LITERAL",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/input.rs",
+        name: "LONGEST_PUBLIC_LITERAL",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/markup.rs",
+        name: "DEEPEST_ELEMENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/markup.rs",
+        name: "DEEPEST_ENTITY_READ_AS_CONTENT",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/parser.rs",
+        name: "MOST_BYTES_WAITING",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/subset.rs",
+        name: "MOST_OPEN_PARAMETERS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/apple_disk_image/fed_list/subset.rs",
+        name: "DEEPEST_GROUP",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-dmg.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/apple_disk_image/image_of_runs.rs",
         name: "LARGEST_RUN_KEPT",
         basis: Basis::Security {
@@ -42,13 +126,6 @@ pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
         path: "crates/formats/src/apple_disk_image/listed_data.rs",
         name: "DEEPEST_ELEMENT_THE_REFERENCE_READS",
-        basis: Basis::Observed {
-            note: "knowledge/format-modules-dmg.md",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/apple_disk_image/property_list.rs",
-        name: "DEEPEST_ELEMENT",
         basis: Basis::Observed {
             note: "knowledge/format-modules-dmg.md",
         },
@@ -93,13 +170,6 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LONGEST_NAME_KEPT",
         basis: Basis::Format {
             fact: "of the names and values a property list is read for, the longest is `WINDOWS-125`, the start of an encoding's name, and a longer one is told apart by its length",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/apple_disk_image/property_list.rs",
-        name: "MOST_ATTRIBUTES_COMPARED",
-        basis: Basis::Security {
-            risk: "each attribute of an element is compared with those before it, so a setting would let one tag of a scanned file spend work that grows with the square of its length; past it a repeated attribute is not noticed and the list is read on",
         },
     },
     RecordedBound {

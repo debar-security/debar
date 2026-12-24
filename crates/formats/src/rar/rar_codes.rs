@@ -26,8 +26,8 @@ pub struct RarCode {
 impl RarCode {
     pub fn of(lengths: &[u8], packed: &Object<'_>) -> Result<Self, InputError> {
         let work = packed.work();
-        work.charge_setup_within_the_budget(SetupWork::CanonicalCodeTable {
-            lengths: CACHED_PREFIXES,
+        work.charge_setup_within_the_budget(SetupWork::PrefixCache {
+            prefixes: CACHED_PREFIXES,
         })?;
         let kept: Vec<u8> = lengths
             .iter()

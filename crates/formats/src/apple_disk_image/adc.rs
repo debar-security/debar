@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::decoder_history::{DecoderHistory, DecoderMemory};
@@ -9,7 +10,6 @@ const HISTORY_BYTES: usize = 0x1_0000;
 const INPUT_BYTES: usize = 1024;
 const PLAIN: u8 = 0x80;
 const FAR: u8 = 0x40;
-const UNITS_FOR_A_PHRASE: u64 = 1;
 
 pub struct Adc<'o> {
     packed: Object<'o>,
@@ -63,6 +63,11 @@ impl<'o> Adc<'o> {
                 }
             }
         }
+        self.packed
+            .work()
+            .charge_decoding_within_the_budget(DecodingWork::MadeByAdcPhrases {
+                bytes: u64::try_from(written).unwrap_or(u64::MAX),
+            })?;
         Ok(Filled {
             written,
             decoding: self.ended.unwrap_or(Decoding::Going),
@@ -72,7 +77,7 @@ impl<'o> Adc<'o> {
     fn next_phrase(&mut self) -> Result<Phrase, InputError> {
         self.packed
             .work()
-            .charge_within_the_budget(UNITS_FOR_A_PHRASE)?;
+            .charge_decoding_within_the_budget(DecodingWork::AdcPhrase)?;
         let Some(code) = self.byte()? else {
             self.ended = Some(Decoding::Ended);
             return Ok(Phrase::None);
@@ -218,6 +223,10 @@ mod tests {
         let filled = decoder.fill(&mut unpacked).unwrap();
         assert_eq!(filled.written, 3002);
         assert!(unpacked.starts_with(&b"ab".repeat(1501)));
-        assert!(work.spent() >= 1001 * UNITS_FOR_A_PHRASE);
+        let phrases_alone = WorkMeter::unlimited();
+        for _ in 0..1001 {
+            phrases_alone.charge_decoding(DecodingWork::AdcPhrase);
+        }
+        assert!(work.spent() > phrases_alone.spent());
     }
 }

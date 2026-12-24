@@ -1,10 +1,11 @@
 use debar_platform::input::InputError;
 
-use crate::apple_disk_image::list_characters::ListCharacters;
-use crate::apple_disk_image::property_list::{
-    IllFormed, Placed, PropertyList, Token, piece_of, piece_showing_the_next_node,
-    piece_showing_the_next_start,
+use crate::apple_disk_image::fed_list::{
+    EndOfTheReading, ReadByTheReference, read_by_the_reference,
 };
+use crate::apple_disk_image::list_characters::ListCharacters;
+use crate::apple_disk_image::property_list::{PropertyList, Token};
+use crate::held_bytes::BoundedMemory;
 use crate::object::Object;
 
 const DEEPEST_ELEMENT_THE_REFERENCE_READS: u64 = 50;
@@ -130,12 +131,13 @@ struct DataMet<'o> {
     text: ListCharacters<'o>,
     is_where_the_reference_looks: bool,
     text_was_read: bool,
-    shown_with: u64,
+    has_a_node_behind: bool,
 }
 
 pub struct DataInTheList<'o> {
     list: PropertyList<'o>,
-    ill_formed: Option<IllFormed>,
+    read: ReadByTheReference,
+    starts: u64,
     steps: StepsMet,
     looks: (LooksAtTheNextToken, u64),
     the_reference_stopped: bool,
@@ -143,9 +145,10 @@ pub struct DataInTheList<'o> {
 }
 
 impl<'o> DataInTheList<'o> {
-    pub fn of(list: &Object<'o>) -> Result<Self, InputError> {
+    pub fn of(list: &Object<'o>, memory: &BoundedMemory) -> Result<Self, InputError> {
         Ok(Self {
-            ill_formed: PropertyList::first_fault_in(list.clone())?,
+            read: read_by_the_reference(list, memory)?,
+            starts: 0,
             list: PropertyList::read_from(list.clone())?,
             steps: StepsMet {
                 depths: Vec::with_capacity(STEPS_TO_A_BLOCK_TABLE),
@@ -156,14 +159,13 @@ impl<'o> DataInTheList<'o> {
         })
     }
 
-    pub const fn is_ill_formed(&self) -> bool {
-        self.ill_formed.is_some()
+    pub const fn end_of_the_reading(&self) -> EndOfTheReading {
+        self.read.ended
     }
 
     pub fn next(&mut self) -> Result<Option<ListedData<'o>>, InputError> {
         loop {
-            let placed = self.list.next()?;
-            let Some(placed) = placed else {
+            let Some(token) = self.list.next()? else {
                 return Ok(self.met.take().map(|met| ListedData {
                     text: met.text,
                     read_by_the_reference: false,
@@ -172,47 +174,28 @@ impl<'o> DataInTheList<'o> {
             };
             let mut read = None;
             if let Some(mut met) = self.met.take() {
-                let is_text = matches!(placed.token, Token::Text { .. });
+                let is_text = matches!(token, Token::Text { .. });
                 if is_text && !met.text_was_read {
                     met.text_was_read = true;
                     self.met = Some(met);
                 } else {
-                    let readable = self.is_readable(&met, &placed)?;
                     read = Some(ListedData {
                         text: met.text,
                         read_by_the_reference: met.is_where_the_reference_looks
                             && met.text_was_read
-                            && readable,
-                        is_one_text: matches!(placed.token, Token::End { .. }),
+                            && met.has_a_node_behind,
+                        is_one_text: matches!(token, Token::End { .. }),
                     });
                 }
             }
-            self.follow(&placed);
+            self.follow(&token);
             if read.is_some() {
                 return Ok(read);
             }
         }
     }
 
-    fn is_readable(&self, met: &DataMet<'o>, ended_by: &Placed) -> Result<bool, InputError> {
-        let Some(fault) = self.ill_formed else {
-            return Ok(true);
-        };
-        let ends_with = piece_of(ended_by.ends_at);
-        let is_ended = matches!(ended_by.token, Token::End { .. });
-        let following = self.list.characters().clone();
-        let shown_with = if !is_ended {
-            ends_with
-        } else if ends_with <= met.shown_with {
-            piece_showing_the_next_node(following)?.max(ends_with)
-        } else {
-            piece_showing_the_next_start(following)?.max(ends_with)
-        };
-        Ok(fault.leaves_readable(ended_by.ends_at, shown_with))
-    }
-
-    fn follow(&mut self, placed: &Placed) {
-        let token = &placed.token;
+    fn follow(&mut self, token: &Token) {
         let (looks, at) = std::mem::replace(&mut self.looks, (LooksAtTheNextToken::No, 0));
         let is_looked_at = !matches!(looks, LooksAtTheNextToken::No);
         if let Token::Text { value } = token {
@@ -233,6 +216,7 @@ impl<'o> DataInTheList<'o> {
                 is_empty,
                 name_is_whole,
             } => {
+                self.starts = self.starts.saturating_add(1);
                 self.the_reference_stopped |=
                     *depth > DEEPEST_ELEMENT_THE_REFERENCE_READS && !is_looked_at;
                 let looks = if is_looked_at || self.the_reference_stopped {
@@ -250,7 +234,7 @@ impl<'o> DataInTheList<'o> {
                         is_where_the_reference_looks: looks
                             == LooksAtTheNextToken::ForTheTextOfTheData,
                         text_was_read: false,
-                        shown_with: piece_of(placed.ends_at),
+                        has_a_node_behind: self.starts <= self.read.starts_with_a_node_behind,
                     });
                 }
             }

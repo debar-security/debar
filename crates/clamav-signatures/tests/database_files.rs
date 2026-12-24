@@ -67,7 +67,7 @@ fn found(image: &[u8], key: PartitionKey, size: u32, digest_hex: &str) -> Option
         .step_by(2)
         .map(|at| u8::from_str_radix(&digest_hex[at..at + 2], 16).unwrap())
         .collect();
-    let partition = image.hash_partition(key).unwrap()?;
+    let partition = image.hash_partition(key)?;
     let name = partition
         .lookup_exact_size(size, &digest)
         .unwrap()
@@ -177,7 +177,6 @@ fn potentially_unwanted_files_compile_into_their_own_category() {
             category: Category::PotentiallyUnwanted,
             ..whole_object(DigestAlgorithm::Md5)
         })
-        .unwrap()
         .unwrap();
 
     let name = partition
