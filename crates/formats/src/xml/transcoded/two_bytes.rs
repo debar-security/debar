@@ -4,6 +4,7 @@ use crate::xml::transcoded::Written;
 pub enum TwoByteFamily {
     ShiftJis,
     ShiftJisOfWindows,
+    ShiftJisOfIbm,
     Gbk,
     Gb18030,
     Big5,
@@ -27,7 +28,9 @@ pub struct TwoBytes {
 impl TwoByteFamily {
     const fn is_a_first(self, byte: u8) -> bool {
         match self {
-            Self::ShiftJis | Self::ShiftJisOfWindows => matches!(byte, 0x81..=0x9f | 0xe0..=0xfc),
+            Self::ShiftJis | Self::ShiftJisOfWindows | Self::ShiftJisOfIbm => {
+                matches!(byte, 0x81..=0x9f | 0xe0..=0xfc)
+            }
             Self::Johab => matches!(byte, 0x84..=0xd3 | 0xd8..=0xde | 0xe0..=0xf9),
             Self::Gbk | Self::Gb18030 | Self::Big5 | Self::Uhc => matches!(byte, 0x81..=0xfe),
         }
@@ -35,7 +38,9 @@ impl TwoByteFamily {
 
     const fn is_a_second(self, byte: u8) -> bool {
         match self {
-            Self::ShiftJis | Self::ShiftJisOfWindows => matches!(byte, 0x40..=0x7e | 0x80..=0xfc),
+            Self::ShiftJis | Self::ShiftJisOfWindows | Self::ShiftJisOfIbm => {
+                matches!(byte, 0x40..=0x7e | 0x80..=0xfc)
+            }
             Self::Gbk | Self::Gb18030 | Self::Big5 => matches!(byte, 0x40..=0x7e | 0x80..=0xfe),
             Self::Uhc => byte.is_ascii_alphabetic() || matches!(byte, 0x81..=0xfe),
             Self::Johab => matches!(byte, 0x31..=0x7e | 0x81..=0xfe),
@@ -44,9 +49,20 @@ impl TwoByteFamily {
 
     const fn is_alone(self, byte: u8) -> bool {
         match self {
-            Self::ShiftJis | Self::ShiftJisOfWindows => matches!(byte, 0xa1..=0xdf),
+            Self::ShiftJis | Self::ShiftJisOfWindows | Self::ShiftJisOfIbm => {
+                matches!(byte, 0xa1..=0xdf)
+            }
             Self::Gbk | Self::Big5 => byte == 0x80,
             Self::Gb18030 | Self::Uhc | Self::Johab => false,
+        }
+    }
+
+    const fn control_character(self, ascii: u8) -> u8 {
+        match (self, ascii) {
+            (Self::ShiftJisOfIbm, 0x1a) => 0x1c,
+            (Self::ShiftJisOfIbm, 0x1c) => 0x7f,
+            (Self::ShiftJisOfIbm, 0x7f) => 0x1a,
+            _ => ascii,
         }
     }
 
@@ -54,7 +70,12 @@ impl TwoByteFamily {
         match self {
             Self::ShiftJis => matches!(ascii, b'\\' | b'~'),
             Self::Johab => ascii == b'\\',
-            Self::ShiftJisOfWindows | Self::Gbk | Self::Gb18030 | Self::Big5 | Self::Uhc => false,
+            Self::ShiftJisOfWindows
+            | Self::ShiftJisOfIbm
+            | Self::Gbk
+            | Self::Gb18030
+            | Self::Big5
+            | Self::Uhc => false,
         }
     }
 }
@@ -97,7 +118,7 @@ impl TwoBytes {
 
     fn begun_by(&self, byte: u8, written: &mut Written) -> Step {
         if byte.is_ascii() && !self.family.is_another_character(byte) {
-            written.ascii(byte);
+            written.ascii(self.family.control_character(byte));
         } else if byte.is_ascii() || self.family.is_alone(byte) {
             written.a_character_not_known();
         } else if self.family.is_a_first(byte) {

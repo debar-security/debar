@@ -14,13 +14,13 @@ What a scan finds inside a Word 2003 or Excel 2003 XML document, an HWP document
 - The element's name counts in any mix of capitals and small letters, with any prefix the document declares or with none.
 - A comment or another element inside the element splits its text into several objects, each decoded alone. Text of white space only is none.
 - A character written as a reference, such as `&#13;`, counts as that character.
-- The document is read in the encoding it declares, where that holds ASCII, and in UTF-7, the ISO-2022 encodings and those of Chinese, Japanese and Korean whose characters end in a byte of ASCII. What stands in a document type, a quote or the opening of a comment included, hides nothing that follows it.
+- The document is read in the encoding it declares, from the end of that encoding's name on: UTF-8, ASCII, and every encoding the reference scanner reads, those of wide characters and of mainframes (EBCDIC) included. What stands in a document type, a quote or the opening of a comment included, hides nothing that follows it.
 
 ## The Binary Data And Scripts Of An HWPML Document Are Scanned As Objects Of Their Own
 
 - The text of a `BINDATA`, `SCRIPTHEADER` or `SCRIPTSOURCE` element is one object: decoded from base64 where `Encoding` is `Base64`, and as it is written otherwise.
 - `Encoding` and `Compress` count with a prefix the document declares as well, and the last of two counts.
-- A script in a document in ISO-8859-1 is handed on in UTF-8. In another encoding than those two and ASCII, a script with other characters than ASCII is matched as it is written, and `content-found-and-not-handed-on` is named.
+- A script is handed on in UTF-8 where the encoding has one byte for each character, or is UTF-7 or one of wide characters. In another encoding, a script with other characters than ASCII is matched with U+FFFD in place of each of them, and `content-found-and-not-handed-on` is named.
 - With `Compress` set to `true` it is inflated as well, but not where `Encoding` names something else.
 - Data that is said to be compressed and inflates to nothing ends what the document is read for by the reference's rules; what follows is extra content.
 

@@ -22,9 +22,8 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::xml::characters::Encoding;
-use crate::xml::strict::prolog::{DECLARATION_READ, DeclaredCharacters, declaration_in};
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
-use crate::xml::transcoded::{CharactersToTranscode, transcode};
+use crate::xml::transcoded::{TranscodedDocument, in_utf_8};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
@@ -199,7 +198,7 @@ impl<'o> PartSource<'o> for EmbeddedContent<'o> {
                 return Ok(Some(output));
             }
             match std::mem::replace(&mut self.step, Step::Walking) {
-                Step::Opening => self.transcode_what_is_not_in_ascii(context)?,
+                Step::Opening => self.transcode_what_is_not_in_utf_8(context)?,
                 Step::Walking => self.walk_on(context)?,
                 Step::NodesOf { run, text } => self.next_node(run, text, context)?,
                 Step::TheWholeOf { run, handed_on } => {
@@ -215,48 +214,18 @@ impl<'o> PartSource<'o> for EmbeddedContent<'o> {
 }
 
 impl<'o> EmbeddedContent<'o> {
-    fn transcode_what_is_not_in_ascii(
+    fn transcode_what_is_not_in_utf_8(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let read = self
-            .object
-            .length()
-            .min(u64::try_from(DECLARATION_READ).unwrap_or(0));
-        let mut starts = vec![0u8; usize::try_from(read).unwrap_or(0)];
-        self.object.read_at(0, &mut starts)?;
-        let Some(declaration) = declaration_in(&starts) else {
+        let Some(TranscodedDocument {
+            document,
+            transcoded,
+        }) = in_utf_8(&self.object, context)?
+        else {
             return Ok(());
         };
-        let (characters, known_to_the_reference) = match declaration.characters {
-            DeclaredCharacters::ToTranscode {
-                characters,
-                known_to_the_reference,
-            } if characters != CharactersToTranscode::Latin1
-                || self.language == Language::Hangul =>
-            {
-                (characters, known_to_the_reference)
-            }
-            DeclaredCharacters::ToTranscode { .. } | DeclaredCharacters::ReadInPlace { .. } => {
-                return Ok(());
-            }
-            DeclaredCharacters::Unknown => {
-                context.reached_silently(Limit::DamagedStructure);
-                return Ok(());
-            }
-        };
-        let mut production = context.produce()?;
-        let transcoded = transcode(
-            &self.object,
-            characters,
-            known_to_the_reference,
-            u64::try_from(declaration.ends_at).unwrap_or(0),
-            production.as_mut(),
-        )?;
-        if transcoded.malformed {
-            context.reached_silently(Limit::DamagedStructure);
-        }
-        self.object = Object::kept(production.finished(), context.work());
+        self.object = Object::kept(document, context.work());
         self.walk = Walk::of_a_transcoded_document(
             self.language,
             self.object.clone(),
