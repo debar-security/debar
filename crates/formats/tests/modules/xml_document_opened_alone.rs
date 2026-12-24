@@ -7,7 +7,7 @@ use debar_image::ObjectKind;
 use crate::module_opened_alone::{Meters, Opened, opened_by};
 use crate::xml_document::Language;
 
-fn module_of(language: Language) -> (&'static dyn FormatModule, ObjectKind) {
+pub fn module_of(language: Language) -> (&'static dyn FormatModule, ObjectKind) {
     match language {
         Language::Word => (&WORD_XML_DOCUMENTS, ObjectKind::XmlWord),
         Language::Excel => (&EXCEL_XML_DOCUMENTS, ObjectKind::XmlSpreadsheet),

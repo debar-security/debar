@@ -12,11 +12,13 @@ use crate::xml_documents::base64_text::{
     ReadingOfTheReference, ReferenceSurvey, WholeDecoder, WholeReading,
 };
 
+const FEWEST_LETTERS_FOR_A_SPACE_IN_BASE64: u64 = 16;
+pub const FEWEST_DIGITS_OF_CONTENT_NOT_SAID_TO_BE_BASE64: u64 = 64;
 const WRITTEN_AT_ONCE: usize = 4 * 1024;
 const BYTES_SURVEYED_FOR_A_UNIT: u64 = 1;
 const BYTES_DECODED_FOR_A_UNIT: u64 = 1;
 const UNITS_FOR_A_PIECE: u64 = 4;
-const UNITS_FOR_A_READING: u64 = 32;
+const UNITS_FOR_A_READING: u64 = 44;
 
 pub struct Source<'a, 'o> {
     pub object: &'a Object<'o>,
@@ -32,6 +34,29 @@ pub struct Surveyed {
     pub text_length: u64,
     pub holds_bytes_past_ascii: bool,
     pub blank: bool,
+    first: Option<u8>,
+    last: Option<u8>,
+}
+
+impl Surveyed {
+    pub const fn is_spaced_as_words(&self) -> bool {
+        self.text_length
+            .saturating_sub(self.whole.digits)
+            .saturating_mul(FEWEST_LETTERS_FOR_A_SPACE_IN_BASE64)
+            > self.whole.digits
+    }
+
+    pub const fn is_a_placeholder(&self) -> bool {
+        self.whole.digits < FEWEST_DIGITS_OF_CONTENT_NOT_SAID_TO_BE_BASE64
+            && matches!(
+                (self.first, self.last),
+                (Some(b'$' | b'{' | b'#'), Some(b'}'))
+                    | (Some(b'$'), Some(b'$'))
+                    | (Some(b'%'), Some(b'%'))
+                    | (Some(b'@'), Some(b'@'))
+                    | (Some(b'['), Some(b']'))
+            )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +114,11 @@ impl Source<'_, '_> {
                 .text_length
                 .saturating_add(u64::try_from(text.len()).unwrap_or(u64::MAX));
             surveyed.holds_bytes_past_ascii |= !text.is_ascii();
+            let mut shown = text.iter().filter(|byte| !byte.is_ascii_whitespace());
+            if surveyed.first.is_none() {
+                surveyed.first = shown.next().copied();
+            }
+            surveyed.last = shown.next_back().copied().or(surveyed.last);
             surveyed.blank = surveyed.blank && text.iter().all(u8::is_ascii_whitespace);
             reference.read(text);
             whole.decode(text, &mut |_| Ok(()))

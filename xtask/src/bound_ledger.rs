@@ -1167,6 +1167,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/xml/strict.rs",
+        name: "LONGEST_SHORT_VALUE_AS_WRITTEN",
+        basis: Basis::Security {
+            risk: "a value of the file's own length would be read a second time to resolve the references in it",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/xml/strict/tags.rs",
         name: "MOST_ATTRIBUTES_OF_A_TAG",
         basis: Basis::Security {

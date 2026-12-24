@@ -118,6 +118,7 @@ impl<'o> TableOfContents<'o> {
                 Reader::Strict(reader) => (reader.next_event(&mut note)?, reader.position()),
                 Reader::Tolerant(reader) => (reader.next_event(&mut note)?, reader.position()),
             };
+            self.note_what_the_reader_met();
             self.object
                 .work()
                 .charge_within_the_budget(UNITS_FOR_A_NODE)?;
@@ -250,8 +251,20 @@ impl<'o> TableOfContents<'o> {
         }
     }
 
-    fn go_on_tolerantly(&mut self, fault: Fault) {
-        self.broken = true;
+    fn note_what_the_reader_met(&mut self) {
+        let Reader::Strict(reader) = &mut self.reader else {
+            return;
+        };
+        self.broken |= reader.an_entity_may_hold_elements();
+        let is_read_by_the_reference = reader.is_read_by_the_reference();
+        if let Some(fault) = reader.outgrew_the_reference() {
+            self.the_reference_stops_at(fault);
+        } else if !is_read_by_the_reference {
+            self.reference = None;
+        }
+    }
+
+    fn the_reference_stops_at(&mut self, fault: Fault) {
         let push = match fault.seen_in {
             SeenIn::Push(push) => push,
             SeenIn::TheEnd => u64::MAX,
@@ -274,6 +287,11 @@ impl<'o> TableOfContents<'o> {
                 .drain(..)
                 .map(|waiting| waiting.found.read_by_debar_alone()),
         );
+    }
+
+    fn go_on_tolerantly(&mut self, fault: Fault) {
+        self.broken = true;
+        self.the_reference_stops_at(fault);
         if let Reader::Strict(reader) = std::mem::replace(&mut self.reader, Reader::Ended) {
             self.position = fault.construct_at;
             self.reader = Reader::Tolerant(TolerantReader::going_on_from(

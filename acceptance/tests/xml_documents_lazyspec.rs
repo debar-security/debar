@@ -96,8 +96,25 @@ struct Case {
     named: &'static str,
     language: Language,
     body: String,
+    encoding: &'static str,
+    prolog: &'static str,
     by_the_reference: Vec<Vec<u8>>,
     by_debar_alone: Vec<Vec<u8>>,
+}
+
+impl Case {
+    fn declared_in(self, encoding: &'static str) -> Self {
+        Self { encoding, ..self }
+    }
+    fn after(self, prolog: &'static str) -> Self {
+        Self { prolog, ..self }
+    }
+    fn document(&self) -> Vec<u8> {
+        String::from_utf8(self.language.document_after(self.prolog, &self.body))
+            .unwrap()
+            .replacen("UTF-8", self.encoding, 1)
+            .into_bytes()
+    }
 }
 
 fn case(
@@ -112,6 +129,8 @@ fn case(
         named,
         language,
         body,
+        encoding: "UTF-8",
+        prolog: "",
         by_the_reference: owned(by_the_reference),
         by_debar_alone: owned(by_debar_alone),
     }
@@ -119,7 +138,7 @@ fn case(
 
 fn check(requirement: &str, directory: &Path, image: &Path, cases: &[Case]) {
     for case in cases {
-        let document = case.language.document(&case.body);
+        let document = case.document();
         let named = case.named;
         let borrowed =
             |contents: &[Vec<u8>]| digests(&contents.iter().map(Vec::as_slice).collect::<Vec<_>>());
@@ -213,6 +232,30 @@ fn the_files_a_word_or_excel_2003_xml_document_holds_are_scanned_as_objects_of_t
                 &[],
             ),
             case(
+                "tags in UTF-7",
+                Language::Word,
+                "+ADw-w:binData+AD4-Zmlyc3Q3NA==\n+ADw-/w:binData+AD4-".to_owned(),
+                &[b"first74"],
+                &[],
+            )
+            .declared_in("UTF-7"),
+            case(
+                "a document in Shift JIS by its Windows name",
+                Language::Word,
+                office(FIRST),
+                &[FIRST],
+                &[],
+            )
+            .declared_in("windows-31j"),
+            case(
+                "a document type that holds quotes and the opening of a comment",
+                Language::Word,
+                office(FIRST),
+                &[FIRST],
+                &[],
+            )
+            .after("<!DOCTYPE a [<?b '' ?><!ENTITY c '<!--'>]>"),
+            case(
                 "blank text",
                 Language::Word,
                 format!("<w:binData> \n\t</w:binData>{}", office(FIRST)),
@@ -264,6 +307,20 @@ fn the_binary_data_and_scripts_of_an_hwpml_document_are_scanned_as_objects_of_th
                 &[],
             ),
             case(
+                "an encoding with a prefix, and the last of two",
+                Language::Hangul,
+                format!(
+                    "{}{}",
+                    hangul("xmlns:x=\"u\" x:Encoding=\"Base64\"", &base64_lines(FIRST)),
+                    hangul(
+                        "xmlns:x=\"u\" x:Encoding=\"none\" Encoding=\"Base64\"",
+                        &base64_lines(SECOND)
+                    ),
+                ),
+                &[FIRST, SECOND],
+                &[],
+            ),
+            case(
                 "nothing inflated",
                 Language::Hangul,
                 format!(
@@ -280,6 +337,29 @@ fn the_binary_data_and_scripts_of_an_hwpml_document_are_scanned_as_objects_of_th
             ),
         ],
     );
+    for (encoding, handed_on, left_out) in [
+        ("ISO-8859-1", "caf\u{e9} noir".as_bytes(), vec![]),
+        (
+            "EUC-KR",
+            b"caf\xe9 noir",
+            vec!["content-found-and-not-handed-on"],
+        ),
+    ] {
+        let document =
+            String::from_utf8(Language::Hangul.document("<SCRIPTSOURCE>caf~ noir</SCRIPTSOURCE>"))
+                .unwrap()
+                .replacen("UTF-8", encoding, 1);
+        let (before, after) = document.split_once('~').unwrap();
+        let document = [before.as_bytes(), b"\xe9", after.as_bytes()].concat();
+        let found = objects(&directory, &compiled.image, &document, &[UNPROVED]);
+        assert_eq!(
+            contents_reported(&found),
+            digests(&[handed_on]),
+            "{REQUIREMENT}: {encoding}"
+        );
+        let seen = scanned(&directory, &compiled.image, &document);
+        assert_eq!(seen.left_out, left_out, "{REQUIREMENT}: {encoding}");
+    }
     let document = Language::Hangul.document_holding(&[HOLDING]);
     let seen = scanned(&directory, &compiled.image, &document);
     assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}");
@@ -381,6 +461,18 @@ fn what_else_an_xml_document_holds_encoded_is_scanned_in_native_mode_as_extra_co
             of_word(
                 "in an attribute",
                 format!("<v:shape o:gfxdata=\"{}\"/>", base64(FIRST)),
+            ),
+            case(
+                "in two attributes of one element and in a long one",
+                Language::Word,
+                format!(
+                    "<v:shape o:gfxdata=\"{}\" v:gfxdata=\"{}\" title=\"{}\"/>",
+                    base64(FIRST),
+                    base64(SECOND),
+                    base64(&[b'x'; 96])
+                ),
+                &[],
+                &[FIRST, SECOND, &[b'x'; 96]],
             ),
             case(
                 "an ActiveMime file",
@@ -523,8 +615,11 @@ fn an_xml_document_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_
 
         let without_content = language.document(&format!("{}<a></b>", filling()));
         let seen = scanned(&directory, &compiled.image, &without_content);
-        assert_eq!(seen.verdict, "clean", "{REQUIREMENT}: {language:?}");
-        assert!(seen.limits_named.is_empty(), "{REQUIREMENT}: {language:?}");
+        assert_eq!(
+            seen.limits_named,
+            ["damaged-structure"],
+            "{REQUIREMENT}: {language:?}"
+        );
     }
     for (named, text) in [
         (
@@ -541,6 +636,59 @@ fn an_xml_document_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_
             ["damaged-structure"],
             "{REQUIREMENT}: {named}"
         );
+    }
+    names_what_it_may_have_misread_and_nothing_else(REQUIREMENT, &directory, &compiled.image);
+}
+
+fn names_what_it_may_have_misread_and_nothing_else(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let broken = "<w:binData>*Zmly*</w:binData>";
+    let word = |prolog: &str, body: &str| Language::Word.document_after(prolog, body);
+    let named: &[&str] = &["damaged-structure"];
+    for (case, document, named) in [
+        (
+            "an encoding nothing knows",
+            String::from_utf8(word("", &office(FIRST)))
+                .unwrap()
+                .replacen("UTF-8", "unknown", 1)
+                .into_bytes(),
+            named,
+        ),
+        (
+            "an entity that holds an element",
+            word("<!DOCTYPE a [<!ENTITY b '<w:binData/>'>]>", "&b;"),
+            named,
+        ),
+        (
+            "an element inside a file's base64",
+            word("", &office(FIRST).replacen("dG", "dG<a/>", 1)),
+            named,
+        ),
+        (
+            "a placeholder",
+            word("", "<w:binData>${image}</w:binData>"),
+            &[],
+        ),
+        (
+            "a style sheet",
+            String::from_utf8(word("", broken))
+                .unwrap()
+                .replace("w:wordDocument", "xsl:stylesheet")
+                .into_bytes(),
+            &[],
+        ),
+        (
+            "prose",
+            b"An <xdp:xdp> holds <chunk>Zmly*</chunk> & more".to_vec(),
+            &[],
+        ),
+    ] {
+        let mut limits_named = scanned(directory, image, &document).limits_named;
+        limits_named.dedup();
+        assert_eq!(limits_named, named, "{requirement}: {case}");
     }
 }
 

@@ -4,13 +4,14 @@ use crate::module::ObjectWindow;
 use crate::xml::characters::{Broken, IN_DOUBLE_QUOTES, IN_SINGLE_QUOTES, pass_characters};
 use crate::xml::names::{Name, NameHash, pass_a_name};
 use crate::xml::strict::{
-    Attribute, DEEPEST_ELEMENTS, Event, OpenElement, Place, ShortValue, StrictReader, Tag,
+    Attribute, DEEPEST_ELEMENTS, Event, LONGEST_SHORT_VALUE_AS_WRITTEN, OpenElement, Place,
+    ShortValue, StrictReader, Tag,
 };
 
 const MOST_ATTRIBUTES_OF_A_TAG: usize = 4_096;
 const MOST_PREFIXES_IN_SCOPE: usize = 1_024;
 const PREFIXES_COMPARED_FOR_A_UNIT: usize = 8;
-const UNITS_FOR_AN_ATTRIBUTE: u64 = 10;
+const UNITS_FOR_AN_ATTRIBUTE: u64 = 18;
 const PREFIX_OF_DECLARATIONS: NameHash = NameHash::of(b"xmlns");
 const PREFIX_KNOWN_EVERYWHERE: NameHash = NameHash::of(b"xml");
 
@@ -73,15 +74,19 @@ impl StrictReader<'_> {
     }
 
     pub fn is_declared(&self, name: &Name) -> Result<bool, InputError> {
-        let Some(prefix) = name.prefix else {
-            return Ok(true);
-        };
+        name.prefix
+            .map_or(Ok(true), |prefix| self.is_a_declared_prefix(prefix))
+    }
+
+    pub fn is_a_declared_prefix(&self, prefix: NameHash) -> Result<bool, InputError> {
         let compared = self.prefixes.len().div_ceil(PREFIXES_COMPARED_FOR_A_UNIT);
         self.bytes
             .object()
             .work()
             .charge_within_the_budget(u64::try_from(compared).unwrap_or(u64::MAX))?;
-        Ok(prefix == PREFIX_KNOWN_EVERYWHERE || self.prefixes.contains(&prefix))
+        Ok(prefix == PREFIX_KNOWN_EVERYWHERE
+            || prefix == PREFIX_OF_DECLARATIONS
+            || self.prefixes.contains(&prefix))
     }
 
     pub(super) fn close_an_element(&mut self) -> Option<OpenElement> {
@@ -164,21 +169,17 @@ impl StrictReader<'_> {
     }
 
     fn short_value(&self, value: ObjectWindow) -> Result<ShortValue, InputError> {
-        let mut short = ShortValue::EMPTY;
-        if value.length > u64::try_from(ShortValue::LONGEST).unwrap_or(0) {
-            return Ok(short);
-        }
+        let Some(length) = usize::try_from(value.length)
+            .ok()
+            .filter(|length| *length <= LONGEST_SHORT_VALUE_AS_WRITTEN)
+        else {
+            return Ok(ShortValue::EMPTY);
+        };
         if let Some(held) = self.bytes.held_between(value.offset, value.end()) {
-            for byte in held {
-                short.push(*byte);
-            }
-            return Ok(short);
+            return Ok(ShortValue::as_written(held, self.numbers));
         }
-        let mut read = vec![0u8; usize::try_from(value.length).unwrap_or(0)];
+        let mut read = vec![0u8; length];
         self.bytes.object().read_at(value.offset, &mut read)?;
-        for byte in &read {
-            short.push(*byte);
-        }
-        Ok(short)
+        Ok(ShortValue::as_written(&read, self.numbers))
     }
 }

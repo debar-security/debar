@@ -88,6 +88,14 @@ fn markup(bytes: usize) -> Vec<(&'static str, String)> {
             "character data of brackets",
             format!("<t><![CDATA[{}</t>", repeated("]]", bytes)),
         ),
+        (
+            "an instruction of question marks",
+            format!("<?a {}?>", repeated("?", bytes)),
+        ),
+        (
+            "a text of single wide characters",
+            format!("<t>{}</t>", repeated("\u{e9}a", bytes)),
+        ),
     ]
 }
 
@@ -144,6 +152,23 @@ fn tags(bytes: usize) -> Vec<(&'static str, String)> {
             "references inside an attribute",
             format!("<a b='{}'/>", repeated("&#65;", bytes)),
         ),
+        ("tags nothing closes", repeated("<a>", bytes)),
+        (
+            "attributes of one letter",
+            repeated("<a a='' b='' c='' d='' e='' f=''/>", bytes),
+        ),
+        (
+            "attributes of the longest short value",
+            repeated("<a b='xxxxxxxxxxxxxxxxxxxxxxxx'/>", bytes),
+        ),
+        (
+            "attributes that may be content",
+            repeated(&format!("<a b='{}'/>", "QUJD".repeat(32)), bytes),
+        ),
+        (
+            "short names of wide letters",
+            repeated("<\u{e9}\u{e9}/>", bytes),
+        ),
     ]
 }
 
@@ -181,6 +206,50 @@ fn after_a_fault(bytes: usize) -> Vec<(&'static str, String)> {
             "after a fault, quotes",
             format!("<a b></c>{}", repeated("<a '", bytes)),
         ),
+        (
+            "after a fault, a comment of dashes",
+            format!("<a b></c><!--{}", repeated("-", bytes)),
+        ),
+        (
+            "after a fault, an instruction of question marks",
+            format!("<a b></c><?{}", repeated("?", bytes)),
+        ),
+        (
+            "after a fault, character data of brackets",
+            format!("<a b></c><![CDATA[{}", repeated("]", bytes)),
+        ),
+        (
+            "after a fault, attributes",
+            format!("<a b></c><a {}", repeated("b=c ", bytes)),
+        ),
+        (
+            "after a fault, names of attributes",
+            format!("<a b></c><a {}", repeated("b ", bytes)),
+        ),
+        (
+            "after a fault, equals signs",
+            format!("<a b></c><a {}", repeated("b=", bytes)),
+        ),
+        (
+            "after a fault, values that hold closing marks",
+            format!("<a b></c>{}", repeated("<a b='>>>>>>>>>>>>>>>>", bytes)),
+        ),
+        (
+            "after a fault, contents nothing closes",
+            format!("<a b></c>{}", repeated("<w:binData>QUJD\n", bytes)),
+        ),
+        (
+            "after a fault, content of opening marks",
+            format!("<a b></c><w:binData>{}</w:binData>", repeated("A<", bytes)),
+        ),
+        (
+            "after a fault, closing tags",
+            format!("<a b></c>{}", repeated("</binData>", bytes)),
+        ),
+        (
+            "after a fault, drawings",
+            format!("<a b></c>{}", repeated("<a gfxdata=QUJD>", bytes)),
+        ),
     ]
 }
 
@@ -209,6 +278,52 @@ fn office(bytes: usize) -> Vec<(&'static str, String)> {
         (
             "elements inside content",
             inside(&repeated("QUJD\n<a/>", bytes)),
+        ),
+        (
+            "tiny contents",
+            repeated("<w:binData>QUJDREVGR0hJ\n</w:binData>", bytes),
+        ),
+        (
+            "tiny contents beyond the reference",
+            repeated("<binaryData>QUJD</binaryData>", bytes),
+        ),
+        (
+            "contents of contents",
+            repeated(
+                &format!(
+                    "{}QQ{}",
+                    "<w:binData>".repeat(200),
+                    "</w:binData>".repeat(200)
+                ),
+                bytes,
+            ),
+        ),
+        ("drawings", repeated("<a o:gfxdata='QUJD'/>", bytes)),
+        (
+            "a long drawing",
+            format!("<a o:gfxdata='{}'/>", repeated("QUJD", bytes)),
+        ),
+        (
+            "a drawing of references",
+            format!("<a o:gfxdata='{}'/>", repeated("&#81;", bytes)),
+        ),
+        (
+            "content of an instruction of question marks",
+            inside(&format!("QUJD\n<?a {}?>", repeated("?", bytes))),
+        ),
+        (
+            "content of character data of brackets",
+            inside(&format!("QUJD\n<![CDATA[{}]]>", repeated("]", bytes))),
+        ),
+        (
+            "content of small character data",
+            inside(&repeated("<![CDATA[QQ]]>", bytes)),
+        ),
+        ("content of dashes", inside(&repeated("-\n", bytes))),
+        ("content of equals signs", inside(&repeated("=", bytes))),
+        (
+            "content between carriage returns",
+            inside(&repeated("QUJD\r", bytes)),
         ),
     ]
 }
@@ -241,6 +356,21 @@ fn hangul(bytes: usize) -> Vec<(&'static str, String)> {
             "content not said to be compressed",
             inside(" Encoding=\"Base64\"", &base64_lines(&noise(bytes / 2))),
         ),
+        (
+            "small empty deflated contents",
+            repeated(&inside(packed, "AwA=\n"), bytes),
+        ),
+        (
+            "small raw contents",
+            repeated("<SCRIPTSOURCE>a</SCRIPTSOURCE>", bytes),
+        ),
+        (
+            "small noise tried as deflated",
+            repeated(
+                &inside(" Encoding=\"Base64\"", &base64_lines(&noise(30))),
+                bytes,
+            ),
+        ),
     ]
 }
 
@@ -271,6 +401,135 @@ fn package(bytes: usize) -> Vec<(&'static str, String)> {
             "elements inside a chunk",
             format!("<chunk>{}</chunk>", repeated("JVBE\n<a/>", bytes)),
         ),
+        (
+            "elements transferred in base64",
+            repeated(
+                &format!(
+                    "{}QQ{}",
+                    "<a transferEncoding='base64'>".repeat(200),
+                    "</a>".repeat(200)
+                ),
+                bytes,
+            ),
+        ),
+        (
+            "elements transferred in base64 inside a chunk",
+            format!(
+                "<chunk>{}</chunk>",
+                repeated("<a transferEncoding='base64'>QUJD</a>", bytes)
+            ),
+        ),
+        (
+            "images of one odd character",
+            repeated("<image>!</image>", bytes),
+        ),
+        (
+            "small documents",
+            repeated(
+                "<document><chunk>A</chunk><chunk>B</chunk></document>",
+                bytes,
+            ),
+        ),
+        (
+            "small pdf chunks",
+            repeated("<chunk>JVBERi0x\n</chunk>", bytes),
+        ),
+    ]
+}
+
+fn prologs(bytes: usize) -> Vec<(&'static str, String)> {
+    let inside = |subset: &str| format!("<!DOCTYPE a [{subset}]>");
+    vec![
+        (
+            "a document type of opening marks",
+            inside(&repeated("<", bytes)),
+        ),
+        ("a document type of letters", inside(&repeated("x", bytes))),
+        (
+            "a document type of literals",
+            format!("<!DOCTYPE a {}>", repeated("''", bytes)),
+        ),
+        (
+            "a document type of a comment",
+            inside(&format!("<!--{}-->", repeated("words ", bytes))),
+        ),
+        (
+            "a document type of a comment of dashes",
+            inside(&format!("<!--{}-->", repeated("- ", bytes))),
+        ),
+        (
+            "a document type of a comment nothing closes",
+            format!("<!DOCTYPE a [<!--{}", repeated("-", bytes)),
+        ),
+        (
+            "a document type of small comments",
+            inside(&repeated("<!---->", bytes)),
+        ),
+        (
+            "a document type of small instructions",
+            inside(&repeated("<?a?>", bytes)),
+        ),
+        (
+            "a document type of an instruction of question marks",
+            inside(&format!("<?a {}?>", repeated("?", bytes))),
+        ),
+        (
+            "a document type of entities",
+            inside(&repeated("<!ENTITY a ''>", bytes)),
+        ),
+        (
+            "a document type of an entity of opening marks",
+            inside(&format!("<!ENTITY a '{}'>", repeated("<", bytes))),
+        ),
+        (
+            "a document type of a declaration of literals",
+            inside(&format!("<!ENTITY a {}>", repeated("''", bytes))),
+        ),
+        (
+            "a document type of parameter entities",
+            inside(&repeated("%a;", bytes)),
+        ),
+        ("a document type of spaces", inside(&repeated(" ", bytes))),
+    ]
+}
+
+fn declared_in(encoding: &str, document: &[u8]) -> Vec<u8> {
+    String::from_utf8_lossy(document)
+        .replacen("UTF-8", encoding, 1)
+        .into_bytes()
+}
+
+fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
+    let words = |text: &str| Language::Word.document(&format!("<t>{}</t>", repeated(text, bytes)));
+    vec![
+        (
+            Language::Word,
+            "a text in UTF-7",
+            declared_in("UTF-7", &words("+AEEAQQBBAEEAQQBB-")),
+        ),
+        (
+            Language::Word,
+            "a text in UTF-7 of plain letters",
+            declared_in("UTF-7", &words("words ")),
+        ),
+        (
+            Language::Word,
+            "a text in UTF-7 of plus signs",
+            declared_in("UTF-7", &words("+-")),
+        ),
+        (
+            Language::Word,
+            "a text in ISO-2022-JP",
+            declared_in("ISO-2022-JP", &words("\u{1b}$B0!0!\u{1b}(B")),
+        ),
+        (
+            Language::Hangul,
+            "a text in ISO-8859-1",
+            declared_in(
+                "ISO-8859-1",
+                &Language::Hangul.document(&repeated("\u{e9}", bytes)),
+            ),
+        ),
     ]
 }
 
@@ -290,5 +549,13 @@ pub fn hostile_documents(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)>
             .into_iter()
             .map(move |(named, body)| (language, named, language.document(&body)))
     })
+    .chain(prologs(bytes).into_iter().map(|(named, prolog)| {
+        (
+            Language::Word,
+            named,
+            Language::Word.document_after(&prolog, "<a/>"),
+        )
+    }))
+    .chain(in_other_encodings(bytes))
     .collect()
 }

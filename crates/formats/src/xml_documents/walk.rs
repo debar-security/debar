@@ -7,13 +7,18 @@ use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::xml::characters::Encoding;
-use crate::xml::pushes::{SeenIn, open_character_data_seen_in, push_of, text_after_a_tag_seen_in};
-use crate::xml::strict::{Attribute, Event, Fault, NumbersOfReferences, StrictReader, Tag};
+use crate::xml::pushes::{
+    SeenIn, open_character_data_seen_in, open_text_seen_in, push_of, text_after_a_tag_seen_in,
+};
+use crate::xml::strict::{
+    Attribute, Construct, Event, Fault, NumbersOfReferences, StrictReader, Tag,
+};
 use crate::xml::text::Asides;
 use crate::xml::tolerant::TolerantReader;
 use crate::xml_documents::Language;
 use crate::xml_documents::content::{
-    Content, Declared, content_of, is_left_alone_by_the_reference,
+    Content, ContentOfAnAttribute, Declared, content_of, is_left_alone_by_the_reference,
+    is_the_root_of,
 };
 
 const MOST_ELEMENTS_ABOVE_ONE_THE_REFERENCE_READS: usize = 19;
@@ -102,10 +107,24 @@ impl TextsThatEnded {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Root {
+    NotRead,
+    OfThisLanguage,
+    OfAnother,
+}
+
 enum Reader<'o> {
     Strict(StrictReader<'o>),
     Tolerant(TolerantReader<'o>),
     Ended,
+}
+
+const fn numbers_of(language: Language) -> NumbersOfReferences {
+    match language {
+        Language::WordAndExcel | Language::Hangul => NumbersOfReferences::MayLackTheirSemicolon,
+        Language::DataPackage => NumbersOfReferences::EndInASemicolon,
+    }
 }
 
 pub struct Walk<'o> {
@@ -121,22 +140,40 @@ pub struct Walk<'o> {
     memory: BoundedMemory,
     pub encoding: Encoding,
     pub numbers: NumbersOfReferences,
-    pub chunks_were_left_out: bool,
-    broken_at: Option<u64>,
-    content_was_sighted: bool,
-    content_holds_elements: bool,
+    pub some_were_left_out: bool,
+    attributes: ChargedList<ContentOfAnAttribute>,
+    the_reference_gave_up: bool,
+    root: Root,
+    may_have_misread: bool,
 }
 
 impl<'o> Walk<'o> {
-    pub fn new(language: Language, object: Object<'o>, memory: &BoundedMemory) -> Self {
-        let numbers = match language {
-            Language::WordAndExcel | Language::Hangul => NumbersOfReferences::MayLackTheirSemicolon,
-            Language::DataPackage => NumbersOfReferences::EndInASemicolon,
-        };
+    pub fn new(language: Language, object: &Object<'o>, memory: &BoundedMemory) -> Self {
+        let reader = StrictReader::new(object.clone(), numbers_of(language));
+        Self::reading_with(reader, language, object.length(), memory)
+    }
+
+    pub fn of_a_transcoded_document(
+        language: Language,
+        object: Object<'o>,
+        encoding: Encoding,
+        memory: &BoundedMemory,
+    ) -> Self {
+        let length = object.length();
+        let reader = StrictReader::after_the_declaration(object, encoding, numbers_of(language));
+        Self::reading_with(reader, language, length, memory)
+    }
+
+    fn reading_with(
+        reader: StrictReader<'o>,
+        language: Language,
+        length: u64,
+        memory: &BoundedMemory,
+    ) -> Self {
         Self {
             language,
-            length: object.length(),
-            reader: Reader::Strict(StrictReader::new(object, numbers)),
+            length,
+            reader: Reader::Strict(reader),
             levels: Vec::new(),
             run: None,
             waiting: VecDeque::new(),
@@ -145,16 +182,21 @@ impl<'o> Walk<'o> {
             chunks: ChargedList::within(memory),
             memory: memory.clone(),
             encoding: Encoding::Utf8,
-            numbers,
-            chunks_were_left_out: false,
-            broken_at: None,
-            content_was_sighted: false,
-            content_holds_elements: false,
+            numbers: numbers_of(language),
+            some_were_left_out: false,
+            attributes: ChargedList::within(memory),
+            the_reference_gave_up: false,
+            root: Root::NotRead,
+            may_have_misread: false,
         }
     }
 
     pub const fn left_content_it_may_have_misread(&self) -> bool {
-        (self.broken_at.is_some() && self.content_was_sighted) || self.content_holds_elements
+        self.is_a_document() && self.may_have_misread
+    }
+
+    pub const fn is_a_document(&self) -> bool {
+        !matches!(self.root, Root::OfAnother)
     }
 
     pub fn next_found(&mut self) -> Result<Option<Found>, InputError> {
@@ -164,12 +206,25 @@ impl<'o> Walk<'o> {
             }
             let language = self.language;
             let mut declared = Declared::default();
-            let mut note = |attribute: &Attribute| declared.note(language, attribute);
+            let (attributes, some_were_left_out) =
+                (&mut self.attributes, &mut self.some_were_left_out);
+            let mut note = |attribute: &Attribute| {
+                if let Some(content) = declared.note(language, attribute) {
+                    *some_were_left_out |= !attributes.pushed(content);
+                }
+            };
             match &mut self.reader {
                 Reader::Ended => return Ok(None),
                 Reader::Strict(reader) => {
                     let event = reader.next_event(&mut note)?;
                     self.encoding = reader.encoding();
+                    self.may_have_misread |= reader.an_entity_may_hold_elements();
+                    let outgrown = reader.outgrew_the_reference();
+                    let is_read_by_the_reference = reader.is_read_by_the_reference();
+                    if let Some(fault) = outgrown {
+                        self.the_reference_stops_at(fault);
+                    }
+                    self.the_reference_gave_up |= !is_read_by_the_reference;
                     self.follow_strictly(event, declared)?;
                 }
                 Reader::Tolerant(reader) => {
@@ -184,7 +239,7 @@ impl<'o> Walk<'o> {
         self.note_what_follows_the_last(&event);
         match event {
             Event::Started { tag, empty } if self.is_inside_a_chunk() => {
-                self.content_holds_elements = true;
+                self.may_have_misread = true;
                 self.note_markup();
                 let level = self.level_of(&tag, declared)?;
                 if level.kept.is_some() {
@@ -293,6 +348,12 @@ impl<'o> Walk<'o> {
                 text_after_a_tag_seen_in(starts_at, reader.position(), self.length)
                     .map_or(HandedOnIn::TheEnd, HandedOnIn::Push)
             }
+            Event::Broken(fault) if fault.is_in_a_text() => {
+                match open_text_seen_in(starts_at, self.length) {
+                    Some(push) if SeenIn::Push(push) < fault.seen_in => HandedOnIn::Push(push),
+                    _ => HandedOnIn::TheEnd,
+                }
+            }
             Event::Finished | Event::Broken(_) => HandedOnIn::TheEnd,
         };
     }
@@ -302,10 +363,27 @@ impl<'o> Walk<'o> {
     }
 
     fn an_element_starts_inside_the_content(&mut self) {
-        self.content_holds_elements |= self.levels.last().is_some_and(|level| level.kept.is_some());
+        self.may_have_misread |= self.levels.last().is_some_and(|level| level.kept.is_some());
     }
 
-    fn level_of(&mut self, tag: &Tag, declared: Declared) -> Result<Level, InputError> {
+    fn level_of(&mut self, tag: &Tag, mut declared: Declared) -> Result<Level, InputError> {
+        if self.root == Root::NotRead {
+            let strictly = matches!(self.reader, Reader::Strict(_));
+            self.root = match (is_the_root_of(self.language, &tag.name), strictly) {
+                (true, _) => Root::OfThisLanguage,
+                (false, true) => Root::OfAnother,
+                (false, false) if tag.name.local.is_in_any_case(b"html") => Root::OfAnother,
+                (false, false) => Root::NotRead,
+            };
+        }
+        match &self.reader {
+            Reader::Strict(reader) => {
+                declared.settle(|prefix| reader.is_a_declared_prefix(prefix))?;
+            }
+            Reader::Tolerant(_) | Reader::Ended => {
+                declared.settle(|_| Ok::<_, InputError>(true))?;
+            }
+        }
         let above = self.levels.last();
         let mut left_alone = above.is_some_and(|above| above.left_alone)
             || self.levels.len() > MOST_ELEMENTS_ABOVE_ONE_THE_REFERENCE_READS;
@@ -320,14 +398,12 @@ impl<'o> Walk<'o> {
             }
             Reader::Strict(_) | Reader::Tolerant(_) | Reader::Ended => false,
         };
-        self.content_was_sighted |= found.is_some();
-        if let Some(drawing) = declared.drawing {
-            self.content_was_sighted = true;
+        for attribute in self.attributes.as_slice() {
             self.released.push_back(Found::Run(Run {
-                content: Content::Drawing,
+                content: attribute.content,
                 declared,
                 read_by_the_reference: false,
-                window: drawing,
+                window: attribute.window,
                 holds_markup: false,
                 asides: Asides::EndWhereTheyShould,
                 ends_with_a_tag_at: tag.ends_at,
@@ -335,6 +411,7 @@ impl<'o> Walk<'o> {
                 texts_that_ended: TextsThatEnded::default(),
             }));
         }
+        self.attributes = ChargedList::within(&self.memory);
         Ok(Level {
             kept: found.map(|found| Kept {
                 content: found.content,
@@ -392,7 +469,7 @@ impl<'o> Walk<'o> {
 
     fn what_ends_at(&self, fault: Fault) -> Option<Run> {
         let mut open = self.run?;
-        if fault.is_in_character_data {
+        if fault.construct == Construct::CharacterData {
             open.texts_that_ended.note(TextsEnded {
                 before: fault.construct_at,
                 seen_in: open_character_data_seen_in(fault.construct_at),
@@ -415,9 +492,9 @@ impl<'o> Walk<'o> {
             return;
         }
         if run.content == Content::PdfChunk && !holds_nothing && !self.chunks.pushed(run.window) {
-            self.chunks_were_left_out = true;
+            self.some_were_left_out = true;
         }
-        if matches!(self.reader, Reader::Strict(_)) {
+        if matches!(self.reader, Reader::Strict(_)) && !self.the_reference_gave_up {
             self.waiting.push_back(run);
         } else {
             self.released.push_back(Found::Run(run));
@@ -429,7 +506,9 @@ impl<'o> Walk<'o> {
         Run {
             content: open.kept.content,
             declared: open.kept.declared,
-            read_by_the_reference: open.kept.read_by_the_reference && strictly,
+            read_by_the_reference: open.kept.read_by_the_reference
+                && strictly
+                && !self.the_reference_gave_up,
             window: ObjectWindow {
                 offset: open.from,
                 length: ends_at.saturating_sub(open.from),
@@ -466,8 +545,10 @@ impl<'o> Walk<'o> {
         }
     }
 
-    fn go_on_tolerantly(&mut self, fault: Fault) {
-        self.broken_at = Some(fault.construct_at);
+    fn the_reference_stops_at(&mut self, fault: Fault) {
+        if self.the_reference_gave_up {
+            return;
+        }
         let push = if fault.seen_in == SeenIn::TheEnd && self.language == Language::DataPackage {
             u64::MAX
         } else {
@@ -477,6 +558,18 @@ impl<'o> Walk<'o> {
         if let Some(run) = self.what_ends_at(fault) {
             self.release_the_texts_that_ended_before(push, &run);
         }
+        self.the_reference_gave_up = true;
+    }
+
+    fn go_on_tolerantly(&mut self, fault: Fault) {
+        self.may_have_misread = true;
+        if self.root == Root::NotRead
+            && fault.construct_at == 0
+            && fault.construct == Construct::Text
+        {
+            self.root = Root::OfAnother;
+        }
+        self.the_reference_stops_at(fault);
         if let Reader::Strict(reader) = std::mem::replace(&mut self.reader, Reader::Ended) {
             self.reader = Reader::Tolerant(TolerantReader::going_on_from(
                 fault.construct_at,
@@ -495,7 +588,6 @@ impl<'o> Walk<'o> {
             }
             Event::Ended(tag) => {
                 let found = content_of(self.language, &tag.name, &declared);
-                self.content_was_sighted |= found.is_some();
                 if self.run.is_none()
                     && let Some(found) = found
                 {

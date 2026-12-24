@@ -4,11 +4,13 @@ use crate::module::ObjectWindow;
 use crate::xml::bytes::XmlBytes;
 use crate::xml::characters::{Broken, Encoding, is_space};
 use crate::xml::names::{LONGEST_NAME, Name, pass_a_name, starts_a_name};
-use crate::xml::strict::{Attribute, Event, ShortValue, Tag};
+use crate::xml::strict::{
+    Attribute, Event, LONGEST_SHORT_VALUE_AS_WRITTEN, NumbersOfReferences, ShortValue, Tag,
+};
 use crate::xml::text::{Asides, pass_an_aside};
 
-const UNITS_FOR_A_CONSTRUCT: u64 = 12;
-const UNITS_FOR_AN_ATTRIBUTE: u64 = 8;
+const UNITS_FOR_A_CONSTRUCT: u64 = 16;
+const UNITS_FOR_AN_ATTRIBUTE: u64 = 15;
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
 
 pub struct TolerantReader<'o> {
@@ -151,7 +153,7 @@ impl<'o> TolerantReader<'o> {
             self.bytes.pass(1);
         }
         let from = self.bytes.position();
-        let mut short_value = ShortValue::EMPTY;
+        let mut written = Vec::new();
         let ends = |byte: u8| {
             byte == b'<'
                 || match quote {
@@ -167,9 +169,10 @@ impl<'o> TolerantReader<'o> {
             }
             let ended = rest.iter().position(|byte| ends(*byte));
             let value = rest.get(..ended.unwrap_or(rest.len())).unwrap_or_default();
-            for byte in value.iter().take(ShortValue::LONGEST.saturating_add(1)) {
-                short_value.push(*byte);
-            }
+            let kept = LONGEST_SHORT_VALUE_AS_WRITTEN
+                .saturating_add(1)
+                .saturating_sub(written.len());
+            written.extend(value.iter().take(kept));
             if first_close.is_none()
                 && let Some(close) = memchr::memchr(b'>', value)
             {
@@ -184,6 +187,11 @@ impl<'o> TolerantReader<'o> {
                 break;
             }
         }
+        let short_value = if written.len() > LONGEST_SHORT_VALUE_AS_WRITTEN {
+            ShortValue::EMPTY
+        } else {
+            ShortValue::as_written(&written, NumbersOfReferences::MayLackTheirSemicolon)
+        };
         each_attribute(&Attribute {
             name,
             value: ObjectWindow {

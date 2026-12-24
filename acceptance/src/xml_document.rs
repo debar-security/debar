@@ -47,27 +47,32 @@ impl Language {
 
     #[must_use]
     pub fn document(self, body: &str) -> Vec<u8> {
+        self.document_after("", body)
+    }
+
+    #[must_use]
+    pub fn document_after(self, prolog: &str, body: &str) -> Vec<u8> {
         let (opens, closes) = match self {
             Self::Word => (
                 format!(
-                    "{WORD_MARK}\n<w:wordDocument \
+                    "{WORD_MARK}\n{prolog}<w:wordDocument \
                      xmlns:w=\"http://schemas.microsoft.com/office/word/2003/wordml\">"
                 ),
                 "</w:wordDocument>",
             ),
             Self::Excel => (
                 format!(
-                    "{EXCEL_MARK}\n<Workbook \
+                    "{EXCEL_MARK}\n{prolog}<Workbook \
                      xmlns=\"urn:schemas-microsoft-com:office:spreadsheet\">"
                 ),
                 "</Workbook>",
             ),
             Self::Hangul => (
-                format!("{HANGUL_MARK} Version=\"2.8\" SubVersion=\"8.0.0.0\">"),
+                format!("{prolog}{HANGUL_MARK} Version=\"2.8\" SubVersion=\"8.0.0.0\">"),
                 "</HWPML>",
             ),
             Self::Package => (
-                format!("{PACKAGE_MARK} xmlns:xdp=\"http://ns.adobe.com/xdp/\">"),
+                format!("{prolog}{PACKAGE_MARK} xmlns:xdp=\"http://ns.adobe.com/xdp/\">"),
                 "</xdp:xdp>",
             ),
         };
@@ -114,10 +119,13 @@ pub fn file_types() -> String {
                 let _ = write!(hex, "{byte:02x}");
                 hex
             });
+        let stands_at = match language {
+            Language::Package => "*:",
+            Language::Word | Language::Excel | Language::Hangul => "0:3c3f786d6c20*",
+        };
         let _ = writeln!(
             lines,
-            "0:{}:{mark}:{language:?} document:CL_TYPE_ANY:{}",
-            DECLARATION.len(),
+            "1:{stands_at}{mark}:{language:?} document:CL_TYPE_ANY:{}",
             language.type_name()
         );
         lines

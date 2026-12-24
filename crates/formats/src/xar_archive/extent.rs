@@ -1,4 +1,4 @@
-use crate::xml::names::{LocalName, ShortText};
+use crate::xml::names::LocalName;
 use crate::xml::strict::ShortValue;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,7 +36,7 @@ impl Encoding {
     }
 }
 
-const _: () = assert!(ShortText::<24>::LONGEST >= b"application/octet-stream".len());
+const _: () = assert!(ShortValue::LONGEST >= b"application/octet-stream".len());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {

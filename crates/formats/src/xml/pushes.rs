@@ -34,11 +34,17 @@ impl SeenIn {
     }
 }
 
-pub fn text_after_a_tag_seen_in(text_from: u64, text_ends_at: u64, length: u64) -> Option<u64> {
+pub fn open_text_seen_in(text_from: u64, length: u64) -> Option<u64> {
     let read_while_open = text_from.saturating_add(FEWEST_BYTES_OF_AN_OPEN_TEXT);
-    let open = (read_while_open <= length).then(|| push_of(read_while_open.saturating_sub(1)));
+    (read_while_open <= length).then(|| push_of(read_while_open.saturating_sub(1)))
+}
+
+pub fn text_after_a_tag_seen_in(text_from: u64, text_ends_at: u64, length: u64) -> Option<u64> {
     let ended = (text_ends_at < length).then(|| push_of(text_ends_at));
-    open.into_iter().chain(ended).min()
+    open_text_seen_in(text_from, length)
+        .into_iter()
+        .chain(ended)
+        .min()
 }
 
 pub const fn open_character_data_seen_in(opens_at: u64) -> u64 {

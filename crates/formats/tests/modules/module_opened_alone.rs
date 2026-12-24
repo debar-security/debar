@@ -3,8 +3,8 @@ use std::rc::Rc;
 
 use debar_formats::{
     BoundedMemory, ByteStore, ContextOfTheObject, DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, Object, ProducedBytesHeld,
-    Production, Reached, Room, StoreError, StoreFault, WorkBeyondTheReference,
+    DecoderHistoryHeld, FormatModule, ModuleContext, ModuleError, ModuleOutput, Object,
+    ProducedBytesHeld, Production, Reached, Room, StoreError, StoreFault, WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -145,6 +145,16 @@ pub fn opened_by(
     file: Vec<u8>,
     meters: &Meters,
 ) -> Result<Opened, ModuleError> {
+    each_output_of(module, kind, file, meters, &mut |_| Ok(()))
+}
+
+pub fn each_output_of(
+    module: &dyn FormatModule,
+    kind: ObjectKind,
+    file: Vec<u8>,
+    meters: &Meters,
+    each_output: &mut dyn FnMut(ModuleOutput<'_>) -> Result<(), ModuleError>,
+) -> Result<Opened, ModuleError> {
     let beyond = BeyondTheReference(meters.beyond.clone());
     reserve_the_buffers();
     let held = ProducedBytesHeld::default();
@@ -186,7 +196,8 @@ pub fn opened_by(
     let object = Object::held(file, meters.work.clone());
     let mut source = module.open(object, &mut context)?;
     let mut parts = 0u64;
-    while source.next(&mut context)?.is_some() {
+    while let Some(output) = source.next(&mut context)? {
+        each_output(output)?;
         parts = parts.saturating_add(1);
     }
     Ok(Opened {
