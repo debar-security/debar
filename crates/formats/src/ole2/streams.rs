@@ -14,7 +14,7 @@ use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::hangul_document_information::ItemsNeverCompressed;
-use crate::ole2::hangul_documents::{StreamsBeginning, number_of_a_binary_item};
+use crate::ole2::hangul_documents::{HangulHeader, StreamsBeginning, number_of_a_binary_item};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::project_text::ModuleSource;
@@ -180,13 +180,20 @@ impl<'o> DocumentStreams<'o> {
     }
 
     fn streams_left_out(
-        &self,
+        &mut self,
         by_the_reference: ReadByTheReference,
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(sectors), Some(mut beyond)) = (&self.sectors, context.beyond_the_reference())
         else {
             return Ok(Phase::Finished);
+        };
+        let protected = Findings {
+            encrypted: by_the_reference
+                .findings
+                .hangul
+                .is_some_and(HangulHeader::says_encrypted),
+            ..Findings::default()
         };
         let left = StreamsLeftOut::of(
             sectors,
@@ -198,6 +205,7 @@ impl<'o> DocumentStreams<'o> {
             beyond.reached_silently(Limit::ExtraSize);
         }
         context.name_what_was_left_out_of(beyond);
+        self.report_encryption(protected, context);
         match left {
             Ok(Ok(left)) => return Ok(Phase::LeftOut(Box::new(left))),
             Ok(Err(NotLookedFor::PastTheDeepestStorage | NotLookedFor::WithoutMemory)) => {}
@@ -488,14 +496,14 @@ impl<'o> Pass<'o> {
             return Ok(true);
         }
         let items = match self.items_never_compressed.take() {
-            Some(items) => items,
+            Some(items) => Some(items),
             None => ItemsNeverCompressed::listed_in(
                 self.findings.document_information,
                 &self.sectors,
                 context,
             )?,
         };
-        Ok(self.items_never_compressed.insert(items).list(item))
+        Ok(items.is_none_or(|items| self.items_never_compressed.insert(items).list(item)))
     }
 
     fn next_visit(&mut self, context: &ModuleContext) -> Result<Option<Visit>, InputError> {

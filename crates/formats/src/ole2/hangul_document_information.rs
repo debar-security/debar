@@ -42,15 +42,16 @@ impl ItemsNeverCompressed {
         document_information: DocumentInformation,
         sectors: &Rc<Sectors<'_>>,
         context: &ModuleContext,
-    ) -> Result<Self, ModuleError> {
+    ) -> Result<Option<Self>, ModuleError> {
         let DocumentInformation::In(chain) = document_information else {
-            return Ok(Self::none());
+            return Ok(Some(Self::none()));
         };
         let words = NUMBERS_OF_BINARY_ITEMS.div_ceil(NUMBERS_IN_A_WORD);
         let mut held = context.regenerated_reading().growing_room();
         let bytes = u64::try_from(words.saturating_mul(size_of::<[u64; 2]>())).unwrap_or(u64::MAX);
         if !held.grown_by(bytes) {
-            return Ok(Self::none());
+            sectors.note_reading_refused();
+            return Ok(None);
         }
         let mut items = Self {
             never_compressed: vec![0; words],
@@ -60,14 +61,14 @@ impl ItemsNeverCompressed {
         let Some(document) = ChainedStream::measured(Rc::clone(sectors), chain)?
             .and_then(ChainedStream::into_an_object)
         else {
-            return Ok(items);
+            return Ok(Some(items));
         };
         let mut stream = RawDeflateStream::of(&document, StopsAt::TheEndOfWhatWasRead)?;
         let mut records = Records::default();
         loop {
             let (inflated, after) = stream.next_step()?;
             if !records.note(inflated, &mut items) || after != AfterTheStep::More {
-                return Ok(items);
+                return Ok(Some(items));
             }
         }
     }
