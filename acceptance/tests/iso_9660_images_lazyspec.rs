@@ -451,6 +451,53 @@ fn each_session_of_an_iso_9660_image_is_read_and_no_file_is_scanned_twice() {
 }
 
 #[test]
+fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
+    const REQUIREMENT: &str = "What Nothing In An ISO 9660 Image Leads To Is Named";
+    let listed = text_holding(b"nothing", "a file of the image", 9);
+    let unlisted = text_holding(b"FIRSTBODY", "a file no directory lists", 9);
+    let mut disc = iso_9660_image(&Contents {
+        primary: vec![Node::file("LISTED.TXT;1", &listed)],
+        ..Contents::default()
+    });
+    let end = disc.len();
+    disc.resize(end + 4 * SECTOR_BYTES, 0);
+    let (directory, compiled) = databases("iso-9660-unlisted", "");
+    let with = |at: usize, bytes: &[u8]| {
+        let mut disc = disc.clone();
+        disc[at..at + bytes.len()].copy_from_slice(bytes);
+        disc
+    };
+    let found_in = |disc: &[u8]| {
+        let (_, findings) = detected_natively(&directory, &compiled.image, disc);
+        findings
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|finding| format!("{} {}", finding["what"], finding["cause"]))
+            .collect::<Vec<String>>()
+    };
+    let listed_at = disc
+        .windows(listed.len())
+        .position(|bytes| bytes == listed)
+        .unwrap();
+    let named = ["\"bytes-in-use\" \"not-accounted-for\""];
+    let nothing = [""; 0];
+
+    assert_eq!(found_in(&disc), nothing, "{REQUIREMENT}");
+    let unlisted_at = with(end + SECTOR_BYTES, &unlisted);
+    assert_eq!(found_in(&unlisted_at), named, "{REQUIREMENT}");
+    let blank = with(end + SECTOR_BYTES, &[7; SECTOR_BYTES]);
+    assert_eq!(found_in(&blank), nothing, "{REQUIREMENT}");
+    let boots = with(SECTOR_BYTES, &text_holding(b"boots", "boot code", 9));
+    assert_eq!(found_in(&boots), nothing, "{REQUIREMENT}");
+    let behind_its_end = with(listed_at + listed.len(), b"old bytes");
+    assert_eq!(found_in(&behind_its_end), nothing, "{REQUIREMENT}");
+    let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
+    let inside = [&old_bytes[..], &disc, &old_bytes].concat();
+    assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
+}
+
+#[test]
 fn a_udf_volume_beside_an_iso_9660_one_is_named() {
     const REQUIREMENT: &str = "A UDF Volume Beside An ISO 9660 One Is Named";
     let first = text_holding(b"nothing", "a file of the image", 9);

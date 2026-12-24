@@ -1,5 +1,7 @@
 use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, NAME_AT};
 
+const BYTES_COMPARED_AT_ONCE: usize = 32;
+
 pub const SECTOR_BYTES: usize = 2048;
 
 pub struct RecordsInASector {
@@ -28,6 +30,7 @@ pub enum FoundWhere {
 
 pub enum NextRecord<'b> {
     Record {
+        at: usize,
         record: DirectoryRecord<'b>,
         found: FoundWhere,
     },
@@ -78,9 +81,7 @@ impl RecordsInASector {
                     bytes: self.end.saturating_sub(at),
                 };
             }
-            let rest = self.bytes.get(at..self.end).unwrap_or_default();
-            let record =
-                DirectoryRecord::at_the_start_of(rest.get(..LONGEST_RECORD_READ).unwrap_or(rest));
+            let record = self.record_from(at);
             let is_whole = record.fields_agree();
             let length_fits = record.length_fits();
             let was_behind_a_name = self.comes_back_to.is_some();
@@ -150,15 +151,18 @@ impl RecordsInASector {
             self.at = step.next;
             self.comes_back_to = comes_back_to;
             self.standing = step.standing;
-            let rest = self.bytes.get(step.at..self.end).unwrap_or_default();
             return NextRecord::Record {
-                record: DirectoryRecord::at_the_start_of(
-                    rest.get(..LONGEST_RECORD_READ).unwrap_or(rest),
-                ),
+                at: step.at,
+                record: self.record_from(step.at),
                 found,
             };
         }
         NextRecord::Ended
+    }
+
+    fn record_from(&self, at: usize) -> DirectoryRecord<'_> {
+        let rest = self.bytes.get(at..self.end).unwrap_or_default();
+        DirectoryRecord::at_the_start_of(rest.get(..LONGEST_RECORD_READ).unwrap_or(rest))
     }
 
     fn hidden_behind_the_name_of(&self, record: &DirectoryRecord<'_>, at: usize) -> Option<usize> {
@@ -178,8 +182,35 @@ impl RecordsInASector {
             .unwrap_or(self.end)
             .min(self.end);
         let rest = self.bytes.get(at..next_block).unwrap_or_default();
-        rest.iter()
-            .position(|byte| *byte != 0)
-            .map_or(next_block, |stale| at.saturating_add(stale))
+        first_byte_set(rest).map_or(next_block, |stale| at.saturating_add(stale))
+    }
+}
+
+fn first_byte_set(bytes: &[u8]) -> Option<usize> {
+    let blank = bytes
+        .chunks_exact(BYTES_COMPARED_AT_ONCE)
+        .take_while(|chunk| chunk.iter().fold(0, |all, byte| all | byte) == 0)
+        .count()
+        .saturating_mul(BYTES_COMPARED_AT_ONCE);
+    let set = bytes.get(blank..)?.iter().position(|byte| *byte != 0)?;
+    Some(blank.saturating_add(set))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::first_byte_set;
+
+    #[test]
+    fn the_first_byte_set_is_found_wherever_it_stands() {
+        for length in [0, 1, 31, 32, 33, 100] {
+            assert_eq!(first_byte_set(&vec![0; length]), None);
+            for at in 0..length {
+                let mut bytes = vec![0; length];
+                if let Some(rest) = bytes.get_mut(at..) {
+                    rest.fill(1);
+                }
+                assert_eq!(first_byte_set(&bytes), Some(at));
+            }
+        }
     }
 }

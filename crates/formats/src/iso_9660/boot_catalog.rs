@@ -72,6 +72,17 @@ impl BootCatalog {
         self.entries.first() == Some(&VALIDATION_ENTRY) || key == Some(&VALIDATION_KEY)
     }
 
+    pub fn bytes_up_to_its_first_blank_entry(&self) -> u64 {
+        let entries = self
+            .entries
+            .as_chunks::<ENTRY_BYTES>()
+            .0
+            .iter()
+            .take_while(|entry| entry.iter().any(|byte| *byte != 0))
+            .count();
+        u64::try_from(entries.saturating_mul(ENTRY_BYTES)).unwrap_or(0)
+    }
+
     pub fn goes_on_past_what_was_read(&self) -> bool {
         self.entries
             .as_chunks::<ENTRY_BYTES>()

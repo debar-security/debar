@@ -55,6 +55,10 @@ impl<Stated: Copy + Eq> StatedTwice<Stated> {
     pub const fn as_the_reference_reads_it(self) -> Stated {
         self.low_byte_first
     }
+
+    pub const fn as_the_reference_does_not_read_it(self) -> Stated {
+        self.high_byte_first
+    }
 }
 
 impl<Stated: Copy + Ord> StatedTwice<Stated> {

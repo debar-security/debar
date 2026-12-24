@@ -22,6 +22,7 @@ const BLOCK_SIZE_AT: usize = 128;
 const PATH_TABLE_SIZE_AT: usize = 132;
 const FIELDS_THAT_AGREE_IN_A_DESCRIPTOR: usize = 3;
 const MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE: u64 = 15;
+const BOOT_RECORD: u8 = 0;
 const TERMINATOR: u8 = 0xff;
 const LAST_SECTOR_A_PARTITION_MAY_BE_DESCRIBED_IN: u64 = 100;
 const SECTORS_A_SYSTEM_LOOKS_IN: std::ops::RangeInclusive<u64> = 16..=100;
@@ -101,6 +102,14 @@ impl Descriptor {
         block_sizes_stated_by(&self.0).any(|size| size != volume.block_bytes)
     }
 
+    pub fn volume_blocks(&self) -> u32 {
+        if self.kind() == BOOT_RECORD {
+            0
+        } else {
+            StatedTwice::at(&self.0, VOLUME_BLOCKS_AT).largest()
+        }
+    }
+
     pub fn is_blank(&self) -> bool {
         self.0.iter().all(|byte| *byte == 0)
     }
@@ -120,6 +129,9 @@ fn descriptor_and_the_next_ones_mark(object: &Object<'_>, at: u64) -> Result<Vec
         .length()
         .saturating_sub(at)
         .min(DESCRIPTOR_AND_THE_NEXT_ONES_MARK_BYTES);
+    if readable == 0 {
+        return Ok(Vec::new());
+    }
     let mut stored = vec![0u8; usize::try_from(readable).unwrap_or(0)];
     object.read_at(at, &mut stored)?;
     Ok(stored)

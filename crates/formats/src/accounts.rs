@@ -25,14 +25,68 @@ struct AccountOfOneObject {
     content_left_unsaid: Cell<bool>,
     debts_and_runs_open: Cell<u64>,
     a_run_was_not_checked: Cell<bool>,
-    scanned: RefCell<Covered>,
+    scanned: Rc<RefCell<Covered>>,
+    judged_whole: Rc<Cell<Option<JudgedWhole>>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JudgedWhole {
+    pub from: u64,
+    pub end: u64,
+    pub sectors: Option<RawSectors>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawSectors {
+    pub data_starts_at: u64,
+    pub data_bytes: u64,
+    pub sector_bytes: u64,
+}
+
+impl RawSectors {
+    pub const OF_AN_IMAGE_OF_DATA_ALONE: Self = Self {
+        data_starts_at: 0,
+        data_bytes: 2048,
+        sector_bytes: 2048,
+    };
+
+    #[must_use]
+    pub fn data_at_or_after(&self, at: u64) -> Option<ObjectWindow> {
+        let ahead_of_the_first = self.data_starts_at.checked_rem(self.sector_bytes)?;
+        let into_the_sector = at
+            .checked_add(self.sector_bytes)?
+            .checked_sub(ahead_of_the_first)?
+            .checked_rem(self.sector_bytes)?;
+        Some(if into_the_sector < self.data_bytes {
+            ObjectWindow {
+                offset: at,
+                length: self.data_bytes.saturating_sub(into_the_sector),
+            }
+        } else {
+            ObjectWindow {
+                offset: at.checked_add(self.sector_bytes.checked_sub(into_the_sector)?)?,
+                length: self.data_bytes,
+            }
+        })
+    }
+}
+
+impl JudgedWhole {
+    fn joined_with(self, other: Self) -> Self {
+        Self {
+            from: self.from.min(other.from),
+            end: self.end.max(other.end),
+            sectors: self.sectors.filter(|own| other.sectors == Some(*own)),
+        }
+    }
 }
 
 impl Accounts {
     #[must_use]
     pub fn kept_apart(memory: BoundedMemory, work: WorkMeter) -> Self {
         Self(Rc::new(AccountOfOneObject {
-            scanned: RefCell::new(Covered::within(&memory)),
+            scanned: Rc::new(RefCell::new(Covered::within(&memory))),
+            judged_whole: Rc::new(Cell::new(None)),
             memory,
             work,
             content_left_unsaid: Cell::new(false),
@@ -44,6 +98,38 @@ impl Accounts {
     #[must_use]
     pub fn of_one_more_object(&self) -> Self {
         Self::kept_apart(self.0.memory.clone(), self.0.work.clone())
+    }
+
+    #[must_use]
+    pub fn of_one_more_run_on_the_object(&self) -> Self {
+        let Self(of_the_runs_before) = self;
+        Self(Rc::new(AccountOfOneObject {
+            memory: of_the_runs_before.memory.clone(),
+            work: of_the_runs_before.work.clone(),
+            content_left_unsaid: Cell::new(false),
+            debts_and_runs_open: Cell::new(0),
+            a_run_was_not_checked: Cell::new(false),
+            scanned: Rc::clone(&of_the_runs_before.scanned),
+            judged_whole: Rc::clone(&of_the_runs_before.judged_whole),
+        }))
+    }
+
+    pub fn is_to_be_judged_whole(&self, judged: JudgedWhole) {
+        let whole = &self.0.judged_whole;
+        whole.set(Some(
+            whole
+                .get()
+                .map_or(judged, |before| before.joined_with(judged)),
+        ));
+    }
+
+    #[must_use]
+    pub fn judged_whole(&self) -> Option<JudgedWhole> {
+        self.0.judged_whole.get()
+    }
+
+    pub fn read_as_structure(&self, window: ObjectWindow) {
+        self.scanned_window(window);
     }
 
     #[must_use]
@@ -481,6 +567,7 @@ pub enum AccountsForItself<'m> {
     NotYet { listed_as: &'static str },
     ByItsParts,
     ByItsPartsAndItsBytesInUse(&'m dyn StatesBytesInUse),
+    ByItsPartsAndAllThatLiesBesideThem,
 }
 
 pub trait StatesBytesInUse {
@@ -526,6 +613,64 @@ mod tests {
 
     fn unbounded() -> Accounts {
         accounts_of(None, WorkMeter::unlimited())
+    }
+
+    #[test]
+    fn the_runs_on_one_object_share_what_was_scanned_and_nothing_that_is_owed() {
+        let first = unbounded();
+        let second = first.of_one_more_run_on_the_object();
+
+        first.read_as_structure(window(0, 10));
+        second.scanned_window(window(20, 10));
+        first.a_decoding_ended_early();
+
+        assert_eq!(gaps_in(&second, window(0, 40)), [(10, 10), (30, 10)]);
+        assert!(!second.content_is_owed_or_was_left_unsaid());
+    }
+
+    #[test]
+    fn what_two_runs_judge_whole_is_judged_from_the_first_byte_of_either_to_the_last() {
+        let raw = RawSectors {
+            data_starts_at: 16,
+            data_bytes: 2048,
+            sector_bytes: 2352,
+        };
+        let judged = |from, end, sectors| JudgedWhole { from, end, sectors };
+        let first = unbounded();
+        let second = first.of_one_more_run_on_the_object();
+        assert_eq!(first.judged_whole(), None);
+
+        first.is_to_be_judged_whole(judged(10, 20, Some(raw)));
+        second.is_to_be_judged_whole(judged(15, 40, Some(raw)));
+        assert_eq!(first.judged_whole(), Some(judged(10, 40, Some(raw))));
+
+        let of_data_alone = Some(RawSectors::OF_AN_IMAGE_OF_DATA_ALONE);
+        second.is_to_be_judged_whole(judged(5, 6, of_data_alone));
+        assert_eq!(first.judged_whole(), Some(judged(5, 40, None)));
+    }
+
+    #[test]
+    fn the_data_of_raw_sectors_is_found_from_any_place() {
+        let raw = RawSectors {
+            data_starts_at: 16 + 3 * 2352,
+            data_bytes: 2048,
+            sector_bytes: 2352,
+        };
+        for (at, found) in [
+            (0, window(16, 2048)),
+            (16, window(16, 2048)),
+            (2063, window(2063, 1)),
+            (2064, window(2368, 2048)),
+            (2352, window(2368, 2048)),
+        ] {
+            assert_eq!(raw.data_at_or_after(at), Some(found), "{at}");
+        }
+        let nothing = RawSectors {
+            sector_bytes: 0,
+            ..raw
+        };
+        assert_eq!(nothing.data_at_or_after(0), None);
+        assert_eq!(raw.data_at_or_after(u64::MAX), None);
     }
 
     fn gaps_in(accounts: &Accounts, used: ObjectWindow) -> Vec<(u64, u64)> {

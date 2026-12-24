@@ -12,6 +12,7 @@ use crate::iso_9660::placement::{Placement, placement_of};
 use crate::iso_9660::reference_reading::{
     FoundInTheTree, ImageTheReferenceReads, OpenedAs, TreeTheReferenceReads,
 };
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::{FileFound, LeftUnread, RunsOfAFile, VolumeListing};
 use crate::iso_9660::zisofs::{Packed, PackedAs, Unpacked, packed_as};
@@ -437,7 +438,8 @@ fn listing_in(
 ) -> Result<Option<VolumeListing>, InputError> {
     match placement_of(object, mark_at)? {
         Placement::At(placed) => {
-            VolumeListing::of(&placed, files, beyond.regenerated_reading(), object).map(Some)
+            let used = StructuresUsed::told_to(beyond.accounts());
+            VolumeListing::of(&placed, files, beyond.regenerated_reading(), used, object).map(Some)
         }
         Placement::NoPlaceHoldsItsRoot => {
             beyond.reached_silently(Limit::DamagedStructure);

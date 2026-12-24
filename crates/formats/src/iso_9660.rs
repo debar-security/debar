@@ -1,3 +1,4 @@
+mod beside_the_files;
 mod boot_catalog;
 mod directory_records;
 mod files_listed;
@@ -9,22 +10,17 @@ mod reference_reading;
 mod rock_ridge;
 mod sector_records;
 mod stretches_read;
+mod structures_used;
 mod volume;
 mod volume_listing;
 mod zisofs;
 
 use debar_image::ObjectKind;
-use debar_platform::input::InputError;
 
-use crate::accounts::{
-    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
-};
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
-use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::files_of_an_image::FilesOfAnImage;
-use crate::iso_9660::placement::{Placement, placement_of};
-use crate::iso_9660::volume_listing::VolumeListing;
-use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
+use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 
 pub struct Iso9660Images;
@@ -44,7 +40,7 @@ impl FormatModule for Iso9660Images {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
+        AccountsForItself::ByItsPartsAndAllThatLiesBesideThem
     }
 
     fn open<'o>(
@@ -54,42 +50,6 @@ impl FormatModule for Iso9660Images {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let mark_at = mark_this_run_is_for(&object);
         Ok(Box::new(FilesOfAnImage::new(object, mark_at, context)))
-    }
-}
-
-impl StatesBytesInUse for Iso9660Images {
-    fn bytes_in_use(
-        &self,
-        object: &Object<'_>,
-        accounts: &Accounts,
-        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
-    ) -> Result<BytesInUse, InputError> {
-        let placed = match placement_of(object, mark_this_run_is_for(object))? {
-            Placement::At(placed) => placed,
-            Placement::NoPlaceHoldsItsRoot => {
-                each(everything_in(object));
-                return Ok(BytesInUse::Stated);
-            }
-            Placement::ReadForAnEarlierMark | Placement::NoVolume => {
-                return Ok(BytesInUse::Stated);
-            }
-        };
-        let memory = accounts.memory();
-        let mut listing = VolumeListing::of(&placed, FilesListed::within(memory), memory, object)?;
-        while let Some(file) = listing.next_file(object)? {
-            let goes_on = file
-                .runs()
-                .iter()
-                .all(|run| run.each_window(&mut |window| each(window) == AfterTheWindow::GoOn));
-            if !goes_on {
-                return Ok(BytesInUse::Stated);
-            }
-        }
-        Ok(if listing.left_unread().for_want_of_room {
-            BytesInUse::NotLearnedForWantOfRoom
-        } else {
-            BytesInUse::Stated
-        })
     }
 }
 

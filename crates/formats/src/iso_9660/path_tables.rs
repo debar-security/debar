@@ -31,6 +31,8 @@ pub struct PathTable {
 
 #[derive(Debug, Clone, Copy)]
 pub struct DirectoryNamed {
+    pub entry_at: u64,
+    pub entry_bytes: u64,
     pub block: u32,
     pub attribute_blocks: u8,
 }
@@ -103,9 +105,12 @@ impl EntriesOfAPathTable {
         let entry = u64::from(name_length)
             .saturating_add(u64::from(name_length % 2))
             .saturating_add(u64::try_from(ENTRY_BYTES_BEFORE_ITS_NAME).unwrap_or(u64::MAX));
-        self.at = self.at.saturating_add(entry);
+        let entry_at = self.at;
+        self.at = entry_at.saturating_add(entry);
         let block = [first, second, third, fourth];
         Ok(Some(DirectoryNamed {
+            entry_at,
+            entry_bytes: entry,
             block: match self.stored_first {
                 StoredFirst::LowByte => u32::from_le_bytes(block),
                 StoredFirst::HighByte => u32::from_be_bytes(block),

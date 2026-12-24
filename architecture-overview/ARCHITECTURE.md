@@ -211,6 +211,7 @@ A module that leaves something out and says nothing would make the file read as 
 | It says | It is checked for |
 | --- | --- |
 | `ByItsPartsAndItsBytesInUse` | everything below. The format has tables that say which bytes are in use (`StatesBytesInUse`) |
+| `ByItsPartsAndAllThatLiesBesideThem` | everything below, with all of the object in use but the structures its module says it read (`Accounts::read_as_structure`). For a format that states one thing in many places, such as a disk image: see "What lies beside every part" |
 | `ByItsParts` | all but bytes in use: the format has no such tables |
 | `NotYet`, with its name | only content it says it owes, and only that costs anything. Each is listed in `acceptance/tests/what_format_modules_say_of_their_accounts.rs`, a list that ends empty |
 
@@ -239,6 +240,10 @@ These findings have the cause `not-accounted-for`. They are added unless the mod
 **What an object was opened as.** One image can hold two formats that list the same files, and the scan runs a module for each. `Object::was_opened_as` tells a module whether one for another kind has already run on this same object, so that it passes over what that one handed on. It says no when the image was typed so but its module is switched off, and for every part.
 
 **Why "in use" and not "every byte".** Ordinary documents hold old text in free sectors and behind the ends of streams. Asking for every byte calls many of them incomplete.
+
+**What lies beside every part.** A disk image states where a file lies in several descriptions, and nothing in it says which bytes are free. A reader that takes one description and drops another knows of nothing it left. So the core asks the opposite question once, when every run on the object has ended (`left_beside_every_run`): each sector that is not one byte repeated was scanned in a part of any run, or was read as a structure by one, or the object names `bytes-in-use`. The runs on one object share one account for this. A module calls `read_as_structure` for exactly the bytes it used, never for what a field claims, and `is_to_be_judged_whole` for where the image begins and ends; what frames the data of raw sectors is passed over. What writers leave beside the files, such as boot code, is handed on as extra content, so that it is scanned and not named.
+
+**What that does not see.** A part that a planted description makes cover a hidden file was scanned, though not from where the file starts. The same holds for a file hidden in what writers leave beside the files, and for old bytes behind a file's end in its last block.
 
 **An example to copy** is [format_module_example.rs](./format_module_example.rs), which a test compiles and scans with (`crates/scan/tests/format_module_example.rs`). Its format is a list of records, and it does the four things every module does: it states its bytes in use from the record headers alone, hands on a stored record as a window of the archive, hands on a decoded one with where it was read from and how it ended, and leaves out a record packed in a way it does not know under a named limit. In `crates/formats` it imports from `crate::` instead. A new module also takes its place in the module list (`crates/formats/src/lib.rs`), gets a fuzz target, a test that makes it forget each part in turn (`crates/interfaces/tests/parts_a_module_forgets.rs`) and a case in `acceptance/tests/containers_accounted_for.rs`.
 

@@ -352,6 +352,61 @@ fn overlapping_directories(count: usize) -> Vec<u8> {
         .0
 }
 
+fn directories_under_many_places(count: usize) -> Vec<u8> {
+    let (first, last, root) = (80, 100, 300);
+    let of_another_kind = iso_9660_image::descriptor(0xff, b"", b"");
+    let leads_on = record(b"D", 500, SECTOR_BYTES, a_directory());
+    let tree = [dots(root, SECTOR_BYTES), leads_on].concat();
+    let marked = (DESCRIPTORS..=last).fold(Disc::new(), |disc, sector| {
+        let is_a_volume = sector >= first && sector < last && sector % 2 == 0;
+        disc.put(
+            sector,
+            &if is_a_volume {
+                descriptor(1, root, SECTOR_BYTES)
+            } else {
+                of_another_kind.clone()
+            },
+        )
+    });
+    let placed = (0..=last).fold(marked, |disc, starts_at| disc.put(root + starts_at, &tree));
+    (0..count)
+        .fold(placed, |disc, nth| {
+            let next = record(&[1], 501 + nth, SECTOR_BYTES, a_directory());
+            disc.put(
+                500 + nth,
+                &[
+                    record(&[0], 500 + nth, SECTOR_BYTES, a_directory()),
+                    next,
+                    file(nth, 2_000, 30),
+                ]
+                .concat(),
+            )
+        })
+        .up_to_sector(3_200)
+        .0
+}
+
+fn tags_of_checksums(count: usize) -> Vec<u8> {
+    let after = |session: usize| DESCRIPTORS + 40 * session;
+    (0..count)
+        .fold(Disc::new(), |disc, session| {
+            let at = after(session);
+            let root = at + 4;
+            let tag = |here: usize, next: usize| {
+                format!("libisofs_checksum_tag_v1 pos={here} range_start=0 next={next} md5=0")
+                    .into_bytes()
+            };
+            disc.put(at, &descriptor(1, root, SECTOR_BYTES))
+                .put(at + 1, &iso_9660_image::descriptor(0xff, b"", b""))
+                .put(at + 2, &tag(at + 2, at + 5))
+                .put(root, &dots(root, SECTOR_BYTES))
+                .put(at + 5, &tag(at + 5, at + 20))
+                .put(at + 20, &tag(at + 20, 0))
+        })
+        .up_to_sector(after(count))
+        .0
+}
+
 fn hard_disk_catalogs(count: usize) -> Vec<u8> {
     let root = DESCRIPTORS + 4 + 2 * count;
     let mut described = vec![descriptor(1, root, SECTOR_BYTES)];
@@ -701,6 +756,15 @@ fn descriptors() -> Vec<Shape> {
                 .up_to_sector(root + 80)
                 .0
         }),
+        Shape::new(
+            "marks that each may place one tree in many",
+            320,
+            directories_under_many_places,
+        ),
+        Shape::new("sectors that hold nothing", 2_000, |count| {
+            Disc::listing(&[]).up_to_sector(CONTENTS + count).0
+        }),
+        Shape::new("tags of checksums", 40, tags_of_checksums),
         Shape::new("catalogs of hard disks", 4, hard_disk_catalogs),
         Shape::new("catalogs of one hard disk", 10, catalogs_of_one_disk),
     ]

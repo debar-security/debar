@@ -19,6 +19,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/iso_9660/beside_the_files.rs",
+        name: "LARGEST_PARTITION_ENTRIES",
+        basis: Basis::Format {
+            fact: "writers of partition tables make 128 entries of 128 bytes; a longer table is not handed on and so named",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/iso_9660/directory_records.rs",
         name: "LONGEST_RECORD_READ",
         basis: Basis::Format {

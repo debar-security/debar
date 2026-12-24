@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::beside_the_files::{DescriptorsRead, second_partition_table_of};
 use crate::iso_9660::boot_catalog::{BootCatalog, BootImageThere};
 use crate::iso_9660::directory_records::{DirectoryRecord, LONGEST_RECORD_READ, SHORTEST_RECORD};
 use crate::iso_9660::files_listed::{FilesListed, Listed};
@@ -15,6 +16,7 @@ use crate::iso_9660::reference_reading::{SUPPLEMENTARY, root_record_of};
 use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::iso_9660::zisofs::{PackedAs, packed_as_it_states};
 use crate::object::Object;
@@ -25,6 +27,8 @@ const PRIMARY: u8 = 1;
 const TERMINATOR: u8 = 0xff;
 const SECTORS_THAT_MAY_HOLD_DESCRIPTORS: u64 = 84;
 const RECORDS_OF_A_DIRECTORY_ITSELF: u32 = 2;
+const DESCRIPTOR_BYTES_WITH_A_MEANING: u64 = 1395;
+const UNITS_FOR_WHAT_LIES_BESIDE: u64 = 1_200;
 const UNITS_FOR_A_RECORD: u64 = 40;
 const UNITS_FOR_A_BOOT_IMAGE: u64 = 40;
 const UNITS_FOR_A_SECTOR: u64 = 16;
@@ -34,6 +38,9 @@ pub struct VolumeListing {
     volume: Volume,
     steps_left: ChargedList<StepLeft>,
     boot_catalogs: ChargedList<u32>,
+    descriptors_read: ChargedList<DescriptorsRead>,
+    records_seen: u64,
+    used: StructuresUsed,
     directory: Option<DirectoryBeingRead>,
     directories_read: StretchesRead,
     path_tables_read: PathTablesRead,
@@ -85,15 +92,6 @@ pub enum RunsOfAFile {
     Several(ChargedList<Strided>),
 }
 
-impl FileFound {
-    pub fn runs(&self) -> &[Strided] {
-        match self {
-            Self::Listed(runs) => runs.as_slice(),
-            Self::ListedAndStatedToBePacked { run, .. } => std::slice::from_ref(run),
-        }
-    }
-}
-
 impl RunsOfAFile {
     pub fn as_slice(&self) -> &[Strided] {
         match self {
@@ -120,6 +118,7 @@ struct DirectoryBeingRead {
     records_seen: u32,
     stretch: Option<(u64, u64)>,
     read_up_to: Option<u64>,
+    sector_at: u64,
     sector: Option<RecordsInASector>,
 }
 
@@ -141,12 +140,16 @@ impl VolumeListing {
         placed: &Placed,
         files: FilesListed,
         memory: &BoundedMemory,
+        used: StructuresUsed,
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
         let mut listing = Self {
             volume: placed.volume,
             steps_left: ChargedList::within(memory),
             boot_catalogs: ChargedList::within(memory),
+            descriptors_read: ChargedList::within(memory),
+            records_seen: 0,
+            used,
             directory: None,
             directories_read: StretchesRead::within(memory),
             path_tables_read: PathTablesRead::within(memory),
@@ -243,14 +246,18 @@ impl VolumeListing {
                         records_seen: 0,
                         stretch: None,
                         read_up_to: None,
+                        sector_at: 0,
                         sector: None,
                     });
                 }
                 None => {
-                    let Some(block) = self.boot_catalogs.pop() else {
+                    if let Some(block) = self.boot_catalogs.pop() {
+                        self.read_a_boot_catalog(block, object)?;
+                    } else if let Some(descriptors) = self.descriptors_read.pop() {
+                        self.list_what_writers_leave_beside(&descriptors, object)?;
+                    } else {
                         return Ok(None);
-                    };
-                    self.read_a_boot_catalog(block, object)?;
+                    }
                 }
             }
         }
@@ -266,7 +273,9 @@ impl VolumeListing {
         object: &Object<'_>,
     ) -> Result<(), InputError> {
         let mut ended = false;
+        let mut ended_at = from_sector;
         for sector in from_sector.. {
+            ended_at = sector;
             let Some(descriptor) = Descriptor::read(object, &self.volume, sector)? else {
                 self.left.something_was_damaged |= sector == from_sector;
                 break;
@@ -280,9 +289,16 @@ impl VolumeListing {
                 {
                     break;
                 }
+                if descriptor.belongs_to_a_udf_volume() {
+                    self.used
+                        .used(&self.volume, address_of_sector(sector), SECTOR_DATA_BYTES);
+                }
                 continue;
             }
+            self.used
+                .volume_is_judged(&self.volume, descriptor.volume_blocks(), object)?;
             if let Some(block) = BootCatalog::block_named_by(&descriptor) {
+                self.used_a_descriptor(sector);
                 self.left.for_want_of_room |= !self.boot_catalogs.pushed(block);
                 continue;
             }
@@ -291,15 +307,52 @@ impl VolumeListing {
             }
             ended |= descriptor.kind() == TERMINATOR;
             match descriptor.kind() {
-                BOOT_RECORD => {}
-                PRIMARY | SUPPLEMENTARY => self.read_the_trees_of(&descriptor, object)?,
+                BOOT_RECORD => self.used_a_descriptor(sector),
+                PRIMARY | SUPPLEMENTARY => {
+                    self.used_a_descriptor(sector);
+                    self.read_the_trees_of(&descriptor, object)?;
+                }
                 3..=u8::MAX => {
                     let root = root_record_of(&descriptor.0);
-                    if root.fields_agree() && root.is_a_directory() {
+                    let leads_to_a_tree = root.fields_agree() && root.is_a_directory();
+                    if leads_to_a_tree || descriptor.kind() == TERMINATOR {
+                        self.used_a_descriptor(sector);
+                    }
+                    if leads_to_a_tree {
                         self.read_the_trees_of(&descriptor, object)?;
                     }
                 }
             }
+        }
+        let read = DescriptorsRead {
+            volume: self.volume,
+            from_sector,
+            ended_at,
+        };
+        self.left.for_want_of_room |= !self.descriptors_read.pushed(read);
+        Ok(())
+    }
+
+    fn used_a_descriptor(&self, sector: u64) {
+        self.used.used(
+            &self.volume,
+            address_of_sector(sector),
+            DESCRIPTOR_BYTES_WITH_A_MEANING,
+        );
+    }
+
+    fn list_what_writers_leave_beside(
+        &mut self,
+        descriptors: &DescriptorsRead,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_WHAT_LIES_BESIDE)?;
+        let beside =
+            descriptors.what_writers_leave_beside_them(&self.files, self.records_seen, object)?;
+        for run in beside.into_iter().chain(second_partition_table_of(object)?) {
+            self.list(run);
         }
         Ok(())
     }
@@ -333,6 +386,7 @@ impl VolumeListing {
         self.skipped.learn_from_the_root_itself(
             &DirectoryRecord::at_the_start_of(there),
             &self.volume,
+            &self.used,
             object,
         )
     }
@@ -342,7 +396,13 @@ impl VolumeListing {
         itself: &DirectoryRecord<'_>,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        let said = SaidOfAFile::in_the_system_use_of(itself, &self.skipped, &self.volume, object)?;
+        let said = SaidOfAFile::in_the_system_use_of(
+            itself,
+            &self.skipped,
+            &self.volume,
+            &self.used,
+            object,
+        )?;
         self.left.something_was_damaged |=
             said.was_damaged || itself.a_mix_of_what_it_states_may_be_meant();
         Ok(())
@@ -375,6 +435,8 @@ impl VolumeListing {
                     directory.block,
                     directory.attribute_blocks,
                 )? {
+                    self.used
+                        .used(&self.volume, directory.entry_at, directory.entry_bytes);
                     let first = u64::from(directory.block)
                         .saturating_add(u64::from(directory.attribute_blocks));
                     let address = self.volume.address_of(first);
@@ -421,6 +483,11 @@ impl VolumeListing {
                 continue;
             };
             a_catalog_was_read = true;
+            self.used.used(
+                &counted_in,
+                counted_in.address_of(u64::from(block)),
+                catalog.bytes_up_to_its_first_blank_entry(),
+            );
             self.left.something_was_damaged |= catalog.goes_on_past_what_was_read();
             for image in catalog.images() {
                 object
@@ -453,7 +520,13 @@ impl VolumeListing {
         };
         object.work().charge_within_the_budget(UNITS_FOR_A_RECORD)?;
         let more = match sector.next(directory.records_seen) {
-            NextRecord::Record { record, found } => {
+            NextRecord::Record { at, record, found } => {
+                self.records_seen = self.records_seen.saturating_add(1);
+                self.used.used(
+                    &self.volume,
+                    directory.sector_at.saturating_add(as_u64(at)),
+                    as_u64(record.length()),
+                );
                 let of_the_directory_itself = record.names_itself_or_its_parent()
                     && matches!(found, FoundWhere::InItsPlace { nth } if nth < RECORDS_OF_A_DIRECTORY_ITSELF);
                 directory.records_seen = directory.records_seen.saturating_add(1);
@@ -525,6 +598,7 @@ impl VolumeListing {
             return Ok(false);
         }
         directory.read_up_to = Some(sector_end);
+        directory.sector_at = sector_start;
         directory.stretch = Some((sector_end, end));
         directory.sector = Some(RecordsInASector::of(
             bytes,
@@ -634,7 +708,13 @@ impl VolumeListing {
         record: &DirectoryRecord<'_>,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        let said = SaidOfAFile::in_the_system_use_of(record, &self.skipped, &self.volume, object)?;
+        let said = SaidOfAFile::in_the_system_use_of(
+            record,
+            &self.skipped,
+            &self.volume,
+            &self.used,
+            object,
+        )?;
         self.left.something_was_damaged |= said.was_damaged;
         let attribute_blocks = u32::from(record.extended_attribute_blocks());
         let moved_from = said
@@ -678,7 +758,13 @@ impl VolumeListing {
         missing: Missing,
         object: &Object<'_>,
     ) -> Result<Option<Strided>, InputError> {
-        let said = SaidOfAFile::in_the_system_use_of(record, &self.skipped, &self.volume, object)?;
+        let said = SaidOfAFile::in_the_system_use_of(
+            record,
+            &self.skipped,
+            &self.volume,
+            &self.used,
+            object,
+        )?;
         let is_contradicted = said.was_damaged || record.a_mix_of_what_it_states_may_be_meant();
         self.left.something_was_damaged |= is_contradicted && missing == Missing::IsDamage;
         for block in said.directory_moved_to.iter().flat_map(|to| to.each()) {
@@ -829,6 +915,8 @@ impl VolumeListing {
     }
 
     fn list(&mut self, run: Strided) {
+        self.used
+            .went_on_to_the_end_of_its_block(&self.volume, &run);
         match self.files.list(&[run]) {
             Listed::Now => self
                 .found
@@ -847,6 +935,14 @@ impl VolumeListing {
             Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
         }
     }
+}
+
+const fn address_of_sector(sector: u64) -> u64 {
+    sector.saturating_mul(SECTOR_DATA_BYTES)
+}
+
+fn as_u64(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 fn units_to_search(bytes: usize) -> u64 {

@@ -105,7 +105,11 @@ impl<'b> DirectoryRecord<'b> {
     }
 
     pub fn a_mix_of_what_it_states_may_be_meant(&self) -> bool {
-        !self.extent().agrees() && !self.size().agrees() && self.each_extent_stated().count() > 1
+        let other_side = (
+            self.extent().as_the_reference_does_not_read_it(),
+            self.size().as_the_reference_does_not_read_it(),
+        );
+        !self.extent().agrees() && !self.size().agrees() && other_side != (0, 0)
     }
 
     pub fn as_the_reference_reads_it(&self) -> StoredExtent {

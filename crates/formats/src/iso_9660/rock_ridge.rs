@@ -1,6 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::iso_9660::directory_records::DirectoryRecord;
+use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::iso_9660::zisofs::PackedAs;
 use crate::object::Object;
@@ -33,10 +34,11 @@ impl BytesSkippedInEachRecord {
         &mut self,
         root_itself: &DirectoryRecord<'_>,
         volume: &Volume,
+        used: &StructuresUsed,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
         let said =
-            SaidOfAFile::in_the_system_use_of(root_itself, &Self::default(), volume, object)?;
+            SaidOfAFile::in_the_system_use_of(root_itself, &Self::default(), volume, used, object)?;
         if let Some(skipped) = said.skipped_in_each_record
             && !self.stated.contains(&skipped)
         {
@@ -74,6 +76,7 @@ impl SaidOfAFile {
         record: &DirectoryRecord<'_>,
         skipped: &BytesSkippedInEachRecord,
         volume: &Volume,
+        used: &StructuresUsed,
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
         let mut said = Self::default();
@@ -85,7 +88,7 @@ impl SaidOfAFile {
             else {
                 continue;
             };
-            said.read_on_through_every_area(fields, volume, object)?;
+            said.read_on_through_every_area(fields, volume, used, object)?;
         }
         said.was_damaged |= said
             .skipped_in_each_record
@@ -97,9 +100,10 @@ impl SaidOfAFile {
         &mut self,
         fields: &[u8],
         volume: &Volume,
+        used: &StructuresUsed,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        let mut elsewhere = self.read_on_in(fields, volume, object)?;
+        let (_, mut elsewhere) = self.read_on_in(fields, volume, object)?;
         let mut area = [0u8; AREA_BYTES];
         for _ in 0..AREAS_A_SYSTEM_FOLLOWS {
             let Some(next) = elsewhere.take() else {
@@ -111,7 +115,9 @@ impl SaidOfAFile {
                 self.was_damaged = true;
                 return Ok(());
             }
-            elsewhere = self.read_on_in(bytes, volume, object)?;
+            let (fields_end, further) = self.read_on_in(bytes, volume, object)?;
+            used.used(volume, next.address, fields_end);
+            elsewhere = further;
         }
         self.was_damaged |= elsewhere.is_some();
         Ok(())
@@ -122,7 +128,7 @@ impl SaidOfAFile {
         area: &[u8],
         volume: &Volume,
         object: &Object<'_>,
-    ) -> Result<Option<AreaElsewhere>, InputError> {
+    ) -> Result<(u64, Option<AreaElsewhere>), InputError> {
         let mut elsewhere = None;
         let mut left = area;
         let mut a_field_was_read = false;
@@ -192,7 +198,8 @@ impl SaidOfAFile {
         object
             .work()
             .charge_within_the_budget(fields_read.saturating_mul(UNITS_FOR_A_FIELD))?;
-        Ok(elsewhere)
+        let fields_end = area.len().saturating_sub(left.len());
+        Ok((u64::try_from(fields_end).unwrap_or(0), elsewhere))
     }
 }
 

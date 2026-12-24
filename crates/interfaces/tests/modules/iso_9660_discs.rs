@@ -20,6 +20,7 @@ pub const HARD_DISK: u8 = 4;
 pub const HOLDS_A_DRIVER: u8 = 0x40;
 pub const FLOPPY_BYTES: usize = 1_228_800;
 pub const NAMED: &str = "DamagedStructure";
+pub const NOT_ACCOUNTED_FOR: &str = "Content(\"bytes-in-use\") NotAccountedFor";
 
 pub struct Disc(pub Vec<u8>);
 
@@ -71,7 +72,26 @@ impl Disc {
     }
 
     pub fn scanned(&self) -> Scanned {
-        scanned_by(&ISO_9660_IMAGES, &self.0)
+        self.scanned_with_the_files(&[])
+    }
+
+    fn scanned_with_the_files(&self, names: &[&str]) -> Scanned {
+        scanned_by(&ISO_9660_IMAGES, &self.without_files_nothing_states(names))
+    }
+
+    fn without_files_nothing_states(&self, but: &[&str]) -> Vec<u8> {
+        let mut bytes = self.0.clone();
+        for (sector, name) in [(FIRST, "first"), (SECOND, "second")] {
+            let at = sector * SECTOR;
+            let block = low(sector);
+            let is_stated = [block, [block[3], block[2], block[1], block[0]]]
+                .iter()
+                .any(|stated| self.0.windows(4).any(|bytes| bytes == stated));
+            if !but.contains(&name) && !is_stated && self.0.get(at..at + 60) == Some(&text(name)) {
+                bytes[at..at + 60].fill(0);
+            }
+        }
+        bytes
     }
 }
 
@@ -171,7 +191,7 @@ pub fn holds(found: &Scanned, name: &str) -> bool {
 }
 
 pub fn is_wholly_scanned(disc: &Disc, names: &[&str]) {
-    let found = disc.scanned();
+    let found = disc.scanned_with_the_files(names);
     for name in names {
         assert!(holds(&found, name), "{name} was left out");
     }
@@ -179,7 +199,7 @@ pub fn is_wholly_scanned(disc: &Disc, names: &[&str]) {
 }
 
 pub fn is_named_as_damaged(disc: &Disc, names: &[&str]) {
-    let found = disc.scanned();
+    let found = disc.scanned_with_the_files(names);
     for name in names {
         assert!(holds(&found, name), "{name} was left out");
     }
