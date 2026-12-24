@@ -254,6 +254,17 @@ fn a_table_whose_element_has_the_last_of_many_prefixes_is_read() {
 }
 
 #[test]
+fn a_table_is_read_past_a_reference_to_an_entity_in_its_text() {
+    let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
+    let seen = scanned(&with_its_list(&image, |list| {
+        let behind_its_start = list.find("bWlza").unwrap() + 5;
+        let (before, behind) = list.split_at(behind_its_start);
+        [before, "&name;", behind].concat().into_bytes()
+    }));
+    assert_eq!(seen.times_holding(&text(1, 5)), 1);
+}
+
+#[test]
 fn a_property_list_of_nothing_but_references_is_read_to_its_end() {
     let image = DiskImage::of(vec![holding(1, Holding::Zlib, 5)]);
     let seen = scanned(&with_its_list(&image, |list| {

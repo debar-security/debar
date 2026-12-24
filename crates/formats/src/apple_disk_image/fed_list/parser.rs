@@ -279,8 +279,10 @@ impl Parser {
         let looked = usize::try_from(self.looked_to.saturating_sub(self.at())).unwrap_or(0);
         let from = passed.max(looked);
         let left = self.input.rest().get(from..).unwrap_or_default();
-        self.entities.bytes_are_looked_at(left.len())?;
-        let is_found = left.windows(mark.len()).any(|bytes| bytes == mark);
+        let found = left.windows(mark.len()).position(|bytes| bytes == mark);
+        let looked_at = found.map_or(left.len(), |at| at.saturating_add(mark.len()));
+        let is_found = found.is_some();
+        self.entities.bytes_are_looked_at(looked_at)?;
         self.looked_to = if is_found {
             0
         } else {

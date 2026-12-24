@@ -96,6 +96,27 @@ fn a_section_is_read_for_work_in_proportion_to_its_length() {
 }
 
 #[test]
+fn what_is_met_while_much_waits_is_charged_as_far_as_it_is_looked_at() {
+    for repeated in ["<!--x-->", "<?x?>", "&amp;", "<![CDATA[x]]>"] {
+        let of = |times: usize| {
+            let list = format!(
+                "<!DOCTYPE a [<?a ' ?>]><a>{}']></a>",
+                repeated.repeat(times)
+            );
+            let (charged, ended) = charged_and_ended(&list, 1 << 22);
+            assert_eq!(ended, AtItsEnd, "{repeated} {times}");
+            charged
+        };
+        let once = of(1 << 14);
+        let twice = of(1 << 15);
+        assert!(
+            twice <= once * 21 / 10,
+            "{repeated}: {twice} for twice {once}"
+        );
+    }
+}
+
+#[test]
 fn what_an_entity_stands_for_is_charged_each_time_it_is_read_again() {
     let of = |times: usize| {
         let list = format!(

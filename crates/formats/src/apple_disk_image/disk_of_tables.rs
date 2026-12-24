@@ -87,15 +87,15 @@ impl DiskOfTables {
         runs: impl IntoIterator<Item = Placed>,
         image: &Object<'_>,
     ) -> Result<(), InputError> {
+        if length == 0 {
+            return Ok(());
+        }
         let starts_at = table.first_sector.saturating_mul(SECTOR_BYTES);
         self.is_in_reach &= table
             .first_sector
             .checked_mul(SECTOR_BYTES)
             .and_then(|starts_at| starts_at.checked_add(length))
             .is_some();
-        if length == 0 {
-            return Ok(());
-        }
         self.is_whole &= self.tables.pushed(OnTheDisk { starts_at, length });
         for placed in runs {
             image
@@ -265,7 +265,7 @@ mod tests {
         assert!(beside(0, 2));
         assert!(!beside(4, 1));
         assert!(!beside(0, 1));
-        for at in 0..5 {
+        for at in [0, 1, 2, 3, 4, 1 << 55, u64::MAX] {
             assert!(!beside(at, 0));
         }
     }
