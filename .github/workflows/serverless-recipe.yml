@@ -1,0 +1,64 @@
+name: Serverless recipe
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - .github/workflows/serverless-recipe.yml
+      - serverless-recipe/**
+      - docs/serverless.md
+      - specs/serverless.lazyspec.md
+      - crates/command-line/**
+      - crates/platform/**
+      - crates/interfaces/**
+      - crates/scan/**
+      - Cargo.lock
+      - in-toolchain
+      - toolchain-image
+  schedule:
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  recipe:
+    name: the recipe's container under runc and gVisor (${{ matrix.runner }})
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install gVisor
+        env:
+          GVISOR_RELEASE: "20261130.0"
+          GVISOR_SHA512_X86_64: 8f8f9763dc3dc7df0962ad1cd694d06542154f9b56bfc5d385d94efb698a55e5bef9835841840f173725c3a8f029c33d786f6902225dbd05edeb5984fa2c2a55
+          GVISOR_SHA512_AARCH64: a4b84d18a5908a9aecf9fc4267d0832d8232a7cb199bd0b29a71c7f08aace9935a2fc98f543b29ac1479524a59a2837ba5e1716d2cf81cf1d0714cb83d07c617
+        run: |
+          architecture="$(uname -m)"
+          case "$architecture" in
+            x86_64) expected="$GVISOR_SHA512_X86_64" ;;
+            aarch64) expected="$GVISOR_SHA512_AARCH64" ;;
+            *) echo "no gVisor release for $architecture" >&2; exit 1 ;;
+          esac
+          curl --fail --silent --show-error --location --output gvisor.tar.bz2 \
+            "https://storage.googleapis.com/gvisor/releases/release/$GVISOR_RELEASE/$architecture/gvisor.tar.bz2"
+          echo "$expected  gvisor.tar.bz2" | sha512sum --check
+          sudo tar --extract --bzip2 --file gvisor.tar.bz2 --directory /usr/local/bin
+          sudo /usr/local/bin/runsc install
+          sudo systemctl reload docker
+          docker info --format '{{json .Runtimes}}'
+      - name: Start the recipe's container under each and scan through it
+        run: serverless-recipe/check runc runsc

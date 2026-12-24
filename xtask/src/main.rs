@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -9,6 +10,9 @@ use xtask::borrowed_pieces::release_blockers;
 use xtask::bound_ledger::{LEDGER, UNSETTLED};
 use xtask::bounds::{bound_findings, is_checked_source};
 use xtask::cost_search::{self, CostSearch};
+use xtask::dependency_audits::{
+    AUDIT_CONFIGURATION, AUDIT_FOLDER, AUDITS, IMPORTED_AUDITS, audit_findings,
+};
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_corpus::{OWN_FUZZ_CORPUS_SETTING, fuzz_corpus_directory};
@@ -27,6 +31,7 @@ use xtask::lint_tables::{
 };
 use xtask::published_crash_inputs::no_crash_inputs_published;
 use xtask::reference_mentions::mentions;
+use xtask::release_archive::{JOBS_OPTION, RELEASE_ARCHIVE_DIRECTORY, build_release_archive};
 use xtask::requirements::{TextFile, is_married_test, is_specification, requirement_findings};
 use xtask::semantic_version::{
     LibraryVersion, RELEASE_TAG_PREFIX, ReleaseCheck, last_release, release_check,
@@ -116,6 +121,7 @@ const EVERY_CHANGE_BUT_TESTS: [Check; 12] = [
 
 const WITHOUT_TESTS: &str = "--without-tests";
 const SHARD_OPTION: &str = "--shard";
+const RELEASE_ARCHIVE: &str = "release-archive";
 
 impl Check {
     fn name(self) -> &'static str {
@@ -285,6 +291,10 @@ fn main() -> ExitCode {
             Ok(cost_search::run(&root, &asked, &pinned_databases(&root)?)?)
         }
         [task] if task == "release-check" => check_release(&root),
+        [task] if task == RELEASE_ARCHIVE => write_release_archive(&root, None),
+        [task, option, jobs] if task == RELEASE_ARCHIVE && option == JOBS_OPTION => {
+            write_release_archive(&root, Some(jobs.parse().map_err(|_| usage())?))
+        }
         [task] => match EVERY_CHANGE.iter().find(|check| check.name() == task) {
             Some(check) => check.run(&root),
             None => Err(usage()),
@@ -319,7 +329,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
         checks.join("\n  "),
         cost_search::USAGE
     ))
@@ -486,6 +496,11 @@ fn pinned_databases(root: &Path) -> Result<PathBuf, Failure> {
     Ok(Path::new(git_directory.trim_end_matches('\n')).join(PINNED_DATABASES))
 }
 
+fn write_release_archive(root: &Path, jobs: Option<NonZeroUsize>) -> Result<(), Failure> {
+    print!("{}", build_release_archive(root, jobs)?);
+    Ok(())
+}
+
 fn check_release(root: &Path) -> Result<(), Failure> {
     release_blockers(&read_text(root, ROADMAP)?)?;
     check_no_crash_inputs_published()?;
@@ -538,13 +553,29 @@ fn check_dependencies(root: &Path) -> Result<(), Failure> {
     let exact_in_the_fuzz_workspace = workspace(&root.join(FUZZ_DIRECTORY))
         .and_then(|fuzz| report_findings(&loose_requirements(&fuzz)));
     let reviewed = check_unsafe_reviews(root);
+    let audited = run_command(
+        root,
+        "cargo",
+        &["vet", "--locked", "--store-path", AUDIT_FOLDER],
+    );
+    let audits_say_why = check_what_audits_say(root);
     every_failure([
         denied,
         denied_in_the_fuzz_workspace,
         exact,
         exact_in_the_fuzz_workspace,
         reviewed,
+        audited,
+        audits_say_why,
     ])
+}
+
+fn check_what_audits_say(root: &Path) -> Result<(), Failure> {
+    report_findings(&audit_findings(
+        &read_text(root, AUDITS)?,
+        &read_text(root, AUDIT_CONFIGURATION)?,
+        &read_text(root, IMPORTED_AUDITS)?,
+    )?)
 }
 
 fn check_unsafe_reviews(root: &Path) -> Result<(), Failure> {
