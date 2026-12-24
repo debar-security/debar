@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T23:45:32Z",
+ "generatedAt": "2026-12-24T23:48:03Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -261,9 +261,9 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -2122,8 +2122,8 @@
    "counts": {
     "open": 47,
     "closed14d": 12,
-    "active": 11,
-    "waiting": 2
+    "active": 10,
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -2764,11 +2764,11 @@
      "number": 956,
      "title": "Decode RAR's PPMd as cheaply as 7z's, and charge what it does",
      "url": "https://github.com/debar-security/debar/pull/956",
-     "draft": true,
+     "draft": false,
      "conflicts": false,
      "gates": {
       "ci": "pass",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     }
