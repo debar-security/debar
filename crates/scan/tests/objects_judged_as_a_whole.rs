@@ -20,9 +20,7 @@ use debar_scan::{
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MARK: &[u8] = b"DISKIMAGEMARK";
-const MARK_BYTES: u64 = MARK.len() as u64;
 const CONTENTS: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 0];
-const PART_BYTES: u64 = CONTENTS.len() as u64;
 const KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
 const SECTOR: usize = 2048;
 const BLOCK: usize = 8 * SECTOR;
@@ -51,7 +49,7 @@ impl<'o> PartSource<'o> for PartBehindTheMark {
             ModuleOutput::Part(Part {
                 bytes: PartBytes::Window {
                     offset,
-                    length: PART_BYTES,
+                    length: as_u64(CONTENTS.len()),
                 },
                 role: PartRole::Child {
                     kind: Some(ObjectKind::BinaryData),
@@ -85,16 +83,20 @@ impl FormatModule for DiskImages {
             judge(accounts, judged, mark_at);
         }
         Ok(Box::new(PartBehindTheMark {
-            at: Some(mark_at + MARK_BYTES),
+            at: Some(mark_at + as_u64(MARK.len())),
             names_a_limit: self.names_a_limit,
         }))
     }
 }
 
+fn as_u64(length: usize) -> u64 {
+    u64::try_from(length).unwrap()
+}
+
 fn judge(accounts: &Accounts, judged: JudgedWhole, mark_at: u64) {
     accounts.read_as_structure(ObjectWindow {
         offset: mark_at,
-        length: MARK_BYTES,
+        length: as_u64(MARK.len()),
     });
     accounts.is_to_be_judged_whole(judged);
 }
@@ -205,8 +207,8 @@ fn two_volumes() -> Vec<u8> {
 fn judging(from: usize, end: usize) -> DiskImages {
     DiskImages {
         judged: Some(JudgedWhole {
-            from: from as u64,
-            end: end as u64,
+            from: as_u64(from),
+            end: as_u64(end),
             sectors: None,
         }),
         ..DiskImages::default()
@@ -261,7 +263,7 @@ fn what_frames_the_data_of_raw_sectors_is_passed_over() {
     let judging = DiskImages {
         judged: Some(JudgedWhole {
             from: 0,
-            end: BLOCK as u64,
+            end: as_u64(BLOCK),
             sectors: Some(sectors),
         }),
         ..DiskImages::default()
