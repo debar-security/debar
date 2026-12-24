@@ -5,9 +5,13 @@ mod entries;
 mod folder;
 mod folder_bytes;
 mod folder_on_demand;
+mod folders_of_nothing;
 mod four_streams;
 mod header_reader;
+mod listed;
+mod methods;
 mod opening;
+mod packed_read;
 mod ppmd_stream;
 mod walk;
 
@@ -53,10 +57,10 @@ impl StatesBytesInUse for SevenZipArchives {
     fn bytes_in_use(
         &self,
         object: &Object<'_>,
-        accounts: &Accounts,
+        _accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        bytes_in_use::bytes_in_use(object, accounts, each)
+        bytes_in_use::bytes_in_use(object, each)
     }
 }
 

@@ -19,6 +19,7 @@ By the names GitHub reports. Each that blocks must run and pass on the head comm
 | `cargo xtask check (ubuntu-24.04)`, `cargo xtask check (ubuntu-24.04-arm)`, `cargo xtask miri`, `cargo xtask fuzz` | GitHub Actions (app 15368), `checks.yml`; in the ruleset | yes |
 | `the same image on amd64 and arm64` (Constitution §16) | GitHub Actions, `checks.yml` | yes |
 | `clusterfuzzlite (code change)` | GitHub Actions, `continuous-fuzzing.yml`; reported only for a pull request that changes one of that workflow's `pull_request` `paths`, and owed only then | yes, when reported |
+| `release archive (amd64)`, `release archive (arm64)`, `a release built again is the same (amd64)`, `a release built again is the same (arm64)` | GitHub Actions, `release-archives.yml`; reported only for a pull request that changes one of that workflow's `pull_request` `paths`, and owed only then | yes, when reported |
 | `CodeQL` | GitHub Advanced Security (app 57789) | yes |
 | `CodeRabbit`, its finished review of the head commit | CodeRabbit (app 347564) | yes |
 | `CodeRabbit / 3f6aa5d43426` (protections not weakened), `CodeRabbit / f96835ed7673` (no secrets or hidden instructions), `CodeRabbit / 44a6c8c21ab3` (dependencies and provenance) | CodeRabbit, `error` mode; a path-limited check reports `skipped`, which passes, when none of its paths changed | yes |

@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::Accounts;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::facts::{EncryptedContent, Fact};
 use crate::limits::Limit;
@@ -11,11 +12,13 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::seven_zip::coder_bytes::CoderHistory;
-use crate::seven_zip::folder::Decoding;
-use crate::seven_zip::folder_bytes::{FolderSource, packs_from};
+use crate::seven_zip::folder::{Decoding, Folder};
+use crate::seven_zip::folder_bytes::{FolderSource, PackedStream, packs_from};
 use crate::seven_zip::folder_on_demand::{
     FolderOnDemand, FolderToDecode, Member, MemberBytes, end_of_the_last,
 };
+use crate::seven_zip::folders_of_nothing::account_for_a_folder_no_file_leads_to;
+use crate::seven_zip::header_reader::BesideTheList;
 use crate::seven_zip::opening::{
     Archive, LARGEST_ALLOCATION, Opened, START_HEADER_BYTES, StartHeader, opened, start_header,
 };
@@ -116,14 +119,26 @@ impl<'o> PartSource<'o> for Entries<'o> {
 impl Entries<'_> {
     fn open(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         self.state = State::Finished;
-        match opened(&self.object, &context.decoder_memory())? {
+        let read_apart = context
+            .accounts()
+            .map(|accounts| accounts.read_apart(&self.object));
+        match opened(&self.object, read_apart, &context.decoder_memory())? {
             Opened::Archive(archive) => {
-                let archive = *archive;
+                let mut archive = *archive;
                 if archive.header_ended_short {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 if archive.packs_reach_past_the_header {
                     named_where_a_scan_says_what_it_left_out(context);
+                }
+                if let Some(accounts) = context.accounts() {
+                    if let Some(unpacked_from) = archive.header_unpacked_from.take() {
+                        unpacked_from.counted_in(accounts);
+                    }
+                    match archive.beside_the_list {
+                        BesideTheList::Padding => {}
+                        BesideTheList::Content => accounts.content_was_left_out(),
+                    }
                 }
                 let folder_packs = folder_packs(&archive);
                 self.state = State::Walking(Box::new(Walking {
@@ -214,6 +229,9 @@ impl<'o> Walking<'o> {
         loop {
             let Ok(Some(record)) = self.walk.next_file(&self.archive.header) else {
                 self.leave_the_open_folder(context)?;
+                if let Some(accounts) = context.accounts() {
+                    self.account_for_folders_no_file_leads_to(object, accounts, context)?;
+                }
                 return Ok(None);
             };
             if context.admit(0).is_err() {
@@ -320,6 +338,60 @@ impl<'o> Walking<'o> {
         })
     }
 
+    fn source_of(
+        &self,
+        folder: &Folder,
+        decoding: &Decoding,
+        packs: FolderPacks,
+    ) -> Option<FolderSource> {
+        FolderSource::of(
+            decoding,
+            folder,
+            &self.packs_of(folder, packs)?,
+            CoderHistory::ReadBackFromTheFolder,
+        )
+    }
+
+    fn packs_of(&self, folder: &Folder, packs: FolderPacks) -> Option<Vec<PackedStream>> {
+        let pack_sizes = self.archive.header.streams.pack_sizes.as_deref()?;
+        packs_from(
+            packs.offset,
+            pack_sizes.get(packs.first..)?,
+            folder.pack_streams.len(),
+        )
+    }
+
+    fn account_for_folders_no_file_leads_to(
+        &self,
+        object: &Object<'_>,
+        accounts: &Accounts,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        let folders = &self.archive.header.streams.folders;
+        for (folder, packs) in folders.iter().zip(&self.folder_packs) {
+            if folder.unpack_stream_count != 0 {
+                continue;
+            }
+            let packs = packs
+                .and_then(|packs| self.packs_of(folder, packs))
+                .unwrap_or_default();
+            let source = FolderSource::of(
+                &folder.decoding(),
+                folder,
+                &packs,
+                CoderHistory::ReadBackFromTheFolder,
+            );
+            match account_for_a_folder_no_file_leads_to(
+                folder, source, &packs, object, accounts, context,
+            ) {
+                Ok(()) => {}
+                Err(InputError::WorkSpent) => return Ok(()),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(())
+    }
+
     fn members_of(
         &self,
         object: &Object<'_>,
@@ -387,24 +459,7 @@ impl<'o> Walking<'o> {
             context.reached_silently(Limit::LargestDecoderHistory);
             return Ok(FolderContent::NotDecoded);
         }
-        let pack_sizes = self
-            .archive
-            .header
-            .streams
-            .pack_sizes
-            .as_deref()
-            .unwrap_or_default();
-        let source = pack_sizes
-            .get(packs.first..)
-            .and_then(|sizes| packs_from(packs.offset, sizes, folder.pack_streams.len()))
-            .and_then(|packs| {
-                FolderSource::of(
-                    &decoding,
-                    folder,
-                    &packs,
-                    CoderHistory::ReadBackFromTheFolder,
-                )
-            });
+        let source = self.source_of(folder, &decoding, packs);
         let (source, starts_failed) = match source {
             Some(source) if decoding != Decoding::Fails => (source, false),
             Some(_) | None => (FolderSource::failing(length), true),

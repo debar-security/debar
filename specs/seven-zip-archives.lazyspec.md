@@ -123,9 +123,12 @@ What a scan finds inside a 7z archive, and how each entry is tested, as a user o
 ## A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them
 
 - An archive with nothing detected is `incomplete`, never `clean`, when its packed data or what a folder decodes to holds bytes that no file handed on for scanning was read from and nothing else names.
-- Packed data that no file's folder decodes, that lies before the first folder's, or that follows what a folder decodes names `bytes-in-use` with the cause `not-accounted-for`.
-- The part of a decoded folder that no listed file holds names `content-found-and-not-handed-on` with the same cause.
+- Packed data that no packed stream of the header holds, that lies before the first folder's, or that follows what a folder decodes names `bytes-in-use` with the cause `not-accounted-for`.
+- The part of a decoded folder that no listed file holds, a folder that declares bytes and holds no file, and a packed stream that a header lists and no folder of it has name `content-found-and-not-handed-on` with the same cause.
+- A folder that declares no bytes, whether or not a file is listed for it, and a packed header name `content-found-and-not-handed-on` with the same cause when one of BCJ2's streams still holds content where the decoding ends.
+- A folder that declares no bytes, holds no file, and is encrypted or of a method Debar does not decode names nothing while its packed data is no longer than its methods write for empty input, and names `content-found-and-not-handed-on` with the same cause when it is longer. A folder that holds no file and whose list of methods and streams does not join up names `content-found-and-not-handed-on` too.
+- What a header holds beside its lists of folders and files names `content-found-and-not-handed-on` with the same cause: a property the format does not define, a comment, a section, a property or a value given twice or beyond what the header counts, more method properties than the method takes, a size between a method and its branch filter other than the folder's, and bytes after the header's end. Names, times, attributes, positions, checks and padding of one repeated byte name nothing.
 - An archive that gives no header and holds more bytes, or whose packed data reaches past its header, names `damaged-structure`.
-- Padding of one repeated byte, an LZMA end marker after the declared size, and the record RomVault writes before the header name nothing.
+- Padding of one repeated byte, an LZMA end marker after the declared size, a declared size of zero included, and the record RomVault writes before the header name nothing.
 - An intact archive whose files are all scanned names nothing, whatever its folders and methods.
 - The comparison report does not change.

@@ -3,7 +3,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 use flate2::Crc;
 
-use crate::accounts::{DecodedRun, DecodingEnd, ReadFrom, WhereItLies};
+use crate::accounts::{DecodedRun, DecodingEnd, ReadFrom};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
@@ -13,7 +13,8 @@ use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::object::Object;
 use crate::pulled::{Pull as _, Reading};
-use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedRead};
+use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource};
+use crate::seven_zip::packed_read::PackedRead;
 use crate::seven_zip::walk::{FileRecord, FolderPlace};
 use crate::solid_blocks::SolidBlockKept;
 
@@ -186,7 +187,7 @@ impl<'o> FolderOnDemand<'o> {
     pub fn finish(mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         if self.verdict_given {
             if let Some(bytes) = &self.bytes {
-                self.account_for(&bytes.packed_read(), context);
+                self.account_for(bytes.packed_read(), context);
             }
             return Ok(());
         }
@@ -230,19 +231,16 @@ impl<'o> FolderOnDemand<'o> {
         if ending != Ending::Whole || ended_short || !checked || self.folder.starts_failed {
             context.reached_silently(Limit::DamagedStructure);
         }
-        self.account_for(&packed_read, context);
+        self.account_for(packed_read, context);
         Ok(())
     }
 
-    fn account_for(&self, packed_read: &PackedRead, context: &ModuleContext) {
-        let Some(run) = &self.folder.run else {
-            return;
-        };
-        let mut lies = WhereItLies::noted_in(context.accounts());
-        for window in &packed_read.windows {
-            lies.read_on_from(*window);
+    fn account_for(&self, packed_read: PackedRead, context: &ModuleContext) {
+        match (&self.folder.run, context.accounts()) {
+            (Some(run), accounts) => packed_read.decoded_to(run, accounts),
+            (None, Some(accounts)) => packed_read.counted_by_the_windows_of_its_files(accounts),
+            (None, None) => {}
         }
-        run.was_decoded_from(lies, packed_read.ended);
     }
 
     fn starting_member_fails(&mut self, context: &mut ModuleContext) -> bool {

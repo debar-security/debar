@@ -450,7 +450,7 @@ impl CoderBytes<'_> {
             return self.ppmd_decoded(&mut beyond_the_length, 0);
         }
         self.ending = Ending::Whole;
-        Ok(())
+        self.take_an_end_marker_after_the_length()
     }
 }
 
