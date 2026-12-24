@@ -13,7 +13,7 @@ pub const BYTES_SHOWING_THE_ENCODING: usize = 4;
 const TEXT_READ_WITHOUT_ITS_END: usize = 300;
 const MARK_THAT_MAY_END_A_SECTION: usize = 2;
 const MOST_BYTES_WAITING: usize = 10_000_000;
-const BYTES_KEPT_BEHIND: usize = 4096;
+const BYTES_KEPT_BEHIND: u64 = 4096;
 const BYTES_LEFT_BEHIND: u64 = 80;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,13 +64,12 @@ impl LastMarks {
             for (passed, byte) in behind.iter().enumerate() {
                 match (self.quote, byte) {
                     (Some(quote), byte) if *byte == quote => self.quote = None,
-                    (Some(_), _) => {}
                     (None, b'>') => {
                         self.closes_behind = Some(at(behind_from.saturating_add(passed)));
                         break;
                     }
                     (None, b'"' | b'\'') => self.quote = Some(*byte),
-                    (None, _) => {}
+                    _ => {}
                 }
             }
         }
@@ -320,13 +319,13 @@ impl Parser {
     }
 
     fn parse(&mut self, is_last: bool) -> Result<(), Stopped> {
-        if self.input.at() > BYTES_KEPT_BEHIND {
+        if u64::try_from(self.input.at()).unwrap_or(u64::MAX) > BYTES_KEPT_BEHIND {
             let forgotten = self.input.forget_what_was_passed();
             self.forgotten = self
                 .forgotten
                 .saturating_add(u64::try_from(forgotten).unwrap_or(u64::MAX));
         }
-        if self.at().saturating_sub(self.kept_from) > BYTES_KEPT_BEHIND as u64 {
+        if self.at().saturating_sub(self.kept_from) > BYTES_KEPT_BEHIND {
             self.kept_from = self.at().saturating_sub(BYTES_LEFT_BEHIND);
             self.end_of_the_subset.starts_again();
         }
@@ -346,8 +345,9 @@ impl Parser {
             }
             let goes_on = match self.state {
                 State::Start => self.start(is_last)?,
-                State::BeforeTheDocumentType => self.before_the_root(&mut seen, is_last)?,
-                State::BeforeTheRoot => self.before_the_root(&mut seen, is_last)?,
+                State::BeforeTheDocumentType | State::BeforeTheRoot => {
+                    self.before_the_root(&mut seen, is_last)?
+                }
                 State::InTheDocumentType => self.in_the_document_type()?,
                 State::StartTag => self.start_tag(&seen, is_last)?,
                 State::EndTag => self.end_tag(&seen, is_last)?,
@@ -460,9 +460,8 @@ impl Parser {
             return Err(Stopped::IllFormed);
         }
         match name.as_slice() {
-            b"UTF-8" | b"UTF8" => Ok(false),
             b"UTF-16" | b"UTF16" if self.conversion.is_none() => Err(Stopped::IllFormed),
-            b"UTF-16" | b"UTF16" => Ok(false),
+            b"UTF-8" | b"UTF8" | b"UTF-16" | b"UTF16" => Ok(false),
             name => {
                 let encoding = Encoding::called(name).ok_or(Stopped::IllFormed)?;
                 match &mut self.conversion {

@@ -58,7 +58,7 @@ pub fn document_type(
     subset.list.name_or_ill_formed()?;
     subset.list.skip_spaces();
     let names = subset.external_names(true)?;
-    subset.entities.has_an_external_subset = names.are_given();
+    subset.entities.elsewhere.in_an_external_subset = names.are_given();
     subset.list.skip_spaces();
     if subset.list.byte() != b'[' {
         subset.list.passed_or_ill_formed(b">")?;
@@ -137,8 +137,10 @@ impl<'e> Subset<'e> {
 
     fn skip_spaces(&mut self) -> Result<bool, Stopped> {
         let mut any = self.input().skip_spaces();
-        let opens_parameters = !self.parameters.is_empty();
-        while opens_parameters {
+        if self.parameters.is_empty() {
+            return Ok(any);
+        }
+        loop {
             let next = (self.input().byte(), self.input().byte_behind(1));
             if next.0 == b'%' && next.1 != 0 && !is_space(next.1) {
                 self.parameter_referred_to()?;
@@ -195,7 +197,7 @@ impl<'e> Subset<'e> {
             Referred::Declared { .. } => return Ok(()),
             Referred::NothingDeclared | Referred::ACharacter => {}
         }
-        self.entities.refers_to_parameters = true;
+        self.entities.elsewhere.by_parameters = true;
         Ok(())
     }
 
@@ -533,17 +535,11 @@ impl EndOfTheSubset {
     }
 
     pub fn is_in(&mut self, rest: &[u8]) -> bool {
-        let looked = match self.gone_on_with {
-            Some(look) => {
-                self.from_its_start.waits_at_what_is_cut(rest);
-                look.goes_on(rest)
-            }
-            None => {
-                let looked = self.from_its_start.goes_on(rest);
-                self.from_its_start.waits_at_what_is_cut(rest);
-                looked
-            }
-        };
+        let looked = self
+            .gone_on_with
+            .unwrap_or(self.from_its_start)
+            .goes_on(rest);
+        self.from_its_start.waits_at_what_is_cut(rest);
         self.gone_on_with = looked.quote.is_none().then_some(Look {
             in_a_comment: false,
             ..looked
@@ -583,14 +579,13 @@ impl Look {
                 continue;
             }
             match left {
-                [] => break,
                 [b'<', b'!', b'-', b'-', _, ..] => {
                     self.in_a_comment = true;
                     continue;
                 }
                 [b'<', ..] if waits_at_a_cut_mark && left.len() < 5 => break,
                 [quote @ (b'"' | b'\''), ..] => self.quote = Some(*quote),
-                [b']'] => break,
+                [] | [b']'] => break,
                 [b']', b']', ..] => self.at = self.at.saturating_add(1),
                 [b']', behind @ ..] => match behind.iter().find(|byte| !is_space(**byte)) {
                     Some(b'>') => self.has_ended = true,

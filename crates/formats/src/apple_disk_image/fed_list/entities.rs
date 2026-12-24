@@ -73,14 +73,19 @@ pub enum Referred {
     },
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct DeclaredElsewhere {
+    pub in_an_external_subset: bool,
+    pub by_parameters: bool,
+}
+
 pub struct Entities {
     work: WorkMeter,
     memory: BoundedMemory,
     general: BTreeMap<Vec<u8>, Entity>,
     parameters: BTreeMap<Vec<u8>, Entity>,
     pub stands_alone: bool,
-    pub has_an_external_subset: bool,
-    pub refers_to_parameters: bool,
+    pub elsewhere: DeclaredElsewhere,
     pub an_entity_is_open: bool,
     pub an_element_started: bool,
     references: u64,
@@ -94,8 +99,10 @@ impl Entities {
             general: BTreeMap::new(),
             parameters: BTreeMap::new(),
             stands_alone: false,
-            has_an_external_subset: false,
-            refers_to_parameters: false,
+            elsewhere: DeclaredElsewhere {
+                in_an_external_subset: false,
+                by_parameters: false,
+            },
             an_entity_is_open: false,
             an_element_started: false,
             references: 0,
@@ -182,7 +189,7 @@ impl Entities {
         let Some(entity) = self.of(kind).get(name) else {
             let must_be_declared = self.stands_alone
                 || self.an_entity_is_open
-                || !(self.has_an_external_subset || self.refers_to_parameters);
+                || !(self.elsewhere.in_an_external_subset || self.elsewhere.by_parameters);
             return if must_be_declared || self.references > MOST_REFERENCES_TO_NO_ENTITY {
                 Err(Stopped::IllFormed)
             } else {
@@ -190,8 +197,7 @@ impl Entities {
             };
         };
         let may_be_referred_to = match (&entity.stands_for, within) {
-            (StandsFor::AnotherFormat, _) => false,
-            (StandsFor::AnotherFile, Within::AnAttribute) => false,
+            (StandsFor::AnotherFormat, _) | (StandsFor::AnotherFile, Within::AnAttribute) => false,
             (StandsFor::Text(_), Within::AnAttribute) => !entity.holds_markup,
             _ => true,
         };
@@ -493,7 +499,7 @@ impl Entities {
                 rest.passed_or_ill_formed(b";")?;
                 let name = rest.bytes_in(name).to_vec();
                 let referred = self.declared(Kind::Parameter, &name, Within::AnyOtherText)?;
-                self.refers_to_parameters = true;
+                self.elsewhere.by_parameters = true;
                 match referred {
                     Referred::Declared {
                         stands_for: StandsFor::Text(text),

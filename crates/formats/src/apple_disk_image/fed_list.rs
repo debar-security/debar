@@ -58,12 +58,12 @@ pub fn read_by_the_reference(
     memory: &BoundedMemory,
 ) -> Result<ReadByTheReference, InputError> {
     let mut first = [0u8; BYTES_SHOWING_THE_ENCODING];
-    let has_them = list.length() >= BYTES_SHOWING_THE_ENCODING as u64;
-    let shown = if has_them {
+    let length = usize::try_from(list.length()).unwrap_or(usize::MAX);
+    let shown = if length < BYTES_SHOWING_THE_ENCODING {
+        &[][..]
+    } else {
         list.read_at(0, &mut first)?;
         &first[..]
-    } else {
-        &[]
     };
     let entities = Entities::none(list.work().clone(), memory.clone());
     let (parser, failed) = Parser::started_with(shown, entities);

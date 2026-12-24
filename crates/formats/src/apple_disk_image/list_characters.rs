@@ -76,28 +76,46 @@ impl CodePage {
     }
 
     pub fn ascii_of(self, byte: u8) -> Option<u8> {
-        let of_its_own = match (self, byte) {
-            (Self::UnitedStates, 0x4a | 0x5f | 0x6a | 0xff) => NOT_ASCII,
-            (Self::UnitedStates, 0xb0 | 0xba | 0xbb) => return None,
-            (Self::Germany, 0x43) => b'{',
-            (Self::Germany, 0x59) => b'~',
-            (Self::Germany, 0x63) => b'[',
-            (Self::Germany, 0xb5) => b'@',
-            (Self::Germany, 0xdc) => b'}',
-            (Self::Germany, 0xec) => b'\\',
-            (Self::Germany, 0xfc) => b']',
-            (Self::Germany, 0x5a | 0x7c | 0xa1 | 0xc0 | 0xd0 | 0xe0) => NOT_ASCII,
-            (Self::International, 0x4a) => b'[',
-            (Self::International, 0x5a) => b']',
-            (Self::OpenSystems, 0xad) => b'[',
-            (Self::OpenSystems, 0xbd) => b']',
-            (Self::Germany | Self::International, 0x4f) => b'!',
-            (Self::Germany | Self::International, 0xbb) => b'|',
-            (Self::Germany | Self::International | Self::OpenSystems, 0x5f) => b'^',
-            (Self::Germany | Self::International | Self::OpenSystems, 0xb0 | 0xba)
-            | (Self::OpenSystems, 0xbb) => NOT_ASCII,
-            (
-                Self::Hebrew,
+        let shared = ascii_of_ebcdic(byte);
+        match self {
+            Self::UnitedStates => match byte {
+                0x4a | 0x5f | 0x6a | 0xff => Some(NOT_ASCII),
+                0xb0 | 0xba | 0xbb => None,
+                0x40.. if shared == NOT_ASCII => None,
+                _ => Some(shared),
+            },
+            Self::UnitedStatesWithLatin => Some(shared),
+            Self::Germany => Some(match byte {
+                0x43 => b'{',
+                0x4f => b'!',
+                0x59 => b'~',
+                0x5f => b'^',
+                0x63 => b'[',
+                0xb5 => b'@',
+                0xbb => b'|',
+                0xdc => b'}',
+                0xec => b'\\',
+                0xfc => b']',
+                0x5a | 0x7c | 0xa1 | 0xb0 | 0xba | 0xc0 | 0xd0 | 0xe0 => NOT_ASCII,
+                _ => shared,
+            }),
+            Self::International => Some(match byte {
+                0x4a => b'[',
+                0x4f => b'!',
+                0x5a => b']',
+                0x5f => b'^',
+                0xbb => b'|',
+                0xb0 | 0xba => NOT_ASCII,
+                _ => shared,
+            }),
+            Self::OpenSystems => Some(match byte {
+                0x5f => b'^',
+                0xad => b'[',
+                0xbd => b']',
+                0xb0 | 0xba | 0xbb => NOT_ASCII,
+                _ => shared,
+            }),
+            Self::Hebrew => match byte {
                 0x70
                 | 0x72
                 | 0x73
@@ -110,15 +128,10 @@ impl CodePage {
                 | 0xcb..=0xcf
                 | 0xdb..=0xdf
                 | 0xeb..=0xef
-                | 0xfb..=0xfe,
-            ) => return None,
-            _ => {
-                let ascii = ascii_of_ebcdic(byte);
-                let is_unknown = self == Self::UnitedStates && byte >= 0x40 && ascii == NOT_ASCII;
-                return (!is_unknown).then_some(ascii);
-            }
-        };
-        Some(of_its_own)
+                | 0xfb..=0xfe => None,
+                _ => Some(shared),
+            },
+        }
     }
 }
 
