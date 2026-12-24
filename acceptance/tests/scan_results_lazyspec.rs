@@ -1696,6 +1696,11 @@ fn macro_sheets_left_unlisted() -> Vec<LeftUnopened> {
     .collect()
 }
 
+const ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE: &str =
+    "encrypted-zip-member-whose-header-gives-no-compressed-size";
+const SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE: &str =
+    "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none";
+
 struct LeftUnopened {
     name: String,
     contents: Vec<u8>,
@@ -1893,13 +1898,13 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "not-built",
         ),
         left(
-            "encrypted-zip-member-whose-header-gives-no-compressed-size",
+            ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE,
             sized_by_the_directory_alone,
             "encrypted-archive-member",
             "encrypted",
         ),
         left(
-            "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none",
+            SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE,
             zip_member_sized_by_a_zip64_field_of_the_directory()?,
             "zip64-member-sizes",
             "not-built",
@@ -2845,9 +2850,17 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             [((*what).to_owned(), (*cause).to_owned())],
             "{REQUIREMENT}: {name}"
         );
+        let its_header_and_directory_disagree = [
+            ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE,
+            SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE,
+        ]
+        .contains(&name.as_str());
         assert_eq!(
             findings(record)?,
-            [],
+            its_header_and_directory_disagree
+                .then(|| ("damaged-structure".to_owned(), None))
+                .into_iter()
+                .collect::<Vec<_>>(),
             "{REQUIREMENT}: {name}: one cause gives one finding"
         );
         let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;

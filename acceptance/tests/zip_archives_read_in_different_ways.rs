@@ -301,7 +301,7 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             case(
                 "in the data of another",
                 in_a_file(&inside_the_data_of_another(&unknown_to_a_carver())),
-                &[SECOND_SCANNED],
+                &[DAMAGED, SECOND_SCANNED],
             ),
             case(
                 "a header of no known kind before a long comment",
@@ -685,9 +685,6 @@ fn padded_before_a_directory_said_to_start_there() -> Vec<u8> {
 
 #[test]
 fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
-    let listed = |change: fn(&mut AnyMember)| archive_of(&[first(), second().whose(change)]);
-    let unmarked_and_listed_empty =
-        archive_of(&[first(), unmarked().whose(|member| member.listed.real = 0)]);
     let without_a_directory = {
         let members = laid_out(&[first(), second()]).members;
         [members, end_of(0, 99, 10_000_000, b"")].concat()
@@ -739,6 +736,18 @@ fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
                 padded_before_a_directory_said_to_start_there(),
                 &[DAMAGED],
             ),
+        ],
+    );
+}
+
+#[test]
+fn an_archive_whose_directory_is_wrong_about_one_member_is_named() {
+    let listed = |change: fn(&mut AnyMember)| archive_of(&[first(), second().whose(change)]);
+    let unmarked_and_listed_empty =
+        archive_of(&[first(), unmarked().whose(|member| member.listed.real = 0)]);
+    check_each(
+        "zip-members-listed-wrong-in-one-field",
+        &[
             case(
                 "a member listed at a place told nowhere",
                 listed(|member| member.listed_at = Some(TOLD_ELSEWHERE)),
@@ -758,6 +767,28 @@ fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
                 "a real size told elsewhere, and nowhere",
                 listed(|member| member.local.real = TOLD_ELSEWHERE),
                 &[DAMAGED],
+            ),
+            case(
+                "a member's data moved on over the next member",
+                in_a_file(&archive_of(&[
+                    AnyMember::stored("a.txt", &text("first alpha "))
+                        .whose(|member| member.local.extra.push(member.data.remove(0))),
+                    second(),
+                ])),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "a streamed member's data moved on over the next member",
+                in_a_file(&archive_of(&[
+                    AnyMember::stored("a.txt", &text("first alpha "))
+                        .streamed(&[])
+                        .whose(|member| {
+                            member.listed.compressed += 13;
+                            member.listed.real += 13;
+                        }),
+                    second().streamed(&[]),
+                ])),
+                &[DAMAGED, SECOND_SCANNED],
             ),
             case(
                 "a streamed member listed past the end",

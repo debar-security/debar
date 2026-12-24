@@ -277,13 +277,13 @@ struct CentralRecord {
 }
 
 enum Followed {
-    ToItsEnd { listed: u64 },
+    ToItsEnd { listed: u64, some_share_bytes: bool },
     Contradicted,
 }
 
 enum Standing {
     AsListed,
-    NotRead { length: u64 },
+    NotRead { data_at: u64, length: u64 },
     ToldOtherwise { length: u64 },
     NothingLiesThere,
 }
@@ -292,6 +292,7 @@ impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
         let mut last: Option<Statement> = None;
         let mut told_in_compressed_data: Option<u64> = None;
+        let mut lists_bytes_twice: Option<u64> = None;
         let mut from = 0u64;
         while let Some(end_record) = self.next_end_record(from)? {
             let at = end_record.at;
@@ -315,12 +316,18 @@ impl Settling<'_, '_> {
                 LeadsTo::Several(_) => return self.contradicted(&statement),
                 LeadsTo::OneDirectory { directory, ends_at } => {
                     let followed = self.followed(directory, *ends_at, None)?;
-                    let whole = matches!(
-                        followed,
-                        Followed::ToItsEnd { listed } if statement.lists_as_many_as(listed)
-                    );
-                    if !whole {
-                        return self.contradicted(&statement);
+                    match followed {
+                        Followed::ToItsEnd {
+                            listed,
+                            some_share_bytes,
+                        } if statement.lists_as_many_as(listed) => {
+                            if some_share_bytes {
+                                lists_bytes_twice.get_or_insert(at);
+                            }
+                        }
+                        Followed::ToItsEnd { .. } | Followed::Contradicted => {
+                            return self.contradicted(&statement);
+                        }
                     }
                 }
             }
@@ -335,6 +342,9 @@ impl Settling<'_, '_> {
         };
         if self.leaves_its_archive_untold(&last)? {
             return self.contradicted(&last);
+        }
+        if let Some(at) = lists_bytes_twice {
+            return Ok(Settled::Contradicted { at });
         }
         Ok(match told_in_compressed_data {
             Some(at) if !last.is_read_alike_from_either_end(self.archive) => {
@@ -385,7 +395,7 @@ impl Settling<'_, '_> {
             };
             match self.standing_of(&record, place)? {
                 Standing::AsListed | Standing::NothingLiesThere => {}
-                Standing::NotRead { length } | Standing::ToldOtherwise { length } => {
+                Standing::NotRead { length, .. } | Standing::ToldOtherwise { length } => {
                     self.handed_on(&record, place, length);
                 }
             }
@@ -416,6 +426,8 @@ impl Settling<'_, '_> {
         let mut listed = 0u64;
         let mut at = directory.starts_at;
         let mut found_after = self.last_statement_at;
+        let mut handed_on = 0..0;
+        let mut some_share_bytes = false;
         while at < ends_at {
             let Some(record) = self.central_record_at(at)? else {
                 at = self.past_a_signature_at(at)?;
@@ -436,8 +448,11 @@ impl Settling<'_, '_> {
             let place = place.unwrap_or(u64::MAX);
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
-                Standing::NotRead { length } => {
+                Standing::NotRead { data_at, length } => {
+                    some_share_bytes |=
+                        self.data_holding(place)?.is_some() || handed_on.contains(&place);
                     self.handed_on(&record, place, length);
+                    handed_on = data_at..place.saturating_add(length);
                     found_after = place.saturating_add(1);
                 }
                 Standing::ToldOtherwise { .. } => return Ok(Followed::Contradicted),
@@ -463,7 +478,10 @@ impl Settling<'_, '_> {
             }
         }
         Ok(if at == ends_at {
-            Followed::ToItsEnd { listed }
+            Followed::ToItsEnd {
+                listed,
+                some_share_bytes,
+            }
         } else {
             Followed::Contradicted
         })
@@ -532,7 +550,7 @@ impl Settling<'_, '_> {
         {
             return Ok(Standing::ToldOtherwise { length });
         }
-        Ok(Standing::NotRead { length })
+        Ok(Standing::NotRead { data_at, length })
     }
 
     fn holds_nothing(&self, record: &CentralRecord, data_at: u64) -> Result<bool, InputError> {
