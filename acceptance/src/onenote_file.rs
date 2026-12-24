@@ -481,8 +481,23 @@ fn declaration(id: Id, blob: Option<Id>, partition: u64, counts: [usize; 3]) -> 
     declared
 }
 
+pub struct Written {
+    pub kind: Vec<u8>,
+    pub properties: Vec<u8>,
+    pub referred: Referred,
+}
+
 #[must_use]
 pub fn group_of(objects: &[Object], blob_of: impl Fn(Id) -> Id) -> Vec<u8> {
+    group_written(objects, blob_of, |_, _| {})
+}
+
+#[must_use]
+pub fn group_written(
+    objects: &[Object],
+    blob_of: impl Fn(Id) -> Id,
+    change: impl Fn(&Object, &mut Written),
+) -> Vec<u8> {
     let none = Referred {
         objects: Vec::new(),
         spaces: Vec::new(),
@@ -490,7 +505,18 @@ pub fn group_of(objects: &[Object], blob_of: impl Fn(Id) -> Id) -> Vec<u8> {
     let mut declared = Stream::default();
     let mut data = Stream::default();
     for object in objects {
-        let kind = object.kind.to_le_bytes();
+        let (properties, referred) = property_sets(&object.properties);
+        let mut written = Written {
+            kind: object.kind.to_le_bytes().to_vec(),
+            properties,
+            referred,
+        };
+        change(object, &mut written);
+        let Written {
+            kind,
+            properties,
+            referred,
+        } = written;
         declared.sized(
             0x18,
             false,
@@ -499,7 +525,6 @@ pub fn group_of(objects: &[Object], blob_of: impl Fn(Id) -> Id) -> Vec<u8> {
         let mut body = references(&none);
         body.item(&kind);
         data.sized(0x16, false, &body.0);
-        let (properties, referred) = property_sets(&object.properties);
         let counts = [
             properties.len(),
             referred.objects.len(),
