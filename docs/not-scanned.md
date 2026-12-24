@@ -211,7 +211,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What**: ARJ, LHA and LZH, ALZ, EGG, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.

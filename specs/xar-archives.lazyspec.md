@@ -1,0 +1,37 @@
+> **lazyspec.** Humans edit freely. Agents change this only through
+> `/lazyspec`, with its tests, in one edit.
+>
+> Each `##` heading is one requirement. Its test repeats that heading
+> as its own name — to find it, search the tests for that text.
+
+# XAR archives
+
+What a scan finds inside a XAR archive, the form of macOS installer packages (`.pkg`) and older Safari extensions, as a user of the supported signature format observes it. A XAR archive is a header, a table of contents that is compressed XML, and a heap that holds the files' data at the places the table gives.
+
+## The Table Of Contents Of A XAR Archive Is Scanned As An Object Of Its Own
+
+- It is the first object of the archive, one level below it, unpacked.
+- The text inside each `subdoc` element before the table proper is an object as well.
+
+## The Files In A XAR Archive Are Scanned As Objects Of Their Own
+
+- Each `data` and each `ea` element that gives an offset, a length and a size is one object, in the order of the table, a file's extended attributes included. A detection in it is reported on it.
+- One whose encoding is `application/x-gzip` is inflated, and one whose encoding is `application/x-lzma` is unpacked. Every other is handed on as its bytes lie, so that bzip2 and xz data is recognised and unpacked one level further down.
+- An element that gives only some of the three, or a number that is none, ends the archive by the reference's rules; what follows is extra content.
+
+## What Else A XAR Archive Holds Is Scanned In Native Mode As Extra Content
+
+- That is what the table describes after the place where the reference stops reading, or in a form that it does not read; the checksum of the table, the signatures, and a longer header.
+- Bytes that nothing in the archive accounts for, such as those of a deleted file, are scanned as they lie, and unpacked where they start as compressed data does. They name `damaged-structure`, unless they are all zero.
+- Data in an encoding Debar does not know is scanned as it lies and names `undecoded-compression`, unless it is as long as the file it unpacks to or starts as compressed data that Debar reads.
+- A comparison report leaves all of it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
+
+## A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named
+
+- A table of contents that breaks off is scanned as far as it unpacks, and the files it describes up to there are scanned.
+- A file whose data breaks off is scanned as far as it unpacks. So is one whose data is damaged, as extra content.
+- Either names `damaged-structure`, and the scan is not wholly scanned.
+
+## A XAR Archive Is Not Opened Where The Signature Databases Switch Its Reading Off
+
+- The archive then names `xar-archive`, so with nothing detected it is not wholly scanned.

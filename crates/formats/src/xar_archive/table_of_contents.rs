@@ -15,6 +15,7 @@ use crate::xml::text::{Markup, TextOfAnElement};
 use crate::xml::tolerant::TolerantReader;
 
 const UNITS_FOR_A_NODE: u64 = 4;
+const BYTES_OF_A_NUMBER_READ_FOR_A_UNIT: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadBy {
@@ -194,7 +195,7 @@ impl<'o> TableOfContents<'o> {
         }
         let follows = match read.node {
             Node::Start { .. } | Node::Other => true,
-            Node::End => !read.name.is_some_and(|name| Field::named(name).is_some()),
+            Node::End => read.name.is_none_or(|name| Field::named(name).is_none()),
             Node::Text => self.position < self.object.length(),
         };
         if read.node == Node::Text && reference.reads_a_number() {
@@ -214,6 +215,8 @@ impl<'o> TableOfContents<'o> {
     }
 
     fn number_in(&self, window: ObjectWindow) -> Result<Number, InputError> {
+        let units = window.length.div_ceil(BYTES_OF_A_NUMBER_READ_FOR_A_UNIT);
+        self.object.work().charge_within_the_budget(units)?;
         let mut number = Number::NONE_YET;
         TextOfAnElement::new(
             self.object.clone(),

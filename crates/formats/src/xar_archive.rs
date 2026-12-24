@@ -13,7 +13,7 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{
-    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, ReadFrom,
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodingEnd, ReadFrom,
     StatesBytesInUse, WhereItLies,
 };
 use crate::beyond_the_reference::read_beyond_the_reference;
@@ -45,7 +45,6 @@ const SMALLEST_LZMA_DICTIONARY_TRIED: u32 = 4096;
 const UNITS_FOR_A_MEMBER: u64 = 40;
 const UNITS_TO_SORT_A_WINDOW: u64 = 4;
 const BYTES_LOOKED_AT_FOR_A_UNIT: u64 = 8;
-const NOT_COMPRESSED: &str = "bytes of a XAR archive that unpack as nothing";
 
 pub struct XarArchives;
 
@@ -307,7 +306,7 @@ impl<'o> XarParts<'o> {
                 .push_back(owed.handed_on_as(part(FoundBy::TheReference)));
             return Ok(());
         }
-        read_beyond_the_reference(context, &mut self.ready, NOT_COMPRESSED, |_| {
+        read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
             Ok(Some(part(FoundBy::DebarAlone)))
         })
     }
@@ -405,10 +404,13 @@ impl<'o> XarParts<'o> {
             unpacked.filter(|unpacked| written > 0 && unpacked.ended != UnpackingEnd::Damaged)
         else {
             released_unfinished(production);
-            if extent.size != Some(0) {
-                context.reached_silently(Limit::DamagedStructure);
+            if extent.size == Some(0) {
+                not_compressed(owed);
+            } else {
+                context
+                    .left_out_under(Limit::DamagedStructure)
+                    .settles(owed);
             }
-            owed.settled_by_the_scan();
             return Ok(Handed::Nothing);
         };
         name_the_end(unpacked.ended, context);
@@ -530,7 +532,7 @@ impl<'o> XarParts<'o> {
         window: ObjectWindow,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED || self.holds_only_zeros(window)? {
+        if self.holds_only_zeros(window)? {
             return Ok(());
         }
         context.reached_silently(Limit::DamagedStructure);
@@ -569,7 +571,7 @@ impl<'o> XarParts<'o> {
             return Ok(());
         }
         self.read.note(window);
-        read_beyond_the_reference(context, &mut self.ready, NOT_COMPRESSED, |_| {
+        read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
             Ok(Some(as_it_lies(window, FoundBy::DebarAlone)))
         })
     }
@@ -636,7 +638,7 @@ impl<'o> XarParts<'o> {
     ) -> Result<bool, ModuleError> {
         let mut read = None;
         let archive = self.archive.clone();
-        read_beyond_the_reference(context, &mut self.ready, NOT_COMPRESSED, |beyond| {
+        read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
             let Some((kept, unpacked)) = unpacked_whole(&archive, window, encoding, beyond)? else {
                 return Ok(None);
             };
@@ -662,7 +664,7 @@ impl<'o> XarParts<'o> {
     ) -> Result<Option<u64>, ModuleError> {
         let mut read = None;
         let archive = self.archive.clone();
-        read_beyond_the_reference(context, &mut self.ready, NOT_COMPRESSED, |beyond| {
+        read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
             let Some((kept, unpacked)) = unpacked_whole(&archive, window, encoding, beyond)?
                 .filter(|(_, unpacked)| unpacked.ended != UnpackingEnd::Damaged)
             else {
@@ -719,6 +721,10 @@ fn unpacked_whole(
         return Ok(None);
     };
     Ok(Some((production.finished(), unpacked)))
+}
+
+fn not_compressed(owed: ContentOwed) {
+    owed.was_never_of_this_format("bytes of a XAR archive that unpack as nothing");
 }
 
 const fn from_to(from: u64, to: u64) -> ObjectWindow {

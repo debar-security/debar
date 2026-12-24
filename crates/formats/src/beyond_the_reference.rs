@@ -2,6 +2,7 @@ use std::collections::VecDeque;
 
 use debar_platform::input::InputError;
 
+use crate::accounts::ContentOwed;
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
@@ -10,7 +11,7 @@ use crate::module::{ModuleError, ModuleOutput, Part};
 pub fn read_beyond_the_reference<'o>(
     context: &mut ModuleContext,
     ready: &mut VecDeque<ModuleOutput<'o>>,
-    nothing_because: &'static str,
+    it_is_nothing: fn(ContentOwed),
     read: impl FnOnce(&mut ModuleContext) -> Result<Option<Part<'o>>, ModuleError>,
 ) -> Result<(), ModuleError> {
     let Some(mut beyond) = context.beyond_the_reference() else {
@@ -28,7 +29,7 @@ pub fn read_beyond_the_reference<'o>(
             return Ok(());
         }
         Ok(None) => {
-            owed.was_never_of_this_format(nothing_because);
+            it_is_nothing(owed);
             context.name_what_was_left_out_of(beyond);
             return Ok(());
         }

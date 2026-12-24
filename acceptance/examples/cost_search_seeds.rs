@@ -461,6 +461,18 @@ fn rtf() {
     );
 }
 
+fn xar_archives() {
+    use acceptance::xar_archive::{Members, Method};
+    let files = [
+        (Method::Zlib, TEXT),
+        (Method::LzmaAlone, CSV),
+        (Method::Stored, TEXT),
+        (Method::Bzip2, CSV),
+    ];
+    let members = Members::holding(&files).unwrap();
+    out("xar", "archive.xar", &members.archive().unwrap());
+}
+
 fn xml_documents() {
     use acceptance::xml_document::Language;
     for (name, language) in [
@@ -657,6 +669,7 @@ fn main() {
     archives();
     ole2();
     rtf();
+    xar_archives();
     xml_documents();
     pdf_encrypted();
     pictures();

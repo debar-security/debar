@@ -71,6 +71,12 @@ impl<'p> Unpacking<'p> {
         Ok(())
     }
 
+    pub fn produced(&self) -> u64 {
+        self.production
+            .length()
+            .saturating_add(u64::try_from(self.waiting.len()).unwrap_or(u64::MAX))
+    }
+
     pub const fn has_ended(&self) -> bool {
         self.ended.is_some()
     }
@@ -90,11 +96,7 @@ impl<'p> Unpacking<'p> {
             u64::try_from(self.fresh.len()).unwrap_or(u64::MAX),
         )?;
         self.waiting.extend_from_slice(&self.fresh);
-        let made = self
-            .production
-            .length()
-            .saturating_add(u64::try_from(self.waiting.len()).unwrap_or(u64::MAX));
-        if made > self.most_written {
+        if self.produced() > self.most_written {
             self.waiting.clear();
             self.end(UnpackingEnd::PastTheMostWritten);
         } else if self.waiting.len() >= WRITTEN_AT_ONCE {

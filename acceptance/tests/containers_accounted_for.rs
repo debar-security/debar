@@ -10,6 +10,7 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::xar_archive::{Members, Method, archive_around, table_of_contents, zlib};
 use acceptance::xml_document::{Language, base64_lines, file_types, stored_deflate};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
@@ -23,8 +24,13 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:78617221:XAR:CL_TYPE_ANY:CL_TYPE_XAR
+0:0:425a68:BZip2:CL_TYPE_ANY:CL_TYPE_BZ
+0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 ";
 const OLE2_MAGIC_BYTES: usize = 8;
+const XAR_MAGIC_BYTES: usize = 4;
+const LZMA_HEADER_BYTES: usize = 13;
 const EMBEDDED_FILE_BYTES: usize = 100;
 const LARGE_STREAM_BYTES: usize = 5_000;
 
@@ -173,6 +179,30 @@ fn planted_package() -> Planted {
     )
 }
 
+fn planted_xar_archive() -> Planted {
+    let texts = MARKERS.map(|marker| text_starting_with(marker, LARGE_STREAM_BYTES));
+    let members: Vec<(Method, &[u8])> = Method::ALL
+        .into_iter()
+        .zip(texts.iter().map(Vec::as_slice))
+        .collect();
+    let members = Members::holding(&members).unwrap();
+    let file = members.archive().unwrap();
+    let heap_at = file.len() - members.heap.len();
+    let packed = |method: Method, text: &[u8]| method.packed(text).unwrap().len();
+    let stored_ends_at = heap_at + LARGE_STREAM_BYTES;
+    let lzma_at = stored_ends_at + packed(Method::Zlib, &texts[1]);
+    let lzma_ends_at = lzma_at + packed(Method::LzmaAlone, &texts[2]);
+    Planted {
+        name: "xar",
+        structure: vec![
+            XAR_MAGIC_BYTES..heap_at,
+            stored_ends_at..lzma_at + LZMA_HEADER_BYTES,
+            lzma_ends_at..file.len(),
+        ],
+        file,
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -277,4 +307,37 @@ fn an_hwpml_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn an_xdp_package_damaged_in_one_byte_never_loses_a_part_silently() {
     check_that_no_part_is_lost_silently(&planted_package());
+}
+
+#[test]
+fn a_xar_archive_damaged_in_one_byte_never_loses_a_part_silently() {
+    check_that_no_part_is_lost_silently(&planted_xar_archive());
+}
+
+#[test]
+fn a_xar_archive_whose_table_is_changed_in_one_byte_never_loses_a_part_silently() {
+    let texts = MARKERS.map(|marker| text_starting_with(marker, EMBEDDED_FILE_BYTES));
+    let members: Vec<(Method, &[u8])> = Method::ALL
+        .into_iter()
+        .zip(texts.iter().map(Vec::as_slice))
+        .collect();
+    let members = Members::holding(&members).unwrap();
+    let table = table_of_contents(&members.files);
+    let directory = scratch_directory("containers-accounted-for-xar-table").unwrap();
+    let (_image, scanner) = scanner(&directory);
+    let mut silent = Vec::new();
+    for at in 0..table.len() {
+        for changed in [table[at] ^ 0x01, table[at] ^ 0x80, 0x00, b'<', b'9'] {
+            if changed == table[at] {
+                continue;
+            }
+            let mut damaged = table.clone();
+            damaged[at] = changed;
+            let archive = archive_around(&zlib(&damaged).unwrap(), damaged.len(), &members.heap);
+            if seen(&scanner, &archive) == Seen::Silent {
+                silent.push((at, changed));
+            }
+        }
+    }
+    assert_eq!(silent, []);
 }

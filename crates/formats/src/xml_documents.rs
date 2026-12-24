@@ -499,7 +499,7 @@ impl<'o> EmbeddedContent<'o> {
         read_beyond_the_reference(
             context,
             &mut self.ready,
-            "a text that holds no coded bytes",
+            |owed| owed.was_never_of_this_format("a text that holds no coded bytes"),
             read,
         )
     }
