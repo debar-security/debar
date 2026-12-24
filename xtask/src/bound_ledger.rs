@@ -524,6 +524,13 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/formats/src/install_shield/records.rs",
+        name: "LONGEST_PATH_OF_WINDOWS",
+        basis: Basis::Format {
+            fact: "Windows takes no path longer than 260 characters, so a longer string among the records of a setup holds something else",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/install_shield/records.rs",
         name: "STRING_LOOKED_FOR_WITHIN",
         basis: Basis::Observed {
             note: "knowledge/format-modules-installshield.md",

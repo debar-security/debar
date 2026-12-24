@@ -74,6 +74,7 @@ impl FormatModule for InstallShieldPrograms {
             is_odd: false,
             records_are: RecordsAre::OfAnything,
             left_to_the_format: false,
+            strings_hold: StringsHold::Paths,
             awaiting_a_part: false,
             step,
         }))
@@ -114,6 +115,12 @@ enum RecordsAre {
     OfASetup,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StringsHold {
+    Paths,
+    MoreThanPaths,
+}
+
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
@@ -126,6 +133,7 @@ struct Carried<'o> {
     is_odd: bool,
     records_are: RecordsAre,
     left_to_the_format: bool,
+    strings_hold: StringsHold,
     awaiting_a_part: bool,
     step: Step<'o>,
 }
@@ -206,6 +214,10 @@ impl<'o> Carried<'o> {
     }
 
     fn entry_of(&mut self, record: Record, context: &mut ModuleContext) -> ModuleOutput<'o> {
+        if record.strings_hold_more_than_a_path {
+            self.strings_hold = StringsHold::MoreThanPaths;
+            self.left_to_the_format = true;
+        }
         if record.is_plausibly_a_file() || record.named_as != NamedAs::AnyOtherFile {
             self.records_are = RecordsAre::OfASetup;
         }
@@ -244,6 +256,11 @@ impl<'o> Carried<'o> {
             self.step = Step::PlacesTheReferencePassesOver;
             return Ok(());
         }
+        if self.strings_hold == StringsHold::MoreThanPaths
+            && self.records_are == RecordsAre::OfASetup
+        {
+            context.reached_beyond_the_reference(Limit::DamagedStructure);
+        }
         if let Step::Records(records) = &self.step {
             self.records_end_at = records.next_at();
             let after_them = what_follows(
@@ -251,8 +268,9 @@ impl<'o> Carried<'o> {
                 self.end_of_what_starts_at(self.records_end_at)?,
             );
             if holds_more_than_padding(&self.object, after_them)? {
-                self.left_to_the_format = self.the_setup_goes_on_at(after_them.offset)?;
-                if !self.left_to_the_format && self.records_are == RecordsAre::OfASetup {
+                let goes_on = self.the_setup_goes_on_at(after_them.offset)?;
+                self.left_to_the_format |= goes_on;
+                if !goes_on && self.records_are == RecordsAre::OfASetup {
                     context.reached_beyond_the_reference(Limit::DamagedStructure);
                 }
             }

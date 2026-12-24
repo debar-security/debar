@@ -124,6 +124,9 @@ impl<'o> CabinetSet<'o> {
             }
             return Ok(None);
         };
+        if record.strings_hold_more_than_a_path {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         let kept = match record.named_as {
             NamedAs::TheHeader if self.header.is_none() => {
                 common_header_counts_as_read(record.data, context);

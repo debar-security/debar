@@ -126,8 +126,11 @@ impl Volume {
             }
         };
         [
-            from_to(HEADERS_END_AT, self.tables.offset),
-            from_to(self.tables.end().max(HEADERS_END_AT), self.window.length),
+            from_to(HEADERS_END_AT, self.tables.offset.min(self.data_at)),
+            from_to(
+                self.tables.end().min(self.data_at).max(HEADERS_END_AT),
+                self.window.length,
+            ),
         ]
     }
 

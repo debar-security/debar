@@ -13,6 +13,7 @@ const NUMBERED_NAME_STARTS: &[u8] = b"data";
 const HEADER_NAME_ENDS: &[u8] = b"1.hdr";
 const CABINET_NAME_ENDS: &[u8] = b".cab";
 const HIGHEST_CABINET_NUMBER: u64 = 65_535;
+const LONGEST_PATH_OF_WINDOWS: usize = 260;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LastRecord {
@@ -31,12 +32,13 @@ pub struct Record {
     pub name: Vec<u8>,
     pub named_as: NamedAs,
     says_where_it_belongs: bool,
+    pub strings_hold_more_than_a_path: bool,
     pub data: ObjectWindow,
 }
 
 impl Record {
     pub fn is_named_and_holds_something(&self) -> bool {
-        self.data.length > 0 && !self.name.is_empty() && self.name.iter().all(|byte| *byte >= b' ')
+        self.data.length > 0 && !self.name.is_empty() && !self.strings_hold_more_than_a_path
     }
 
     pub fn is_plausibly_a_file(&self) -> bool {
@@ -173,6 +175,13 @@ impl<'o> Records<'o> {
             named_as: named_as(&name),
             name,
             says_where_it_belongs: path_ends > name_ends.saturating_add(1),
+            strings_hold_more_than_a_path: held
+                .get(..size_ends)
+                .unwrap_or_default()
+                .split(|byte| *byte == 0)
+                .any(|text| {
+                    text.len() > LONGEST_PATH_OF_WINDOWS || text.iter().any(|byte| *byte < b' ')
+                }),
             data: ObjectWindow {
                 offset: at.saturating_add(strings_length),
                 length,
