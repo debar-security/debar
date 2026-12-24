@@ -685,6 +685,12 @@ mod tests {
                 );
             }
         }
+        for opened in [0, expected.len() / 2, expected.len()] {
+            changed.open_around(opened);
+            let mut visited = Vec::new();
+            changed.visit_every(&mut |token| visited.push(token));
+            assert!(visited == expected, "opened around token {opened}");
+        }
         assert!(changed.into_tokens().eq(expected));
     }
 }

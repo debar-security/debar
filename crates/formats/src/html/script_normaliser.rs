@@ -8,8 +8,8 @@ use crate::html::script_scopes::{Declaring, GLOBAL, Scopes};
 use crate::html::script_token_list::TokenList;
 use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
-use crate::html::script_writer::{Rewritten, ScriptWriter, to_write};
-use crate::html::view_work::{ShareOfUnpackedText, ViewWork};
+use crate::html::script_writer::{ScriptWriter, to_write};
+use crate::html::view_work::{MostToWrite, ShareOfUnpackedText, ViewWork};
 
 pub const UNESCAPE: &[u8] = b"unescape";
 const TOKENS_OF_AN_UNESCAPE_CALL: usize = 4;
@@ -24,14 +24,16 @@ pub struct ScriptBounds {
 
 pub enum ScriptEnd {
     Finished(Box<FinishedScript>),
-    LeftOutForItsMemory(Option<Rewritten>),
+    LeftOutForItsMemory {
+        most_to_write_its_own_tokens: Option<MostToWrite>,
+    },
 }
 
 pub struct FinishedScript {
     pub writer: ScriptWriter,
     pub held: u64,
     pub cut_by_the_decoding_allowance: bool,
-    pub rewritten: Option<Rewritten>,
+    pub most_to_write_its_own_tokens: Option<MostToWrite>,
 }
 
 pub struct Script {
@@ -46,7 +48,6 @@ pub struct Script {
     pub most_held: Option<u64>,
     pub left_out_for_its_memory: bool,
     pub work: ViewWork,
-    pub rewritten: Option<Rewritten>,
     unpacked_bytes_read_at_once: usize,
 }
 
@@ -64,7 +65,6 @@ impl Script {
             most_held: bounds.most_held,
             left_out_for_its_memory: false,
             work,
-            rewritten: None,
             unpacked_bytes_read_at_once: UNPACKED_BYTES_READ_AT_ONCE,
         }
     }
@@ -108,11 +108,17 @@ impl Script {
         self.close_open_parentheses();
         self.leave_out_if_past_its_memory(self.most_held_to_its_end());
         self.fold_unescape_calls();
-        self.decode();
+        let most_to_write_its_own_tokens = self.may_hold_a_call_to_decode().then(|| {
+            let most = self.most_to_write_its_own_tokens();
+            self.decode();
+            most
+        });
         let held = self.most_held_with(&self.tokens);
         self.leave_out_if_past_its_memory(held);
         if self.left_out_for_its_memory {
-            return ScriptEnd::LeftOutForItsMemory(self.rewritten);
+            return ScriptEnd::LeftOutForItsMemory {
+                most_to_write_its_own_tokens,
+            };
         }
         let distinct_names = self.text.distinct_names();
         let names = self
@@ -122,7 +128,7 @@ impl Script {
             writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names, self.work),
             held,
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
-            rewritten: self.rewritten,
+            most_to_write_its_own_tokens,
         }))
     }
 
@@ -444,7 +450,7 @@ mod tests {
     use super::*;
     use crate::html::output::{Output, Ready};
     use crate::html::script_writer::Written;
-    use crate::html::view_work::UnpackingBound;
+    use crate::html::view_work::{UnpackingBound, to_write_and_match};
 
     fn written(script: &str, allowance: Option<u64>) -> (String, bool) {
         written_reading_what_is_unpacked_by(UNPACKED_BYTES_READ_AT_ONCE, script, allowance)
@@ -676,54 +682,94 @@ mod tests {
         }
     }
 
-    fn bytes_written_and_most_as_it_stood(script: &str, unpacking: UnpackingBound) -> (u64, u64) {
-        let work = ViewWork::unpacking_within(WorkMeter::unlimited(), unpacking);
-        let mut reading = Script::new(ScriptBounds::default(), work.clone());
-        reading.read(script.as_bytes());
-        let ScriptEnd::Finished(mut finished) = reading.finish() else {
-            return (0, 0);
-        };
-        let mut output = Output::new(work);
-        while finished.writer.write_a_piece(&mut output) == Written::InPart {}
-        let written = finished.writer.bytes_written();
-        assert_eq!(written, output.length());
-        let as_it_stood = finished.rewritten.map_or(written, |rewritten| {
-            rewritten.most_bytes_as_it_stood(written)
+    fn random_scripts_to_unpack(random: &mut Random) -> String {
+        const PAGE_NAMES: [&str; 3] = ["a", "foo", "a_long_name_of_the_page"];
+        let uses = format!("{};", PAGE_NAMES[random.below(PAGE_NAMES.len())]);
+        let used_again = uses.repeat(random.below(12));
+        let unpacking = (0..=random.below(3)).map(|_| {
+            let pieces = random.below(24).saturating_add(1);
+            let code = match random.below(3) {
+                0 => format!("var {uses}{}", random.code(pieces)),
+                _ => random.code(pieces),
+            };
+            let junk = random.code(3);
+            match random.below(6) {
+                0 => format!(";eval({});{junk}", quoted(&code)),
+                1 => format!(";eval({PACKER}({},9,1,'a|b',0,0));{junk}", quoted(&code)),
+                2 => format!(";eval({PACKER}('0 1',9,1,{},{junk},0));", quoted(&code)),
+                3 => format!(
+                    ";eval({});",
+                    quoted(&format!("{junk};eval({});", quoted(&code)))
+                ),
+                4 => format!(
+                    "function f(foo,a){{eval({PACKER}({},9,1,'',0,}}));{used_again}",
+                    quoted(&code)
+                ),
+                _ => format!("dF('{}0');", code.replace('\'', "%2527")),
+            }
         });
-        (written, as_it_stood)
+        let unpacking: String = unpacking.collect();
+        format!("{used_again}{unpacking}{used_again}")
+    }
+
+    fn assert_what_is_kept_back_and_set_aside_covers(script: &str) {
+        const NO_UNPACKING: u64 = 0;
+        const EVERY_UNPACKING: u64 = u64::MAX / 4;
+        for (instructions, to_match_a_byte) in [
+            (NO_UNPACKING, 5),
+            (NO_UNPACKING, 74),
+            (EVERY_UNPACKING, 5),
+            (EVERY_UNPACKING, 74),
+        ] {
+            let work = ViewWork::unpacking_within(
+                WorkMeter::unlimited(),
+                UnpackingBound {
+                    instructions,
+                    to_match_a_byte_it_adds: to_match_a_byte,
+                },
+            );
+            let mut reading = Script::new(ScriptBounds::default(), work.clone());
+            reading.read(script.as_bytes());
+            let ScriptEnd::Finished(mut finished) = reading.finish() else {
+                panic!("left out: {script:?}");
+            };
+            let Some(own_tokens) = finished.most_to_write_its_own_tokens else {
+                continue;
+            };
+            let covered = own_tokens
+                .instructions_with_matching(to_match_a_byte)
+                .saturating_add_signed(work.set_aside_of(instructions));
+
+            let unpacking = work.spent_on_unpacking();
+            let mut output = Output::new(work.clone());
+            work.while_unpacking(|| {
+                while finished.writer.write_a_piece(&mut output) == Written::InPart {}
+            });
+            let writing = work.spent_on_unpacking().saturating_sub(unpacking);
+            let needed =
+                writing.saturating_add(to_write_and_match(output.length(), to_match_a_byte));
+
+            assert!(covered >= needed, "{covered} for {needed}: {script:?}");
+        }
     }
 
     #[test]
-    fn a_script_never_stood_longer_than_is_told_once_it_is_unpacked() {
+    fn what_is_kept_back_and_set_aside_covers_writing_and_matching_a_script_unpacked_or_not() {
         const SCRIPTS: usize = 20_000;
-        const STOPPED: UnpackingBound = UnpackingBound {
-            instructions: 0,
-            to_match_a_byte_it_adds: 0,
-        };
         let mut random = Random(0x2545_f491_4f6c_dd1d);
         for _ in 0..SCRIPTS {
-            let script: String = (0..=random.below(3))
-                .map(|_| {
-                    let pieces = random.below(24) + 1;
-                    let code = random.code(pieces);
-                    let junk = random.code(3);
-                    match random.below(5) {
-                        0 => format!(";eval({});{junk}", quoted(&code)),
-                        1 => format!(";eval({PACKER}({},9,1,'a|b',0,0));{junk}", quoted(&code)),
-                        2 => format!(";eval({PACKER}('0 1',9,1,{},{junk},0));", quoted(&code)),
-                        3 => format!(
-                            ";eval({});",
-                            quoted(&format!("{junk};eval({});", quoted(&code)))
-                        ),
-                        _ => format!("dF('{}0');", code.replace('\'', "%2527")),
-                    }
-                })
-                .collect();
-            let (standing, _) = bytes_written_and_most_as_it_stood(&script, STOPPED);
-            let (_, most) = bytes_written_and_most_as_it_stood(&script, UnpackingBound::NONE);
-
-            assert!(most >= standing, "{most} for {standing}: {script:?}");
+            assert_what_is_kept_back_and_set_aside_covers(&random_scripts_to_unpack(&mut random));
         }
+    }
+
+    #[test]
+    fn what_is_set_aside_covers_a_digit_more_in_every_name_once_unpacking_declares_many() {
+        const DECLARED: usize = 10_001;
+        let declared: Vec<String> = (0..DECLARED).map(|at| format!("v{at}")).collect();
+        let declared = declared.join(",");
+        let uses = "a;".repeat(200_000);
+
+        assert_what_is_kept_back_and_set_aside_covers(&format!("eval('var {declared},a;');{uses}"));
     }
 
     #[test]

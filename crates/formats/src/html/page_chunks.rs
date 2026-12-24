@@ -8,8 +8,8 @@ use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
 use crate::html::page_normaliser::{PageNormaliser, ScriptEdges, View, is_whitespace};
 use crate::html::script_normaliser::{FinishedScript, Script, ScriptBounds, ScriptEnd};
-use crate::html::script_writer::{Rewritten, Written};
-use crate::html::view_work::{UnpackingBound, ViewWork};
+use crate::html::script_writer::Written;
+use crate::html::view_work::{MostToWrite, UnpackingBound, ViewWork};
 use crate::object::Object;
 
 const LONGEST_CHUNK: usize = 8191;
@@ -45,7 +45,7 @@ pub struct PageInChunks<'o> {
     a_script_was_cut_by_the_decoding_allowance: bool,
     a_script_was_left_out_for_its_memory: bool,
     waiting_scripts_hold: u64,
-    most_bytes_of_the_scripts_as_they_stand: u64,
+    most_to_write_the_scripts_own_tokens: MostToWrite,
     read_to_the_end: bool,
     work: ViewWork,
 }
@@ -76,7 +76,7 @@ impl<'o> PageInChunks<'o> {
             a_script_was_cut_by_the_decoding_allowance: false,
             a_script_was_left_out_for_its_memory: false,
             waiting_scripts_hold: 0,
-            most_bytes_of_the_scripts_as_they_stand: 0,
+            most_to_write_the_scripts_own_tokens: MostToWrite::default(),
             read_to_the_end: false,
             work,
         }
@@ -131,8 +131,8 @@ impl<'o> PageInChunks<'o> {
         self.work.spent_on_unpacking()
     }
 
-    pub const fn most_bytes_of_the_scripts_as_they_stand(&self) -> u64 {
-        self.most_bytes_of_the_scripts_as_they_stand
+    pub const fn most_to_write_the_scripts_own_tokens(&self) -> MostToWrite {
+        self.most_to_write_the_scripts_own_tokens
     }
 
     pub fn left_to_read(&self) -> u64 {
@@ -159,7 +159,7 @@ impl<'o> PageInChunks<'o> {
                 && let Some(written) = self.being_written.pop_front()
             {
                 self.waiting_scripts_hold = self.waiting_scripts_hold.saturating_sub(written.held);
-                self.count_as_it_stood(written.rewritten, written.writer.bytes_written());
+                self.count_the_most_of(&written);
             }
             return Ok(true);
         }
@@ -279,9 +279,11 @@ impl<'o> PageInChunks<'o> {
         if let Some(open) = self.open_script.take() {
             match open.script.finish() {
                 ScriptEnd::Finished(finished) => self.write_the_script(finished),
-                ScriptEnd::LeftOutForItsMemory(rewritten) => {
+                ScriptEnd::LeftOutForItsMemory {
+                    most_to_write_its_own_tokens,
+                } => {
                     self.a_script_was_left_out_for_its_memory = true;
-                    self.count_as_it_stood(rewritten, 0);
+                    self.count_the_most(most_to_write_its_own_tokens.unwrap_or_default());
                 }
             }
         }
@@ -295,17 +297,21 @@ impl<'o> PageInChunks<'o> {
             self.waiting_scripts_hold = self.waiting_scripts_hold.saturating_add(finished.held);
             self.being_written.push_back(finished);
         } else {
-            self.count_as_it_stood(finished.rewritten, finished.writer.bytes_written());
+            self.count_the_most_of(&finished);
         }
     }
 
-    fn count_as_it_stood(&mut self, rewritten: Option<Rewritten>, written: u64) {
-        let as_it_stood = rewritten.map_or(written, |rewritten| {
-            rewritten.most_bytes_as_it_stood(written)
+    fn count_the_most_of(&mut self, written: &FinishedScript) {
+        let most = written.most_to_write_its_own_tokens.unwrap_or(MostToWrite {
+            instructions_beside_the_bytes: 0,
+            bytes: written.writer.bytes_written(),
         });
-        self.most_bytes_of_the_scripts_as_they_stand = self
-            .most_bytes_of_the_scripts_as_they_stand
-            .saturating_add(as_it_stood);
+        self.count_the_most(most);
+    }
+
+    const fn count_the_most(&mut self, most: MostToWrite) {
+        self.most_to_write_the_scripts_own_tokens =
+            self.most_to_write_the_scripts_own_tokens.and(most);
     }
 
     const fn within_what_the_waiting_scripts_leave(&self, bounds: ScriptBounds) -> ScriptBounds {

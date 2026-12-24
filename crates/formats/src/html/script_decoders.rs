@@ -3,13 +3,13 @@ use std::ops::Range;
 use debar_matching::PageStep;
 
 use crate::html::script_escapes::Unescaping;
-use crate::html::script_memory::{held_reading, most_held_to_read, widened};
+use crate::html::script_memory::{held_reading, most_held_to_read};
 use crate::html::script_normaliser::Script;
 use crate::html::script_token_list::TokenList;
 use crate::html::script_token_search::{EndOfTheFunction, OpeningOfACall, Separator};
 use crate::html::script_tokens::{NameId, ScriptText, Token};
-use crate::html::script_writer::{Rewritten, to_write};
-use crate::html::view_work::{Exchanged, ViewWork};
+use crate::html::script_writer::{most_to_write_the_tags, to_write};
+use crate::html::view_work::{MostToWrite, ViewWork};
 
 const TOKENS_AFTER_A_PACKED_FUNCTION: usize = 13;
 const PACKED_PARAMETERS: [&[u8]; 3] = [b"p", b"a", b"c"];
@@ -35,7 +35,7 @@ struct Replacement {
 
 impl Script {
     pub fn decode(&mut self) {
-        if self.work.unpacking_was_stopped() || !self.may_hold_a_call_to_decode() {
+        if self.work.unpacking_was_stopped() {
             return;
         }
         let work = self.work.clone();
@@ -108,7 +108,7 @@ impl Script {
         self.tokens = tokens;
     }
 
-    fn may_hold_a_call_to_decode(&self) -> bool {
+    pub fn may_hold_a_call_to_decode(&self) -> bool {
         let holds = |name: &&[u8]| self.text.holds_the_name(name);
         DECODING_CALLS.iter().any(holds) || PACKED_PARAMETERS.iter().all(holds)
     }
@@ -140,14 +140,11 @@ impl Script {
         }
         let decoded = self.within_the_decoding_allowance(decoded);
         let declared = self.scopes.declared_so_far();
+        let numbered_name = self.scopes.most_bytes_of_a_numbered_name();
         let held_beside = tokens
             .most_held_in_order()
             .saturating_add(held_reading(&decoded));
         let start = range.start.min(end);
-        let as_they_stood = self.rewritten.map_or_else(
-            || self.most_bytes_of(tokens),
-            |rewritten| rewritten.most_bytes_of_the_tokens_as_they_stood,
-        );
         let mut share = self.work.share_moving_from(
             (start..end)
                 .map_while(|at| tokens.get(at))
@@ -157,17 +154,18 @@ impl Script {
         if self.left_out_for_its_memory {
             return;
         }
+        share.cover_what_is_declared(self.scopes.declared_so_far().since(declared));
+        let longer_names = self
+            .scopes
+            .most_bytes_of_a_numbered_name()
+            .saturating_sub(numbered_name);
+        share
+            .cover_more_text(longer_names.saturating_mul(tokens.len().saturating_add(fresh.len())));
         if self.work.ran_out() {
             self.scopes.forget_what_was_declared_since(declared);
             return;
         }
-        self.rewritten = Some(Rewritten {
-            most_bytes_of_the_tokens_as_they_stood: as_they_stood,
-            exchanged: share.give_back_what_the_replaced_text_still_has().and(
-                self.rewritten
-                    .map_or_else(Exchanged::default, |rewritten| rewritten.exchanged),
-            ),
-        });
+        share.give_back_what_the_replaced_text_still_has();
         match placement {
             Placement::Replacing => tokens.replace(start..end, fresh),
             Placement::Appending => tokens.remove_and_append(start..end, fresh),
@@ -176,13 +174,12 @@ impl Script {
 }
 
 impl Script {
-    fn most_bytes_of(&self, tokens: &TokenList) -> u64 {
-        let mut most_bytes = 0u64;
-        tokens.visit_every(&mut |token| {
-            let to_write = to_write(token, &self.text, &self.scopes);
-            most_bytes = most_bytes.saturating_add(widened(to_write.most_bytes));
+    pub fn most_to_write_its_own_tokens(&self) -> MostToWrite {
+        let mut most = most_to_write_the_tags().and_what_is_declared(self.scopes.declared_so_far());
+        self.tokens.visit_every(&mut |token| {
+            most = most.and_a_token(to_write(token, &self.text, &self.scopes));
         });
-        most_bytes
+        most
     }
 
     fn within_the_decoding_allowance(&mut self, mut decoded: Vec<u8>) -> Vec<u8> {

@@ -40,7 +40,7 @@ use crate::html::page_chunks::{PageInChunks, Reread, ScriptsOfThePage};
 use crate::html::page_normaliser::View;
 pub(crate) use crate::html::script_normaliser::ScriptBounds;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
-use crate::html::view_work::{UnpackingBound, to_write_and_match};
+use crate::html::view_work::{MostToWrite, UnpackingBound, to_write_and_match};
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
@@ -507,7 +507,7 @@ fn kept_first_view(
     let scripts = if produced.unpacking_was_stopped {
         Scripts::UnpackedInPart(ScriptsUnpackedInPart {
             length: scripts.length,
-            most_bytes_as_they_stand: produced.most_bytes_of_the_scripts_as_they_stand,
+            most_to_write_their_own_tokens: produced.most_to_write_the_scripts_own_tokens,
             held: scripts.held,
             left_out: produced.left_out,
             instructions_but_for_unpacking,
@@ -590,7 +590,7 @@ impl ScriptsLeftOut {
 
 struct ScriptsUnpackedInPart {
     length: u64,
-    most_bytes_as_they_stand: u64,
+    most_to_write_their_own_tokens: MostToWrite,
     held: Option<HeldPieces>,
     left_out: ScriptsLeftOut,
     instructions_but_for_unpacking: u64,
@@ -614,10 +614,11 @@ impl ScriptsLeft {
             instructions: instructions(left)
                 .saturating_sub(scripts.instructions_but_for_unpacking)
                 .saturating_add(to_write_and_match(scripts.length, 0))
-                .saturating_sub(to_write_and_match(
-                    scripts.most_bytes_as_they_stand,
-                    to_match_a_byte,
-                )),
+                .saturating_sub(
+                    scripts
+                        .most_to_write_their_own_tokens
+                        .instructions_with_matching(to_match_a_byte),
+                ),
             to_match_a_byte_it_adds: to_match_a_byte,
         }
     }
@@ -627,25 +628,30 @@ impl ScriptsLeft {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         self.keep_what_is_held(context)?;
-        let scripts = &self.unpacked_in_part;
-        let (most_bytes, to_make_them_again) = match self.kept {
-            Some(_) => (scripts.length, 0),
-            None => (
-                scripts.length.max(scripts.most_bytes_as_they_stand),
-                scripts
-                    .instructions_but_for_unpacking
-                    .saturating_add(scripts.most_spent_on_unpacking),
-            ),
-        };
-        let to_match_them = most_bytes
-            .max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER)
-            .saturating_mul(self.instructions_to_match_a_byte());
         context.set_aside_for_later_views(
-            to_match_them
-                .saturating_add(to_make_them_again)
+            self.instructions_for_them_after_the_data_files()
                 .div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS),
         );
         Ok(())
+    }
+
+    fn instructions_for_them_after_the_data_files(&self) -> u64 {
+        let scripts = &self.unpacked_in_part;
+        let own_tokens = scripts.most_to_write_their_own_tokens;
+        let (most_bytes, to_make_them_again) = match self.kept {
+            Some(_) => (scripts.length, 0),
+            None => (
+                scripts.length.max(own_tokens.bytes),
+                scripts
+                    .instructions_but_for_unpacking
+                    .saturating_add(own_tokens.instructions_beside_the_bytes)
+                    .saturating_add(scripts.most_spent_on_unpacking),
+            ),
+        };
+        most_bytes
+            .max(FEWEST_BYTES_A_RATE_IS_SEEN_OVER)
+            .saturating_mul(self.instructions_to_match_a_byte())
+            .saturating_add(to_make_them_again)
     }
 
     fn keep_what_is_held(&mut self, context: &ModuleContext) -> Result<(), ModuleError> {
@@ -770,7 +776,7 @@ struct ProducedView {
     left_out: ScriptsLeftOut,
     unpacking_was_stopped: bool,
     spent_on_unpacking: u64,
-    most_bytes_of_the_scripts_as_they_stand: u64,
+    most_to_write_the_scripts_own_tokens: MostToWrite,
     data_uris: u64,
     style: StyleDataUris,
     later: [MeasuredView; 2],
@@ -876,7 +882,7 @@ fn produce_a_view(
         },
         unpacking_was_stopped: chunks.unpacking_was_stopped(),
         spent_on_unpacking: chunks.spent_on_unpacking(),
-        most_bytes_of_the_scripts_as_they_stand: chunks.most_bytes_of_the_scripts_as_they_stand(),
+        most_to_write_the_scripts_own_tokens: chunks.most_to_write_the_scripts_own_tokens(),
         data_uris: chunks.data_uri_files().opened(),
         style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
             (true, _) => StyleDataUris::CutShortAtAStyleEnd,
@@ -1489,10 +1495,17 @@ Content-transfer-encoding: base64\n\nQUJD"
             "a".repeat(LONG_TEXT_BYTES),
             "a+".repeat(LONG_TEXT_BYTES / 20)
         );
-        for (name, script) in scripts_unpacked_in_every_way().into_iter().chain([(
-            "text that grows where short names were dropped",
-            after_short_names,
-        )]) {
+        let joined = format!(
+            ";eval('{}\\x27c\\x27');",
+            "\\x27abcdefgh\\x27+".repeat(LONG_TEXT_BYTES / 8)
+        );
+        for (name, script) in scripts_unpacked_in_every_way().into_iter().chain([
+            (
+                "text that grows where short names were dropped",
+                after_short_names,
+            ),
+            ("strings joined into one", joined),
+        ]) {
             let made_within = |instructions_allowed: u64| {
                 scripts_made_within(&script, instructions_allowed, TO_MATCH_A_BYTE)
             };
@@ -1522,9 +1535,10 @@ Content-transfer-encoding: base64\n\nQUJD"
     }
 
     #[test]
-    fn what_scripts_take_as_they_stand_is_known_once_they_are_unpacked() {
+    fn the_most_the_scripts_own_tokens_take_is_known_once_they_are_unpacked() {
         const PARTS_OF_WHAT_THEY_TAKE: u64 = 8;
         let junk = "1.5 name 'text' ".repeat(2_000);
+        let long_name = "w".repeat(200);
         let shrinking = [
             (
                 "words never used",
@@ -1546,18 +1560,22 @@ Content-transfer-encoding: base64\n\nQUJD"
                 format!(";eval('{}\\x27c\\x27');b", "\\x27abc\\x27+".repeat(500)),
             ),
             (
-                "short names beside a short string evaluated",
-                format!("{};eval('b');", "a;".repeat(LONG_TEXT_BYTES / 2)),
+                "a long name declared by what is unpacked",
+                format!(
+                    "{}eval('var {long_name};');",
+                    format!("{long_name};").repeat(500)
+                ),
             ),
         ];
         for (name, script) in scripts_unpacked_in_every_way().into_iter().chain(shrinking) {
             let (_, standing) = scripts_made_within(&script, 0, 0);
             let (_, unpacked) = scripts_made_within(&script, u64::MAX, 0);
-            let most = unpacked.most_bytes_of_the_scripts_as_they_stand;
+            let most = unpacked.most_to_write_the_scripts_own_tokens.bytes;
 
             assert_ne!(unpacked.length, standing.length, "{name}");
             assert_eq!(
-                standing.most_bytes_of_the_scripts_as_they_stand, standing.length,
+                standing.most_to_write_the_scripts_own_tokens,
+                unpacked.most_to_write_the_scripts_own_tokens,
                 "{name}"
             );
             assert!(
@@ -1571,6 +1589,20 @@ Content-transfer-encoding: base64\n\nQUJD"
                 standing.length
             );
         }
+    }
+
+    #[test]
+    fn names_are_counted_as_the_page_holds_them_where_unpacking_undeclares_them() {
+        let long_name = "w".repeat(200);
+        let script = format!(
+            "function f({long_name}){{eval('}}');{}",
+            format!("{long_name};").repeat(500)
+        );
+        let (_, standing) = scripts_made_within(&script, 0, 0);
+        let (_, unpacked) = scripts_made_within(&script, u64::MAX, 0);
+
+        assert!(unpacked.length > 10 * standing.length);
+        assert!(standing.most_to_write_the_scripts_own_tokens.bytes >= unpacked.length);
     }
 
     #[test]
@@ -1605,41 +1637,87 @@ Content-transfer-encoding: base64\n\nQUJD"
         assert!(produced.left_out.for_their_memory);
         assert_eq!(produced.length, 0);
         assert!(
-            produced.most_bytes_of_the_scripts_as_they_stand
+            produced.most_to_write_the_scripts_own_tokens.bytes
                 >= u64::try_from(LONG_TEXT_BYTES).unwrap()
         );
     }
 
+    fn scripts_left(
+        length: u64,
+        most_to_write_their_own_tokens: MostToWrite,
+        instructions_but_for_unpacking: u64,
+        most_spent_on_unpacking: u64,
+    ) -> ScriptsLeft {
+        ScriptsLeft {
+            unpacked_in_part: ScriptsUnpackedInPart {
+                length,
+                most_to_write_their_own_tokens,
+                held: None,
+                left_out: ScriptsLeftOut::default(),
+                instructions_but_for_unpacking,
+                most_spent_on_unpacking,
+            },
+            rate: MatchingRate::default(),
+            kept: None,
+        }
+    }
+
     #[test]
-    fn unpacking_in_its_own_pass_leaves_what_the_scripts_take_as_they_stand() {
+    fn unpacking_in_its_own_pass_leaves_what_the_scripts_own_tokens_can_take() {
         const LEFT: u64 = 10_000_000;
         const BUT_FOR_UNPACKING: u64 = 1_000;
         let page = Object::held(Vec::new(), WorkMeter::allowing(LEFT));
-        let left_for_unpacking = |length: u64, most_bytes_as_they_stand: u64| {
-            let left = ScriptsLeft {
-                unpacked_in_part: ScriptsUnpackedInPart {
-                    length,
-                    most_bytes_as_they_stand,
-                    held: None,
-                    left_out: ScriptsLeftOut::default(),
-                    instructions_but_for_unpacking: BUT_FOR_UNPACKING
-                        + to_write_and_match(length, 0),
-                    most_spent_on_unpacking: 0,
+        for (length, bytes, instructions_beside_the_bytes) in [
+            (50_000, 50_000, 0),
+            (1_000, 50_000, 10_000),
+            (50_000, 1_000, 10_000),
+        ] {
+            let left = scripts_left(
+                length,
+                MostToWrite {
+                    instructions_beside_the_bytes,
+                    bytes,
                 },
-                rate: MatchingRate::default(),
-                kept: None,
-            };
-            let to_match_a_byte = left.instructions_to_match_a_byte();
+                BUT_FOR_UNPACKING + to_write_and_match(length, 0),
+                0,
+            );
+
             assert_eq!(
                 left.unpacking_in_its_own_pass(&page).instructions,
                 instructions(LEFT)
                     - BUT_FOR_UNPACKING
-                    - to_write_and_match(most_bytes_as_they_stand, to_match_a_byte)
+                    - instructions_beside_the_bytes
+                    - to_write_and_match(bytes, left.instructions_to_match_a_byte())
             );
-        };
-        left_for_unpacking(50_000, 50_000);
-        left_for_unpacking(1_000, 50_000);
-        left_for_unpacking(50_000, 1_000);
+        }
+    }
+
+    #[test]
+    fn data_files_leave_what_the_scripts_take_unpacked_in_part_or_as_they_stand() {
+        const BUT_FOR_UNPACKING: u64 = 1_000;
+        const BESIDE_THE_BYTES: u64 = 10_000;
+        const UNPACKING: u64 = 100_000;
+        const LONGER: u64 = 2 * FEWEST_BYTES_A_RATE_IS_SEEN_OVER;
+        const SHORTER: u64 = LONGER - 1;
+        for (length, bytes) in [(LONGER, SHORTER), (SHORTER, LONGER)] {
+            let left = scripts_left(
+                length,
+                MostToWrite {
+                    instructions_beside_the_bytes: BESIDE_THE_BYTES,
+                    bytes,
+                },
+                BUT_FOR_UNPACKING,
+                UNPACKING,
+            );
+
+            assert_eq!(
+                left.instructions_for_them_after_the_data_files(),
+                LONGER * left.instructions_to_match_a_byte()
+                    + BUT_FOR_UNPACKING
+                    + BESIDE_THE_BYTES
+                    + UNPACKING
+            );
+        }
     }
 
     #[test]

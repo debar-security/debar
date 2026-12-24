@@ -97,7 +97,7 @@ const SHAPES: &[Shape] = &[
                 format!("function x{at}(p,a,c,k,e,d){{}}")
             }))
         },
-        units: 322_301,
+        units: 336_197,
     },
     Shape {
         name: "a packed function called far away",

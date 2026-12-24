@@ -45,6 +45,25 @@ pub struct DeclaredSoFar {
     declarations: usize,
 }
 
+impl DeclaredSoFar {
+    pub const fn since(self, then: Self) -> Self {
+        Self {
+            scopes: self.scopes.saturating_sub(then.scopes),
+            declarations: self.declarations.saturating_sub(then.declarations),
+        }
+    }
+
+    pub fn instructions_to_come_into_view_and_leave_it(self) -> u64 {
+        const IN_AND_OUT: usize = 2;
+        PageStep::ScopeCrossed
+            .instructions(self.scopes.saturating_mul(IN_AND_OUT))
+            .saturating_add(
+                PageStep::DeclarationExchanged
+                    .instructions(self.declarations.saturating_mul(IN_AND_OUT)),
+            )
+    }
+}
+
 pub struct Scopes {
     scopes: Vec<Scope>,
     declarations: Vec<Declaration>,

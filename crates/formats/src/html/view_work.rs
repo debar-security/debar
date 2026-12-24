@@ -5,9 +5,9 @@ use debar_matching::{PageStep, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::html::script_memory::widened;
+use crate::html::script_scopes::DeclaredSoFar;
 
 const INSTRUCTIONS_PAID_AT_ONCE: u64 = 128 * 1024;
-const VISITS_TO_WRITE_A_TOKEN: usize = 2;
 
 #[derive(Clone)]
 pub struct ViewWork {
@@ -32,34 +32,50 @@ impl UnpackingBound {
 
 #[derive(Clone, Copy)]
 pub struct ToWriteAToken {
-    pub converting: Option<PageStep>,
+    pub visiting_and_converting: u64,
     pub least_bytes: usize,
     pub most_bytes: usize,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Exchanged {
-    pub most_bytes_taken_out: u64,
-    pub least_bytes_put_in: u64,
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MostToWrite {
+    pub instructions_beside_the_bytes: u64,
+    pub bytes: u64,
 }
 
-impl Exchanged {
+impl MostToWrite {
+    pub fn and_a_token(self, token: ToWriteAToken) -> Self {
+        self.and(Self {
+            instructions_beside_the_bytes: token.visiting_and_converting,
+            bytes: widened(token.most_bytes),
+        })
+    }
+
+    pub fn and_what_is_declared(self, declared: DeclaredSoFar) -> Self {
+        self.and(Self {
+            instructions_beside_the_bytes: declared.instructions_to_come_into_view_and_leave_it(),
+            bytes: 0,
+        })
+    }
+
     pub const fn and(self, other: Self) -> Self {
         Self {
-            most_bytes_taken_out: self
-                .most_bytes_taken_out
-                .saturating_add(other.most_bytes_taken_out),
-            least_bytes_put_in: self
-                .least_bytes_put_in
-                .saturating_add(other.least_bytes_put_in),
+            instructions_beside_the_bytes: self
+                .instructions_beside_the_bytes
+                .saturating_add(other.instructions_beside_the_bytes),
+            bytes: self.bytes.saturating_add(other.bytes),
         }
+    }
+
+    pub fn instructions_with_matching(self, to_match_a_byte: u64) -> u64 {
+        self.instructions_beside_the_bytes
+            .saturating_add(to_write_and_match(self.bytes, to_match_a_byte))
     }
 }
 
 #[must_use]
 pub struct ShareOfUnpackedText {
     still_with_the_text_it_replaces: u64,
-    exchanged: Exchanged,
     unpacking: Rc<Unpacking>,
 }
 
@@ -99,6 +115,14 @@ impl ViewWork {
         self.unpacking.spent.get()
     }
 
+    #[cfg(test)]
+    pub fn set_aside_of(&self, allowed: u64) -> i64 {
+        let unspent = allowed.saturating_sub(self.unpacking.spent.get());
+        i64::try_from(unspent)
+            .unwrap()
+            .saturating_sub(i64::try_from(self.unpacking.left.get()).unwrap())
+    }
+
     pub fn while_unpacking(&self, unpack: impl FnOnce()) {
         self.unpacking.under_way.set(true);
         unpack();
@@ -113,21 +137,14 @@ impl ViewWork {
         &self,
         replaced: impl Iterator<Item = ToWriteAToken>,
     ) -> ShareOfUnpackedText {
-        let mut least_bytes = 0u64;
-        let mut most_bytes = 0u64;
-        for token in replaced {
-            least_bytes = least_bytes.saturating_add(widened(token.least_bytes));
-            most_bytes = most_bytes.saturating_add(widened(token.most_bytes));
-        }
+        let least_bytes = replaced
+            .map(|token| widened(token.least_bytes))
+            .fold(0, u64::saturating_add);
         ShareOfUnpackedText {
             still_with_the_text_it_replaces: to_write_and_match(
                 least_bytes,
                 self.unpacking.to_match_a_byte_it_adds,
             ),
-            exchanged: Exchanged {
-                most_bytes_taken_out: most_bytes,
-                least_bytes_put_in: 0,
-            },
             unpacking: Rc::clone(&self.unpacking),
         }
     }
@@ -181,46 +198,37 @@ pub fn to_write_and_match(bytes: u64, to_match_a_byte: u64) -> u64 {
 
 impl ShareOfUnpackedText {
     pub fn cover_a_token(&mut self, token: ToWriteAToken) {
-        self.exchanged.least_bytes_put_in = self
-            .exchanged
-            .least_bytes_put_in
-            .saturating_add(widened(token.least_bytes));
         self.cover(self.of_a_token(token));
     }
 
+    pub fn cover_what_is_declared(&mut self, declared: DeclaredSoFar) {
+        self.cover(self.of(MostToWrite::default().and_what_is_declared(declared)));
+    }
+
     pub fn uncover_a_token(&mut self, token: ToWriteAToken) {
-        self.exchanged.least_bytes_put_in = self
-            .exchanged
-            .least_bytes_put_in
-            .saturating_sub(widened(token.least_bytes));
         self.still_with_the_text_it_replaces = self
             .still_with_the_text_it_replaces
             .saturating_add(self.of_a_token(token));
     }
 
     pub fn cover_more_text(&mut self, bytes: usize) {
-        let bytes = widened(bytes);
-        self.exchanged.least_bytes_put_in = self.exchanged.least_bytes_put_in.saturating_add(bytes);
         self.cover(to_write_and_match(
-            bytes,
+            widened(bytes),
             self.unpacking.to_match_a_byte_it_adds,
         ));
     }
 
-    pub fn give_back_what_the_replaced_text_still_has(self) -> Exchanged {
+    pub fn give_back_what_the_replaced_text_still_has(self) {
         self.unpacking
             .give_back(self.still_with_the_text_it_replaces);
-        self.exchanged
     }
 
     fn of_a_token(&self, token: ToWriteAToken) -> u64 {
-        PageStep::ScriptTokenVisited
-            .instructions(VISITS_TO_WRITE_A_TOKEN)
-            .saturating_add(token.converting.map_or(0, |step| step.instructions(1)))
-            .saturating_add(to_write_and_match(
-                widened(token.most_bytes),
-                self.unpacking.to_match_a_byte_it_adds,
-            ))
+        self.of(MostToWrite::default().and_a_token(token))
+    }
+
+    fn of(&self, to_write: MostToWrite) -> u64 {
+        to_write.instructions_with_matching(self.unpacking.to_match_a_byte_it_adds)
     }
 
     fn cover(&mut self, instructions: u64) {
