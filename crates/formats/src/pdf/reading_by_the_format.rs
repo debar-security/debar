@@ -17,7 +17,7 @@ use crate::pdf::objects_by_the_format::{Candidate, ObjectsByTheFormat, Remembere
 use crate::pdf::searchable::Searchable;
 use crate::pdf::settled_reading::{Decoded, DoubtfulReading, Undone};
 use crate::pdf::syntax::{
-    Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled, WhatFollows,
+    EndsWhere, Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled, WhatFollows,
 };
 
 const START_OF_A_DOCUMENT: &[u8] = b"%PDF-";
@@ -42,7 +42,7 @@ impl ReadByTheReference {
             length: 0,
             refused_by_a_filter: false,
             damaged: false,
-            ends: EndOfTheData::Marked,
+            ends: EndOfTheData::WhereTheInputEnds,
             decoded_whole: false,
         }
     }
@@ -519,13 +519,18 @@ fn read_otherwise<'o>(
     let is_a_file = attached || read.dictionary.holds == Holds::AnEmbeddedFile;
     let held_by_the_reference = by_the_reference
         .is_some_and(|reference| holds_all_but_a_line_end_of(&reference, object, &read));
+    let ends_where_the_reference_does_not = read.ends_where == EndsWhere::AShorterLengthSays
+        || by_the_reference.is_some_and(|reference| {
+            end_of(reference.start, reference.length) < end_of(read.start, read.length)
+        });
     let a_line_end_apart = held_by_the_reference
+        && !ends_where_the_reference_does_not
         && by_the_reference
             .is_some_and(|reference| starts_alike_and_ends_a_line_end_later(&reference, &read));
     let is_no_file =
         object.marks.has(Mark::Contents) || read.dictionary.holds == Holds::SomethingElse;
     let read_alike = by_the_reference.is_some_and(|reference| agree(&reference, object, &read))
-        || held_by_the_reference && is_no_file
+        || held_by_the_reference && is_no_file && !ends_where_the_reference_does_not
         || a_line_end_apart && !is_a_file;
     if read_alike && !(left_as_stored && is_a_file) {
         return if left_as_stored {

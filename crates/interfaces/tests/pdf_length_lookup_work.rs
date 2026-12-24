@@ -202,6 +202,13 @@ fn lookups_cost_work_linear_in_the_file(
     Ok(())
 }
 
+fn only_its_unreadable_lengths_are_named(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .all(|reached| reached.limit == Limit::DamagedStructure)
+}
+
 fn work_added_by(
     image: &Image<'_>,
     shape: &str,
@@ -213,8 +220,8 @@ fn work_added_by(
     let fewer = scanned(image, fewer, room)?;
     let more = scanned(image, more, room)?;
     assert!(
-        matches!(fewer.completion, Completion::Complete)
-            && matches!(more.completion, Completion::Complete),
+        only_its_unreadable_lengths_are_named(&fewer)
+            && only_its_unreadable_lengths_are_named(&more),
         "{shape} {held}: {:?} {:?}",
         fewer.completion,
         more.completion
@@ -249,7 +256,7 @@ fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_time_limit_
         let room = ("memory.produced-bytes", held.to_owned());
         let whole = scanned(&image, &document, std::slice::from_ref(&room))?;
         assert!(
-            matches!(whole.completion, Completion::Complete),
+            only_its_unreadable_lengths_are_named(&whole),
             "{held}: {:?}",
             whole.completion
         );
@@ -359,9 +366,9 @@ fn the_walk_through_one_long_document_object_stops_at_the_scan_time_limit_named(
     let with_the_walk = scanned(&image, &walked, &limit)?;
 
     assert!(
-        matches!(without_the_walk.completion, Completion::Complete),
+        only_its_unreadable_lengths_are_named(&without_the_walk),
         "{past_all_but_the_walk}ms: {:?}",
-        without_the_walk.completion
+        without_the_walk.limits
     );
     assert!(
         with_the_walk

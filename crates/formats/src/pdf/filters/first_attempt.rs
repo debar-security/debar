@@ -54,6 +54,13 @@ pub enum EndWithoutOutput {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Given {
+    WhiteSpaceSoFar,
+    WhiteSpaceAlone,
+    MoreThanWhiteSpace,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     First,
     Second,
@@ -95,7 +102,7 @@ pub struct FirstAttempt<I> {
     finished: Option<StageOutcome>,
     cut_short_by_damage: bool,
     ends: EndOfTheData,
-    given_only_white_space: bool,
+    given: Given,
     first_line_blank: bool,
     second_attempt_from: Option<u64>,
 }
@@ -121,7 +128,7 @@ impl<I: Inflater> FirstAttempt<I> {
             finished: None,
             cut_short_by_damage: false,
             ends: EndOfTheData::WhereTheInputEnds,
-            given_only_white_space: true,
+            given: Given::WhiteSpaceSoFar,
             first_line_blank: true,
             second_attempt_from: None,
         }
@@ -204,8 +211,15 @@ impl<I: Inflater> FirstAttempt<I> {
     }
 
     fn finish(&mut self, outcome: StageOutcome, met_damage: bool) {
-        self.finished = Some(outcome);
-        self.cut_short_by_damage = !self.given_only_white_space
+        let holds_no_data = self.given == Given::WhiteSpaceAlone
+            && self.produced == 0
+            && self.end_without_output == EndWithoutOutput::TakenAsEmptyData;
+        self.finished = Some(if holds_no_data {
+            StageOutcome::Decoded
+        } else {
+            outcome
+        });
+        self.cut_short_by_damage = self.given == Given::MoreThanWhiteSpace
             && match self.earlier_attempt {
                 FirstAttemptWithoutOutput::NotSeen => met_damage,
                 FirstAttemptWithoutOutput::NotDamaged => met_damage && self.produced > 0,
@@ -261,7 +275,11 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         last: bool,
         output: &mut Vec<u8>,
     ) -> Result<usize, InputError> {
-        self.given_only_white_space &= input.iter().copied().all(is_white_space);
+        if !input.iter().copied().all(is_white_space) {
+            self.given = Given::MoreThanWhiteSpace;
+        } else if last && self.given == Given::WhiteSpaceSoFar {
+            self.given = Given::WhiteSpaceAlone;
+        }
         let consumed = self.decode_within(input, last, output)?;
         if self.read_again_from.is_none() {
             self.consumed = self

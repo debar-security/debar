@@ -31,11 +31,15 @@ impl<B> DoubtfulReading<B> {
     pub fn settled_by(self, read: &StreamRead, decoded: Decoded) -> Self {
         let every_object_was_read = read.dictionary.unsettled.is_none();
         let every_filter_was_undone = decoded.filters == Undone::EveryFilter;
-        let its_end_is_confirmed = match (decoded.ends, read.ends_where) {
-            (EndOfTheData::BeforeDataLeftUndecoded, _) | (_, EndsWhere::MoreDataMayFollow) => false,
-            (EndOfTheData::Marked, _) => true,
-            (EndOfTheData::WhereTheInputEnds, ends) => ends == EndsWhere::ItsLengthSays,
-        };
+        let its_end_is_confirmed = matches!(
+            (decoded.ends, read.ends_where),
+            (
+                EndOfTheData::Marked | EndOfTheData::WhereTheInputEnds,
+                EndsWhere::ItsLengthSays
+                    | EndsWhere::NoLengthReachesPastItsEnd
+                    | EndsWhere::AShorterLengthSays,
+            ) | (EndOfTheData::Marked, EndsWhere::ItsEndIsFound)
+        );
         let is_certain = every_object_was_read && every_filter_was_undone && its_end_is_confirmed;
         Self {
             doubt: if is_certain {

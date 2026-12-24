@@ -28,6 +28,9 @@ impl AsciiHex {
                 return at;
             }
             if left < 2 {
+                if input.get(at) == Some(&b'>') {
+                    self.ends = EndOfTheData::Marked;
+                }
                 self.finished = Some(StageOutcome::Decoded);
                 return input.len();
             }

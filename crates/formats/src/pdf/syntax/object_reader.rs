@@ -37,6 +37,8 @@ pub struct StreamRead {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndsWhere {
     ItsLengthSays,
+    NoLengthReachesPastItsEnd,
+    AShorterLengthSays,
     ItsEndIsFound,
     MoreDataMayFollow,
 }
@@ -152,13 +154,13 @@ impl ObjectReader {
         for dictionary in &dictionaries {
             let found;
             let bounds = if stated.is_empty() {
-                found = [self.found_bounds(
+                found = self.found_bounds(
                     text,
                     first_byte,
                     dictionary,
-                    &lengths.stated,
+                    &lengths,
                     neighbours.next_object,
-                )];
+                );
                 found.as_slice()
             } else {
                 stated.as_slice()
@@ -186,9 +188,9 @@ impl ObjectReader {
         text: &T,
         first_byte: u64,
         dictionary: &StreamDictionary,
-        lengths: &[u64],
+        lengths: &Counts,
         next_object: u64,
-    ) -> Bounds {
+    ) -> Vec<Bounds> {
         let end_of_the_stream = self.end_of_a_stream.of(END_OF_A_STREAM, text, first_byte);
         let stream_ends = end_of_the_stream.unwrap_or_else(|| text.length());
         let object_ends = self
@@ -208,18 +210,15 @@ impl ObjectReader {
         let end_of_the_data = match dictionary.filters.first().map(|first| first.filter) {
             Some(Filter::AsciiHex) => END_OF_HEXADECIMAL_DATA,
             Some(Filter::Ascii85) => END_OF_BASE_85_DATA,
-            Some(_) => return found,
+            Some(_) => return vec![found],
             None => {
-                let within_a_line_end = lengths.iter().find(|stated| {
-                    (1..=LINE_END_BYTES).contains(&found.length.saturating_sub(**stated))
+                let is_past_every_length = end_of_the_stream.is_some_and(|end| {
+                    found.no_length_reaches_past_it(text, end, lengths, next_object)
                 });
-                return Bounds {
-                    length: within_a_line_end.copied().unwrap_or(found.length),
-                    ..found
-                };
+                return found.beside_each_shorter_length(is_past_every_length, &lengths.stated);
             }
         };
-        match text.find(end_of_the_data, first_byte, next_object.max(nearest)) {
+        let found = match text.find(end_of_the_data, first_byte, next_object.max(nearest)) {
             Some(at) => Bounds {
                 start: first_byte,
                 length: at
@@ -231,7 +230,8 @@ impl ObjectReader {
                 ends_where: EndsWhere::MoreDataMayFollow,
                 ..found
             },
-        }
+        };
+        vec![found]
     }
 }
 
@@ -248,7 +248,7 @@ fn stated_bounds<T: Searchable + ?Sized>(
             .into_iter()
             .filter_map(|start| {
                 let stated_end = start.saturating_add(*length);
-                let white_space = white_space_before_the_end_of_a_stream(text, stated_end)?;
+                let white_space = white_space_before_the_end_of_a_stream(text, start, stated_end)?;
                 Some((white_space > LINE_END_BYTES, start))
             })
             .min();
@@ -277,6 +277,53 @@ struct Bounds {
     ends_where: EndsWhere,
 }
 
+impl Bounds {
+    fn no_length_reaches_past_it<T: Searchable + ?Sized>(
+        &self,
+        text: &T,
+        end_of_the_stream: u64,
+        lengths: &Counts,
+        next_object: u64,
+    ) -> bool {
+        let after = end_of_the_stream.saturating_add(Searchable::length(END_OF_A_STREAM));
+        let end_of_the_object = after_the_white_space_at(text, after);
+        let after_the_object =
+            end_of_the_object.saturating_add(Searchable::length(END_OF_AN_OBJECT));
+        self.ends_where == EndsWhere::ItsEndIsFound
+            && lengths.are_all_told_apart
+            && lengths.are_all_found
+            && lengths.each_is_a_count
+            && lengths.stated.iter().all(|stated| *stated <= self.length)
+            && after_the_object <= next_object
+            && text
+                .find(END_OF_AN_OBJECT, end_of_the_object, after_the_object)
+                .is_some()
+            && text
+                .find(END_OF_A_STREAM, after_the_object, next_object)
+                .is_none()
+    }
+
+    fn beside_each_shorter_length(self, is_past_every_length: bool, lengths: &[u64]) -> Vec<Self> {
+        let whole = Self {
+            ends_where: if is_past_every_length {
+                EndsWhere::NoLengthReachesPastItsEnd
+            } else {
+                self.ends_where
+            },
+            ..self
+        };
+        let shorter = lengths
+            .iter()
+            .filter(|stated| (1..self.length).contains(*stated))
+            .map(|stated| Self {
+                length: *stated,
+                ends_where: EndsWhere::AShorterLengthSays,
+                ..self
+            });
+        std::iter::once(whole).chain(shorter).collect()
+    }
+}
+
 fn after_the_line_of_the_keyword<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> u64 {
     let after_the_keyword = lexer.at();
     while lexer.taken(b' ') || lexer.taken(b'\t') {}
@@ -298,20 +345,26 @@ fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) -> u64
 
 fn white_space_before_the_end_of_a_stream<T: Searchable + ?Sized>(
     text: &T,
+    start: u64,
     end: u64,
 ) -> Option<u64> {
     let at = after_the_white_space_at(text, end);
     let after = at.saturating_add(Searchable::length(END_OF_A_STREAM));
     text.find(END_OF_A_STREAM, at, after)?;
-    let is_a_word = text
-        .byte(after)
-        .is_none_or(|next| is_structure_space(next) || is_delimiter(next));
+    let a_word_ends_at = |at: u64| {
+        text.byte(at)
+            .is_none_or(|next| is_structure_space(next) || is_delimiter(next))
+    };
     let after_the_object = after.saturating_add(Searchable::length(END_OF_AN_OBJECT));
-    (is_a_word
-        || text
-            .find(END_OF_AN_OBJECT, after, after_the_object)
-            .is_some())
-    .then(|| at.saturating_sub(end))
+    let runs_into_the_end_of_its_object = || {
+        text.find(END_OF_AN_OBJECT, after, after_the_object)
+            .is_some()
+            && a_word_ends_at(after_the_object)
+            && [END_OF_A_STREAM, END_OF_AN_OBJECT]
+                .into_iter()
+                .all(|word| text.find(word, start, at).is_none())
+    };
+    (a_word_ends_at(after) || runs_into_the_end_of_its_object()).then(|| at.saturating_sub(end))
 }
 
 fn without_its_line_end<T: Searchable + ?Sized>(text: &T, start: u64, end: u64) -> u64 {
@@ -361,9 +414,13 @@ mod tests {
             numbered: &NoOtherObjects,
         };
         match reader.read(text, start, &neighbours).follows {
-            WhatFollows::AStreamReadByEachClaimant(mut readings) => {
-                assert_eq!(readings.len(), 1);
-                readings.pop()
+            WhatFollows::AStreamReadByEachClaimant(readings) => {
+                let mut whole = readings
+                    .into_iter()
+                    .filter(|read| read.ends_where != EndsWhere::AShorterLengthSays);
+                let read = whole.next();
+                assert_eq!(whole.next(), None);
+                read
             }
             WhatFollows::NoStream | WhatFollows::Unsettled => None,
         }

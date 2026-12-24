@@ -956,6 +956,10 @@ fn a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean() {
     objects_only_a_table_or_a_member_gives_are_read(REQUIREMENT);
     members_the_document_may_mean_are_read_or_named(REQUIREMENT);
     many_objects_beside_an_image_are_read_within_little_memory(REQUIREMENT);
+    an_end_no_length_reaches_past_is_certain(REQUIREMENT);
+    an_end_a_length_may_reach_past_is_named(REQUIREMENT);
+    a_reading_that_is_not_certain_is_named(REQUIREMENT);
+    data_holding_the_words_that_end_it_is_named(REQUIREMENT);
 }
 
 fn more_filters_than_are_kept_are_named(requirement: &str) {
@@ -1808,6 +1812,313 @@ fn a_length_that_cannot_be_settled_is_read_or_named(requirement: &str) {
                 attached_and_beside(&attached(&short, &longer_word), &[]),
                 Expected::Named,
                 "a longer word after the length",
+            ),
+        ],
+    );
+}
+
+fn unfiltered(length: &str, data: &[u8], after: &str) -> Vec<u8> {
+    [
+        format!("@5 0 obj\n<< {length} /Type /EmbeddedFile >>stream\n").as_bytes(),
+        data,
+        after.as_bytes(),
+    ]
+    .concat()
+}
+
+fn finds_and_names(image: &Path, input: &Path, found: &[&str], is_named: bool, case: &str) {
+    let scanned = native_scan(image, &[EVERY_MATCH], input).unwrap();
+    let mut names: Vec<&str> = scanned["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names, found, "{case}: {scanned}");
+    let findings = scanned["findings"].as_array().unwrap();
+    let damaged = |finding: &Value| finding["limit"] == "damaged-structure";
+    assert_eq!(findings.iter().any(damaged), is_named, "{case}: {scanned}");
+}
+
+fn databases_of_hashes(pieces: &[(&[u8], &str)]) -> (acceptance::ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory("pdf-ends-past-every-length").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    let mut hashes = String::new();
+    for (piece, name) in pieces {
+        writeln!(hashes, "{}:{}:{name}:73", sha256(piece), piece.len()).unwrap();
+    }
+    write_file(&databases.join("ends.hsb"), hashes.as_bytes()).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn an_end_no_length_reaches_past_is_certain(requirement: &str) {
+    const CLOSED: &str = "\nendstream\nendobj\n";
+    let file = text_holding(b"nothing", &"a file attached to a document, ".repeat(9));
+    let (directory, compiled) =
+        databases_of_hashes(&[(&file, "Test.Whole"), (&file[..20], "Test.Piece")]);
+    let input = directory.join("ends.pdf");
+    let twenty = numbered(6, b"20");
+    let zero = numbered(6, b"0");
+    let nothing: &[(u32, &[u8])] = &[];
+    let whole = &["Test.Whole.UNOFFICIAL"][..];
+    let both = &["Test.Piece.UNOFFICIAL", "Test.Whole.UNOFFICIAL"][..];
+    let last_bytes_cut = format!("/Length {}", file.len() - 2);
+    for (length, after, beside, found, is_named, case) in [
+        ("/Length 0", CLOSED, nothing, whole, false, "no length"),
+        ("", CLOSED, nothing, whole, false, "no length at all"),
+        (
+            "/Length 20",
+            CLOSED,
+            nothing,
+            both,
+            false,
+            "a shorter length",
+        ),
+        (
+            &last_bytes_cut,
+            CLOSED,
+            nothing,
+            whole,
+            false,
+            "a length two bytes short",
+        ),
+        (
+            "/Length 6 0 R",
+            CLOSED,
+            &[(6, &twenty[..])],
+            both,
+            false,
+            "a shorter length by reference",
+        ),
+        (
+            "/Length 6 0 R",
+            CLOSED,
+            &[(6, &zero[..])],
+            whole,
+            false,
+            "no length by reference",
+        ),
+    ] {
+        let document = attached_and_beside(&unfiltered(length, &file, after), beside);
+        let case = format!("{requirement}: {case}");
+        write_file(&input, &document).unwrap();
+        finds_and_names(&compiled.image, &input, found, is_named, &case);
+    }
+}
+
+fn an_end_a_length_may_reach_past_is_named(requirement: &str) {
+    const CLOSED: &str = "\nendstream\nendobj\n";
+    let file = text_holding(b"nothing", &"a file attached to a document, ".repeat(9));
+    let (directory, compiled) =
+        databases_of_hashes(&[(&file, "Test.Whole"), (&file[..20], "Test.Piece")]);
+    let input = directory.join("ends.pdf");
+    let unreadable = numbered(6, b"/None");
+    let far = numbered(6, b"9999");
+    let nothing: &[(u32, &[u8])] = &[];
+    let whole = &["Test.Whole.UNOFFICIAL"][..];
+    let both = &["Test.Piece.UNOFFICIAL", "Test.Whole.UNOFFICIAL"][..];
+    let past_another_end = format!("{CLOSED}more\nendstream\nendobj\n");
+    for (length, after, beside, found, is_named, case) in [
+        (
+            "/Length 20 /Length 0",
+            CLOSED,
+            nothing,
+            both,
+            true,
+            "two lengths that disagree",
+        ),
+        (
+            "/Length 6 0 R",
+            CLOSED,
+            &[(6, &unreadable[..])],
+            whole,
+            true,
+            "a length that is a name",
+        ),
+        (
+            "/Length 6 0 R",
+            CLOSED,
+            &[(6, &far[..])],
+            whole,
+            true,
+            "a length past the end",
+        ),
+        (
+            "/Length 9999",
+            CLOSED,
+            nothing,
+            whole,
+            true,
+            "a longer length",
+        ),
+        (
+            "/Length 20",
+            "\nendstream\nmore endobj\n",
+            nothing,
+            both,
+            true,
+            "no end of the object",
+        ),
+        (
+            "/Length 20",
+            "\nendstreams\nendobj\n",
+            nothing,
+            both,
+            true,
+            "a longer word",
+        ),
+        (
+            "/Length 20",
+            &past_another_end,
+            nothing,
+            both,
+            true,
+            "another end of a stream",
+        ),
+    ] {
+        let document = attached_and_beside(&unfiltered(length, &file, after), beside);
+        let case = format!("{requirement}: {case}");
+        write_file(&input, &document).unwrap();
+        finds_and_names(&compiled.image, &input, found, is_named, &case);
+    }
+}
+
+fn a_reading_that_is_not_certain_is_named(requirement: &str) {
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let flated = zlib(&file);
+    let predicted = zlib(&predicted_column_by_column(&file));
+    let hexed = hex(&predicted);
+    let without_its_mark = hexed.strip_suffix(b">").unwrap_or(&hexed);
+    let mut one_byte_after = run_length(&flated);
+    one_byte_after.pop();
+    one_byte_after.push(5);
+    let attached =
+        |keys: &str, data: &[u8]| numbered(5, &attachment(keys, "", ON_ITS_OWN_LINE, data));
+    let nothing = numbered(6, b"null");
+    let filter = attached("/Filter 6 0 R", &flated);
+    let members = "7 0 8 21 6 30 (a \nendstream here) (another) /FlateDecode";
+    let cut_at_a_word = [
+        format!(
+            "@9 0 obj\n<< /Type /ObjStm /N 3 /First 14 /Length {} >>stream\n{members}",
+            members.len()
+        )
+        .as_bytes(),
+        b"\nendstreamX\nendobj\n",
+    ]
+    .concat();
+    let coded = zlib(members.as_bytes());
+    let cut_short = numbered(
+        9,
+        &attachment(
+            "/Type /ObjStm /N 3 /First 14 /Filter /FlateDecode",
+            "",
+            ON_ITS_OWN_LINE,
+            &coded[..coded.len() / 2],
+        ),
+    );
+    let without_a_length = [
+        &b"@5 0 obj\n<< /Filter [/AHx /Fl] /DecodeParms [null << /Predictor 12 /Columns 1 >>] >>stream\n"[..],
+        without_its_mark,
+        b"\nendstream\nendobj\n",
+    ]
+    .concat();
+    each_is_as_expected(
+        requirement,
+        vec![
+            (
+                attached_and_beside(&filter, &[(6, &nothing), (9, &cut_at_a_word)]),
+                Expected::Named,
+                "an unfiltered object stream whose end is not certain",
+            ),
+            (
+                attached_and_beside(&filter, &[(6, &nothing), (9, &cut_short)]),
+                Expected::Named,
+                "an object stream cut short",
+            ),
+            (
+                attached_and_beside(&without_a_length, &[]),
+                Expected::Named,
+                "hexadecimal data without its mark or a length",
+            ),
+            (
+                attached_and_beside(&attached("/Filter [/RL /Fl]", &one_byte_after), &[]),
+                Expected::Named,
+                "a byte after the runs that starts another",
+            ),
+            (
+                attached_and_beside(&attached("/F /Fl /Filter 6 0 R", &flated), &[(6, &nothing)]),
+                Expected::Found,
+                "a filter by the short key beside none by reference",
+            ),
+            (
+                attached_and_beside(
+                    &attached("/Filter /Fl /DP << /Predictor 12 /Columns 1 >>", &flated),
+                    &[],
+                ),
+                Expected::Found,
+                "parameters by the short key alone",
+            ),
+        ],
+    );
+}
+
+fn data_holding_the_words_that_end_it_is_named(requirement: &str) {
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let starting_with_the_word = [b"endstream", &file[..]].concat();
+    let holding_the_end_of_an_object = [&b"quiet endobj "[..], &file[..]].concat();
+    let holding_an_end = [b"quiet\nendstream\n", &file[..]].concat();
+    let length_of_both = format!("/Length {}", holding_an_end.len());
+    each_is_as_expected(
+        requirement,
+        vec![
+            (
+                attached_and_beside(
+                    &unfiltered(
+                        "/Length 6",
+                        &starting_with_the_word,
+                        "\nendstream\nendobj\n",
+                    ),
+                    &[],
+                ),
+                Expected::Named,
+                "data that starts with the word that ends it",
+            ),
+            (
+                attached_and_beside(
+                    &unfiltered(
+                        "/Length 6",
+                        &holding_the_end_of_an_object,
+                        "\nendstream\nendobj\n",
+                    ),
+                    &[],
+                ),
+                Expected::Named,
+                "data that holds the end of an object before its own end",
+            ),
+            (
+                attached_and_beside(
+                    &unfiltered(&length_of_both, &holding_an_end, "\nendstreamendobj\n"),
+                    &[],
+                ),
+                Expected::Named,
+                "an earlier end before a length confirmed by two words without a space",
+            ),
+            (
+                attached_and_beside(
+                    &unfiltered(
+                        "/Length 0",
+                        b"",
+                        "endstreamendobjects follow\nendstream\nendobj\n",
+                    ),
+                    &[],
+                ),
+                Expected::Named,
+                "an end that is only the start of a longer word",
             ),
         ],
     );
