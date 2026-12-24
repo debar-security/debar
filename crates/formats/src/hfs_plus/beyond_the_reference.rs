@@ -7,6 +7,7 @@ use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::ModuleContext;
 use crate::held_bytes::BoundedMemory;
 use crate::hfs_plus::attributes::{Attribute, Attributes, next_attribute};
+use crate::hfs_plus::behind_padding::next_behind_padding;
 use crate::hfs_plus::catalog_record::{
     DigestOfWhatWasRead, FILE, FILE_RECORD_BYTES, FOLDER, FileRecord, HandedOn, PIECES_OF_A_FILE,
     PieceOfAFile, PlaceInTheCatalog, THREADS, digest_of_an_attribute,
@@ -57,6 +58,15 @@ enum Phase<'o> {
 struct UnusedInAnOwnFile<'o> {
     fork: ForkInPlace<'o>,
     windows: ChargedItems<ObjectWindow>,
+    left: ObjectWindow,
+}
+
+impl UnusedInAnOwnFile<'_> {
+    fn goes_on(&mut self) -> bool {
+        let next = self.windows.next();
+        self.left = next.unwrap_or(self.left);
+        next.is_some()
+    }
 }
 
 struct File {
@@ -151,14 +161,15 @@ impl<'o> EverythingInTheVolume<'o> {
                     left,
                     unused: Some(mut unused),
                 } => {
-                    let window = unused.windows.next();
+                    let is_more_left = unused.left.length > 0 || unused.goes_on();
+                    let window = next_behind_padding(&unused.fork, &mut unused.left)?;
                     let handed = match window {
                         Some(window) => self.unused_handed_on(&unused.fork, window, context)?,
                         None => None,
                     };
                     self.phase = Phase::OwnFiles {
                         left,
-                        unused: window.is_some().then_some(unused),
+                        unused: is_more_left.then_some(unused),
                     };
                     handed
                 }
@@ -241,6 +252,10 @@ impl<'o> EverythingInTheVolume<'o> {
         Ok(UnusedInAnOwnFile {
             fork: surveyed.fork,
             windows: surveyed.unused.into_items(),
+            left: ObjectWindow {
+                offset: 0,
+                length: 0,
+            },
         })
     }
 
@@ -254,9 +269,6 @@ impl<'o> EverythingInTheVolume<'o> {
             context.reached_beyond_the_reference(Limit::ExtraSize);
             return Ok(None);
         };
-        if !part.holds_more_than_one_byte_value()? {
-            return Ok(None);
-        }
         let bytes = part.accounted_for_in(context.accounts());
         Ok(Some(context.content_owed().handed_on_as(
             found_by_debar_alone(PartBytes::Regenerable(Box::new(bytes))),

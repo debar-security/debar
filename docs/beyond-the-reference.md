@@ -134,7 +134,7 @@ Each case is one `##` section with the same fields, in this order:
 
 ## What the reference scanner passes over in an HFS+ volume is scanned
 
-- **Debar reports**: the detections in files compressed with LZVN or LZFSE, or stored by the same means; in the part of a fork beyond its first eight pieces; in extended attributes and the text of symbolic links; in the files after one that cannot be read; in bytes behind the end of a file, beside the volume's header or behind the volume, unless they are one byte repeated; and in an HFS+ volume wrapped in an HFS one.
+- **Debar reports**: the detections in files compressed with LZVN or LZFSE, or stored by the same means; in the part of a fork beyond its first eight pieces; in extended attributes and the text of symbolic links; in the files after one that cannot be read; in bytes behind the end of a file, beside the volume's header, in the parts of the volume's own files that hold nothing of the volume, or behind the volume, unless they are one byte repeated; in a volume whose mark and version disagree, or whose spare header alone is whole; and in an HFS+ volume wrapped in an HFS one.
 - **The reference scanner reports**: only the forks of regular files, by their first eight pieces, and what files compressed with zlib unpack to, up to the first that cannot be read.
 - **Settings that matter**: native mode only. The comparison report does not change.
 - **Proved by**: `specs/hfs-plus-volumes.lazyspec.md`, "What The Reference Scanner Passes Over In An HFS+ Volume Is Scanned Too".

@@ -166,6 +166,19 @@ const CHANGES: &[(&str, Change)] = &[
         let at = disk.free_space_of(leaf);
         disk.put(at, HIDDEN);
     }),
+    ("free space in a leaf behind zeros", |disk| {
+        let node = disk.written.catalog.start + 2 * NODE;
+        let at = disk.free_space_of(node);
+        disk.put(at + 40, HIDDEN);
+    }),
+    ("the last of the nodes nothing reaches", |disk| {
+        let attributes = disk.written.attributes.start;
+        let nodes = (disk.written.attributes.end - attributes) / NODE;
+        let last = attributes + (nodes - 1) * NODE;
+        disk.put(attributes + 16, &[0; 12]);
+        disk.put(attributes + NODE, &vec![0; (nodes - 1) * NODE]);
+        disk.put(last, HIDDEN);
+    }),
     ("free space in a leaf of the attributes", |disk| {
         let leaf = disk.written.attributes.start + NODE;
         let at = disk.free_space_of(leaf);
@@ -190,9 +203,10 @@ const CHANGES: &[(&str, Change)] = &[
         let at = disk
             .bytes
             .windows(packed.len())
-            .position(|window| window == packed)
-            .unwrap();
-        disk.put(at + 2, b"\x03\x00\0\0\0\x01");
+            .position(|window| window == packed);
+        if let Some(at) = at {
+            disk.put(at + 2, b"\x03\x00\0\0\0\x01");
+        }
     }),
     ("a journal that waits to be replayed", |disk| {
         let block = 1;

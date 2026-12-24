@@ -4,8 +4,8 @@ use crate::hfs_plus::volume::{HEADER_AT, HEADER_BYTES, Volume};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const UNITS_FOR_A_PIECE: u64 = 64;
-const BYTES_READ_AT_ONCE: usize = 4096;
+pub const UNITS_FOR_A_PIECE: u64 = 64;
+pub const BYTES_READ_AT_ONCE: usize = 4096;
 
 #[derive(Debug, Clone, Copy)]
 pub struct BytesSetAside {
@@ -125,6 +125,12 @@ impl BytesLookedAt {
     }
 }
 
+pub fn is_of_one_value(piece: &[u8]) -> bool {
+    let (_, behind_the_first) = piece.split_first().unwrap_or((&0, &[]));
+    let before_the_last = piece.get(..behind_the_first.len()).unwrap_or_default();
+    behind_the_first == before_the_last
+}
+
 pub fn holds_more_than_one_byte_value(
     object: &Object<'_>,
     window: ObjectWindow,
@@ -140,9 +146,7 @@ pub fn holds_more_than_one_byte_value(
         object.work().charge_within_the_budget(UNITS_FOR_A_PIECE)?;
         object.read_at(at, piece)?;
         let first = *value.get_or_insert(piece.first().copied().unwrap_or(0));
-        let (_, behind_the_first) = piece.split_first().unwrap_or((&0, &[]));
-        let before_the_last = piece.get(..behind_the_first.len()).unwrap_or_default();
-        if piece.first() != Some(&first) || behind_the_first != before_the_last {
+        if piece.first() != Some(&first) || !is_of_one_value(piece) {
             return Ok(true);
         }
         at = at.saturating_add(piece.length());

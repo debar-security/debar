@@ -8,7 +8,6 @@ use sha2::{Digest as _, Sha256};
 use crate::accounts::{Accounts, WhereItLies};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
-use crate::hfs_plus::set_aside::holds_more_than_one_byte_value;
 use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
 
@@ -65,19 +64,8 @@ impl<'o> ForkInPlace<'o> {
         })
     }
 
-    pub fn holds_more_than_one_byte_value(&self) -> Result<bool, InputError> {
-        let mut value = None;
-        for piece in self.pieces.as_slice() {
-            if holds_more_than_one_byte_value(&self.volume, piece.lies)? {
-                return Ok(true);
-            }
-            let mut first = [0u8; 1];
-            self.volume.read_at(piece.lies.offset, &mut first)?;
-            if *value.get_or_insert(first) != first {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    pub fn charge(&self, units: u64) -> Result<(), InputError> {
+        self.volume.work().charge_within_the_budget(units)
     }
 
     pub fn digest(&self, work: &WorkMeter) -> Result<[u8; 32], InputError> {

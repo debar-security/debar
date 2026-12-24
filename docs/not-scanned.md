@@ -223,6 +223,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
+## Changes an HFS+ volume's journal still holds
+
+- **What**: The changes in the journal of an HFS+ volume that was not closed cleanly, which macOS makes to the volume before it opens it.
+- **What Debar does instead**: The volume is read as it stands, and the journal as the file it is. With nothing detected, the volume is `incomplete`, naming `not-built` (`specs/hfs-plus-volumes.lazyspec.md`, "What An HFS+ Volume Holds That Debar Cannot Read Is Named").
+- **Why**: Volumes in disk images are closed cleanly, and no other reader was found that makes these changes, so no comparison could prove it.
+- **Status**: Not planned.
+
 ## Files an HFS+ volume compresses with LZBITMAP
 
 - **What**: A file on an HFS+ volume whose `com.apple.decmpfs` attribute names a method other than stored, zlib, LZVN and LZFSE (1, 3, 4 and 7 to 12), such as LZBITMAP (13 and 14).

@@ -18,6 +18,7 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 ## An HFS+ Volume Ends At The First File That Cannot Be Read
 
 - The files before it are still scanned.
+- Compressed content that is damaged behind the size its file declares is read up to that size, and ends nothing.
 - A fork whose blocks lie outside the volume, compressed content that does not decode, and a fork or unpacked content larger than `limits.file-size` each end the volume.
 - `debar comparison-report` shows nothing of the files after it. A scan goes on with them, and names `damaged-structure` or `file-size` for the file it could not read.
 
@@ -28,11 +29,15 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 - The part of a fork beyond its first eight pieces.
 - Each extended attribute of a file, and the text of a symbolic link.
 - Bytes that lie behind the end of a file in its last block, before or after the volume's header, or behind the volume, unless they are one byte repeated.
+- A volume whose mark is that of one version and whose version is the other's, and one whose header is damaged but whose spare header is whole.
+- Bytes of the volume's own files that hold nothing of the volume: free nodes and free space in the nodes of its trees, its bitmap behind the last block, its startup file, and what stands in place of its spare header, unless they are one byte repeated.
 - An HFS+ volume wrapped in an HFS one, as disk images of early macOS versions hold it.
 
 ## What An HFS+ Volume Holds That Debar Cannot Read Is Named
 
 - `undecoded-compression` is named for a file compressed by a method Debar does not know, and `damaged-structure` for a volume, a file or an attribute that is damaged or not all there.
+- `damaged-structure` is named too where a volume contradicts itself: its two headers name different files, its catalog's index leads to a leaf that the row of leaves passes by, or bytes follow the end of a compressed attribute.
+- `not-built` is named for a volume whose journal holds changes not yet made to it.
 - `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.
 - The HFS volume around a wrapped HFS+ one is not opened itself, and is named `hfs-volume`.
 - A volume that is whole, with nothing detected, is `clean`.
