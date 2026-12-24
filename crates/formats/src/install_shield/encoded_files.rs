@@ -148,6 +148,16 @@ impl EncodedFile {
         self.name.first().is_some_and(|byte| *byte != 0)
     }
 
+    pub fn is_named_plausibly(&self) -> bool {
+        self.is_named()
+            && self
+                .name
+                .strip_suffix(b"\0")
+                .unwrap_or(&self.name)
+                .iter()
+                .all(|byte| *byte >= b' ')
+    }
+
     pub fn may_be_scrambled_all_the_same(&self, object: &Object<'_>) -> Result<bool, InputError> {
         let (Some(start), Some(mut unscrambler)) = (
             read_within(object, self.data.offset, ZLIB_HEADER_BYTES)?,

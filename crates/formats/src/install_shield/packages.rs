@@ -1,4 +1,4 @@
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies, everything_in};
@@ -8,7 +8,10 @@ use crate::install_shield::encoded_files::{
     BeforeTheDamage, EncodedFile, MARK_BYTES, NamesLie, PACKAGE_HEADER_BYTES, PackageHeader,
     StreamEnd, Unpacked, package_header, unpack,
 };
-use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone};
+use crate::install_shield::gaps::{
+    Gaps, holds_more_than_padding, scanned_by_debar_alone, what_follows,
+};
+use crate::install_shield::setups::{setup_read_by_the_format, setup_starting_at};
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -267,7 +270,9 @@ impl<'o> Package<'o> {
         if whole {
             return Ok(file);
         }
-        let holds_nothing = file.as_ref().is_some_and(|file| file.data.length == 0);
+        let holds_nothing = file
+            .as_ref()
+            .is_some_and(|file| file.data.length == 0 && file.is_named_plausibly());
         if self.read_as == ReadAs::TheReferenceReads {
             self.left_unread_under(Limit::DamagedStructure, context);
             return Ok(None);
@@ -359,16 +364,21 @@ impl<'o> Package<'o> {
     }
 
     fn read_by_the_format_from(&self, offset: u64) -> ModuleOutput<'o> {
-        ModuleOutput::Part(Part {
-            bytes: PartBytes::Window {
-                offset,
-                length: self.object.length().saturating_sub(offset),
-            },
-            role: PartRole::Child {
-                kind: Some(ObjectKind::InstallShieldMsi),
-                found_by: FoundBy::DebarAlone,
-            },
-        })
+        setup_read_by_the_format(what_follows(offset, self.object.length()))
+    }
+
+    fn unread_handed_on(
+        &self,
+        gap: ObjectWindow,
+        context: &mut ModuleContext,
+    ) -> Result<ModuleOutput<'o>, ModuleError> {
+        if gap.offset >= self.next_file_at && holds_more_than_padding(&self.object, gap)? {
+            if gap.offset > 0 && setup_starting_at(&self.object, gap.offset)?.is_some() {
+                return Ok(setup_read_by_the_format(gap));
+            }
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        Ok(scanned_by_debar_alone(gap))
     }
 }
 
@@ -398,7 +408,7 @@ impl<'o> PartSource<'o> for Package<'o> {
                         .then(|| self.read_by_the_format_from(0))
                 }
                 Step::Unread(gaps) => match gaps.next(context)? {
-                    Some(gap) => Some(scanned_by_debar_alone(gap)),
+                    Some(gap) => Some(self.unread_handed_on(gap, context)?),
                     None => return Ok(None),
                 },
                 Step::Finished => return Ok(None),

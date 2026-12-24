@@ -8,6 +8,7 @@ use crate::windows_executable::program_with_resources;
 
 const BYTES_FOR_ONE: usize = 256;
 const COUNT_IN_THE_TABLES_AT: usize = 512 + 0x28;
+const LONGEST_STRING: usize = 2000;
 const ONE_OF_ITS_CHUNKS: usize = 16;
 
 pub struct HostileFile {
@@ -94,7 +95,35 @@ fn records_after_a_program(count: usize) -> Vec<(&'static str, Vec<u8>)> {
     let cabinets_of_one_each: Vec<u8> = (0..count)
         .flat_map(|place| record(&format!("data{place}.cab"), &noise[..64]))
         .collect();
+    let long = "n".repeat(LONGEST_STRING);
+    let of_strings = |strings: [&str; 4]| -> Vec<u8> {
+        let one: Vec<u8> = strings
+            .iter()
+            .flat_map(|text| text.bytes().chain([0]))
+            .chain(*b"tiny file")
+            .collect();
+        one.repeat(count / 8)
+    };
+    let numbered = format!("data{}1.cab", "0".repeat(LONGEST_STRING - 9));
+    let zeros = format!("{}9", "0".repeat(LONGEST_STRING - 1));
+    let blanks = format!("{}9", " ".repeat(LONGEST_STRING - 1));
     vec![
+        (
+            "records of long strings",
+            of_strings([&long, &long, &long, "9"]),
+        ),
+        (
+            "records whose lengths have many digits",
+            of_strings(["a.exe", "p", "v", &zeros]),
+        ),
+        (
+            "records whose lengths follow many blanks",
+            of_strings(["a.exe", "p", "v", &blanks]),
+        ),
+        (
+            "records of cabinets whose numbers have many digits",
+            of_strings([&numbered, "p", "v", "9"]),
+        ),
         ("records of tiny files", plain(b"tiny file")),
         ("records of empty files", plain(b"")),
         ("one name without an end", noise.clone()),

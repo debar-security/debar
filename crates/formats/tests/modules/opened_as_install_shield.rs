@@ -75,6 +75,20 @@ pub fn opened(
     being_scanned: ContentBeingScanned,
     work: &WorkMeter,
 ) -> Result<usize, ModuleError> {
+    let accounts = Accounts::kept_apart(BoundedMemory::default(), work.clone());
+    let handed_on = opened_keeping(&accounts, file, being_scanned, work)?;
+    if !accounts.everything_scanned_was_kept() {
+        return Err(InputError::WorkSpent.into());
+    }
+    Ok(handed_on)
+}
+
+pub fn opened_keeping(
+    accounts: &Accounts,
+    file: Vec<u8>,
+    being_scanned: ContentBeingScanned,
+    work: &WorkMeter,
+) -> Result<usize, ModuleError> {
     let module: &dyn FormatModule = if file.starts_with(b"MZ") {
         &INSTALL_SHIELD_PROGRAMS
     } else {
@@ -87,7 +101,6 @@ pub fn opened(
     };
     let beyond = BeyondTheReference(work.clone());
     let held = ProducedBytesHeld::default();
-    let accounts = Accounts::kept_apart(BoundedMemory::default(), work.clone());
     let paid_for = ModuleContext::new(
         ContextOfTheObject {
             room: Room {
@@ -150,9 +163,6 @@ pub fn opened(
             } => accounts.scanned(*lies),
             _ => {}
         }
-    }
-    if !accounts.everything_scanned_was_kept() {
-        return Err(InputError::WorkSpent.into());
     }
     Ok(handed_on)
 }

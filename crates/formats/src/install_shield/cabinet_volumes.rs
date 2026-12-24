@@ -12,6 +12,7 @@ use crate::object::Object;
 pub const FIRST_VOLUME: u32 = 1;
 const OLD_VOLUME_HEADER_BYTES: u64 = 40;
 const VOLUME_HEADER_BYTES: u64 = 64;
+const HEADERS_END_AT: u64 = 512;
 const NO_PLACE: u64 = 0x7fff_ffff;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 4;
 const UNITS_FOR_A_VOLUME: u64 = 8;
@@ -29,7 +30,8 @@ pub struct Volume {
     number: u32,
     window: ObjectWindow,
     generation: Generation,
-    pub data_at: u64,
+    tables: ObjectWindow,
+    data_at: u64,
     first_index: u32,
     last_index: u32,
     first: Segment,
@@ -60,6 +62,10 @@ impl Volume {
         let fields = Fields::of(bytes.get(20..).unwrap_or_default());
         let short = |at: usize| u64::from(fields.u32_at(at));
         let long = |at: usize| long_at(&fields, at);
+        let tables = ObjectWindow {
+            offset: header.tables.unwrap_or(HEADERS_END_AT),
+            length: header.length_of_all_its_tables(object, window)?,
+        };
         let segment = |at, expanded, compressed| Segment {
             at,
             compressed,
@@ -70,6 +76,7 @@ impl Volume {
                 number,
                 window,
                 generation: header.generation,
+                tables,
                 data_at: short(0),
                 first_index: fields.u32_at(8),
                 last_index: fields.u32_at(12),
@@ -80,6 +87,7 @@ impl Volume {
                 number,
                 window,
                 generation: header.generation,
+                tables,
                 data_at: long(0),
                 first_index: fields.u32_at(8),
                 last_index: fields.u32_at(12),
@@ -108,17 +116,19 @@ impl Volume {
         }
     }
 
-    pub fn all_its_data(&self) -> ObjectWindow {
-        let starts_at = if has_a_place(self.first) {
-            self.data_at.min(self.first.at)
-        } else {
-            self.data_at
-        }
-        .min(self.window.length);
-        ObjectWindow {
-            offset: self.window.offset.saturating_add(starts_at),
-            length: self.window.length.saturating_sub(starts_at),
-        }
+    pub fn everything_beside_its_headers(&self) -> [ObjectWindow; 2] {
+        let from_to = |starts_at: u64, ends_at: u64| {
+            let ends_at = ends_at.min(self.window.length);
+            let starts_at = starts_at.min(ends_at);
+            ObjectWindow {
+                offset: self.window.offset.saturating_add(starts_at),
+                length: ends_at.saturating_sub(starts_at),
+            }
+        };
+        [
+            from_to(HEADERS_END_AT, self.tables.offset),
+            from_to(self.tables.end().max(HEADERS_END_AT), self.window.length),
+        ]
     }
 
     fn cuts(&self, file: &ListedFile) -> bool {
@@ -158,10 +168,19 @@ impl Volume {
             (piece.at, length)
         });
         Piece {
-            lies_outside: at == self.window.length,
+            place: if at < self.window.length {
+                PieceLies::InTheCabinet
+            } else if at == self.window.length && self.data_at == at {
+                PieceLies::BesideACabinetWithoutData
+            } else {
+                PieceLies::PastItsEnd
+            },
             is_cut,
             window: ObjectWindow {
-                offset: self.window.offset.saturating_add(at),
+                offset: self
+                    .window
+                    .offset
+                    .saturating_add(at.min(self.window.length)),
                 length: length.min(self.window.length.saturating_sub(at)),
             },
         }
@@ -172,15 +191,22 @@ const fn has_a_place(segment: Segment) -> bool {
     segment.at != 0 && segment.at != NO_PLACE
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PieceLies {
+    InTheCabinet,
+    BesideACabinetWithoutData,
+    PastItsEnd,
+}
+
 struct Piece {
-    lies_outside: bool,
+    place: PieceLies,
     is_cut: bool,
     window: ObjectWindow,
 }
 
 pub enum FileStart<'o> {
     Here(Box<FileData<'o>>),
-    OutsideTheCabinets,
+    BesideTheCabinets,
     InAMissingVolume,
 }
 
@@ -240,8 +266,10 @@ impl<'o> Volumes<'o> {
             return Ok(FileStart::InAMissingVolume);
         };
         let piece = volume.piece_of(&file);
-        if piece.lies_outside {
-            return Ok(FileStart::OutsideTheCabinets);
+        match piece.place {
+            PieceLies::InTheCabinet => {}
+            PieceLies::BesideACabinetWithoutData => return Ok(FileStart::BesideTheCabinets),
+            PieceLies::PastItsEnd => return Ok(FileStart::InAMissingVolume),
         }
         cabinets.files_were_read_from(volume.number);
         let start = Position {

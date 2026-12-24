@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::install_shield::read_ahead::ReadAhead;
-use crate::little_endian::Fields;
+use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -13,6 +13,8 @@ const TABLES_AT: usize = 12;
 const TABLES_LENGTH_AT: usize = 16;
 const TABLES_BYTES: u64 = 0x30;
 const FILE_TABLE_AT: usize = 0x0c;
+const FILE_TABLE_LENGTH_AT: u64 = 0x14;
+const FILE_TABLE_LENGTH_BYTES: u64 = 4;
 const DIRECTORY_COUNT_AT: usize = 0x1c;
 const FILE_COUNT_AT: usize = 0x28;
 const FILE_RECORDS_AT: usize = 0x2c;
@@ -51,11 +53,37 @@ impl Generation {
     }
 }
 
+const HIGHEST_FAMILY_OF_VERSIONS: u32 = 15;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommonHeader {
     pub generation: Generation,
     pub tables: Option<u64>,
+    pub tables_length: u64,
     pub is_of_a_known_version: bool,
+}
+
+impl CommonHeader {
+    pub fn length_of_all_its_tables(
+        &self,
+        object: &Object<'_>,
+        cabinet: ObjectWindow,
+    ) -> Result<u64, InputError> {
+        let Some(tables_at) = self.tables else {
+            return Ok(0);
+        };
+        let at = tables_at.saturating_add(FILE_TABLE_LENGTH_AT);
+        if FILE_TABLE_LENGTH_BYTES > cabinet.length.saturating_sub(at) {
+            return Ok(self.tables_length);
+        }
+        let file_table = read_within(
+            object,
+            cabinet.offset.saturating_add(at),
+            FILE_TABLE_LENGTH_BYTES,
+        )?
+        .map_or(0, |bytes| u64::from(Fields::of(&bytes).u32_at(0)));
+        Ok(self.tables_length.saturating_add(file_table))
+    }
 }
 
 pub fn common_header(bytes: &[u8]) -> Option<CommonHeader> {
@@ -65,7 +93,8 @@ pub fn common_header(bytes: &[u8]) -> Option<CommonHeader> {
         generation: Generation::of_the_version(fields.u32_at(VERSION_AT)),
         tables: (tables_at >= COMMON_HEADER_BYTES && fields.u32_at(TABLES_LENGTH_AT) != 0)
             .then_some(tables_at),
-        is_of_a_known_version: matches!(fields.u32_at(VERSION_AT) >> 24, 0 | 1 | 2 | 4),
+        tables_length: u64::from(fields.u32_at(TABLES_LENGTH_AT)),
+        is_of_a_known_version: fields.u32_at(VERSION_AT) >> 24 <= HIGHEST_FAMILY_OF_VERSIONS,
     })
 }
 
@@ -111,6 +140,8 @@ impl ListedFile {
 
     fn holds_the_data_of(&self, other: &Self) -> bool {
         self.data_at == other.data_at
+            && self.is_compressed == other.is_compressed
+            && self.is_scrambled == other.is_scrambled
             && self.volume == other.volume
             && self.length_in_the_cabinet() == other.length_in_the_cabinet()
     }

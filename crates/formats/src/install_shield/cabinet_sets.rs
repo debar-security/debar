@@ -13,6 +13,7 @@ use crate::install_shield::gaps::{
 };
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::records::{LastRecord, NamedAs, Records};
+use crate::install_shield::setups::{setup_read_by_the_format, setup_starting_at};
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -113,14 +114,17 @@ impl<'o> CabinetSet<'o> {
         };
         let Some(record) = records.next()? else {
             let after_them = what_follows(records.next_at(), everything_in(&self.object).end());
-            if holds_more_than_padding(&self.object, after_them)? {
-                context.reached_silently(Limit::DamagedStructure);
-            }
             self.cabinets.put_in_order_of_their_numbers();
             self.step = Step::Tables;
+            if holds_more_than_padding(&self.object, after_them)? {
+                if setup_starting_at(&self.object, after_them.offset)?.is_some() {
+                    return Ok(Some(setup_read_by_the_format(after_them)));
+                }
+                context.reached_silently(Limit::DamagedStructure);
+            }
             return Ok(None);
         };
-        let kept = match record.named_as() {
+        let kept = match record.named_as {
             NamedAs::TheHeader if self.header.is_none() => {
                 common_header_counts_as_read(record.data, context);
                 self.header = Some(record.data);
@@ -211,7 +215,7 @@ impl<'o> CabinetSet<'o> {
             .data_of(file, &mut self.cabinets, context.accounts())?;
         let mut data = match start {
             FileStart::Here(data) => data,
-            FileStart::OutsideTheCabinets => return Ok(None),
+            FileStart::BesideTheCabinets => return Ok(None),
             FileStart::InAMissingVolume => {
                 context.reached_silently(Limit::MissingVolume);
                 return Ok(None);
@@ -293,7 +297,8 @@ impl<'o> CabinetSet<'o> {
         let next = next.saturating_add(1);
         self.step = match Volume::read_from(&self.object, FIRST_VOLUME, window)? {
             Some(volume) => {
-                self.gaps_in_the_data = Gaps::in_the_window(volume.all_its_data());
+                self.gaps_in_the_data =
+                    Gaps::in_both_windows(volume.everything_beside_its_headers());
                 Step::GapsInItsData { next }
             }
             None => Step::DataNoTableLists { next },
@@ -307,6 +312,10 @@ impl<'o> CabinetSet<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         self.step = if let Some(window) = self.gaps_in_the_data.next(context)? {
+            if !holds_more_than_padding(&self.object, window)? {
+                counts_as_read(window, context);
+                return Ok(());
+            }
             context.reached_silently(Limit::DamagedStructure);
             Step::Unlisted {
                 window,
@@ -415,13 +424,20 @@ impl<'o> PartSource<'o> for CabinetSet<'o> {
     }
 }
 
-fn common_header_counts_as_read(cabinet: ObjectWindow, context: &ModuleContext) {
+fn counts_as_read(window: ObjectWindow, context: &ModuleContext) {
     if let Some(accounts) = context.accounts() {
-        accounts.scanned_window(ObjectWindow {
+        accounts.scanned_window(window);
+    }
+}
+
+fn common_header_counts_as_read(cabinet: ObjectWindow, context: &ModuleContext) {
+    counts_as_read(
+        ObjectWindow {
             offset: cabinet.offset,
             length: cabinet.length.min(COMMON_HEADER_BYTES),
-        });
-    }
+        },
+        context,
+    );
 }
 
 fn most_written(context: &ModuleContext) -> u64 {

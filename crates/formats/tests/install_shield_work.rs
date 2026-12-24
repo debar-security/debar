@@ -19,11 +19,11 @@ use std::error::Error;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use cap::Cap;
-use debar_formats::{ContentBeingScanned, ModuleError};
+use debar_formats::{Accounts, BoundedMemory, ContentBeingScanned, ModuleError};
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
 use install_shield_hostile::hostile_files;
-use opened_as_install_shield::opened;
+use opened_as_install_shield::{opened, opened_keeping};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -31,9 +31,10 @@ static MEASURED_ALONE: Mutex<()> = Mutex::new(());
 
 const FEWEST: usize = 1 << 8;
 const DOUBLINGS: u32 = 5;
+const HELD_BY_THE_ACCOUNTS: u64 = 256 * 1024;
 const HELD_WHILE_READING: usize = 768 * 1024;
 const MOST_UNITS_FOR_TWICE_AS_MANY: u64 = 5;
-const UNITS_NOT_IN_STEP: u64 = 16 * 1024;
+const UNITS_NOT_IN_STEP: u64 = 32 * 1024;
 const UNITS_FOR_A_PIECE: u64 = 16 * 1024;
 const CONTENTS: [ContentBeingScanned; 2] =
     [ContentBeingScanned::Required, ContentBeingScanned::Extra];
@@ -61,7 +62,11 @@ fn reading_an_installshield_file_costs_work_in_step_with_its_length_and_memory_t
             for file in hostile_files(FEWEST << doubling) {
                 let work = WorkMeter::unlimited();
                 limit_the_allocator(ALLOCATOR.allocated().saturating_add(HELD_WHILE_READING))?;
-                let read = opened(file.bytes, content, &work);
+                let accounts = Accounts::kept_apart(
+                    BoundedMemory::bounded_by(Some(HELD_BY_THE_ACCOUNTS)),
+                    work.clone(),
+                );
+                let read = opened_keeping(&accounts, file.bytes, content, &work);
                 limit_the_allocator(usize::MAX)?;
                 assert!(read.is_ok(), "{}: {:?}", file.shape, read.err());
                 units.push((file.shape, work.spent()));

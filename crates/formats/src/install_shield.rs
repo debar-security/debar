@@ -13,6 +13,7 @@ mod read_ahead;
 mod records;
 mod scrambled_names;
 mod set_as_the_reference_reads;
+mod setups;
 
 use debar_image::{EngineFeature, ObjectKind};
 use debar_platform::input::InputError;
@@ -77,17 +78,27 @@ impl FormatModule for InstallShieldPackages {
         })
     }
 
+    fn ends_with_an_archive_found_beyond_the_reference(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, ModuleError> {
+        let Some(start) = read_within(object, 0, COMMON_HEADER_BYTES)? else {
+            return Ok(false);
+        };
+        Ok(common_header(&start).is_some_and(|header| header.is_of_a_known_version))
+    }
+
     fn open<'o>(
         &self,
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        if context.content_being_scanned() == ContentBeingScanned::Required {
+            return Ok(Box::new(Package::opened(object, context)?));
+        }
         let start = read_within(&object, 0, MARK_BYTES)?.unwrap_or_default();
         if start.starts_with(CABINET_MARK) {
             return Ok(Box::new(CabinetSet::of_one_cabinet(object, context)));
-        }
-        if context.content_being_scanned() == ContentBeingScanned::Required {
-            return Ok(Box::new(Package::opened(object, context)?));
         }
         if start == SETUP_STREAM_MARK {
             return Ok(Box::new(Package::opened_as_a_setup_stream(

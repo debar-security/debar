@@ -9,15 +9,15 @@ use crate::executable_layout::{
     where_certificates_at_the_end_start,
 };
 use crate::install_shield::cabinet_tables::Generation;
+use crate::install_shield::cabinet_volumes::{FIRST_VOLUME, Volume};
 use crate::install_shield::chunks::{ChunkInflater, SetFile};
 use crate::install_shield::encoded_files::is_opened_by_the_reference_at;
-use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
+use crate::install_shield::gaps::{Gaps, holds_more_than_padding, what_follows};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
-use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
+use crate::install_shield::setups::{SetupForm, setup_read_by_the_format, setup_starting_at};
 use crate::limits::Limit;
-use crate::little_endian::read_within;
 use crate::module::{
     ContainerEntry, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
     PartRole, PartSource, Stage,
@@ -62,6 +62,7 @@ impl FormatModule for InstallShieldPrograms {
         Ok(Box::new(Carried {
             object,
             records_start_at,
+            records_end_at: 0,
             certificates_at,
             header: None,
             cabinets: KeptCabinets::none_yet(
@@ -116,6 +117,7 @@ enum RecordsAre {
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
+    records_end_at: u64,
     certificates_at: Option<u64>,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
@@ -141,7 +143,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
             }
             if let Some(data) = self.data_of_the_record.take() {
                 self.awaiting_a_part = true;
-                return Ok(Some(window_of(data, None, FoundBy::TheReference)));
+                return Ok(Some(window_handed_on(data, self.role_of_a_window())));
             }
             let output = match &mut self.step {
                 Step::Records(records) => {
@@ -167,10 +169,12 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     None
                 }
                 Step::TheWholeChainByTheFormat => {
-                    self.step = Step::Finished;
-                    match self.records_start_at.filter(|_| self.left_to_the_format) {
-                        Some(at) => self.read_by_the_format_from(at, context)?,
-                        None => None,
+                    if let Some(at) = self.records_start_at.filter(|_| self.left_to_the_format) {
+                        self.step = Step::Finished;
+                        self.read_by_the_format_from(at, context)?
+                    } else {
+                        self.step = Step::PlacesTheReferencePassesOver;
+                        None
                     }
                 }
                 Step::PlacesTheReferencePassesOver => {
@@ -187,11 +191,23 @@ impl<'o> PartSource<'o> for Carried<'o> {
 }
 
 impl<'o> Carried<'o> {
+    const fn role_of_a_window(&self) -> PartRole {
+        match self.step {
+            Step::TheHeaderWhole | Step::CabinetsWhole { .. } | Step::TheWholeChainByTheFormat => {
+                PartRole::ReadingOfOtherParts { kind: None }
+            }
+            _ => PartRole::Child {
+                kind: None,
+                found_by: FoundBy::TheReference,
+            },
+        }
+    }
+
     fn entry_of(&mut self, record: Record, context: &mut ModuleContext) -> ModuleOutput<'o> {
-        if record.is_plausibly_a_file() || record.named_as() != NamedAs::AnyOtherFile {
+        if record.is_plausibly_a_file() || record.named_as != NamedAs::AnyOtherFile {
             self.records_are = RecordsAre::OfASetup;
         }
-        let kept = match record.named_as() {
+        let kept = match record.named_as {
             NamedAs::TheHeader if self.header.is_none() => {
                 self.header = Some(record.data);
                 Kept::Yes
@@ -226,20 +242,18 @@ impl<'o> Carried<'o> {
             self.step = Step::PlacesTheReferencePassesOver;
             return Ok(());
         }
-        if let Step::Records(records) = &self.step
-            && self.records_are == RecordsAre::OfASetup
-        {
+        if let Step::Records(records) = &self.step {
+            self.records_end_at = records.next_at();
             let after_them = what_follows(
-                records.next_at(),
-                self.end_of_what_starts_at(records.next_at())?,
+                self.records_end_at,
+                self.end_of_what_starts_at(self.records_end_at)?,
             );
             if holds_more_than_padding(&self.object, after_them)? {
-                context.reached_beyond_the_reference(Limit::DamagedStructure);
+                self.left_to_the_format = self.the_setup_goes_on_at(after_them.offset)?;
+                if !self.left_to_the_format && self.records_are == RecordsAre::OfASetup {
+                    context.reached_beyond_the_reference(Limit::DamagedStructure);
+                }
             }
-            let next_at = records.next_at();
-            let mut to_the_end =
-                Records::starting_at(self.object.clone(), next_at, LastRecord::MayEndTheObject);
-            self.left_to_the_format = to_the_end.next()?.is_some();
         }
         if self.header.is_none() && self.cabinets.count() == 0 {
             self.step = Step::TheWholeChainByTheFormat;
@@ -291,7 +305,8 @@ impl<'o> Carried<'o> {
             Some(Item::PassedOver) => return Ok(None),
             None => {
                 self.cabinets.put_in_order_of_their_places();
-                self.left_to_the_format |= self.is_odd;
+                self.left_to_the_format |=
+                    self.is_odd || self.a_cabinet_holds_data_left_unread(context)?;
                 self.step = if self.is_odd {
                     Step::TheHeaderWhole
                 } else {
@@ -340,6 +355,49 @@ impl<'o> Carried<'o> {
         })))
     }
 
+    fn the_setup_goes_on_at(&self, at: u64) -> Result<bool, InputError> {
+        if setup_starting_at(&self.object, at)?.is_some() {
+            return Ok(true);
+        }
+        let mut to_the_end =
+            Records::starting_at(self.object.clone(), at, LastRecord::MayEndTheObject);
+        let mut one_was_read = false;
+        while to_the_end.next()?.is_some() {
+            one_was_read = true;
+        }
+        let ends_the_object = to_the_end.next_at() == self.object.length();
+        Ok(one_was_read && (self.records_are == RecordsAre::OfASetup || ends_the_object))
+    }
+
+    fn a_cabinet_holds_data_left_unread(
+        &self,
+        context: &ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        if !context.content_the_reference_passes_over_is_scanned() {
+            return Ok(false);
+        }
+        if context.accounts().is_none() {
+            return Ok(true);
+        }
+        let mut place = 0usize;
+        while let Some(window) = self.cabinets.at(place) {
+            place = place.saturating_add(1);
+            let Some(volume) = Volume::read_from(&self.object, FIRST_VOLUME, window)? else {
+                return Ok(true);
+            };
+            let mut gaps = Gaps::in_both_windows(volume.everything_beside_its_headers());
+            while let Some(gap) = gaps.next(context)? {
+                if holds_more_than_padding(&self.object, gap)? {
+                    return Ok(true);
+                }
+            }
+            if gaps.passed_over_a_few_bytes() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn ended_early(&mut self) {
         self.left_to_the_format = true;
         self.step = Step::TheWholeChainByTheFormat;
@@ -371,57 +429,39 @@ impl<'o> Carried<'o> {
             return Ok(None);
         }
         let ends_at = self.end_of_what_starts_at(at)?;
-        Ok(Some(window_of(
-            ObjectWindow {
-                offset: at,
-                length: ends_at.saturating_sub(at),
-            },
-            Some(ObjectKind::InstallShieldMsi),
-            FoundBy::DebarAlone,
-        )))
+        Ok(Some(setup_read_by_the_format(what_follows(at, ends_at))))
     }
 
     fn found_only_by_debar(
         &self,
         context: &ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        let was_read = |at: u64| {
+            self.records_start_at
+                .is_some_and(|starts_at| (starts_at..self.records_end_at).contains(&at))
+                && self.records_are == RecordsAre::OfASetup
+        };
         for at in places_an_install_shield_setup_is_looked_for(&self.object)? {
-            if self.a_setup_starts_at(at)? {
+            let is_passed_over = was_read(at)
+                || match setup_starting_at(&self.object, at)? {
+                    Some(SetupForm::Package) => is_opened_by_the_reference_at(&self.object, at)?,
+                    Some(SetupForm::Stream | SetupForm::Records) => false,
+                    None => true,
+                };
+            if !is_passed_over {
                 return Ok(self.read_by_the_format_from(at, context)?);
             }
         }
         Ok(None)
     }
-
-    fn a_setup_starts_at(&self, at: u64) -> Result<bool, InputError> {
-        let mark_bytes = u64::try_from(PACKAGE_MARK.len()).unwrap_or(u64::MAX);
-        let Some(start) = read_within(&self.object, at, mark_bytes)? else {
-            return Ok(false);
-        };
-        if start == SETUP_STREAM_MARK {
-            return Ok(true);
-        }
-        if start == PACKAGE_MARK {
-            return Ok(!is_opened_by_the_reference_at(&self.object, at)?);
-        }
-        let mut records =
-            Records::starting_at(self.object.clone(), at, LastRecord::MayEndTheObject);
-        Ok(records
-            .next()?
-            .is_some_and(|record| record.is_plausibly_a_file()))
-    }
 }
 
-const fn window_of<'o>(
-    window: ObjectWindow,
-    kind: Option<ObjectKind>,
-    found_by: FoundBy,
-) -> ModuleOutput<'o> {
+const fn window_handed_on<'o>(window: ObjectWindow, role: PartRole) -> ModuleOutput<'o> {
     ModuleOutput::Part(Part {
         bytes: PartBytes::Window {
             offset: window.offset,
             length: window.length,
         },
-        role: PartRole::Child { kind, found_by },
+        role,
     })
 }

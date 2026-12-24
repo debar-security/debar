@@ -16,6 +16,7 @@ const LOOKED_AT_FOR_A_UNIT: u64 = 8;
 
 pub struct Gaps {
     looked_in: ObjectWindow,
+    then_in: ObjectWindow,
     listed: VecDeque<ObjectWindow>,
     listed_at_once: usize,
     passed_over_a_few_bytes: bool,
@@ -23,8 +24,14 @@ pub struct Gaps {
 
 impl Gaps {
     pub const fn in_the_window(looked_in: ObjectWindow) -> Self {
+        Self::in_both_windows([looked_in, what_follows(looked_in.end(), looked_in.end())])
+    }
+
+    pub const fn in_both_windows(windows: [ObjectWindow; 2]) -> Self {
+        let [looked_in, then_in] = windows;
         Self {
             looked_in,
+            then_in,
             listed: VecDeque::new(),
             listed_at_once: GAPS_LISTED_AT_FIRST,
             passed_over_a_few_bytes: false,
@@ -37,6 +44,16 @@ impl Gaps {
 
     pub fn next(&mut self, context: &ModuleContext) -> Result<Option<ObjectWindow>, ModuleError> {
         if self.listed.is_empty() {
+            self.list_more(context)?;
+        }
+        if self.listed.is_empty() && self.then_in.length > 0 {
+            self.looked_in = std::mem::replace(
+                &mut self.then_in,
+                ObjectWindow {
+                    offset: 0,
+                    length: 0,
+                },
+            );
             self.list_more(context)?;
         }
         Ok(self.listed.pop_front())
