@@ -4,6 +4,7 @@ mod accounts;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
+mod autoit;
 mod auxiliary_content;
 mod beyond_the_reference;
 mod branch_checkpoints;
@@ -131,6 +132,7 @@ pub use picture_fingerprint::{
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 
+pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -181,6 +183,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &AUTOIT_SCRIPTS,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

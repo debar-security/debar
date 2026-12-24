@@ -3386,7 +3386,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 waiting,
             });
         }
-        let found_kind = kind_after_full_scan(self.image, kind, &types_found)?;
+        let taken_from = self.layers.kind_the_current_was_taken_from();
+        let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
         if found_kind != kind
             && !self.found_kind_a_switch_leaves_unopened(found_kind)?
             && self.retype(found_kind, None)? == Flow::Abort

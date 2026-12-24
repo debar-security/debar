@@ -1499,7 +1499,7 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 30] = [
+const UNOPENED_TYPES: [(&str, &str); 29] = [
     ("CL_TYPE_ARJ", "arj-archive"),
     ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
@@ -1517,7 +1517,6 @@ const UNOPENED_TYPES: [(&str, &str); 30] = [
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
-    ("CL_TYPE_AUTOIT", "autoit-script"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
     ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
     ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
@@ -1554,7 +1553,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 8] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
@@ -1574,7 +1573,6 @@ const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
         "nsis-installer",
         FoundInside::AnExecutable,
     ),
-    ("CL_TYPE_AUTOIT", "autoit-script", FoundInside::AnExecutable),
     ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
 ];
 

@@ -246,10 +246,24 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Installers
 
-- **What**: NSIS, AutoIt, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What**: NSIS, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
 - **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## What a compiled AutoIt script holds that Debar cannot read
+
+- **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; what follows an `EA05` or `EA06` mark or an archive's last member and does not start as a member does, a last member whose first four bytes and another part of whose header are damaged, or whose first four are off by more than a byte, among it; a member with a kind of 300 characters or more that the members before it do not lead to; an archive whose mark does not end within the first 1,024 bytes of a file that is neither a program nor a script itself; an archive in a file that Debar takes for another kind; an archive in a program that the search for files inside it passes over; the marker member's own checksum.
+- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). A member that starts where the members before it do not lead names `damaged-structure` too. The rest is matched as the bytes of the file that holds it, and nothing says a script was not opened, so a file with nothing detected can be `clean`. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
+- **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, bytes after the last member may be anything a program ends with, and the marker member's checksum has not been checked against files AutoIt itself wrote.
+- **Status**: Not yet for older scripts. An archive passed over inside a program is #901. The rest waits for real files.
+
+## Web pages in the text of a compiled AutoIt script
+
+- **What**: The views of a web page, its scripts and the files in its `data:` links, when the page stands in a member of a compiled AutoIt script and starts past the member's first 1,024 bytes.
+- **What Debar does instead**: The member is matched as text, whole and in the text's own view, and nothing says that a page's views were not made (`specs/autoit-scripts.lazyspec.md`, "Text Taken From A Compiled AutoIt Script Stays Text Whatever A Full Scan Finds In It").
+- **Why**: Signatures for text inside AutoIt scripts depend on it. The scanner they were written for leaves these pages out because scripts that only write a page were taken for one, so reading them as pages could make a false detection.
+- **Status**: No.
 
 ## Password-protected ZIP, 7z, RAR and OLE2 content
 

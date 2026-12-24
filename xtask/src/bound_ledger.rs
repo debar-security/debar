@@ -537,6 +537,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/autoit/members.rs",
+        name: "LONGEST_KIND_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-autoit.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/cpio/header.rs",
         name: "LARGEST_HEADER_BYTES",
         basis: Basis::Format {
