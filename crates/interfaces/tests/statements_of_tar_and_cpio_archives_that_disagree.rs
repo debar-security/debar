@@ -377,6 +377,122 @@ fn a_size_stated_where_it_cannot_be_read_is_named() {
     }
 }
 
+fn tar_scanned(parts: &[Vec<u8>]) -> Scanned {
+    let ended = [parts.concat(), vec![0; 2 * BLOCK]].concat();
+    scanned(&TAR_ARCHIVES, &ended)
+}
+
+#[test]
+fn what_a_header_passed_over_leaves_unread_is_named() {
+    let size = record_of(b'x', b"12 size=100\n");
+    let covering =
+        |data: Vec<u8>| Entry::file("covers", &[text("cover", BLOCK), data].concat()).record();
+    let file = Entry::file("file", &text("file", 700));
+    let mut unreadable_size = file.header();
+    unreadable_size[124..136].copy_from_slice(b"no number   ");
+    let sum: usize = unreadable_size[..148]
+        .iter()
+        .chain(&unreadable_size[156..])
+        .map(|byte| usize::from(*byte))
+        .sum();
+    unreadable_size[148..156].copy_from_slice(format!("{:06o}\0 ", sum + 8 * 32).as_bytes());
+    let holding_records = [
+        b"1548 comment=".to_vec(),
+        text("note", BLOCK - 13),
+        size.clone(),
+        b"0123456789\n".to_vec(),
+    ]
+    .concat();
+    for (what, parts) in [
+        (
+            "a size past the archive",
+            vec![extended(b'x', "size", "1048576"), file.record()],
+        ),
+        (
+            "a size for every file",
+            vec![extended(b'g', "size", "512"), file.record()],
+        ),
+        (
+            "records in other records",
+            vec![
+                size.clone(),
+                record_of(b'x', &holding_records),
+                file.record(),
+            ],
+        ),
+        (
+            "broken records",
+            vec![
+                size.clone(),
+                covering(record_of(b'x', &text("no records", 90))),
+            ],
+        ),
+        (
+            "a sparse file",
+            vec![
+                size.clone(),
+                covering(Entry::of_type("sparse", b'S', &text("sparse", 90)).record()),
+            ],
+        ),
+        (
+            "a size that is no number",
+            vec![size.clone(), covering(unreadable_size)],
+        ),
+        (
+            "a length cut past the declared size",
+            vec![
+                declaring_less_than_it_holds(
+                    format!("12 a=bcdefg\n{:0>200} size=100\n", 212).as_bytes(),
+                    12,
+                ),
+                file.record(),
+            ],
+        ),
+    ] {
+        assert!(tar_scanned(&parts).is_named, "{what}");
+    }
+}
+
+#[test]
+fn a_size_stated_before_a_file_is_its_own_whatever_lies_between() {
+    let size = record_of(b'x', b"12 size=100\n");
+    let contents = text("file", 700);
+    let file = Entry::file("file", &contents).record();
+    for between in [vec![], record_of(b'L', b"a name\0"), text("rubbish", BLOCK)] {
+        let scanned = tar_scanned(&[size.clone(), between, file.clone()]);
+        assert!(
+            scanned
+                .objects
+                .iter()
+                .any(|object| *object == contents[..100])
+        );
+    }
+    let for_all = tar_scanned(&[extended(b'g', "size", "512"), file.clone()]);
+    assert!(
+        for_all
+            .objects
+            .iter()
+            .any(|object| *object == contents[..512])
+    );
+    let covers = Entry::file("covers", &[text("cover", BLOCK), file].concat()).record();
+    let first = Entry::file("first", &text("first", 90)).record();
+    let over_the_end = tar_scanned(&[first, size, vec![0; BLOCK], covers]);
+    assert!(over_the_end.objects.contains(&contents));
+}
+
+#[test]
+fn old_content_after_the_end_of_an_archive_read_in_full_names_nothing() {
+    let archive = [
+        Entry::file("file", &text("file", 1815)).record(),
+        Entry::of_type("link", b'1', b"").declaring(1815).header(),
+        vec![0; 2 * BLOCK],
+        Entry::file("old", &text("old", 700)).record(),
+        Entry::file("cut", &text("cut", 9000)).record()[..5 * BLOCK].to_vec(),
+    ]
+    .concat();
+    assert!(!scanned(&TAR_ARCHIVES, &archive).is_named);
+}
+
 #[test]
 fn a_hard_link_that_declares_its_files_size_and_holds_nothing_names_nothing() {
     let link = |size: usize| Entry::of_type("link", b'1', b"").declaring(size).header();
@@ -413,6 +529,9 @@ fn an_archive_behind_entries_cut_after_the_end_has_its_files_scanned_as_objects(
         let archive = [first.clone(), between, appended.clone()].concat();
         assert!(scanned(&TAR_ARCHIVES, &archive).objects.contains(&file));
     }
+    let left = text("left", 2 * BLOCK);
+    let archive = [first, cut("cut"), left.clone(), appended].concat();
+    assert!(scanned(&TAR_ARCHIVES, &archive).objects.contains(&left));
     for variant in Variant::ALL {
         let ended = cpio_archive(variant, &[cpio_archive::Entry::file("a", &text("a", 40))]);
         let long_name = "n".repeat(30_000);
