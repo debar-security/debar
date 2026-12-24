@@ -44,6 +44,7 @@ set -- \
     --env CI \
     --env DEBAR_PINNED_DATABASES \
     --env DEBAR_FUZZ_CORPUS \
+    --env NEXTEST_PROFILE \
     "$image" "$@"
 
 if [ -n "$sccache" ]; then
@@ -62,6 +63,19 @@ case "${DEBAR_FUZZ_CORPUS:-}" in
     /*)
         mkdir -p "$DEBAR_FUZZ_CORPUS"
         set -- --volume "$DEBAR_FUZZ_CORPUS:$DEBAR_FUZZ_CORPUS" "$@"
+        ;;
+esac
+
+case "${SSL_CERT_FILE:-}" in
+    /*)
+        if [ -f "$SSL_CERT_FILE" ]; then
+            certificates=/etc/debar/host-certificates.pem
+            set -- \
+                --volume "$SSL_CERT_FILE:$certificates:ro" \
+                --env "SSL_CERT_FILE=$certificates" \
+                --env "GIT_SSL_CAINFO=$certificates" \
+                "$@"
+        fi
         ;;
 esac
 

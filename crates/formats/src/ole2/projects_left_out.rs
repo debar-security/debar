@@ -5,6 +5,7 @@ use debar_platform::input::InputError;
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::GrowingRoom;
+use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{EntryIndex, EntryType, RawEntry, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::folders::PROJECT_DIRECTORY_STREAM;
@@ -19,17 +20,30 @@ const BYTES_COUNTED_FOR_OPENING_A_STREAM: u64 = 64;
 
 pub enum StreamsToLookIn<'v> {
     EveryFolder,
+    NoFolder,
     FoldersNotReadWhole(&'v Visited),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectTexts {
+    Every,
+    KeepingAscii,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Folder(usize);
 
-type ModuleGiven = (Option<Folder>, String, u32, u16);
+pub struct ProjectsOfAFolder {
+    pub folder: Folder,
+    pub directories: Vec<StreamChain>,
+    pub texts: ProjectTexts,
+}
+
+type ModuleGiven = (Decoding, Option<Folder>, String, u32, u16);
 
 #[derive(Default)]
 pub struct ProjectsLeftOut {
-    waiting: VecDeque<ProjectLeftOut>,
+    waiting: VecDeque<(ProjectLeftOut, ProjectTexts)>,
     given: BTreeMap<ModuleGiven, Folder>,
     bytes_that_may_be_read: u64,
     streams: BTreeMap<String, BTreeSet<(Folder, StreamChain)>>,
@@ -107,6 +121,7 @@ impl ProjectsLeftOut {
         sectors: &Sectors<'_>,
         directory: DirectoryInOrder,
         look_in: &StreamsToLookIn<'_>,
+        keeping_ascii_everywhere: bool,
         bytes_that_may_be_read: u64,
     ) -> Result<Self, InputError> {
         let mut names = sectors.memory().growing_room();
@@ -128,6 +143,7 @@ impl ProjectsLeftOut {
             let folder = Folder(folders.folder_of(place));
             if match look_in {
                 StreamsToLookIn::EveryFolder => true,
+                StreamsToLookIn::NoFolder => false,
                 StreamsToLookIn::FoldersNotReadWhole(read_whole) => !read_whole.holds(index),
             } {
                 not_read_whole.insert(folder);
@@ -143,7 +159,14 @@ impl ProjectsLeftOut {
         Ok(Self {
             waiting: waiting
                 .into_iter()
-                .filter(|project| not_read_whole.contains(&project.folder))
+                .filter_map(|project| {
+                    let texts = if not_read_whole.contains(&project.folder) {
+                        Some(ProjectTexts::Every)
+                    } else {
+                        keeping_ascii_everywhere.then_some(ProjectTexts::KeepingAscii)
+                    };
+                    texts.map(|texts| (project, texts))
+                })
                 .collect(),
             streams,
             given: BTreeMap::new(),
@@ -152,26 +175,32 @@ impl ProjectsLeftOut {
         })
     }
 
-    pub fn next_folder(&mut self) -> Option<(Folder, Vec<StreamChain>)> {
-        let first = self.waiting.pop_front()?;
+    pub fn next_folder(&mut self) -> Option<ProjectsOfAFolder> {
+        let (first, texts) = self.waiting.pop_front()?;
         let mut directories = vec![first.directory];
-        while let Some(project) = self
+        while let Some((project, _)) = self
             .waiting
-            .pop_front_if(|project| project.folder == first.folder)
+            .pop_front_if(|(project, _)| project.folder == first.folder)
         {
             directories.push(project.directory);
         }
-        Some((first.folder, directories))
+        Some(ProjectsOfAFolder {
+            folder: first.folder,
+            directories,
+            texts,
+        })
     }
 
     pub const fn modules_of<'p, 'o>(
         &'p mut self,
         folder: Folder,
+        decoding: Decoding,
         sectors: &'p Sectors<'o>,
     ) -> ModulesOfProjectsLeftOut<'p, 'o> {
         ModulesOfProjectsLeftOut {
             projects: self,
             folder,
+            decoding,
             sectors,
             a_stream_is_nowhere: false,
             a_stream_is_in_another_text: false,
@@ -182,6 +211,7 @@ impl ProjectsLeftOut {
 pub struct ModulesOfProjectsLeftOut<'p, 'o> {
     projects: &'p mut ProjectsLeftOut,
     folder: Folder,
+    decoding: Decoding,
     sectors: &'p Sectors<'o>,
     a_stream_is_nowhere: bool,
     a_stream_is_in_another_text: bool,
@@ -199,11 +229,13 @@ impl ModulesOfProjectsLeftOut<'_, '_> {
     ) -> Result<bool, InputError> {
         let name = source.stream_name.clone();
         let bytes = u64::try_from(name.capacity()).unwrap_or(u64::MAX);
-        match self
-            .projects
-            .given
-            .entry((within, name, source.offset, source.codepage.0))
-        {
+        match self.projects.given.entry((
+            self.decoding,
+            within,
+            name,
+            source.offset,
+            source.codepage.0,
+        )) {
             Entry::Occupied(given) => {
                 self.a_stream_is_in_another_text |= *given.get() != self.folder;
                 Ok(true)

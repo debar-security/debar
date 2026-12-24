@@ -43,11 +43,18 @@ impl Inflater for ZlibInflater {
         output.extend_from_slice(self.step.get(..produced).unwrap_or_default());
         let inflation = match result {
             Inflated::Ended => Inflation::Ended,
-            Inflated::Corrupt => Inflation::Broken,
+            Inflated::Corrupt if self.decompress.made_everything_before_failing() => {
+                Inflation::Broken
+            }
+            Inflated::Corrupt => Inflation::Damaged,
             Inflated::Stalled => Inflation::WantsInput,
             Inflated::WorkSpent => Inflation::WorkSpent,
             Inflated::Progressed => Inflation::Producing,
         };
         (consumed, inflation)
+    }
+
+    fn ran_out_inside_its_data(&self) -> bool {
+        !self.decompress.ran_out_with_its_data_whole()
     }
 }

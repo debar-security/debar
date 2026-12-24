@@ -48,6 +48,7 @@ pub enum Limit {
     SignatureTrustMemory,
     RegeneratedReadingMemory,
     ProgramWork,
+    ProgramTime,
     ProgramState,
     ProgramBuffers,
     PictureMemory,
@@ -117,6 +118,7 @@ impl Limit {
             | Self::SignatureTrustMemory
             | Self::RegeneratedReadingMemory
             | Self::ProgramWork
+            | Self::ProgramTime
             | Self::ProgramState
             | Self::PictureMemory
             | Self::LargestEmbeddedExecutable
