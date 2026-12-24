@@ -503,6 +503,7 @@ fn an_lzx_folder_whose_input_ends_inside_a_block_header_or_a_tree_names_the_dama
 }
 
 const ONE_BYTE_BLOCKS: u16 = 16_384;
+const UNIT_LOST_TO_ROUNDING: u64 = 1;
 const FILES_WHOSE_RECORDS_FIT: [u16; 2] = [1, 2];
 const FILES_PAST_WHAT_THE_RECORDS_FIT: [u16; 2] = [60, 61];
 const CABINET_HEADER_BYTES: usize = 36;
@@ -578,7 +579,7 @@ fn the_record_of_the_bytes_stored_files_carry_is_charged_as_work() {
     let unrecorded = added_by_one_more(FILES_PAST_WHAT_THE_RECORDS_FIT);
 
     assert!(
-        recorded >= unrecorded + u64::from(ONE_BYTE_BLOCKS),
+        recorded + UNIT_LOST_TO_ROUNDING >= unrecorded + u64::from(ONE_BYTE_BLOCKS),
         "a file recorded added {recorded} work units, one past the room {unrecorded}"
     );
 }

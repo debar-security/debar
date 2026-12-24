@@ -10,10 +10,10 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use acceptance::ole2_document::{Node, ole2_document};
-use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
+use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 

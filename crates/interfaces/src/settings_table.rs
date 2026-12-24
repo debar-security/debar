@@ -417,7 +417,7 @@ pub fn settings_table() -> [Setting; 91] {
             does: "The work one scan may do, converted from this time by a fixed rate and never read from a clock: reading, decoding, digesting and matching scanned content each count as they are done. The runs of signature programs count against `limits.program-time` instead, and the content they hand back counts here as any other. A scan that spends it stops where it is, keeps what it found and names `scan-time` among the limits reached; two pieces of work that decide something already started finish first: hashing a Windows program's sections, once started within the limit, runs to its end within `limits.section-hash-bytes-per-object-byte`, and the trust check of a detection already found completes; with nothing found, its verdict says the file was not wholly scanned, never that nothing was found. Extra content (see `limits.extra-size`) never counts against it but against `limits.added-scan-time`, so a scan with extra content can do the work of `limits.scan-time` and `limits.added-scan-time` together.",
             bound: Bound::Ceiling {
                 bounds: "the processor work of one scan",
-                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner",
+                sizing: "the work allowed is the same on every machine; a faster machine finishes it sooner; the setting counts work, not the clock: 300 s of it are about 30 s on a fast processor and 45 to 75 s on a 2.1 GHz cloud server, and the default is that high because an ordinary 60 MB Windows installer of 5,118 files compressed with MSZIP needs about 150 s of it, most of it matching",
             },
             per_request: PerRequest::Allowed,
             applies: Applies::Live,

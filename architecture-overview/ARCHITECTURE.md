@@ -290,7 +290,7 @@ The settings this design adds, each joining the settings table in the build step
 | `limits.walk-size` | the auxiliary content and walk state one scan's module walks keep at once | `(1 + R) × limits.scan-size`, with `R` the most walk state any module built keeps per byte it walks, so it binds only after the format's own limits; unbounded when `limits.scan-size` is |
 | `limits.extra-size` | the extra content one scan keeps at once | 4 MiB, so that, beside the rest of the peak, every 32 MiB memory requirement holds at the defaults |
 | `limits.extra-files` | the extra objects one scan scans | the default of `limits.files` |
-| `limits.added-scan-time` | the work on extra content | the default of `limits.scan-time` |
+| `limits.added-scan-time` | the work on extra content | 120 s of work |
 | `limits.intermediate-size` | one decoder's state that is not output | the largest such state the format allows |
 | `memory.read-ahead` | the plain pages the store keeps open for a worker | the touch model's size, the least start accepts |
 | `memory.whole-object-bytes` | per worker, the bytes of one object held whole for matching, and held back for a candidate waiting far ahead; an object already in memory is matched where it lies | 4 MiB |
