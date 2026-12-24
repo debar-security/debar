@@ -518,6 +518,53 @@ fn pages_that_go_from_one_interval_to_another_and_back_decode_neither_anew_each_
 }
 
 #[test]
+fn a_frame_no_page_reaches_is_not_decoded_whatever_the_order_of_the_pages()
+-> Result<(), &'static str> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = 16usize;
+    let read = 4usize;
+    let mut interval = vec![b'a'; read.saturating_mul(FRAME_BYTES)];
+    interval.extend(bytes_without_a_pattern(
+        frames.saturating_sub(read).saturating_mul(FRAME_BYTES),
+    ));
+    let section = interval.repeat(2);
+    let help = HelpFile {
+        interval_frames: frames,
+        ..HelpFile::default()
+    }
+    .with_unlisted_compressed(&section);
+    let pages = read.saturating_mul(2);
+    let work = WorkMeter::unlimited();
+    let beyond = BeyondTheReference(WorkMeter::unlimited());
+    let file = listing(&help, pages.saturating_mul(2), |entry| {
+        if entry.is_multiple_of(2) {
+            return (section.len(), PAGE_BYTES);
+        }
+        let page = entry / 2;
+        let frame = page
+            .checked_rem(2)
+            .unwrap_or(0)
+            .saturating_mul(frames)
+            .saturating_add(page / 2);
+        (frame.saturating_mul(FRAME_BYTES), PAGE_BYTES)
+    })
+    .written()
+    .ok_or("not written")?
+    .bytes;
+    assert!(opened_with(file, &work, Some(&beyond)).is_ok());
+    let for_each_page =
+        MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER.saturating_mul(u64::try_from(pages).unwrap_or(0));
+    assert!(
+        work.spent() <= UNITS_FOR_THE_FILE.saturating_add(for_each_page),
+        "{} units",
+        work.spent()
+    );
+    Ok(())
+}
+
+#[test]
 fn an_interval_decoded_further_is_paid_for_by_whoever_needs_more_of_it() -> Result<(), &'static str>
 {
     let _alone = MEASURED_ALONE

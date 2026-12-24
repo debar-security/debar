@@ -9,11 +9,11 @@ use crate::context::ModuleContext;
 use crate::decoder_history::{DecoderHistory, HistoryCharged};
 use crate::folder_kept::joined;
 use crate::help_file::compressed::{CompressedFrom, SectionFrom};
-use crate::help_file::read_ahead::ReadAhead;
 use crate::help_file::section::{FRAME, Section};
+use crate::help_file::stood_aside::{self, StoodAside};
 use crate::kept_window::KeptWindow;
 use crate::limits::Limit;
-use crate::lzx::{LzxFrames, StartsAnLzxFolder};
+use crate::lzx::{LzxFrames, LzxStanding, StartsAnLzxFolder};
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
@@ -25,7 +25,7 @@ pub struct Intervals<'o> {
     decoded: BTreeMap<u64, Interval>,
     stretches: BTreeMap<u64, StretchKept>,
     set_aside: Option<Decoding<'o>>,
-    read_ahead: ReadAhead,
+    stood_aside: StoodAside,
     held: Option<HistoryCharged>,
     within_the_solid_blocks: SolidBlockKept,
     kept: u64,
@@ -152,7 +152,7 @@ impl<'o> Intervals<'o> {
             decoded: BTreeMap::new(),
             stretches: BTreeMap::new(),
             set_aside: None,
-            read_ahead: ReadAhead::default(),
+            stood_aside: StoodAside::default(),
             held: None,
             within_the_solid_blocks: context.keep_a_solid_block(),
             kept: 0,
@@ -275,49 +275,23 @@ impl<'o> Intervals<'o> {
         newly_kept: &mut NewlyKept,
         context: &ModuleContext,
     ) -> Result<u64, Halt> {
-        let work = file.work();
-        let begun_at = work.spent();
         let Some(mut decoding) = self.resumed(file, section, interval, context)? else {
             return Ok(0);
         };
         let mut known = self.decoded.get(&interval).copied().unwrap_or_default();
-        let decoded_again_through = if decoding.decoded == 0 {
-            known.length
-        } else {
-            0
-        };
-        while decoding.decoded < decoded_again_through && decoding.one_more_frame()? {}
-        if decoded_again_through > 0 {
-            self.read_ahead
-                .earned_by_decoding_again(&work, work.spent().saturating_sub(begun_at));
-        }
+        while decoding.decoded < known.length && decoding.one_more_frame()? {}
         while decoding.decoded < wanted
             && self.one_more_frame_kept(&mut decoding, &mut known, section, newly_kept, context)?
         {
         }
-        while decoded_again_through > 0
-            && known.ending == Ending::NotReached
-            && self.read_ahead.may_go_on(&work)
-        {
-            let begun_at = work.spent();
-            let kept =
-                self.one_more_frame_kept(&mut decoding, &mut known, section, newly_kept, context);
-            self.read_ahead
-                .spent(&work, work.spent().saturating_sub(begun_at));
-            match kept {
-                Ok(true) => {}
-                Ok(false) | Err(Halt::Limit(_)) => break,
-                Err(halt @ Halt::Module(_)) => return Err(halt),
-            }
-        }
         known.depends_on_where_it_started = decoding.frames.depends_on_where_it_started();
         known.translates_calls = decoding.frames.translates_calls();
         self.decoded.insert(interval, known);
-        if known.ending == Ending::NotReached
-            && decoding.decoded == known.length
-            && context.count_history(decoding.frames.history_mut()).is_ok()
-        {
-            self.set_aside = Some(decoding);
+        if known.ending == Ending::NotReached && decoding.decoded == known.length {
+            match context.count_history(decoding.frames.history_mut()) {
+                Ok(()) => self.set_aside = Some(decoding),
+                Err(_) => self.stands_aside(&decoding, context),
+            }
         }
         Ok(known.length)
     }
@@ -371,23 +345,30 @@ impl<'o> Intervals<'o> {
         interval: u64,
         context: &ModuleContext,
     ) -> Result<Option<Decoding<'o>>, Halt> {
-        if let Some(mut decoding) = self
-            .set_aside
-            .take()
-            .filter(|decoding| decoding.interval == interval)
-        {
+        if let Some(mut decoding) = self.set_aside.take() {
             decoding.frames.history_mut().counted_alone();
-            decoding.frames.read_on_by(file.clone());
-            return Ok(Some(decoding));
+            if decoding.interval == interval {
+                decoding.frames.read_on_by(file.clone());
+                return Ok(Some(decoding));
+            }
+            self.stands_aside(&decoding, context);
         }
         file.charge_decoding(DecodingWork::HelpFileIntervalBegun)?;
         let known = self.decoded.get(&interval).copied();
         if known.is_none() {
             self.room_for_more(HELD_FOR_AN_INTERVAL, context)?;
         }
+        let standing = self.stood_aside.take(stood_aside::Reached {
+            decoded: known.map_or(0, |known| known.length),
+            interval,
+        });
         let started = match section.compressed_at(file, interval)? {
             Some(compressed_at) => {
-                let start = SectionFrom::of(section, compressed_at, None);
+                let start = SectionFrom::of(section, compressed_at, None).after(
+                    standing
+                        .as_ref()
+                        .map_or(0, LzxStanding::compressed_bytes_taken),
+                );
                 let whole_window = DecoderHistory::held_alone(start.window_bytes())?;
                 file.charge_decoding(DecodingWork::LzxFolderOpened)?;
                 let read_before_up_to = known
@@ -412,14 +393,47 @@ impl<'o> Intervals<'o> {
             ..Interval::default()
         };
         self.decoded.entry(interval).or_insert(begun);
-        Ok(started.map(|(compressed_at, frames)| Decoding {
+        let Some((compressed_at, frames)) = started else {
+            return Ok(None);
+        };
+        let mut decoding = Decoding {
             interval,
             compressed_at,
             compressed_bytes: file.length().saturating_sub(compressed_at),
             decoded: 0,
             last_frame: 0,
             frames: Box::new(frames),
-        }))
+        };
+        if let Some(standing) = standing {
+            let decoded = known.map_or(0, |known| known.length);
+            let wanted = decoding.frames.history_wanted(&standing);
+            let ends = interval
+                .saturating_mul(section.interval_bytes())
+                .saturating_add(decoded);
+            let made = self.whole_run_from(ends.saturating_sub(wanted), ends, &file.work())?;
+            let goes_on = match made.filter(|(_, length)| *length == wanted) {
+                Some((made, _)) => decoding
+                    .frames
+                    .go_on_from(&standing, &Object::kept(made, file.work()))?,
+                None => false,
+            };
+            if !goes_on {
+                return self.resumed(file, section, interval, context);
+            }
+            decoding.decoded = decoded;
+        }
+        Ok(Some(decoding))
+    }
+
+    fn stands_aside(&mut self, decoding: &Decoding<'o>, context: &ModuleContext) {
+        if let Some(standing) = decoding.frames.standing() {
+            let reached = stood_aside::Reached {
+                decoded: decoding.decoded,
+                interval: decoding.interval,
+            };
+            self.stood_aside
+                .put(reached, standing, &context.decoder_memory());
+        }
     }
 
     fn keep(&mut self, newly_kept: NewlyKept) {
@@ -443,11 +457,12 @@ impl<'o> Intervals<'o> {
 
     fn room_for_more(&mut self, bytes: u64, context: &ModuleContext) -> Result<(), Limit> {
         let memory = context.decoder_memory();
-        if let Some(held) = &mut self.held {
-            return memory.charged_more(held, bytes);
+        let held = self.held.get_or_insert_with(|| memory.nothing_charged());
+        if memory.charged_more(held, bytes).is_ok() {
+            return Ok(());
         }
-        self.held = Some(memory.charged(bytes)?);
-        Ok(())
+        self.stood_aside.give_up_all();
+        memory.charged_more(held, bytes)
     }
 
     fn kept_from(

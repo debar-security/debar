@@ -1,6 +1,7 @@
 mod calls;
 mod codes;
 mod folder;
+mod standing;
 mod window;
 
 use std::num::NonZeroU64;
@@ -15,6 +16,7 @@ use crate::lzx::codes::{LONGEST_CODE_BITS, LzxCode};
 use crate::object::Object;
 
 pub use crate::lzx::folder::{FileKept, LzxFolder, StartsAnLzxFolder};
+pub use crate::lzx::standing::LzxStanding;
 pub use crate::lzx::window::LzxWindow;
 
 pub const LZX_FRAME_BYTES: usize = 32 * 1024;
@@ -95,6 +97,7 @@ enum BlockKind {
     Uncompressed,
 }
 
+#[derive(Debug, Clone, Copy)]
 struct Block {
     kind: BlockKind,
     declared: usize,
@@ -105,6 +108,7 @@ struct Codes {
     main: LzxCode,
     length: Option<LzxCode>,
     aligned: Option<LzxCode>,
+    aligned_lengths: Option<[u8; ALIGNED_SYMBOLS]>,
 }
 
 pub struct LzxFrames<'o, B> {
@@ -370,19 +374,17 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
     }
 
     fn read_codes(&mut self, kind: BlockKind) -> Step<()> {
-        let aligned = if kind == BlockKind::Aligned {
+        let aligned_lengths = if kind == BlockKind::Aligned {
             let mut lengths = [0u8; ALIGNED_SYMBOLS];
             for length in &mut lengths {
                 *length =
                     u8::try_from(self.bits(ALIGNED_LENGTH_BITS)?).map_err(|_| Halt::Malformed)?;
             }
-            Some(
-                self.code(&lengths, ALIGNED_BITS_LOOKED_UP_AT_ONCE)?
-                    .ok_or(Halt::Malformed)?,
-            )
+            Some(lengths)
         } else {
             None
         };
+        let aligned = self.aligned_code(aligned_lengths)?;
         let mut main_lengths = std::mem::take(&mut self.main_lengths);
         let read = self
             .read_lengths(&mut main_lengths, 0, LITERALS)
@@ -395,17 +397,48 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         }
         self.main_lengths = main_lengths;
         read?;
-        let main_tree = self
-            .main_lengths
-            .get(..MAIN_TREE_SYMBOLS)
-            .ok_or(Halt::Malformed)?;
-        let main = self
-            .code(main_tree, BITS_LOOKED_UP_AT_ONCE)?
-            .ok_or(Halt::Malformed)?;
+        let main = self.main_code()?;
         let mut length_lengths = std::mem::take(&mut self.length_lengths);
         let read = self.read_lengths(&mut length_lengths, 0, LENGTH_SYMBOLS);
         self.length_lengths = length_lengths;
         read?;
+        self.codes = Some(Codes {
+            main,
+            length: self.length_code()?,
+            aligned,
+            aligned_lengths,
+        });
+        Ok(())
+    }
+
+    fn built_codes(&self, aligned_lengths: Option<[u8; ALIGNED_SYMBOLS]>) -> Step<Codes> {
+        Ok(Codes {
+            main: self.main_code()?,
+            length: self.length_code()?,
+            aligned: self.aligned_code(aligned_lengths)?,
+            aligned_lengths,
+        })
+    }
+
+    fn aligned_code(&self, lengths: Option<[u8; ALIGNED_SYMBOLS]>) -> Step<Option<LzxCode>> {
+        let Some(lengths) = lengths else {
+            return Ok(None);
+        };
+        self.code(&lengths, ALIGNED_BITS_LOOKED_UP_AT_ONCE)?
+            .ok_or(Halt::Malformed)
+            .map(Some)
+    }
+
+    fn main_code(&self) -> Step<LzxCode> {
+        let main_tree = self
+            .main_lengths
+            .get(..MAIN_TREE_SYMBOLS)
+            .ok_or(Halt::Malformed)?;
+        self.code(main_tree, BITS_LOOKED_UP_AT_ONCE)?
+            .ok_or(Halt::Malformed)
+    }
+
+    fn length_code(&self) -> Step<Option<LzxCode>> {
         let length_tree = self
             .length_lengths
             .get(..LENGTH_TREE_SYMBOLS)
@@ -415,12 +448,7 @@ impl<'o, B: CompressedBytes> LzxFrames<'o, B> {
         if length.is_none() && !empty {
             return Err(Halt::Malformed);
         }
-        self.codes = Some(Codes {
-            main,
-            length,
-            aligned,
-        });
-        Ok(())
+        Ok(length)
     }
 
     fn code(&self, lengths: &[u8], bits_looked_up_at_once: u32) -> Step<Option<LzxCode>> {

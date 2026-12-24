@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::help_file::{HelpFile, RESET_TABLE};
 use acceptance::lzx_compression::{
-    FRAME_BYTES, LzxBlock, LzxBlocks, LzxCodes, LzxSettings, LzxToken, lzx_of_blocks,
+    FRAME_BYTES, LzxBlock, LzxBlocks, LzxCodes, LzxSettings, LzxToken, lzx_frames, lzx_of_blocks,
 };
 use acceptance::{
     compile, instruction_counter, release_binaries, run, scratch_directory, write_file,
@@ -485,6 +485,48 @@ fn intervals_kept_one_by_one_and_passed_over() -> Shape {
     }
 }
 
+fn pages_of_several_intervals_in_turn(
+    what: &str,
+    window_bits: u32,
+    translation_size: Option<u32>,
+) -> Shape {
+    let intervals = 4;
+    let frames = 48;
+    let settings = LzxSettings {
+        window_bits,
+        blocks: LzxBlocks::Verbatim,
+        translation_size,
+    };
+    let mut one: Vec<u8> = (0..)
+        .flat_map(|line: u32| format!("line {line} of an interval\n").into_bytes())
+        .take(FRAME_BYTES)
+        .collect::<Vec<_>>()
+        .repeat(frames);
+    if translation_size.is_some() {
+        one.iter_mut().step_by(5).for_each(|byte| *byte = 0xe8);
+    }
+    let encoded = lzx_frames(&one, settings).unwrap().concat();
+    let help = HelpFile {
+        interval_frames: frames,
+        compressed_with: settings,
+        ..help_file_decoding_the_same(&encoded, intervals * frames)
+    };
+    let help = (0..intervals * frames).fold(help, |help, page| {
+        let frame = page % intervals * frames + page / intervals;
+        help.with_entry(&format!("/{page:03}"), 1, frame * FRAME_BYTES, FRAME_BYTES)
+            .with_entry(
+                &format!("/{page:03}-drops-the-decoder"),
+                1,
+                intervals * frames * FRAME_BYTES,
+                1,
+            )
+    });
+    Shape {
+        what: format!("pages of several intervals in turn, {what}"),
+        file: help.written().unwrap().bytes,
+    }
+}
+
 fn intervals_past_the_end_of_the_file(intervals: usize, entries: usize) -> Shape {
     let mut help = help_file_decoding_the_same(&[], intervals);
     if let Some(table) = &mut help.table {
@@ -525,6 +567,21 @@ fn shapes() -> Vec<Shape> {
     shapes.push(frames_cut_by_the_end_of_the_file(2_000));
     shapes.push(a_byte_repeated_passed_over_many_times());
     shapes.push(intervals_kept_one_by_one_and_passed_over());
+    shapes.push(pages_of_several_intervals_in_turn(
+        "a small window",
+        15,
+        None,
+    ));
+    shapes.push(pages_of_several_intervals_in_turn(
+        "a large window",
+        21,
+        None,
+    ));
+    shapes.push(pages_of_several_intervals_in_turn(
+        "calls translated back",
+        21,
+        Some(1 << 24),
+    ));
     shapes.push(intervals_past_the_end_of_the_file(20_000, 1));
     shapes.push(intervals_past_the_end_of_the_file(2_000, 60));
     shapes.extend(

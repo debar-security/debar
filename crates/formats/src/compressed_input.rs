@@ -62,6 +62,10 @@ impl<'o, B: CompressedBytes> DecoderInput<'o, B> {
         self.object = object;
     }
 
+    pub const fn gone_on_after(&mut self, handed_out: u64) {
+        self.handed_out = handed_out;
+    }
+
     pub fn read_up_to(&self) -> u64 {
         self.bytes.read_up_to()
     }

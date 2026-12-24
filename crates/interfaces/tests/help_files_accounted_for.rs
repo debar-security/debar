@@ -338,6 +338,83 @@ fn a_page_of_an_interval_decoded_as_far_as_an_earlier_page_is_read_whole() {
     }
 }
 
+fn with_calls(length: usize) -> Vec<u8> {
+    let mut contents = text("a program", length);
+    for (call, at) in (100..length - 5).step_by(307).enumerate() {
+        let target = match call % 3 {
+            0 => i32::try_from(call).unwrap(),
+            1 => -i32::try_from(at / 2).unwrap(),
+            _ => i32::try_from(length).unwrap() * 100,
+        };
+        contents[at] = 0xe8;
+        contents[at + 1..at + 5].copy_from_slice(&target.to_le_bytes());
+    }
+    contents
+}
+
+#[test]
+fn pages_of_several_intervals_in_turn_are_read_as_in_the_order_they_lie_in() {
+    let section = with_calls(24 * FRAME_BYTES);
+    let places: Vec<usize> = (0..8)
+        .flat_map(|frame| (0..3).map(move |interval| interval * 8 + frame))
+        .map(|frame| frame * FRAME_BYTES + 700 + frame)
+        .collect();
+    let settings_that_move_calls = settings_of_each_kind().map(|settings| LzxSettings {
+        translation_size: Some(12_000_000),
+        ..settings
+    });
+    for settings in settings_of_each_kind()
+        .into_iter()
+        .chain(settings_that_move_calls)
+    {
+        let read = |places: &[usize], largest_decoder_history: Option<u64>| {
+            let mut help = HelpFile {
+                interval_frames: 8,
+                ..HelpFile::default()
+            }
+            .with_unlisted_compressed(&section)
+            .compressed_by(settings);
+            for (page, place) in places.iter().enumerate() {
+                help = help
+                    .with_entry(&format!("/{page:03}"), 1, *place, 20_000)
+                    .with_entry(
+                        &format!("/{page:03}-drops-the-decoder"),
+                        1,
+                        section.len(),
+                        5,
+                    );
+            }
+            let mut scan_settings = ScanSettings::default();
+            if let Some(largest) = largest_decoder_history {
+                scan_settings.limits.largest_decoder_history = largest;
+            }
+            let (_, parts) = scanned_with(&scan_settings, Vec::new(), &bytes_of(&help));
+            let mut read: Vec<(usize, Vec<u8>)> = places
+                .iter()
+                .copied()
+                .zip(
+                    parts
+                        .found_by(FoundBy::TheReference)
+                        .into_iter()
+                        .map(<[u8]>::to_vec),
+                )
+                .collect();
+            read.sort();
+            read
+        };
+        let mut as_they_lie = places.clone();
+        as_they_lie.sort_unstable();
+        let expected = read(&as_they_lie, None);
+        assert_eq!(expected.len(), places.len());
+        for largest_decoder_history in [None, Some(LESS_THAN_THE_SMALLEST_WINDOW)] {
+            assert!(
+                read(&places, largest_decoder_history) == expected,
+                "{settings:?} with {largest_decoder_history:?} bytes of history"
+            );
+        }
+    }
+}
+
 #[test]
 fn content_that_waits_is_held_to_the_extra_size_with_the_places_it_is_joined_from() {
     let frames = 64;

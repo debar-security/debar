@@ -46,6 +46,7 @@ pub struct SectionFrom {
     frames_between_starts: std::num::NonZeroU64,
     compressed_at: u64,
     decoded_length: Option<u64>,
+    compressed_bytes_taken: u64,
 }
 
 impl SectionFrom {
@@ -55,7 +56,13 @@ impl SectionFrom {
             frames_between_starts: section.interval_frames,
             compressed_at,
             decoded_length,
+            compressed_bytes_taken: 0,
         }
+    }
+
+    pub const fn after(mut self, compressed_bytes_taken: u64) -> Self {
+        self.compressed_bytes_taken = compressed_bytes_taken;
+        self
     }
 }
 
@@ -73,7 +80,9 @@ impl StartsAnLzxFolder for SectionFrom {
         whole_window: DecoderHistory,
     ) -> Option<LzxFrames<'o, CompressedFrom>> {
         let compressed = CompressedFrom {
-            at: self.compressed_at,
+            at: self
+                .compressed_at
+                .saturating_add(self.compressed_bytes_taken),
             read_before_up_to,
             read_up_to: 0,
             decoded_length: self.decoded_length,

@@ -475,11 +475,6 @@ impl WorkMeter {
     }
 
     #[must_use]
-    pub fn is_the_same_as(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.tally, &other.tally)
-    }
-
-    #[must_use]
     pub fn spent(&self) -> u64 {
         (self.tally.spent_parts.get() & !WORK_REFUSED) / PARTS_OF_A_UNIT
     }
