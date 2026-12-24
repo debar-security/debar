@@ -133,3 +133,6 @@ impl ReadingsOfOtherParts {
         false
     }
 }
+
+#[cfg(test)]
+mod tests;
