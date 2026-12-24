@@ -22,6 +22,10 @@ impl Word {
         self.length == text.len() && self.bytes.get(..self.length) == Some(text)
     }
 
+    pub fn starts_with(&self, byte: u8) -> bool {
+        self.length > 0 && self.bytes.first() == Some(&byte)
+    }
+
     fn push(&mut self, byte: u8) {
         if let Some(slot) = self.bytes.get_mut(self.length) {
             *slot = byte;
@@ -86,6 +90,7 @@ pub struct Lexer<'t, T: Searchable + ?Sized> {
     end: u64,
     ahead: Vec<u8>,
     ahead_from: u64,
+    tokens_uncounted: u64,
 }
 
 const fn is_delimiter(byte: u8) -> bool {
@@ -104,6 +109,7 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
             end: end.min(text.length()),
             ahead: Vec::new(),
             ahead_from: 0,
+            tokens_uncounted: 0,
         }
     }
 
@@ -126,6 +132,7 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
             return Ok(None);
         };
         self.step();
+        self.tokens_uncounted = self.tokens_uncounted.saturating_add(1);
         let token = match byte {
             b'[' => Token::ArrayOpen,
             b']' => Token::ArrayClose,
@@ -195,11 +202,13 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
         self.held_ahead()
     }
 
-    fn count_what_was_read_ahead(&self) {
+    fn count_what_was_read_ahead(&mut self) {
         let held = Searchable::length(self.ahead.as_slice());
         if held > 0 {
             let examined = self.at.saturating_sub(self.ahead_from).min(held);
-            let counted = examined.saturating_add(BYTES_COUNTED_FOR_A_READ_AHEAD);
+            let counted = examined
+                .saturating_add(BYTES_COUNTED_FOR_A_READ_AHEAD)
+                .saturating_add(std::mem::take(&mut self.tokens_uncounted));
             self.text.count_bytes_examined(counted);
         }
     }

@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::pdf::filters::{Capacity, Decoder, StageOutcome, step_full};
+use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, StageOutcome, step_full};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Inflation {
@@ -8,6 +8,7 @@ pub enum Inflation {
     Producing,
     Ended,
     Broken,
+    AtAnUnknownCode,
     Damaged,
     WorkSpent,
 }
@@ -25,6 +26,12 @@ pub trait Inflater {
     fn inflate(&mut self, input: &[u8], output: &mut Vec<u8>) -> (usize, Inflation);
 
     fn ran_out_inside_its_data(&mut self) -> bool;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FirstReturn {
+    PassedOver,
+    Decoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +70,7 @@ enum Phase {
 pub struct FirstAttempt<I> {
     inflater: I,
     lone_return: LoneReturn,
+    first_return: FirstReturn,
     phase: Phase,
     consumed: u64,
     second_line: SecondLine,
@@ -72,6 +80,7 @@ pub struct FirstAttempt<I> {
     capacity: Capacity,
     finished: Option<StageOutcome>,
     cut_short_by_damage: bool,
+    ends: EndOfTheData,
     given_only_white_space: bool,
     first_line_blank: bool,
     second_attempt_from: Option<u64>,
@@ -86,6 +95,7 @@ impl<I: Inflater> FirstAttempt<I> {
         Self {
             inflater,
             lone_return,
+            first_return: FirstReturn::PassedOver,
             phase: Phase::Start,
             consumed: 0,
             second_line: SecondLine::NoLineEndYet,
@@ -95,10 +105,16 @@ impl<I: Inflater> FirstAttempt<I> {
             capacity: Capacity::new(limit),
             finished: None,
             cut_short_by_damage: false,
+            ends: EndOfTheData::Marked,
             given_only_white_space: true,
             first_line_blank: true,
             second_attempt_from: None,
         }
+    }
+
+    pub const fn decoding_a_first_return(mut self) -> Self {
+        self.first_return = FirstReturn::Decoded;
+        self
     }
 
     fn start(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> Option<usize> {
@@ -108,7 +124,7 @@ impl<I: Inflater> FirstAttempt<I> {
             }
             return Some(0);
         };
-        if first != b'\r' {
+        if first != b'\r' || self.first_return == FirstReturn::Decoded {
             self.phase = Phase::Decoding(Attempt::First);
             return None;
         }
@@ -240,6 +256,10 @@ impl<I: Inflater> Decoder for FirstAttempt<I> {
         self.cut_short_by_damage
     }
 
+    fn ends(&self) -> EndOfTheData {
+        self.ends
+    }
+
     fn decoded_from(&self) -> u64 {
         self.second_attempt_from.unwrap_or(0)
     }
@@ -284,7 +304,8 @@ impl<I: Inflater> FirstAttempt<I> {
                     if let Some(consumed) = self.start(input, last, output) {
                         return Ok(consumed);
                     }
-                    if input.first() == Some(&b'\r') {
+                    if input.first() == Some(&b'\r') && self.first_return == FirstReturn::PassedOver
+                    {
                         at = 1;
                     }
                 }
@@ -326,11 +347,16 @@ impl<I: Inflater> FirstAttempt<I> {
                     match inflation {
                         Inflation::Ended => self.ended(attempt, Ending::Whole),
                         Inflation::Broken => self.ended(attempt, Ending::Broken),
+                        Inflation::AtAnUnknownCode => {
+                            self.ends = EndOfTheData::BeforeDataLeftUndecoded;
+                            self.ended(attempt, Ending::Broken);
+                        }
                         Inflation::Damaged => self.ended(attempt, Ending::Damaged),
                         Inflation::WorkSpent => return Err(InputError::WorkSpent),
                         Inflation::Producing => {}
                         Inflation::WantsInput => {
                             if last {
+                                self.ends = EndOfTheData::WhereTheInputEnds;
                                 let cut_short = self.inflater.ran_out_inside_its_data();
                                 self.finish(StageOutcome::Decoded, cut_short);
                                 return Ok(input.len());

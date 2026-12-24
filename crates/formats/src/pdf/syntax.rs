@@ -7,12 +7,13 @@ mod rationed_text;
 mod stream_dictionary;
 
 pub use listed_objects::{
-    ListedAt, RowsOfAStream, each_row_of_a_table, rows_laid_out_by, value_of_the_object_at,
+    ListedAt, RowsOfAStream, each_row_of_a_table, files_attached_in_the_trailers, rows_laid_out_by,
+    value_of_the_object_at,
 };
 pub use object_heads::{Head, ObjectHeads};
 pub use object_reader::{
-    EndsWhere, Neighbours, NumberedObjects, ObjectRead, ObjectReader, StreamRead, WereAllFound,
-    WhatFollows,
+    CountHeld, EndsWhere, Neighbours, NumberedObjects, ObjectRead, ObjectReader, StreamRead,
+    WereAllFound, WhatFollows,
 };
 pub use rationed_text::{Ration, RationedText};
 pub use stream_dictionary::{

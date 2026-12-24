@@ -8,7 +8,7 @@ use crate::object::Object;
 use crate::pdf::ciphers::{Deciphering, Decryption};
 use crate::pdf::extraction::Extraction;
 use crate::pdf::filter_chain::{ChainVerdict, Content, StreamWindow, decoded_beyond_the_reference};
-use crate::pdf::filters::Decoding;
+use crate::pdf::filters::{Decoding, EndOfTheData};
 use crate::pdf::object_members::Surroundings;
 use crate::pdf::objects::{Filter, Mark, PdfObject};
 use crate::pdf::objects_by_the_format::{Candidate, ObjectsByTheFormat, RememberedReadings};
@@ -27,6 +27,7 @@ pub struct ReadByTheReference {
     pub length: u64,
     pub refused_by_a_filter: bool,
     pub damaged: bool,
+    pub ends: EndOfTheData,
     pub decoded_whole: bool,
 }
 
@@ -38,6 +39,7 @@ impl ReadByTheReference {
             length: 0,
             refused_by_a_filter: false,
             damaged: false,
+            ends: EndOfTheData::Marked,
             decoded_whole: false,
         }
     }
@@ -53,7 +55,9 @@ impl ReadByTheReference {
             length: window.length.saturating_sub(from),
             refused_by_a_filter: verdict.refused_by.is_some(),
             damaged,
+            ends: verdict.ends,
             decoded_whole: matches!(verdict.scanned, Content::Decoded { .. })
+                && verdict.ends != EndOfTheData::BeforeDataLeftUndecoded
                 && verdict.refused_by.is_none()
                 && !damaged,
         }
@@ -413,6 +417,9 @@ impl<'o> Extraction<'_, 'o> {
                 context.reached_silently(Limit::DamagedStructure);
             }
         } else {
+            if data_may_be_left(verdict.ends, read) {
+                context.reached_silently(Limit::DamagedStructure);
+            }
             alternatives.one_was_decoded_whole |=
                 verdict.refused_by.is_none() && is_checked_as_it_decodes(&decoding);
         }
@@ -561,6 +568,14 @@ fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) ->
         || object.marks.has(Mark::Contents)
 }
 
+fn data_may_be_left(ends: EndOfTheData, read: &StreamRead) -> bool {
+    match ends {
+        EndOfTheData::Marked => false,
+        EndOfTheData::WhereTheInputEnds => read.ends_where != EndsWhere::ItsLengthSays,
+        EndOfTheData::BeforeDataLeftUndecoded => true,
+    }
+}
+
 fn agree(reference: &ReadByTheReference, object: &PdfObject, read: &StreamRead) -> bool {
     let filters = &read.dictionary.filters;
     let decoded_whole = !reference.refused_by_a_filter && !reference.damaged;
@@ -587,7 +602,11 @@ fn agree(reference: &ReadByTheReference, object: &PdfObject, read: &StreamRead) 
         || decoded_whole
             && skips_a_line_end
             && (1..=LINE_END_BYTES).contains(&read.start.saturating_sub(reference.start));
-    the_same_start && the_same_filters && the_same_length && (decoded_whole || !decoders_differ)
+    !data_may_be_left(reference.ends, read)
+        && the_same_start
+        && the_same_filters
+        && the_same_length
+        && (decoded_whole || !decoders_differ)
 }
 
 fn holds_all_but_a_line_end_of(

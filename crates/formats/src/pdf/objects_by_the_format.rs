@@ -11,8 +11,8 @@ use crate::pdf::objects::{Home, ObjectTable, PdfObject};
 use crate::pdf::reading_by_the_format::ReadByTheReference;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    Neighbours, NumberedObjects, ObjectHeads, ObjectRead, ObjectReader, Ration, RationedText,
-    WereAllFound, WhatFollows, attached_files, count_held_at, objects_referred_to,
+    CountHeld, Neighbours, NumberedObjects, ObjectHeads, ObjectRead, ObjectReader, Ration,
+    RationedText, WereAllFound, WhatFollows, attached_files, count_held_at, objects_referred_to,
 };
 
 #[derive(Clone, Copy)]
@@ -215,7 +215,7 @@ impl<'o> ObjectsByTheFormat<'o> {
             text: &text,
             searched: &searched,
             surroundings,
-            members: RefCell::new((&mut *members, &mut *attached)),
+            members: RefCell::new(&mut *members),
             failure: RefCell::new(Ok(())),
         };
         let read = reader.read(
@@ -256,7 +256,8 @@ impl<'o> ObjectsByTheFormat<'o> {
             heads: &self.heads,
         };
         self.members
-            .are_all_sought(&searched, surroundings, &mut self.attached)?;
+            .attached_files_are_sought(&searched, surroundings, &mut self.attached)?;
+        self.a_stream_was_left_out |= self.members.an_attached_file_may_be_unknown();
         loop {
             if let Some(attached) = self.attached_objects.pop() {
                 return Ok(Some(candidate_at(
@@ -291,6 +292,7 @@ impl<'o> ObjectsByTheFormat<'o> {
             header: *header,
             heads,
         };
+        members.are_all_sought(&searched, surroundings)?;
         let numbered = heads.numbered(number);
         self.a_stream_was_left_out |= numbered.is_err();
         let numbered = numbered
@@ -348,7 +350,7 @@ struct Claimants<'c, 'o> {
     text: &'c RationedText<'c, DocumentBytes<'o>>,
     searched: &'c DocumentSearched<'c, 'o>,
     surroundings: &'c Surroundings<'c>,
-    members: RefCell<(&'c mut ObjectMembers<'o>, &'c mut NumbersMet)>,
+    members: RefCell<&'c mut ObjectMembers<'o>>,
     failure: RefCell<Result<(), ModuleError>>,
 }
 
@@ -362,9 +364,11 @@ impl Claimants<'_, '_> {
     }
 
     fn members_are_sought(&self) -> bool {
-        let mut held = self.members.borrow_mut();
-        let (members, attached) = &mut *held;
-        self.had_no_failure(members.are_all_sought(self.searched, self.surroundings, attached))
+        let sought = self
+            .members
+            .borrow_mut()
+            .are_all_sought(self.searched, self.surroundings);
+        self.had_no_failure(sought)
     }
 }
 
@@ -380,7 +384,7 @@ impl NumberedObjects for Claimants<'_, '_> {
         if !self.members_are_sought() {
             return WereAllFound::No;
         }
-        let members = &mut *self.members.borrow_mut().0;
+        let members = &mut **self.members.borrow_mut();
         for listed in members.listed_as(number) {
             self.text.count_an_object_read();
             read(self.text, listed.start);
@@ -393,21 +397,27 @@ impl NumberedObjects for Claimants<'_, '_> {
         }
     }
 
-    fn each_count(&self, number: u32, take: &mut dyn FnMut(u64)) {
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) -> WereAllFound {
         for head in self.searched.heads.numbered(number).into_iter().flatten() {
             self.text.count_an_object_read();
             if let Some(count) = count_held_at(self.text, head.start) {
                 take(count);
             }
         }
-        if self.members_are_sought() {
-            let members = &self.members.borrow().0;
-            members.each_count(number, take);
-            for listed in members.listed_as(number) {
-                if let Some(count) = count_held_at(self.text, listed.start) {
-                    take(count);
-                }
+        if !self.members_are_sought() {
+            return WereAllFound::No;
+        }
+        let members = self.members.borrow();
+        members.each_count(number, take);
+        for listed in members.listed_as(number) {
+            if let Some(count) = count_held_at(self.text, listed.start) {
+                take(count);
             }
+        }
+        if members.one_is_unknown() || self.text.refused() {
+            WereAllFound::No
+        } else {
+            WereAllFound::Yes
         }
     }
 }

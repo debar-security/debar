@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::pdf::filters::{Decoder, StageOutcome, step_full};
+use crate::pdf::filters::{Decoder, EndOfTheData, StageOutcome, step_full};
 
 const FIRST_DIGIT: u8 = b'!';
 const LAST_DIGIT: u8 = b'u';
@@ -13,6 +13,8 @@ pub struct Ascii85 {
     sum: u64,
     digits: u32,
     is_white_space: fn(u8) -> bool,
+    ends_with_its_input: bool,
+    ends: EndOfTheData,
     finished: Option<StageOutcome>,
 }
 
@@ -22,8 +24,15 @@ impl Ascii85 {
             sum: 0,
             digits: 0,
             is_white_space,
+            ends_with_its_input: false,
+            ends: EndOfTheData::Marked,
             finished: None,
         }
+    }
+
+    pub const fn ending_with_its_input(mut self) -> Self {
+        self.ends_with_its_input = true;
+        self
     }
 
     fn digit(&mut self, byte: u8, output: &mut Vec<u8>) {
@@ -99,7 +108,12 @@ impl Ascii85 {
                 }
             }
         }
-        if last {
+        if last && self.ends_with_its_input {
+            self.end_of_data(output);
+        } else if last {
+            if self.digits > 0 {
+                self.ends = EndOfTheData::BeforeDataLeftUndecoded;
+            }
             self.finished = Some(StageOutcome::Decoded);
         }
         at
@@ -118,5 +132,9 @@ impl Decoder for Ascii85 {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        self.ends
     }
 }

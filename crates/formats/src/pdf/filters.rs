@@ -45,11 +45,19 @@ pub enum StageOutcome {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EndOfTheData {
+    Marked,
+    WhereTheInputEnds,
+    BeforeDataLeftUndecoded,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageReport {
     pub outcome: StageOutcome,
     pub produced: u64,
     pub needed_beyond_the_limit: Option<u64>,
     pub cut_short_by_damage: bool,
+    pub ends: EndOfTheData,
     pub decoded_from: u64,
 }
 
@@ -59,6 +67,7 @@ impl StageReport {
         produced: 0,
         needed_beyond_the_limit: None,
         cut_short_by_damage: false,
+        ends: EndOfTheData::Marked,
         decoded_from: 0,
     };
 }
@@ -79,6 +88,10 @@ pub trait Decoder {
 
     fn cut_short_by_damage(&self) -> bool {
         false
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        EndOfTheData::Marked
     }
 
     fn decoded_from(&self) -> u64 {
@@ -355,6 +368,7 @@ impl FilterStage<'_> {
             produced: self.produced,
             needed_beyond_the_limit: self.decoder.needed_beyond_the_limit(),
             cut_short_by_damage: self.decoder.cut_short_by_damage(),
+            ends: self.decoder.ends(),
             decoded_from: self.decoder.decoded_from(),
         });
         self.pending.clear();
@@ -502,7 +516,12 @@ fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn 
             return Box::new(ascii_hex::AsciiHexOfTheFormat::new());
         }
         Decoding::AsTheFormatDefines(Filter::Ascii85) => {
-            return Box::new(ascii85::Ascii85::passing_over(is_structure_space));
+            return Box::new(
+                ascii85::Ascii85::passing_over(is_structure_space).ending_with_its_input(),
+            );
+        }
+        Decoding::AsTheFormatDefines(Filter::Lzw) => {
+            return Box::new(lzw::lzw_of_the_format(limit));
         }
         Decoding::Prediction(prediction) => {
             return Box::new(predictor::Predictor::undoing(prediction, work));
@@ -554,7 +573,9 @@ mod tests {
     use std::cell::Cell;
     use std::rc::Rc;
 
-    use super::{Decoding, Pipeline, Resume, SourceFactory, StageOutcome, StageReport};
+    use super::{
+        Decoding, EndOfTheData, Pipeline, Resume, SourceFactory, StageOutcome, StageReport,
+    };
     use crate::decoder_history::DecoderMemory;
     use crate::pdf::filter_chain::verdict;
 
@@ -740,6 +761,7 @@ mod tests {
                 produced: u64::try_from(layers[layer].len()).unwrap(),
                 needed_beyond_the_limit: None,
                 cut_short_by_damage: false,
+                ends: EndOfTheData::Marked,
                 decoded_from: u64::try_from(second_line_of(layer)).unwrap(),
             })
             .collect();

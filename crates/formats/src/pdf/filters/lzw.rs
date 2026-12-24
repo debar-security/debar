@@ -11,7 +11,13 @@ const LONGEST_CODE: u32 = 12;
 pub type Lzw = FirstAttempt<LzwInflater>;
 
 pub fn lzw(limit: Option<u64>) -> Lzw {
-    FirstAttempt::new(LzwInflater::new(), LoneReturn::LeftUntouched, limit)
+    let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::AtAnUnknownCode);
+    FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit)
+}
+
+pub fn lzw_of_the_format(limit: Option<u64>) -> Lzw {
+    let inflater = LzwInflater::ending_at_an_unknown_code_with(Inflation::Damaged);
+    FirstAttempt::new(inflater, LoneReturn::LeftUntouched, limit).decoding_a_first_return()
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -39,10 +45,11 @@ pub struct LzwInflater {
     bits_held: u32,
     step: Step,
     string: Vec<u8>,
+    at_an_unknown_code: Inflation,
 }
 
 impl LzwInflater {
-    fn new() -> Self {
+    fn ending_at_an_unknown_code_with(at_an_unknown_code: Inflation) -> Self {
         let mut inflater = Self {
             table: vec![Entry::default(); usize::from(TABLE_ENTRIES)],
             free: FIRST_FREE,
@@ -53,6 +60,7 @@ impl LzwInflater {
             bits_held: 0,
             step: Step::Clearing,
             string: Vec::new(),
+            at_an_unknown_code,
         };
         inflater.restart();
         inflater
@@ -100,7 +108,7 @@ impl LzwInflater {
         Some(if code == END_OF_INFORMATION {
             Inflation::Ended
         } else {
-            Inflation::Broken
+            self.at_an_unknown_code
         })
     }
 
@@ -114,7 +122,7 @@ impl LzwInflater {
         }
         if code >= self.free {
             self.step = Step::Stopped;
-            return Some(Inflation::Broken);
+            return Some(self.at_an_unknown_code);
         }
         self.write_string(code, output);
         None

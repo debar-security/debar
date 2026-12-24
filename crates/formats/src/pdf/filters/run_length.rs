@@ -3,7 +3,8 @@ use debar_platform::input::InputError;
 
 use std::cmp::Ordering;
 
-use crate::pdf::filters::{Capacity, Decoder, StageOutcome, step_full};
+use crate::pdf::filters::{Capacity, Decoder, EndOfTheData, StageOutcome, step_full};
+use crate::pdf::tokens::is_structure_space;
 
 const END_OF_DATA: u8 = 128;
 const REPEATS_FROM: u16 = 257;
@@ -12,6 +13,7 @@ pub struct RunLength {
     produced: u64,
     runs_uncharged: usize,
     capacity: Capacity,
+    ends: EndOfTheData,
     finished: Option<StageOutcome>,
     work: WorkMeter,
 }
@@ -22,6 +24,7 @@ impl RunLength {
             produced: 0,
             runs_uncharged: 0,
             capacity: Capacity::new(limit),
+            ends: EndOfTheData::WhereTheInputEnds,
             finished: None,
             work: work.clone(),
         }
@@ -31,10 +34,24 @@ impl RunLength {
         self.finished = Some(StageOutcome::Failed);
         input.len()
     }
+
+    fn after_the_mark(&mut self, input: &[u8], from: usize, last: bool) -> usize {
+        let rest = input.get(from..).unwrap_or_default();
+        if !rest.iter().copied().all(is_structure_space) {
+            self.ends = EndOfTheData::BeforeDataLeftUndecoded;
+        }
+        if last || self.ends == EndOfTheData::BeforeDataLeftUndecoded {
+            self.finished = Some(StageOutcome::Decoded);
+        }
+        input.len()
+    }
 }
 
 impl RunLength {
     fn decoded_within(&mut self, input: &[u8], last: bool, output: &mut Vec<u8>) -> usize {
+        if self.ends != EndOfTheData::WhereTheInputEnds {
+            return self.after_the_mark(input, 0, last);
+        }
         let mut at = 0usize;
         loop {
             if step_full(output) {
@@ -88,8 +105,8 @@ impl RunLength {
                     at = body.saturating_add(1);
                 }
                 Ordering::Equal => {
-                    self.finished = Some(StageOutcome::Decoded);
-                    return input.len();
+                    self.ends = EndOfTheData::Marked;
+                    return self.after_the_mark(input, body, last);
                 }
             }
         }
@@ -113,6 +130,10 @@ impl Decoder for RunLength {
 
     fn finished(&self) -> Option<StageOutcome> {
         self.finished
+    }
+
+    fn ends(&self) -> EndOfTheData {
+        self.ends
     }
 
     fn needed_beyond_the_limit(&self) -> Option<u64> {

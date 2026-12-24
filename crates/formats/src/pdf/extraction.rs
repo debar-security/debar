@@ -11,6 +11,7 @@ use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::{
     ChainVerdict, Content, Keeping, Measured, StreamWindow, deciphered_length, measure,
 };
+use crate::pdf::filters::EndOfTheData;
 use crate::pdf::javascript::{ScriptStrings, ScriptsWriter};
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_streams::{
@@ -589,6 +590,7 @@ fn refused_deciphering() -> Measured {
             scanned: Content::Raw,
             object_stream: None,
             needed_beyond_the_limit: None,
+            ends: EndOfTheData::Marked,
             first_filter_damaged: None,
             decoded_from: 0,
             refused_by: None,

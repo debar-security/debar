@@ -11,14 +11,19 @@ pub const STREAM: &[u8] = b"stream";
 const END_OF_A_STREAM: &[u8] = b"endstream";
 const END_OF_AN_OBJECT: &[u8] = b"endobj";
 const LINE_END_BYTES: u64 = 2;
-const WHITE_SPACE_BEFORE_AN_END: u64 = 32;
 const END_OF_HEXADECIMAL_DATA: &[u8] = b">";
 const END_OF_BASE_85_DATA: &[u8] = b"~>";
 
 pub trait NumberedObjects {
     fn each_value(&self, number: u32, read: &mut dyn FnMut(&dyn Searchable, u64)) -> WereAllFound;
 
-    fn each_count(&self, number: u32, take: &mut dyn FnMut(u64));
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) -> WereAllFound;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CountHeld {
+    Here(u64),
+    ByAnotherObject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +158,7 @@ impl ObjectReader {
         let lengths = entries.lengths(neighbours.numbered);
         let mut every_reading_is_told_apart = lengths.are_all_told_apart;
         let stated = stated_bounds(text, first_byte, &lengths.stated);
+        every_reading_is_told_apart &= !stated.is_empty() || lengths.are_all_found;
         let mut readings = Vec::new();
         for dictionary in &dictionaries {
             let found;
@@ -245,30 +251,34 @@ fn stated_bounds<T: Searchable + ?Sized>(
     first_byte: u64,
     lengths: &[u64],
 ) -> Vec<Bounds> {
-    let after_a_second_line_end =
-        (text.byte(first_byte) == Some(b'\n')).then(|| first_byte.saturating_add(1));
-    let starts = || {
-        [Some(first_byte), after_a_second_line_end]
+    let after_white_space = after_the_white_space_at(text, first_byte);
+    let after_one_byte = first_byte.saturating_add(1).min(after_white_space);
+    let mut longest_confirmed = None;
+    let mut confirmed = Vec::new();
+    for length in lengths {
+        let start = [first_byte, after_one_byte, after_white_space]
             .into_iter()
-            .flatten()
-    };
-    lengths
-        .iter()
-        .filter_map(|length| {
-            let (_, start) = starts()
-                .filter_map(|start| {
-                    let stated_end = start.saturating_add(*length);
-                    let white_space = white_space_before_the_end_of_a_stream(text, stated_end)?;
-                    Some((white_space > LINE_END_BYTES, start))
-                })
-                .min()?;
-            Some(Bounds {
+            .filter_map(|start| {
+                let stated_end = start.saturating_add(*length);
+                let white_space = white_space_before_the_end_of_a_stream(text, stated_end)?;
+                Some((white_space > LINE_END_BYTES, start))
+            })
+            .min();
+        if let Some((_, start)) = start {
+            longest_confirmed = longest_confirmed.max(Some(*length));
+            confirmed.push(Bounds {
                 start,
                 length: *length,
                 ends_where: EndsWhere::ItsLengthSays,
-            })
-        })
-        .collect()
+            });
+        }
+    }
+    if lengths.iter().copied().max() > longest_confirmed {
+        for bounds in &mut confirmed {
+            bounds.ends_where = EndsWhere::ItsEndIsFound;
+        }
+    }
+    confirmed
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -289,18 +299,22 @@ fn after_the_line_of_the_keyword<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T
     }
 }
 
+fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) -> u64 {
+    let mut at = start;
+    while text.byte(at).is_some_and(is_structure_space) {
+        at = at.saturating_add(1);
+    }
+    at
+}
+
 fn white_space_before_the_end_of_a_stream<T: Searchable + ?Sized>(
     text: &T,
     end: u64,
 ) -> Option<u64> {
-    let white_space = (0..=WHITE_SPACE_BEFORE_AN_END).find(|bytes| {
-        !text
-            .byte(end.saturating_add(*bytes))
-            .is_some_and(is_structure_space)
-    })?;
-    let at = end.saturating_add(white_space);
+    let at = after_the_white_space_at(text, end);
     let after = at.saturating_add(Searchable::length(END_OF_A_STREAM));
-    text.find(END_OF_A_STREAM, at, after).map(|_| white_space)
+    text.find(END_OF_A_STREAM, at, after)
+        .map(|_| at.saturating_sub(end))
 }
 
 fn without_its_line_end<T: Searchable + ?Sized>(text: &T, start: u64, end: u64) -> u64 {
@@ -334,7 +348,9 @@ mod tests {
             WereAllFound::Yes
         }
 
-        fn each_count(&self, _: u32, _: &mut dyn FnMut(u64)) {}
+        fn each_count(&self, _: u32, _: &mut dyn FnMut(CountHeld)) -> WereAllFound {
+            WereAllFound::Yes
+        }
     }
 
     fn read_with<T: Searchable + ?Sized>(

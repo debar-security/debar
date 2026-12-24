@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::BTreeSet;
 
 use crate::charged_list::ChargedList;
@@ -13,10 +14,11 @@ use crate::pdf::objects::object_id;
 use crate::pdf::reading_by_the_format::{decoding_of, window_deciphered};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader, Ration,
-    RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, attached_files,
-    count_held_at, each_member_listed, each_row_of_a_table, lowest_bits_of,
-    may_hold_members_or_rows, may_name_an_attached_file, rows_laid_out_by, value_of_the_object_at,
+    CountHeld, Head, ListedAt, MemberAt, Neighbours, NumberedObjects, ObjectHeads, ObjectReader,
+    Ration, RationedText, RowsOfAStream, StreamRead, WereAllFound, WhatFollows, attached_files,
+    count_held_at, each_member_listed, each_row_of_a_table, files_attached_in_the_trailers,
+    lowest_bits_of, may_hold_members_or_rows, may_name_an_attached_file, rows_laid_out_by,
+    value_of_the_object_at,
 };
 
 const BYTES_HELD_FOR_A_NUMBER: u64 = 128;
@@ -69,9 +71,21 @@ impl NumbersMet {
 #[derive(Clone, Copy)]
 struct Member {
     number: u32,
-    holder: usize,
-    at: u64,
-    count: Option<u64>,
+    holder: u32,
+    at: u32,
+}
+
+#[derive(Clone, Copy)]
+struct CountOfAMember {
+    number: u32,
+    count: CountHeld,
+}
+
+#[derive(Default)]
+struct Sought {
+    holders: bool,
+    attached_files: bool,
+    members: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -95,12 +109,15 @@ struct Holder<'o> {
 pub struct ObjectMembers<'o> {
     holders: Vec<Holder<'o>>,
     members: ChargedList<Member>,
+    counts: ChargedList<CountOfAMember>,
+    given_by_heads: NumbersMet,
     listed: ChargedList<ListedObject>,
     room: GrowingRoom,
     sought_from: u64,
     is_sought_in_order: bool,
-    is_complete: bool,
+    sought: Sought,
     one_is_unknown: bool,
+    an_attached_file_may_be_unknown: bool,
     last_read: Option<(usize, DocumentBytes<'o>)>,
     failure: Option<ModuleError>,
 }
@@ -108,10 +125,12 @@ pub struct ObjectMembers<'o> {
 struct HeadsAlone<'h, 'o> {
     text: &'h RationedText<'h, DocumentBytes<'o>>,
     heads: &'h ObjectHeads,
+    asked_for: &'h RefCell<Vec<u32>>,
 }
 
 impl NumberedObjects for HeadsAlone<'_, '_> {
     fn each_value(&self, number: u32, read: &mut dyn FnMut(&dyn Searchable, u64)) -> WereAllFound {
+        self.is_asked_for(number);
         let Ok(heads) = self.heads.numbered(number) else {
             return WereAllFound::No;
         };
@@ -125,11 +144,22 @@ impl NumberedObjects for HeadsAlone<'_, '_> {
         }
     }
 
-    fn each_count(&self, number: u32, take: &mut dyn FnMut(u64)) {
+    fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) -> WereAllFound {
+        self.is_asked_for(number);
         for head in self.heads.numbered(number).into_iter().flatten() {
             if let Some(count) = count_held_at(self.text, head.start) {
                 take(count);
             }
+        }
+        WereAllFound::Yes
+    }
+}
+
+impl HeadsAlone<'_, '_> {
+    fn is_asked_for(&self, number: u32) {
+        let mut asked_for = self.asked_for.borrow_mut();
+        if !asked_for.contains(&number) {
+            asked_for.push(number);
         }
     }
 }
@@ -146,12 +176,15 @@ impl<'o> ObjectMembers<'o> {
         Self {
             holders: Vec::new(),
             members: ChargedList::within(memory),
+            counts: ChargedList::within(memory),
+            given_by_heads: NumbersMet::within(memory),
             listed: ChargedList::within(memory),
             room: memory.growing_room(),
             sought_from: 0,
             is_sought_in_order: true,
-            is_complete: false,
+            sought: Sought::default(),
             one_is_unknown: false,
+            an_attached_file_may_be_unknown: false,
             last_read: None,
             failure: None,
         }
@@ -163,6 +196,10 @@ impl<'o> ObjectMembers<'o> {
 
     pub const fn one_is_unknown(&self) -> bool {
         self.one_is_unknown
+    }
+
+    pub const fn an_attached_file_may_be_unknown(&self) -> bool {
+        self.an_attached_file_may_be_unknown
     }
 
     pub const fn a_head_is_passed_over(&mut self) {
@@ -177,7 +214,7 @@ impl<'o> ObjectMembers<'o> {
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
     ) {
-        if self.is_complete || !self.is_sought_in_order || start < self.sought_from {
+        if self.sought.holders || !self.is_sought_in_order || start < self.sought_from {
             return;
         }
         self.sought_from = start.saturating_add(1);
@@ -196,7 +233,7 @@ impl<'o> ObjectMembers<'o> {
     ) {
         for read in readings {
             let dictionary = &read.dictionary;
-            if !dictionary.gives_the_first_member && !dictionary.lays_out_rows {
+            if !holds_members_or_rows(read) {
                 continue;
             }
             self.one_is_unknown |= dictionary.unsettled.is_some();
@@ -208,7 +245,10 @@ impl<'o> ObjectMembers<'o> {
                     (window, Holding::Members { first_at })
                 })
             } else {
-                rows_laid_out_by(searched.document, start).map(|rows| (window, Holding::Rows(rows)))
+                {
+                    let text = RationedText::new(searched.document, searched.ration);
+                    rows_laid_out_by(&text, start).map(|rows| (window, Holding::Rows(rows)))
+                }
             };
             if let Some((window, holding)) = held
                 && self.room.grown_by(BYTES_HELD_FOR_A_HOLDER)
@@ -224,21 +264,35 @@ impl<'o> ObjectMembers<'o> {
         }
     }
 
-    pub fn are_all_sought(
+    pub fn attached_files_are_sought(
         &mut self,
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
         attached: &mut NumbersMet,
     ) -> Result<(), ModuleError> {
-        if self.is_complete {
+        if std::mem::replace(&mut self.sought.attached_files, true) {
             return Ok(());
         }
-        self.is_complete = true;
-        if may_hold_members_or_rows(searched.document) {
-            self.seek_in_the_heads_left(searched, surroundings);
-        }
+        self.holders_are_sought(searched, surroundings);
+        let text = RationedText::new(searched.document, searched.ration);
+        files_attached_in_the_trailers(&text, &mut |number| attached.meet(number));
         for holder in 0..self.holders.len() {
-            self.read_what_is_held_by(holder, searched, surroundings, attached)?;
+            self.files_attached_are_read_in(holder, searched, surroundings, attached)?;
+        }
+        Ok(())
+    }
+
+    pub fn are_all_sought(
+        &mut self,
+        searched: &DocumentSearched<'_, 'o>,
+        surroundings: &Surroundings<'_>,
+    ) -> Result<(), ModuleError> {
+        if std::mem::replace(&mut self.sought.members, true) {
+            return Ok(());
+        }
+        self.holders_are_sought(searched, surroundings);
+        for holder in 0..self.holders.len() {
+            self.members_are_read_in(holder, searched, surroundings)?;
         }
         let text = RationedText::new(searched.document, searched.ration);
         let had_room = each_row_of_a_table(&text, &mut |row| {
@@ -246,8 +300,25 @@ impl<'o> ObjectMembers<'o> {
         });
         self.one_is_unknown |= !had_room;
         self.members.sort_by_key(|member| member.number);
+        self.counts.sort_by_key(|member| member.number);
         self.listed.sort_by_key(|listed| listed.number);
+        self.one_is_unknown |= self.given_by_heads.one_was_refused();
+        while let Some(number) = self.given_by_heads.next_to_be_followed() {
+            self.one_is_unknown |=
+                !self.numbered(number).is_empty() || self.listed_as(number).next().is_some();
+        }
         Ok(())
+    }
+
+    fn holders_are_sought(
+        &mut self,
+        searched: &DocumentSearched<'_, 'o>,
+        surroundings: &Surroundings<'_>,
+    ) {
+        let were_sought = std::mem::replace(&mut self.sought.holders, true);
+        if !were_sought && may_hold_members_or_rows(searched.document) {
+            self.seek_in_the_heads_left(searched, surroundings);
+        }
     }
 
     fn seek_in_the_heads_left(
@@ -256,9 +327,11 @@ impl<'o> ObjectMembers<'o> {
         surroundings: &Surroundings<'_>,
     ) {
         let text = RationedText::new(searched.document, searched.ration);
+        let asked_for = RefCell::new(Vec::new());
         let numbered = HeadsAlone {
             text: &text,
             heads: searched.heads,
+            asked_for: &asked_for,
         };
         let mut reader = ObjectReader::default();
         let heads = searched.heads.heads();
@@ -279,18 +352,66 @@ impl<'o> ObjectMembers<'o> {
                     numbered: &numbered,
                 },
             );
+            let asked_for = asked_for.take();
             if let WhatFollows::AStreamReadByEachClaimant(readings) = &read.follows {
+                if readings.iter().any(holds_members_or_rows) {
+                    for number in asked_for {
+                        self.given_by_heads.meet(number);
+                    }
+                }
                 self.held_by_each(id_of(head), head.start, readings, searched, surroundings);
             }
         }
     }
 
-    fn read_what_is_held_by(
+    fn files_attached_are_read_in(
         &mut self,
         holder: usize,
         searched: &DocumentSearched<'_, 'o>,
         surroundings: &Surroundings<'_>,
         attached: &mut NumbersMet,
+    ) -> Result<(), ModuleError> {
+        if !matches!(
+            self.holders.get(holder),
+            Some(Holder {
+                holding: Holding::Members { .. },
+                ..
+            })
+        ) {
+            return Ok(());
+        }
+        self.is_read(holder, searched, surroundings);
+        let (
+            Some(Holder {
+                holding: Holding::Members { first_at },
+                ..
+            }),
+            Some((_, text)),
+        ) = (self.holders.get(holder), &self.last_read)
+        else {
+            return Ok(());
+        };
+        searched.ration.grown_by_a_text_of(Searchable::length(text));
+        if may_name_an_attached_file(text) {
+            let rationed = RationedText::new(text, searched.ration);
+            let were_all_read = !first_at.is_empty()
+                && first_at.iter().all(|first| {
+                    each_member_listed(&rationed, *first, &mut |MemberAt { at, .. }| {
+                        rationed.count_an_object_read();
+                        attached_files(&rationed, at, &mut |number| attached.meet(number));
+                        !rationed.refused()
+                    })
+                });
+            self.an_attached_file_may_be_unknown |= !were_all_read;
+        }
+        Ok(text.take_failure()?)
+    }
+
+    fn members_are_read_in(
+        &mut self,
+        holder: usize,
+        searched: &DocumentSearched<'_, 'o>,
+        surroundings: &Surroundings<'_>,
     ) -> Result<(), ModuleError> {
         self.is_read(holder, searched, surroundings);
         let (Some(held), Some((_, text))) = (self.holders.get(holder), &self.last_read) else {
@@ -300,30 +421,31 @@ impl<'o> ObjectMembers<'o> {
         searched.ration.grown_by_a_text_of(Searchable::length(text));
         let had_room = match &held.holding {
             Holding::Members { first_at } => {
-                self.one_is_unknown |= first_at.is_empty();
-                let names_files = may_name_an_attached_file(text);
                 let text = RationedText::new(text, searched.ration);
-                first_at.iter().all(|first| {
-                    each_member_listed(&text, *first, &mut |MemberAt { number, at }| {
-                        text.count_an_object_read();
-                        if names_files {
-                            attached_files(&text, at, &mut |number| attached.meet(number));
-                        }
-                        let count = count_held_at(&text, at);
-                        !text.refused()
-                            && self.members.pushed(Member {
-                                number,
-                                holder,
-                                at,
-                                count,
-                            })
+                !first_at.is_empty()
+                    && first_at.iter().all(|first| {
+                        each_member_listed(&text, *first, &mut |MemberAt { number, at }| {
+                            text.count_an_object_read();
+                            let count = count_held_at(&text, at);
+                            let (Ok(holder), Ok(at)) = (u32::try_from(holder), u32::try_from(at))
+                            else {
+                                return false;
+                            };
+                            !text.refused()
+                                && self.members.pushed(Member { number, holder, at })
+                                && count.is_none_or(|count| {
+                                    self.counts.pushed(CountOfAMember { number, count })
+                                })
+                        })
                     })
+            }
+            Holding::Rows(rows) => {
+                let document = RationedText::new(searched.document, searched.ration);
+                rows.each(&document, text, &mut |row| {
+                    searched.ration.covers(BYTES_COUNTED_FOR_A_ROW)
+                        && object_listed_by(row, searched, &mut self.listed)
                 })
             }
-            Holding::Rows(rows) => rows.each(text, &mut |row| {
-                searched.ration.covers(BYTES_COUNTED_FOR_A_ROW)
-                    && object_listed_by(row, searched, &mut self.listed)
-            }),
         };
         self.one_is_unknown |= !had_room;
         Ok(text.take_failure()?)
@@ -384,14 +506,18 @@ impl<'o> ObjectMembers<'o> {
             let Some(member) = self.members.as_slice().get(index).copied() else {
                 continue;
             };
-            self.is_read(member.holder, searched, surroundings);
+            let Ok(holder) = usize::try_from(member.holder) else {
+                self.one_is_unknown = true;
+                continue;
+            };
+            self.is_read(holder, searched, surroundings);
             let Some((_, text)) = &self.last_read else {
                 self.one_is_unknown = true;
                 continue;
             };
             let rationed = RationedText::new(text, searched.ration);
             rationed.count_an_object_read();
-            read(&rationed, member.at);
+            read(&rationed, u64::from(member.at));
             text.take_failure()?;
         }
         Ok(())
@@ -406,16 +532,21 @@ impl<'o> ObjectMembers<'o> {
             .take_while(move |listed| listed.number == number)
     }
 
-    pub fn each_count(&self, number: u32, take: &mut dyn FnMut(u64)) {
-        let members = self.members.as_slice().get(self.numbered(number));
-        for count in members
+    pub fn each_count(&self, number: u32, take: &mut dyn FnMut(CountHeld)) {
+        let counts = self.counts.as_slice();
+        for member in counts
+            .get(counts.partition_point(|member| member.number < number)..)
             .unwrap_or_default()
             .iter()
-            .filter_map(|member| member.count)
+            .take_while(|member| member.number == number)
         {
-            take(count);
+            take(member.count);
         }
     }
+}
+
+fn holds_members_or_rows(read: &StreamRead) -> bool {
+    read.dictionary.gives_the_first_member || read.dictionary.lays_out_rows
 }
 
 fn object_listed_by(
