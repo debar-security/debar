@@ -8,7 +8,7 @@ use crate::hfs_plus::bytes_of_a_tree::{BytesOfARecord, key_and_body};
 use crate::hfs_plus::compression_header::ATTRIBUTE_NAME;
 use crate::hfs_plus::forks::{Forks, KindOfFork};
 use crate::hfs_plus::own_files::THE_ATTRIBUTES_FILE;
-use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
+use crate::hfs_plus::tree::{Leaves, Tree, WasRead};
 use crate::hfs_plus::volume::{Fork, Volume, extents_at};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -36,6 +36,7 @@ struct CompressionFound {
 pub struct Attributes<'o> {
     file: Option<Object<'o>>,
     compressions: ChargedList<CompressionFound>,
+    every_compression_is_held: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,18 +72,21 @@ impl<'o> Attributes<'o> {
         volume: &Volume,
         forks: &mut Forks<'o>,
         memory: &BoundedMemory,
-    ) -> Result<(Self, LeavesRead), InputError> {
+    ) -> Result<(Self, WasRead), InputError> {
         let mut attributes = Self {
             file: None,
             compressions: ChargedList::within(memory),
+            every_compression_is_held: true,
         };
         if volume.attributes.length == 0 {
-            return Ok((attributes, LeavesRead::ToTheEnd));
+            return Ok((attributes, WasRead::ToTheEnd));
         }
         let found = forks.fork(&volume.attributes, THE_ATTRIBUTES_FILE, KindOfFork::Data)?;
+        let of_the_fork = found.read;
         let file = found.bytes.into_an_object();
+        attributes.every_compression_is_held = of_the_fork != WasRead::NoRoom;
         let Some(tree) = Tree::of(file.clone())? else {
-            return Ok((attributes, LeavesRead::Damaged));
+            return Ok((attributes, of_the_fork.or(WasRead::Damaged)));
         };
         let mut leaves = tree.leaves();
         let mut has_room = true;
@@ -120,10 +124,11 @@ impl<'o> Attributes<'o> {
         forks.every_further_extent_was_read();
         attributes.compressions.sort_by_key(|found| found.number);
         attributes.file = Some(file);
+        attributes.every_compression_is_held &= has_room;
         let read = if has_room {
-            leaves.were_read()
+            of_the_fork.or(leaves.were_read())
         } else {
-            LeavesRead::NoRoom
+            WasRead::NoRoom
         };
         Ok((attributes, read))
     }
@@ -133,6 +138,10 @@ impl<'o> Attributes<'o> {
             .as_slice()
             .iter()
             .all(|found| found.is_of_a_file)
+    }
+
+    pub const fn every_compression_is_held(&self) -> bool {
+        self.every_compression_is_held
     }
 
     pub fn compression_of(&mut self, number: u32) -> Option<Object<'o>> {

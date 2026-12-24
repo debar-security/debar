@@ -3,11 +3,12 @@ use debar_formats::{
     PARTITIONS_OF_ANY_KIND, PartSource, Stage,
 };
 use debar_image::{
-    ByteSet, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
+    ByteSet, EngineFeature, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    FinishedObject, FormatModules, ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
+    FinishedObject, FormatModules, Limits, ObjectObserver, ScanReport, ScanSettings,
+    UnprovedExtraContent, scan_for_a_comparison_report, scan_with_modules,
 };
 
 pub struct Scanned {
@@ -51,6 +52,13 @@ impl ObjectObserver for FirstLevel {
             object.bytes.read_at(0, &mut bytes).unwrap();
             self.objects.push(bytes);
         }
+    }
+}
+
+fn settings_within(limits: &Limits) -> ScanSettings<'static> {
+    ScanSettings {
+        limits: *limits,
+        ..ScanSettings::default()
     }
 }
 
@@ -115,7 +123,7 @@ impl<'o> PartSource<'o> for Forgotten<'o> {
     }
 }
 
-fn image_typing_marked_files(marked: ObjectKind) -> Vec<u8> {
+fn image_typing_marked_files(marked: ObjectKind, switched_on: &[EngineFeature]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -127,15 +135,18 @@ fn image_typing_marked_files(marked: ObjectKind) -> Vec<u8> {
         most_found_at_offsets: 10,
     });
     builder.add_type_magic(MagicTable::Files, 0, &MARK, marked);
-    for kind in [
-        marked,
+    let marked_alone = (![ObjectKind::AnyPartition, ObjectKind::HfsPlusPartition]
+        .contains(&marked))
+    .then_some(marked);
+    for kind in marked_alone.into_iter().chain([
+        ObjectKind::HfsPlusPartition,
         ObjectKind::AnyPartition,
         ObjectKind::Text,
         ObjectKind::TextUtf8,
         ObjectKind::TextUtf16LittleEndian,
         ObjectKind::TextUtf16BigEndian,
         ObjectKind::BinaryData,
-    ] {
+    ]) {
         builder.describe_object_kind(
             kind,
             KindDescription {
@@ -153,6 +164,9 @@ fn image_typing_marked_files(marked: ObjectKind) -> Vec<u8> {
             },
         );
     }
+    if !switched_on.is_empty() {
+        builder.set_engine_features(switched_on);
+    }
     builder.finish().unwrap()
 }
 
@@ -165,8 +179,64 @@ impl OneFormat {
         self.scanned_with(file, Some(the_part))
     }
 
+    #[allow(dead_code)]
+    pub fn scanned_within(&self, file: &[u8], limits: &Limits) -> Scanned {
+        self.scanned_as(self.module.kinds()[0], file, None, limits)
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_typed_as(&self, kind: ObjectKind, file: &[u8]) -> Scanned {
+        self.scanned_as(kind, file, None, &Limits::default())
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_typed_as_forgetting(
+        &self,
+        kind: ObjectKind,
+        file: &[u8],
+        the_part: usize,
+    ) -> Scanned {
+        self.scanned_as(kind, file, Some(the_part), &Limits::default())
+    }
+
+    #[allow(dead_code)]
+    pub fn compared_within(&self, file: &[u8], limits: &Limits) -> Scanned {
+        let switched_on: Vec<_> = self
+            .module
+            .feature_switch()
+            .map(|switch| switch.feature)
+            .into_iter()
+            .collect();
+        let image = image_typing_marked_files(self.module.kinds()[0], &switched_on);
+        let image = Image::open(&image).unwrap();
+        let mut seen = FirstLevel {
+            objects: Vec::new(),
+        };
+        let report = scan_for_a_comparison_report(
+            &image,
+            &file,
+            &settings_within(limits),
+            UnprovedExtraContent::LeftOut,
+            &mut seen,
+        );
+        Scanned {
+            report,
+            objects: seen.objects,
+        }
+    }
+
     fn scanned_with(&self, file: &[u8], the_part: Option<usize>) -> Scanned {
-        let image = image_typing_marked_files(self.module.kinds()[0]);
+        self.scanned_as(self.module.kinds()[0], file, the_part, &Limits::default())
+    }
+
+    fn scanned_as(
+        &self,
+        kind: ObjectKind,
+        file: &[u8],
+        the_part: Option<usize>,
+        limits: &Limits,
+    ) -> Scanned {
+        let image = image_typing_marked_files(kind, &[]);
         let image = Image::open(&image).unwrap();
         let module = Forgetting {
             module: self.module,
@@ -178,7 +248,7 @@ impl OneFormat {
         let report = scan_with_modules(
             &image,
             &file,
-            &ScanSettings::default(),
+            &settings_within(limits),
             FormatModules::new(&[&module, &PARTITIONS_OF_ANY_KIND]),
             &mut seen,
         );

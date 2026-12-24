@@ -8,7 +8,7 @@ use crate::hfs_plus::bytes_of_a_tree::{BytesOfARecord, bytes_of_a_tree, key_and_
 use crate::hfs_plus::catalog_record::{FILE, FILE_RECORD_BYTES, FOLDER, THREADS};
 use crate::hfs_plus::fork_in_place::ForkInPlace;
 use crate::hfs_plus::forks::{Forks, KindOfFork, bytes_of_an_extent_record};
-use crate::hfs_plus::tree::LeavesRead;
+use crate::hfs_plus::tree::WasRead;
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::module::ObjectWindow;
 
@@ -42,8 +42,7 @@ pub struct BytesOfAnOwnFile<'o> {
     pub fork: ForkInPlace<'o>,
     pub unused: ChargedList<ObjectWindow>,
     pub behind_its_end: ObjectWindow,
-    pub read: LeavesRead,
-    pub is_whole: bool,
+    pub read: WasRead,
 }
 
 impl OwnFile {
@@ -80,28 +79,27 @@ impl OwnFile {
                     unused,
                     behind_its_end: found.behind_its_end,
                     read: if has_room {
-                        LeavesRead::ToTheEnd
+                        found.read
                     } else {
-                        LeavesRead::NoRoom
+                        WasRead::NoRoom
                     },
-                    is_whole: found.is_whole,
                 });
             }
             Self::Extents => bytes_of_an_extent_record,
             Self::Catalog => bytes_of_a_catalog_record,
             Self::Attributes => bytes_of_an_attribute,
         };
+        let read_again = again.read;
         let tree = bytes_of_a_tree(&again.bytes.into_an_object(), memory, bytes_of)?;
         Ok(BytesOfAnOwnFile {
             read: if fork.length == 0 {
-                LeavesRead::ToTheEnd
+                WasRead::ToTheEnd
             } else {
-                tree.read
+                found.read.or(read_again).or(tree.read)
             },
             fork: found.bytes,
             unused: tree.unused,
             behind_its_end: found.behind_its_end,
-            is_whole: found.is_whole,
         })
     }
 }

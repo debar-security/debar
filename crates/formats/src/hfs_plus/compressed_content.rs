@@ -9,6 +9,7 @@ use crate::decoder_history::DecoderMemory;
 use crate::decoding::{Decoding, Filled};
 use crate::hfs_plus::compression_header::CompressionHeader;
 use crate::hfs_plus::set_aside::holds_more_than_one_byte_value;
+use crate::hfs_plus::tree::WasRead;
 use crate::limits::Limit;
 use crate::little_endian::Fields;
 use crate::lzfse::Lzfse;
@@ -80,10 +81,10 @@ struct Reading<'o> {
 pub enum ContentRead<'o> {
     Content {
         content: Box<CompressedContent<'o>>,
-        is_whole: bool,
+        read: WasRead,
     },
     Empty,
-    Damaged,
+    Damaged(WasRead),
     UnknownMethod,
     LeftOut(Limit),
 }
@@ -109,26 +110,26 @@ pub fn compressed_content<'o>(
         return Ok(ContentRead::Empty);
     }
     let mut chunks = ChargedList::within(beyond.regenerated_reading());
-    let (held, chunk_bytes, every_chunk_is_listed) = match held_in {
+    let (held, chunk_bytes, listed) = match held_in {
         HeldIn::TheAttribute => {
             let Some(attribute) = attribute else {
-                return Ok(ContentRead::Damaged);
+                return Ok(ContentRead::Damaged(WasRead::Damaged));
             };
             let lies = ObjectWindow {
                 offset: 0,
                 length: attribute.length(),
             };
-            let is_listed = chunks.pushed(lies);
-            (attribute, header.size, is_listed)
+            let listed = room_for(chunks.pushed(lies));
+            (attribute, header.size, listed)
         }
         HeldIn::TheResourceFork => {
             let wanted = header.size.div_ceil(CHUNK_BYTES);
-            let is_listed = if method == Method::Zlib {
+            let listed = if method == Method::Zlib {
                 chunks_in_the_resource(&fork, wanted, &mut chunks)?
             } else {
                 chunks_between_offsets(&fork, wanted, &mut chunks)?
             };
-            (fork, CHUNK_BYTES, is_listed)
+            (fork, CHUNK_BYTES, listed)
         }
     };
     let mut content = CompressedContent {
@@ -142,22 +143,38 @@ pub fn compressed_content<'o>(
         reading: RefCell::new(None),
         lies: Cell::new(Some(Box::new(WhereItLies::noted_in(accounts)))),
     };
-    let is_whole = content.measured()? && every_chunk_is_listed;
+    let read = listed.or(all_or_damaged(content.measured()?));
     Ok(if content.length == 0 {
-        ContentRead::Damaged
+        ContentRead::Damaged(read)
     } else {
         ContentRead::Content {
             content: Box::new(content),
-            is_whole,
+            read,
         }
     })
+}
+
+const fn room_for(is_held: bool) -> WasRead {
+    if is_held {
+        WasRead::ToTheEnd
+    } else {
+        WasRead::NoRoom
+    }
+}
+
+const fn all_or_damaged(is_whole: bool) -> WasRead {
+    if is_whole {
+        WasRead::ToTheEnd
+    } else {
+        WasRead::Damaged
+    }
 }
 
 fn chunks_in_the_resource(
     fork: &Object<'_>,
     wanted: u64,
     chunks: &mut ChargedList<ObjectWindow>,
-) -> Result<bool, InputError> {
+) -> Result<WasRead, InputError> {
     let mut resources = ResourceFork::of(fork.clone())?;
     let table = loop {
         match resources.next()? {
@@ -165,11 +182,11 @@ fn chunks_in_the_resource(
                 break resource.data;
             }
             NextResource::Found(_) => {}
-            NextResource::Damaged | NextResource::NoMore => return Ok(false),
+            NextResource::Damaged | NextResource::NoMore => return Ok(WasRead::Damaged),
         }
     };
     let Some([count]) = words_at::<1>(fork, table.offset)? else {
-        return Ok(false);
+        return Ok(WasRead::Damaged);
     };
     let mut every_one_lies_within = u64::from(count) == wanted;
     for index in 0..u64::from(count).min(wanted) {
@@ -179,7 +196,7 @@ fn chunks_in_the_resource(
             .saturating_add(4)
             .saturating_add(index.saturating_mul(8));
         let Some([offset, length]) = words_at::<2>(fork, entry_at)? else {
-            return Ok(false);
+            return Ok(WasRead::Damaged);
         };
         let lies = ObjectWindow {
             offset: table.offset.saturating_add(u64::from(offset)),
@@ -187,26 +204,26 @@ fn chunks_in_the_resource(
         };
         every_one_lies_within &= lies.end() <= fork.length();
         if !chunks.pushed(lies) {
-            return Ok(false);
+            return Ok(WasRead::NoRoom);
         }
     }
-    Ok(every_one_lies_within)
+    Ok(all_or_damaged(every_one_lies_within))
 }
 
 fn chunks_between_offsets(
     fork: &Object<'_>,
     wanted: u64,
     chunks: &mut ChargedList<ObjectWindow>,
-) -> Result<bool, InputError> {
+) -> Result<WasRead, InputError> {
     let Some([mut starts_at]) = words_at::<1>(fork, 0)? else {
-        return Ok(false);
+        return Ok(WasRead::Damaged);
     };
     let offsets = u64::from(starts_at / 4);
     let mut every_one_lies_within = offsets == wanted.saturating_add(1);
     for index in 1..offsets.min(wanted.saturating_add(1)) {
         fork.work().charge_within_the_budget(UNITS_FOR_A_CHUNK)?;
         let Some([ends_at]) = words_at::<1>(fork, index.saturating_mul(4))? else {
-            return Ok(false);
+            return Ok(WasRead::Damaged);
         };
         let lies = ObjectWindow {
             offset: u64::from(starts_at),
@@ -214,11 +231,11 @@ fn chunks_between_offsets(
         };
         every_one_lies_within &= starts_at <= ends_at && lies.end() <= fork.length();
         if !chunks.pushed(lies) {
-            return Ok(false);
+            return Ok(WasRead::NoRoom);
         }
         starts_at = ends_at;
     }
-    Ok(every_one_lies_within)
+    Ok(all_or_damaged(every_one_lies_within))
 }
 
 fn words_at<const WORDS: usize>(

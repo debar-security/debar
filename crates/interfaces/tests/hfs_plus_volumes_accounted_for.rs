@@ -110,6 +110,7 @@ fn files_of_every_kind() -> Vec<File> {
         File::holding("attributes", &text(5, 10))
             .with_an_attribute("small", Value::InTheRecord(text(6, 300)))
             .with_an_attribute("large", Value::InAFork(text(7, 12 * BLOCK + 5)))
+            .with_an_attribute("empty", Value::InTheRecord(Vec::new()))
             .in_pieces(12),
     ];
     for method in EVERY_METHOD {

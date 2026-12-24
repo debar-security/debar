@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::big_endian::{big_endian_u16, big_endian_u32};
+use crate::limits::Limit;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -25,10 +26,28 @@ const UNITS_FOR_A_NODE: u64 = 16;
 const UNITS_FOR_A_RECORD: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LeavesRead {
+pub enum WasRead {
     ToTheEnd,
     Damaged,
     NoRoom,
+}
+
+impl WasRead {
+    pub const fn or(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::NoRoom, _) | (_, Self::NoRoom) => Self::NoRoom,
+            (Self::Damaged, _) | (_, Self::Damaged) => Self::Damaged,
+            (Self::ToTheEnd, Self::ToTheEnd) => Self::ToTheEnd,
+        }
+    }
+
+    pub const fn named(self) -> Option<Limit> {
+        match self {
+            Self::ToTheEnd => None,
+            Self::Damaged => Some(Limit::DamagedStructure),
+            Self::NoRoom => Some(Limit::ExtraSize),
+        }
+    }
 }
 
 pub struct LeafRecord<'n> {
@@ -213,8 +232,8 @@ impl<'o> Tree<'o> {
 
     pub fn each_record(
         self,
-        mut each: impl FnMut(LeafRecord<'_>) -> LeavesRead,
-    ) -> Result<LeavesRead, InputError> {
+        mut each: impl FnMut(LeafRecord<'_>) -> WasRead,
+    ) -> Result<WasRead, InputError> {
         let mut leaves = self.leaves();
         while let Some(record) = leaves.next()? {
             let bytes = leaves
@@ -222,9 +241,9 @@ impl<'o> Tree<'o> {
                 .get(record.at..record.ends_at)
                 .unwrap_or_default();
             match each(LeafRecord { bytes }) {
-                LeavesRead::ToTheEnd => {}
-                LeavesRead::Damaged => leaves.is_damaged = true,
-                LeavesRead::NoRoom => return Ok(LeavesRead::NoRoom),
+                WasRead::ToTheEnd => {}
+                WasRead::Damaged => leaves.is_damaged = true,
+                WasRead::NoRoom => return Ok(WasRead::NoRoom),
             }
         }
         Ok(leaves.were_read())
@@ -267,11 +286,11 @@ impl Leaves<'_> {
         self.is_damaged = true;
     }
 
-    pub const fn were_read(&self) -> LeavesRead {
+    pub const fn were_read(&self) -> WasRead {
         if self.is_damaged || self.records_met != self.tree.records_of_all_leaves {
-            LeavesRead::Damaged
+            WasRead::Damaged
         } else {
-            LeavesRead::ToTheEnd
+            WasRead::ToTheEnd
         }
     }
 
