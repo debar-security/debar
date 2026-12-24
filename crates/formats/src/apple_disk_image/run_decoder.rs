@@ -34,17 +34,16 @@ impl Coded<'_> {
             | Self::Stored { .. }
             | Self::Adc(_)
             | Self::Zlib(_)
+            | Self::Bzip2(_)
             | Self::Lzfse(_) => 0,
             Self::Lzma(_) => 1,
-            Self::Bzip2(_) => 2,
         }
     }
 
     const fn units_for_a_byte_taken(&self) -> u64 {
         match self {
-            Self::Zeros { .. } | Self::Stored { .. } => 0,
+            Self::Zeros { .. } | Self::Stored { .. } | Self::Bzip2(_) => 0,
             Self::Adc(_) | Self::Zlib(_) | Self::Lzfse(_) => 1,
-            Self::Bzip2(_) => 9,
             Self::Lzma(_) => 14,
         }
     }

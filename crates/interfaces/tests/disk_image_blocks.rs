@@ -753,3 +753,53 @@ fn bytes_behind_the_blocks_of_a_table_are_scanned_with_it() {
     let seen = whole(&in_a_fork);
     assert_eq!(seen.times_holding(behind), 1, "{:?}", seen.named());
 }
+
+#[test]
+fn a_partition_declared_past_the_largest_file_is_named_before_any_of_it_is_decoded() {
+    const DECODED_SECTORS: usize = 8_000;
+    const PAST_THE_LARGEST_FILE: usize = 300_000;
+    const MOST_UNITS_TO_LOOK_AT_IT: u64 = 50_000;
+    let decoded = zlib(&vec![b'a'; DECODED_SECTORS * SECTOR]);
+    let followed_by = |how, sectors| {
+        let mut partition = Partition::named("large")
+            .followed_by(Holding::Zlib, DECODED_SECTORS, decoded.clone())
+            .followed_by(how, sectors, Vec::new());
+        partition.runs[1].first_sector = u64::try_from(DECODED_SECTORS).unwrap();
+        partition
+    };
+    let mut starting_far_away = followed_by(Holding::Zeros, 1);
+    starting_far_away.runs[1].first_sector = u64::try_from(PAST_THE_LARGEST_FILE).unwrap();
+    let mut wrapping_round = followed_by(Holding::Zeros, 1);
+    wrapping_round.runs[1].first_sector = u64::MAX / 512;
+    let small = one(followed_by(Holding::Zeros, 1));
+    assert!(small.report.work_spent > MOST_UNITS_TO_LOOK_AT_IT);
+    for (what, partition) in [
+        ("zeros", followed_by(Holding::Zeros, PAST_THE_LARGEST_FILE)),
+        (
+            "ignored",
+            followed_by(Holding::Ignored, PAST_THE_LARGEST_FILE),
+        ),
+    ] {
+        let seen = one(partition);
+        assert!(!is_clean(&seen), "{what}");
+        assert!(
+            seen.report.work_spent < MOST_UNITS_TO_LOOK_AT_IT,
+            "{what}: {} units",
+            seen.report.work_spent
+        );
+    }
+    for (what, partition) in [
+        ("far away", starting_far_away),
+        ("wrapping", wrapping_round),
+        ("lzfse", followed_by(Holding::Lzfse, PAST_THE_LARGEST_FILE)),
+    ] {
+        let seen = one(partition);
+        assert!(!is_clean(&seen), "{what}");
+        assert!(
+            seen.report.work_spent < small.report.work_spent + MOST_UNITS_TO_LOOK_AT_IT,
+            "{what}: {} units against {}",
+            seen.report.work_spent,
+            small.report.work_spent
+        );
+    }
+}

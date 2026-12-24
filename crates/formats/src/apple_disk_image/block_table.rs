@@ -17,6 +17,7 @@ const CHECKSUM_AT: usize = 64;
 const RUN_COUNT_AT: usize = 200;
 const UNITS_FOR_A_RUN: u64 = 16;
 const UNITS_FOR_A_RUN_HASHED: u64 = 40;
+const UNITS_FOR_A_RUN_LOOKED_AT: u64 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Holding {
@@ -155,6 +156,13 @@ impl BlockTable {
         }
         let work = source.work();
         SortedAsTheReferenceDoes { work: &work }.sort(self.runs.as_mut_slice())
+    }
+
+    pub fn charge_a_look_at_each_run(&self, source: &Object<'_>) -> Result<(), InputError> {
+        let runs = u64::try_from(self.runs.len()).unwrap_or(u64::MAX);
+        source
+            .work()
+            .charge_within_the_budget(runs.saturating_mul(UNITS_FOR_A_RUN_LOOKED_AT))
     }
 
     pub fn digest(&self, source: &Object<'_>) -> Result<[u8; 32], InputError> {
