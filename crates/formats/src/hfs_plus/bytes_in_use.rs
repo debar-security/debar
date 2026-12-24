@@ -5,7 +5,7 @@ use crate::charged_list::ChargedList;
 use crate::hfs_plus::forks::Forks;
 use crate::hfs_plus::own_files::{OWN_FILES, OwnFile};
 use crate::hfs_plus::set_aside::headers_read;
-use crate::hfs_plus::tree::LeavesRead;
+use crate::hfs_plus::tree::WasRead;
 use crate::hfs_plus::volume::Volume;
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -25,7 +25,7 @@ pub fn blocks_allocated(
         return Ok(BytesInUse::Stated);
     };
     let mut forks = Forks::of(object, &volume, accounts.memory());
-    if forks.further_extents_read()? == LeavesRead::NoRoom {
+    if forks.further_extents_read()? == WasRead::NoRoom {
         return Ok(BytesInUse::NotLearnedForWantOfRoom);
     }
     let mut own = ChargedList::within(accounts.memory());
@@ -36,7 +36,7 @@ pub fn blocks_allocated(
     let mut bitmap = None;
     for file in OWN_FILES {
         let found = file.surveyed(&volume, &forks, accounts.memory())?;
-        has_room &= found.read != LeavesRead::NoRoom;
+        has_room &= found.read != WasRead::NoRoom;
         found.each_used(&mut |window| has_room &= own.pushed(window))?;
         if file == OwnFile::Allocation {
             bitmap = Some(found);
@@ -46,7 +46,8 @@ pub fn blocks_allocated(
         return Ok(BytesInUse::NotLearnedForWantOfRoom);
     }
     let wanted = u64::from(volume.blocks).div_ceil(BLOCKS_IN_A_BYTE);
-    let Some(bitmap) = bitmap.filter(|bitmap| bitmap.is_whole && bitmap.fork.length() >= wanted)
+    let Some(bitmap) =
+        bitmap.filter(|bitmap| bitmap.read == WasRead::ToTheEnd && bitmap.fork.length() >= wanted)
     else {
         each(everything_in(object));
         return Ok(BytesInUse::Stated);

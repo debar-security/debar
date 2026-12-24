@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
-use crate::hfs_plus::tree::{LeavesRead, NODE_HEADER_BYTES, Node, Tree};
+use crate::hfs_plus::tree::{NODE_HEADER_BYTES, Node, Tree, WasRead};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -23,7 +23,7 @@ pub struct BytesOfARecord {
 
 pub struct BytesOfATree {
     pub unused: ChargedList<ObjectWindow>,
-    pub read: LeavesRead,
+    pub read: WasRead,
 }
 
 struct NodesUsed {
@@ -53,9 +53,9 @@ pub fn bytes_of_a_tree(
         return Ok(BytesOfATree {
             unused,
             read: if has_room {
-                LeavesRead::Damaged
+                WasRead::Damaged
             } else {
-                LeavesRead::NoRoom
+                WasRead::NoRoom
             },
         });
     };
@@ -77,11 +77,11 @@ pub fn bytes_of_a_tree(
     }
     Ok(BytesOfATree {
         read: if !survey.has_room {
-            LeavesRead::NoRoom
+            WasRead::NoRoom
         } else if survey.is_contradicted {
-            LeavesRead::Damaged
+            WasRead::Damaged
         } else {
-            LeavesRead::ToTheEnd
+            WasRead::ToTheEnd
         },
         unused: survey.unused,
     })

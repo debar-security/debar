@@ -19,7 +19,7 @@ use crate::hfs_plus::forks::{Forks, KindOfFork};
 use crate::hfs_plus::journal::waits_to_be_replayed;
 use crate::hfs_plus::own_files::{OWN_FILES, OwnFile, THE_CATALOG_FILE, THE_STARTUP_FILE};
 use crate::hfs_plus::set_aside::{BytesLookedAt, BytesSetAside, a_header_describes_another_volume};
-use crate::hfs_plus::tree::{Leaves, LeavesRead, Tree};
+use crate::hfs_plus::tree::{Leaves, Tree, WasRead};
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
@@ -49,6 +49,7 @@ enum Phase<'o> {
     TheStartupFile,
     Catalog {
         leaves: Leaves<'o>,
+        of_the_fork: WasRead,
         file: Option<File>,
     },
     Attributes(Leaves<'o>),
@@ -213,9 +214,11 @@ impl<'o> EverythingInTheVolume<'o> {
                         beyond,
                     )?
                 }
-                Phase::Catalog { leaves, file } => {
-                    self.next_in_the_catalog(leaves, file, context, beyond)?
-                }
+                Phase::Catalog {
+                    leaves,
+                    of_the_fork,
+                    file,
+                } => self.next_in_the_catalog((leaves, of_the_fork), file, context, beyond)?,
                 Phase::Attributes(mut leaves) => {
                     let Some(attribute) = next_attribute(&self.object, &mut leaves)? else {
                         return Ok(None);
@@ -233,7 +236,7 @@ impl<'o> EverythingInTheVolume<'o> {
 
     fn next_in_the_catalog(
         &mut self,
-        mut leaves: Leaves<'o>,
+        (mut leaves, of_the_fork): (Leaves<'o>, WasRead),
         file: Option<File>,
         context: &mut ModuleContext,
         beyond: &mut ModuleContext,
@@ -246,15 +249,21 @@ impl<'o> EverythingInTheVolume<'o> {
             };
             self.phase = Phase::Catalog {
                 leaves,
+                of_the_fork,
                 file: piece.is_some().then_some(file),
             };
             return Ok(handed);
         }
         self.phase = if let Some((file,)) = next_file(&mut leaves)? {
-            Phase::Catalog { leaves, file }
+            Phase::Catalog {
+                leaves,
+                of_the_fork,
+                file,
+            }
         } else {
-            named_if_not_read(leaves.were_read(), context);
-            if !self.attributes.every_compression_is_of_a_file() {
+            let read = of_the_fork.or(leaves.were_read());
+            named_if_not_read(read, context);
+            if read != WasRead::NoRoom && !self.attributes.every_compression_is_of_a_file() {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
             }
             self.attributes
@@ -272,9 +281,6 @@ impl<'o> EverythingInTheVolume<'o> {
     ) -> Result<UnusedInAnOwnFile<'o>, ModuleError> {
         let surveyed = file.surveyed(volume, &self.forks, &self.memory)?;
         named_if_not_read(surveyed.read, context);
-        if !surveyed.is_whole {
-            context.reached_beyond_the_reference(Limit::DamagedStructure);
-        }
         self.behind_an_end(surveyed.behind_its_end, context)?;
         Ok(UnusedInAnOwnFile {
             fork: surveyed.fork,
@@ -323,13 +329,15 @@ impl<'o> EverythingInTheVolume<'o> {
         let found = self
             .forks
             .fork(&volume.catalog, THE_CATALOG_FILE, KindOfFork::Data)?;
+        let of_the_fork = found.read;
         if let Some(tree) = Tree::of(found.bytes.into_an_object())? {
             return Ok(Phase::Catalog {
                 leaves: tree.leaves(),
+                of_the_fork,
                 file: None,
             });
         }
-        context.reached_beyond_the_reference(Limit::DamagedStructure);
+        named_if_not_read(of_the_fork.or(WasRead::Damaged), context);
         Ok(self
             .attributes
             .leaves()?
@@ -373,9 +381,7 @@ impl<'o> EverythingInTheVolume<'o> {
         let owed = context.content_owed();
         let found = self.forks.fork(&wanted.fork, wanted.number, wanted.kind)?;
         self.behind_an_end(found.behind_its_end, context)?;
-        if !found.is_whole {
-            context.reached_beyond_the_reference(Limit::DamagedStructure);
-        }
+        named_if_not_read(found.read, context);
         if let Some(place) = wanted.known_at
             && self.was_handed_on(place, found.bytes.digest(&self.object.work())?)?
         {
@@ -384,7 +390,10 @@ impl<'o> EverythingInTheVolume<'o> {
         }
         if found.bytes.length() == 0 {
             context
-                .left_out_where_found(FoundBy::DebarAlone, Limit::DamagedStructure)
+                .left_out_where_found(
+                    FoundBy::DebarAlone,
+                    found.read.named().unwrap_or(Limit::DamagedStructure),
+                )
                 .settles(owed);
             return Ok(None);
         }
@@ -409,7 +418,12 @@ impl<'o> EverythingInTheVolume<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let Some(value) = self.attributes.compression_of(file.record.number) else {
             if file.record.is_said_to_be_compressed {
-                context.reached_beyond_the_reference(Limit::DamagedStructure);
+                let read = if self.attributes.every_compression_is_held() {
+                    WasRead::Damaged
+                } else {
+                    WasRead::NoRoom
+                };
+                named_if_not_read(read, context);
             }
             return Ok(None);
         };
@@ -432,6 +446,7 @@ impl<'o> EverythingInTheVolume<'o> {
             file.record.number,
             KindOfFork::Resource,
         )?;
+        let resource_read = resource.read;
         let read = compressed_content(
             &header,
             behind_the_header,
@@ -440,17 +455,22 @@ impl<'o> EverythingInTheVolume<'o> {
             beyond,
         )?;
         Ok(match read {
-            ContentRead::Content { content, is_whole } => {
-                if !is_whole {
-                    context.reached_beyond_the_reference(Limit::DamagedStructure);
-                }
+            ContentRead::Content { content, read } => {
+                named_if_not_read(resource_read.or(read), context);
                 Some(owed.handed_on_as(found_by_debar_alone(PartBytes::Regenerable(content))))
             }
             ContentRead::Empty => {
                 owed.was_never_of_this_format("a compressed file that is empty");
                 None
             }
-            ContentRead::Damaged => left_out(owed, Limit::DamagedStructure, context),
+            ContentRead::Damaged(read) => left_out(
+                owed,
+                resource_read
+                    .or(read)
+                    .named()
+                    .unwrap_or(Limit::DamagedStructure),
+                context,
+            ),
             ContentRead::UnknownMethod => left_out(owed, Limit::UndecodedCompression, context),
             ContentRead::LeftOut(limit) => left_out(owed, limit, context),
         })
@@ -567,10 +587,8 @@ fn left_out<'o>(
     None
 }
 
-fn named_if_not_read(read: LeavesRead, context: &mut ModuleContext) {
-    match read {
-        LeavesRead::ToTheEnd => {}
-        LeavesRead::Damaged => context.reached_beyond_the_reference(Limit::DamagedStructure),
-        LeavesRead::NoRoom => context.reached_beyond_the_reference(Limit::ExtraSize),
+fn named_if_not_read(read: WasRead, context: &mut ModuleContext) {
+    if let Some(limit) = read.named() {
+        context.reached_beyond_the_reference(limit);
     }
 }

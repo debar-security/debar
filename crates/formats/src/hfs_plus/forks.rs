@@ -6,7 +6,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::hfs_plus::bytes_of_a_tree::{BytesOfARecord, key_and_body};
 use crate::hfs_plus::fork_in_place::{ForkInPlace, Placed};
 use crate::hfs_plus::own_files::THE_EXTENTS_FILE;
-use crate::hfs_plus::tree::{LeafRecord, LeavesRead, Tree};
+use crate::hfs_plus::tree::{LeafRecord, Tree, WasRead};
 use crate::hfs_plus::volume::{ExtentRecord, Fork, Volume, extents_at};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -42,12 +42,13 @@ pub struct Forks<'o> {
     object: Object<'o>,
     volume: Volume,
     further: ChargedList<FurtherExtents>,
+    every_further_extent_is_held: bool,
     memory: BoundedMemory,
 }
 
 pub struct ForkFound<'o> {
     pub bytes: ForkInPlace<'o>,
-    pub is_whole: bool,
+    pub read: WasRead,
     pub behind_its_end: ObjectWindow,
 }
 
@@ -68,18 +69,23 @@ impl<'o> Forks<'o> {
             object: object.clone(),
             volume: *volume,
             further: ChargedList::within(memory),
+            every_further_extent_is_held: true,
             memory: memory.clone(),
         }
     }
 
-    pub fn further_extents_read(&mut self) -> Result<LeavesRead, InputError> {
+    pub fn further_extents_read(&mut self) -> Result<WasRead, InputError> {
         let fork = self.volume.extents;
         if fork.length == 0 {
-            return Ok(LeavesRead::ToTheEnd);
+            return Ok(WasRead::ToTheEnd);
         }
         let found = self.fork(&fork, THE_EXTENTS_FILE, KindOfFork::Data)?;
+        let of_the_fork = found.read;
+        if of_the_fork == WasRead::NoRoom {
+            self.every_further_extent_is_held = false;
+        }
         let Some(tree) = Tree::of(found.bytes.into_an_object())? else {
-            return Ok(LeavesRead::Damaged);
+            return Ok(of_the_fork.or(WasRead::Damaged));
         };
         let further = &mut self.further;
         let mut has_room = true;
@@ -88,10 +94,10 @@ impl<'o> Forks<'o> {
             let kind = match bytes.get(KIND_OF_FORK_AT) {
                 Some(0) => KindOfFork::Data,
                 Some(0xff) => KindOfFork::Resource,
-                _ => return LeavesRead::Damaged,
+                _ => return WasRead::Damaged,
             };
             if bytes.len() < RECORD_BYTES {
-                return LeavesRead::Damaged;
+                return WasRead::Damaged;
             }
             has_room &= further.pushed(FurtherExtents {
                 key: Key {
@@ -101,13 +107,18 @@ impl<'o> Forks<'o> {
                 },
                 extents: extents_at(bytes, KEY_BYTES),
             });
-            LeavesRead::ToTheEnd
+            WasRead::ToTheEnd
         })?;
         if !has_room {
-            read = LeavesRead::NoRoom;
+            self.every_further_extent_is_held = false;
+            read = WasRead::NoRoom;
         }
         self.every_further_extent_was_read();
-        Ok(read)
+        Ok(if of_the_fork == WasRead::NoRoom {
+            of_the_fork
+        } else {
+            read
+        })
     }
 
     pub fn an_attribute_goes_on_in(
@@ -117,14 +128,16 @@ impl<'o> Forks<'o> {
         first_block: u32,
         extents: ExtentRecord,
     ) -> bool {
-        self.further.pushed(FurtherExtents {
+        let is_held = self.further.pushed(FurtherExtents {
             key: Key {
                 number,
                 kind: KindOfFork::Attribute(name),
                 first_block,
             },
             extents,
-        })
+        });
+        self.every_further_extent_is_held &= is_held;
+        is_held
     }
 
     pub fn every_further_extent_was_read(&mut self) {
@@ -139,7 +152,7 @@ impl<'o> Forks<'o> {
     ) -> Result<ForkFound<'o>, InputError> {
         let mut found = ForkFound {
             bytes: ForkInPlace::empty(self.object.clone(), &self.memory),
-            is_whole: true,
+            read: WasRead::ToTheEnd,
             behind_its_end: ObjectWindow {
                 offset: 0,
                 length: 0,
@@ -169,8 +182,12 @@ impl<'o> Forks<'o> {
                     offset: place.offset,
                     length: present,
                 })?;
-                if present < wanted || is_placed == Placed::NoRoom {
-                    found.is_whole = false;
+                if is_placed == Placed::NoRoom {
+                    found.read = WasRead::NoRoom;
+                    return Ok(found);
+                }
+                if present < wanted {
+                    found.read = WasRead::Damaged;
                     return Ok(found);
                 }
                 left = left.saturating_sub(wanted);
@@ -187,7 +204,11 @@ impl<'o> Forks<'o> {
                 .then(|| self.extents_from(number, kind, blocks_passed))
                 .flatten();
             let Some(further) = further else {
-                found.is_whole = false;
+                found.read = if self.every_further_extent_is_held {
+                    WasRead::Damaged
+                } else {
+                    WasRead::NoRoom
+                };
                 return Ok(found);
             };
             extents = further;

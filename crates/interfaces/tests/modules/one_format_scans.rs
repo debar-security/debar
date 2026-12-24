@@ -10,8 +10,8 @@ use debar_image::{
 };
 use debar_platform::input::InputError;
 use debar_scan::{
-    FinishedObject, FormatModules, ObjectObserver, ScanReport, ScanSettings, UnprovedExtraContent,
-    scan_for_a_comparison_report, scan_with_modules,
+    FinishedObject, FormatModules, Limits, ObjectObserver, ScanReport, ScanSettings,
+    UnprovedExtraContent, scan_for_a_comparison_report, scan_with_modules,
 };
 
 pub struct Scanned {
@@ -231,11 +231,11 @@ fn retype_where_it_is_found(builder: &mut ImageBuilder, marked: ObjectKind, mark
 type Mark = (u32, &'static [u8]);
 
 fn image_typing_marked_files(
+    marked: ObjectKind,
     modules: &[&dyn FormatModule],
     (at, mark): Mark,
     also_marked: Option<(ObjectKind, Mark)>,
 ) -> Vec<u8> {
-    let marked = modules[0].kinds()[0];
     let is_opened_where_its_mark_is_found = modules
         .iter()
         .any(|module| module.stage() == Stage::WhereItsMarkIsFound);
@@ -244,6 +244,7 @@ fn image_typing_marked_files(
         EngineFeature::ArchiveMbr,
         EngineFeature::ArchiveGpt,
         EngineFeature::ArchiveApm,
+        EngineFeature::ArchiveHfsPlus,
     ]);
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -261,9 +262,13 @@ fn image_typing_marked_files(
     if let Some((kind, (at, mark))) = also_marked {
         retype_where_it_is_found(&mut builder, kind, mark, at);
     }
-    for kind in also_marked.map(|(kind, _)| kind).into_iter().chain([
-        marked,
-        ObjectKind::AnyPartition,
+    let described_anyway = [ObjectKind::AnyPartition, ObjectKind::HfsPlusPartition];
+    let marked_alone = (!described_anyway.contains(&marked)).then_some(marked);
+    let marked_kinds = also_marked
+        .map(|(kind, _)| kind)
+        .into_iter()
+        .chain(marked_alone);
+    for kind in marked_kinds.chain(described_anyway).chain([
         ObjectKind::Text,
         ObjectKind::TextUtf8,
         ObjectKind::TextUtf16LittleEndian,
@@ -298,6 +303,34 @@ fn image_typing_marked_files(
 }
 
 impl OneFormat {
+    fn kind(&self) -> ObjectKind {
+        self.modules[0].kinds()[0]
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_within(&self, file: &[u8], limits: &Limits) -> Scanned {
+        self.scanned_under(file, |settings| settings.limits = *limits)
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_typed_as(&self, kind: ObjectKind, file: &[u8]) -> Scanned {
+        self.scanned_as(kind, file, FORGETTING_NOTHING, None, |_| {})
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_typed_as_forgetting(
+        &self,
+        kind: ObjectKind,
+        file: &[u8],
+        the_part: usize,
+    ) -> Scanned {
+        let forgets = Forgetfulness {
+            the_part: Some(the_part),
+            ..FORGETTING_NOTHING
+        };
+        self.scanned_as(kind, file, forgets, None, |_| {})
+    }
+
     pub fn scanned(&self, file: &[u8]) -> Scanned {
         self.scanned_with(file, FORGETTING_NOTHING, None, |_| {})
     }
@@ -340,7 +373,12 @@ impl OneFormat {
 
     #[allow(dead_code)]
     pub fn compared(&self, file: &[u8]) -> Scanned {
-        let image = image_typing_marked_files(self.modules, self.typed_by, None);
+        self.compared_within(file, &Limits::default())
+    }
+
+    #[allow(dead_code)]
+    pub fn compared_within(&self, file: &[u8], limits: &Limits) -> Scanned {
+        let image = image_typing_marked_files(self.kind(), self.modules, self.typed_by, None);
         let image = Image::open(&image).unwrap();
         let mut seen = FirstLevel {
             objects: Vec::new(),
@@ -348,7 +386,10 @@ impl OneFormat {
         let report = scan_for_a_comparison_report(
             &image,
             &file,
-            &ScanSettings::default(),
+            &ScanSettings {
+                limits: *limits,
+                ..ScanSettings::default()
+            },
             UnprovedExtraContent::LeftOut,
             &mut seen,
         );
@@ -365,7 +406,19 @@ impl OneFormat {
         also: Option<(&'static dyn FormatModule, Mark)>,
         limited: impl FnOnce(&mut ScanSettings<'_>),
     ) -> Scanned {
+        self.scanned_as(self.kind(), file, forgets, also, limited)
+    }
+
+    fn scanned_as(
+        &self,
+        typed_as: ObjectKind,
+        file: &[u8],
+        forgets: Forgetfulness,
+        also: Option<(&'static dyn FormatModule, Mark)>,
+        limited: impl FnOnce(&mut ScanSettings<'_>),
+    ) -> Scanned {
         let image = image_typing_marked_files(
+            typed_as,
             self.modules,
             self.typed_by,
             also.map(|(module, mark)| (module.kinds()[0], mark)),
