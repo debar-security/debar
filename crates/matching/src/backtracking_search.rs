@@ -46,12 +46,11 @@ const BYTES_LOOKED_THROUGH_AT_A_TIME: usize = 16 * 1024;
 const PARTS_OF_A_UNIT_IN_BYTES: usize = 1024;
 const SLOTS_PASSED_OVER_FOR_A_UNIT: usize = 32;
 const PASSES_OVER_THE_SLOTS_IN_A_NESTED_SEARCH: usize = 8;
-const UNITS_FOR_A_NESTED_SEARCH: u64 = 26;
+const UNITS_FOR_A_NESTED_SEARCH: u64 = 18;
 const UNITS_FOR_A_START: u64 = 2;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
 const PARTS_FOR_MORE_THAN_A_BYTE_TEST: u64 = 2 * PARTS_OF_A_UNIT;
-const PARTS_FOR_ANOTHER_TRY: u64 = 14 * PARTS_OF_A_UNIT;
-const PARTS_FOR_LOOKING_FOR_THE_NEXT_START: u64 = 4 * PARTS_OF_A_UNIT;
+const PARTS_FOR_ANOTHER_TRY: u64 = 9 * PARTS_OF_A_UNIT;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -170,7 +169,9 @@ enum Entry {
     },
 }
 
-struct Machine<'p, 'm, 's, S> {
+pub(crate) struct Machine<'p, 'm, 's, S> {
+    may_start: Option<(ByteSet, WantedBytes)>,
+    last_looked_back_for: Option<(u32, WantedBytes)>,
     program: &'p BacktrackingProgram<'m>,
     subject: &'s mut S,
     slots: Vec<usize>,
@@ -198,7 +199,7 @@ enum Flow {
 }
 
 impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
-    fn new(
+    pub(crate) fn new(
         program: &'p BacktrackingProgram<'m>,
         subject: &'s mut S,
         bounds: BacktrackingBounds,
@@ -219,6 +220,10 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             ),
         };
         Ok(Self {
+            may_start: program
+                .start_bytes()
+                .map(|bytes| (bytes, WantedBytes::in_the_set(&bytes))),
+            last_looked_back_for: None,
             program,
             subject,
             slots: vec![UNSET; slot_count],
@@ -240,7 +245,11 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         })
     }
 
-    fn search(
+    pub(crate) const fn subject(&mut self) -> &mut S {
+        self.subject
+    }
+
+    pub(crate) fn search(
         &mut self,
         from: usize,
         anchored: bool,
@@ -271,17 +280,15 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         } else {
             self.subject.length()
         };
-        let start_bytes = self.program.start_bytes();
-        let may_start = start_bytes.map(|bytes| WantedBytes::in_the_set(&bytes));
         let mut start = from;
         while start <= last {
-            let starts_here = start_bytes.is_some_and(|bytes| {
+            let starts_here = self.may_start.is_some_and(|(bytes, _)| {
                 self.subject
                     .byte(start)
                     .is_some_and(|byte| bytes.contains(byte))
             });
             if !starts_here {
-                let Some(next) = self.next_start(work, start, last, may_start)? else {
+                let Some(next) = self.next_start(work, start, last)? else {
                     break;
                 };
                 start = next;
@@ -300,12 +307,10 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         work: &WorkMeter,
         from: usize,
         last: usize,
-        may_start: Option<WantedBytes>,
     ) -> Result<Option<usize>, Halt> {
-        let Some(wanted) = may_start else {
+        let Some((_, wanted)) = self.may_start else {
             return Ok(Some(from));
         };
-        Self::charge(work, PARTS_FOR_LOOKING_FOR_THE_NEXT_START)?;
         self.first_between(work, from, last.saturating_add(1), wanted)
     }
 }
@@ -562,7 +567,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         {
             return Ok(Some(next_shorter));
         }
-        let wanted = WantedBytes::in_the_set(&goes_on);
+        let wanted = match self.last_looked_back_for {
+            Some((looked_from, wanted)) if looked_from == pc => wanted,
+            _ => WantedBytes::in_the_set(&goes_on),
+        };
+        self.last_looked_back_for = Some((pc, wanted));
         let from = at
             .saturating_sub(self.tries_left().saturating_add(1))
             .max(lowest);

@@ -77,7 +77,7 @@ const INSTRUCTIONS_FOR_A_STATE_MADE: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_COPIED_AUTOMATON: u64 = 1;
 const INSTRUCTIONS_FOR_A_STATE_COMPILED: u64 = 2_000;
 const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
-const INSTRUCTIONS_FOR_A_BACKTRACKING_SEARCH_STARTED: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
@@ -85,6 +85,8 @@ const INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR: u64 = 30;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED: u64 = 10;
 const INSTRUCTIONS_FOR_A_PLACE_OF_A_RUN_TRIED: u64 = 30;
 const INSTRUCTIONS_FOR_A_PLACE_OF_TEXT_TRIED: u64 = 100;
+const INSTRUCTIONS_FOR_A_TEXT_COMPARED: u64 = 40;
+const INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_COMPARED: u64 = 8;
 const INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_LOOKED_AT: u64 = 8;
 const INSTRUCTIONS_FOR_AN_ALTERNATIVE_COMPARED: u64 = 2;
 const INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_NOTED: u64 = 10;
@@ -571,6 +573,10 @@ pub(crate) enum ExpressionWork {
         units_passing_over: usize,
         places_tried: usize,
     },
+    TextsCompared {
+        texts: usize,
+        bytes: usize,
+    },
     TextNoted {
         bytes: usize,
     },
@@ -583,7 +589,7 @@ pub(crate) enum ExpressionWork {
     },
     SearchStarted,
     LazySearchStarted,
-    BacktrackingSearchStarted,
+    BacktrackingProgramOpened,
     Walked(Walked),
     StateMade(StateMade),
     ThreadsWalked {
@@ -632,6 +638,11 @@ impl ExpressionWork {
                 .saturating_add(
                     as_count(places_tried).saturating_mul(INSTRUCTIONS_FOR_A_PLACE_OF_TEXT_TRIED),
                 ),
+            Self::TextsCompared { texts, bytes } => as_count(texts)
+                .saturating_mul(INSTRUCTIONS_FOR_A_TEXT_COMPARED)
+                .saturating_add(
+                    as_count(bytes).saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_TEXT_COMPARED),
+                ),
             Self::PieceLookedFor {
                 bytes,
                 alternatives,
@@ -652,7 +663,7 @@ impl ExpressionWork {
             }
             Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
             Self::LazySearchStarted => INSTRUCTIONS_FOR_A_LAZY_SEARCH_STARTED,
-            Self::BacktrackingSearchStarted => INSTRUCTIONS_FOR_A_BACKTRACKING_SEARCH_STARTED,
+            Self::BacktrackingProgramOpened => INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED,
             Self::Walked(Walked::InPlace(StepsWalked {
                 stepped,
                 leaps,

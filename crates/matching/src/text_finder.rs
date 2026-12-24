@@ -10,8 +10,10 @@ const RARITY_OF_A_BIT: u8 = 16;
 const VALUES_LOOKED_FOR_AT_ONCE: u32 = 3;
 const BYTES_BETWEEN_CHARGES: usize = 64 * 1024;
 
+#[derive(Clone)]
 pub(crate) struct TextFinder<'a> {
     one_of: &'a [Vec<u8>],
+    shared_with_the_one_before: Vec<usize>,
     looked_for_at: usize,
     looked_for: WantedBytes,
 }
@@ -23,6 +25,7 @@ impl<'a> TextFinder<'a> {
         let looked_for = WantedBytes::in_the_set(&ByteSet::of(bytes_at(one_of, looked_for_at)));
         Some(Self {
             one_of,
+            shared_with_the_one_before: shared_with_the_ones_before(one_of),
             looked_for_at,
             looked_for,
         })
@@ -53,19 +56,76 @@ impl<'a> TextFinder<'a> {
             if met.is_none() {
                 continue;
             }
-            if self.is_at(object.get(from..).unwrap_or_default()) {
+            let Compared {
+                is_met,
+                texts,
+                bytes,
+            } = self.compared_with(object.get(from..).unwrap_or_default());
+            searched.expression_worked(ExpressionWork::TextsCompared { texts, bytes })?;
+            if is_met {
                 return Ok(Some(from));
             }
             from = from.saturating_add(1);
         }
     }
 
-    fn is_at(&self, here: &[u8]) -> bool {
-        self.one_of.iter().any(|text| {
-            here.get(..text.len())
-                .is_some_and(|held| held.eq_ignore_ascii_case(text))
-        })
+    fn compared_with(&self, here: &[u8]) -> Compared {
+        let mut texts = 0usize;
+        let mut bytes = 0usize;
+        let mut same_as_the_one_before = 0usize;
+        for (text, shared) in self.one_of.iter().zip(&self.shared_with_the_one_before) {
+            let shared = *shared;
+            texts = texts.saturating_add(1);
+            if same_as_the_one_before < shared {
+                continue;
+            }
+            let more = same_in_lower_case(
+                text.get(shared..).unwrap_or_default(),
+                here.get(shared..).unwrap_or_default(),
+            );
+            bytes = bytes.saturating_add(more);
+            same_as_the_one_before = shared.saturating_add(more);
+            if same_as_the_one_before == text.len() {
+                return Compared {
+                    is_met: true,
+                    texts,
+                    bytes,
+                };
+            }
+        }
+        Compared {
+            is_met: false,
+            texts,
+            bytes,
+        }
     }
+}
+
+struct Compared {
+    is_met: bool,
+    texts: usize,
+    bytes: usize,
+}
+
+fn shared_with_the_ones_before(texts: &[Vec<u8>]) -> Vec<usize> {
+    std::iter::once([].as_slice())
+        .chain(texts.iter().map(Vec::as_slice))
+        .zip(texts)
+        .map(|(before, text)| {
+            before
+                .iter()
+                .zip(text)
+                .take_while(|(one, other)| one == other)
+                .count()
+        })
+        .collect()
+}
+
+fn same_in_lower_case(text: &[u8], here: &[u8]) -> usize {
+    text.iter()
+        .zip(here)
+        .take_while(|(one, held)| **one == held.to_ascii_lowercase())
+        .count()
 }
 
 fn bytes_at(one_of: &[Vec<u8>], place: usize) -> impl Iterator<Item = u8> {

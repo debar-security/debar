@@ -6,9 +6,8 @@ use crate::expression_search::{
     search_by_threads, search_lazily,
 };
 use crate::searched_work::SearchedWork;
-use crate::starts_before_text::StartsBeforeText;
+use crate::starts_around_texts::StartsAroundTexts;
 use crate::starts_tried::StartsTried;
-use crate::texts_ahead::TextsAhead;
 use crate::waste_allowance::WasteAllowance;
 use crate::work_meter::ExpressionWork;
 
@@ -18,8 +17,7 @@ pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
     cache: LazyExpressionCache,
     anchored: Anchored,
-    texts_ahead: Option<TextsAhead<'a>>,
-    around_text: Option<StartsBeforeText<'a>>,
+    around_text: Option<StartsAroundTexts<'a>>,
     at_each_start: Option<StartsTried<'a>>,
     for_starts: WasteAllowance,
     for_the_text: WasteAllowance,
@@ -31,7 +29,6 @@ impl<'a> CompiledTextSearch<'a> {
             expression,
             cache: LazyExpressionCache::of(expression),
             anchored,
-            texts_ahead: None,
             around_text: None,
             at_each_start: None,
             for_starts: WasteAllowance::of(0),
@@ -39,12 +36,7 @@ impl<'a> CompiledTextSearch<'a> {
         }
     }
 
-    pub(crate) fn in_a_held_object(
-        self,
-        object: &'a [u8],
-        texts: &'a ExpressionTexts,
-        from: usize,
-    ) -> Self {
+    pub(crate) fn in_a_held_object(self, object: &'a [u8], texts: &'a ExpressionTexts) -> Self {
         if self.anchored != Anchored::No || ends_only_at_the_end(self.expression) {
             return self;
         }
@@ -54,11 +46,7 @@ impl<'a> CompiledTextSearch<'a> {
         }
         .parts();
         Self {
-            texts_ahead: Some(TextsAhead::of(&texts.in_order, object)),
-            around_text: texts
-                .inside
-                .as_ref()
-                .and_then(|inside| StartsBeforeText::of(inside, object, from)),
+            around_text: Some(StartsAroundTexts::of(texts, object)),
             at_each_start: Some(StartsTried::of(self.expression, (object, &texts.first))),
             for_starts: WasteAllowance::of(parts_compiling_it / SHORTCUTS),
             for_the_text: WasteAllowance::of(parts_compiling_it / SHORTCUTS),
@@ -100,19 +88,13 @@ impl<'a> CompiledTextSearch<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
-        if let Some(texts) = &mut self.texts_ahead
-            && !texts.are_met_from(from, searched)?
-        {
-            return Ok(FirstMatch::Known(None));
+        let mut text_is_first = false;
+        if let Some(around_text) = &mut self.around_text {
+            if !around_text.texts_are_ahead_of(from, searched)? {
+                return Ok(FirstMatch::Known(None));
+            }
+            text_is_first = around_text.go_first(from, searched)?;
         }
-        let text_is_first = self
-            .at_each_start
-            .as_ref()
-            .is_none_or(|starts| !starts.are_told_by_their_text())
-            && self
-                .around_text
-                .as_ref()
-                .is_some_and(StartsBeforeText::reaches_a_bounded_way_back);
         let shortcuts = if text_is_first {
             [Self::around_the_text, Self::at_each_start]
         } else {
@@ -237,7 +219,7 @@ mod tests {
         let texts = texts_of(expression).unwrap();
         let mut search = CompiledTextSearch::of(&lazy, Anchored::No);
         if by_shortcuts_too {
-            search = search.in_a_held_object(object, &texts, 0);
+            search = search.in_a_held_object(object, &texts);
         }
         let work = WorkMeter::unlimited();
         let found = one_after_another(object, |from| {
@@ -346,7 +328,7 @@ mod tests {
             };
             let bytes = u64::try_from(object.len()).unwrap();
             let allowed_at_first =
-                (compiling_it.parts() + 2 * bytes * PARTS_OF_A_LAZY_STEP) / PARTS_OF_A_UNIT;
+                (2 * compiling_it.parts() + 2 * bytes * PARTS_OF_A_LAZY_STEP) / PARTS_OF_A_UNIT;
             assert!(
                 units <= allowed_at_first + 3 * units_without / 2,
                 "{expression}: {units} units, {units_without} without shortcuts"

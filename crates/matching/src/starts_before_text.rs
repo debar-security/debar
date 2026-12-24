@@ -24,7 +24,7 @@ struct TextMet {
 }
 
 pub(crate) struct StartsBeforeText<'a> {
-    inner: &'a InnerText,
+    inner: InnerText,
     texts: TextFinder<'a>,
     object: &'a [u8],
     next_text_from: usize,
@@ -35,21 +35,22 @@ pub(crate) struct StartsBeforeText<'a> {
 }
 
 impl<'a> StartsBeforeText<'a> {
-    pub(crate) fn of(inner: &'a InnerText, object: &'a [u8], searched_from: usize) -> Option<Self> {
-        Some(Self {
+    pub(crate) fn of(
+        inner: InnerText,
+        texts: TextFinder<'a>,
+        object: &'a [u8],
+        searched_from: usize,
+    ) -> Self {
+        Self {
+            cache: MeasuredCache::of(&inner.before),
             inner,
-            texts: TextFinder::of(&inner.one_of)?,
+            texts,
             object,
             next_text_from: searched_from,
             text_ahead: None,
             met: Vec::new(),
-            cache: MeasuredCache::of(&inner.before),
             gave_up: false,
-        })
-    }
-
-    pub(crate) const fn reaches_a_bounded_way_back(&self) -> bool {
-        self.inner.longest_before.is_some()
+        }
     }
 
     pub(crate) fn first_match_from(
@@ -245,6 +246,7 @@ mod tests {
     use super::StartsBeforeText;
     use crate::expression_search::{FirstMatch, LazyExpressionCache};
     use crate::searched_work::SearchedWork;
+    use crate::text_finder::TextFinder;
     use crate::waste_allowance::WasteAllowance;
     use crate::work_meter::WorkMeter;
 
@@ -280,17 +282,26 @@ mod tests {
         for text in EXPRESSIONS {
             let whole = compile_text(text).unwrap();
             let lazy = compile_text_lazily(text).unwrap();
-            let Some(inner) = texts_of(text).unwrap().inside else {
-                continue;
-            };
-            around_text += 1;
-            for round in 0..300 {
+            let texts = texts_of(text).unwrap();
+            let inside: Vec<_> = texts
+                .in_order
+                .iter()
+                .filter(|text| !text.starts_a_match)
+                .collect();
+            around_text += usize::from(!inside.is_empty());
+            for (round, inner) in
+                (0..300).flat_map(|round| inside.iter().map(move |inner| (round, inner)))
+            {
                 let letters = LETTERS.get(round % LETTERS.len()).unwrap();
                 let object = drawn(letters, round % 40, &mut seed);
                 let mut cache = LazyExpressionCache::of(&lazy);
-                let mut starts = StartsBeforeText::of(&inner, &object, 0).unwrap();
+                let before = |object| {
+                    let finder = TextFinder::of(&inner.one_of).unwrap();
+                    StartsBeforeText::of(texts.before(inner).unwrap(), finder, object, 0)
+                };
+                let mut starts = before(&object);
                 let mut unlimited = WasteAllowance::of(u64::MAX);
-                let mut soon_gives_up = StartsBeforeText::of(&inner, &object, 0).unwrap();
+                let mut soon_gives_up = before(&object);
                 let mut soon_spent = WasteAllowance::of(90_000);
                 let work = WorkMeter::unlimited();
                 for from in 0..=object.len() {

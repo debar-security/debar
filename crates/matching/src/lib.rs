@@ -30,6 +30,7 @@ mod scan_stop;
 mod searched_work;
 mod second_pass_search;
 mod settled_bytes;
+mod starts_around_texts;
 mod starts_before_text;
 mod starts_tried;
 mod steps_met;

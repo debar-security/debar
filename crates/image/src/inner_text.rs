@@ -2,23 +2,30 @@ use regex_automata::hybrid;
 use regex_automata::nfa::thompson;
 use regex_automata::util::syntax;
 use regex_automata::{MatchKind, util::syntax::parse_with};
-use regex_syntax::hir::{Hir, HirKind};
+use regex_syntax::hir::{Class, Hir, HirKind};
 
 use crate::expression_automata::{AutomatonMalformed, lazily_built, lazily_compiled};
 use crate::required_text::only_letter_of;
 
-const MOST_INNER_TEXTS: usize = 16;
+const MOST_TEXTS_TOLD_APART: usize = 16;
+const MOST_BYTES_OF_A_TEXT: usize = 32;
+const MOST_BYTES_OF_A_CLASS_TAKEN_FOR_TEXTS: usize = 3;
 
 pub struct InnerText {
-    pub one_of: Vec<Vec<u8>>,
     pub before: hybrid::dfa::DFA,
     pub longest_before: Option<usize>,
 }
 
+pub struct RequiredText {
+    pub one_of: Vec<Vec<u8>>,
+    pub starts_a_match: bool,
+    at: usize,
+}
+
 pub struct ExpressionTexts {
     pub first: Vec<Vec<u8>>,
-    pub in_order: Vec<Vec<Vec<u8>>>,
-    pub inside: Option<InnerText>,
+    pub in_order: Vec<RequiredText>,
+    parts: Vec<Hir>,
 }
 
 pub fn texts_of(expression: &str) -> Result<ExpressionTexts, AutomatonMalformed> {
@@ -28,31 +35,70 @@ pub fn texts_of(expression: &str) -> Result<ExpressionTexts, AutomatonMalformed>
     Ok(ExpressionTexts {
         first: first_texts(&parts),
         in_order: texts_in_order(&parts),
-        inside: text_inside(parts)?,
+        parts,
     })
 }
 
-fn first_texts(parts: &[Hir]) -> Vec<Vec<u8>> {
-    let looks = parts
+impl ExpressionTexts {
+    #[must_use]
+    pub fn longest_before(&self, text: &RequiredText) -> Option<usize> {
+        self.parts
+            .iter()
+            .take(text.at)
+            .try_fold(0usize, |longest, part| {
+                longest.checked_add(part.properties().maximum_len()?)
+            })
+    }
+
+    #[must_use]
+    pub fn before(&self, text: &RequiredText) -> Option<InnerText> {
+        if text.at == 0 {
+            return None;
+        }
+        let before = Hir::concat(self.parts.iter().take(text.at).cloned().collect());
+        let before = thompson::Compiler::new()
+            .configure(lazily_compiled().reverse(true))
+            .build_from_hir(&before)
+            .ok()?;
+        let before = hybrid::dfa::Builder::new()
+            .configure(lazily_built().match_kind(MatchKind::All))
+            .build_from_nfa(before)
+            .ok()?;
+        Some(InnerText {
+            before,
+            longest_before: self.longest_before(text),
+        })
+    }
+}
+
+fn looks_starting(parts: &[Hir]) -> usize {
+    parts
         .iter()
         .take_while(|part| matches!(part.kind(), HirKind::Look(_)))
-        .count();
+        .count()
+}
+
+fn first_texts(parts: &[Hir]) -> Vec<Vec<u8>> {
     parts
-        .get(looks..)
+        .get(looks_starting(parts)..)
         .and_then(texts_starting)
         .unwrap_or_default()
 }
 
-fn texts_in_order(parts: &[Hir]) -> Vec<Vec<Vec<u8>>> {
+fn texts_in_order(parts: &[Hir]) -> Vec<RequiredText> {
+    let looks = looks_starting(parts);
     let mut texts = Vec::new();
-    let mut parts = parts;
-    while let Some((first, rest)) = parts.split_first() {
-        texts.extend(texts_starting(parts));
-        parts = rest;
-        if holds_one_text(first) {
-            let joined = parts.iter().take_while(|part| holds_one_text(part)).count();
-            parts = parts.get(joined..).unwrap_or_default();
+    let mut at = 0usize;
+    while let Some(ahead) = parts.get(at..).filter(|ahead| !ahead.is_empty()) {
+        if let Some(one_of) = texts_starting(ahead) {
+            texts.push(RequiredText {
+                one_of,
+                starts_a_match: at <= looks,
+                at,
+            });
         }
+        let one_text = ahead.iter().take_while(|part| holds_one_text(part)).count();
+        at = at.saturating_add(one_text.max(1));
     }
     texts
 }
@@ -63,27 +109,6 @@ fn holds_one_text(part: &Hir) -> bool {
         HirKind::Class(class) => only_letter_of(class).is_some(),
         _ => false,
     }
-}
-
-fn text_inside(parts: Vec<Hir>) -> Result<Option<InnerText>, AutomatonMalformed> {
-    let Some((at, one_of)) = longest_text(&parts) else {
-        return Ok(None);
-    };
-    let before = Hir::concat(parts.into_iter().take(at).collect());
-    let longest_before = before.properties().maximum_len();
-    let before = thompson::Compiler::new()
-        .configure(lazily_compiled().reverse(true))
-        .build_from_hir(&before)
-        .map_err(|_| AutomatonMalformed)?;
-    let before = hybrid::dfa::Builder::new()
-        .configure(lazily_built().match_kind(MatchKind::All))
-        .build_from_nfa(before)
-        .map_err(|_| AutomatonMalformed)?;
-    Ok(Some(InnerText {
-        one_of,
-        before,
-        longest_before,
-    }))
 }
 
 fn parts_of(expression: Hir) -> Vec<Hir> {
@@ -99,47 +124,96 @@ fn parts_of(expression: Hir) -> Vec<Hir> {
     }
 }
 
-fn longest_text(parts: &[Hir]) -> Option<(usize, Vec<Vec<u8>>)> {
-    (1..parts.len())
-        .filter_map(|at| Some((at, texts_starting(parts.get(at..)?)?)))
-        .max_by_key(|(at, texts)| {
-            (
-                texts.iter().map(Vec::len).min().unwrap_or(0),
-                usize::MAX.saturating_sub(*at),
-            )
-        })
-}
-
 fn texts_starting(parts: &[Hir]) -> Option<Vec<Vec<u8>>> {
-    let texts = match parts.first()?.kind() {
-        HirKind::Alternation(choices) => choices
-            .iter()
-            .map(|choice| text_starting(&parts_of(choice.clone())))
-            .collect(),
-        _ => vec![text_starting(parts)],
-    };
-    (texts.len() <= MOST_INNER_TEXTS && texts.iter().all(|text| !text.is_empty())).then_some(texts)
+    let (first, after) = parts.split_first()?;
+    let texts = texts_starting_with(first, after)?;
+    let mut texts: Vec<Vec<u8>> = texts.into_iter().map(|text| text.held).collect();
+    if texts.iter().any(Vec::is_empty) {
+        return None;
+    }
+    texts.sort_unstable();
+    texts.dedup();
+    Some(texts)
 }
 
-fn text_starting(parts: &[Hir]) -> Vec<u8> {
-    let mut text = Vec::new();
-    for part in parts {
+fn texts_starting_with(first: &Hir, after: &[Hir]) -> Option<Vec<Text>> {
+    match first.kind() {
+        HirKind::Capture(capture) => texts_starting_with(&capture.sub, after),
+        HirKind::Alternation(choices) if choices.len() <= MOST_TEXTS_TOLD_APART => Some(
+            choices
+                .iter()
+                .map(|choice| Text::default().followed_by(choice))
+                .collect(),
+        ),
+        HirKind::Alternation(_) => None,
+        HirKind::Class(class) if only_letter_of(class).is_none() => {
+            let texts = few_bytes_of(class)?.into_iter().map(|byte| {
+                let start = Text {
+                    held: vec![byte],
+                    is_over: false,
+                };
+                after.iter().fold(start, Text::followed_by)
+            });
+            Some(texts.collect())
+        }
+        _ => Some(vec![
+            after
+                .iter()
+                .fold(Text::default().followed_by(first), Text::followed_by),
+        ]),
+    }
+}
+
+fn few_bytes_of(class: &Class) -> Option<Vec<u8>> {
+    let Class::Bytes(bytes) = class else {
+        return None;
+    };
+    let few: Vec<u8> = bytes
+        .iter()
+        .flat_map(|range| range.start()..=range.end())
+        .take(MOST_BYTES_OF_A_CLASS_TAKEN_FOR_TEXTS.saturating_add(1))
+        .map(|byte| byte.to_ascii_lowercase())
+        .collect();
+    (few.len() <= MOST_BYTES_OF_A_CLASS_TAKEN_FOR_TEXTS).then_some(few)
+}
+
+#[derive(Default)]
+struct Text {
+    held: Vec<u8>,
+    is_over: bool,
+}
+
+impl Text {
+    fn followed_by(mut self, part: &Hir) -> Self {
+        if self.is_over {
+            return self;
+        }
         match part.kind() {
+            HirKind::Empty => {}
             HirKind::Literal(literal) => {
-                text.extend(literal.0.iter().map(u8::to_ascii_lowercase));
+                self.held
+                    .extend(literal.0.iter().map(u8::to_ascii_lowercase));
             }
             HirKind::Class(class) => match only_letter_of(class) {
-                Some(letter) => text.push(letter),
-                None => break,
+                Some(letter) => self.held.push(letter),
+                None => self.is_over = true,
             },
+            HirKind::Capture(capture) => self = self.followed_by(&capture.sub),
+            HirKind::Concat(parts) => self = parts.iter().fold(self, Self::followed_by),
             HirKind::Repetition(repetition) if repetition.min > 0 => {
-                text.extend(text_starting(&parts_of((*repetition.sub).clone())));
-                break;
+                self = self.followed_by(&repetition.sub);
+                self.is_over = true;
             }
-            _ => break,
+            HirKind::Look(_) | HirKind::Repetition(_) | HirKind::Alternation(_) => {
+                self.is_over = true;
+            }
         }
+        if self.held.len() >= MOST_BYTES_OF_A_TEXT {
+            self.held.truncate(MOST_BYTES_OF_A_TEXT);
+            self.is_over = true;
+        }
+        self
     }
-    text
 }
 
 #[cfg(test)]
@@ -147,9 +221,13 @@ fn text_starting(parts: &[Hir]) -> Vec<u8> {
 mod tests {
     use super::texts_of;
 
-    fn inside(expression: &str) -> Option<Vec<String>> {
-        let texts = texts_of(expression).unwrap();
-        texts.inside.map(|inner| as_strings(inner.one_of))
+    fn inside(expression: &str) -> Vec<Vec<String>> {
+        let texts = texts_of(expression).unwrap().in_order;
+        texts
+            .into_iter()
+            .filter(|text| !text.starts_a_match)
+            .map(|text| as_strings(text.one_of))
+            .collect()
     }
 
     fn as_strings(texts: Vec<Vec<u8>>) -> Vec<String> {
@@ -174,34 +252,77 @@ mod tests {
     fn the_texts_every_match_holds_are_in_the_order_it_holds_them_in() {
         let in_order = |expression| {
             let texts = texts_of(expression).unwrap().in_order;
-            texts.into_iter().map(as_strings).collect::<Vec<_>>()
+            texts
+                .into_iter()
+                .map(|text| as_strings(text.one_of))
+                .collect::<Vec<_>>()
         };
         assert_eq!(
             in_order(r"(?i)\beval.(on|if(ice)?)[a-z](x|yy)(zz)?9"),
-            [vec!["eval"], vec!["on", "if"], vec!["x", "yy"], vec!["9"]]
+            [vec!["eval"], vec!["if", "on"], vec!["x", "yy"], vec!["9"]]
         );
         assert_eq!(in_order("ab(cd)+ef.g"), [["abcd"], ["cd"], ["ef"], ["g"]]);
-        assert_eq!(in_order("(ab|.)(c)*[de]"), Vec::<Vec<String>>::new());
+        assert_eq!(in_order("(ab|.)(c)*[d-g]"), Vec::<Vec<String>>::new());
+        assert_eq!(
+            in_order(".[!#]a.[xXy]"),
+            [vec!["!a", "#a"], vec!["a"], vec!["x", "y"]]
+        );
     }
 
     #[test]
-    fn the_longest_text_a_match_holds_after_its_first_part_is_inside() {
-        assert_eq!(inside("[a-z]{9}abc[0-9]wordy"), Some(vec!["wordy".into()]));
-        assert_eq!(inside("[a-z]{9}(eval)+x"), Some(vec!["eval".into()]));
-        assert_eq!(inside("(.{0,9}((?i)Word))x"), Some(vec!["wordx".into()]));
+    fn every_text_a_match_holds_after_its_first_part_is_inside() {
+        assert_eq!(inside("[a-z]{9}abc[0-9]wordy"), [["abc"], ["wordy"]]);
+        assert_eq!(inside("[a-z]{9}(eval)+x"), [["eval"], ["x"]]);
+        assert_eq!(inside("(.{0,9}((?i)Word))x"), [["wordx"]]);
         assert_eq!(
             inside(".+(eval|(script)x)y"),
-            Some(vec!["eval".into(), "scriptx".into()])
+            [vec!["eval", "scriptx"], vec!["y"]]
         );
     }
 
     #[test]
     fn text_a_match_starts_with_or_may_lack_is_not_inside() {
-        assert_eq!(inside("word[a-z]"), None);
-        assert_eq!(inside(".+(word)?"), None);
-        assert_eq!(inside(".+(word|[a-z])"), None);
-        assert_eq!(inside(".+[ab]"), None);
-        assert_eq!(inside(".+(ab)*"), None);
-        assert_eq!(inside("(word|other).|.x"), None);
+        for nothing in [
+            "word[a-z]",
+            r"\bword[a-z]",
+            ".+(word)?",
+            ".+(word|[a-z])",
+            ".+[a-d]",
+            ".+(ab)*",
+            "(word|other).|.x",
+        ] {
+            assert_eq!(inside(nothing), Vec::<Vec<String>>::new(), "{nothing}");
+        }
+    }
+
+    #[test]
+    fn a_text_is_told_by_its_first_bytes_and_each_only_once() {
+        let long = "a".repeat(1_000);
+        let texts = texts_of(&format!("({long}b|{long}c|.*)|{long}")).unwrap();
+        assert_eq!(texts.first, Vec::<Vec<u8>>::new());
+        let texts = texts_of(&format!("({long}b|{long}c)[0-9]{long}")).unwrap();
+        let told: Vec<Vec<String>> = texts
+            .in_order
+            .into_iter()
+            .map(|text| as_strings(text.one_of))
+            .collect();
+        assert_eq!(told, [["a".repeat(32)], ["a".repeat(32)]]);
+    }
+
+    #[test]
+    fn the_part_before_a_text_ends_where_the_text_begins() {
+        let texts = texts_of("a.{0,7}bc[0-9]*(de|f)").unwrap();
+        let before: Vec<Option<usize>> = texts
+            .in_order
+            .iter()
+            .map(|text| texts.longest_before(text))
+            .collect();
+        assert_eq!(before, [Some(0), Some(8), None]);
+        let compiled: Vec<bool> = texts
+            .in_order
+            .iter()
+            .map(|text| texts.before(text).is_some())
+            .collect();
+        assert_eq!(compiled, [false, true, true]);
     }
 }

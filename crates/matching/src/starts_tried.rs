@@ -31,10 +31,6 @@ impl<'a> StartsTried<'a> {
         }
     }
 
-    pub(crate) const fn are_told_by_their_text(&self) -> bool {
-        self.first_texts.is_some()
-    }
-
     pub(crate) fn first_match_from(
         &self,
         (expression, cache): (&LazyExpression, &mut LazyExpressionCache),

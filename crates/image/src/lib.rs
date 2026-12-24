@@ -70,7 +70,7 @@ pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
     SelectionShape, declared_image_length,
 };
-pub use inner_text::{ExpressionTexts, InnerText, texts_of};
+pub use inner_text::{ExpressionTexts, InnerText, RequiredText, texts_of};
 pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};
 pub use logical_group::{
