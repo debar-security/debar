@@ -50,7 +50,7 @@ fn are_read(group: &str) {
             list.extend(unescaped(text).repeat(count.parse().unwrap()));
         }
         let list = Object::held(list, WorkMeter::unlimited());
-        let found = read_by_the_reference(&list, &BoundedMemory::bounded_by(Some(1 << 20)));
+        let found = read_by_the_reference(&list, &BoundedMemory::bounded_by(Some(1 << 26)));
         let found = found.unwrap();
         assert_eq!(
             (found.starts_with_a_node_behind, found.ended),
@@ -79,6 +79,20 @@ fn a_list_that_needs_more_room_than_there_is_ends_for_want_of_it() {
     }
     let content = format!("<a>{}</a>", "<b>c</b>".repeat(20_000));
     assert_eq!(charged_and_ended(&content, 1 << 16).1, AtItsEnd);
+}
+
+#[test]
+fn a_section_is_read_for_work_in_proportion_to_its_length() {
+    let of = |ahead: &str, repeated: &str, length: usize| {
+        let list = format!("<a><![CDATA[{ahead}{}]]></a>", repeated.repeat(length));
+        charged_and_ended(&list, 1 << 22).0
+    };
+    let refused_behind_its_first_part = "x".repeat(300) + "\u{1}";
+    for (ahead, repeated) in [(refused_behind_its_first_part.as_str(), "x"), ("", "]")] {
+        let once = of(ahead, repeated, 1 << 18);
+        let twice = of(ahead, repeated, 1 << 19);
+        assert!(twice <= once * 21 / 10, "{twice} for twice {once}");
+    }
 }
 
 #[test]

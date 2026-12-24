@@ -192,14 +192,16 @@ impl Input {
         if !may_start(next.number) {
             return Ok(None);
         }
+        let mut ends_at = from;
         while may_go_on(next.number) {
             self.pass(next.length);
+            ends_at = self.at;
             next = self.character()?;
         }
-        if self.at.saturating_sub(from) > LONGEST_NAME {
+        if ends_at.saturating_sub(from) > LONGEST_NAME {
             return Err(Stopped::IllFormed);
         }
-        Ok(Some(from..self.at))
+        Ok(Some(from..ends_at))
     }
 
     pub fn name(&mut self) -> Result<Option<Range<usize>>, Stopped> {
@@ -214,32 +216,35 @@ impl Input {
         self.name_of(goes_on_a_name, goes_on_a_name)
     }
 
-    fn name_without_a_colon(&mut self) -> Result<bool, Stopped> {
+    fn name_without_a_colon(&mut self) -> Result<Option<Range<usize>>, Stopped> {
         let colon = u32::from(b':');
-        let name = self.name_of(
+        self.name_of(
             |number| number != colon && starts_a_name(number),
             |number| number != colon && goes_on_a_name(number),
-        )?;
-        Ok(name.is_some())
+        )
     }
 
     pub fn qualified_name(&mut self) -> Result<Range<usize>, Stopped> {
-        let from = self.at;
-        if !self.name_without_a_colon()? {
+        let Some(first) = self.name_without_a_colon()? else {
             return if self.byte() == b':' {
                 self.name_or_ill_formed()
             } else {
                 Err(Stopped::IllFormed)
             };
+        };
+        if !self.passed(b":") {
+            return Ok(first);
         }
-        if self.passed(b":") {
-            if !self.name_without_a_colon()? {
-                self.name_token()?;
-            } else if self.passed(b":") {
-                self.name()?;
+        let behind_the_colon = self.at;
+        let ends_at = match self.name_without_a_colon()? {
+            None => self.name_token()?.map(|token| token.end),
+            Some(_) if self.passed(b":") => {
+                let behind_the_second = self.at;
+                Some(self.name()?.map_or(behind_the_second, |name| name.end))
             }
-        }
-        Ok(from..self.at)
+            Some(second) => Some(second.end),
+        };
+        Ok(first.start..ends_at.unwrap_or(behind_the_colon))
     }
 
     pub fn number_of_a_character(&mut self) -> Result<u32, Stopped> {

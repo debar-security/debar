@@ -152,9 +152,10 @@ impl<'o> PropertyList<'o> {
             self.open = self.open.saturating_add(1);
         }
         let name_is_whole = self.prefixes.len() >= MOST_PREFIXES_KEPT
-            || tag
-                .prefix
-                .is_none_or(|prefix| self.prefixes.iter().any(|declared| declared.hash == prefix));
+            || tag.prefix.is_none_or(|prefix| {
+                prefix == hash_of(b"xml")
+                    || self.prefixes.iter().any(|declared| declared.hash == prefix)
+            });
         Ok(Token::Start {
             name: tag.name,
             depth,

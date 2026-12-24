@@ -273,8 +273,12 @@ impl<'o> CodedText<'o> {
         let mut name = ReferredTo::EMPTY;
         while let Some(next) = ahead.next()? {
             if next.ascii == b';' {
+                let character = name.character();
+                if character.is_none() && self.read_as == ReadAs::TheReferenceDoes {
+                    return Ok(None);
+                }
                 self.text = ahead;
-                return Ok(Some(name.character().unwrap_or(b' ')));
+                return Ok(Some(character.unwrap_or(b' ')));
             }
             if next.ascii != b'#' && !goes_on_a_name(next.ascii) {
                 break;

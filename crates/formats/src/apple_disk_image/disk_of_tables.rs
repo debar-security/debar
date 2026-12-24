@@ -93,6 +93,9 @@ impl DiskOfTables {
             .checked_mul(SECTOR_BYTES)
             .and_then(|starts_at| starts_at.checked_add(length))
             .is_some();
+        if length == 0 {
+            return Ok(());
+        }
         self.is_whole &= self.tables.pushed(OnTheDisk { starts_at, length });
         for placed in runs {
             image
@@ -262,7 +265,9 @@ mod tests {
         assert!(beside(0, 2));
         assert!(!beside(4, 1));
         assert!(!beside(0, 1));
-        assert!(!beside(1, 0));
+        for at in 0..5 {
+            assert!(!beside(at, 0));
+        }
     }
 
     #[test]
@@ -313,12 +318,12 @@ mod tests {
         const DEPTHS: u64 = 13;
         let one_run = |at| (Holding::Stored, at, 1, 0);
         let of_many_runs = [table(1, &(0..MANY).map(one_run).collect::<Vec<_>>())];
-        let of_none: Vec<BlockTable> = (0..MANY).map(|at| table(at, &[])).collect();
-        for (tables, placed) in [(of_many_runs.as_slice(), MANY), (of_none.as_slice(), 0)] {
+        let of_one_run: Vec<BlockTable> = (0..MANY).map(|at| table(at, &[one_run(0)])).collect();
+        for tables in [of_many_runs.as_slice(), of_one_run.as_slice()] {
             let work = WorkMeter::unlimited();
             let file = Object::held(vec![0; SECTOR], work.clone());
             seen(tables, &file, &unbounded());
-            let least = (placed * UNITS_FOR_A_RUN_PLACED)
+            let least = (MANY * UNITS_FOR_A_RUN_PLACED)
                 + MANY * DEPTHS * UNITS_FOR_AN_ITEM_SORTED_AT_EACH_DEPTH;
             assert!(work.spent() >= least, "{} of {least}", work.spent());
         }

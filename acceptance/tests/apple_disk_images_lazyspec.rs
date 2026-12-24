@@ -310,6 +310,17 @@ fn a_dmgs_block_tables_are_the_data_its_property_list_holds_under_its_resource_f
                 .replace("</array>", "</dict>"),
             every.clone(),
         ),
+        (
+            list.replace("<data>", "<xml:data>")
+                .replace("</data>", "</xml:data>"),
+            every.clone(),
+        ),
+        (
+            list.replace(" version=\"1.0\">", "\r\nversion=\"1.0\"\r\n>")
+                .replace("</data>", "</data\r\n>"),
+            every.clone(),
+        ),
+        (list.replacen("bWlza", "bWlz&name;a", 1), without(0)),
         (list.replace("blkx", "cSum"), Vec::new()),
         (replaced(second_table, "AAAA"), without(1)),
         (replaced(second_table + 298, "////"), without(1)),

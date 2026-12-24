@@ -218,7 +218,7 @@ impl Parser {
                 .input
                 .bytes_in(before..self.input.length())
                 .contains(&b'>');
-            let is_the_first = before == 0;
+            let is_the_first = before == 0 && self.forgotten == 0;
             if !rest.is_empty() || is_the_first || added || !self.waits_for_an_end_mark() {
                 self.parse(false)?;
             }
@@ -275,10 +275,11 @@ impl Parser {
             )
     }
 
-    fn finds(&mut self, mark: &[u8], passed: usize) -> bool {
+    fn finds(&mut self, mark: &[u8], passed: usize) -> Result<bool, Stopped> {
         let looked = usize::try_from(self.looked_to.saturating_sub(self.at())).unwrap_or(0);
         let from = passed.max(looked);
         let left = self.input.rest().get(from..).unwrap_or_default();
+        self.entities.bytes_are_looked_at(left.len())?;
         let is_found = left.windows(mark.len()).any(|bytes| bytes == mark);
         self.looked_to = if is_found {
             0
@@ -288,7 +289,7 @@ impl Parser {
             self.at()
                 .saturating_add(u64::try_from(looked).unwrap_or(u64::MAX))
         };
-        is_found
+        Ok(is_found)
     }
 
     fn found_behind(&self, mark: &[u8]) -> usize {
@@ -299,15 +300,20 @@ impl Parser {
             .unwrap_or(0)
     }
 
-    fn waits_for_the_end_of(&mut self, mark: &[u8], passed: usize, is_last: bool) -> bool {
-        let waits = !self.finds(mark, passed) && !is_last;
+    fn waits_for_the_end_of(
+        &mut self,
+        mark: &[u8],
+        passed: usize,
+        is_last: bool,
+    ) -> Result<bool, Stopped> {
+        let waits = !self.finds(mark, passed)? && !is_last;
         if waits {
             self.waits_for = WaitsFor::AnEndMark;
         } else {
             self.waits_for = WaitsFor::Nothing;
             self.marks_are_kept = true;
         }
-        waits
+        Ok(waits)
     }
 
     fn marks_seen(&self) -> LastMarks {
@@ -319,7 +325,8 @@ impl Parser {
     }
 
     fn parse(&mut self, is_last: bool) -> Result<(), Stopped> {
-        if u64::try_from(self.input.at()).unwrap_or(u64::MAX) > BYTES_KEPT_BEHIND {
+        let passed = u64::try_from(self.input.at()).unwrap_or(u64::MAX);
+        if passed > BYTES_KEPT_BEHIND && self.input.at() >= self.input.left() {
             let forgotten = self.input.forget_what_was_passed();
             self.forgotten = self
                 .forgotten
@@ -378,7 +385,7 @@ impl Parser {
             return Err(Stopped::IllFormed);
         }
         if self.input.starts_with(b"<?") {
-            if self.input.left() < 5 || !(self.finds(b"?>", 0) || is_last) {
+            if self.input.left() < 5 || !(self.finds(b"?>", 0)? || is_last) {
                 return Ok(false);
             }
             if self.input.starts_with(b"<?xml")
@@ -484,7 +491,7 @@ impl Parser {
             return self.instruction_or_comment(0, is_last);
         }
         if may_name_its_type && self.input.starts_with(b"<!DOCTYPE") {
-            if self.waits_for_the_end_of(b">", 0, is_last) {
+            if self.waits_for_the_end_of(b">", 0, is_last)? {
                 return Ok(false);
             }
             self.marks_are_kept = false;
@@ -514,9 +521,9 @@ impl Parser {
     ) -> Result<bool, Stopped> {
         let is_an_instruction = self.input.starts_with(b"<?");
         let waits = if is_an_instruction {
-            self.waits_for_the_end_of(b"?>", 0, is_last)
+            self.waits_for_the_end_of(b"?>", 0, is_last)?
         } else {
-            self.waits_for_the_end_of(b"-->", looked_for_behind, is_last)
+            self.waits_for_the_end_of(b"-->", looked_for_behind, is_last)?
         };
         if waits {
             return Ok(false);
@@ -606,7 +613,7 @@ impl Parser {
         } else if self.input.byte() == b'<' {
             self.state = State::StartTag;
         } else if self.input.byte() == b'&' {
-            if !self.finds(b";", 0) && !is_last {
+            if !self.finds(b";", 0)? && !is_last {
                 return Ok(false);
             }
             let met = reference(&mut self.input, &mut self.entities, 0, self.forgotten)?;
@@ -628,7 +635,7 @@ impl Parser {
     }
 
     fn section(&mut self) -> Result<bool, Stopped> {
-        if self.finds(b"]]>", 0) {
+        if self.finds(b"]]>", 0)? {
             let length = self.found_behind(b"]]>");
             self.input.section_to(length, true)?;
             self.input.pass(3);
@@ -639,7 +646,6 @@ impl Parser {
         let shown = TEXT_READ_WITHOUT_ITS_END.saturating_add(MARK_THAT_MAY_END_A_SECTION);
         if self.input.left() >= shown {
             self.input.section_to(TEXT_READ_WITHOUT_ITS_END, false)?;
-            self.looked_to = 0;
             self.nodes.add(Node::Section);
         }
         Ok(false)

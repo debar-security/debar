@@ -7,6 +7,7 @@ use crate::apple_disk_image::fed_list::input::{Input, grow, held_with};
 use crate::apple_disk_image::fed_list::{Stopped, UNITS_FOR_A_BYTE_READ};
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 
+const BYTES_LOOKED_AT_FOR_A_UNIT: u64 = 8;
 const DEEPEST_ENTITY: u32 = 40;
 const MOST_REFERENCES_TO_NO_ENTITY: u64 = 10_000;
 const REFERENCES_BETWEEN_TWO_LOOKS_AT_THE_SUBSET: u64 = 1024;
@@ -121,6 +122,13 @@ impl Entities {
         let count = u64::try_from(count).unwrap_or(u64::MAX);
         self.work
             .charge_within_the_budget(count.saturating_mul(UNITS_FOR_A_BYTE_READ))?;
+        Ok(())
+    }
+
+    pub fn bytes_are_looked_at(&self, count: usize) -> Result<(), Stopped> {
+        let count = u64::try_from(count).unwrap_or(u64::MAX);
+        self.work
+            .charge_within_the_budget(count.div_ceil(BYTES_LOOKED_AT_FOR_A_UNIT))?;
         Ok(())
     }
 
