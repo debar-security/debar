@@ -1,0 +1,598 @@
+[markup_is_read_until_what_is_wrong_in_it]
+whole	2	1*<a><b>t</b></a>
+whole	1	1*<a/>
+whole	1	1*<a></a>
+whole	2	1*<a><b/></a>\n
+damaged	0	1*
+damaged	0	1*<a
+damaged	0	1*<a>
+damaged	1	1*<a><b>
+damaged	0	1*<a></b>
+damaged	0	1*<a></a><b/>
+damaged	0	1*<a></a>t
+whole	1	1*<a></a><!-- c --><?p i?>
+damaged	0	1*t<a/>
+damaged	1	1*<a><b>t</b></a
+whole	1	1*<a b="c"/>
+whole	1	1*<a b='c' d = "e" />
+damaged	0	1*<a b="c"d="e"/>
+damaged	0	1*<a b="c" b="d"/>
+damaged	0	1*<a b/>
+damaged	0	1*<a b=c/>
+damaged	0	1*<a b="<"/>
+whole	1	1*<a b="&lt;>"/>
+damaged	0	1*<a xmlns="x" xmlns="x"/>
+whole	1	1*<a xmlns:c="" xmlns:c=""/>
+whole	1	1*<a xmlns:xml="x" xmlns:xml="x"/>
+whole	1	1*<a xmlns="http://www.w3.org/2000/xmlns/" xmlns="http://www.w3.org/XML/1998/namespace"/>
+damaged	0	1*<a xmlns:c="d" xmlns:c="d"/>
+whole	1	1*<a:b/>
+whole	1	1*<a:b:c/>
+whole	1	1*<a:/>
+whole	1	1*<:a/>
+whole	1	1*<a:1/>
+damaged	0	1*<1/>
+whole	2	1*<a><b></b ></a>
+damaged	0	1*<a><b></ b></a>
+damaged	0	1*<a / >
+whole	1	1*<\xc3\xa9.\xc2\xb7-1/>
+damaged	0	1*<\xc3\x97/>
+damaged	0	1*<a>]]></a>
+whole	1	1*<a>]]</a>
+damaged	0	1*<a>\x01</a>
+damaged	0	1*<a>\xef\xbf\xbe</a>
+damaged	0	1*<a><b/>\x00</a>
+whole	2	1*<a><![CDATA[]]><b/></a>
+whole	1	1*<a><![CDATA[<&]]]]></a>
+damaged	0	1*<a><![CDATA[\x01]]></a>
+whole	2	1*<a><!-- - --><b/></a>
+damaged	0	1*<a><!-- -- --></a>
+damaged	0	1*<!--><a/>
+whole	1	1*<!-- c --><a/>
+whole	2	1*<a><?p?><b/></a>
+whole	1	1*<a><?p i?></a>
+damaged	0	1*<a><?p"i?></a>
+damaged	0	1*<a><?xml i?></a>
+damaged	0	1*<a><?XmL?></a>
+whole	1	1*<a><?xmls i?></a>
+damaged	0	1*<a><? p?></a>
+damaged	0	1*<a><!b></a>        
+damaged	0	1*<![CDATA[x]]><a/>
+[references_are_read_as_far_as_their_meaning_is_known]
+whole	2	1*<a>&amp;&lt;&gt;&quot;&apos;<b/></a>
+whole	1	1*<a>&#65;&#x41;&#xaF;</a>
+damaged	0	1*<a>&#0;</a>
+damaged	0	1*<a>&#x1F;</a>
+damaged	0	1*<a>&#xD800;</a>
+whole	1	1*<a>&#x10FFFF;</a>
+damaged	0	1*<a>&#x110000;</a>
+damaged	0	1*<a>&#99999999999;</a>
+damaged	0	1*<a>&#4294967361;</a>
+damaged	0	1*<a>&#x;</a>
+damaged	0	1*<a>&#A;</a>
+damaged	0	1*<a>&# 1;</a>
+damaged	0	1*<a>&b;</a>
+damaged	0	1*<a>&b</a>
+damaged	0	1*<a>& b;</a>
+damaged	0	1*<a>&;</a>
+whole	1	1*<a b="&amp;&#65;"/>
+damaged	0	1*<a b="&c;"/>
+damaged	0	1*<a b="&#1;"/>
+whole	1	1*<a>&#x000000000000000000041;</a>
+whole	1	1*<a>&#x0000000000000000000A;</a>
+whole	1	1*<a>&#x000000000000000000000000000000000000000041;</a>
+whole	1	1*<a>&#00000000000000000000000000065;</a>
+[entities_mean_what_the_document_type_says]
+whole	2	1*<!DOCTYPE a [<!ENTITY c "x">]><a>&c;<b/></a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "<d/>">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "<d>">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "</d>">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&c;">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&d;"><!ENTITY d "&c;">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&d;">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "<d/>">]><a b="&c;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&#60;">]><a b="&c;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "&#38;#60;">]><a b="&c;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "x">]><a b="&c;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "">]><a b="&c;">&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x">]><a b="&c;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x" NDATA n>]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "<d>&e;</d>"><!ENTITY e "f">]><a>&c;&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "x"><!ENTITY c "<d>">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "a]]>">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "<?p i?><!-- c --><![CDATA[&]]>&#65;">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "<?xml i?>">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&d">]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "<d e='&g;'/>"><!ENTITY g "h">]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY amp "x">]><a>&amp;</a>
+whole	1	1*<!DOCTYPE a SYSTEM "x"><a>&c;</a>
+whole	1	1*<!DOCTYPE a PUBLIC "x" "y"><a b="&c;"/>
+damaged	0	1*<?xml version="1.0" standalone="yes"?><!DOCTYPE a SYSTEM "x"><a>&c;</a>
+whole	1	1*<?xml version="1.0" standalone="no"?><!DOCTYPE a SYSTEM "x"><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "x"><!ENTITY % q "">%q;]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a SYSTEM "x" [<!ENTITY c "&d;">]><a>&c;</a>
+[entities_may_not_grow_without_end]
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY d "&e;&e;&e;&e;&e;&e;&e;&e;"><!ENTITY e "&f;&f;&f;&f;&f;&f;&f;&f;"><!ENTITY f "x">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY d "&e;&e;&e;&e;&e;&e;&e;&e;"><!ENTITY e "x">]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY d "&e;&e;&e;&e;&e;&e;&e;&e;"><!ENTITY e "&f;&f;&f;&f;&f;&f;&f;&f;"><!ENTITY f "x">]><a b="&c;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY d "&e;&e;&e;&e;&e;&e;&e;&e;"><!ENTITY e "x">]><a b="&c;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "	300*y	1*"><!ENTITY d "	40*&c;	1*">]><a b="&d;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	300*y	1*"><!ENTITY d "	8*&c;	1*">]><a b="&d;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % c "	300*y	1*"><!ENTITY % d "<!ENTITY e '	30*&#37;c;	1*'>">%d;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % c "	300*y	1*"><!ENTITY % d "<!ENTITY e '	6*&#37;c;	1*'>">%d;]><a/>
+[elements_and_attributes_are_declared_as_the_format_allows]
+whole	2	1*<!DOCTYPE a [<!ELEMENT a ANY>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a EMPTY>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a(b)>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (b)>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (b,c)>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (b|c)*>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a (b,c|d)>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (b,(c|d)+,e?)>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a (b>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a ()>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a ((b)>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (#PCDATA)>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (#PCDATA)*>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (#PCDATA|b)*>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a (#PCDATA|b)>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ELEMENT a (#PCDATA | b | c)*>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a (#PCDATA,b)*>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a ( b ? )>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a ( b? , c* ) + >]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a ANYb>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a b CDATA #IMPLIED>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a b ID #REQUIRED c IDREFS "d" >]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a b ENTITY #IMPLIED c ENTITIES #IMPLIED d NMTOKEN #IMPLIED e NMTOKENS #IMPLIED f IDREF #IMPLIED>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a b CDATA #FIXED "c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b CDATA #FIXED"c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b CDATA "c"d CDATA "e">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b CDATA>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b (c)"d">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a b (c|1) "d">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b (c,d) "d">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b () "d">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ATTLIST a b NOTATION (c|d) "c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b NOTATION(c) "c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b NOTATION (1) "c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b OTHER "c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b CDATA "<">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b CDATA "&c;">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ATTLIST a b CDATA #DEFAULT>]><a><b>t</b></a>
+[notations_and_entities_are_declared_as_the_format_allows]
+whole	2	1*<!DOCTYPE a [<!NOTATION n SYSTEM "x">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!NOTATION n PUBLIC "x">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!NOTATION n PUBLIC "x" "y">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!NOTATION n PUBLIC "x"  >]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!NOTATION n PUBLIC "x"y>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!NOTATION n "x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!NOTATION n>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!NOTATION SYSTEM "x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!NOTATIONn SYSTEM "x">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM"x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM x>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c PUBLIC "x">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c PUBLIC "x" "y">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c PUBLIC "{" "y">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c PUBLIC "x""y">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c x>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c"x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY "x">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x" NDATA n>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x"NDATA n>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x" NDATAn>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x" y>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY % c SYSTEM "x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % c SYSTEM "x" NDATA n>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY %c "x">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "%d;">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "5%">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c "&d;">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&d">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "& d">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "&#x1;">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "x"]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "\x01">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c '"'>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!-- c -->]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!-- ]> -->]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!-- " -->]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!-- ' ]> -->]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<?p i?>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<?p ]>?>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<?p "?>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<?xml i?>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!OTHER>]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [x]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [&c;]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<![INCLUDE[ ]]>]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [ \n\t]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a []]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a []]]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [%c;]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [% c;]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [%c]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [%;]><a><b>t</b></a>
+[an_entity_elsewhere_may_not_name_a_part_of_it]
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x#y">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "#">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x?y#z">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//a/b#c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//a@b:8/c?d#e">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//a:b/#c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//[a]:8/#c">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//[a/#c">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "c://a/b;c=d#e">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "c:d#e">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "1:d#e">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM " x#y">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x y#z">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "%41#z">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "%4#z">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//a:99999999999/#c">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x#y#z">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x#[/?]">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "/x:y#z">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "^#z">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x!$&()*+,;=~#z">]><a><b>t</b></a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c SYSTEM "a/b:c#d">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "//a^/#c">]><a><b>t</b></a>
+whole	2	1*<!DOCTYPE a [<!ENTITY c SYSTEM "x#^">]><a><b>t</b></a>
+[parameters_stand_for_their_text_among_the_declarations]
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "">%p;]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p " ">%p;%p;]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "<!ELEMENT b ANY>">%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "<!ELEMENT b ANY>">%p;%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "<!ELEMENT b ANY>">%p; %p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "<!ELEMENT b">%p; ANY>]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "x">%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "ANY"><!ELEMENT b %p;>]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "ANY"><!ENTITY % q "<!ELEMENT b &#37;p;>">%q;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "(b"><!ENTITY % q "<!ELEMENT b &#37;p;)>">%q;]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "(b)"><!ENTITY % q "<!ELEMENT b &#37;p;>">%q;]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "b|c"><!ENTITY % q "<!ELEMENT b (#PCDATA|&#37;p;)*>">%q;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "%q;">]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "&#37;p;">%p;]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p SYSTEM "x">%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p SYSTEM "x">%p;<!ENTITY c "%p;">]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "x"><!ENTITY % q "<!ENTITY c '&#37;p;'>">%q;]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p SYSTEM "x"><!ENTITY % q "<!ENTITY c '&#37;p;'>">%q;]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "">%p;%q;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "<!--">%p; -->]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "<?t u?>">%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "100&#37; ">%p;]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "<!ATTLIST a b CDATA 'c'>">%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "<!ENTITY c SYSTEM 'x' NDATA n>">%p;]><a>&c;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY % p "<!NOTATION n PUBLIC 'x'>">%p;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % p "&c;">%p;]><a/>
+[a_document_type_is_named_once_before_the_root]
+whole	1	1*<!DOCTYPE a><a/>
+whole	1	1*<!DOCTYPE a SYSTEM "x"><a/>
+whole	1	1*<!DOCTYPE a PUBLIC "x" "y"><a/>
+damaged	0	1*<!DOCTYPE a PUBLIC "x"><a/>
+whole	1	1*<!DOCTYPE a PUBLIC "x"  "y" [ ] ><a/>
+damaged	0	1*<!DOCTYPE><a/>
+damaged	0	1*<!DOCTYPE a b><a/>
+damaged	0	1*<!DOCTYPE a><!DOCTYPE a><a/>
+whole	1	1*<!-- c --><!DOCTYPE a><!-- c --><a/>
+damaged	0	1*<a><!DOCTYPE a></a>
+whole	1	1*<!DOCTYPE a [<!-- ]> --> ]><a/>
+damaged	0	1*<!DOCTYPE a [ ]
+damaged	0	1*<!DOCTYPE a [ ]b><a/>
+whole	1	1*<!DOCTYPE a []><a/>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a ANY>
+damaged	0	1*<!DOCTYPE a [ ]>
+damaged	0	1*<!doctype a><a/>
+whole	1	1*<!DOCTYPEa><a/>
+whole	1	1*<!DOCTYPE a [<?p "?><!-- " -->]><a/>
+damaged	0	1*<!DOCTYPE a [<?p "?>]><a/>
+whole	1	1*<!DOCTYPE a [<!--- -->]><a/>
+whole	1	1*<!DOCTYPE a [<!-->-->]><a/>
+[a_list_says_how_it_is_written]
+whole	2	1*<?xml version="1.0"?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.0" ?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.0" encoding="UTF-8"?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.0" encoding="utf8" standalone="yes"?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.0" encoding="UTF-8"standalone="yes"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" encoding="ISO-8859-1"standalone="yes"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0"encoding="UTF-8"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" encoding="UTF-16"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" encoding="none"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" encoding="1"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" encoding=""?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.0" encoding="ISO-8859-1"?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.0" standalone='no'?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" standalone="other"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0" standalone="yes" encoding="UTF-8"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0"><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version = "1.0" ?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1.12"?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xml version="1."?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="2.0"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.a"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml version="1.0'?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?xml encoding="UTF-8"?><a><b>\xc3\xa9</b></a>
+whole	2	1*<?xm i?><a><b>\xc3\xa9</b></a>
+damaged	0	1*\n<?xml version="1.0"?><a><b>\xc3\xa9</b></a>
+damaged	0	1*<?XML version="1.0"?><a><b>\xc3\xa9</b></a>
+whole	2	1*\xef\xbb\xbf<a><b>\xc3\xa9</b></a>
+whole	2	1*\xef\xbb\xbf<?xml version="1.0"?><a><b>\xc3\xa9</b></a>
+[a_list_is_read_in_pieces]
+damaged	0	1*<a>	490* 	1*<b>t</b><c></a>
+damaged	2	1*<a>	500* 	1*<b>t</b><c></a>
+damaged	1	1*<a>	505* 	1*<b>t</b><c></a>
+damaged	1	1*<a>	508* 	1*<b>t</b><c></a>
+damaged	1	1*<a>	509* 	1*<b>t</b><c></a>
+damaged	1	1*<a>	510* 	1*<b>t</b><c></a>
+damaged	0	1*<a>	512* 	1*<b>t</b><c></a>
+damaged	0	1*<a>	513* 	1*<b>t</b><c></a>
+damaged	0	1*<a>	514* 	1*<b>t</b><c></a>
+damaged	0	1*<a>	520* 	1*<b>t</b><c></a>
+damaged	0	1*<a><b>	200*x	1*</b></c>
+damaged	0	1*<a><b>	208*x	1*</b></c>
+damaged	0	1*<a><b>	209*x	1*</b></c>
+damaged	0	1*<a><b>	210*x	1*</b></c>
+damaged	0	1*<a><b>	215*x	1*</b></c>
+damaged	0	1*<a><b>	300*x	1*</b></c>
+damaged	0	1*<a><b>	498*x	1*</b></c>
+damaged	0	1*<a><b>	502*x	1*</b></c>
+damaged	1	1*<a><b>	505*x	1*</b></c>
+damaged	1	1*<a><b>	506*x	1*</b></c>
+damaged	1	1*<a><b>	507*x	1*</b></c>
+damaged	1	1*<a><b>	508*x	1*</b></c>
+damaged	1	1*<a><b>	509*x	1*</b></c>
+damaged	1	1*<a><b>	510*x	1*</b></c>
+damaged	1	1*<a><b>	511*x	1*</b></c>
+damaged	1	1*<a><b>	512*x	1*</b></c>
+damaged	1	1*<a><b>	800*x	1*</b></c>
+damaged	1	1*<a><b>	1020*x	1*</b></c>
+damaged	0	1*<a><b>	100*x	1*</b><!-- -- -->	1*</a>
+damaged	0	1*<a><b>	100*x	1*</b><!-- -- -->	400* 	1*</a>
+damaged	0	1*<a><b>	100*x	1*</b><!-- -- -->	600* 	1*</a>
+damaged	0	1*<a><b>	490*x	1*</b><!-- -- -->	1*</a>
+damaged	0	1*<a><b>	490*x	1*</b><!-- -- -->	400* 	1*</a>
+damaged	0	1*<a><b>	490*x	1*</b><!-- -- -->	600* 	1*</a>
+damaged	0	1*<a><b>	495*x	1*</b><!-- -- -->	1*</a>
+damaged	0	1*<a><b>	495*x	1*</b><!-- -- -->	400* 	1*</a>
+damaged	0	1*<a><b>	495*x	1*</b><!-- -- -->	600* 	1*</a>
+damaged	0	1*<a><b/><![CDATA[	100*x	1*]]></c>
+damaged	0	1*<a><b/><![CDATA[	485*x	1*]]></c>
+damaged	0	1*<a><b/><![CDATA[	487*x	1*]]></c>
+damaged	0	1*<a><b/><![CDATA[	488*x	1*]]></c>
+damaged	0	1*<a><b/><![CDATA[	489*x	1*]]></c>
+damaged	0	1*<a><b/><![CDATA[	490*x	1*]]></c>
+damaged	1	1*<a><b/><![CDATA[	800*x	1*]]></c>
+damaged	1	1*<a><b/><![CDATA[	1000*x	1*]]></c>
+damaged	1	1*<a><b/><![CDATA[	1500*x	1*]]></c>
+damaged	0	1*<a><b/><![CDATA[	100*x	1*\x01	700*x	1*]]></a>
+damaged	0	1*<a><b/><![CDATA[	299*x	1*\x01	700*x	1*]]></a>
+damaged	1	1*<a><b/><![CDATA[	300*x	1*\x01	700*x	1*]]></a>
+damaged	1	1*<a><b/><![CDATA[	700*x	1*\x01	700*x	1*]]></a>
+damaged	0	1*<a><b/><![CDATA[	149*\xc3\xa9	1*\x01	700*x	1*]]></a>
+damaged	1	1*<a><b/><![CDATA[	150*\xc3\xa9	1*\x01	700*x	1*]]></a>
+damaged	1	1*<a><b/><![CDATA[	151*\xc3\xa9	1*\x01	700*x	1*]]></a>
+damaged	0	1*<a><b c="	10*>	1*"/></c>
+damaged	0	1*<a><b c="	495*>	1*"/></c>
+damaged	0	1*<a><b c="	510*>	1*"/></c>
+damaged	0	1*<a><b c="	1100*>	1*"/></c>
+damaged	0	1*<a>&	10*n	1*;</a>
+damaged	0	1*<a>&	510*n	1*;</a>
+damaged	0	1*<a>&	1100*n	1*;</a>
+damaged	0	1*<a><b/>x	10*y	1*&c;</a>
+damaged	0	1*<a><b/>x	290*y	1*&c;</a>
+damaged	0	1*<a><b/>x	295*y	1*&c;</a>
+damaged	0	1*<a><b/>x	300*y	1*&c;</a>
+damaged	0	1*<a><b/>x	500*y	1*&c;</a>
+damaged	0	1*<a><b/>x	505*y	1*&c;</a>
+damaged	1	1*<a><b/>x	510*y	1*&c;</a>
+whole	1	1*<!-->	10* 	1*--><a/>
+damaged	0	1*<!-->	510* 	1*--><a/>
+whole	2	1*<a><b/><!-->	10* 	1*--></a>
+whole	2	1*<a><b/><!-->	510* 	1*--></a>
+damaged	0	1*<a><?p 	10*i	1*?></b>
+damaged	0	1*<a><?p 	510*i	1*?></b>
+damaged	0	1*<a><?p 	600*i	1*?></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	10*c	1* --><a/>]><a/>
+whole	1	1*<!DOCTYPE a [<!-- 	10*c	1* -->]><a/>
+whole	1	1*<!DOCTYPE a [<!-- 	10*c	1* ]> --> ]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	505*c	1* --><a/>]><a/>
+whole	1	1*<!DOCTYPE a [<!-- 	505*c	1* -->]><a/>
+whole	1	1*<!DOCTYPE a [<!-- 	505*c	1* ]> --> ]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	600*c	1* --><a/>]><a/>
+whole	1	1*<!DOCTYPE a [<!-- 	600*c	1* -->]><a/>
+whole	1	1*<!DOCTYPE a [<!-- 	600*c	1* ]> --> ]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	10*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	505*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	600*c	1*">]><a/>
+whole	1	1*<a>	700*\r\n	1*</a>
+whole	1	1*<a>	512*x	1*\r	1*</a>
+whole	1	1*<a>	511*x	1*\r	1*\n</a>
+whole	1	1*<a>	300*\xe2\x82\xac	1*</a>
+damaged	0	1*<a>	300*\xe2\x82\xac	1*</b>
+whole	1	1*<a>	1011* 	1*</a>	5* 
+whole	1	1*<a>	1017* 	1*</a>
+whole	2	1*<a><b>	1010* 	1*</b></a>
+whole	256	256*<a>	1*t	256*</a>
+whole	257	257*<a>	1*t	257*</a>
+damaged	171	258*<a>	1*t	258*</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	256*<d>	256*</d>	1*">]><a>&c;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "	257*<d>	257*</d>	1*">]><a>&c;</a>
+whole	1	1*<	50000*n	1*/>
+damaged	0	1*<	50001*n	1*/>
+damaged	0	1*<!-- 	5000*c	1* --><a>	300*t	1*<b/></c>
+[what_was_read_before_does_not_matter]
+whole	601	1*<a>	600*<b>t</b>	1*</a>
+damaged	576	1*<a>	600*<b>t</b>	1*<b/></c>
+whole	1201	1*<a>	1200*<b>t</b>	1*</a>
+damaged	1152	1*<a>	1200*<b>t</b>	1*<b/></c>
+damaged	0	1*<a>	40*&amp;x\n	1*</b>
+damaged	0	1*<a>	90*&amp;x\n	1*</b>
+damaged	0	1*<a>	200*&amp;x\n	1*</b>
+damaged	0	1*<a>	40*x&lt;	1*</b>
+damaged	0	1*<a>	90*x&lt;	1*</b>
+damaged	0	1*<a>	200*x&lt;	1*</b>
+damaged	0	1*<a>	40*&amp;	1*</b>
+damaged	0	1*<a>	90*&amp;	1*</b>
+damaged	0	1*<a>	200*&amp;	1*</b>
+whole	2	1*<a><b>	90*&amp;x\n	1*</b></a>
+damaged	1	1*<a><b>	90*&amp;x\n	1*</b></c>
+damaged	1	1*<a><b>	90*&amp;x\n	1*<d/></c>
+whole	2	1*<a><b>	130*&amp;x\n	1*</b></a>
+damaged	1	1*<a><b>	130*&amp;x\n	1*</b></c>
+damaged	1	1*<a><b>	130*&amp;x\n	1*<d/></c>
+whole	2	1*<a><b>	90*&lt;	1*</b></a>
+damaged	0	1*<a><b>	90*&lt;	1*</b></c>
+damaged	0	1*<a><b>	90*&lt;	1*<d/></c>
+whole	2	1*<a><b>	130*&lt;	1*</b></a>
+damaged	1	1*<a><b>	130*&lt;	1*</b></c>
+damaged	1	1*<a><b>	130*&lt;	1*<d/></c>
+damaged	0	1*<a>	1*<![CDATA[<b><b c=""/>	10*x	1*
+whole	1	1*<a>	1*<![CDATA[<b><b c=""/>	10*x	1*]]></a>
+damaged	0	1*<a>	1*<![CDATA[<b><b c=""/>	10*x	1*]]></c>
+damaged	0	1*<a>	1*<![CDATA[<b><b c=""/>	300*x	1*
+whole	1	1*<a>	1*<![CDATA[<b><b c=""/>	300*x	1*]]></a>
+damaged	0	1*<a>	1*<![CDATA[<b><b c=""/>	300*x	1*]]></c>
+damaged	0	1*<a>	1*<![CDATA[<b><b c=""/>	700*x	1*
+whole	1	1*<a>	1*<![CDATA[<b><b c=""/>	700*x	1*]]></a>
+damaged	0	1*<a>	1*<![CDATA[<b><b c=""/>	700*x	1*]]></c>
+damaged	0	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	10*x	1*
+whole	1	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	10*x	1*]]></a>
+damaged	0	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	10*x	1*]]></c>
+damaged	0	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	300*x	1*
+whole	1	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	300*x	1*]]></a>
+damaged	0	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	300*x	1*]]></c>
+damaged	0	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	700*x	1*
+whole	1	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	700*x	1*]]></a>
+damaged	0	1*<a>	400*x	1*<![CDATA[<b><b c=""/>	700*x	1*]]></c>
+damaged	1	1*<a><b/>	1*<![CDATA[	700*x	1*\x01	1*</a>
+damaged	1	1*<a><b/>	1*<![CDATA[	700*x	1*\x01	600*x	1*</a>
+damaged	2	1*<a><b/>	400*x	1*<![CDATA[	700*x	1*\x01	1*</a>
+damaged	2	1*<a><b/>	400*x	1*<![CDATA[	700*x	1*\x01	600*x	1*</a>
+whole	1	1*<!DOCTYPE a [<?p 	1*]]>	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*]]>	600* 	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*]>	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<?p 	1*]>	600* 	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*] >	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<?p 	1*] >	600* 	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*]]]>	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<?p 	1*]]]>	600* 	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*]x>	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*]x>	600* 	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<?p 	1*<!-- ]>	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*<!-- ]>	600* 	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<?p 	1*"]>	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<?p 	1*"]>	600* 	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*"]>"	1*?>]><a/>
+whole	1	1*<!DOCTYPE a [<?p 	1*"]>"	600* 	1*?>]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*-	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*-	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	1*-	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*-	600* 	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*--	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*--	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*--	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*--	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	1*' 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*' 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	1*' 	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*' 	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	1*" ]>	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*" ]>	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	1*" ]>	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	1*" ]>	600* 	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*-	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*-	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	480*c	1*-	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*-	600* 	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*--	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*--	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*--	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*--	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	480*c	1*' 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*' 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	480*c	1*' 	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*' 	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	480*c	1*" ]>	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*" ]>	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	480*c	1*" ]>	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	480*c	1*" ]>	600* 	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*-	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*-	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	500*c	1*-	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*-	600* 	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*--	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*--	1*-->]><a></b>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*--	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*--	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	500*c	1*' 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*' 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	500*c	1*' 	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*' 	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	500*c	1*" ]>	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*" ]>	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!-- 	500*c	1*" ]>	600* 	1*-->]><a/>
+damaged	0	1*<!DOCTYPE a [<!-- 	500*c	1*" ]>	600* 	1*-->]><a></b>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	480*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	480*c	1*"><!-- ' -->]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	484*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	484*c	1*"><!-- ' -->]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	485*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	485*c	1*"><!-- ' -->]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	486*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	486*c	1*"><!-- ' -->]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	487*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	487*c	1*"><!-- ' -->]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	488*c	1*">]><a/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	488*c	1*"><!-- ' -->]><a/>
+[chains_of_entities_end]
+whole	1	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "x">]><a>&e0;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "x">]><a>&e0;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "&e39;"><!ENTITY e39 "x">]><a>&e0;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "&e39;"><!ENTITY e39 "&e40;"><!ENTITY e40 "x">]><a>&e0;</a>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "&e39;"><!ENTITY e39 "&e40;"><!ENTITY e40 "&e41;"><!ENTITY e41 "x">]><a>&e0;</a>
+whole	1	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "x">]><a b="&e0;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "x">]><a b="&e0;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "&e39;"><!ENTITY e39 "x">]><a b="&e0;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "&e39;"><!ENTITY e39 "&e40;"><!ENTITY e40 "x">]><a b="&e0;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY e0 "&e1;"><!ENTITY e1 "&e2;"><!ENTITY e2 "&e3;"><!ENTITY e3 "&e4;"><!ENTITY e4 "&e5;"><!ENTITY e5 "&e6;"><!ENTITY e6 "&e7;"><!ENTITY e7 "&e8;"><!ENTITY e8 "&e9;"><!ENTITY e9 "&e10;"><!ENTITY e10 "&e11;"><!ENTITY e11 "&e12;"><!ENTITY e12 "&e13;"><!ENTITY e13 "&e14;"><!ENTITY e14 "&e15;"><!ENTITY e15 "&e16;"><!ENTITY e16 "&e17;"><!ENTITY e17 "&e18;"><!ENTITY e18 "&e19;"><!ENTITY e19 "&e20;"><!ENTITY e20 "&e21;"><!ENTITY e21 "&e22;"><!ENTITY e22 "&e23;"><!ENTITY e23 "&e24;"><!ENTITY e24 "&e25;"><!ENTITY e25 "&e26;"><!ENTITY e26 "&e27;"><!ENTITY e27 "&e28;"><!ENTITY e28 "&e29;"><!ENTITY e29 "&e30;"><!ENTITY e30 "&e31;"><!ENTITY e31 "&e32;"><!ENTITY e32 "&e33;"><!ENTITY e33 "&e34;"><!ENTITY e34 "&e35;"><!ENTITY e35 "&e36;"><!ENTITY e36 "&e37;"><!ENTITY e37 "&e38;"><!ENTITY e38 "&e39;"><!ENTITY e39 "&e40;"><!ENTITY e40 "&e41;"><!ENTITY e41 "x">]><a b="&e0;"/>
+[what_may_grow_ends_where_the_reference_ends_it]
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	300*y	1*"><!ENTITY d "	20*&c;	1*">]><a b="&d;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "	300*y	1*"><!ENTITY d "	21*&c;	1*">]><a b="&d;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	300*y	1*"><!ENTITY d "	7*&#65;	20*&c;	1*">]><a b="&d;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "	300*y	1*"><!ENTITY d "	7*&#65;	21*&c;	1*">]><a b="&d;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY c "	150*y	1*"><!ENTITY d "	20*&c;	1*">]><a b="&d;"/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY c "	151*y	1*"><!ENTITY d "	20*&c;	1*">]><a b="&d;"/>
+whole	1	1*<!DOCTYPE a [<!ENTITY % c "	300*y	1*"><!ENTITY % d "<!ENTITY e '	4*&#37;c;	1*'>">%d;]><a/>
+damaged	0	1*<!DOCTYPE a [<!ENTITY % c "	300*y	1*"><!ENTITY % d "<!ENTITY e '	5*&#37;c;	1*'>">%d;]><a/>
+whole	1	1*<!DOCTYPE a [<!ELEMENT a 	128*(	1*b	128*)	1*>]><a/>
+damaged	0	1*<!DOCTYPE a [<!ELEMENT a 	129*(	1*b	129*)	1*>]><a/>
+whole	1	1*<!DOCTYPE a SYSTEM "	51195*n	1*"><a/>
+damaged	0	1*<!DOCTYPE a SYSTEM "	51196*n	1*"><a/>
+whole	1	1*<!DOCTYPE a PUBLIC "	51199*n	1*" "x"><a/>
+damaged	0	1*<!DOCTYPE a PUBLIC "	51200*n	1*" "x"><a/>
+whole	1	1*<	50000*n	1*/>
+damaged	0	1*<	50001*n	1*/>
+[every_encoding_is_read_as_the_list_says_it_is_written]
+whole	2	1*<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00U\x00T\x00F\x00-\x001\x006\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>\x00
+whole	2	1*\x00<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00U\x00T\x00F\x00-\x001\x006\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>
+whole	2	1*<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00U\x00T\x00F\x00-\x008\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>\x00
+whole	2	1*<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00U\x00T\x00F\x00-\x001\x006\x00L\x00E\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>\x00
+damaged	0	1*<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00U\x00T\x00F\x00-\x001\x006\x00B\x00E\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>\x00
+damaged	0	1*<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00I\x00S\x00O\x00-\x008\x008\x005\x009\x00-\x001\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>\x00
+whole	2	1*\x00\x00\x00<\x00\x00\x00?\x00\x00\x00x\x00\x00\x00m\x00\x00\x00l\x00\x00\x00 \x00\x00\x00v\x00\x00\x00e\x00\x00\x00r\x00\x00\x00s\x00\x00\x00i\x00\x00\x00o\x00\x00\x00n\x00\x00\x00=\x00\x00\x00"\x00\x00\x001\x00\x00\x00.\x00\x00\x000\x00\x00\x00"\x00\x00\x00 \x00\x00\x00e\x00\x00\x00n\x00\x00\x00c\x00\x00\x00o\x00\x00\x00d\x00\x00\x00i\x00\x00\x00n\x00\x00\x00g\x00\x00\x00=\x00\x00\x00"\x00\x00\x00U\x00\x00\x00C\x00\x00\x00S\x00\x00\x00-\x00\x00\x004\x00\x00\x00"\x00\x00\x00?\x00\x00\x00>\x00\x00\x00<\x00\x00\x00a\x00\x00\x00>\x00\x00\x00<\x00\x00\x00b\x00\x00\x00>\x00\x00\x00t\x00\x00\x00\xe9\x00\x00\x00<\x00\x00\x00/\x00\x00\x00b\x00\x00\x00>\x00\x00\x00<\x00\x00\x00/\x00\x00\x00a\x00\x00\x00>
+whole	2	1*\x00\x00\x00<\x00\x00\x00?\x00\x00\x00x\x00\x00\x00m\x00\x00\x00l\x00\x00\x00 \x00\x00\x00v\x00\x00\x00e\x00\x00\x00r\x00\x00\x00s\x00\x00\x00i\x00\x00\x00o\x00\x00\x00n\x00\x00\x00=\x00\x00\x00"\x00\x00\x001\x00\x00\x00.\x00\x00\x000\x00\x00\x00"\x00\x00\x00 \x00\x00\x00e\x00\x00\x00n\x00\x00\x00c\x00\x00\x00o\x00\x00\x00d\x00\x00\x00i\x00\x00\x00n\x00\x00\x00g\x00\x00\x00=\x00\x00\x00"\x00\x00\x00U\x00\x00\x00T\x00\x00\x00F\x00\x00\x00-\x00\x00\x001\x00\x00\x006\x00\x00\x00"\x00\x00\x00?\x00\x00\x00>\x00\x00\x00<\x00\x00\x00a\x00\x00\x00>\x00\x00\x00<\x00\x00\x00b\x00\x00\x00>\x00\x00\x00t\x00\x00\x00\xe9\x00\x00\x00<\x00\x00\x00/\x00\x00\x00b\x00\x00\x00>\x00\x00\x00<\x00\x00\x00/\x00\x00\x00a\x00\x00\x00>
+damaged	0	1*<\x00\x00\x00?\x00\x00\x00x\x00\x00\x00m\x00\x00\x00l\x00\x00\x00 \x00\x00\x00v\x00\x00\x00e\x00\x00\x00r\x00\x00\x00s\x00\x00\x00i\x00\x00\x00o\x00\x00\x00n\x00\x00\x00=\x00\x00\x00"\x00\x00\x001\x00\x00\x00.\x00\x00\x000\x00\x00\x00"\x00\x00\x00 \x00\x00\x00e\x00\x00\x00n\x00\x00\x00c\x00\x00\x00o\x00\x00\x00d\x00\x00\x00i\x00\x00\x00n\x00\x00\x00g\x00\x00\x00=\x00\x00\x00"\x00\x00\x00U\x00\x00\x00C\x00\x00\x00S\x00\x00\x00-\x00\x00\x004\x00\x00\x00"\x00\x00\x00?\x00\x00\x00>\x00\x00\x00<\x00\x00\x00a\x00\x00\x00>\x00\x00\x00<\x00\x00\x00b\x00\x00\x00>\x00\x00\x00t\x00\x00\x00\xe9\x00\x00\x00<\x00\x00\x00/\x00\x00\x00b\x00\x00\x00>\x00\x00\x00<\x00\x00\x00/\x00\x00\x00a\x00\x00\x00>\x00\x00\x00
+whole	2	1*Lo\xa7\x94\x93@\xa5\x85\x99\xa2\x89\x96\x95~\x7f\xf1K\xf0\x7f@\x85\x95\x83\x96\x84\x89\x95\x87~\x7f\xc9\xc2\xd4\xf0\xf3\xf7\x7fonL\x81nL\x82n\xa3QLa\x82nLa\x81n
+damaged	0	1*Lo\xa7\x94\x93@\xa5\x85\x99\xa2\x89\x96\x95~\x7f\xf1K\xf0\x7f@\x85\x95\x83\x96\x84\x89\x95\x87~\x7f\xe4\xe3\xc6`\xf8\x7fonL\x81nL\x82n\xa3QLa\x82nLa\x81n
+whole	2	1*Lo\xa7\x94\x93@\xa5\x85\x99\xa2\x89\x96\x95~\x7f\xf1K\xf0\x7f@\x85\x95\x83\x96\x84\x89\x95\x87~\x7f\xc9\xc2\xd4\xf5\xf0\xf0\x7fonL\x81nL\x82n\xa3QLa\x82nLa\x81n
+whole	2	1*Lo\xa7\x94\x93@\xa5\x85\x99\xa2\x89\x96\x95~\x7f\xf1K\xf0\x7f@\x85\x95\x83\x96\x84\x89\x95\x87~\x7f\xc3\xd7\xf2\xf7\xf3\x7fonL\x81nL\x82n\xa3QLa\x82nLa\x81n
+whole	2	1*<?xml version="1.0" encoding="ISO-8859-1"?><a><b>t\xe9</b></a>
+damaged	0	1*<?xml version="1.0" encoding="UTF-8"?><a><b>t\xe9</b></a>
+damaged	0	1*<\x00?\x00x\x00m\x00l\x00 \x00v\x00e\x00r\x00s\x00i\x00o\x00n\x00=\x00"\x001\x00.\x000\x00"\x00 \x00e\x00n\x00c\x00o\x00d\x00i\x00n\x00g\x00=\x00"\x00o\x00t\x00h\x00e\x00r\x00"\x00?\x00>\x00<\x00a\x00>\x00<\x00b\x00>\x00t\x00\xe9\x00<\x00/\x00b\x00>\x00<\x00/\x00a\x00>\x00
