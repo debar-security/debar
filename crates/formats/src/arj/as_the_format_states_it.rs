@@ -1,9 +1,10 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::arj::header_searches::ArjHeaderSearches;
+use crate::arj::header_search::a_header_that_holds_is;
 use crate::arj::headers::{
     Read, Stated, a_header_without_its_size_stands_at, read_as_the_format_states_it,
 };
+use crate::module::ObjectWindow;
 use crate::object::Object;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,11 +38,7 @@ pub struct Step {
     pub next: Option<Place>,
 }
 
-pub fn step_at(
-    archive: &Object<'_>,
-    place: Place,
-    searches: &mut ArjHeaderSearches,
-) -> Result<Step, InputError> {
+pub fn step_at(archive: &Object<'_>, place: Place) -> Result<Step, InputError> {
     let damage = Step {
         stands: Stands::Damage,
         next: None,
@@ -53,7 +50,7 @@ pub fn step_at(
             let next = another_archive_at(archive, ends_at)?;
             if next.is_none()
                 && (a_header_without_its_size_stands_at(archive, ends_at)?
-                    || searches.a_header_holds_from(archive, ends_at)?)
+                    || a_header_holds_from(archive, ends_at)?)
             {
                 return Ok(damage);
             }
@@ -80,6 +77,14 @@ pub fn step_at(
             stands: Stands::AMember(stated),
         },
     })
+}
+
+fn a_header_holds_from(archive: &Object<'_>, from: u64) -> Result<bool, InputError> {
+    let the_rest = ObjectWindow {
+        offset: from,
+        length: archive.length().saturating_sub(from),
+    };
+    a_header_that_holds_is(archive, the_rest, |_| Ok(true))
 }
 
 fn another_archive_at(archive: &Object<'_>, at: u64) -> Result<Option<Place>, InputError> {

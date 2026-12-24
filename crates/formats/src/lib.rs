@@ -69,6 +69,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod stands_unopened;
 mod tar;
 mod upack_packed_executables;
 mod upx_packed_executables;
@@ -123,11 +124,9 @@ pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
 pub use scan_room::ScanRoom;
+pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
 
-pub use arj::{
-    ARJ_ARCHIVES, ArjArchives, ArjHeaderSearches, an_arj_holds_more_behind_the_reference_s_end,
-    an_arj_the_reference_does_not_open_holds_more,
-};
+pub use arj::{ARJ_ARCHIVES, ArjArchives};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};

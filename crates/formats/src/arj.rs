@@ -6,7 +6,7 @@ mod decoding;
 mod digest;
 mod extraction;
 mod fastest_decoder;
-mod header_searches;
+mod header_search;
 mod headers;
 mod huffman_decoder;
 mod members;
@@ -16,11 +16,10 @@ use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
-use crate::arj::as_the_format_states_it::{Expected, Place, Stands, step_at};
-pub use crate::arj::header_searches::ArjHeaderSearches;
+use crate::arj::header_search::a_header_that_holds_is;
 use crate::arj::headers::{
-    MARK_BYTES, an_archive_s_own_header_holds, archive_length_the_reference_measures,
-    end_mark_ending_at,
+    a_header_without_its_size_stands_at, an_end_mark_ends_at,
+    archive_length_the_reference_measures, end_of_an_archive_of_no_files,
 };
 use crate::arj::members::Members;
 use crate::context::ModuleContext;
@@ -69,58 +68,29 @@ impl FormatModule for ArjArchives {
     }
 }
 
-pub fn an_arj_the_reference_does_not_open_holds_more(
+pub fn an_arj_stands_unopened_in(
     object: &Object<'_>,
-    archive_at: u64,
-    searches: &mut ArjHeaderSearches,
+    stretch: ObjectWindow,
 ) -> Result<bool, InputError> {
-    if !an_archive_s_own_header_holds(object, archive_at)? {
-        return searches.a_header_holds_from(object, archive_at.saturating_add(MARK_BYTES));
+    if an_end_mark_ends_at(object, stretch.offset)?
+        && a_header_without_its_size_stands_at(object, stretch.offset)?
+    {
+        return Ok(true);
     }
-    let start = Place {
-        at: archive_at,
-        expected: Expected::AnArchive,
-    };
-    match step_at(object, start, searches)?.next {
-        Some(first) => more_is_held_from(object, first, searches),
-        None => Ok(true),
-    }
-}
-
-pub fn an_arj_holds_more_behind_the_reference_s_end(
-    object: &Object<'_>,
-    ends_at: u64,
-    searches: &mut ArjHeaderSearches,
-) -> Result<bool, InputError> {
-    match end_mark_ending_at(object, ends_at)? {
-        Some(at) => more_is_held_from(
-            object,
-            Place {
-                at,
-                expected: Expected::AMember,
-            },
-            searches,
-        ),
-        None => Ok(false),
-    }
-}
-
-fn more_is_held_from(
-    object: &Object<'_>,
-    place: Place,
-    searches: &mut ArjHeaderSearches,
-) -> Result<bool, InputError> {
-    let step = step_at(object, place, searches)?;
-    Ok(match (step.stands, step.next) {
-        (Stands::TheEnd, None) => false,
-        (
-            Stands::TheEnd,
-            Some(Place {
-                at,
-                expected: Expected::AnArchive,
-            }),
-        ) => !searches.judged_by_itself(at),
-        _ => true,
+    let up_to_the_stretch_s_end = object
+        .window(0, stretch.end())
+        .unwrap_or_else(|| object.clone());
+    let mut archive_of_no_files_ends_at = stretch.offset;
+    a_header_that_holds_is(object, stretch, |header| {
+        if !header.describes_an_archive || header.starts_at < archive_of_no_files_ends_at {
+            return Ok(true);
+        }
+        let Some(end) = end_of_an_archive_of_no_files(&up_to_the_stretch_s_end, header.ends_at)?
+        else {
+            return Ok(true);
+        };
+        archive_of_no_files_ends_at = end;
+        a_header_without_its_size_stands_at(object, end)
     })
 }
 

@@ -2496,6 +2496,24 @@ fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
     sectors
 }
 
+fn arj_behind_a_cabinet_that_is_opened() -> Checked<LeftUnopened> {
+    let opened = cabinet(&[CabFolder::of(
+        Compression::Stored,
+        vec![CabFile::new("inner", ARJ_MARK_WITHOUT_A_HEADER)],
+    )])?;
+    Ok(left(
+        "arj-self-extractor-behind-a-cabinet-that-is-opened",
+        [
+            executable_carrying(ARJ_MARK_WITHOUT_A_HEADER),
+            opened,
+            arj_main_header(),
+        ]
+        .concat(),
+        "arj-archive",
+        "damage",
+    ))
+}
+
 fn repeating_arj_marks() -> Vec<u8> {
     ARJ_MARK_WITHOUT_A_HEADER.repeat((1usize << 20).div_ceil(ARJ_MARK_WITHOUT_A_HEADER.len()))
 }
@@ -2807,6 +2825,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     std::fs::create_dir(&files)?;
     let mut left_unopened = content_left_unopened()?;
     left_unopened.extend(content_found_at_an_offset());
+    left_unopened.push(arj_behind_a_cabinet_that_is_opened()?);
     let mut command = debar_scan(&compiled.image)?;
     for unopened in &left_unopened {
         let path = files.join(&unopened.name);

@@ -14,12 +14,17 @@ pub const SIZE_BYTES: u64 = 2;
 pub const CHECK_BYTES: u64 = 4;
 pub const FIXED_FIELDS: usize = 30;
 const FIXED_BYTES: u64 = 30;
+const END_MARK: [u8; 4] = [0x60, 0xea, 0, 0];
+const END_MARK_BYTES: u64 = 4;
 pub const LARGEST_BASIC_HEADER: u16 = 2600;
+const CRC_32_POLYNOMIAL: u32 = 0xedb8_8320;
 const UNITS_FOR_A_HEADER: u64 = 96;
-const UNITS_FOR_A_SIZE_TRIED: u64 = 2;
+const UNITS_FOR_AN_END_MARK: u64 = 16;
+const SIZES_TRIED_FOR_A_UNIT: u64 = 2;
 const UNITS_FOR_AN_EXTENDED_HEADER: u64 = 18;
 const UNITS_FOR_THE_CHECK_OF_AN_EXTENDED_HEADER: u64 = 30;
-const KIND_OF_AN_ARCHIVE_HEADER: u8 = 2;
+pub const KIND_AT: usize = 6;
+pub const KIND_OF_AN_ARCHIVE_HEADER: u8 = 2;
 const GARBLED: u8 = 0x01;
 const GOES_ON_IN_THE_NEXT_VOLUME: u8 = 0x04;
 const STARTED_IN_AN_EARLIER_VOLUME: u8 = 0x08;
@@ -94,7 +99,7 @@ impl Basic {
             name,
             method: byte(5),
             flags: byte(4),
-            kind: byte(6),
+            kind: byte(KIND_AT),
             packed_size: u64::from(fields.u32_at(12)),
             size: u64::from(fields.u32_at(16)),
             crc: fields.u32_at(20),
@@ -302,16 +307,6 @@ pub fn read_as_the_format_states_it(
     }))
 }
 
-pub fn an_archive_s_own_header_holds(archive: &Object<'_>, at: u64) -> Result<bool, InputError> {
-    let Read::Header(basic) = basic_header_at(archive, at)? else {
-        return Ok(false);
-    };
-    archive
-        .work()
-        .charge_bytes_within_the_budget(ByteWork::Digested, basic.size)?;
-    Ok(basic.check_holds() && basic.member(Vec::new(), at).describes_an_archive())
-}
-
 enum ExtendedHeaders {
     EndAt(u64),
     RunPastTheEnd { stopped_at: u64 },
@@ -367,6 +362,9 @@ pub fn a_header_without_its_size_stands_at(
     let Some(after) = read_within(archive, at, left)? else {
         return Ok(false);
     };
+    if after.starts_with(&MARK) {
+        return Ok(false);
+    }
     let first_part = after.first().copied().map_or(0, usize::from);
     let Some(name) = after
         .get(first_part..)
@@ -381,28 +379,50 @@ pub fn a_header_without_its_size_stands_at(
     };
     archive
         .work()
-        .charge_within_the_budget(left.saturating_mul(UNITS_FOR_A_SIZE_TRIED))?;
+        .charge_within_the_budget(left.div_ceil(SIZES_TRIED_FOR_A_UNIT))?;
     let mut crc = Crc::new();
     crc.update(header);
-    while let Some(check) = behind_it.first_chunk::<4>() {
-        if crc.sum() == u32::from_le_bytes(*check) {
+    let sums_of_one_byte: [u32; 256] = std::array::from_fn(sum_of_one_byte);
+    let mut state = !crc.sum();
+    while let [first, second, third, fourth, ..] = behind_it {
+        if !state == u32::from_le_bytes([*first, *second, *third, *fourth]) {
             return Ok(true);
         }
-        let (one_more, rest) = behind_it.split_at(1);
-        crc.update(one_more);
-        behind_it = rest;
+        let [lowest, ..] = state.to_le_bytes();
+        let of_this_byte = sums_of_one_byte.get(usize::from(lowest ^ *first));
+        state = (state >> 8) ^ of_this_byte.copied().unwrap_or(0);
+        behind_it = behind_it.get(1..).unwrap_or_default();
     }
     Ok(false)
 }
 
-pub fn end_mark_ending_at(archive: &Object<'_>, end: u64) -> Result<Option<u64>, InputError> {
-    let Some(at) = end.checked_sub(MARK_BYTES.saturating_add(SIZE_BYTES)) else {
+fn sum_of_one_byte(byte: usize) -> u32 {
+    (0..u8::BITS).fold(u32::try_from(byte).unwrap_or(0), |state, _| {
+        (state >> 1) ^ (CRC_32_POLYNOMIAL & (state & 1).wrapping_neg())
+    })
+}
+
+pub fn an_end_mark_ends_at(archive: &Object<'_>, end: u64) -> Result<bool, InputError> {
+    archive
+        .work()
+        .charge_within_the_budget(UNITS_FOR_AN_END_MARK)?;
+    let Some(at) = end.checked_sub(END_MARK_BYTES) else {
+        return Ok(false);
+    };
+    Ok(read_within(archive, at, END_MARK_BYTES)?.is_some_and(|bytes| bytes == END_MARK))
+}
+
+pub fn end_of_an_archive_of_no_files(
+    archive: &Object<'_>,
+    extended_headers_at: u64,
+) -> Result<Option<u64>, InputError> {
+    let ExtendedHeaders::EndAt(end_mark_at) =
+        extended_headers_from(archive, extended_headers_at, &mut |_| Ok(()))?
+    else {
         return Ok(None);
     };
-    Ok(match basic_header_at(archive, at)? {
-        Read::EndOfTheArchive { .. } => Some(at),
-        Read::Header(_) | Read::Broken { .. } => None,
-    })
+    let end = end_mark_at.saturating_add(END_MARK_BYTES);
+    Ok(an_end_mark_ends_at(archive, end)?.then_some(end))
 }
 
 pub fn archive_length_the_reference_measures(from: &Object<'_>) -> Result<Option<u64>, InputError> {

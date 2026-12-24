@@ -48,6 +48,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - A file whose hash is listed as a false positive is `clean` though it holds such content.
 - An object found inside a file that cannot be acted on in that file, such as an AutoIt script inside a PDF, leaves no finding, however many are found.
 - A found-type mark without its format's structure leaves no finding: an ARJ self-extractor's mark without a valid ARJ main header, or an MBR mark without a valid partition table, leaves the file clean, in random data and in an archive of many members alike.
+- What stands in a file between, before or behind the objects found inside it and opened is looked through once, from the first mark of a format to the file's end, however far that is: something of that format standing there, sound where its own check says so, is named like content of that format that cannot be read. ARJ is looked for in this way. What an opened object covers by the size it states is that object's own.
 - Checking a mark's structure never costs more than a small multiple of the file's size, and is not done when the comparison report is written. A mark past the count of found objects acted on, beyond the last object taken, is named as `object-found-past-the-recorded-count` without its structure being checked.
 - An uncompressed Flash file, an unencrypted PDF, and a program with other data after it, or whose installer carries no files, with nothing detected are `clean`.
 - The reference's report (`debar comparison-report`) gives each of these files nothing found.

@@ -47,18 +47,11 @@ pub(crate) struct KindLeftUnopened {
     what: &'static str,
     only_when_it_starts_with: &'static [&'static [u8]],
     shown_by: Option<Structure>,
-    found_inside: FoundInside,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FoundInside {
-    LeftForItsOwnType,
-    NamedWhereNotOpened,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Structure {
-    ArjArchiveNotOpened,
+    StandsUnopened(ObjectKind),
     MbrPartitionTable,
 }
 
@@ -93,7 +86,6 @@ const fn content(what: &'static str) -> KindLeftUnopened {
         what,
         only_when_it_starts_with: ANY_START,
         shown_by: None,
-        found_inside: FoundInside::LeftForItsOwnType,
     }
 }
 
@@ -153,8 +145,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
         ObjectKind::Arj => Some(content("arj-archive")),
         ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
-            shown_by: Some(Structure::ArjArchiveNotOpened),
-            found_inside: FoundInside::NamedWhereNotOpened,
+            shown_by: Some(Structure::StandsUnopened(kind)),
             ..content("arj-archive")
         }),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
@@ -211,16 +202,10 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
 }
 
 impl KindLeftUnopened {
-    pub(crate) const fn named_where_not_opened(
-        &self,
-        cause: NotScannedCause,
-    ) -> Option<LeftUnscanned> {
-        match self.found_inside {
-            FoundInside::LeftForItsOwnType => None,
-            FoundInside::NamedWhereNotOpened => Some(LeftUnscanned {
-                what: self.what,
-                cause,
-            }),
+    pub(crate) const fn left_for(&self, cause: NotScannedCause) -> LeftUnscanned {
+        LeftUnscanned {
+            what: self.what,
+            cause,
         }
     }
 

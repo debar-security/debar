@@ -7,9 +7,10 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, FoundBy, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
@@ -44,7 +45,7 @@ fn exact(text: &[u8]) -> Pattern {
     }
 }
 
-fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
+fn describe(builder: &mut ImageBuilder, kind: ObjectKind, found: Option<FoundAtAnOffset>) {
     builder.describe_object_kind(
         kind,
         KindDescription {
@@ -60,7 +61,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
             },
             matched_again_as: None,
             found_in_full_scan_retypes: Vec::new(),
-            found_at_an_offset: None,
+            found_at_an_offset: found,
             executable: false,
         },
     );
@@ -90,8 +91,34 @@ fn compiled_image() -> &'static [u8] {
             ObjectKind::Bzip2,
             ObjectKind::Arj,
         ] {
-            describe(&mut builder, kind);
+            describe(&mut builder, kind, None);
         }
+        describe(
+            &mut builder,
+            ObjectKind::ArjSelfExtracting,
+            Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: ObjectKind::Arj,
+                    starts_before_the_match: 0,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
+                },
+                hosts: Hosts::NotIn(vec![ObjectKind::Arj]),
+            }),
+        );
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(ARJ_MAGIC),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found: ObjectKind::ArjSelfExtracting,
+                    required: None,
+                }),
+            })
+            .unwrap();
         builder
             .add_pattern_signature(&PatternSignature {
                 group: GENERIC,

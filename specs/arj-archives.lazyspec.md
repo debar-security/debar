@@ -29,9 +29,10 @@ What a scan finds inside an ARJ archive, and how each file in it is tested, as a
 
 ## What An ARJ Behind A Program Holds Beyond The Reference's End Is Named
 
-- A file, or an archive whose main header no type signature recognises, leaves the file `incomplete`, naming `arj-archive` with the cause `damage`, however far behind the archive's end mark it stands. So does a file header without its size directly behind the end mark.
+- A file, or an archive whose main header no type signature recognises, leaves the file `incomplete`, naming `arj-archive` with the cause `damage`, however far behind the archive's end mark it stands, and also where another archive, such as a cabinet or a ZIP that stores an ARJ, was opened before or behind it. So does a file header without its size directly behind the end mark.
 - So does an archive whose own main header is damaged, when a header whose check holds stands anywhere behind it.
-- Another archive a type signature recognises, however far behind, is opened and leaves no finding.
+- A header counts where it starts, though it reaches over an object that was opened.
+- Another archive a type signature recognises, however far behind, is opened and leaves no finding, however many stand there with other bytes between them. An archive of no files is left out without a finding.
 - The search for all this stops at the added-scan-time limit, which is named.
 - With ARJ archives switched off by the databases, an ARJ behind a program is named with the cause `not-built`, and one past the recorded count of objects names `object-found-past-the-recorded-count`.
 - With one byte of any header changed, a detection in a file is still made or the file is not `clean`, for an archive at the start of a file and behind a program, as long as a type signature recognises its main header, and for an archive directly behind another.

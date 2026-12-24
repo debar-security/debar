@@ -12,6 +12,7 @@ mod ledger;
 mod matched_content;
 mod not_scanned;
 mod object_bytes;
+mod opened_stretches;
 mod own_bytes;
 mod peak_memory;
 mod process_spill;

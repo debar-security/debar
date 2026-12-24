@@ -23,6 +23,8 @@ const FILE_TYPES: &str = "\
 0:0:4d5a:DOS/W32 executable:CL_TYPE_ANY:CL_TYPE_MSEXE
 1:*:60ea{7}0002:ARJ-SFX:CL_TYPE_ANY:CL_TYPE_ARJSFX
 1:*:4d53434600000000:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:377abcaf271c:7Z-SFX:CL_TYPE_ANY:CL_TYPE_7ZSFX
 ";
 const BODIES: &str = "\
 Test.First:0:*:4649525354424f4459
@@ -207,6 +209,57 @@ fn marks_close_together(length: usize) -> Vec<u8> {
     b"\x60\xea\x00\x0a".repeat(length / 4)
 }
 
+fn zip_storing(contents: &[u8]) -> Vec<u8> {
+    let size = u32::try_from(contents.len()).unwrap().to_le_bytes();
+    [
+        b"PK\x03\x04\x0a\0\0\0\0\0\0\0\0\0",
+        &crc32(contents).to_le_bytes()[..],
+        &size,
+        &size,
+        &[1, 0, 0, 0],
+        b"a",
+        contents,
+    ]
+    .concat()
+}
+
+fn cabinet_storing(contents: &[u8]) -> Vec<u8> {
+    const HEADER_AND_FOLDER: u32 = 44;
+    const FILE_ENTRY: u32 = 18;
+    const DATA_HEADER: u32 = 8;
+    let size = u16::try_from(contents.len()).unwrap();
+    let data_at = HEADER_AND_FOLDER + FILE_ENTRY;
+    let whole = data_at + DATA_HEADER + u32::from(size);
+    [
+        b"MSCF\0\0\0\0",
+        &whole.to_le_bytes()[..],
+        &[0; 4],
+        &HEADER_AND_FOLDER.to_le_bytes(),
+        &[0, 0, 0, 0, 3, 1, 1, 0, 1, 0, 0, 0, 7, 0, 0, 0],
+        &data_at.to_le_bytes(),
+        &[1, 0, 0, 0],
+        &u32::from(size).to_le_bytes(),
+        &[0; 6],
+        &[0, 0x50, 0, 0x50, 0x20, 0],
+        b"a\0",
+        &[0; 4],
+        &size.to_le_bytes(),
+        &size.to_le_bytes(),
+        contents,
+    ]
+    .concat()
+}
+
+fn seven_zip_of_no_files() -> Vec<u8> {
+    let next_header = [0; 20];
+    [
+        b"7z\xbc\xaf\x27\x1c\0\x04",
+        &crc32(&next_header).to_le_bytes()[..],
+        &next_header,
+    ]
+    .concat()
+}
+
 fn program() -> Vec<u8> {
     let mut program = b"MZ".to_vec();
     program.resize(600, 0);
@@ -387,6 +440,24 @@ fn archive_no_signature_recognises() -> Vec<u8> {
     with_its_check_made_again(&unmarked)
 }
 
+fn archive_the_format_does_not_allow_before_a_damaged_header(first_part: u8) -> Vec<u8> {
+    let mut damaged = archive_of_two_files();
+    damaged[4] = first_part;
+    let mut damaged = with_its_check_made_again(&damaged);
+    let after_the_archive_header = main_header(b"").len();
+    for header in damaged[after_the_archive_header..]
+        .windows(4)
+        .enumerate()
+        .filter_map(|(at, bytes)| {
+            (bytes[..2] == [0x60, 0xea] && bytes[2..] != [0, 0]).then_some(at)
+        })
+        .collect::<Vec<_>>()
+    {
+        damaged[after_the_archive_header + header + 10] ^= 1;
+    }
+    damaged
+}
+
 fn assert_each_is_named(fixture: &Fixture, requirement: &str, all: &[(Vec<u8>, &str)]) {
     for (left, how) in all {
         let seen = fixture.seen(left);
@@ -538,6 +609,112 @@ fn what_stands_far_behind_an_arj_behind_a_program_is_named() {
 }
 
 #[test]
+fn what_stands_behind_another_archive_that_was_opened_is_named() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let fixture = Fixture::new("arj-behind-others-opened", "");
+    let whole = archive_of_two_files();
+    let file = file_without_a_finding().bytes();
+    let mut unmarked = archive_of_two_files();
+    unmarked[0] = 0;
+    let others = [
+        ("a zip", zip_storing(&whole)),
+        ("a cabinet", cabinet_storing(&whole)),
+    ];
+    let mut named = Vec::new();
+    for (left, what) in [
+        (archive_no_signature_recognises(), "nothing recognises"),
+        (unmarked, "without its mark"),
+        (file, "of a file alone"),
+    ] {
+        for (kind, other) in &others {
+            named.push((
+                behind_a_program(&[&whole, other, &left]),
+                format!("{what}, behind {kind} that stores an archive"),
+            ));
+            named.push((
+                behind_a_program(&[other, b"x", &left]),
+                format!("{what}, behind {kind} alone"),
+            ));
+            named.push((
+                behind_a_program(&[&whole, &left, other]),
+                format!("{what}, before {kind}"),
+            ));
+        }
+    }
+    named.push((
+        behind_a_program(
+            &[&archive_the_format_does_not_allow_before_a_damaged_header(
+                29,
+            )],
+        ),
+        "an archive header that holds and states too short a first part".to_owned(),
+    ));
+    let mut cabinet_without_its_length = cabinet_storing(b"words");
+    cabinet_without_its_length[8..12].fill(0);
+    for (other, what) in [
+        (seven_zip_of_no_files(), "an archive"),
+        (cabinet_without_its_length, "a cabinet"),
+    ] {
+        named.push((
+            behind_a_program(&[&whole, &other, &archive_no_signature_recognises()]),
+            format!("behind {what} that states no end"),
+        ));
+    }
+    let of_no_files = arj_archive(&[]);
+    let without_its_mark_and_size = &file_without_a_finding().bytes()[4..];
+    let file_of_no_bytes = Entry::stored("a", b"").bytes();
+    for (parts, how) in [
+        (
+            [&whole[..], b"x", &file_of_no_bytes, &END_MARK].concat(),
+            "a file of no bytes and an end mark",
+        ),
+        (
+            [&main_header_extended_by(&of_no_files)[..], &END_MARK].concat(),
+            "an archive within the extended header of one of no files",
+        ),
+        (
+            [
+                &main_header_extended_by(&zip_storing(&whole))[..],
+                &END_MARK,
+            ]
+            .concat(),
+            "an extended header that holds an archive that is opened",
+        ),
+        (
+            [&of_no_files[..], without_its_mark_and_size].concat(),
+            "a header without its size behind an archive of no files",
+        ),
+    ] {
+        named.push((behind_a_program(&[&parts]), how.to_owned()));
+    }
+    for (kind, other) in &others {
+        let around = file_without_a_finding().commented(other).bytes();
+        named.push((
+            behind_a_program(&[&whole, &around]),
+            format!("a file whose header reaches over {kind}"),
+        ));
+    }
+    let named: Vec<(Vec<u8>, &str)> = named
+        .iter()
+        .map(|(left, how)| (left.clone(), how.as_str()))
+        .collect();
+    assert_each_is_named(&fixture, REQUIREMENT, &named);
+}
+
+#[test]
+fn what_an_arj_file_leaves_behind_its_end_is_named_once() {
+    const REQUIREMENT: &str =
+        "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
+    let fixture = Fixture::new("arj-file-with-another-behind", "");
+    let behind = archive_the_format_does_not_allow_before_a_damaged_header(29);
+    let seen = fixture.seen(&[archive_of_two_files(), behind].concat());
+    assert_eq!(seen.content_named(), [], "{REQUIREMENT}");
+    assert_eq!(seen.limits(), ["damaged-structure"], "{REQUIREMENT}");
+    assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
+}
+
+#[test]
 fn archives_a_type_signature_recognises_behind_an_arj_leave_no_finding() {
     const REQUIREMENT: &str =
         "What An ARJ Behind A Program Holds Beyond The Reference's End Is Named";
@@ -571,6 +748,30 @@ fn archives_a_type_signature_recognises_behind_an_arj_leave_no_finding() {
             behind_a_program(&[&whole, &marks_close_together(9_000)]),
             "marks close together",
         ),
+        (
+            behind_a_program(&[&whole, b"some words", &whole, &filler, &whole]),
+            "three archives with other bytes between them",
+        ),
+        (
+            behind_a_program(&[
+                &whole,
+                &zip_storing(&whole),
+                b"words",
+                &cabinet_storing(&whole),
+                &whole,
+            ]),
+            "archives stored in others that are opened",
+        ),
+        (
+            behind_a_program(&[
+                &main_header_extended_by(b"words"),
+                &END_MARK,
+                &of_no_files,
+                &whole,
+                &of_no_files,
+            ]),
+            "several of no files",
+        ),
     ] {
         assert_eq!(
             fixture.seen(&read).verdict(),
@@ -587,6 +788,15 @@ fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
     let whole = archive_of_two_files();
     let switched_off = Fixture::without_arj("arj-switched-off");
     let seen = switched_off.seen(&behind_a_program(&[&whole]));
+    assert_eq!(
+        seen.content_named(),
+        [(&json!("arj-archive"), &json!("not-built"))],
+        "{REQUIREMENT}"
+    );
+    let seen = switched_off.seen(&behind_a_program(&[
+        &cabinet_storing(&whole),
+        &file_without_a_finding().bytes(),
+    ]));
     assert_eq!(
         seen.content_named(),
         [(&json!("arj-archive"), &json!("not-built"))],

@@ -9,7 +9,6 @@ use crate::arj::as_the_format_states_it::{Expected, Place, Stands, step_at};
 use crate::arj::decoding::Ended;
 use crate::arj::digest::crc_of;
 use crate::arj::extraction::{Extraction, Method, extracted};
-use crate::arj::header_searches::ArjHeaderSearches;
 use crate::arj::headers::{Member, Read, Stated, read_as_the_reference_reads_it};
 use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::byte_store::StoreError;
@@ -29,7 +28,6 @@ pub struct Members<'o> {
     reference_at: Option<u64>,
     format_at: Option<Place>,
     position: u64,
-    searches: ArjHeaderSearches,
     tested: Option<Tested>,
     pending: VecDeque<ModuleOutput<'o>>,
     awaiting_the_references_part: bool,
@@ -49,7 +47,6 @@ impl<'o> Members<'o> {
             reference_at: None,
             format_at: None,
             position: 0,
-            searches: ArjHeaderSearches::default(),
             tested: None,
             pending: VecDeque::new(),
             awaiting_the_references_part: false,
@@ -123,7 +120,7 @@ impl<'o> Members<'o> {
     ) -> Result<Option<Stated>, ModuleError> {
         self.format_at = None;
         let archive = read_beyond_the_reference(&self.archive, context);
-        let read = step_at(&archive, place, &mut self.searches).map_err(ModuleError::Input);
+        let read = step_at(&archive, place).map_err(ModuleError::Input);
         let Some(step) = contained_beyond_the_reference(read, context)? else {
             return Ok(None);
         };
