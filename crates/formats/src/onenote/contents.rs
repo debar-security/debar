@@ -4,19 +4,27 @@ use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::onenote::bytes::{Read, Unread, first_byte_set, room_was_found};
-use crate::onenote::object_space::charge_an_ordering;
-use crate::onenote::package::{Grammar, Seen, read_package};
+use crate::onenote::bytes::{
+    Cursor, Id, Read, Unread, first_byte_set, is_text_of_two_byte_characters, room_was_found,
+};
+use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
+use crate::onenote::package::{Element, ElementKind, Grammar, Seen, read_package};
 use crate::onenote::property_sets::{PropertySets, identities_of};
 use crate::onenote::revision_store;
 
 const LENGTH_OF_A_KIND: u64 = 4;
 const PACKAGED_FORM_AT: u64 = 64;
+const FORM_AT: u64 = 48;
+const SHORTEST_VALUE_SCANNED: u64 = 64;
+const PACKAGED_FORM: [u8; 16] = [
+    0x2f, 0xe9, 0x8d, 0x63, 0xd4, 0xa6, 0xc1, 0x4b, 0x9a, 0x36, 0xb3, 0xfc, 0x25, 0x11, 0xa5, 0xb7,
+];
 
 pub struct Contents {
     windows: ChargedList<ObjectWindow>,
     pub damaged: bool,
     pub encrypted: bool,
+    pub in_pieces: bool,
 }
 
 impl Contents {
@@ -25,8 +33,10 @@ impl Contents {
             windows: ChargedList::within(memory),
             damaged: false,
             encrypted: false,
+            in_pieces: false,
         };
-        if !contents.were_read_from_a_package(object, memory)? {
+        let read = contents.were_read_from_a_package(object, memory)?;
+        if !read || !says_it_is_a_package(object)? {
             revision_store::read_its_contents(object, memory, &mut contents)?;
         }
         charge_an_ordering(&object.work(), contents.windows.len())?;
@@ -53,29 +63,45 @@ impl Contents {
         memory: &BoundedMemory,
     ) -> Read<bool> {
         let mut sets = PropertySets::within(memory);
+        let mut named = ChargedList::within(memory);
+        let mut blobs = ChargedList::within(memory);
         let read = read_package(object, Grammar::OfTheFormat, &mut |seen| match seen {
+            Seen::Element(Element {
+                kind: ElementKind::Blob,
+                id,
+                ..
+            }) => room_was_found(blobs.pushed(id)),
             Seen::Element(_) => Ok(()),
+            Seen::NamedBlob(id) => room_was_found(named.pushed(id)),
+            Seen::KeyOfAPassword => {
+                self.encrypted = true;
+                Ok(())
+            }
+            Seen::PieceOfAnElement(window) => {
+                self.in_pieces = true;
+                self.hold(window)
+            }
             Seen::HeldWhole(window) => self.hold(window),
             Seen::KindOfAnObject(window) => {
                 self.hold_what_is_not_padding(object, after(window, LENGTH_OF_A_KIND))
             }
             Seen::PropertiesOfAnObject(window) => {
-                let used = match end_of_its_properties(object, window, &mut sets) {
-                    Err(Unread::NotAsTheFormatHasIt) => 0,
-                    end => end?.saturating_sub(window.offset),
-                };
-                self.hold_what_is_not_padding(object, after(window, used))
+                self.hold_what_properties_hold(object, window, &mut sets)
             }
         });
         let whole = match read.ended {
             Ok(()) => true,
-            Err(Unread::NotAsTheFormatHasIt | Unread::LeavesTheReferenceWithoutAnAnswer) => false,
+            Err(
+                Unread::NotAsTheFormatHasIt
+                | Unread::LeavesTheReferenceWithoutAnAnswer
+                | Unread::TheSameTooOften,
+            ) => false,
             Err(unread) => return Err(unread),
         };
         if !whole && read.at <= PACKAGED_FORM_AT {
             return Ok(false);
         }
-        self.damaged |= !whole;
+        self.damaged |= !whole || !self.in_pieces && !all_are_there(object, &named, &mut blobs)?;
         self.hold_what_is_not_padding(
             object,
             ObjectWindow {
@@ -84,6 +110,29 @@ impl Contents {
             },
         )?;
         Ok(true)
+    }
+
+    pub fn hold_what_properties_hold(
+        &mut self,
+        object: &Object<'_>,
+        window: ObjectWindow,
+        sets: &mut PropertySets,
+    ) -> Read<()> {
+        let end = identities_of(object, window.offset, window.end()).and_then(|identities| {
+            sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
+                if value.length < SHORTEST_VALUE_SCANNED
+                    || is_text_of_two_byte_characters(object, value.offset, value.length)?
+                {
+                    return Ok(());
+                }
+                self.hold(value)
+            })
+        });
+        let used = match end {
+            Err(Unread::NotAsTheFormatHasIt) => 0,
+            end => end?.saturating_sub(window.offset),
+        };
+        self.hold_what_is_not_padding(object, after(window, used))
     }
 
     pub fn hold_what_is_not_padding(
@@ -98,18 +147,30 @@ impl Contents {
     }
 }
 
+fn says_it_is_a_package(object: &Object<'_>) -> Read<bool> {
+    let form: [u8; 16] = Cursor::between(object, FORM_AT, u64::MAX).take()?;
+    Ok(form == PACKAGED_FORM)
+}
+
+fn all_are_there(
+    object: &Object<'_>,
+    named: &ChargedList<Id>,
+    blobs: &mut ChargedList<Id>,
+) -> Read<bool> {
+    charge_an_ordering(&object.work(), blobs.len())?;
+    blobs.sort_by_key(|id| *id);
+    for id in named.as_slice() {
+        charge_a_look_up(&object.work(), blobs.len())?;
+        if blobs.as_slice().binary_search(id).is_err() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 const fn after(window: ObjectWindow, used: u64) -> ObjectWindow {
     ObjectWindow {
         offset: window.offset.saturating_add(used),
         length: window.length.saturating_sub(used),
     }
-}
-
-fn end_of_its_properties(
-    object: &Object<'_>,
-    window: ObjectWindow,
-    sets: &mut PropertySets,
-) -> Read<u64> {
-    let identities = identities_of(object, window.offset, window.end())?;
-    sets.read(object, identities.set_at, window.end())
 }

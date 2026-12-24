@@ -1,4 +1,5 @@
 use debar_matching::WorkMeter;
+use debar_platform::input::ObjectBytes;
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
@@ -6,7 +7,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::onenote::bytes::{CellId, Cursor, Id, Read, Unread, holds, room_was_found};
 use crate::onenote::package::{
-    Declared, Element, ElementKind, Grammar, Held, Mapping, OfARevision, Seen, blob_at,
+    Declared, Element, ElementKind, Grammar, Held, Mapping, OfARevision, Role, Seen, blob_at,
     current_revision, each_mapping, each_part_of_a_revision, each_root_cell, next_data,
     next_declared, partitions, past_the_declarations, read_package, starts,
 };
@@ -26,9 +27,6 @@ const DATA_ROOT: Id = Id {
     ],
     value: 2,
 };
-const ROOT_ROLE: [u8; 16] = [
-    0xf8, 0x17, 0x37, 0x4a, 0x14, 0x1c, 0xe7, 0x49, 0x95, 0x26, 0x81, 0xd9, 0x42, 0xde, 0x17, 0x41,
-];
 const SECTION_SCHEMA: [u8; 16] = [
     0xb4, 0x7c, 0x93, 0x1f, 0x6f, 0xb2, 0x5f, 0x44, 0xb9, 0xf8, 0x17, 0xe2, 0x01, 0x60, 0xe4, 0x61,
 ];
@@ -38,6 +36,8 @@ const FILE_LAST_CODE_VERSION: u32 = 0x1d99;
 const FILE_NAME_CHECKSUM: u32 = 0x1d93;
 const UNITS_FOR_A_COMPARISON: u64 = 1;
 const UNITS_FOR_AN_ITEM: u64 = 4;
+const TIMES_ITS_LENGTH_IS_READ_FOR_ITS_SPACES: u64 = 4;
+const READ_FOR_ITS_SPACES_WHATEVER_ITS_LENGTH: u64 = 1024 * 1024;
 
 pub fn charge_an_ordering(work: &WorkMeter, items: usize) -> Read<()> {
     let steps = u64::from(items.checked_ilog2().unwrap_or(0)).saturating_add(1);
@@ -58,7 +58,14 @@ pub fn charge_a_look_up(work: &WorkMeter, items: usize) -> Read<()> {
 struct Placed {
     element: Element,
     read_for: Option<u32>,
-    its_objects_were_checked: bool,
+    alone: Alone,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Alone {
+    NotChecked,
+    Sound,
+    SoundOnlyBesideAnother,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -66,6 +73,7 @@ pub struct CellOfTheStore {
     pub cell: CellId,
     to: Id,
     pub walked: bool,
+    pub named_last: Option<usize>,
 }
 
 struct RevisionMapped {
@@ -80,6 +88,7 @@ pub struct Store<'a, 'o> {
     pub cells: ChargedList<CellOfTheStore>,
     revisions: ChargedList<RevisionMapped>,
     spaces_read: u32,
+    read_for_its_spaces: u64,
 }
 
 pub struct Roots {
@@ -155,9 +164,14 @@ impl<'a, 'o> Store<'a, 'o> {
             Seen::Element(element) => room_was_found(elements.pushed(Placed {
                 element,
                 read_for: None,
-                its_objects_were_checked: false,
+                alone: Alone::NotChecked,
             })),
-            Seen::HeldWhole(_) | Seen::KindOfAnObject(_) | Seen::PropertiesOfAnObject(_) => Ok(()),
+            Seen::KeyOfAPassword
+            | Seen::PieceOfAnElement(_)
+            | Seen::NamedBlob(_)
+            | Seen::HeldWhole(_)
+            | Seen::KindOfAnObject(_)
+            | Seen::PropertiesOfAnObject(_) => Ok(()),
         })
         .ended?;
         charge_an_ordering(&object.work(), elements.len())?;
@@ -177,6 +191,7 @@ impl<'a, 'o> Store<'a, 'o> {
             cells: ChargedList::within(memory),
             revisions: ChargedList::within(memory),
             spaces_read: 0,
+            read_for_its_spaces: 0,
         })
     }
 
@@ -243,6 +258,7 @@ impl<'a, 'o> Store<'a, 'o> {
                     cell,
                     to,
                     walked: false,
+                    named_last: None,
                 }),
                 Mapping::OfARevision { revision, to } => {
                     revisions.pushed(RevisionMapped { revision, to })
@@ -327,15 +343,11 @@ impl<'a, 'o> Store<'a, 'o> {
                 self.object
                     .work()
                     .charge_within_the_budget(UNITS_FOR_AN_ITEM)?;
-            } else if mapped.cell != roots.header && mapped.cell != roots.data {
-                let revision = self.revision_of_the_cell_at(at)?;
-                let checked = self.position_of(ElementKind::RevisionManifest, revision)?;
-                let first_time = self.elements.get_mut(checked).is_some_and(|placed| {
-                    !std::mem::replace(&mut placed.its_objects_were_checked, true)
-                });
-                if first_time {
-                    self.space_of(at, sets)?;
-                }
+            } else if mapped.cell != roots.header
+                && mapped.cell != roots.data
+                && !self.every_group_is_sound_alone(at, sets)?
+            {
+                self.space_of(at, sets)?;
             }
         }
         holds(roots.schema == SECTION_SCHEMA)?;
@@ -388,6 +400,105 @@ impl<'a, 'o> Store<'a, 'o> {
         Ok(declared)
     }
 
+    fn every_group_is_sound_alone(
+        &mut self,
+        cell_at: usize,
+        sets: &mut PropertySets,
+    ) -> Read<bool> {
+        self.spaces_read = self.spaces_read.saturating_add(1);
+        let mut revisions = ChargedList::within(&self.memory);
+        let mut groups = ChargedList::within(&self.memory);
+        let mut all_sound = true;
+        let mut next = Some(self.revision_of_the_cell_at(cell_at)?);
+        while let Some(revision) = next {
+            let at = self.position_of(ElementKind::RevisionManifest, revision)?;
+            if self.alone(at) == Alone::Sound {
+                break;
+            }
+            room_was_found(revisions.pushed(at))?;
+            next = self.next_revision(revision, &mut groups, &mut |_, _| {})?;
+            for group in groups.as_slice() {
+                all_sound &= self.group_is_sound_alone(*group, sets)?;
+            }
+        }
+        if all_sound {
+            for at in revisions.as_slice() {
+                self.found_alone(*at, Alone::Sound);
+            }
+        }
+        Ok(all_sound)
+    }
+
+    fn alone(&self, at: usize) -> Alone {
+        self.elements
+            .as_slice()
+            .get(at)
+            .map_or(Alone::NotChecked, |placed| placed.alone)
+    }
+
+    fn found_alone(&mut self, at: usize, found: Alone) {
+        if let Some(placed) = self.elements.get_mut(at) {
+            placed.alone = found;
+        }
+    }
+
+    fn group_is_sound_alone(&mut self, group: Id, sets: &mut PropertySets) -> Read<bool> {
+        let at = self.position_of(ElementKind::ObjectGroup, group)?;
+        if self.alone(at) == Alone::NotChecked {
+            let mut in_the_group = ChargedList::within(&self.memory);
+            let data = self.element(ElementKind::ObjectGroup, group)?;
+            self.read_a_group(data, 0, &mut in_the_group)?;
+            let found = match self.each_object_of(&mut in_the_group, sets, &mut |_| Ok(())) {
+                Ok(()) => Alone::Sound,
+                Err(Unread::NotAsTheFormatHasIt | Unread::LeavesTheReferenceWithoutAnAnswer) => {
+                    Alone::SoundOnlyBesideAnother
+                }
+                Err(unread) => return Err(unread),
+            };
+            self.found_alone(at, found);
+        }
+        Ok(self.alone(at) == Alone::Sound)
+    }
+
+    fn next_revision(
+        &mut self,
+        revision: Id,
+        groups: &mut ChargedList<Id>,
+        root: &mut dyn FnMut(Role, Id),
+    ) -> Read<Option<Id>> {
+        let mut manifest = self
+            .element_once_for_a_space(ElementKind::RevisionManifest, revision)?
+            .ok_or(Unread::LeavesTheReferenceWithoutAnAnswer)?;
+        let start = manifest.at();
+        groups.clear();
+        let base = each_part_of_a_revision(&mut manifest, &mut |part| match part {
+            OfARevision::Root { role, object } => {
+                root(role.ok_or(Unread::NotAsTheFormatHasIt)?, object);
+                Ok(())
+            }
+            OfARevision::Group(group) => room_was_found(groups.pushed(group)),
+        })?;
+        self.was_read_for_a_space(manifest.at().saturating_sub(start))?;
+        if base.is_nil() {
+            Ok(None)
+        } else {
+            self.revision_mapped(base).map(Some)
+        }
+    }
+
+    fn was_read_for_a_space(&mut self, length: u64) -> Read<()> {
+        self.read_for_its_spaces = self.read_for_its_spaces.saturating_add(length);
+        let most = self
+            .object
+            .length()
+            .saturating_mul(TIMES_ITS_LENGTH_IS_READ_FOR_ITS_SPACES)
+            .saturating_add(READ_FOR_ITS_SPACES_WHATEVER_ITS_LENGTH);
+        if self.read_for_its_spaces > most {
+            return Err(Unread::TheSameTooOften);
+        }
+        Ok(())
+    }
+
     pub fn space_of(&mut self, cell_at: usize, sets: &mut PropertySets) -> Read<Space> {
         self.spaces_read = self.spaces_read.saturating_add(1);
         let Some(mapped) = self.cells.as_slice().get(cell_at).copied() else {
@@ -404,37 +515,24 @@ impl<'a, 'o> Store<'a, 'o> {
         let mut groups_read = 0u32;
         let mut next = Some(self.revision_of_the_cell_at(cell_at)?);
         while let Some(revision) = next {
-            let mut manifest = self
-                .element_once_for_a_space(ElementKind::RevisionManifest, revision)?
-                .ok_or(Unread::LeavesTheReferenceWithoutAnAnswer)?;
-            groups.clear();
-            let base = each_part_of_a_revision(&mut manifest, &mut |part| match part {
-                OfARevision::Root { role, object } => {
-                    holds(role.guid == ROOT_ROLE && (1..=4).contains(&role.value))?;
-                    match role.value {
-                        1 => space.content = Some(object),
-                        2 => space.metadata = Some(object),
-                        _ => {}
-                    }
-                    Ok(())
-                }
-                OfARevision::Group(group) => room_was_found(groups.pushed(group)),
+            next = self.next_revision(revision, &mut groups, &mut |role, object| match role {
+                Role::Content => space.content = Some(object),
+                Role::Metadata => space.metadata = Some(object),
+                Role::KeyOfAPassword | Role::VersionMetadata => {}
             })?;
-            next = if base.is_nil() {
-                None
-            } else {
-                Some(self.revision_mapped(base)?)
-            };
             for group in groups.as_slice() {
                 if let Some(group) =
                     self.element_once_for_a_space(ElementKind::ObjectGroup, *group)?
                 {
                     groups_read = groups_read.saturating_add(1);
-                    self.read_a_group(group, groups_read, &mut in_groups)?;
+                    let length = self.read_a_group(group, groups_read, &mut in_groups)?;
+                    self.was_read_for_a_space(length)?;
                 }
             }
         }
-        self.gather_the_objects(&mut in_groups, &mut space, sets)?;
+        self.each_object_of(&mut in_groups, sets, &mut |placed| {
+            room_was_found(space.objects.pushed(placed))
+        })?;
         Ok(space)
     }
 
@@ -443,7 +541,8 @@ impl<'a, 'o> Store<'a, 'o> {
         mut data: Cursor<'a, 'o>,
         group: u32,
         in_groups: &mut ChargedList<InAGroup>,
-    ) -> Read<()> {
+    ) -> Read<u64> {
+        let start = data.at();
         let first = in_groups.len();
         let mut declared = self.declarations_of(&mut data)?;
         let mut more_data = true;
@@ -470,14 +569,14 @@ impl<'a, 'o> Store<'a, 'o> {
                 }
             }
         }
-        Ok(())
+        Ok(data.at().saturating_sub(start))
     }
 
-    fn gather_the_objects(
+    fn each_object_of(
         &self,
         in_groups: &mut ChargedList<InAGroup>,
-        space: &mut Space,
         sets: &mut PropertySets,
+        each: &mut dyn FnMut(ObjectOfASpace) -> Read<()>,
     ) -> Read<()> {
         charge_an_ordering(&self.object.work(), in_groups.len())?;
         in_groups.sort_by_key(|held| (held.id, held.group, held.partition));
@@ -503,7 +602,7 @@ impl<'a, 'o> Store<'a, 'o> {
                 in_partition(partitions::FILE_DATA),
                 sets,
             )?;
-            room_was_found(space.objects.pushed(placed))?;
+            each(placed)?;
         }
         Ok(())
     }

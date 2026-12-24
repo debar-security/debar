@@ -1,5 +1,6 @@
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::onenote::bytes::{Cursor, Read, Unread, holds, room_was_found};
 
@@ -123,6 +124,16 @@ impl PropertySets {
     }
 
     pub fn read(&mut self, object: &Object<'_>, start: u64, end: u64) -> Read<u64> {
+        self.read_with_each_value(object, start, end, &mut |_| Ok(()))
+    }
+
+    pub fn read_with_each_value(
+        &mut self,
+        object: &Object<'_>,
+        start: u64,
+        end: u64,
+        each_value: &mut dyn FnMut(ObjectWindow) -> Read<()>,
+    ) -> Read<u64> {
         self.found.clear();
         self.frames.clear();
         let mut numbers = Cursor::between(object, start, end);
@@ -151,7 +162,7 @@ impl PropertySets {
                     .saturating_add(u64::from(place).saturating_mul(4)),
             );
             let property = numbers.u32()?;
-            self.read_a_value(property, place, &mut values)?;
+            self.read_a_value(property, place, &mut values, each_value)?;
         }
     }
 
@@ -168,7 +179,13 @@ impl PropertySets {
         }))
     }
 
-    fn read_a_value(&mut self, property: u32, place: u32, values: &mut Cursor<'_, '_>) -> Read<()> {
+    fn read_a_value(
+        &mut self,
+        property: u32,
+        place: u32,
+        values: &mut Cursor<'_, '_>,
+        each_value: &mut dyn FnMut(ObjectWindow) -> Read<()>,
+    ) -> Read<()> {
         let form = Form::of(property).ok_or(Unread::NotAsTheFormatHasIt)?;
         let value = match form {
             Form::Nothing | Form::OneSet => 0,
@@ -190,6 +207,10 @@ impl PropertySets {
         let at = values.at();
         if form == Form::Bytes {
             values.skip(value)?;
+            each_value(ObjectWindow {
+                offset: at,
+                length: value,
+            })?;
         }
         let referring = |one: Form, many: Form| {
             if form == one || form == many {

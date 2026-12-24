@@ -1,12 +1,14 @@
 #![allow(clippy::arithmetic_side_effects)]
 
 use crate::onenote_file::{
-    ENCRYPTION_KEY, FILE_DATA_HEADER, FILE_DATA_REFERENCE, Id, Object, Package, Property, Stream,
-    Value, attachment, author, file_data_object, group_of, id, list_fragment, node, outline,
-    outline_element, packaged, page, section_of, section_on_disk, section_on_disk_with, text,
+    ENCRYPTION_KEY, FILE_DATA_HEADER, FILE_DATA_REFERENCE, Id, Object, Package, Property,
+    ROOT_ROLE, Stream, Value, attachment, author, file_data_object, group_of, id, list_fragment,
+    node, outline, outline_element, packaged, page, property_sets, section_of, section_on_disk,
+    section_on_disk_with, text,
 };
 
 const FIRST: usize = 0x20_0000;
+const OBJECT: u32 = 0x0a4;
 
 fn repeated(piece: &[u8], size: usize) -> Vec<u8> {
     piece.repeat(size.div_ceil(piece.len()))
@@ -49,10 +51,32 @@ fn many_lists(size: usize) -> Vec<u8> {
 }
 
 fn many_references(size: usize, apart: usize) -> Vec<u8> {
+    many_references_of(FILE_DATA_REFERENCE, size, apart, 60)
+}
+
+fn many_references_of(kind: u32, size: usize, apart: usize, length: usize) -> Vec<u8> {
     let nodes: Vec<u8> = (0..size / 12)
-        .flat_map(|number| node(FILE_DATA_REFERENCE, 1, 1024 + apart * number, 60, &[]))
+        .flat_map(|number| node(kind, 1, 1024 + apart * number, length, &[]))
         .collect();
     on_disk_with_nodes(&nodes)
+}
+
+fn many_objects(size: usize) -> Vec<u8> {
+    const LENGTH: usize = 84;
+    let (held, _) = property_sets(&[(0x2222, Value::Bytes(vec![b'x'; 64]))]);
+    let count = size / 100;
+    let start = 2048 + 16 * count;
+    let nodes: Vec<u8> = (0..count)
+        .flat_map(|number| node(OBJECT, 1, start + LENGTH * number, held.len(), &[]))
+        .collect();
+    let mut section = on_disk_with_nodes(&nodes);
+    section.resize(start, 0);
+    for _ in 0..count {
+        section.extend_from_slice(&held);
+        section.resize(section.len().next_multiple_of(2), 0);
+        section.resize(section.len() + LENGTH - held.len().next_multiple_of(2), 0);
+    }
+    section
 }
 
 fn one_page(objects: Vec<Object>, contents: Vec<Id>) -> Package {
@@ -111,6 +135,112 @@ fn pages_sharing_their_objects(pages: usize, objects: usize) -> Vec<u8> {
     package.bytes()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BuiltOn {
+    Nothing,
+    TheNext,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Named {
+    ByNoPage,
+    AsPages,
+}
+
+fn cells_of_their_own_revisions(
+    cells: usize,
+    objects: usize,
+    built_on: BuiltOn,
+    named: Named,
+    attached: &[u8],
+) -> Vec<u8> {
+    const GROUP_OF_THE_PAGE: usize = 0x100f;
+    const ROOT: usize = 0x10_000;
+    let mut shared: Vec<Object> = (0..objects)
+        .map(|number| Object::new(id(FIRST + number), 0x0012_0001, Vec::new()))
+        .collect();
+    shared.extend(attachment(0x100, "a", attached));
+    shared.extend([
+        outline(0x110, vec![id(0x120)]),
+        outline_element(0x120, vec![id(0x100)], Vec::new()),
+        author(0x121),
+    ]);
+    let mut package = section_of(vec![page(0, vec![id(0x110)], shared)]);
+    let [cell, manifest, revision, revision_at] = [1, 2, 3, 4].map(|part| FIRST * (part + 1));
+    let mut elements = Stream::default();
+    let mut index = Stream::default();
+    let mut spaces = Vec::new();
+    for number in 0..cells {
+        let mut current = Stream::default();
+        current.id(id(revision + number));
+        let mut body = Stream::default();
+        body.sized(0x0b, false, &current.0);
+        elements.element(id(manifest + number), 3, &body.0);
+
+        let mut ids = Stream::default();
+        ids.id(id(revision + number));
+        ids.id(if built_on == BuiltOn::TheNext && number + 1 < cells {
+            id(revision + number + 1)
+        } else {
+            Id::default()
+        });
+        let mut body = Stream::default();
+        body.sized(0x1a, false, &ids.0);
+        for role in [1, 2] {
+            let mut root = Stream::default();
+            root.id(Id(ROOT_ROLE, role));
+            root.id(id(ROOT + usize::from(role == 2)));
+            body.sized(0x0a, false, &root.0);
+        }
+        let mut group = Stream::default();
+        group.id(id(GROUP_OF_THE_PAGE));
+        body.sized(0x19, false, &group.0);
+        elements.element(id(revision_at + number), 4, &body.0);
+
+        let of_the_cell = (id(1), id(cell + number));
+        spaces.push(of_the_cell);
+        for (kind, ids) in [
+            (0x0e, vec![id(1), id(cell + number), id(manifest + number)]),
+            (0x0d, vec![id(revision + number), id(revision_at + number)]),
+        ] {
+            let mut entry = Stream::default();
+            for named in ids {
+                entry.id(named);
+            }
+            entry.0.push(0);
+            index.sized(kind, false, &entry.0);
+        }
+    }
+    if named == Named::AsPages
+        && let Some((_, Value::Spaces(pages))) = package
+            .section
+            .objects
+            .last_mut()
+            .and_then(|series| series.properties.last_mut())
+    {
+        pages.extend(spaces);
+    }
+    package.elements_beside = elements.0;
+    package.more_mappings = index.0;
+    package.bytes()
+}
+
+#[must_use]
+pub fn revisions_sharing_a_page(revisions: usize, objects: usize, attached: &[u8]) -> Vec<u8> {
+    cells_of_their_own_revisions(
+        revisions,
+        objects,
+        BuiltOn::Nothing,
+        Named::ByNoPage,
+        attached,
+    )
+}
+
+#[must_use]
+pub fn pages_sharing_a_page(pages: usize, objects: usize, attached: &[u8]) -> Vec<u8> {
+    cells_of_their_own_revisions(pages, objects, BuiltOn::Nothing, Named::AsPages, attached)
+}
+
 fn chain_of_elements(count: usize) -> Vec<u8> {
     let first = FIRST;
     let mut objects: Vec<Object> = (0..count)
@@ -166,6 +296,15 @@ pub fn hostile_sections_on_disk(size: usize) -> Vec<(&'static str, Vec<u8>)> {
         ("many lists", many_lists(size)),
         ("many references to one place", many_references(size, 0)),
         ("many references", many_references(size, 60)),
+        (
+            "many objects over one another",
+            many_references_of(OBJECT, size, 8, size),
+        ),
+        (
+            "many objects of nothing",
+            many_references_of(OBJECT, size, 12, 12),
+        ),
+        ("many objects", many_objects(size)),
         (
             "many small nodes",
             on_disk_with_nodes(&repeated(
@@ -231,6 +370,34 @@ fn packages_of_many_elements(size: usize) -> Vec<(&'static str, Vec<u8>)> {
         (
             "pages sharing their objects",
             pages_sharing_their_objects(size / 60, (size.isqrt() * 2).min(size / 100)),
+        ),
+        (
+            "revisions sharing a group",
+            revisions_sharing_a_page(size / 600, size / 300, b"attached"),
+        ),
+        (
+            "a chain of revisions",
+            cells_of_their_own_revisions(
+                size / 400,
+                1,
+                BuiltOn::TheNext,
+                Named::ByNoPage,
+                b"attached",
+            ),
+        ),
+        (
+            "pages sharing a group",
+            pages_sharing_a_page(size / 600, size / 300, b"attached"),
+        ),
+        (
+            "pages in a chain of revisions",
+            cells_of_their_own_revisions(
+                size / 400,
+                1,
+                BuiltOn::TheNext,
+                Named::AsPages,
+                b"attached",
+            ),
         ),
         ("a chain of outline elements", chain_of_elements(size / 330)),
     ]

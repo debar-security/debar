@@ -287,9 +287,9 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Parts of OneNote notebooks
 
-- **What**: A notebook's table of contents (`.onetoc2`). In a section (`.one`): a file its page only names, kept in a folder beside the section or on a server; and the texts, drawings and other values of a page as contents of their own.
-- **What Debar does instead**: The files a section holds are scanned (`specs/onenote-files.lazyspec.md`). A page's own values are matched as bytes of the section; its texts are UTF-16, or one byte for a character, and lie there as they are. A table of contents is matched as its own bytes, and nothing names it, because no signature database gives it a type.
-- **Why**: A table of contents and a named file hold no content of their own here; the values of a page are not packed or encoded, so scanning them again would find nothing more.
+- **What**: A notebook's table of contents (`.onetoc2`). In a section (`.one`): a file its page only names, kept in a folder beside the section or on a server; and as contents of their own a page's values shorter than 64 bytes, its texts of two-byte characters up to U+20FF, and what lies in a section on a disk where none of its lists names anything. The pieces of a part that OneDrive or SharePoint hands out in several are not joined.
+- **What Debar does instead**: The files a section holds are scanned (`specs/onenote-files.lazyspec.md`). All these are matched as bytes of the section, in which they lie as they are. A table of contents is matched as its own bytes, and nothing names it, because no signature database gives it a type. Pieces are scanned each by itself, and the section names `not-built`.
+- **Why**: A table of contents and a named file hold no content of their own here; short values and such texts are no files, and the space no list names is unused; embedded file data in it is found by its mark and scanned.
 - **Status**: Not planned.
 
 ## Uuencoded files, encoded scripts and CryptFF files

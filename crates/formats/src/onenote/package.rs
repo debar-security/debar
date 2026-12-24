@@ -78,8 +78,38 @@ pub struct Element {
     pub body_at: u64,
 }
 
+const ROOT_ROLE: [u8; 16] = [
+    0xf8, 0x17, 0x37, 0x4a, 0x14, 0x1c, 0xe7, 0x49, 0x95, 0x26, 0x81, 0xd9, 0x42, 0xde, 0x17, 0x41,
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Content,
+    Metadata,
+    KeyOfAPassword,
+    VersionMetadata,
+}
+
+impl Role {
+    fn of(id: Id) -> Option<Self> {
+        if id.guid != ROOT_ROLE {
+            return None;
+        }
+        Some(match id.value {
+            1 => Self::Content,
+            2 => Self::Metadata,
+            3 => Self::KeyOfAPassword,
+            4 => Self::VersionMetadata,
+            _ => return None,
+        })
+    }
+}
+
 pub enum Seen {
     Element(Element),
+    KeyOfAPassword,
+    PieceOfAnElement(ObjectWindow),
+    NamedBlob(Id),
     HeldWhole(ObjectWindow),
     KindOfAnObject(ObjectWindow),
     PropertiesOfAnObject(ObjectWindow),
@@ -242,19 +272,28 @@ fn read_an_element(
             current_revision(cursor)?;
             cursor.expect_the_end_of(DATA_ELEMENT)
         }
-        ElementKind::RevisionManifest => {
-            each_part_of_a_revision(cursor, &mut |_| Ok(())).map(|_| ())
-        }
+        ElementKind::RevisionManifest => each_part_of_a_revision(cursor, &mut |part| match part {
+            OfARevision::Root {
+                role: Some(Role::KeyOfAPassword),
+                ..
+            } => seen(Seen::KeyOfAPassword),
+            OfARevision::Root { .. } | OfARevision::Group(_) => Ok(()),
+        })
+        .map(|_| ()),
         ElementKind::ObjectGroup => read_a_group(object, grammar, cursor, seen),
         ElementKind::Fragment => {
             cursor.expect_a_start(FRAGMENT)?;
             cursor.id()?;
-            let length = cursor.compact()?;
+            let of_the_element = cursor.compact()?;
             cursor.compact()?;
-            cursor.compact()?;
+            let of_the_piece = cursor.compact()?;
+            let length = match grammar {
+                Grammar::OfTheReference => of_the_element,
+                Grammar::OfTheFormat => of_the_piece,
+            };
             let offset = cursor.at();
             cursor.skip(length)?;
-            seen(Seen::HeldWhole(ObjectWindow { offset, length }))?;
+            seen(Seen::PieceOfAnElement(ObjectWindow { offset, length }))?;
             if grammar == Grammar::OfTheFormat {
                 cursor.ended(DATA_ELEMENT)?;
             }
@@ -325,7 +364,7 @@ pub fn each_root_cell(
 }
 
 pub enum OfARevision {
-    Root { role: Id, object: Id },
+    Root { role: Option<Role>, object: Id },
     Group(Id),
 }
 
@@ -339,7 +378,7 @@ pub fn each_part_of_a_revision(
     while !cursor.ended(DATA_ELEMENT)? {
         match cursor.short_start()? {
             REVISION_ROOT => {
-                let role = cursor.id()?;
+                let role = Role::of(cursor.id()?);
                 let object = cursor.id()?;
                 each(OfARevision::Root { role, object })?;
             }
@@ -452,12 +491,16 @@ fn read_a_group(
             None
         };
         more_are_declared = declared.is_some();
-        if let Held::Here(window) = data.held {
-            seen(match declared.map(|declared| declared.partition) {
-                Some(partitions::KIND) => Seen::KindOfAnObject(window),
-                Some(partitions::PROPERTIES) => Seen::PropertiesOfAnObject(window),
-                Some(_) | None => Seen::HeldWhole(window),
-            })?;
+        match data.held {
+            Held::Here(window) => {
+                seen(match declared.map(|declared| declared.partition) {
+                    Some(partitions::KIND) => Seen::KindOfAnObject(window),
+                    Some(partitions::PROPERTIES) => Seen::PropertiesOfAnObject(window),
+                    Some(_) | None => Seen::HeldWhole(window),
+                })?;
+            }
+            Held::InTheBlob(blob) => seen(Seen::NamedBlob(blob))?,
+            Held::Excluded => {}
         }
     }
     cursor.expect_the_end_of(DATA_ELEMENT)

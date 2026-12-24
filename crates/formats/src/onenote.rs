@@ -91,6 +91,7 @@ impl StatesBytesInUse for OneNoteSections {
             Err(
                 Unread::NoRoom
                 | Unread::NotAsTheFormatHasIt
+                | Unread::TheSameTooOften
                 | Unread::LeavesTheReferenceWithoutAnAnswer,
             ) => Ok(BytesInUse::NotLearnedForWantOfRoom),
         }
@@ -139,6 +140,7 @@ impl<'o> PartSource<'o> for Section<'o> {
                     | Err(
                         Unread::NoRoom
                         | Unread::NotAsTheFormatHasIt
+                        | Unread::TheSameTooOften
                         | Unread::LeavesTheReferenceWithoutAnAnswer,
                     ) => self.next = Next::EverythingElse,
                 },
@@ -182,6 +184,10 @@ fn after_the_section_was_read(
             Next::FilesTheReferenceSearchesFor(SearchOfTheReference::from_the_start())
         }
         Err(Unread::LeavesTheReferenceWithoutAnAnswer) => Next::EverythingElse,
+        Err(Unread::TheSameTooOften) => {
+            context.reached_silently(Limit::DamagedStructure);
+            Next::EverythingElse
+        }
         Err(Unread::NoRoom) => {
             context.reached_silently(Limit::RegeneratedReadingMemory);
             Next::EverythingElse
@@ -218,9 +224,11 @@ impl<'o> Section<'o> {
                     Err(Limit::AddedScanTime)
                 }
                 Err(Unread::Input(error)) => return Err(error.into()),
-                Err(Unread::NotAsTheFormatHasIt | Unread::LeavesTheReferenceWithoutAnAnswer) => {
-                    Err(Limit::DamagedStructure)
-                }
+                Err(
+                    Unread::NotAsTheFormatHasIt
+                    | Unread::TheSameTooOften
+                    | Unread::LeavesTheReferenceWithoutAnAnswer,
+                ) => Err(Limit::DamagedStructure),
             },
         };
         let next = match read {
@@ -228,6 +236,7 @@ impl<'o> Section<'o> {
                 for (met, limit) in [
                     (contents.damaged, Limit::DamagedStructure),
                     (contents.encrypted, Limit::Encrypted),
+                    (contents.in_pieces, Limit::NotBuilt),
                 ] {
                     if met {
                         beyond.reached_silently(limit);

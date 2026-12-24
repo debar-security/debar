@@ -49,7 +49,7 @@ struct Mapped {
 #[derive(Debug, Clone, Copy)]
 struct Placed {
     window: ObjectWindow,
-    order: usize,
+    from_the_last: (usize, usize),
 }
 
 pub struct FilesOfASection {
@@ -67,17 +67,13 @@ impl FilesOfASection {
 
     fn in_the_order_of_the_reference(mut self, object: &Object<'_>) -> Read<Self> {
         charge_an_ordering(&object.work(), self.files.len().saturating_mul(2))?;
-        self.files
-            .sort_by_key(|placed| (placed.window.offset, placed.window.length, placed.order));
-        self.files.join_neighbours(|before, next| {
-            let again = before.window == next.window;
-            if again {
-                before.order = next.order;
-            }
-            again
+        self.files.sort_by_key(|placed| {
+            let window = placed.window;
+            (window.offset, window.length, placed.from_the_last)
         });
         self.files
-            .sort_by_key(|placed| std::cmp::Reverse(placed.order));
+            .join_neighbours(|before, next| before.window == next.window);
+        self.files.sort_by_key(|placed| placed.from_the_last);
         Ok(self)
     }
 }
@@ -130,18 +126,38 @@ pub fn files_of_a_section(object: &Object<'_>, memory: &BoundedMemory) -> Read<F
             reading.each_page_space(&mut |cell| room_was_found(pages.pushed(cell)))?;
         }
     }
+    let mut from_the_last = ChargedList::within(store.memory());
+    for series in all_series.as_slice().iter().rev() {
+        let at = section.position_of(&object.work(), *series)?;
+        let gathered = section
+            .objects
+            .get_mut(at)
+            .is_none_or(|placed| std::mem::replace(&mut placed.gathered, true));
+        if !gathered {
+            reading.open(&section, at)?;
+            let first = from_the_last.len();
+            reading.each_page_space(&mut |cell| room_was_found(from_the_last.pushed(cell)))?;
+            from_the_last.reverse_from(first);
+        }
+    }
     drop(section);
+    for (order, page) in from_the_last.as_slice().iter().enumerate() {
+        let at = store.position_of_cell(*page)?;
+        if let Some(cell) = store.cells.get_mut(at) {
+            cell.named_last.get_or_insert(order);
+        }
+    }
     for page in pages.as_slice() {
         let at = store.position_of_cell(*page)?;
-        let walked = store
-            .cells
-            .get_mut(at)
-            .is_none_or(|cell| std::mem::replace(&mut cell.walked, true));
-        if !walked {
+        let Some(cell) = store.cells.get_mut(at) else {
+            continue;
+        };
+        let order = cell.named_last.unwrap_or(usize::MAX);
+        if !std::mem::replace(&mut cell.walked, true) {
             holds(!roots.holds_the_section_itself(*page))?;
             let mut space = store.space_of(at, &mut reading.sets)?;
             reading.check_a_page(&mut space)?;
-            reading.gather_from_a_page(&mut space, &mut files)?;
+            reading.gather_from_a_page(&mut space, order, &mut files)?;
         }
     }
     files.in_the_order_of_the_reference(object)
@@ -662,7 +678,12 @@ impl Reading<'_, '_> {
         holds(across && down)
     }
 
-    fn gather_from_a_page(&mut self, space: &mut Space, files: &mut FilesOfASection) -> Read<()> {
+    fn gather_from_a_page(
+        &mut self,
+        space: &mut Space,
+        order: usize,
+        files: &mut FilesOfASection,
+    ) -> Read<()> {
         let work = self.object.work();
         let manifest = space.content.ok_or(Unread::NotAsTheFormatHasIt)?;
         self.open(space, space.position_of(&work, manifest)?)?;
@@ -689,8 +710,11 @@ impl Reading<'_, '_> {
                 ),
                 _ => {
                     if let Some(window) = placed.file_data {
-                        let order = files.len();
-                        room_was_found(files.files.pushed(Placed { window, order }))?;
+                        let from_the_last = (order, files.len());
+                        room_was_found(files.files.pushed(Placed {
+                            window,
+                            from_the_last,
+                        }))?;
                     }
                     continue;
                 }
@@ -699,7 +723,6 @@ impl Reading<'_, '_> {
                 continue;
             }
             self.open(space, at)?;
-            let first = waiting.len();
             self.each_reference(number, &mut |child| {
                 let at = space.position_of(&work, child)?;
                 let wanted = space
@@ -712,7 +735,6 @@ impl Reading<'_, '_> {
                 }
                 Ok(())
             })?;
-            waiting.reverse_from(first);
         }
         Ok(())
     }

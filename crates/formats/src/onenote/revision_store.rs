@@ -8,6 +8,7 @@ use crate::onenote::bytes::{Cursor, Read, Unread, room_was_found};
 use crate::onenote::contents::Contents;
 use crate::onenote::file_data::{Marks, file_data_at};
 use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
+use crate::onenote::property_sets::PropertySets;
 
 const TRANSACTIONS_AT: u64 = 96;
 const LOG_AT: u64 = 160;
@@ -21,7 +22,6 @@ const LIST_END_LENGTH: u64 = 20;
 const NEXT_REFERENCE_LENGTH: u64 = 12;
 const END_OF_A_TRANSACTION: u32 = 1;
 const END_OF_A_FRAGMENT: u32 = 0xff;
-const OBJECT_GROUP_LIST: u32 = 0x0b0;
 const FILE_DATA: u32 = 0x094;
 const ENCRYPTION_KEY: u32 = 0x07c;
 const REFERS_TO_DATA: u32 = 1;
@@ -88,6 +88,7 @@ struct Lists<'a, 'o> {
     committed: ChargedList<Committed>,
     waiting: ChargedList<Fragment>,
     referred_to: ChargedList<Chunk>,
+    properties: ChargedList<Chunk>,
 }
 
 pub fn read_its_contents(
@@ -101,6 +102,7 @@ pub fn read_its_contents(
         committed: ChargedList::within(memory),
         waiting: ChargedList::within(memory),
         referred_to: ChargedList::within(memory),
+        properties: ChargedList::within(memory),
     };
     contents.damaged |= was_damaged(lists.read_the_log())?;
     let mut root = Cursor::between(object, ROOT_LIST_AT, u64::MAX);
@@ -115,6 +117,7 @@ pub fn read_its_contents(
         contents.damaged |= was_damaged(lists.read_a_fragment(&fragment, contents))?;
     }
     lists.hand_over_what_is_referred_to(contents)?;
+    lists.hand_over_what_properties_hold(memory, contents)?;
     search_for_what_no_list_names(object, contents)?;
     read_past_its_expected_end(object, contents)
 }
@@ -122,7 +125,11 @@ pub fn read_its_contents(
 fn was_damaged(read: Read<()>) -> Read<bool> {
     match read {
         Ok(()) => Ok(false),
-        Err(Unread::NotAsTheFormatHasIt | Unread::LeavesTheReferenceWithoutAnAnswer) => Ok(true),
+        Err(
+            Unread::NotAsTheFormatHasIt
+            | Unread::LeavesTheReferenceWithoutAnAnswer
+            | Unread::TheSameTooOften,
+        ) => Ok(true),
         Err(unread @ (Unread::Input(_) | Unread::NoRoom)) => Err(unread),
     }
 }
@@ -268,7 +275,7 @@ impl Lists<'_, '_> {
     ) -> Read<()> {
         contents.encrypted |= id == ENCRYPTION_KEY;
         match header >> 27 & 0xf {
-            REFERS_TO_A_LIST if id != OBJECT_GROUP_LIST => {
+            REFERS_TO_A_LIST => {
                 let chunk = chunk_of_a_node(node, header)?;
                 if !chunk.is_nowhere() {
                     room_was_found(self.waiting.pushed(Fragment {
@@ -277,13 +284,47 @@ impl Lists<'_, '_> {
                     }))?;
                 }
             }
-            REFERS_TO_DATA if id == FILE_DATA => {
+            REFERS_TO_DATA if id != ENCRYPTION_KEY => {
                 let chunk = chunk_of_a_node(node, header)?;
                 if !chunk.is_nowhere() {
-                    room_was_found(self.referred_to.pushed(chunk))?;
+                    let of_its_kind = if id == FILE_DATA {
+                        &mut self.referred_to
+                    } else {
+                        &mut self.properties
+                    };
+                    room_was_found(of_its_kind.pushed(chunk))?;
                 }
             }
             _ => {}
+        }
+        Ok(())
+    }
+
+    fn hand_over_what_properties_hold(
+        &mut self,
+        memory: &BoundedMemory,
+        contents: &mut Contents,
+    ) -> Read<()> {
+        let object = self.object;
+        charge_an_ordering(&object.work(), self.properties.len())?;
+        self.properties
+            .sort_by_key(|chunk| (chunk.start, std::cmp::Reverse(chunk.length)));
+        self.properties
+            .join_neighbours(|before, next| before.start == next.start);
+        let mut sets = PropertySets::within(memory);
+        let mut read_up_to = 0;
+        for chunk in self.properties.as_slice() {
+            let end = chunk.start.saturating_add(chunk.length);
+            if chunk.start < read_up_to || end > object.length() {
+                contents.damaged = true;
+            }
+            let start = chunk.start.max(read_up_to);
+            let window = ObjectWindow {
+                offset: start,
+                length: end.min(object.length()).saturating_sub(start),
+            };
+            contents.hold_what_properties_hold(object, window, &mut sets)?;
+            read_up_to = read_up_to.max(window.end());
         }
         Ok(())
     }

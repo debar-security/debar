@@ -7,12 +7,16 @@ const UNITS_FOR_A_FIELD: u64 = 2;
 const PADDING_READ_AT_ONCE: u64 = 4096;
 const PADDING_COMPARED_FOR_A_UNIT: u64 = 32;
 const UNITS_FOR_A_PIECE_OF_PADDING: u64 = 8;
+const CHARACTERS_READ_AT_ONCE: u64 = 512;
+const CHARACTERS_COMPARED_FOR_A_UNIT: u64 = 16;
+const LAST_ROW_OF_TEXT_TOLD_FROM_ANY_FILE: u8 = 0x20;
 const ONE_BYTE_WITH_A_WHOLE_NUMBER_AFTER_IT: u8 = 0x80;
 
 pub enum Unread {
     Input(InputError),
     NotAsTheFormatHasIt,
     LeavesTheReferenceWithoutAnAnswer,
+    TheSameTooOften,
     NoRoom,
 }
 
@@ -221,6 +225,32 @@ impl<'a, 'o> Cursor<'a, 'o> {
             self.skip(24)
         }
     }
+}
+
+pub fn is_text_of_two_byte_characters(object: &Object<'_>, start: u64, length: u64) -> Read<bool> {
+    let mut piece = Vec::new();
+    let mut at = start;
+    let end = start.saturating_add(length);
+    while at < end {
+        let length = end.saturating_sub(at).min(CHARACTERS_READ_AT_ONCE);
+        object.work().charge_within_the_budget(
+            length
+                .div_ceil(CHARACTERS_COMPARED_FOR_A_UNIT)
+                .saturating_add(UNITS_FOR_A_PIECE_OF_PADDING),
+        )?;
+        piece.resize(usize::try_from(length).unwrap_or(0), 0);
+        object.read_at(at, &mut piece)?;
+        if piece
+            .iter()
+            .skip(1)
+            .step_by(2)
+            .any(|byte| *byte > LAST_ROW_OF_TEXT_TOLD_FROM_ANY_FILE)
+        {
+            return Ok(false);
+        }
+        at = at.saturating_add(length);
+    }
+    Ok(true)
 }
 
 pub fn first_byte_set(object: &Object<'_>, start: u64, end: u64) -> Read<Option<u64>> {
