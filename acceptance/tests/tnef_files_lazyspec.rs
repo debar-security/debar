@@ -143,6 +143,19 @@ fn macintosh_file(data: &[u8], resources: &[u8]) -> Vec<u8> {
     file
 }
 
+fn with_data_length(mut file: Vec<u8>, length: u32) -> Vec<u8> {
+    file[83..87].copy_from_slice(&length.to_be_bytes());
+    file
+}
+
+fn macintosh_attachment(file: &[u8]) -> Vec<u8> {
+    tnef_file(&[
+        attribute(ATTACHMENT, 0x9002, 6, RENDERING_OF_A_MACINTOSH_FILE),
+        title(b"a.bin"),
+        data(file),
+    ])
+}
+
 fn only_property(property: Vec<u8>) -> Vec<u8> {
     tnef_file(&[version(), message_properties(&property_list(&[property]))])
 }
@@ -698,6 +711,16 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
             vec![DAMAGED],
         ),
         (
+            "an attached file of a Macintosh that holds more than its header says",
+            macintosh_attachment(&[&macintosh_file(member, b""), member].concat()),
+            vec![DAMAGED],
+        ),
+        (
+            "an attached file of a Macintosh whose header says too little",
+            macintosh_attachment(&with_data_length(macintosh_file(member, b"resources"), 7)),
+            vec![DAMAGED],
+        ),
+        (
             "rich text cut short",
             only_property(rich_text_property(&cut_by(&packed, 2))),
             vec![DAMAGED],
@@ -738,20 +761,41 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
     let harmless_file = tnef_file(&[message_text(BODY, b"nothing to find\n")]);
     let harmless_text = b"nothing here\n".as_slice();
     let harmless_list = property_list(&[property(TEXT_VALUE, PR_BODY, &[harmless_text])]);
-    let two_files = tnef_file(&[
-        rendering(),
-        title(b"first"),
-        data(&harmless_file),
-        rendering(),
-        title(b"second"),
-        data(harmless_text),
-    ]);
+    let after_the_first = |second: &[u8]| {
+        tnef_file(&[
+            rendering(),
+            title(b"first"),
+            data(&harmless_file),
+            rendering(),
+            title(b"second"),
+            data(second),
+        ])
+    };
+    let two_files = after_the_first(harmless_text);
     for (case, file, settings, limits) in [
         (
             "two files, joined by the reference",
             &two_files,
             vec![],
             vec![],
+        ),
+        (
+            "the second is a web page",
+            &after_the_first(b"<html><body>hello there</body></html>"),
+            vec![],
+            vec![],
+        ),
+        (
+            "the second is a sound",
+            &after_the_first(b"ID3\x03\0\0\0\0\0\x0a words and words"),
+            vec![],
+            vec![],
+        ),
+        (
+            "the second is too small to be scanned",
+            &after_the_first(b"small"),
+            vec![],
+            vec![DAMAGED],
         ),
         (
             "the second is left out",
@@ -786,8 +830,32 @@ fn a_tnef_file_that_is_not_as_its_format_defines_is_named_as_damaged() {
     }
 
     let harmless = tnef_file(&[version(), title(b"a.txt"), data(b"nothing to find\n")]);
+    let macintosh = macintosh_file(b"nothing to find\n", b"nothing else\n");
+    let mut with_a_second_header = macintosh.clone();
+    with_a_second_header[121] = 5;
+    with_a_second_header.splice(128..128, [b's'; 128]);
+    let mut with_a_comment = [macintosh.as_slice(), b"a comment"].concat();
+    with_a_comment[100] = 9;
     for (file, verdict) in [
         (harmless.clone(), "clean"),
+        (macintosh_attachment(&macintosh), "clean"),
+        (macintosh_attachment(&with_a_second_header), "clean"),
+        (macintosh_attachment(&with_a_comment), "clean"),
+        (macintosh_attachment(b""), "clean"),
+        (macintosh_attachment(&cut_by(&macintosh, 115)), "clean"),
+        (
+            macintosh_attachment(&cut_by(&macintosh_file(b"nothing to find\n", b""), 112)),
+            "clean",
+        ),
+        (
+            tnef_file(&[
+                attribute(ATTACHMENT, 0x9002, 6, RENDERING_OF_A_MACINTOSH_FILE),
+                data(&macintosh),
+                attribute(MESSAGE, 0x800d, 4, &[2, 0]),
+                data(b"nothing to find\n"),
+            ]),
+            "clean",
+        ),
         (
             tnef_file(&[attribute(MESSAGE, 0x9007, 6, &[0xe4, 4, 0, 0])]),
             "clean",

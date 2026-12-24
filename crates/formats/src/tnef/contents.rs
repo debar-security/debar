@@ -36,6 +36,7 @@ pub struct Contents {
 enum Inside {
     AnAttribute(Attribute),
     AnAttachedFile(ObjectWindow),
+    Forks(Forks),
     AFork(ObjectWindow),
     Properties(Properties),
 }
@@ -64,6 +65,10 @@ impl Contents {
             let found = match self.inside.take() {
                 Some(Inside::AnAttribute(attribute)) => self.content_of(&attribute, file)?,
                 Some(Inside::AnAttachedFile(attached)) => self.forks_of(attached, file)?,
+                Some(Inside::Forks(forks)) => {
+                    self.inside = Some(Inside::AFork(forks.resources));
+                    Some(Content::InsideAnAttachedFile(forks.data))
+                }
                 Some(Inside::AFork(fork)) => Some(Content::InsideAnAttachedFile(fork)),
                 Some(Inside::Properties(mut properties)) => {
                     let found = properties.next(file)?;
@@ -111,13 +116,15 @@ impl Contents {
         attached: ObjectWindow,
         file: &Object<'_>,
     ) -> Result<Option<Content>, InputError> {
-        Ok(match forks_of(attached, file)? {
-            Some(Forks { data, resources }) => {
-                self.inside = Some(Inside::AFork(resources));
-                Some(Content::InsideAnAttachedFile(data))
-            }
-            None => self.is_said_to_be_of_a_macintosh.then_some(Content::Damage),
-        })
+        let forks = forks_of(attached, file)?;
+        let is_as_said = attached.length == 0
+            || forks
+                .as_ref()
+                .is_some_and(|forks| forks.are_all_the_file_holds);
+        self.inside = forks.map(Inside::Forks);
+        let is_said_to_be_of_a_macintosh =
+            std::mem::replace(&mut self.is_said_to_be_of_a_macintosh, false);
+        Ok((is_said_to_be_of_a_macintosh && !is_as_said).then_some(Content::Damage))
     }
 
     fn content_of(

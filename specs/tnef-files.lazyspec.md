@@ -25,7 +25,7 @@ What a scan finds inside a TNEF file, the `winmail.dat` that Outlook and Exchang
 
 ## A TNEF File That Is Not As Its Format Defines Is Named As Damaged
 
-- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where an attribute is cut short, its checksum is wrong, its tag is not one the format has at that level with that type and size, a list of properties does not end where its attribute does or holds a type the format does not have, rich text is not of the length and checksum it states, an embedded object has another identifier before it than the format defines, an attached file said to be MacBinary is none, or other bytes follow the last attribute.
+- `damaged-structure` is named among the limits reached, and the scan is not wholly scanned, where an attribute is cut short, its checksum is wrong, its tag is not one the format has at that level with that type and size, a list of properties does not end where its attribute does or holds a type the format does not have, rich text is not of the length and checksum it states, an embedded object has another identifier before it than the format defines, an attached file said to be MacBinary is none or holds more than its header accounts for, or other bytes follow the last attribute.
 - What such a file holds before the damage is scanned as above, and the bytes that cannot be read as the format defines are scanned as one object.
 - Zeros, a line end, or zeros and then a line end after the last attribute are not damage.
 - What follows an unknown identifier before an embedded object is scanned as an object of its own beside the whole value.
