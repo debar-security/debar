@@ -384,8 +384,8 @@ fn what_else_a_xar_archive_holds_is_scanned_in_native_mode_as_extra_content() {
 
 #[test]
 fn a_xar_archive_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_and_named() {
-    const REQUIREMENT: &str = "A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It \
-                               Is Read, And Named";
+    const REQUIREMENT: &str =
+        "A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named";
     let (directory, compiled) = databases("xar-damaged", &[]);
     let long: Vec<u8> = (0..4_000u32)
         .flat_map(|line| format!("line {line} of a long file\n").into_bytes())
@@ -441,8 +441,8 @@ fn a_xar_archive_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_an
 
 #[test]
 fn a_xar_archive_is_not_opened_where_the_signature_databases_switch_its_reading_off() {
-    const REQUIREMENT: &str = "A XAR Archive Is Not Opened Where The Signature Databases Switch \
-                               Its Reading Off";
+    const REQUIREMENT: &str =
+        "A XAR Archive Is Not Opened Where The Signature Databases Switch Its Reading Off";
     let (directory, compiled) = databases("xar-off", &[("daily.cfg", "ARCHIVE:0x7FFFF\n")]);
     let packed = Members::holding(&[(Method::Zlib, HOLDING)])
         .unwrap()
