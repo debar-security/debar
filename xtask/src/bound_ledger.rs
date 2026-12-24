@@ -397,6 +397,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/seven_zip/coder_bytes.rs",
+        name: "MOST_END_MARKER_BYTES",
+        basis: Basis::Format {
+            fact: "an LZMA end marker is 16 modelled bits of at most 6.05 bits each and 26 direct ones, under 16 bytes, and the range coder ends with 5 more",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/seven_zip/opening.rs",
         name: "LARGEST_ALLOCATION",
         basis: Basis::Observed {
@@ -1148,10 +1155,6 @@ pub const UNSETTLED: &[UnsettledBound] = &[
     UnsettledBound {
         path: "crates/formats/src/seven_zip/header_reader.rs",
         name: "LARGEST_COUNT",
-    },
-    UnsettledBound {
-        path: "crates/formats/src/seven_zip/archive_header.rs",
-        name: "LARGEST_PROPERTY_ID",
     },
     UnsettledBound {
         path: "crates/formats/src/seven_zip/archive_header.rs",

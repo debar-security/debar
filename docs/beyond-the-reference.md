@@ -157,6 +157,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/szdd-files.lazyspec.md`, "An SZDD File Is Unpacked In Native Mode As Its Format Defines" and "An SZDD File Whose Data Does Not End With Its Content Is Named As Damaged".
 - **Never a false positive because**: the content is the original file, as the format's own programs restore it. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## A 7z archive holding bytes no file was read from is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a 7z archive holding packed data, or decoded data of a folder, that no scanned file was read from, or whose header holds content beside its lists of folders and files; `damaged-structure` for one that gives no header and holds more bytes, or whose packed data reaches past its header. The archive is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them".
+- **Never a false positive because**: no detection is added. An archive is named only on what its own header and packed data hold.
+
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 
 - **Debar reports**: the logical signature whose regular expression matches the content, when the expression has a form that needs no backtracking: the backtracking bounds do not apply to it, and its work counts against `limits.scan-time` like any other matching. One that needs backtracking is bounded by `limits.regular-expression-steps` and `limits.regular-expression-choices`, whose defaults, 100,000 and 2,000, are the pinned reference version 1.5.4's defaults for its match and recursion limits.
