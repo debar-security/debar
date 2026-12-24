@@ -19,8 +19,9 @@ mod ole2_document;
 mod scans_by_one_module;
 
 use debar_formats::{
-    AccountsForItself, FormatModule, INSTALL_SHIELD_PACKAGES, ModuleContext, ModuleError,
-    ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, Stage,
+    AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck,
+    INSTALL_SHIELD_PACKAGES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object,
+    PartSource, Stage,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -50,6 +51,14 @@ impl FormatModule for Forgetting {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
         self.by.accounts_for_itself()
+    }
+
+    fn header_check(
+        &self,
+        from: &Object<'_>,
+        entry: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        self.by.header_check(from, entry)
     }
 
     fn open<'o>(
