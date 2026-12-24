@@ -115,6 +115,7 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the members are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/zip-archives.lazyspec.md`, "Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode".
 - **Never a false positive because**: the bytes are those every program that opens the archive by its directory extracts, and the reference scanner scans the same bytes when the archive starts its file.
+- **Admitted by**: the comparison harness's verified cause `zip-member-listed-behind-bytes` (its pull request 126): an extractor that shares no code with Debar reads the archive by its directory and credits a member only where one directory lists it, its local header agrees and its size and CRC-32 hold; each detection Debar makes there passes only when the reference scanner makes it on that content.
 
 ## What a damaged ZIP member decodes to before its damage is scanned
 
