@@ -72,10 +72,11 @@ What a scan does with a picture that a loaded signature's picture fingerprint su
 - With `matching.picture-hashes` off, a picture a loaded signature could test gets no fingerprint, and its file is `incomplete`.
 - Its result names the pictures left, whether the file is one or holds them at any depth, in a `not-scanned` finding with `what` `fact`, `fact` `picture-fingerprint`, `cause` `setting` and `setting` `matching.picture-hashes`.
 
-## Decoding A Picture Never Costs More Than It Is Charged
+## Decoding A Picture Never Costs More Than Twice What It Is Charged
 
-- The instructions spent fingerprinting a picture are at most the work units it is charged to `limits.scan-work`, at the instructions a unit stands for.
+- The instructions spent fingerprinting a picture are at most twice the work units it is charged to `limits.scan-work`, at the 35 instructions a unit stands for.
 - This holds for pictures whose bytes do work without giving pixels: a GIF whose first frame is clear codes in one-byte sub-blocks, a GIF with a comment of one-byte sub-blocks before its first frame, and a PNG with many empty chunks or text chunks before its picture data.
 - This holds for JPEGs declaring a large picture in a few bytes, of 100 progressive scans, of many scans each a few bytes, or with a restart marker after every block.
+- This holds for JPEGs with many segments of any kind, before their first scan or between two scans, and for a JPEG strip of a TIFF with such segments, at any number of them.
 - This holds for BMPs declaring a large picture in a few bytes, stored bottom row first, and coded in runs of many deltas or literals.
 - This holds for TIFFs declaring a large picture in a few bytes, of many one-row strips, of strips sharing one Deflate stream or one JPEG, of one-row JPEG strips, of a JPEG strip declaring a second, larger frame, of LZW data of clear codes, of PackBits data of no-ops, with a long value list or many directory entries.

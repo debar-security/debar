@@ -39,3 +39,28 @@ What a function running `debar scan` once per invocation relies on, with `spill.
 
 - `spill.check-at-start` is `false` by default.
 - Off, memory below one scan's peak and free space below `spill.space` refuse nothing: the scan runs, and the shortage of free space is only warned of.
+
+## A Serverless Invocation Scans Its Object Within 50 ms Of Starting, With spill.check-at-start On
+
+- It is the instructions one `debar scan` takes from its start to its result for one small object given as a stream, with the official image and the settings of `docs/serverless.md`, counted the way "Debar Is Ready To Scan Within 50 ms Of Starting, With Every Pinned Database In Its Image" counts them.
+- At most 50,000,000, as there, with nothing in `spill.directory` and with a directory an ended process left there to sweep.
+- The image is mapped in place, neither copied nor read whole: the peak heap of that invocation is at most the 64 MiB a ready process holds.
+
+## One Serverless Invocation's Peak Memory Stays Within The Function The Recipe Sizes
+
+- The settings of `docs/serverless.md` run one scan at a time.
+- One scan's peak memory at them, with the page's limits for a smaller function, and the 64 MiB the process holds once ready are together within 1 GiB.
+- Where `/tmp` is memory, they are within 1.5 GiB together with all the content one scan keeps and an object of `limits.file-size` written there.
+- The peak heap of one invocation, from its start to its result, is at most that peak and those 64 MiB, for a detected object and for a decompression bomb given as a stream.
+
+## A Decompression Bomb Ends Its Own Serverless Invocation Not Wholly Scanned
+
+- With the settings of `docs/serverless.md`, a gzip stream that decodes to 400 MiB ends `debar scan` with exit 2, the verdict `incomplete` and one finding, which names `limits.file-size`, and detects nothing.
+- With `limits.file-size` above `limits.scan-size` and `memory.produced-bytes` at 0B, so that all it decodes spills, it ends the same way naming `limits.scan-size`.
+- Either leaves nothing in `spill.directory` but its private directory with an empty lock file.
+- An object scanned in the same sandbox before and after gets the same exit and the same result.
+
+## A Warm Sandbox Scans After An Invocation Was Killed While Spilling
+
+- An invocation killed while its scan spills leaves its private directory in `spill.directory`, once at least one spill step of 16 MiB is on disk.
+- The next invocation, with the settings of `docs/serverless.md`, is not refused, removes that directory, and gives the verdict, detections and findings it gives in a sandbox where nothing was killed.

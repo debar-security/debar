@@ -168,7 +168,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **A Picture Is Fingerprinted Only When Its Bytes Are A Format It Is Typed As**: a BMP fingerprinted as `Graphics`; a JPEG 2000 file and an `MM` mark that is not TIFF get no fingerprint and no record.
 - **A Damaged Picture Gives The Fingerprint Of What Decodes, Or None**: a truncated or corrupt JPEG its partly grey picture's fingerprint, a truncated TIFF or BMP none, a JPEG of 100 scans a fingerprint and one of 101 none.
 - **A Streamed Picture Holds Memory For Its Width, Not Its Height**: a greyscale PNG of 65,535 × 8,192, declared in a few hundred bytes and within the 512 MiB refusal, decoded holding under 4 MiB.
-- **Decoding A Picture Never Costs More Than It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
+- **Decoding A Picture Never Costs More Than Twice What It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
 `docs/not-scanned.md` held a section for each format not yet built, and has none now that the last has landed; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.

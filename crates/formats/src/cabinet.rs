@@ -9,9 +9,15 @@ mod lzx_codes;
 mod lzx_folder;
 mod lzx_window;
 mod mszip;
+mod quantum;
+mod quantum_folder;
+mod quantum_input;
+mod quantum_model;
+mod quantum_window;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::cabinet::catalogue::{Damage, catalogue};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
@@ -33,6 +39,12 @@ impl FormatModule for CabinetArchives {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "cabinet",
+        }
     }
 
     fn open<'o>(

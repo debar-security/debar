@@ -11,7 +11,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 ## A CAB's Files Are Scanned As Objects Of Their Own
 
 - Each listed file is an object one level below the cabinet, in the order of the cabinet's file list, holding the bytes at its offset and length within its folder.
-- Files stored, or compressed with MSZIP or LZX, are decoded, whether each has a folder of its own or many share one, and whatever order they are listed in.
+- Files stored, or compressed with MSZIP, Quantum or LZX, are decoded, whether each has a folder of its own or many share one, and whatever order they are listed in.
 - A file of length zero is not an object.
 - A detection in a file is reported on the file.
 
@@ -87,10 +87,21 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - E8 bytes in the last 10 bytes of each 32 KiB frame are left as they are, and the four bytes after each E8 byte the search reaches are not searched for another, whether or not its target was turned.
 - A folder that declares no translation size is left as it decodes.
 
-## A CAB File Compressed With Quantum Is Tested And Reported As Not Wholly Scanned
+## A CAB File Compressed With Quantum Is Decoded At Every Window Size
 
-- Its entry is tested against container signatures, and its content is not scanned.
-- `undecoded-compression` is named among the limits reached, so a cabinet in which nothing is detected is not wholly scanned, never clean.
+- A Quantum folder is decoded at every window size from 2^10 to 2^21 bytes, over any number of data blocks.
+- It is decoded holding its whole window, whatever `memory.decoder` is; that window counts against `memory.decoder` only while the walk is between the folder's files, and a folder whose window does not fit there is decoded again from its start, as far as it had reached, when its next file needs more.
+- What a Quantum folder decoded is kept within `limits.decoded-solid-archive-size`, with what LZX folders keep: a file past what was kept is not scanned, and names `solid-blocks-kept`.
+
+## A CAB File Of A Quantum Folder That Fails To Decode Keeps The Whole Windows Before The Failure
+
+- When a Quantum folder's data ends early or cannot be decoded, a file holds the bytes up to the last window boundary, counted from the folder's start, that was decoded before the failure.
+- The folder's data is read in runs of 4,096 bytes from its start, and a run that reaches a data block cut short gives nothing.
+- A file at a higher offset listed after it is empty, and a file listed after it at a lower offset holds the same bytes it holds when listed first.
+- In a window smaller than 32 KiB, a file ending inside a match that also crosses a window boundary after the file's end holds only the whole windows before its end, however valid the data; a file that reaches the match's end is whole.
+- Each data block's frame of 32 KiB is decoded from that block alone, and only zero bytes may follow it there: a frame decoded past its block's end is decoded from bits the data lacks, and where anything else is passed over, every byte after that frame is as if decoded from such bits. So is every byte decoded past the length the block declares, and every byte after the frame of a block that declares more than 32 KiB.
+- A file decoded from bits its folder's data lacks, or holding bytes copied from before its folder's start or anything after them, keeps those bytes.
+- Every such file names `damaged-structure` among the limits reached, so a cabinet in which nothing is detected is not wholly scanned, never clean.
 
 ## A CAB File Of A Folder Whose Compression Cannot Be Decoded Is Tested And Not Scanned
 

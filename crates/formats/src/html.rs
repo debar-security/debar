@@ -29,6 +29,7 @@ use debar_image::ObjectKind;
 use debar_matching::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
+use crate::accounts::AccountsForItself;
 use crate::byte_store::{Production, StoreError, write_within};
 use crate::context::{ModuleContext, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, Unsupported};
@@ -61,6 +62,12 @@ impl FormatModule for HtmlPages {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet {
+            listed_as: "web page",
+        }
     }
 
     fn open<'o>(

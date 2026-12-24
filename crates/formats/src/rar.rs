@@ -36,6 +36,7 @@ mod rar_window;
 
 use debar_image::ObjectKind;
 
+use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::module::{ExtentFound, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -55,6 +56,10 @@ impl FormatModule for RarArchives {
 
     fn stage(&self) -> Stage {
         Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::NotYet { listed_as: "RAR" }
     }
 
     fn open<'o>(
