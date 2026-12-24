@@ -20,6 +20,7 @@ mod output;
 mod similarity;
 mod stated_boundaries;
 mod stored;
+mod stretch_bytes;
 mod text_lines;
 mod typed_bounces;
 mod walk;

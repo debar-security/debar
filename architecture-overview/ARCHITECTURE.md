@@ -250,15 +250,17 @@ This is the one place these rules are written. A change that opens more objects 
 
 **What happens to an opened object**, in this order:
 
-1. It is not opened at all when it is extra content and a message with the same first content header, and the same bytes from there on, was opened before.
+1. It is not opened at all when it is extra content and a message with the same first content header, and the same bytes from there on, was opened before. A message without a content header is compared whole.
 2. `mail/walk.rs` plans the parts the supported format's scanner finds, and they are handed on. What each gave, line by line, is noted.
 3. `mail/generous_reader.rs` reads the object once more, forward, as widely as mail readers do. It hands on, as extra content, whatever it finds that the notes do not show as given.
 
 **What the second reading opens in place, and what it hands on.** An attached message that is written as it is has its headers and parts read in place. One that is encoded is handed on as a message, and is opened by the same three steps. Every other part is handed on as the file it holds and typed like any file.
 
-**Where one message ends and another begins.** A dated `From ` line begins another message, after a blank line or outside headers. One without a date does so only when a content header follows it. An encoded body or part open at the first such line of a file is also read on past it, as one message: up to the end of the file or the next delimiter of its section, and for base64 up to its first padding. When such a delimiter does come and belongs to the message before, the file is named `damaged-structure`, since the two readings then disagree on more than one part.
+**Where one message ends and another begins.** A dated `From ` line begins another message, after a blank line or outside headers. One without a date does so only when a content header follows it. Text ends at such a line too.
 
-**Where data ends.** Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it. Text ends only at a declared delimiter.
+**A mailbox is also read as one message.** A reader that takes the file for one message does not see those lines. So when a section or an encoded text is still open at the first of them, the object is read a second time with every such line taken as text, up to where nothing more can depend on it. This reading hands on only what goes past a separator: a part of any section still open, wherever that part begins, up to its next delimiter. Quoted-printable text is handed on in stretches of 1 MiB that overlap by 64 KiB, decoded as they are scanned, so that no mailbox is too large to be held. This reading names nothing before the first separator, which the reading as a mailbox has read already. Its text is typed like any file, but mail in it is not opened again: that mail stands in the mailbox as it is written, and was opened there.
+
+**Where data ends.** Base64 data ends at the first padding that ends a group: an `=` behind two or three letters of a group that fills it up. Any other `=` is passed over. Base64 and yEnc data also ends at a line of a delimiter's form that no header declared, when a content header follows it. Text ends at a declared delimiter and at the line that begins another message.
 
 **What is not settled.** The second reading takes every object it is given for mail. That holds for what the types and the headers state, not for a file that only resembles mail at its beginning. A rule that opens such files as mail must say whether the second reading applies: with it, ordinary files are named or detected; without it, a message stated by its part can stay `clean` unread. The case to keep apart is a part that a message states to be a message.
 

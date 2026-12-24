@@ -33,6 +33,7 @@ pub enum SectionStated {
     Multipart,
     MultipartOfMessages,
     OnlyABoundary,
+    ByNoHeader,
 }
 
 #[derive(Default)]
@@ -100,47 +101,30 @@ impl OpenSections {
 
     pub fn go_on_between_undeclared_delimiters(
         &mut self,
-        boundaries: Boundaries,
-        level: u32,
-        encodings: Encodings,
-    ) {
-        self.open(boundaries, SectionStated::OnlyABoundary, level, encodings);
-        if let Some(section) = self.sections.last_mut() {
-            section.progress = Progress::BetweenDelimiters;
-        }
-    }
-
-    pub fn watch_for_the_delimiters_of(&mut self, interrupted: &Self, memory: &BoundedMemory) {
-        if self.sections.is_empty() {
+        boundary: Vec<u8>,
+        memory: &BoundedMemory,
+    ) -> u32 {
+        let (level, encodings) = self
+            .sections
+            .last()
+            .map_or_default(|section| (section.level, section.encodings));
+        let one_is_open = self.sections.last().is_some_and(|section| {
+            section.stated == SectionStated::ByNoHeader && section.message == self.message
+        });
+        if !one_is_open {
             self.open(
                 Boundaries::within(memory),
-                SectionStated::OnlyABoundary,
-                0,
-                Encodings::default(),
+                SectionStated::ByNoHeader,
+                level,
+                encodings,
             );
         }
-        let Some(watched) = self.sections.last_mut() else {
-            return;
-        };
-        let open = interrupted
-            .sections
-            .iter()
-            .filter(|section| section.is_open());
-        for boundary in open.flat_map(|section| section.boundaries.all()) {
-            watched.boundaries.add(boundary.clone());
+        if let Some(section) = self.sections.last_mut() {
+            section.boundaries.add(boundary);
+            section.boundary_used = None;
+            section.progress = Progress::BetweenDelimiters;
         }
-    }
-
-    pub fn states_in_its_last_message(&self, delimiter: Delimiter) -> bool {
-        self.sections
-            .get(delimiter.section)
-            .is_some_and(|section| section.message == self.message)
-    }
-
-    pub fn any_boundary_did_not_fit(&self) -> bool {
-        self.sections
-            .iter()
-            .any(|section| section.boundaries.any_did_not_fit())
+        level
     }
 
     pub fn another_message(&mut self) -> Vec<Closed> {
@@ -168,7 +152,10 @@ impl OpenSections {
             .find(|section| section.is_open());
         if let Some(section) = still_open
             && section.progress == Progress::BeforeAnyDelimiter
-            && section.stated != SectionStated::OnlyABoundary
+            && matches!(
+                section.stated,
+                SectionStated::Multipart | SectionStated::MultipartOfMessages
+            )
         {
             section.progress = Progress::TextBeforeAnyDelimiter;
         }
