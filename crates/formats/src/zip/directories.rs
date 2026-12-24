@@ -121,17 +121,17 @@ pub fn last_end_record(archive: &Object<'_>) -> Result<Option<EndRecord>, InputE
     Ok(None)
 }
 
-pub fn wide_end_records_before(
+pub fn wide_end_records_a_locator_leads_to(
     archive: &Object<'_>,
     end_record_at: u64,
-) -> Result<Vec<WideEndRecord>, InputError> {
+) -> Result<Option<Vec<WideEndRecord>>, InputError> {
     let mut found: Vec<WideEndRecord> = Vec::new();
     let Some(locator_at) = end_record_at.checked_sub(ZIP64_END_LOCATOR_LENGTH) else {
-        return Ok(found);
+        return Ok(None);
     };
     let locator = read_within(archive, locator_at, ZIP64_END_LOCATOR_LENGTH)?.unwrap_or_default();
     if !locator.starts_with(ZIP64_END_LOCATOR_MAGIC) {
-        return Ok(found);
+        return Ok(None);
     }
     let said_to_be_at = Fields::of(&locator).u64_at(8);
     let right_before = locator_at.checked_sub(ZIP64_END_RECORD_LENGTH);
@@ -153,7 +153,7 @@ pub fn wide_end_records_before(
             });
         }
     }
-    Ok(found)
+    Ok(Some(found))
 }
 
 pub fn holds_the_magic(archive: &Object<'_>, at: u64, magic: &[u8]) -> Result<bool, InputError> {

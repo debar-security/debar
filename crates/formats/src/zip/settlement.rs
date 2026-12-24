@@ -9,7 +9,7 @@ use crate::zip::directories::{
     CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
     LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
     WideEndRecord, ZIP64_END_LOCATOR_LENGTH, central_record_length, charge_a_structure,
-    holds_the_magic, last_end_record, wide_end_records_before,
+    holds_the_magic, last_end_record, wide_end_records_a_locator_leads_to,
 };
 use crate::zip::headers::{DeclaredSizes, alike_but_for_separators, holds_nothing_as_told};
 use crate::zip::listed_sizes::told_by_a_central_record;
@@ -22,6 +22,7 @@ const COUNT_IN_A_ZIP64_RECORD: u16 = 0xffff;
 const SIGNATURE_MAGIC: &[u8] = b"PK\x05\x05";
 const SIGNATURE_HEADER_LENGTH: u64 = 6;
 const START_OF_EVERY_MAGIC: &[u8] = b"PK";
+const START_OF_A_SPREADSHEET: &[u8] = b"\x09\x08\x10\x00";
 const SPREADSHEET_RECORD_HEADER_LENGTH: u64 = 4;
 const SPREADSHEET_RECORD_AT_MOST: u64 = 8224;
 
@@ -82,13 +83,13 @@ impl Directory {
             .checked_sub(self.said_to_start_at)
     }
 
-    fn is_moved_no_further_than_a_spreadsheet_does(&self, listed_at: u64, found_at: u64) -> bool {
-        let should_be_at = listed_at.saturating_add(self.starts_at);
-        let is_at = found_at.saturating_add(self.said_to_start_at);
-        let records_between =
-            (self.said_to_start_at / SPREADSHEET_RECORD_AT_MOST).saturating_add(1);
-        is_at.abs_diff(should_be_at)
-            <= records_between.saturating_mul(SPREADSHEET_RECORD_HEADER_LENGTH)
+    fn is_moved_as_the_records_of_a_spreadsheet_move_one(&self, place: u64, found_at: u64) -> bool {
+        let most_records = (self.said_to_start_at / SPREADSHEET_RECORD_AT_MOST).saturating_add(1);
+        !self.is_where_it_is_said_to_be()
+            && place.checked_sub(found_at).is_some_and(|moved| {
+                moved.is_multiple_of(SPREADSHEET_RECORD_HEADER_LENGTH)
+                    && moved / SPREADSHEET_RECORD_HEADER_LENGTH <= most_records
+            })
     }
 
     const fn is_where_it_is_said_to_be(&self) -> bool {
@@ -111,7 +112,9 @@ enum LeadsTo {
 impl Statement {
     fn of(archive: &Object<'_>, end_record: EndRecord) -> Result<Self, InputError> {
         charge_a_structure(archive)?;
-        let wide = wide_end_records_before(archive, end_record.at)?;
+        let led_to = wide_end_records_a_locator_leads_to(archive, end_record.at)?;
+        let its_locator_leads_nowhere = led_to.as_ref().is_some_and(Vec::is_empty);
+        let wide = led_to.unwrap_or_default();
         let told_in_four_bytes =
             |value: u32| (value != SIZE_IN_A_ZIP64_FIELD || wide.is_empty()).then_some(value);
         let mut starts: Vec<u64> = told_in_four_bytes(end_record.directory_said_to_start_at)
@@ -163,9 +166,10 @@ impl Statement {
             starts.as_slice(),
             lengths.as_slice(),
         ) {
-            ([], _, _) => LeadsTo::NoDirectory,
+            ([], _, _) if !its_locator_leads_nowhere => LeadsTo::NoDirectory,
             ([directory], [_], [length])
                 if counts_agree
+                    && !its_locator_leads_nowhere
                     && wide_records_end_where_the_locator_begins(&wide, end_record.at)
                     && directory.starts_at.checked_add(*length) == Some(ends_at) =>
             {
@@ -467,8 +471,9 @@ impl Settling<'_, '_> {
                     }
                     match self.read_elsewhere(&record, found_after)? {
                         Some(found_at)
-                            if directory
-                                .is_moved_no_further_than_a_spreadsheet_does(told_at, found_at) =>
+                            if directory.is_moved_as_the_records_of_a_spreadsheet_move_one(
+                                place, found_at,
+                            ) && holds_the_magic(self.archive, 0, START_OF_A_SPREADSHEET)? =>
                         {
                             found_after = found_at.saturating_add(1);
                         }

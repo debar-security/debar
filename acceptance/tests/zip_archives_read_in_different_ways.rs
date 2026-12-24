@@ -30,6 +30,7 @@ const FILE_TYPES: &str = "\
 1:*:4d5a{60-300}50450000:PE:CL_TYPE_ANY:CL_TYPE_MSEXE
 ";
 const HOST: &[u8] = b"\x01\x02 bytes of a file that holds an archive \xff\x00";
+const SPREADSHEET: &[u8] = b"\x09\x08\x10\x00\x00\x06\x05\x00 records of a spreadsheet";
 const MARKED: &[u8] = b"PK\x07\x08";
 const MASKED: u16 = 0x2001;
 const EVERY_MATCH: &str = "--matching.every-match=true";
@@ -540,6 +541,11 @@ fn an_archive_whose_end_records_leave_a_choice_is_named() {
                 &[DAMAGED],
             ),
             case(
+                "a longer ZIP64 end record, not where the locator says",
+                told_by_a_longer_zip64_record_not_where_the_locator_leads(),
+                &[DAMAGED],
+            ),
+            case(
                 "one directory told to start at two places",
                 one_directory_told_to_start_at_two_places(),
                 &[DAMAGED],
@@ -667,6 +673,17 @@ fn counted_otherwise_in_its_volume() -> Vec<u8> {
     let end = whole.len() - 22;
     whole[end + 8] = 1;
     whole
+}
+
+fn told_by_a_longer_zip64_record_not_where_the_locator_leads() -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(HOST, &second());
+    let both = hiding.of_both();
+    let bytes = hiding.bytes.len();
+    let ends = zip64_ends(2, both.len(), bytes, bytes + both.len() - HOST.len());
+    let (record, rest) = ends.split_at(56);
+    let mut record = record.to_vec();
+    record[4] += 8;
+    hiding.ended_by(&both, &[&record[..], &[0; 8], rest].concat())
 }
 
 fn told_by_a_locator_leading_nowhere() -> Vec<u8> {
@@ -806,7 +823,7 @@ fn an_archive_whose_directory_is_wrong_about_one_member_is_named() {
 
 #[test]
 fn an_end_record_that_tells_of_nothing_here_names_nothing() {
-    let moved = many_moved_by_padding_before_the_directory();
+    let moved = many_moved_by_padding_before_the_directory(SPREADSHEET, 4);
     check_each(
         "zip-end-records-of-no-archive",
         &[
@@ -1339,7 +1356,7 @@ fn a_member_with_sizes_in_eight_bytes_is_compared_as_any_other() {
             case(
                 "its start listed wrong",
                 its_start_told_wide(3),
-                &[SECOND_SCANNED],
+                &[DAMAGED, SECOND_SCANNED],
             ),
         ],
     );
@@ -1351,10 +1368,29 @@ fn many() -> Vec<AnyMember> {
         .collect()
 }
 
-fn many_moved_by_padding_before_the_directory() -> Vec<u8> {
+fn many_moved_by_padding_before_the_directory(host: &[u8], padding: usize) -> Vec<u8> {
     let laid = laid_out(&many());
     let end = end_of(12, laid.directory.len(), laid.members.len(), b"");
-    in_a_file(&[&laid.members[..], &[0; 4], &laid.directory, &end].concat())
+    let padding = vec![0; padding];
+    [host, &laid.members, &padding, &laid.directory, &end].concat()
+}
+
+fn found_four_bytes_behind_where_it_is_listed() -> Vec<u8> {
+    let second_at = HOST.len() + first().local_record().len();
+    let members = [
+        HOST,
+        &first().local_record(),
+        &[0; 4],
+        &second().local_record(),
+    ]
+    .concat();
+    let directory = [
+        first().central_record(HOST.len()),
+        second().central_record(second_at),
+    ]
+    .concat();
+    let end = end_of(2, directory.len(), members.len(), b"");
+    [members, directory, end].concat()
 }
 
 fn many_moved_after_the_first(padding: usize) -> Vec<u8> {
@@ -1443,21 +1479,6 @@ fn a_directory_ending_a_file_is_held_against_what_was_found_in_the_file() {
                 &[SECOND_SCANNED],
             ),
             case(
-                "padding before the directory",
-                many_moved_by_padding_before_the_directory(),
-                &[],
-            ),
-            case(
-                "padding after the first member",
-                many_moved_after_the_first(4),
-                &[],
-            ),
-            case(
-                "more after the first member than padding takes",
-                many_moved_after_the_first(400),
-                &[DAMAGED],
-            ),
-            case(
                 "a volume that starts with a member's header",
                 of_another_volume(),
                 &[],
@@ -1478,6 +1499,50 @@ fn a_directory_ending_a_file_is_held_against_what_was_found_in_the_file() {
             case(
                 "a volume that starts inside a member",
                 of_another_volume()[9..].to_vec(),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_member_off_its_place_is_named_but_where_the_records_of_a_spreadsheet_move_it() {
+    check_each(
+        "zip-members-off-their-place",
+        &[
+            case(
+                "padding before the directory",
+                many_moved_by_padding_before_the_directory(HOST, 4),
+                &[DAMAGED],
+            ),
+            case(
+                "a spreadsheet's record before the directory",
+                many_moved_by_padding_before_the_directory(SPREADSHEET, 4),
+                &[],
+            ),
+            case(
+                "three bytes before the directory in a spreadsheet",
+                many_moved_by_padding_before_the_directory(SPREADSHEET, 3),
+                &[DAMAGED],
+            ),
+            case(
+                "more before the directory than a spreadsheet's records take",
+                many_moved_by_padding_before_the_directory(SPREADSHEET, 400),
+                &[DAMAGED],
+            ),
+            case(
+                "padding after the first member",
+                many_moved_after_the_first(4),
+                &[DAMAGED],
+            ),
+            case(
+                "a member four bytes behind where it is listed",
+                found_four_bytes_behind_where_it_is_listed(),
+                &[DAMAGED],
+            ),
+            case(
+                "more after the first member than padding takes",
+                many_moved_after_the_first(400),
                 &[DAMAGED],
             ),
         ],
