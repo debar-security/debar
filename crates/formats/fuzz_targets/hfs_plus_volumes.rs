@@ -83,7 +83,7 @@ fn compiled_image() -> &'static [u8] {
         });
         builder.add_type_magic(MagicTable::Files, 0, GZIP_MAGIC, ObjectKind::Gzip);
         builder.add_type_magic(MagicTable::Files, 0, BZIP2_MAGIC, ObjectKind::Bzip2);
-        for mark in [b"H+\0\x04", b"HX\0\x05"] {
+        for mark in [b"H+\0\x04", b"HX\0\x05", b"H+\0\x05", b"HX\0\x04"] {
             builder.add_type_magic(MagicTable::Files, 1024, mark, ObjectKind::HfsPlusPartition);
         }
         for kind in [

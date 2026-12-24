@@ -4,13 +4,14 @@ use debar_formats::{
     Stage,
 };
 use debar_image::{
-    ByteSet, Category, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, EngineFeature, FoundAtAnOffset, Hosts, Image, ImageBuilder, KindDescription,
+    MagicTable, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_platform::input::InputError;
 use debar_scan::{
-    FinishedObject, FormatModules, ObjectObserver, ScanReport, ScanSettings, scan_with_modules,
+    FinishedObject, FormatModules, ObjectObserver, ScanReport, ScanSettings, UnprovedExtraContent,
+    scan_for_a_comparison_report, scan_with_modules,
 };
 
 pub struct Scanned {
@@ -64,14 +65,32 @@ pub struct OneFormat {
     pub typed_by: (u32, &'static [u8]),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TheForgotten {
+    IsStillOwed,
+    IsSettledAsIfScanned,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Forgetfulness {
+    the_part: Option<usize>,
+    then: TheForgotten,
+}
+
+const FORGETTING_NOTHING: Forgetfulness = Forgetfulness {
+    the_part: None,
+    then: TheForgotten::IsStillOwed,
+};
+
 struct Forgetting {
     module: &'static dyn FormatModule,
-    the_part: Option<usize>,
+    forgets: Forgetfulness,
 }
 
 struct Forgotten<'o> {
     parts: Box<dyn PartSource<'o> + 'o>,
     to_the_part: Option<usize>,
+    then: TheForgotten,
 }
 
 impl FormatModule for Forgetting {
@@ -94,7 +113,8 @@ impl FormatModule for Forgetting {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Forgotten {
             parts: self.module.open(object, context)?,
-            to_the_part: self.the_part,
+            to_the_part: self.forgets.the_part,
+            then: self.forgets.then,
         }))
     }
 
@@ -160,7 +180,14 @@ impl<'o> PartSource<'o> for Forgotten<'o> {
                 return Ok(output);
             }
             match self.to_the_part {
-                Some(0) => self.to_the_part = None,
+                Some(0) => {
+                    self.to_the_part = None;
+                    if let Some(ModuleOutput::Settling { owed, .. }) = output
+                        && self.then == TheForgotten::IsSettledAsIfScanned
+                    {
+                        owed.settled_by_the_scan();
+                    }
+                }
                 Some(left) => {
                     self.to_the_part = Some(left - 1);
                     return Ok(output);
@@ -201,15 +228,23 @@ fn retype_where_it_is_found(builder: &mut ImageBuilder, marked: ObjectKind, mark
         .unwrap();
 }
 
+type Mark = (u32, &'static [u8]);
+
 fn image_typing_marked_files(
     modules: &[&dyn FormatModule],
-    (at, mark): (u32, &'static [u8]),
+    (at, mark): Mark,
+    also_marked: Option<(ObjectKind, Mark)>,
 ) -> Vec<u8> {
     let marked = modules[0].kinds()[0];
     let is_opened_where_its_mark_is_found = modules
         .iter()
         .any(|module| module.stage() == Stage::WhereItsMarkIsFound);
     let mut builder = ImageBuilder::new();
+    builder.set_engine_features(&[
+        EngineFeature::ArchiveMbr,
+        EngineFeature::ArchiveGpt,
+        EngineFeature::ArchiveApm,
+    ]);
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: Some(RECOGNITION),
@@ -223,7 +258,10 @@ fn image_typing_marked_files(
     if is_opened_where_its_mark_is_found {
         retype_where_it_is_found(&mut builder, marked, mark, at);
     }
-    for kind in [
+    if let Some((kind, (at, mark))) = also_marked {
+        retype_where_it_is_found(&mut builder, kind, mark, at);
+    }
+    for kind in also_marked.map(|(kind, _)| kind).into_iter().chain([
         marked,
         ObjectKind::AnyPartition,
         ObjectKind::Text,
@@ -231,20 +269,26 @@ fn image_typing_marked_files(
         ObjectKind::TextUtf16LittleEndian,
         ObjectKind::TextUtf16BigEndian,
         ObjectKind::BinaryData,
-    ] {
+    ]) {
+        let is_retyped_at_its_mark = (is_opened_where_its_mark_is_found && kind == marked)
+            || also_marked.is_some_and(|(also, _)| also == kind);
         builder.describe_object_kind(
             kind,
             KindDescription {
                 format_name: "kind".to_owned(),
                 groups: vec![GENERIC],
-                recognition: RecognitionRank::default(),
+                recognition: RecognitionRank {
+                    priority: u32::from(kind.code()),
+                    always_replaces: is_retyped_at_its_mark && also_marked.is_some(),
+                    ..RecognitionRank::default()
+                },
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
                     recognising_types: is_opened_where_its_mark_is_found,
                 },
                 matched_again_as: None,
                 found_in_full_scan_retypes: Vec::new(),
-                found_at_an_offset: (is_opened_where_its_mark_is_found && kind == marked)
+                found_at_an_offset: is_retyped_at_its_mark
                     .then_some(FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }),
                 executable: false,
             },
@@ -255,23 +299,84 @@ fn image_typing_marked_files(
 
 impl OneFormat {
     pub fn scanned(&self, file: &[u8]) -> Scanned {
-        self.scanned_with(file, None)
+        self.scanned_with(file, FORGETTING_NOTHING, None, |_| {})
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_under(
+        &self,
+        file: &[u8],
+        limited: impl FnOnce(&mut ScanSettings<'_>),
+    ) -> Scanned {
+        self.scanned_with(file, FORGETTING_NOTHING, None, limited)
+    }
+
+    #[allow(dead_code)]
+    pub fn scanned_also_retyped_by(
+        &self,
+        file: &[u8],
+        module: &'static dyn FormatModule,
+        mark: Mark,
+    ) -> Scanned {
+        self.scanned_with(file, FORGETTING_NOTHING, Some((module, mark)), |_| {})
     }
 
     pub fn scanned_forgetting(&self, file: &[u8], the_part: usize) -> Scanned {
-        self.scanned_with(file, Some(the_part))
+        let forgets = Forgetfulness {
+            the_part: Some(the_part),
+            ..FORGETTING_NOTHING
+        };
+        self.scanned_with(file, forgets, None, |_| {})
     }
 
-    fn scanned_with(&self, file: &[u8], the_part: Option<usize>) -> Scanned {
-        let image = image_typing_marked_files(self.modules, self.typed_by);
+    #[allow(dead_code)]
+    pub fn scanned_settling_what_it_forgets(&self, file: &[u8], the_part: usize) -> Scanned {
+        let forgets = Forgetfulness {
+            the_part: Some(the_part),
+            then: TheForgotten::IsSettledAsIfScanned,
+        };
+        self.scanned_with(file, forgets, None, |_| {})
+    }
+
+    #[allow(dead_code)]
+    pub fn compared(&self, file: &[u8]) -> Scanned {
+        let image = image_typing_marked_files(self.modules, self.typed_by, None);
+        let image = Image::open(&image).unwrap();
+        let mut seen = FirstLevel {
+            objects: Vec::new(),
+        };
+        let report = scan_for_a_comparison_report(
+            &image,
+            &file,
+            &ScanSettings::default(),
+            UnprovedExtraContent::LeftOut,
+            &mut seen,
+        );
+        Scanned {
+            report,
+            objects: seen.objects,
+        }
+    }
+
+    fn scanned_with(
+        &self,
+        file: &[u8],
+        forgets: Forgetfulness,
+        also: Option<(&'static dyn FormatModule, Mark)>,
+        limited: impl FnOnce(&mut ScanSettings<'_>),
+    ) -> Scanned {
+        let image = image_typing_marked_files(
+            self.modules,
+            self.typed_by,
+            also.map(|(module, mark)| (module.kinds()[0], mark)),
+        );
         let image = Image::open(&image).unwrap();
         let forgetting: Vec<_> = self
             .modules
             .iter()
-            .map(|module| Forgetting {
-                module: *module,
-                the_part,
-            })
+            .copied()
+            .chain(also.map(|(module, _)| module))
+            .map(|module| Forgetting { module, forgets })
             .collect();
         let mut modules: Vec<&dyn FormatModule> = vec![&PARTITIONS_OF_ANY_KIND];
         for module in &forgetting {
@@ -284,7 +389,7 @@ impl OneFormat {
                 marked: *marked,
                 forgetting: Forgetting {
                     module: *marked,
-                    the_part,
+                    forgets,
                 },
             })
             .collect();
@@ -295,10 +400,12 @@ impl OneFormat {
         let mut seen = FirstLevel {
             objects: Vec::new(),
         };
+        let mut settings = ScanSettings::default();
+        limited(&mut settings);
         let report = scan_with_modules(
             &image,
             &file,
-            &ScanSettings::default(),
+            &settings,
             FormatModules::new(&modules).with_those_for_any_kind(&for_any_kind),
             &mut seen,
         );

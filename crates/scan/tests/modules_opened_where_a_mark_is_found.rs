@@ -12,6 +12,7 @@ use debar_image::{
     OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
     RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
+use debar_image::{ContainerSignature, KindCondition, SizeCondition};
 use debar_platform::input::{InputError, ObjectBytes as _};
 use debar_scan::{
     FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings, scan_with_modules,
@@ -27,6 +28,8 @@ const TYPED_AS_BINARY_DATA: &[u8] = b"\x00\x00\x00\x00data";
 const OWN_BODY: &[u8] = b"OWNBODY";
 const DISK: ObjectKind = ObjectKind::AppleDiskImage;
 const REFINED: ObjectKind = ObjectKind::Iso9660;
+const ENTRY_DETECTION: &str = "ENTRYNAME";
+const ENTRY_SIZE: u32 = 7;
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -150,6 +153,19 @@ fn image(modules: &[Opened]) -> Vec<u8> {
             },
         );
     }
+    builder
+        .add_container_signature(&ContainerSignature {
+            name: ENTRY_DETECTION,
+            indicator: Indicator::Strong,
+            container: KindCondition::Kind(ObjectKind::BinaryData),
+            container_size: SizeCondition::Any,
+            entry_name: None,
+            compressed_size: SizeCondition::Exactly(ENTRY_SIZE),
+            real_size: SizeCondition::Any,
+            encrypted: None,
+            position: SizeCondition::Any,
+        })
+        .unwrap();
     builder.finish().unwrap()
 }
 
@@ -161,6 +177,7 @@ struct Opened {
     header: HeaderCheck,
     refined: Option<ObjectKind>,
     header_is_damaged: bool,
+    entry_its_header_lists: Option<ContainerEntry>,
     refining_is_damaged: bool,
     opens_again_at_each_mark: bool,
 }
@@ -174,6 +191,7 @@ impl Opened {
             header: HeaderCheck::NotNeeded,
             refined: None,
             header_is_damaged: false,
+            entry_its_header_lists: None,
             refining_is_damaged: false,
             opens_again_at_each_mark: false,
         }
@@ -181,6 +199,17 @@ impl Opened {
 
     const fn whose_header_is_damaged(mut self) -> Self {
         self.header_is_damaged = true;
+        self
+    }
+
+    fn whose_header_lists_an_entry(mut self) -> Self {
+        self.entry_its_header_lists = Some(ContainerEntry {
+            name: None,
+            compressed_size: ENTRY_SIZE.into(),
+            real_size: ENTRY_SIZE.into(),
+            encrypted: false,
+            position: 1,
+        });
         self
     }
 
@@ -235,8 +264,11 @@ impl FormatModule for Opened {
     fn header_check(
         &self,
         _from: &Object<'_>,
-        _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
+        if let Some(entry) = &self.entry_its_header_lists {
+            entries(entry.clone());
+        }
         if self.header_is_damaged {
             return Err(ModuleError::Damaged { at: 0 });
         }
@@ -574,6 +606,22 @@ fn a_mark_whose_header_is_damaged_leaves_the_kind_and_is_named() {
     assert_eq!(seen.kind, ObjectKind::BinaryData);
     assert_eq!(seen.in_order, ["DATABODY"]);
     assert!(seen.names_a_broken_structure);
+}
+
+#[test]
+fn a_detection_on_an_entry_of_a_marked_header_ends_a_scan_for_the_first_match() {
+    let modules =
+        [Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY").whose_header_lists_an_entry()];
+    let object = of(&[TYPED_AS_BINARY_DATA, DISK_MARK]);
+
+    assert_eq!(
+        scanned_matching(Matching::FirstMatch, &object, &modules).in_order,
+        [ENTRY_DETECTION]
+    );
+    assert_eq!(
+        scanned(&object, &modules).in_order,
+        [ENTRY_DETECTION, "WHEREBODY"]
+    );
 }
 
 #[test]

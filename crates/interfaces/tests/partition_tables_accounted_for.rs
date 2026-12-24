@@ -108,6 +108,7 @@ fn disk_with_a_chain() -> Disk {
             text_in(&bytes, 44..48).to_vec(),
             text_in(&bytes, 50..52).to_vec(),
             text_in(&bytes, 52..64).to_vec(),
+            text_in(&bytes, 57..64).to_vec(),
         ],
         tables: vec![record(0), record(10), record(18), record(26)],
         last_listed: 52 * SECTOR,
@@ -158,6 +159,7 @@ fn guid_disk(sector_size: usize) -> Disk {
             contents[1].clone(),
             contents[2].clone(),
             in_bytes(start + 12..total - 1 - sectors_of_a_table),
+            in_bytes(start + 15..total - 1 - sectors_of_a_table),
             in_bytes(total - 1 - sectors_of_a_table..total - 1),
             in_bytes(total - 1..total),
         ],
@@ -209,6 +211,7 @@ fn apple_disk_of_small_blocks() -> Disk {
             contents[1].clone(),
             contents[2].clone(),
             text_in(&bytes, 24..40).to_vec(),
+            text_in(&bytes, 30..40).to_vec(),
         ],
         tables: (1..5)
             .map(|block| block * SECTOR + 4..block * SECTOR + 80)
@@ -237,6 +240,17 @@ fn disks_and_a_refused_one() -> Vec<Disk> {
 impl Disk {
     fn scanned(&self) -> Scanned {
         self.opened_as.scanned(&self.bytes)
+    }
+
+    fn is_handed_on_behind_its_zeros_too(&self, contents: &[u8]) -> bool {
+        let differ_by_zeros = |whole: &[u8], behind: &[u8]| {
+            whole
+                .strip_suffix(behind)
+                .is_some_and(|before| !before.is_empty() && before.iter().all(|byte| *byte == 0))
+        };
+        self.contents
+            .iter()
+            .any(|other| differ_by_zeros(contents, other) || differ_by_zeros(other, contents))
     }
 
     fn texts(&self) -> impl Iterator<Item = Range<usize>> {
@@ -295,6 +309,25 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
                     .all(|named| named.cause == NotScannedCause::NotAccountedFor),
                 "disk {number}, part {the_part}: {:?}",
                 report.not_scanned
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_taken_as_scanned_and_never_handed_on_is_named_because_the_whole_disk_is_in_use() {
+    for (number, disk) in disks().iter().enumerate() {
+        for (the_part, contents) in disk.contents.iter().enumerate() {
+            if disk.is_handed_on_behind_its_zeros_too(contents) {
+                continue;
+            }
+            let seen = disk
+                .opened_as
+                .scanned_settling_what_it_forgets(&disk.bytes, the_part);
+            assert_eq!(
+                seen.report.verdict,
+                Verdict::NotWhollyScanned,
+                "disk {number}, part {the_part}"
             );
         }
     }

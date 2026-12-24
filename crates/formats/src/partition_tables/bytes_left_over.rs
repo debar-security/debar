@@ -3,7 +3,8 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::charged_list::ChargedList;
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::repeated_byte::holds_more_than_one_byte_value;
+use crate::partition_tables::boot_record::SECTOR_BYTES;
+use crate::repeated_byte::{FirstRun, first_run_before_another_value};
 
 const UNITS_FOR_A_PIECE: u64 = 8;
 
@@ -13,6 +14,7 @@ pub struct BytesLeftOver {
     at: u64,
     next_scanned: usize,
     next_cut: usize,
+    from_its_first_sector_in_use: Option<ObjectWindow>,
 }
 
 impl BytesLeftOver {
@@ -35,10 +37,14 @@ impl BytesLeftOver {
             at: 0,
             next_scanned: 0,
             next_cut: 0,
+            from_its_first_sector_in_use: None,
         })
     }
 
     pub fn next(&mut self, disk: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
+        if let Some(window) = self.from_its_first_sector_in_use.take() {
+            return Ok(Some(window));
+        }
         while self.at < disk.length() {
             disk.work().charge_within_the_budget(UNITS_FOR_A_PIECE)?;
             let mut end = disk.length();
@@ -62,12 +68,22 @@ impl BytesLeftOver {
                 length: end.saturating_sub(self.at),
             };
             self.at = end;
-            if holds_more_than_one_byte_value(disk, piece)? {
+            if let Some(first_run) = first_run_before_another_value(disk, piece)? {
+                self.from_its_first_sector_in_use = behind_sectors_of_zeros(piece, first_run);
                 return Ok(Some(piece));
             }
         }
         Ok(None)
     }
+}
+
+fn behind_sectors_of_zeros(piece: ObjectWindow, first_run: FirstRun) -> Option<ObjectWindow> {
+    let into_the_sector = first_run.ends_at.checked_rem(SECTOR_BYTES).unwrap_or(0);
+    let offset = first_run.ends_at.saturating_sub(into_the_sector);
+    (first_run.value == 0 && offset > piece.offset).then(|| ObjectWindow {
+        offset,
+        length: piece.end().saturating_sub(offset),
+    })
 }
 
 fn joined_where_they_overlap(windows: &mut ChargedList<ObjectWindow>) {

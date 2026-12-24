@@ -37,7 +37,7 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - The partitions of every table an image holds, whatever kind it is taken for: an MBR, both tables of a GPT and an Apple partition map that lie on one disk.
 - The partitions of an MBR read with sectors of 1024, 2048, 4096 and 8192 bytes, where all of them lie in the image.
 - The entries of an Apple partition map that lie behind those its count says.
-- The bytes in no partition: the tables themselves, and the space before, between and behind the partitions, unless they are one byte repeated.
+- The bytes in no partition: the tables themselves, and the space before, between and behind the partitions, unless they are one byte repeated. Where such bytes start with sectors of zeros, they are scanned from the first other sector too.
 - A partition's content as a file of its own, so that an archive or a further partition table it starts with is opened.
 
 ## What A Partition Table Lists And The Image Does Not Hold Is Named
