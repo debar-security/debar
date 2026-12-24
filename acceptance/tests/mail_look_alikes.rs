@@ -142,11 +142,12 @@ const NAMES_OF_BASE64: [&str; 14] = [
     "base64;\nX-Id: 2",
 ];
 
-const FIELDS_LEFT_OPEN: [&str; 4] = [
+const FIELDS_LEFT_OPEN: [&str; 5] = [
     "Content-Type: application/x-a;\n",
     "Content-Type: application/x-a; name=\"a\n",
     "Content-Disposition: attachment;\n",
     "Content-Type: application/x-a;\nname=\"a:b\"\n",
+    "Content-Type: application/x-a;\nContent-Transfer-Encoding: base64; a=b\n",
 ];
 
 fn parts_no_mail_program_passes_over() -> Vec<(String, String)> {
@@ -205,7 +206,12 @@ fn texts_holding_what_is_carelessly_encoded() -> Vec<(String, String)> {
         stated.push((format!("base64-named-{number}"), name.to_owned(), body));
     }
     for (number, field) in FIELDS_LEFT_OPEN.into_iter().enumerate() {
-        let entity = format!("{field}Content-Transfer-Encoding: base64\n\n{IN_BASE64}\n");
+        let encoding = if field.contains("base64") {
+            ""
+        } else {
+            "Content-Transfer-Encoding: base64\n"
+        };
+        let entity = format!("{field}{encoding}\n{IN_BASE64}\n");
         let name = format!("base64-under-a-field-left-open-{number}");
         texts.push((
             format!("{name}-in-a-part"),
@@ -215,7 +221,13 @@ fn texts_holding_what_is_carelessly_encoded() -> Vec<(String, String)> {
     }
     texts.push((
         "boundary-under-a-field-left-open-in-a-part".to_owned(),
-        format!("X-Id: 1\nContent-Type: multipart/x;\nboundary=\"a:b\"\n\n--a:b\nContent-Type: a/b\n\n{MARK}--a:b--\n"),
+        format!("X-Id: 1\nContent-Type: multipart/x;\nboundary=a:b\n\n--a:b\nContent-Type: a/b\n\n{MARK}--a:b--\n"),
+    ));
+    texts.push((
+        "quoted-under-a-bounce-that-holds-nothing".to_owned(),
+        format!(
+            "Content-Transfer-Encoding: quoted-printable;\n\nFrom a@b Mon Dec  1 00:00:00 2025\nContent-Type: message/rfc822\n\nTo: b@c.d\n\nContent-Transfer-Encoding: quoted-printable;\nContent-Type: message/delivery-status\n\n{MARK}a=\n"
+        ),
     ));
     texts.push((
         "base64-at-the-start-of-a-body-that-is-not-written-in-its-encoding".to_owned(),
