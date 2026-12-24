@@ -8,6 +8,7 @@ use crate::executable_layout::windows_executable::{
 };
 use crate::facts::Unsupported;
 use crate::little_endian::{Fields, read_within};
+use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const CERTIFICATE_START_BYTES: u64 = 14;
@@ -92,6 +93,26 @@ pub fn where_certificates_at_the_end_start(object: &Object<'_>) -> Result<Option
         && object.length().saturating_sub(ends_at) < CERTIFICATES_ALIGNED_TO
         && u64::from(entry.size) >= object.length().saturating_sub(starts_at);
     Ok(reach_the_end.then_some(starts_at))
+}
+
+pub fn where_whole_certificates_end(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<Option<u64>, InputError> {
+    let length = window.length.min(CERTIFICATES_ALIGNED_TO);
+    let start = read_within(object, window.offset, length)?.unwrap_or_default();
+    let mut at = window.offset;
+    for byte in start {
+        let ends_at = where_certificates_from(object, at, MustHold::ItsWholeLength)?;
+        if ends_at > at {
+            return Ok(Some(ends_at.min(window.end())));
+        }
+        if byte != 0 {
+            return Ok(None);
+        }
+        at = at.saturating_add(1);
+    }
+    Ok(None)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

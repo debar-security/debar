@@ -13,7 +13,9 @@ use crate::install_shield::gaps::{
 };
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::records::{LastRecord, NamedAs, Records};
-use crate::install_shield::setups::{setup_read_by_the_format, setup_starting_at};
+use crate::install_shield::setups::{
+    FollowedBy, setup_read_by_the_format, what_a_setup_is_followed_by,
+};
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -116,13 +118,16 @@ impl<'o> CabinetSet<'o> {
             let after_them = what_follows(records.next_at(), everything_in(&self.object).end());
             self.cabinets.put_in_order_of_their_numbers();
             self.step = Step::Tables;
-            if holds_more_than_padding(&self.object, after_them)? {
-                if setup_starting_at(&self.object, after_them.offset)?.is_some() {
-                    return Ok(Some(setup_read_by_the_format(after_them)));
-                }
-                context.reached_silently(Limit::DamagedStructure);
-            }
-            return Ok(None);
+            return Ok(
+                match what_a_setup_is_followed_by(&self.object, after_them)? {
+                    FollowedBy::ASetup { itself, .. } => Some(setup_read_by_the_format(itself)),
+                    FollowedBy::NothingButPaddingAndCertificates => None,
+                    FollowedBy::SomethingElse => {
+                        context.reached_silently(Limit::DamagedStructure);
+                        None
+                    }
+                },
+            );
         };
         if record.strings_hold_more_than_a_path {
             context.reached_silently(Limit::DamagedStructure);

@@ -16,7 +16,9 @@ use crate::install_shield::gaps::{Gaps, holds_more_than_padding, what_follows};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
 use crate::install_shield::records::{LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
-use crate::install_shield::setups::{SetupForm, setup_read_by_the_format, setup_starting_at};
+use crate::install_shield::setups::{
+    FollowedBy, SetupForm, setup_read_by_the_format, setup_starting_at, what_a_setup_is_followed_by,
+};
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -129,7 +131,7 @@ struct Carried<'o> {
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
     position: u64,
-    data_of_the_record: Option<ObjectWindow>,
+    data_of_the_record: Option<(ObjectWindow, PartRole)>,
     is_odd: bool,
     records_are: RecordsAre,
     left_to_the_format: bool,
@@ -149,9 +151,9 @@ impl<'o> PartSource<'o> for Carried<'o> {
             {
                 self.ended_early();
             }
-            if let Some(data) = self.data_of_the_record.take() {
+            if let Some((data, role)) = self.data_of_the_record.take() {
                 self.awaiting_a_part = true;
-                return Ok(Some(window_handed_on(data, self.role_of_a_window())));
+                return Ok(Some(window_handed_on(data, role)));
             }
             let output = match &mut self.step {
                 Step::Records(records) => {
@@ -164,7 +166,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
                 Step::SetFiles(..) => self.next_file_of_the_set(context)?,
                 Step::TheHeaderWhole => {
                     self.step = Step::CabinetsWhole { next: 0 };
-                    self.data_of_the_record = self.header.filter(|header| header.length > 0);
+                    self.data_of_the_record = self.header.and_then(of_a_set);
                     None
                 }
                 Step::CabinetsWhole { next } => {
@@ -173,7 +175,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     if cabinet.is_none() {
                         self.step = Step::TheWholeChainByTheFormat;
                     }
-                    self.data_of_the_record = cabinet.filter(|cabinet| cabinet.length > 0);
+                    self.data_of_the_record = cabinet.and_then(of_a_set);
                     None
                 }
                 Step::TheWholeChainByTheFormat => {
@@ -199,20 +201,6 @@ impl<'o> PartSource<'o> for Carried<'o> {
 }
 
 impl<'o> Carried<'o> {
-    const fn role_of_a_window(&self) -> PartRole {
-        match self.step {
-            Step::TheHeaderWhole | Step::CabinetsWhole { .. } | Step::TheWholeChainByTheFormat => {
-                PartRole::ChildAnotherPartOpensAs {
-                    format: ObjectKind::InstallShieldMsi,
-                }
-            }
-            _ => PartRole::Child {
-                kind: None,
-                found_by: FoundBy::TheReference,
-            },
-        }
-    }
-
     fn entry_of(&mut self, record: Record, context: &mut ModuleContext) -> ModuleOutput<'o> {
         if record.strings_hold_more_than_a_path {
             self.strings_hold = StringsHold::MoreThanPaths;
@@ -235,8 +223,17 @@ impl<'o> Carried<'o> {
         };
         match kept {
             Kept::Yes => {}
+            Kept::TurnedAway if record.named_as == NamedAs::AnyOtherFile => {
+                let role = PartRole::Child {
+                    kind: None,
+                    found_by: FoundBy::TheReference,
+                };
+                self.data_of_the_record =
+                    Some((record.data, role)).filter(|(data, _)| data.length > 0);
+            }
             Kept::TurnedAway => {
-                self.data_of_the_record = Some(record.data).filter(|data| data.length > 0);
+                self.left_to_the_format = true;
+                self.data_of_the_record = of_a_set(record.data);
             }
             Kept::NoRoom => context.reached_silently(Limit::RegeneratedReadingMemory),
         }
@@ -267,13 +264,18 @@ impl<'o> Carried<'o> {
                 self.records_end_at,
                 self.end_of_what_starts_at(self.records_end_at)?,
             );
-            if holds_more_than_padding(&self.object, after_them)? {
-                let goes_on = self.the_setup_goes_on_at(after_them.offset)?;
-                self.left_to_the_format |= goes_on;
-                if !goes_on && self.records_are == RecordsAre::OfASetup {
-                    context.reached_beyond_the_reference(Limit::DamagedStructure);
+            let goes_on = match what_a_setup_is_followed_by(&self.object, after_them)? {
+                FollowedBy::NothingButPaddingAndCertificates => false,
+                FollowedBy::ASetup { .. } => true,
+                FollowedBy::SomethingElse => {
+                    let goes_on = self.records_go_on_at(after_them.offset)?;
+                    if !goes_on && self.records_are == RecordsAre::OfASetup {
+                        context.reached_beyond_the_reference(Limit::DamagedStructure);
+                    }
+                    goes_on
                 }
-            }
+            };
+            self.left_to_the_format |= goes_on;
         }
         if self.header.is_none() && self.cabinets.count() == 0 {
             self.step = Step::TheWholeChainByTheFormat;
@@ -373,10 +375,7 @@ impl<'o> Carried<'o> {
         })))
     }
 
-    fn the_setup_goes_on_at(&self, at: u64) -> Result<bool, InputError> {
-        if setup_starting_at(&self.object, at)?.is_some() {
-            return Ok(true);
-        }
+    fn records_go_on_at(&self, at: u64) -> Result<bool, InputError> {
         let mut to_the_end =
             Records::starting_at(self.object.clone(), at, LastRecord::MayEndTheObject);
         let mut one_was_read = false;
@@ -477,6 +476,13 @@ impl<'o> Carried<'o> {
         }
         Ok(None)
     }
+}
+
+fn of_a_set(window: ObjectWindow) -> Option<(ObjectWindow, PartRole)> {
+    let role = PartRole::ChildAnotherPartOpensAs {
+        format: ObjectKind::InstallShieldMsi,
+    };
+    (window.length > 0).then_some((window, role))
 }
 
 const fn window_handed_on<'o>(window: ObjectWindow, role: PartRole) -> ModuleOutput<'o> {

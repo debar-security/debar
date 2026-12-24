@@ -271,7 +271,10 @@ impl<'o> Volumes<'o> {
         let piece = volume.piece_of(&file);
         match piece.place {
             PieceLies::InTheCabinet => {}
-            PieceLies::BesideACabinetWithoutData => return Ok(FileStart::BesideTheCabinets),
+            PieceLies::BesideACabinetWithoutData => {
+                cabinets.files_were_read_from(volume.number);
+                return Ok(FileStart::BesideTheCabinets);
+            }
             PieceLies::PastItsEnd => return Ok(FileStart::InAMissingVolume),
         }
         cabinets.files_were_read_from(volume.number);

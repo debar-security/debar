@@ -8,10 +8,10 @@ use crate::install_shield::encoded_files::{
     BeforeTheDamage, EncodedFile, MARK_BYTES, NamesLie, PACKAGE_HEADER_BYTES, PackageHeader,
     StreamEnd, Unpacked, package_header, unpack,
 };
-use crate::install_shield::gaps::{
-    Gaps, holds_more_than_padding, scanned_by_debar_alone, what_follows,
+use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone, what_follows};
+use crate::install_shield::setups::{
+    FollowedBy, setup_read_by_the_format, what_a_setup_is_followed_by,
 };
-use crate::install_shield::setups::{setup_read_by_the_format, setup_starting_at};
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -52,6 +52,7 @@ pub struct Package<'o> {
     files_scanned: u64,
     awaiting_the_file: bool,
     whole_again: bool,
+    setup_after_a_gap: Option<ObjectWindow>,
     step: Step,
 }
 
@@ -88,6 +89,7 @@ impl<'o> Package<'o> {
             files_scanned: 0,
             awaiting_the_file: false,
             whole_again: false,
+            setup_after_a_gap: None,
             step: Step::Files,
         }
     }
@@ -368,15 +370,25 @@ impl<'o> Package<'o> {
     }
 
     fn unread_handed_on(
-        &self,
+        &mut self,
         gap: ObjectWindow,
         context: &mut ModuleContext,
     ) -> Result<ModuleOutput<'o>, ModuleError> {
-        if gap.offset >= self.next_file_at && holds_more_than_padding(&self.object, gap)? {
-            if gap.offset > 0 && setup_starting_at(&self.object, gap.offset)?.is_some() {
-                return Ok(setup_read_by_the_format(gap));
+        if gap.offset < self.next_file_at {
+            return Ok(scanned_by_debar_alone(gap));
+        }
+        match what_a_setup_is_followed_by(&self.object, gap)? {
+            FollowedBy::ASetup { before_it, itself } if gap.offset > 0 => {
+                if before_it.length == 0 {
+                    return Ok(setup_read_by_the_format(itself));
+                }
+                self.setup_after_a_gap = Some(itself);
+                return Ok(scanned_by_debar_alone(before_it));
             }
-            context.reached_silently(Limit::DamagedStructure);
+            FollowedBy::NothingButPaddingAndCertificates => {}
+            FollowedBy::ASetup { .. } | FollowedBy::SomethingElse => {
+                context.reached_silently(Limit::DamagedStructure);
+            }
         }
         Ok(scanned_by_debar_alone(gap))
     }
@@ -394,6 +406,9 @@ impl<'o> PartSource<'o> for Package<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
+            if let Some(setup) = self.setup_after_a_gap.take() {
+                return Ok(Some(setup_read_by_the_format(setup)));
+            }
             let output = match &mut self.step {
                 Step::Files => self.next_file(context)?,
                 Step::FromItsMark { starts_at } => {
