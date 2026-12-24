@@ -254,8 +254,9 @@ fn the_version_a_writer_leaves_is_scanned_beside_the_files() {
 
 #[test]
 fn a_text_that_only_begins_like_a_writers_version_is_named() {
-    let texts: [&[u8]; 3] = [
+    let texts: [&[u8]; 4] = [
         b"INFO",
+        b"NOTE Thu Jan  1 00:00:00 1970\nlibarchive 3.0.3",
         b"INFO Thu Jan  1 00:00:00 1970\nanother writer 3.0.3",
         b"INFO libarchive 3.0.3",
     ];
