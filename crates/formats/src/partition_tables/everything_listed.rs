@@ -22,6 +22,7 @@ use crate::partition_tables::guid_header::{SECTOR_SIZES, is_marked_at};
 
 pub struct EverythingListed {
     pub partitions: ChargedList<ObjectWindow>,
+    pub partitions_read_another_way: ChargedList<ObjectWindow>,
     pub tables: ChargedList<ObjectWindow>,
     pub is_damaged: bool,
     disk_length: u64,
@@ -72,6 +73,7 @@ impl EverythingListed {
     pub fn on(disk: &Object<'_>, memory: &BoundedMemory) -> Result<Self, ModuleError> {
         let mut listed = Self {
             partitions: ChargedList::within(memory),
+            partitions_read_another_way: ChargedList::within(memory),
             tables: ChargedList::within(memory),
             is_damaged: false,
             disk_length: disk.length(),
@@ -90,13 +92,25 @@ impl EverythingListed {
     }
 
     fn partition(&mut self, window: ObjectWindow) -> Result<InTheDisk, ModuleError> {
+        self.partition_read_as(ReadAs::TheTableIsWritten, window)
+    }
+
+    fn partition_read_as(
+        &mut self,
+        read_as: ReadAs,
+        window: ObjectWindow,
+    ) -> Result<InTheDisk, ModuleError> {
         let left = self.disk_length.saturating_sub(window.offset);
         let within = ObjectWindow {
             offset: window.offset,
             length: window.length.min(left),
         };
         if within.length > 0 && within.length < self.disk_length {
-            kept(&mut self.partitions, within)?;
+            let list = match read_as {
+                ReadAs::TheTableIsWritten => &mut self.partitions,
+                ReadAs::ItMayBeMeantToo => &mut self.partitions_read_another_way,
+            };
+            kept(list, within)?;
         }
         Ok(if within == window {
             InTheDisk::Whole
@@ -104,6 +118,12 @@ impl EverythingListed {
             InTheDisk::NotAllOfIt
         })
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReadAs {
+    TheTableIsWritten,
+    ItMayBeMeantToo,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

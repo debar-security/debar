@@ -48,3 +48,5 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - An image with an MBR is opened where the MBR's mark is found in its own bytes, whatever kind of file its first bytes are those of, such as an executable, a picture or a PDF document.
 - What is found in its bytes behind the mark, such as an archive between two partitions, is scanned after the partitions.
 - A file with the mark of an MBR whose partitions do not check out keeps its own kind, and is scanned as that.
+- An image with a GPT or an Apple partition map and an MBR is of the MBR's kind, unless the mark of an archive or a web page stands before the MBR's: then it keeps the kind of its map.
+- A partition table of an image that keeps its own kind is read too, whatever that kind is.

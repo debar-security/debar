@@ -169,6 +169,7 @@ impl<'o> DiskOpened<'o> {
         let windows = listed
             .partitions
             .len()
+            .saturating_add(listed.partitions_read_another_way.len())
             .saturating_add(self.handed_on.len())
             .saturating_add(cuts);
         let halvings = u64::from(windows.checked_ilog2().unwrap_or(0)).saturating_add(1);
@@ -178,12 +179,6 @@ impl<'o> DiskOpened<'o> {
                 .saturating_mul(halvings)
                 .saturating_mul(UNITS_FOR_A_WINDOW),
         )?;
-        listed
-            .partitions
-            .sort_by_key(|window| (window.offset, window.length));
-        listed
-            .partitions
-            .join_neighbours(|before, next| before == next);
         let mut scanned = ChargedList::within(memory);
         for window in listed
             .partitions
@@ -195,6 +190,17 @@ impl<'o> DiskOpened<'o> {
                 return Err(no_room_for_the_list());
             }
         }
+        for window in listed.partitions_read_another_way.into_items() {
+            if !listed.partitions.pushed(window) {
+                return Err(no_room_for_the_list());
+            }
+        }
+        listed
+            .partitions
+            .sort_by_key(|window| (window.offset, window.length));
+        listed
+            .partitions
+            .join_neighbours(|before, next| before == next);
         Ok(Then::HandOnPartitions {
             partitions: listed.partitions.into_items(),
             left_over: BytesLeftOver::outside(scanned, listed.tables, ChargedList::within(memory))

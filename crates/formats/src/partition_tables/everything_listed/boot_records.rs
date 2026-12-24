@@ -4,7 +4,7 @@ use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::partition_tables::boot_record::{BootRecord, Entry, NOTHING, SECTOR_BYTES};
 use crate::partition_tables::everything_listed::{
-    EverythingListed, InTheDisk, holds_a_guid_header,
+    EverythingListed, InTheDisk, ReadAs, holds_a_guid_header,
 };
 use crate::partition_tables::guid_header::SECTOR_SIZES;
 
@@ -49,6 +49,14 @@ pub fn boot_records_read(
 }
 
 impl ReadWithSectorsOf {
+    const fn read_as(&self) -> ReadAs {
+        if self.sector_size == SECTOR_BYTES {
+            ReadAs::TheTableIsWritten
+        } else {
+            ReadAs::ItMayBeMeantToo
+        }
+    }
+
     fn record(
         &mut self,
         record: &BootRecord,
@@ -84,7 +92,7 @@ impl ReadWithSectorsOf {
         } else {
             entry.sectors.saturating_mul(self.sector_size)
         };
-        let found = listed.partition(ObjectWindow { offset, length })?;
+        let found = listed.partition_read_as(self.read_as(), ObjectWindow { offset, length })?;
         self.is_damaged |= found == InTheDisk::NotAllOfIt && entry.holds != NOTHING;
         Ok(())
     }

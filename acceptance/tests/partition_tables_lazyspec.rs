@@ -500,6 +500,23 @@ fn a_disk_image_that_starts_as_another_kind_of_file_is_opened_too() {
         "{REQUIREMENT}"
     );
 
+    let map_beside_a_boot_record = |boot_code: &[u8]| {
+        let mut disk = ordinary_apple_disk();
+        let record = boot_record(b"", &[slot(0x83, 8, 2)]);
+        write_at(&mut disk, STATUS_AT, &record[STATUS_AT..]);
+        write_at(&mut disk, 100, boot_code);
+        disk
+    };
+    for (boot_code, kind) in [
+        (b"".as_slice(), "CL_TYPE_MBR"),
+        (b"<html>", "CL_TYPE_APM"),
+        (b"PK\x03\x04", "CL_TYPE_APM"),
+        (b"PK\x03\x04 MZ", "CL_TYPE_APM"),
+    ] {
+        let objects = bench.objects(&map_beside_a_boot_record(boot_code), &["--every-match"]);
+        assert_eq!(objects[0]["type"], kind, "{REQUIREMENT}: {boot_code:?}");
+    }
+
     let mut refused = starting_with(b"GIF89a", 0);
     refused[STATUS_AT] = 0x13;
     let objects = bench.objects(&refused, &["--every-match"]);

@@ -3300,6 +3300,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     }
                 }
                 OffsetAction::RetypesTheObject => {
+                    if KINDS_A_HIDDEN_MARK_LEAVES_AS_THEY_ARE.contains(&current_kind)
+                        && self.a_mark_before_hides(found, types_found)?
+                    {
+                        continue;
+                    }
                     if description.acts_in(current_kind)
                         && self.retyped_where_its_mark_is_found(found.kind)? == Flow::Abort
                     {
@@ -3586,6 +3591,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .shared_work()
             }
         }
+    }
+
+    fn a_mark_before_hides(
+        &self,
+        found: &TypeFound,
+        types_found: &[TypeFound],
+    ) -> Result<bool, ScanFailure> {
+        let mut winning = None;
+        for before in types_found.iter().take_while(|before| *before != found) {
+            let rank = self.description(before.kind)?.recognition;
+            if rank.replaces(winning) {
+                winning = Some(rank.priority);
+            }
+        }
+        let rank = self.description(found.kind)?.recognition;
+        Ok(!rank.replaces(winning))
     }
 
     fn retyped_where_its_mark_is_found(&mut self, marked: ObjectKind) -> Result<Flow, ScanFailure> {
@@ -4704,6 +4725,10 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
+const KINDS_A_HIDDEN_MARK_LEAVES_AS_THEY_ARE: [ObjectKind; 2] = [
+    ObjectKind::GuidPartitionTable,
+    ObjectKind::ApplePartitionMap,
+];
 const KINDS_A_VOLUME_IS_TYPED_AS: [ObjectKind; 2] =
     [ObjectKind::BinaryData, ObjectKind::MasterBootRecord];
 const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
