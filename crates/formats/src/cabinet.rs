@@ -6,6 +6,11 @@ mod folder_bytes;
 mod lzx_folder;
 mod mszip;
 mod mszip_codes;
+mod quantum;
+mod quantum_folder;
+mod quantum_input;
+mod quantum_model;
+mod quantum_window;
 
 use debar_image::ObjectKind;
 

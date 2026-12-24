@@ -10,6 +10,7 @@ use tiff::{ColorType, TiffError, TiffFormatError};
 use crate::fingerprint_bits::fingerprint_of;
 use crate::float_conversions::{saturated_byte, saturated_wide};
 use crate::jpeg_pictures::{largest_frame_declared, names_a_side_past_the_decoders_limit};
+use crate::jpeg_segments::MarksCounted;
 use crate::lzw_table_restarts::clear_codes_in;
 use crate::pixel_colours::{grey_of_rgb, level_of_unit_float, narrowed};
 use crate::shrinking::{PictureSize, ShrinkingPlan};
@@ -36,6 +37,7 @@ const DIRECTORY_BYTES_PER_ENTRY: u64 = 64;
 const READS_OF_THE_DIRECTORY: u64 = 2;
 const DECODER_FIXED_BYTES: u64 = 256 * 1024;
 const GROUP_4_BYTES_PER_COLUMN: u64 = 8;
+const READINGS_OF_A_JPEG_CHUNK: u64 = 1;
 const JPEG_DECODER_FIXED_BYTES: u64 = 256 * 1024;
 const LARGEST_JPEG_SIDE: u32 = 16_384;
 const LARGEST_GROUP_4_SIDE: u32 = 65_535;
@@ -970,8 +972,12 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
             .read_to_end(&mut merged);
         self.payer.borrow_mut().refused_meanwhile()?;
         read.map_err(|_| NoFingerprint::Damaged)?;
-        let largest = largest_frame_declared(&merged, LARGEST_JPEG_SIDE);
+        let marks = MarksCounted::of(&merged);
+        let largest = largest_frame_declared(&merged, &marks, LARGEST_JPEG_SIDE);
         drop(merged);
+        self.payer
+            .borrow_mut()
+            .pay(marks.read_times(READINGS_OF_A_JPEG_CHUNK))?;
         let Some(largest) = largest else {
             return Ok(());
         };

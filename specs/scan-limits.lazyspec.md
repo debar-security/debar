@@ -100,7 +100,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - ZIPs: of many empty Deflate members, many empty stored members or many one-byte stored members, of a Deflate member of empty dynamic blocks, and of Deflate64 members of empty fixed or empty dynamic blocks.
 - gzip files of many empty members, or of a member of empty dynamic blocks.
 - PDFs of a FlateDecode stream of empty dynamic blocks, of many objects with no dictionary, and of many objects with a one-byte stream after a dictionary of 40 names.
-- Cabinets of MSZIP empty fixed or empty dynamic blocks, and of one-byte LZX verbatim or uncompressed blocks.
+- Cabinets of MSZIP empty fixed or empty dynamic blocks, of one-byte LZX verbatim or uncompressed blocks, and of Quantum literals.
 - Cabinets whose content is decoded and not kept: of the last byte of a folder of MSZIP or LZX content, or of LZX matches, of files each before the one listed ahead of it, of MSZIP blocks without a mark, and of files of two MSZIP or two LZX folders in turn.
 - Cabinets of LZX literals of the shortest or longest codes, of LZX repeats of two or eight bytes, of LZX far matches of few, aligned or many offset bits, or of LZX calls that are translated, all decoded and not kept.
 - Cabinets of MSZIP literals of the shortest or longest codes, of MSZIP repeats of three or eight bytes or of the longest codes, or of MSZIP near or far matches of the longest codes, all decoded and not kept.
