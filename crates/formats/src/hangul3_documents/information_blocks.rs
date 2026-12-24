@@ -74,7 +74,7 @@ impl InformationBlocks {
         self.walk.booking_at.map(|at| Self {
             walk: Walk::from(at, Read::AsTheFormatStates),
             beside_the_references: Some(HandedOnByTheReference {
-                walk: Walk::from(at, Read::AsTheReferenceDoes),
+                walk: Walk::from(self.walk.starts_at, Read::AsTheReferenceDoes),
                 contents: None,
                 ended: false,
             }),
@@ -137,6 +137,7 @@ enum Read {
 }
 
 struct Walk {
+    starts_at: u64,
     at: u64,
     read: Read,
     booking_at: Option<u64>,
@@ -145,6 +146,7 @@ struct Walk {
 impl Walk {
     const fn from(at: u64, read: Read) -> Self {
         Self {
+            starts_at: at,
             at,
             read,
             booking_at: None,

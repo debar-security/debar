@@ -359,6 +359,20 @@ fn blocks_behind_a_booking_are_objects_too(scanned: &Scanned) {
         for behind in [&photo, &ole2, &link[..], &back] {
             assert!(found.contains(&hash(behind)), "{EVERYTHING}: a booking");
         }
+        let [ole2_at, link_at, back_at] =
+            [&ole2[..], &link, &back].map(|object| place_of(object, &whole));
+        let the_reference_ends_at = place_of(&BOOKING_ENDS_FOR_THE_REFERENCE, &whole)
+            + BOOKING_ENDS_FOR_THE_REFERENCE.len();
+        for between in [
+            ole2_at - 8..ole2_at,
+            ole2_at + ole2.len()..link_at,
+            back_at + back.len()..whole.len(),
+        ] {
+            assert!(
+                found.contains(&hash(&whole[between])),
+                "{EVERYTHING}: what lies between the blocks behind a booking"
+            );
+        }
         assert_eq!(
             scanned.findings(&file),
             Vec::<String>::new(),
@@ -368,17 +382,19 @@ fn blocks_behind_a_booking_are_objects_too(scanned: &Scanned) {
             scanned.detects(&holding_a_marked_object(compressed)),
             "{EVERYTHING}: a booking"
         );
-        let ends_at = whole
-            .windows(BOOKING_ENDS_FOR_THE_REFERENCE.len())
-            .position(|window| window == BOOKING_ENDS_FOR_THE_REFERENCE)
-            .unwrap()
-            + BOOKING_ENDS_FOR_THE_REFERENCE.len();
         assert_eq!(
             scanned.children(&file, &[]),
-            [&photo[..], &whole[..ends_at]].map(hash),
+            [&photo[..], &whole[..the_reference_ends_at]].map(hash),
             "{EVERYTHING}: a booking in a comparison report"
         );
     }
+}
+
+fn place_of(part: &[u8], whole: &[u8]) -> usize {
+    whole
+        .windows(part.len())
+        .position(|window| window == part)
+        .unwrap()
 }
 
 fn no_byte_is_read_into_two_objects_behind_a_booking(scanned: &Scanned) {
@@ -394,6 +410,30 @@ fn no_byte_is_read_into_two_objects_behind_a_booking(scanned: &Scanned) {
         found.iter().filter(|each| **each == hash(&photo)).count(),
         1,
         "{EVERYTHING}: a block both readings reach"
+    );
+
+    let link = macro_named("a link");
+    let read_alike = body(
+        std::slice::from_ref(&text),
+        &[
+            block(BOOKING_BLOCK, &[0; 4]),
+            picture(&photo),
+            links(&[link]),
+        ],
+    );
+    let file = Hangul3Document::compressed(read_alike).file();
+    let found = scanned.natively(&file);
+    for object in [&photo[..], &link] {
+        assert_eq!(
+            found.iter().filter(|each| **each == hash(object)).count(),
+            1,
+            "{EVERYTHING}: a block both readings read alike"
+        );
+    }
+    assert_eq!(
+        scanned.findings(&file),
+        Vec::<String>::new(),
+        "{EVERYTHING}: blocks both readings read alike"
     );
 
     let hidden = noise("a picture", 90);
@@ -658,6 +698,23 @@ fn an_hwp_3_document_with_a_password_is_named_as_encrypted() {
 
 type BodyOf = fn(usize) -> Vec<u8>;
 
+fn behind_a_picture_the_reference_reads_to_the_end(depth: usize) -> Vec<u8> {
+    const BYTES_OF_THE_PICTURE: usize = 24;
+    (0..depth).fold(body(&[paragraph(b"d e e p ")], &[]), |within, _| {
+        let within = Hangul3Document {
+            body: within,
+            ..Hangul3Document::default()
+        };
+        body(
+            &[],
+            &[
+                block(PICTURE_BLOCK, &[0; BYTES_OF_THE_PICTURE]),
+                block(BOOKING_BLOCK, &within.file()),
+            ],
+        )
+    })
+}
+
 fn documents_in_documents(depth: usize) -> Vec<u8> {
     (0..depth).fold(body(&[paragraph(b"d e e p ")], &[]), |within, _| {
         let within = Hangul3Document {
@@ -674,10 +731,13 @@ fn documents_in_documents(depth: usize) -> Vec<u8> {
     })
 }
 
-fn bodies_that_multiply_work() -> [(&'static str, BodyOf); 10] {
+fn bodies_that_multiply_work() -> [(&'static str, BodyOf); 11] {
     [
         ("documents in documents, behind bookings", |scale| {
             documents_in_documents(3 * scale)
+        }),
+        ("documents in bookings behind a picture", |scale| {
+            behind_a_picture_the_reference_reads_to_the_end(2 * scale)
         }),
         ("pictures of nothing behind a booking", |scale| {
             let mut blocks = vec![block(BOOKING_BLOCK, &[0; BOOKING_BYTES])];
