@@ -274,6 +274,10 @@ mod tests {
             let seen = seen(&tables, &file, &BoundedMemory::bounded_by(Some(room)));
             assert_eq!(!matches!(seen, DiskSeen::NoRoom), is_enough, "{room}");
         }
+        let runs: Vec<_> = (0..4096).map(|at| (Holding::Stored, at, 1, 0)).collect();
+        let memory = BoundedMemory::bounded_by(Some(state + 4096));
+        let seen = seen(&[table(1, &runs)], &file, &memory);
+        assert!(matches!(seen, DiskSeen::NoRoom));
     }
 
     #[test]
@@ -306,7 +310,7 @@ mod tests {
     #[test]
     fn placing_and_sorting_are_charged_for_every_table_and_every_run() {
         const MANY: u64 = 4096;
-        const DEPTHS: u64 = 12;
+        const DEPTHS: u64 = 13;
         let one_run = |at| (Holding::Stored, at, 1, 0);
         let of_many_runs = [table(1, &(0..MANY).map(one_run).collect::<Vec<_>>())];
         let of_none: Vec<BlockTable> = (0..MANY).map(|at| table(at, &[])).collect();

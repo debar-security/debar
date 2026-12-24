@@ -462,12 +462,14 @@ fn apple_partition_entry(entries: u32, first: u32, blocks: u32) -> Vec<u8> {
 
 fn apple_partition_map(block: usize, first: u32, blocks: u32) -> Vec<u8> {
     let said = u16::try_from(block).unwrap().to_be_bytes();
+    let of_a_table = |sectors| u32::try_from(sectors * SECTOR / block).unwrap();
+    let harmless = apple_partition_entry(2, of_a_table(MAP_SECTORS), of_a_table(MAPPED_SECTORS));
     written_over(
         Vec::new(),
         &[
             (0, b"ER"),
             (2, &said),
-            (block, &apple_partition_entry(2, 1, 2)),
+            (block, &harmless),
             (2 * block, &apple_partition_entry(2, first, blocks)),
         ],
     )
@@ -523,25 +525,12 @@ fn mapped(map: Vec<u8>) -> Vec<u8> {
     [disk, text(1, MAPPED_SECTORS)].concat()
 }
 
-fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)> {
+fn guid_tables_of_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)> {
     let guid_alone = |sector: usize| {
         let sectors = u64::try_from(sector / SECTOR).unwrap();
         without_a_boot_record(guid_partition_table(sector, 40 / sectors, 8 / sectors))
     };
-    let behind_a_harmless_map = |block: usize| {
-        let sectors = u32::try_from(block / SECTOR).unwrap();
-        written_over(
-            apple_partition_map(block, 40 / sectors, 8 / sectors),
-            &[(SECTOR, &apple_partition_entry(1, 32, 16))],
-        )
-    };
     vec![
-        ("boot record", master_boot_record(0xaf, 33, 8)),
-        (
-            "boot record of a longer partition",
-            master_boot_record(0xaf, 0, 40),
-        ),
-        ("extended partition", master_boot_record(0x05, 32, 16)),
         ("guid", guid_partition_table(512, 33, 8)),
         ("guid alone", guid_alone(512)),
         ("guid of 1024", guid_alone(1024)),
@@ -590,6 +579,24 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
                 &[(2 * SECTOR + 40, &31u64.to_le_bytes())],
             ),
         ),
+    ]
+}
+
+fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)> {
+    let behind_a_harmless_map = |block: usize| {
+        let sectors = u32::try_from(block / SECTOR).unwrap();
+        written_over(
+            apple_partition_map(block, 40 / sectors, 8 / sectors),
+            &[(SECTOR, &apple_partition_entry(1, 32, 16))],
+        )
+    };
+    vec![
+        ("boot record", master_boot_record(0xaf, 33, 8)),
+        (
+            "boot record of a longer partition",
+            master_boot_record(0xaf, 0, 40),
+        ),
+        ("extended partition", master_boot_record(0x05, 32, 16)),
         ("guid without its table", master_boot_record(0xee, 1, 47)),
         ("apple", apple_partition_map(512, 33, 8)),
         ("apple of 1024", apple_partition_map(1024, 17, 4)),
@@ -600,6 +607,17 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
         (
             "apple of a block size nobody says",
             written_over(apple_partition_map(2048, 9, 1), &[(2, &[2, 0])]),
+        ),
+        (
+            "apple of an odd block size",
+            apple_partition_map(1536, 11, 2),
+        ),
+        (
+            "apple of 2048 within another",
+            written_over(
+                apple_partition_map(2048, 1, 1),
+                &[(SECTOR, &apple_partition_entry(8, 32, 16))],
+            ),
         ),
         (
             "apple whose later entry counts more",
@@ -624,13 +642,33 @@ fn disks_with_a_partition_no_table_starts_with() -> Vec<(&'static str, Vec<u8>)>
 
 #[test]
 fn a_partition_no_table_starts_with_brings_the_whole_disk() {
-    for (what, map) in disks_with_a_partition_no_table_starts_with() {
+    let maps = disks_with_a_partition_no_table_starts_with()
+        .into_iter()
+        .chain(guid_tables_of_a_partition_no_table_starts_with());
+    for (what, map) in maps {
         let disk = mapped(map);
         let cut = [1, 1, MAP_SECTORS - 2, disk.len() / SECTOR - MAP_SECTORS];
         let mut image = cut_into_tables(&disk, &cut);
         image.partitions.reverse();
         let seen = whole(&image);
         assert_eq!(seen.times_holding(&disk), 1, "{what}: {:?}", seen.named());
+    }
+}
+
+#[test]
+fn a_guid_table_known_by_its_last_sector_alone_brings_the_whole_disk() {
+    for first_header in [Vec::new(), guid_header(2, 0, 128, 0)] {
+        let map = written_over(
+            Vec::new(),
+            &[(SECTOR, &first_header), (2 * SECTOR, &guid_entry(33, 8))],
+        );
+        let mut disk = mapped(map);
+        let last = disk.len() - SECTOR;
+        disk[last..].fill(0);
+        let header = guid_header(2, 1, 128, 1);
+        disk[last..last + header.len()].copy_from_slice(&header);
+        let seen = whole(&cut_into_tables(&disk, &[1, 1, 30, 16]));
+        assert_eq!(seen.times_holding(&disk), 1, "{:?}", seen.named());
     }
 }
 
@@ -675,7 +713,18 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
                 &[(SECTOR, &guid_header(99, u32::MAX, 128, 0))],
             ),
         ),
+        ("unused boot record entry", master_boot_record(0, 33, 8)),
         ("apple", apple_partition_map(512, 32, 16)),
+        (
+            "apple of many entries",
+            written_over(
+                apple_partition_map(512, 32, 16),
+                &[
+                    (SECTOR, &apple_partition_entry(4, 32, 16)),
+                    (4 * SECTOR, &apple_partition_entry(4, 3, 29)),
+                ],
+            ),
+        ),
         ("apple of 2048", apple_partition_map(2048, 8, 4)),
     ] {
         let disk = mapped(map);
@@ -772,6 +821,11 @@ fn a_partition_declared_past_the_largest_file_is_named_before_any_of_it_is_decod
     let mut wrapping_round = followed_by(Holding::Zeros, 1);
     wrapping_round.runs[1].first_sector = u64::MAX / 512;
     let small = one(followed_by(Holding::Zeros, 1));
+    let mut of_nothing = holding(1, Holding::Lzfse, 4);
+    of_nothing.runs[1].sectors = u64::try_from(PAST_THE_LARGEST_FILE).unwrap();
+    let of_nothing = whole(&DiskImage::of(vec![of_nothing]));
+    assert_eq!(of_nothing.times_holding(&text(1, 4)), 1);
+    assert!(is_clean(&of_nothing), "{:?}", of_nothing.named());
     assert!(small.report.work_spent > MOST_UNITS_TO_LOOK_AT_IT);
     for (what, partition) in [
         ("zeros", followed_by(Holding::Zeros, PAST_THE_LARGEST_FILE)),
