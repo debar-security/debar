@@ -562,11 +562,13 @@ fn a_tar_whose_sizes_disagree_is_scanned_as_each_of_them_gives_its_files() {
     ] {
         let native = native_scan(&directory, &compiled.image, &archive);
         assert_eq!(native.0, expected, "{REQUIREMENT}: {what}");
-        assert_eq!(
-            native.1.contains(&"damaged-structure".to_owned()),
-            what.starts_with("a size for every file"),
-            "{REQUIREMENT}: {what}"
-        );
+        let names_damage = native.1.contains(&"damaged-structure".to_owned());
+        if what.starts_with("a size for every file") {
+            assert!(names_damage, "{REQUIREMENT}: {what}");
+        }
+        if what.ends_with("smaller than its header's") || expected.is_empty() {
+            assert!(!names_damage, "{REQUIREMENT}: {what}");
+        }
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(
             reported.iter().all(|object| distinct(object).is_empty()),

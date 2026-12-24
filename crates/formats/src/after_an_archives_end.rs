@@ -37,20 +37,32 @@ impl HandedOn {
         handed_on
     }
 
-    pub fn of(rest: ObjectWindow, archive_at: u64, cut: Option<EntryTheEndCuts>) -> Self {
+    pub fn archives_in(
+        rest: ObjectWindow,
+        first_header_from: impl Fn(u64) -> Result<Option<u64>, InputError>,
+        entry_the_end_cuts: impl Fn(u64) -> Result<Option<EntryTheEndCuts>, InputError>,
+    ) -> Result<Self, InputError> {
+        let Some(first) = first_header_from(rest.offset)? else {
+            return Ok(Self::only(rest));
+        };
         let mut handed_on = Self::default();
-        if archive_at != rest.offset {
+        if first != rest.offset {
             handed_on.add(rest);
         }
-        let whole_entries_end = cut.map_or(rest.end(), |cut| cut.header_at);
-        handed_on.add(ObjectWindow {
-            offset: archive_at,
-            length: whole_entries_end.saturating_sub(archive_at),
-        });
-        if let Some(cut) = cut {
-            handed_on.add(cut.data);
+        let mut next = Some(first);
+        while let Some(archive_at) = next.take() {
+            let cut = entry_the_end_cuts(archive_at)?;
+            let whole_entries_end = cut.map_or(rest.end(), |cut| cut.header_at);
+            handed_on.add(ObjectWindow {
+                offset: archive_at,
+                length: whole_entries_end.saturating_sub(archive_at),
+            });
+            if let Some(EntryTheEndCuts { header_at, data }) = cut {
+                next = first_header_from(data.offset)?.filter(|found| *found > header_at);
+                handed_on.add(data.up_to(next.unwrap_or(data.end())));
+            }
         }
-        handed_on
+        Ok(handed_on)
     }
 
     pub fn add(&mut self, window: ObjectWindow) {

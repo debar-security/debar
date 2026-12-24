@@ -28,11 +28,11 @@ pub fn after_the_end(
 }
 
 fn an_archive_in(archive: &Object<'_>, rest: ObjectWindow) -> Result<HandedOn, InputError> {
-    let Some(first) = first_header_from(archive, rest.offset)? else {
-        return Ok(HandedOn::only(rest));
-    };
-    let cut = entry_the_end_cuts(archive, first)?;
-    Ok(HandedOn::of(rest, first, cut))
+    HandedOn::archives_in(
+        rest,
+        |from| first_header_from(archive, from),
+        |from| entry_the_end_cuts(archive, from),
+    )
 }
 
 pub fn entry_the_end_cuts(

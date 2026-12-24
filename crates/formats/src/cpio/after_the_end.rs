@@ -31,21 +31,20 @@ fn an_archive_in(
     layout: Layout,
     rest: ObjectWindow,
 ) -> Result<HandedOn, InputError> {
-    if let Some(cut) = entry_the_end_cuts(archive, rest)? {
-        return Ok(HandedOn::of(rest, rest.offset, Some(cut)));
-    }
-    let Some(first) = first_header_from(archive, layout, rest.offset)? else {
-        return Ok(HandedOn::only(rest));
+    let left_from = |offset: u64| ObjectWindow {
+        offset,
+        length: rest.end().saturating_sub(offset),
     };
-    let from_it = ObjectWindow {
-        offset: first,
-        length: rest.end().saturating_sub(first),
-    };
-    Ok(HandedOn::of(
+    HandedOn::archives_in(
         rest,
-        first,
-        entry_the_end_cuts(archive, from_it)?,
-    ))
+        |from| {
+            if entry_the_end_cuts(archive, left_from(from))?.is_some() {
+                return Ok(Some(from));
+            }
+            first_header_from(archive, layout, from)
+        },
+        |from| entry_the_end_cuts(archive, left_from(from)),
+    )
 }
 
 pub fn entry_the_end_cuts(
