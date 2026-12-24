@@ -203,6 +203,12 @@ impl ObjectKind {
         matches!(self, Self::InstallShieldCabinet)
     }
 
+    pub fn all_that_may_start_the_object_they_are_found_in() -> impl Iterator<Item = Self> {
+        Self::ALL
+            .into_iter()
+            .filter(|kind| kind.may_start_the_object_it_is_found_in())
+    }
+
     #[must_use]
     pub fn from_code(code: u16) -> Option<Self> {
         Self::ALL.get(usize::from(code.checked_sub(1)?)).copied()

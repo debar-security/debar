@@ -10,7 +10,7 @@ use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
-use crate::readings_of_other_parts::ReadingId;
+use crate::readings_of_other_parts::{CoveringId, ReadingId, WhereInTheTree};
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
@@ -98,6 +98,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) account: Option<AccountOfAnObject>,
     pub(crate) naming: Naming,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) covers_other_parts: Option<CoveringId>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
 }
@@ -108,6 +109,7 @@ pub(crate) struct PlaceInTheTree {
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
     reading_of_other_parts: Option<ReadingId>,
+    pub(crate) covers_other_parts: Option<CoveringId>,
 }
 
 impl PlaceInTheTree {
@@ -131,6 +133,13 @@ pub(crate) struct FoundChild<'o> {
 }
 
 impl<'o> Layer<'o> {
+    pub(crate) const fn where_in_the_tree(&self) -> WhereInTheTree {
+        WhereInTheTree {
+            reading: self.reading_of_other_parts,
+            covering: self.covers_other_parts,
+        }
+    }
+
     fn new(id: LayerId, parent: Option<&Self>, arrival: Arrival, bytes: Object<'o>) -> Self {
         Self {
             id,
@@ -158,6 +167,7 @@ impl<'o> Layer<'o> {
             account: None,
             naming: Naming::NothingYet,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),
+            covers_other_parts: parent.and_then(|parent| parent.covers_other_parts),
             place: None,
             program_executable: ProgramExecutable::NotRead,
         }
@@ -240,6 +250,7 @@ impl<'o> Layers<'o> {
         child.parent = Some(place.parent);
         child.depth = place.parent_depth.saturating_add(1);
         child.reading_of_other_parts = place.reading_of_other_parts;
+        child.covers_other_parts = place.covers_other_parts;
         child.place = Some(place);
         self.take_up(child, work);
     }
@@ -291,6 +302,7 @@ impl<'o> Layers<'o> {
             nearest_object: self.nearest_object(),
             kinds_above: chain.object_kinds_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
+            covers_other_parts: current.covers_other_parts,
         }
     }
 
