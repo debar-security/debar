@@ -2351,10 +2351,24 @@ fn folders_of_nothing_holding_more() -> Outcome<Vec<(String, Vec<u8>)>> {
             format!("{method}, a byte more than empty input takes"),
             folders_of_nothing(empty, takes.saturating_add(1), 1)?,
         ));
-        archives.push((
-            format!("{method}, two folders of empty input"),
-            folders_of_nothing(empty, takes, 2)?,
-        ));
+    }
+    Ok(archives)
+}
+
+fn folders_of_empty_input() -> Outcome<Vec<(String, Vec<u8>)>> {
+    let mut archives = Vec::new();
+    for empty in [
+        EMPTY_INPUT_ENCRYPTED,
+        EMPTY_INPUT_IN_BZIP2,
+        EMPTY_INPUT_IN_DEFLATE,
+    ] {
+        let (method, .., takes) = empty;
+        for folders in [1, 3] {
+            archives.push((
+                format!("{method}, empty input in {folders} folders"),
+                folders_of_nothing(empty, takes, folders)?,
+            ));
+        }
     }
     Ok(archives)
 }
@@ -2473,17 +2487,7 @@ fn a_7z_archive_holding_bytes_no_file_was_read_from_is_incomplete_naming_them() 
             ));
         }
     }
-    for empty in [
-        EMPTY_INPUT_ENCRYPTED,
-        EMPTY_INPUT_IN_BZIP2,
-        EMPTY_INPUT_IN_DEFLATE,
-    ] {
-        let (method, .., takes) = empty;
-        whole.push((
-            format!("{method}, empty input"),
-            folders_of_nothing(empty, takes, 1)?,
-        ));
-    }
+    whole.extend(folders_of_empty_input()?);
     whole.push((
         "padding in the header and after it".to_owned(),
         header_holding(&[0x19, 3, 0, 0, 0], &[0; 5])?,

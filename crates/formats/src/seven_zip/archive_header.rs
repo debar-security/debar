@@ -181,8 +181,13 @@ fn awaited(reader: &mut HeaderReader<'_>, wanted: u64) -> Result<(), Unread> {
 pub fn streams_info(reader: &mut HeaderReader<'_>) -> Result<StreamsInfo, Unread> {
     let mut streams = StreamsInfo::default();
     let mut packs_checked = 0u32;
+    let mut given = GivenOnce::default();
     loop {
-        match reader.number()? {
+        let property = reader.number()?;
+        if property != END {
+            given.is_given(property, reader);
+        }
+        match property {
             END => {
                 let packs_of_folders: usize = streams
                     .folders

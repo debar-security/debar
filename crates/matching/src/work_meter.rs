@@ -39,6 +39,8 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
 const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
@@ -194,6 +196,9 @@ pub enum SetupWork {
         literal_coders: u64,
     },
     PpmdModel,
+    FolderOfNothing {
+        streams: u64,
+    },
     PictureFingerprint(PictureCounts),
     CipherKeyed,
     Ciphered {
@@ -341,6 +346,10 @@ impl SetupWork {
                 literal_coders
                     .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                     .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            ),
+            Self::FolderOfNothing { streams } => parts_for_instructions(
+                INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING
+                    .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
             ),
             Self::PpmdModel => parts_for_instructions(INSTRUCTIONS_FOR_A_PPMD_MODEL),
             Self::PictureFingerprint(counts) => parts_for_instructions(counts.instructions()),

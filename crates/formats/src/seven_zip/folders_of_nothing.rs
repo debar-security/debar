@@ -1,3 +1,4 @@
+use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
 use crate::accounts::Accounts;
@@ -7,12 +8,7 @@ use crate::object::Object;
 use crate::pulled::{Pull as _, Reading};
 use crate::seven_zip::folder::{Decoding, Folder};
 use crate::seven_zip::folder_bytes::{Ending, FolderBytes, FolderSource, PackedStream};
-use crate::seven_zip::methods::{FOUR_STREAMS_OF_NOTHING, PackedNothing, method_of};
-
-#[derive(Debug, Default)]
-pub struct TakenByItsSize {
-    one_was: bool,
-}
+use crate::seven_zip::methods::method_of;
 
 pub fn account_for_a_folder_no_file_leads_to(
     folder: &Folder,
@@ -21,12 +17,24 @@ pub fn account_for_a_folder_no_file_leads_to(
     object: &Object<'_>,
     accounts: &Accounts,
     context: &ModuleContext,
-    taken_by_its_size: &mut TakenByItsSize,
 ) -> Result<(), InputError> {
-    if !folder.declares_nothing() {
+    let streams = [
+        folder.coders.len(),
+        folder.bind_pairs.len(),
+        folder.pack_streams.len(),
+    ];
+    object
+        .work()
+        .charge_setup_within_the_budget(SetupWork::FolderOfNothing {
+            streams: streams
+                .iter()
+                .map(|count| u64::try_from(*count).unwrap_or(u64::MAX))
+                .fold(0, u64::saturating_add),
+        })?;
+    let Some(nothing) = folder.packs_nothing_into() else {
         accounts.content_was_left_out();
         return Ok(());
-    }
+    };
     let decoding = folder.decoding();
     let decoded = matches!(
         decoding,
@@ -47,9 +55,12 @@ pub fn account_for_a_folder_no_file_leads_to(
             return Ok(());
         }
     }
-    let has_bytes = packs.iter().any(|pack| pack.length > 0);
-    if !(has_bytes && taken_by_its_size.one_was) && folder.packs_hold_nothing(packs) {
-        taken_by_its_size.one_was |= has_bytes;
+    let holds_nothing = packs.len() == nothing.len()
+        && packs
+            .iter()
+            .zip(&nothing)
+            .all(|(pack, most)| pack.length <= *most);
+    if holds_nothing {
         for pack in packs {
             accounts.scanned_window(ObjectWindow {
                 offset: pack.offset,
@@ -62,58 +73,77 @@ pub fn account_for_a_folder_no_file_leads_to(
     Ok(())
 }
 
+struct ReadBy {
+    coder: usize,
+    stream_of_it: usize,
+}
+
 impl Folder {
-    fn declares_nothing(&self) -> bool {
-        self.unpack_size() == 0
-            && (0u32..).zip(&self.unpack_sizes).all(|(stream, size)| {
-                self.nothing_takes_in_out_stream(stream, self.coders.len())
-                    .is_some_and(|most| *size <= most)
-            })
-    }
-
-    fn packs_hold_nothing(&self, packs: &[PackedStream]) -> bool {
-        packs.len() == self.pack_streams.len()
-            && packs.iter().zip(&self.pack_streams).all(|(pack, stream)| {
-                self.nothing_takes_in_in_stream(*stream, self.coders.len())
-                    .is_some_and(|most| pack.length <= most)
-            })
-    }
-
-    fn nothing_takes_in_out_stream(&self, stream: u32, coders_left: usize) -> Option<u64> {
-        match self.bind_pairs.iter().find(|(_, bound)| *bound == stream) {
-            Some((read_as, _)) => self.nothing_takes_in_in_stream(*read_as, coders_left),
-            None => Some(0),
-        }
-    }
-
-    fn nothing_takes_in_in_stream(&self, stream: u32, coders_left: usize) -> Option<u64> {
-        let coders_left = coders_left.checked_sub(1)?;
-        let (mut first_in, mut first_out) = (0u32, 0u32);
-        for coder in &self.coders {
-            let within = stream.checked_sub(first_in)?;
-            if within < coder.in_streams {
-                let unpacked = |streams: u32| {
-                    (coder.in_streams == streams && coder.out_streams == 1)
-                        .then(|| self.nothing_takes_in_out_stream(first_out, coders_left))
-                        .flatten()
-                };
-                return match method_of(coder.method)?.packs_nothing_into {
-                    PackedNothing::Bytes(bytes) => (unpacked(1)? == 0).then_some(bytes),
-                    PackedNothing::WhatItUnpacksTo => unpacked(1),
-                    PackedNothing::WhatItUnpacksToInWholeBlocks { of } => {
-                        unpacked(1)?.checked_next_multiple_of(of)
-                    }
-                    PackedNothing::FourStreams => (unpacked(4)? == 0)
-                        .then(|| {
-                            let within = usize::try_from(within).ok()?;
-                            FOUR_STREAMS_OF_NOTHING.get(within).copied()
-                        })
-                        .flatten(),
-                };
+    fn packs_nothing_into(&self) -> Option<Vec<u64>> {
+        let mut readers = Vec::new();
+        for (coder, of) in self.coders.iter().enumerate() {
+            if of.out_streams != 1 {
+                return None;
             }
-            first_in = first_in.checked_add(coder.in_streams)?;
-            first_out = first_out.checked_add(coder.out_streams)?;
+            for stream_of_it in 0..usize::try_from(of.in_streams).ok()? {
+                readers.push(ReadBy {
+                    coder,
+                    stream_of_it,
+                });
+            }
         }
-        None
+        let streams = self.bind_pairs.len().checked_add(self.pack_streams.len())?;
+        if streams != readers.len() || self.unpack_sizes.len() != self.coders.len() {
+            return None;
+        }
+
+        let mut bound_to = vec![None; self.coders.len()];
+        let mut unbound: Vec<bool> = vec![true; readers.len()];
+        for (read_as, unpacked_by) in &self.bind_pairs {
+            let read_as = usize::try_from(*read_as).ok()?;
+            let bound = bound_to.get_mut(usize::try_from(*unpacked_by).ok()?)?;
+            if bound.replace(read_as).is_some() || !std::mem::take(unbound.get_mut(read_as)?) {
+                return None;
+            }
+        }
+        let mut reads = vec![Vec::new(); self.coders.len()];
+        for (coder, bound) in bound_to.iter().enumerate() {
+            if let Some(read_as) = bound {
+                let reader = readers.get(*read_as)?;
+                reads
+                    .get_mut(reader.coder)?
+                    .push((coder, reader.stream_of_it));
+            }
+        }
+
+        let mut packed_by = vec![None; self.coders.len()];
+        let mut to_visit = vec![(bound_to.iter().position(Option::is_none)?, 0)];
+        while let Some((coder, unpacks_to)) = to_visit.pop() {
+            let of = self.coders.get(coder)?;
+            if *self.unpack_sizes.get(coder)? > unpacks_to {
+                return None;
+            }
+            let packed = method_of(of.method)?.packs_nothing_into(of.in_streams, unpacks_to)?;
+            for (unpacker, stream_of_it) in reads.get(coder)? {
+                to_visit.push((*unpacker, *packed.get(*stream_of_it)?));
+            }
+            *packed_by.get_mut(coder)? = Some(packed);
+        }
+        self.pack_streams
+            .iter()
+            .map(|stream| {
+                let stream = usize::try_from(*stream).ok()?;
+                if !std::mem::take(unbound.get_mut(stream)?) {
+                    return None;
+                }
+                let reader = readers.get(stream)?;
+                packed_by
+                    .get(reader.coder)?
+                    .as_ref()?
+                    .get(reader.stream_of_it)
+                    .copied()
+            })
+            .collect::<Option<Vec<u64>>>()
+            .filter(|_| packed_by.iter().all(Option::is_some))
     }
 }

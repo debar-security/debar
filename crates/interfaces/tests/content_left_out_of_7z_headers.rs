@@ -391,12 +391,11 @@ fn an_empty_stream_debar_does_not_decode_is_no_loss_and_anything_more_is_named()
             [NOT_HANDED_ON],
             "{coders:?}"
         );
-        let named_of_two = named_with(unpack_sizes, takes, 2);
-        if takes == 0 {
-            assert_eq!(named_of_two, Vec::<String>::new(), "{coders:?}");
-        } else {
-            assert_eq!(named_of_two, [NOT_HANDED_ON], "{coders:?}");
-        }
+        assert_eq!(
+            named_with(unpack_sizes, takes, 3),
+            Vec::<String>::new(),
+            "{coders:?}, a folder for each of three files"
+        );
         let declaring_more: Vec<u8> = unpack_sizes.iter().map(|_| 99).collect();
         assert_eq!(
             named_with(&declaring_more, takes, 1),
@@ -410,4 +409,120 @@ fn an_empty_stream_debar_does_not_decode_is_no_loss_and_anything_more_is_named()
         packed: b"",
     };
     assert_eq!(named_in(&an_empty_file_beside(&[unknown])), [NOT_HANDED_ON]);
+}
+
+#[test]
+fn a_folder_of_nothing_whose_streams_do_not_join_up_is_named() {
+    const COPY_CODER: &[u8] = &[1, 0];
+    for (said, folder, unpack_sizes) in [
+        (
+            "bound to streams there are none of",
+            [&[2], COPY_CODER, COPY_CODER, &[0x7f, 0x7e]].concat(),
+            &[0, 0][..],
+        ),
+        (
+            "a coder nothing leads to",
+            [&[2], COPY_CODER, COPY_CODER, &[1, 1]].concat(),
+            &[0, 0],
+        ),
+        (
+            "coders of no packed stream",
+            [&[2], COPY_CODER, &[0x11, 0, 0, 1], &[0, 1]].concat(),
+            &[0, 0],
+        ),
+    ] {
+        let mut header = vec![1, 4, 6, 0, 1, 9, 0, 0, 7, 0x0b, 1, 0];
+        header.extend(folder);
+        header.push(0x0c);
+        header.extend_from_slice(unpack_sizes);
+        header.extend_from_slice(&[0, 8, 0x0d, 0, 0, 0, 5, 1]);
+        header.extend(property(EMPTY_STREAM, &[0x80]));
+        header.extend(property(0x0f, &[0x80]));
+        header.extend(property(0x11, &[0, b'a', 0, 0, 0]));
+        header.extend_from_slice(&[0, 0]);
+        let archive = [start_header(0, &header), header].concat();
+        assert_eq!(named_in(&archive), [NOT_HANDED_ON], "{said}");
+    }
+}
+
+#[test]
+fn a_section_given_again_is_named_however_little_it_lists() {
+    let once = header_of(COPY, Place::AfterTheEnd, b"");
+    let (before, sections) = once.split_at(2);
+    for (said, section) in [
+        ("the packed streams", &[6, 5, 0, 9, 0][..]),
+        ("the folders", &[7, 0x0b, 0, 0, 0x0c, 0]),
+        ("the files' streams", &[8, 0]),
+    ] {
+        assert_named(&[before, section, sections].concat(), said);
+    }
+}
+
+#[test]
+fn a_check_of_a_packed_stream_no_folder_reads_is_named() {
+    let once = header_of(COPY, Place::AfterTheEnd, b"");
+    let after_the_pack_sizes = &once[7..];
+    let two_packs = [1, 4, 6, 0, 2, 9, byte(CONTENTS.len()), 0];
+    let unchecked = [&two_packs[..], after_the_pack_sizes].concat();
+    assert_nothing_is_named(&unchecked, "a packed stream of no bytes");
+    let checked = [
+        &two_packs[..],
+        &[CHECK, 1],
+        &crc32(CONTENTS).to_le_bytes(),
+        b"kept",
+        after_the_pack_sizes,
+    ]
+    .concat();
+    assert_named(&checked, "a check beyond the folders' packed streams");
+}
+
+#[test]
+fn an_archives_property_said_to_be_longer_than_the_header_is_named() {
+    let too_long = [DUMMY, 0x7f];
+    let header = header_of(COPY, Place::AmongTheArchivesProperties, &too_long);
+    assert_named(&header, "a property longer than the header");
+}
+
+#[test]
+fn only_the_flags_of_listed_files_say_whose_attributes_follow() {
+    let of_one_file = [0, 0xff, 0, 1, 2, 3, 4];
+    let header = header_of(
+        COPY,
+        Place::AmongTheFiles,
+        &property(ATTRIBUTES, &of_one_file),
+    );
+    assert_nothing_is_named(&header, "flags beyond the files");
+}
+
+#[test]
+fn a_packed_header_of_several_streams_is_named() {
+    let header = header_of(COPY, Place::AfterTheEnd, b"");
+    let data = [CONTENTS, &header].concat();
+    let length = byte(header.len());
+    for (streams, named) in [(1, vec![]), (2, vec![NOT_HANDED_ON.to_owned()])] {
+        let first_of_two: &[u8] = if streams == 2 { &[9, length - 1] } else { &[] };
+        let packed = [
+            &[
+                0x17,
+                6,
+                byte(CONTENTS.len()),
+                1,
+                9,
+                length,
+                0,
+                7,
+                0x0b,
+                1,
+                0,
+            ],
+            COPY,
+            &[0x0c, length, 0, 8, 0x0d, streams],
+            first_of_two,
+            &[0, 0],
+        ]
+        .concat();
+        let offset = u64::try_from(data.len()).unwrap();
+        let archive = [&start_header(offset, &packed), &data[..], &packed].concat();
+        assert_eq!(named_in(&archive), named, "{streams} streams");
+    }
 }

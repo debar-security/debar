@@ -17,7 +17,7 @@ use crate::seven_zip::folder_bytes::{FolderSource, PackedStream, packs_from};
 use crate::seven_zip::folder_on_demand::{
     FolderOnDemand, FolderToDecode, Member, MemberBytes, end_of_the_last,
 };
-use crate::seven_zip::folders_of_nothing::{TakenByItsSize, account_for_a_folder_no_file_leads_to};
+use crate::seven_zip::folders_of_nothing::account_for_a_folder_no_file_leads_to;
 use crate::seven_zip::header_reader::BesideTheList;
 use crate::seven_zip::opening::{
     Archive, LARGEST_ALLOCATION, Opened, START_HEADER_BYTES, StartHeader, opened, start_header,
@@ -368,7 +368,6 @@ impl<'o> Walking<'o> {
         context: &ModuleContext,
     ) -> Result<(), InputError> {
         let folders = &self.archive.header.streams.folders;
-        let mut taken_by_its_size = TakenByItsSize::default();
         for (folder, packs) in folders.iter().zip(&self.folder_packs) {
             if folder.unpack_stream_count != 0 {
                 continue;
@@ -383,13 +382,7 @@ impl<'o> Walking<'o> {
                 CoderHistory::ReadBackFromTheFolder,
             );
             match account_for_a_folder_no_file_leads_to(
-                folder,
-                source,
-                &packs,
-                object,
-                accounts,
-                context,
-                &mut taken_by_its_size,
+                folder, source, &packs, object, accounts, context,
             ) {
                 Ok(()) => {}
                 Err(InputError::WorkSpent) => return Ok(()),

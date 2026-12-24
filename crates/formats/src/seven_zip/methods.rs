@@ -37,18 +37,34 @@ const RANGE_CODER_BYTES: u64 = 5;
 pub struct Method {
     id: u64,
     pub properties_bytes: usize,
-    pub packs_nothing_into: PackedNothing,
+    packs_nothing_into: PackedNothing,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PackedNothing {
+enum PackedNothing {
     Bytes(u64),
     WhatItUnpacksTo,
     WhatItUnpacksToInWholeBlocks { of: u64 },
     FourStreams,
 }
 
-pub const FOUR_STREAMS_OF_NOTHING: [u64; 4] = [0, 0, 0, RANGE_CODER_BYTES];
+const FOUR_STREAMS_OF_NOTHING: [u64; 4] = [0, 0, 0, RANGE_CODER_BYTES];
+
+impl Method {
+    pub fn packs_nothing_into(&self, streams: u32, unpacks_to: u64) -> Option<Vec<u64>> {
+        match (self.packs_nothing_into, streams) {
+            (PackedNothing::Bytes(bytes), 1) => (unpacks_to == 0).then(|| vec![bytes]),
+            (PackedNothing::WhatItUnpacksTo, 1) => Some(vec![unpacks_to]),
+            (PackedNothing::WhatItUnpacksToInWholeBlocks { of }, 1) => {
+                Some(vec![unpacks_to.checked_next_multiple_of(of)?])
+            }
+            (PackedNothing::FourStreams, 4) => {
+                (unpacks_to == 0).then(|| FOUR_STREAMS_OF_NOTHING.to_vec())
+            }
+            _ => None,
+        }
+    }
+}
 
 const fn method(id: u64, properties_bytes: usize, packs_nothing_into: PackedNothing) -> Method {
     Method {
