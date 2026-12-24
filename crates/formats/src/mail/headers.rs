@@ -735,4 +735,20 @@ mod tests {
         assert_eq!(read.media_type, MediaType::Multipart);
         assert_eq!(read.subtype, b"\"mixed\"");
     }
+
+    #[test]
+    fn a_colon_before_the_equals_sign_is_part_of_the_name_of_the_parameter() {
+        let mut read = PartHeaders::default();
+        read.add_parameters(b"boundary:a=b name=c");
+        assert_eq!(read.boundary(), None);
+        assert_eq!(read.filename().unwrap(), b"c");
+    }
+
+    #[test]
+    fn a_quote_that_never_closes_holds_the_rest_of_the_parameters() {
+        let mut read = PartHeaders::default();
+        read.add_parameters(b"boundary=\"a b name=c");
+        assert_eq!(read.boundary().unwrap(), b"a b name=c");
+        assert_eq!(read.filename(), None);
+    }
 }

@@ -1209,7 +1209,8 @@ mod tests {
     use debar_platform::input::InputError;
 
     use super::Decoders;
-    use super::{CommentState, Entries, State, Walk, contained_beyond_the_reference};
+    use super::{CommentState, Entries, State, Walk};
+    use crate::beyond_the_reference::contained_beyond_the_reference;
     use crate::context::{ContextOfTheObject, ModuleContext, WorkBeyondTheReference};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::{Limit, Reached, Room};

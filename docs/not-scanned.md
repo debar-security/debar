@@ -91,7 +91,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Content past damage Debar cannot read through
 
-- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, Deflate data past where zlib refuses it, a PDF's Flate stream that runs out inside a block of its data, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a ZIP archive cut short, a ZIP member that does not decode, whose sizes nothing gives, or whose local header gives fewer compressed bytes than the central directory, a ZIP archive with a record listed twice or overlapping another, an OLE2 compressed stream that does not inflate whole, a damaged VBA `dir` stream, a VBA module with no stream or whose source does not decompress, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
+- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, Deflate data past where zlib refuses it, a PDF's Flate stream that runs out inside a block of its data, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a ZIP archive cut short, a ZIP member that does not decode, whose sizes nothing gives, or whose local header gives fewer compressed bytes than the central directory, a ZIP archive with a record listed twice or overlapping another, an OLE2 compressed stream that does not inflate whole, a damaged VBA `dir` stream, a VBA module with no stream or whose source does not decompress, a mail message's multipart section whose boundary is missing or never appears, the rest of a uuencoded block in a mail message after a line that does not decode, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
 - **What Debar does instead**: What was read before the damage is scanned as each format's specification states, and the object's own bytes are matched. A 7z signature found inside another file whose start header fails its check is not an archive, unless its next header lies within the file and is too large to read, which names `decoder`; zero bytes after a gzip file's last whole member are padding; neither is damage. Damage some modules handle on their own is not named yet ([#95](https://github.com/debar-security/debar/issues/95)). For reported damage, the scan names `damaged-structure` among the limits reached, so with nothing detected the file is reported not wholly scanned (`specs/scan-results.lazyspec.md`, "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure").
 - **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
 - **Status**: Not planned. Decided 2026-12-13.
@@ -234,7 +234,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
+- **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files, and a BinHex file in a mail message's text.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
@@ -315,9 +315,16 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
 
+## S/MIME messages, encrypted mail and fragments of a mail message
+
+- **What**: The content of an `application/pkcs7-mime` part, signed or encrypted; the encrypted part of a `multipart/encrypted` section, such as PGP makes, and PGP text in a body; and a message split over several, sent as `message/partial`. A message signed beside its content (`multipart/signed`) is scanned whole.
+- **What Debar does instead**: The part is scanned as the bytes its transfer encoding decodes to, and a fragment as far as it reads on its own; neither the signed content's container nor any encryption is opened, and no fragments are joined. With nothing detected, the file is reported not wholly scanned, naming `s-mime-message`, `encrypted-mail-part` or `mail-message-fragment` (`specs/mail-messages.lazyspec.md`, "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean").
+- **Why**: Not built yet for the S/MIME container. Decrypting needs a key Debar does not have, and the other fragments are in other files.
+- **Status**: Not yet for signed S/MIME messages. Roadmap piece 6.
+
 ## Uuencoded files, encoded scripts and CryptFF files
 
-- **What**: A uuencoded file, a script encoded by the Windows Script Encoder, and a CryptFF file.
+- **What**: A uuencoded file, uuencoded, base64 or yEnc text in a mail message that is quoted, a script encoded by the Windows Script Encoder, and a CryptFF file.
 - **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.

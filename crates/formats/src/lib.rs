@@ -139,6 +139,7 @@ pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
+pub use mail::MessagesOpened;
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
 pub use pdf::{

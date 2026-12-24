@@ -7,23 +7,17 @@ use crate::byte_store::{Production, write_within};
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
-    Base64Carry, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
+    Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
 };
 use crate::mail::lines::{LineReader, Reading, charge_work_on};
-use crate::mail::stored::{Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line};
+use crate::mail::stored::{
+    LinesGiven, Mark, Span, StoredLines, UuencodedBlocks, next_uudecoded_line,
+};
 use crate::mail::text_lines::{TextLines, TextPosition};
 use crate::module::ModuleError;
 use crate::object::Object;
 
 pub const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decoding {
-    AsWritten,
-    QuotedPrintable,
-    Base64,
-    YEnc,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YencStart {
@@ -140,12 +134,18 @@ pub enum Output {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Written {
+    pub length: u64,
+    pub given: LinesGiven,
+}
+
 pub fn produce(
     object: &Object<'_>,
     output: &Output,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<u64, ModuleError> {
+) -> Result<Written, ModuleError> {
     charge_work_on(object, WORK_OF_PRODUCING_A_PART_IN_BYTES)?;
     let mut stream = OutputStream::new(object, output.clone(), Reading::Again);
     let mut length = 0u64;
@@ -155,7 +155,10 @@ pub fn produce(
         write_within(production, &piece, most_written)?;
         piece.clear();
     }
-    Ok(length)
+    Ok(Written {
+        length,
+        given: stream.given,
+    })
 }
 
 pub fn produced_whole(
@@ -178,6 +181,7 @@ struct OutputStream<'o> {
     reading: Reading,
     pending: Vec<Source>,
     current: Option<Running<'o>>,
+    given: LinesGiven,
 }
 
 enum Source {
@@ -248,6 +252,7 @@ impl<'o> OutputStream<'o> {
             reading,
             pending,
             current: None,
+            given: LinesGiven::NotEveryLine,
         }
     }
 
@@ -257,6 +262,7 @@ impl<'o> OutputStream<'o> {
                 if running.next_piece(piece)? {
                     return Ok(true);
                 }
+                self.given = running.lines_given();
                 self.current = None;
             }
             let Some(source) = self.pending.pop() else {
@@ -269,7 +275,8 @@ impl<'o> OutputStream<'o> {
                 }
                 Source::Lines(span, decoding) => {
                     self.current = Some(Running::Lines {
-                        lines: StoredLines::new(&self.object, span, self.reading),
+                        lines: StoredLines::new(&self.object, span, self.reading)
+                            .decoded_as(decoding),
                         decoding,
                         carry: Base64Carry::default(),
                         finished: false,
@@ -310,6 +317,16 @@ impl<'o> OutputStream<'o> {
 }
 
 impl Running<'_> {
+    const fn lines_given(&self) -> LinesGiven {
+        match self {
+            Running::Lines { lines, .. } => lines.lines_given(),
+            Running::Text { .. } => LinesGiven::NotEveryLine,
+            Running::Uudecoded { reader, .. } => LinesGiven::EveryLine {
+                up_to: reader.position(),
+            },
+        }
+    }
+
     fn next_piece(&mut self, piece: &mut Vec<u8>) -> Result<bool, InputError> {
         match self {
             Running::Lines {
@@ -418,7 +435,7 @@ mod tests {
         );
         let mut production = ProducedInMemory::default();
 
-        let length = produce(
+        let written = produce(
             &object,
             &Output::Uudecoded { from: 0 },
             &mut production,
@@ -426,7 +443,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(length, u64::try_from(45 * LINES).unwrap());
+        assert_eq!(written.length, u64::try_from(45 * LINES).unwrap());
         assert_eq!(production.length(), ROOM);
     }
 }

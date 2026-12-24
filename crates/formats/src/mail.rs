@@ -1,14 +1,25 @@
+mod accounts;
 mod boundaries;
+mod content_left;
+mod encoded_blocks;
+mod generous_headers;
+mod generous_reader;
+mod handed_on;
 mod header_text;
 mod headers;
 mod line_decoding;
+mod line_work;
 mod lines;
+mod mailbox_separator;
 mod marker_lines;
 mod message;
 mod message_start;
+mod messages_opened;
 mod notable_lines;
+mod open_sections;
 mod output;
 mod similarity;
+mod stated_boundaries;
 mod stored;
 mod text_lines;
 mod typed_bounces;
@@ -20,14 +31,18 @@ use crate::accounts::AccountsForItself;
 use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
+use debar_platform::input::InputError;
 
-use crate::context::{ModuleContext, OpenedAs};
+use crate::context::{ContentBeingScanned, ModuleContext, OpenedAs};
 use crate::limits::Limit;
+use crate::mail::generous_reader::GenerousReader;
+use crate::mail::handed_on::HandedOn;
 use crate::mail::headers::HeaderReading;
 use crate::mail::lines::Reading;
 use crate::mail::message::{FirstLineEnds, MailboxSeparators, Opened, open_message_file};
 use crate::mail::message_start::{may_begin_a_message, message_an_ordinary_reader_opens};
-use crate::mail::output::{Output, Planned, produce, produced_whole};
+use crate::mail::messages_opened::StatedContent;
+use crate::mail::output::{Output, Planned, Written, produce, produced_whole};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
 use crate::mail::walk::{Plan, Standing, Walker};
@@ -78,17 +93,21 @@ impl FormatModule for MailMessages {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(MessageParts {
             object,
+            handed_on: context.reading_beyond_the_reference().map(HandedOn::within),
             state: State::Unread,
         }))
     }
 }
 
+pub use messages_opened::MessagesOpened;
+
 struct MessageParts<'o> {
     object: Object<'o>,
+    handed_on: Option<HandedOn>,
     state: State<'o>,
 }
 
@@ -99,6 +118,7 @@ enum State<'o> {
         finding: Option<Box<StoredLines<'o>>>,
         limit: Option<Limit>,
     },
+    ReadingGenerously(Box<GenerousReader<'o>>),
     Finished,
 }
 
@@ -110,11 +130,18 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
         loop {
             match &mut self.state {
                 State::Unread => {
+                    if self.was_opened_before(context)? {
+                        self.state = State::Finished;
+                        continue;
+                    }
                     let plan = self.planned(context)?;
                     for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
                         context.reached_silently(*limit);
                     }
-                    self.state = plan_outputs(plan);
+                    self.state = match plan {
+                        Some(plan) => plan_outputs(plan),
+                        None => self.reading_generously(context),
+                    };
                 }
                 State::Yielding {
                     outputs,
@@ -132,7 +159,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         if let Some(limit) = limit.take() {
                             context.reached(limit);
                         }
-                        self.state = State::Finished;
+                        self.state = self.reading_generously(context);
                         continue;
                     };
                     let output = match planned {
@@ -148,7 +175,15 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                             Output::Uudecoded { from }
                         }
                     };
-                    if let Some(bytes) = self.bytes_of(&output, context)? {
+                    let (bytes, written) = match self.bytes_of(&output, context)? {
+                        Produced::Nothing => continue,
+                        Produced::PastALimitNamed(written) => (None, written),
+                        Produced::Bytes(bytes, written) => (Some(bytes), written),
+                    };
+                    if let Some(handed_on) = &mut self.handed_on {
+                        handed_on.record(&output, written.given);
+                    }
+                    if let Some(bytes) = bytes {
                         return Ok(Some(ModuleOutput::Part(Part {
                             bytes,
                             role: PartRole::Child {
@@ -158,16 +193,29 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         })));
                     }
                 }
+                State::ReadingGenerously(reader) => {
+                    let output = reader.next(context)?;
+                    if output.is_none() {
+                        if reader.handed_any_part_on() {
+                            self.note_that_it_was_opened(context);
+                        }
+                        self.state = State::Finished;
+                    }
+                    return Ok(output);
+                }
                 State::Finished => return Ok(None),
             }
         }
     }
 }
 
-fn plan_outputs<'o>(plan: Option<Plan>) -> State<'o> {
-    let Some(plan) = plan else {
-        return State::Finished;
-    };
+enum Produced<'o> {
+    Nothing,
+    PastALimitNamed(Written),
+    Bytes(PartBytes<'o>, Written),
+}
+
+fn plan_outputs<'o>(plan: Plan) -> State<'o> {
     let folder = plan.folder_scanned.then_some(plan.folder);
     State::Yielding {
         outputs: Box::new(PlannedOutputs {
@@ -218,7 +266,63 @@ fn next_uuencoded_block<'o>(
     Ok(found)
 }
 
+fn deepest_mime_nesting(context: &ModuleContext) -> u32 {
+    match context.deepest_level() {
+        0 => DEEPEST_MIME_NESTING,
+        deepest => deepest.min(DEEPEST_MIME_NESTING),
+    }
+}
+
 impl<'o> MessageParts<'o> {
+    fn stated_content(&self, context: &ModuleContext) -> Option<Result<StatedContent, InputError>> {
+        let work = context.work_beyond_the_reference()?;
+        let object = self.object.clone().read_again_and_metered_by(work);
+        Some(StatedContent::of(&object))
+    }
+
+    fn was_opened_before(&self, context: &ModuleContext) -> Result<bool, ModuleError> {
+        if context.content_being_scanned() == ContentBeingScanned::Required
+            || context.opened_as() == OpenedAs::AKindItsBeginningShows
+        {
+            return Ok(false);
+        }
+        let (Some(opened), Some(stated)) =
+            (context.messages_opened(), self.stated_content(context))
+        else {
+            return Ok(false);
+        };
+        Ok(!opened.is_the_first_to_open(stated.map_err(ModuleError::Input)?))
+    }
+
+    fn note_that_it_was_opened(&self, context: &ModuleContext) {
+        if let (Some(opened), Some(Ok(stated))) =
+            (context.messages_opened(), self.stated_content(context))
+        {
+            opened.is_the_first_to_open(stated);
+        }
+    }
+
+    fn reading_generously(&mut self, context: &mut ModuleContext) -> State<'o> {
+        if context.opened_as() == OpenedAs::AKindItsBeginningShows {
+            return State::Finished;
+        }
+        let memory = context.reading_beyond_the_reference().cloned();
+        let (Some(handed_on), Some(memory)) = (self.handed_on.take(), memory) else {
+            return State::Finished;
+        };
+        let Some(handed_on) = handed_on.sorted() else {
+            context.reached_beyond_the_reference(Limit::ExtraSize);
+            return State::Finished;
+        };
+        State::ReadingGenerously(Box::new(GenerousReader::new(
+            &self.object,
+            handed_on,
+            memory,
+            deepest_mime_nesting(context),
+            context,
+        )))
+    }
+
     fn planned(&self, context: &ModuleContext) -> Result<Option<Plan>, ModuleError> {
         let line_typing = match context.type_magic() {
             Some(magic) => Some(LineTyping::charged_to(&self.object, magic)?),
@@ -258,15 +362,11 @@ impl<'o> MessageParts<'o> {
         context: &ModuleContext,
         line_typing: Option<LineTyping<'w>>,
     ) -> Walker<'w, 'o> {
-        let deepest = match context.deepest_level() {
-            0 => DEEPEST_MIME_NESTING,
-            deepest => deepest.min(DEEPEST_MIME_NESTING),
-        };
         Walker::new(
             &self.object,
             line_typing,
             context.most_files(),
-            deepest,
+            deepest_mime_nesting(context),
             context.links_in_mail(),
             match context.opened_as() {
                 OpenedAs::TheKindItIsTypedAs => Standing::Part,
@@ -280,17 +380,23 @@ impl<'o> MessageParts<'o> {
         &self,
         output: &Output,
         context: &mut ModuleContext,
-    ) -> Result<Option<PartBytes<'o>>, ModuleError> {
+    ) -> Result<Produced<'o>, ModuleError> {
         let mut production = context.produce()?;
-        let length = produce(
+        let written = produce(
             &self.object,
             output,
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
-        if length == 0 || context.admit_a_part(length).is_err() {
-            return Ok(None);
+        if written.length == 0 {
+            return Ok(Produced::Nothing);
         }
-        Ok(Some(PartBytes::Kept(production.finished())))
+        if context.admit_a_part(written.length).is_err() {
+            return Ok(Produced::PastALimitNamed(written));
+        }
+        Ok(Produced::Bytes(
+            PartBytes::Kept(production.finished()),
+            written,
+        ))
     }
 }

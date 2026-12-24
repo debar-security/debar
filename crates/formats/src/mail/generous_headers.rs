@@ -1,0 +1,606 @@
+use crate::facts::{EncryptedContent, Fact, Unsupported};
+use crate::held_bytes::BoundedMemory;
+use crate::limits::Limit;
+use crate::mail::header_text::{
+    starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
+};
+use crate::mail::message::{MOST_HEADER_BYTES, MOST_HEADERS};
+use crate::mail::stated_boundaries::Boundaries;
+
+pub const BINHEX_FILE: Fact = Fact::Unsupported(Unsupported::BinhexFile);
+const SMIME_MESSAGE: Fact = Fact::Unsupported(Unsupported::SmimeMessage);
+const MESSAGE_FRAGMENT: Fact = Fact::Unsupported(Unsupported::MailMessageFragment);
+pub const ENCRYPTED_PART: Fact = Fact::Encrypted {
+    content: EncryptedContent::MailPart,
+    decryptable: false,
+};
+const MESSAGE_SUBTYPES_THAT_CARRY_NO_MESSAGE: [&[u8]; 4] = [
+    b"delivery-status",
+    b"disposition-notification",
+    b"feedback-report",
+    b"rfc822-headers",
+];
+const CONTENT_TYPE: &[u8] = b"content-type";
+const CONTENT_ENCODING: &[u8] = b"content-transfer-encoding";
+const CONTENT_HEADER_START: &[u8] = b"content-";
+const BOUNDARY: &[u8] = b"boundary";
+const HEADERS_OF_MAIL: [&[u8]; 8] = [
+    b"date",
+    b"from",
+    b"message-id",
+    b"mime-version",
+    b"received",
+    b"return-path",
+    b"subject",
+    b"to",
+];
+const KNOWN_PLAIN_ENCODINGS: [&[u8]; 3] = [b"7bit", b"8bit", b"binary"];
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Encodings {
+    pub as_written: bool,
+    pub base64: bool,
+    pub quoted_printable: bool,
+}
+
+impl Encodings {
+    pub const fn is_encoded(self) -> bool {
+        self.base64 || self.quoted_printable
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatedType {
+    Multipart,
+    MultipartOfMessages,
+    Message,
+    Report,
+    File,
+}
+
+#[derive(Debug)]
+pub struct Stated {
+    types: Vec<StatedType>,
+    encodings: Option<Encodings>,
+    pub boundaries: Boundaries,
+    pub facts: Vec<Fact>,
+    pub limits: Vec<Limit>,
+}
+
+pub struct HeadersRead {
+    stated: Stated,
+    pending: Vec<u8>,
+    pending_cut: bool,
+    content_headers: usize,
+    headers: usize,
+    any_header_of_mail: bool,
+}
+
+impl HeadersRead {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            stated: Stated {
+                types: Vec::new(),
+                encodings: None,
+                boundaries: Boundaries::within(memory),
+                facts: Vec::new(),
+                limits: Vec::new(),
+            },
+            pending: Vec::new(),
+            pending_cut: false,
+            content_headers: 0,
+            headers: 0,
+            any_header_of_mail: false,
+        }
+    }
+
+    pub const fn any_line(&self) -> bool {
+        self.headers > 0
+    }
+
+    pub const fn any_header_of_mail(&self) -> bool {
+        self.any_header_of_mail
+    }
+
+    pub fn starts(&mut self, line: &[u8]) {
+        self.finish_the_header();
+        self.headers = self.headers.saturating_add(1);
+        self.any_header_of_mail |= names_a_header_of_mail(line);
+        self.goes_on(line);
+    }
+
+    pub fn goes_on(&mut self, line: &[u8]) {
+        self.pending_cut |= self.pending.len().saturating_add(line.len()) > MOST_HEADER_BYTES;
+        if !self.pending_cut {
+            self.pending.extend_from_slice(line);
+        }
+    }
+
+    pub const fn boundaries(&self) -> &Boundaries {
+        &self.stated.boundaries
+    }
+
+    pub fn states_nothing_yet(&mut self) -> bool {
+        self.finish_the_header();
+        self.stated.says_nothing()
+    }
+
+    pub fn states_an_encoding(&mut self) -> bool {
+        self.finish_the_header();
+        let readings = self.stated.readings();
+        readings.base64 || readings.quoted_printable
+    }
+
+    pub fn finished(mut self) -> Stated {
+        self.finish_the_header();
+        self.stated
+    }
+
+    fn reached(&mut self, limit: Limit) {
+        if !self.stated.limits.contains(&limit) {
+            self.stated.limits.push(limit);
+        }
+    }
+
+    pub fn finish_the_header(&mut self) {
+        let header = std::mem::take(&mut self.pending);
+        let cut = std::mem::take(&mut self.pending_cut);
+        let Some((name, value)) = name_and_value(&header) else {
+            return;
+        };
+        let of_type = name.eq_ignore_ascii_case(CONTENT_TYPE);
+        if !of_type && !name.eq_ignore_ascii_case(CONTENT_ENCODING) {
+            return;
+        }
+        if cut {
+            self.reached(Limit::EmailHeaderBytes);
+        }
+        self.content_headers = self.content_headers.saturating_add(1);
+        if self.content_headers > MOST_HEADERS {
+            self.reached(Limit::EmailHeaders);
+            return;
+        }
+        let decoded = with_encoded_words_decoded(value).unwrap_or_else(|| value.to_vec());
+        let cleaned = without_comments_or_as_is(&decoded).to_ascii_lowercase();
+        if of_type {
+            self.stated.read_type(&cleaned);
+            if self.stated.holds_other_parts() && !states_its_type_plainly(value) {
+                self.reached(Limit::DamagedStructure);
+            }
+            add_boundaries_in(value, &mut self.stated.boundaries);
+            if value.contains(&b'(') {
+                add_boundaries_in(
+                    &without_comments_or_as_is(value),
+                    &mut self.stated.boundaries,
+                );
+            }
+            if self.stated.boundaries.hold_an_empty_one() {
+                self.reached(Limit::DamagedStructure);
+            }
+            if self.stated.boundaries.any_did_not_fit() {
+                self.reached(Limit::ExtraSize);
+            }
+        } else {
+            self.stated.read_encoding(&cleaned);
+        }
+    }
+}
+
+impl Stated {
+    fn read_type(&mut self, cleaned: &[u8]) {
+        let named = cleaned
+            .split(|byte| *byte == b';')
+            .next()
+            .unwrap_or_default();
+        let mut words = named
+            .split(|byte| *byte == b'/')
+            .map(|word| without_controls_before_it(word).trim_matches_quotes());
+        let media = words.next().unwrap_or_default();
+        let subtype = words.next().unwrap_or_default();
+        if media.is_empty() {
+            return;
+        }
+        if media.starts_with(b"multi") {
+            self.is(if subtype == b"digest" {
+                StatedType::MultipartOfMessages
+            } else {
+                StatedType::Multipart
+            });
+            if subtype == b"encrypted" {
+                self.facts.push(ENCRYPTED_PART);
+            }
+        } else if media == b"message" {
+            if subtype == b"partial" {
+                self.facts.push(MESSAGE_FRAGMENT);
+            }
+            if MESSAGE_SUBTYPES_THAT_CARRY_NO_MESSAGE.contains(&subtype) {
+                self.is(StatedType::Report);
+            } else {
+                self.is(StatedType::Message);
+            }
+        } else {
+            self.is(StatedType::File);
+            match subtype {
+                b"pkcs7-mime" | b"x-pkcs7-mime" => self.facts.push(SMIME_MESSAGE),
+                b"mac-binhex40" | b"mac-binhex" => self.facts.push(BINHEX_FILE),
+                _ => {}
+            }
+        }
+    }
+
+    fn read_encoding(&mut self, cleaned: &[u8]) {
+        let holds = |name: &[u8]| cleaned.windows(name.len()).any(|window| window == name);
+        let base64 = holds(b"base64");
+        let quoted_printable = holds(b"quoted");
+        let plain = KNOWN_PLAIN_ENCODINGS.into_iter().any(holds) || holds(b"uu") || holds(b"yenc");
+        let binhex = holds(b"binhex");
+        if binhex {
+            self.facts.push(BINHEX_FILE);
+        }
+        let unknown = !(base64 || quoted_printable || plain || binhex);
+        let encodings = self.encodings.get_or_insert_default();
+        encodings.base64 |= base64 || unknown;
+        encodings.quoted_printable |= quoted_printable;
+        encodings.as_written |= plain || binhex || unknown;
+    }
+
+    fn is(&mut self, stated: StatedType) {
+        if !self.types.contains(&stated) {
+            self.types.push(stated);
+        }
+    }
+
+    pub fn says_it_is(&self, stated: StatedType) -> bool {
+        self.types.contains(&stated)
+    }
+
+    fn holds_other_parts(&self) -> bool {
+        self.types
+            .iter()
+            .any(|stated| !matches!(stated, StatedType::File | StatedType::Report))
+    }
+
+    pub const fn says_nothing(&self) -> bool {
+        self.types.is_empty() && self.encodings.is_none()
+    }
+
+    pub const fn says_no_type(&self) -> bool {
+        self.types.is_empty()
+    }
+
+    pub fn is_only_a_section(&self) -> bool {
+        !self.types.is_empty()
+            && self.types.iter().all(|stated| match stated {
+                StatedType::Multipart | StatedType::MultipartOfMessages => true,
+                StatedType::Message | StatedType::Report | StatedType::File => false,
+            })
+    }
+
+    pub fn readings_within(&self, section: Encodings) -> Encodings {
+        let stated = self.readings();
+        if stated.is_encoded() {
+            stated
+        } else {
+            Encodings {
+                as_written: true,
+                ..section
+            }
+        }
+    }
+
+    pub fn readings(&self) -> Encodings {
+        self.encodings.unwrap_or(Encodings {
+            as_written: true,
+            base64: false,
+            quoted_printable: false,
+        })
+    }
+}
+
+fn without_controls_before_it(word: &[u8]) -> &[u8] {
+    let start = word
+        .iter()
+        .position(|byte| !byte.is_ascii_control() && *byte != b' ')
+        .unwrap_or(word.len());
+    word.get(start..).unwrap_or_default()
+}
+
+fn states_its_type_plainly(value: &[u8]) -> bool {
+    let named = value
+        .split(|byte| *byte == b';')
+        .next()
+        .unwrap_or_default()
+        .trim_ascii();
+    let of_a_name = |byte: &u8| byte.is_ascii_alphanumeric() || b"-._+*".contains(byte);
+    let (media, subtype) = match named.iter().position(|byte| *byte == b'/') {
+        Some(slash) => (
+            named.get(..slash).unwrap_or_default(),
+            named.get(slash.saturating_add(1)..).unwrap_or_default(),
+        ),
+        None => return named.eq_ignore_ascii_case(b"multipart"),
+    };
+    let known = [
+        b"multipart".as_slice(),
+        b"message",
+        b"text",
+        b"image",
+        b"audio",
+        b"video",
+    ]
+    .into_iter()
+    .chain([b"application".as_slice()])
+    .any(|known| known.eq_ignore_ascii_case(media));
+    known && !subtype.is_empty() && subtype.iter().all(of_a_name)
+}
+
+trait WithoutQuotes {
+    fn trim_matches_quotes(&self) -> &[u8];
+}
+
+impl WithoutQuotes for [u8] {
+    fn trim_matches_quotes(&self) -> &[u8] {
+        let from = self.strip_prefix(b"\"").unwrap_or(self);
+        let length = from
+            .iter()
+            .position(|byte| byte.is_ascii_whitespace() || *byte == b'"')
+            .unwrap_or(from.len());
+        from.get(..length).unwrap_or_default()
+    }
+}
+
+pub fn is_a_header(line: &[u8]) -> bool {
+    line.starts_with(b"From ")
+        || line.starts_with(b">From ")
+        || line.starts_with(b":")
+        || name_and_value(line).is_some()
+}
+
+fn names_a_header_of_mail(line: &[u8]) -> bool {
+    name_and_value(line).is_some_and(|(name, _)| {
+        HEADERS_OF_MAIL
+            .into_iter()
+            .any(|known| known.eq_ignore_ascii_case(name))
+            || starts_with_ignoring_case(name, CONTENT_HEADER_START)
+    })
+}
+
+pub fn is_a_content_header(line: &[u8]) -> bool {
+    starts_with_ignoring_case(line, CONTENT_HEADER_START) && name_and_value(line).is_some()
+}
+
+pub fn changes_how_what_follows_is_read(line: &[u8], memory: &BoundedMemory) -> bool {
+    if !is_a_content_header(line) {
+        return false;
+    }
+    let mut read = HeadersRead::within(memory);
+    read.starts(line);
+    let stated = read.finished();
+    let folds_before_its_type =
+        starts_with_ignoring_case(line, CONTENT_TYPE) && stated.says_no_type();
+    stated.holds_other_parts() || stated.readings().is_encoded() || folds_before_its_type
+}
+
+pub fn states_an_encoding(line: &[u8]) -> bool {
+    starts_with_ignoring_case(line, CONTENT_ENCODING) && is_a_content_header(line)
+}
+
+pub fn has_blanks_before_its_colon(line: &[u8]) -> bool {
+    line.split(|byte| *byte == b':')
+        .next()
+        .and_then(<[u8]>::last)
+        .is_some_and(|last| last.is_ascii_whitespace() || last.is_ascii_control())
+}
+
+fn name_and_value(line: &[u8]) -> Option<(&[u8], &[u8])> {
+    let colon = line.iter().position(|byte| *byte == b':')?;
+    let name = line.get(..colon)?.trim_ascii_end();
+    let named = !name.is_empty()
+        && name
+            .iter()
+            .all(|byte| byte.is_ascii_graphic() || *byte >= 0x80);
+    named.then(|| {
+        (
+            name,
+            line.get(colon.saturating_add(1)..).unwrap_or_default(),
+        )
+    })
+}
+
+fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
+    let mut segments: Option<Vec<u8>> = None;
+    let mut rest = value;
+    while let Some(at) = rest
+        .windows(BOUNDARY.len())
+        .position(|window| window.eq_ignore_ascii_case(BOUNDARY))
+    {
+        rest = rest
+            .get(at.saturating_add(BOUNDARY.len())..)
+            .unwrap_or_default();
+        let marker_length = rest
+            .iter()
+            .position(|byte| !matches!(byte, b'*' | b'0'..=b'9'))
+            .unwrap_or(rest.len());
+        let (marker, after_marker) = rest.split_at_checked(marker_length).unwrap_or_default();
+        let Some(stated) = after_marker
+            .trim_ascii_start()
+            .strip_prefix(b"=")
+            .map(<[u8]>::trim_ascii_start)
+        else {
+            continue;
+        };
+        let (value, after) = parameter_value(stated);
+        rest = after;
+        if marker.is_empty() {
+            add_values(value, boundaries);
+            continue;
+        }
+        let extended = marker.last() == Some(&b'*') || marker == b"*";
+        let segment = match value {
+            Value::Quoted(text) => text,
+            Value::Bare(text) => text.trim_ascii_end().to_vec(),
+        };
+        let joined = segments.get_or_insert_with(Vec::new);
+        let segment = if extended && joined.is_empty() {
+            without_its_charset(&segment)
+        } else {
+            segment
+        };
+        joined.extend(if extended {
+            without_percent_signs(&segment)
+        } else {
+            segment
+        });
+    }
+    if let Some(joined) = segments {
+        boundaries.add(joined);
+    }
+}
+
+enum Value {
+    Quoted(Vec<u8>),
+    Bare(Vec<u8>),
+}
+
+fn add_values(value: Value, boundaries: &mut Boundaries) {
+    match value {
+        Value::Quoted(text) => boundaries.add(text.trim_ascii_end().to_vec()),
+        Value::Bare(text) => {
+            let first_word = text
+                .split(u8::is_ascii_whitespace)
+                .next()
+                .unwrap_or_default();
+            boundaries.add(first_word.to_vec());
+            boundaries.add(text.trim_ascii_end().to_vec());
+        }
+    }
+}
+
+fn parameter_value(stated: &[u8]) -> (Value, &[u8]) {
+    let Some(quoted) = stated.strip_prefix(b"\"") else {
+        let length = stated
+            .iter()
+            .position(|byte| *byte == b';')
+            .unwrap_or(stated.len());
+        let (text, after) = stated.split_at_checked(length).unwrap_or_default();
+        return (Value::Bare(text.to_vec()), after);
+    };
+    let mut text = Vec::new();
+    let mut bytes = quoted.iter();
+    while let Some(&byte) = bytes.next() {
+        match byte {
+            b'"' => break,
+            b'\\' => text.extend(bytes.next()),
+            other => text.push(other),
+        }
+    }
+    (Value::Quoted(text), bytes.as_slice())
+}
+
+fn without_its_charset(segment: &[u8]) -> Vec<u8> {
+    let mut parts = segment.splitn(3, |byte| *byte == b'\'');
+    match (parts.next(), parts.next(), parts.next()) {
+        (Some(_), Some(_), Some(text)) => text.to_vec(),
+        _ => segment.to_vec(),
+    }
+}
+
+fn without_percent_signs(text: &[u8]) -> Vec<u8> {
+    let mut decoded = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        let escaped = (byte == b'%')
+            .then(|| after.split_at_checked(2))
+            .flatten()
+            .and_then(|(digits, following)| {
+                let digits = std::str::from_utf8(digits).ok()?;
+                Some((u8::from_str_radix(digits, 16).ok()?, following))
+            });
+        match escaped {
+            Some((value, following)) => {
+                decoded.push(value);
+                rest = following;
+            }
+            None => decoded.push(byte),
+        }
+    }
+    decoded
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HeadersRead, Stated, StatedType, add_boundaries_in};
+    use crate::held_bytes::BoundedMemory;
+    use crate::mail::stated_boundaries::Boundaries;
+
+    fn boundaries_in(value: &str) -> Vec<String> {
+        let mut boundaries = Boundaries::within(&BoundedMemory::bounded_by(None));
+        add_boundaries_in(value.as_bytes(), &mut boundaries);
+        boundaries
+            .all()
+            .iter()
+            .map(|boundary| String::from_utf8_lossy(boundary).into_owned())
+            .collect()
+    }
+
+    fn stated(lines: &[&str]) -> Stated {
+        let mut read = HeadersRead::within(&BoundedMemory::bounded_by(None));
+        for line in lines {
+            read.starts(line.as_bytes());
+        }
+        read.finished()
+    }
+
+    #[test]
+    fn every_boundary_a_header_states_is_taken() {
+        assert_eq!(boundaries_in(" multipart/mixed; boundary=q"), ["q"]);
+        assert_eq!(boundaries_in("x; boundary=\"a(b\"; y=z"), ["a(b"]);
+        assert_eq!(boundaries_in("x; boundary=zz; BOUNDARY = q"), ["zz", "q"]);
+        assert_eq!(
+            boundaries_in("x; boundary*0=\"ab\"; boundary*1=cd"),
+            ["abcd"]
+        );
+        assert_eq!(boundaries_in("x; boundary*=us-ascii''a%62"), ["ab"]);
+        assert_eq!(boundaries_in("x; boundary=\"q"), ["q"]);
+        assert_eq!(boundaries_in("x; boundary=a b; c=d"), ["a", "a b"]);
+    }
+
+    #[test]
+    fn headers_that_disagree_are_all_believed() {
+        let read = stated(&[
+            "Content-Type: multipart/mixed; boundary=q",
+            "Content-Type: text/plain",
+            "Content-Transfer-Encoding: 7bit",
+            "Content-Transfer-Encoding : BASE64",
+        ]);
+        assert!(read.says_it_is(StatedType::Multipart) && read.says_it_is(StatedType::File));
+        assert_eq!(read.boundaries.all(), [b"q".to_vec()]);
+        assert!(read.readings().as_written && read.readings().base64);
+    }
+
+    #[test]
+    fn a_type_behind_a_control_byte_is_read_and_the_header_is_named_as_damaged() {
+        let read = stated(&["Content-Type:\x0b message/rfc822"]);
+        assert!(read.says_it_is(StatedType::Message));
+        assert_eq!(read.limits, [crate::limits::Limit::DamagedStructure]);
+    }
+
+    #[test]
+    fn boundaries_are_held_within_the_memory_given_and_the_limit_is_named_when_they_do_not_fit() {
+        let memory = BoundedMemory::bounded_by(Some(1000));
+        let mut read = HeadersRead::within(&memory);
+        read.starts(
+            format!(
+                "Content-Type: x{}",
+                (0..100).fold(String::new(), |all, number| all
+                    + &format!(";boundary=a{number}"))
+            )
+            .as_bytes(),
+        );
+        let stated = read.finished();
+        assert_eq!(stated.limits, [crate::limits::Limit::ExtraSize]);
+        assert!(memory.held() > 0 && memory.held() <= 1000);
+        drop(stated);
+        assert_eq!(memory.held(), 0);
+    }
+}

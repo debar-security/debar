@@ -9021,8 +9021,8 @@ fn memory_regenerated_reading_holds_what_a_container_keeps_to_find_its_parts() {
         reported.name == IN_THE_START_OF_GENERATED_TEXT && reported.layer != LayerId(0)
     });
     assert!(
-        regenerated_reading_named(&mail_cut) && first_part_detected && !detected_inside(&mail_cut),
-        "{REQUIREMENT}: a multipart mail whose plan does not fit scans the parts that fit: {:?} {:?}",
+        regenerated_reading_named(&mail_cut) && first_part_detected && detected_inside(&mail_cut),
+        "{REQUIREMENT}: a multipart mail whose plan does not fit scans the parts that fit, and the others as extra content: {:?} {:?}",
         mail_cut.limits,
         mail_cut.reported
     );
