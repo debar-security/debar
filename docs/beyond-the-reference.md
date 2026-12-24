@@ -357,3 +357,11 @@ Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/d
 - **Settings that matter**: none.
 - **Proved by**: `specs/seven-zip-archives.lazyspec.md`, "A 7z File Is Scanned Before Its Folder Is Decoded Far Past It" and "A 7z Folder That Fails To Decode Has Its First File Unscanned And The Rest Cut From What Was Decoded".
 - **Never a false positive because**: the bytes scanned all come before the damage, and they are the bytes the reference scanner scans for that file in the same archive without the later damage.
+
+## Everything in a TNEF file is scanned, not only the files attached
+
+- **Debar reports**: in native mode, the detections in every part of a TNEF file (`winmail.dat`): each attachment as an object of its own, also where the reference scanner joins several into one, throws one without a title away or gives the file up because of a later attribute; the bodies of the message; the texts and binary values of its properties, with compressed rich text unpacked; the messages and documents embedded in its attachments; and the data and resources of an attached file kept as MacBinary. A file that is not as its format defines names `damaged-structure`, and rich text compressed in a way the format does not define names `undecoded-compression`, so with nothing detected it is `incomplete`.
+- **The reference scanner reports**: what the file's own bytes match, and what its attached files match, those joined that no attribute of the message parts; nothing of the attachments where an attribute has an unknown level or is longer than the rest of the file; and nothing about damage.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/tnef-files.lazyspec.md`, "Everything Else In A TNEF File Is Scanned In Native Mode As Extra Content" and "A TNEF File That Is Not As Its Format Defines Is Named As Damaged".
+- **Never a false positive because**: each part is a value the format itself delimits, as the mail program that opens the file reads it. The comparison harness's proof of each such detection is still outstanding (Constitution §1).

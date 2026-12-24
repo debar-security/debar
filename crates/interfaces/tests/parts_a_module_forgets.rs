@@ -24,6 +24,9 @@ mod seven_zip_archive;
 #[path = "../../../acceptance/src/szdd_file.rs"]
 #[allow(dead_code)]
 mod szdd_file;
+#[path = "../../../acceptance/src/tnef_file.rs"]
+#[allow(dead_code)]
+mod tnef_file;
 
 use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
@@ -31,16 +34,21 @@ use autoit_script::{
 use debar_formats::{
     AUTOIT_SCRIPTS, AccountsForItself, FormatModule, LHA_ARCHIVES, ModuleContext, ModuleError,
     ModuleOutput, OLE2_DOCUMENTS, Object, PartSource, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage,
+    TNEF_FILES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
 use lha_archive::{Entry as LhaEntry, lha_archive};
 use ole2_document::{Node, directory_entry_offset, ole2_document_with_layout, sector_offset};
 use scans_by_one_module::scanned_by;
+use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
+use tnef_file::{
+    BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
+    property_list, rich_text_property, title, tnef_file, version,
+};
 
 const END_OF_CHAIN: u32 = 0xffff_fffe;
-use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
 
 struct Forgetting {
     by: &'static dyn FormatModule,
@@ -278,5 +286,26 @@ fn a_file_of_a_7z_archive_a_module_forgets_is_named_whichever_it_is() {
                 lengths.len() + 1,
             );
         }
+    }
+}
+
+#[test]
+fn a_part_of_a_tnef_file_a_module_forgets_is_named_whichever_it_is() {
+    let list = message_properties(&property_list(&[
+        property(TEXT_VALUE, 0x1000, &[&text(3, 90)]),
+        rich_text_property(&packed_rich_text(&text(4, 900))),
+    ]));
+    let read_apart = tnef_file(&[
+        version(),
+        message_text(BODY, &text(2, 70)),
+        title(b"one.txt"),
+        data(&text(0, 700)),
+        list,
+        title(b"two.txt"),
+        data(&text(1, 6_000)),
+    ]);
+    let joined = tnef_file(&[title(b"one.txt"), data(&text(0, 700)), data(&text(1, 800))]);
+    for (file, parts) in [(read_apart, 7), (joined, 4)] {
+        each_part_forgotten_is_named(&TNEF_FILES, &file, parts);
     }
 }

@@ -81,6 +81,7 @@ mod signature_program;
 mod solid_blocks;
 mod szdd;
 mod tar;
+mod tnef;
 mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
@@ -122,7 +123,8 @@ pub use facts::{
 };
 pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
-    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld, bytes_held_by,
+    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
+    bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
 pub use lzfse::Lzfse;
@@ -180,6 +182,7 @@ pub use signature_program::{
 pub use solid_blocks::SolidBlocksKept;
 pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
@@ -205,6 +208,7 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &LHA_ARCHIVES,
     &APPLE_DISK_IMAGES,
     &PARTITIONS_OF_ANY_KIND,
+    &TNEF_FILES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

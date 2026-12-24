@@ -16,6 +16,7 @@ mod own_bytes;
 mod peak_memory;
 mod process_spill;
 mod program_runs;
+mod readings_of_other_parts;
 mod report;
 mod scan;
 mod scan_end;
