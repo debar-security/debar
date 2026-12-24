@@ -453,7 +453,6 @@ impl<'o> Pass<'o> {
             if is_raw
                 && let Some(up_to) = up_to
                 && context.beyond_the_reference().is_some()
-                && !self.is_never_compressed(entry, &beginning, context)?
             {
                 let memory = context.regenerated_reading();
                 if !self

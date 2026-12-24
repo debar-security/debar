@@ -13,7 +13,7 @@ use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
-use crate::ole2::hangul_documents::HangulHeader;
+use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
 use crate::ole2::hangul_streams_left_out::{HangulDocument, HangulStreamsLeftOut};
 use crate::ole2::header::Geometry;
 use crate::ole2::powerpoint_storages::StoragesLeftOut;
@@ -180,6 +180,7 @@ struct Presentation {
 struct HandedOver {
     is_compressed: bool,
     lies_where_the_other_reading_puts_it: bool,
+    inflates_to_its_last_byte: bool,
     given: Given,
 }
 
@@ -560,6 +561,7 @@ impl<'o> StreamsLeftOut<'o> {
         let mut handed_over = HandedOver {
             is_compressed: carries_the_compressed_stream_mark(&stream)?,
             lies_where_the_other_reading_puts_it: read.lies_where_the_other_reading_puts_it,
+            inflates_to_its_last_byte: self.inflates_to_its_last_byte(entry.chain, &stream),
             ..self
                 .handed_over
                 .get(&entry.chain)
@@ -590,8 +592,14 @@ impl<'o> StreamsLeftOut<'o> {
     ) -> LeftToHandOver {
         let left =
             self.left_to_hand_over(entry, read_alike, named_alike, handed_over.is_compressed);
+        let may_be_an_item_kept_as_it_is = [name, entry.name.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|name| number_of_a_binary_item(name).is_some());
         LeftToHandOver {
-            as_stored: left.as_stored && !handed_over.given.as_stored,
+            as_stored: left.as_stored
+                && !handed_over.given.as_stored
+                && (!handed_over.inflates_to_its_last_byte || may_be_an_item_kept_as_it_is),
             inflated: left.inflated.filter(|_| !handed_over.given.inflated),
             decoded: left.decoded
                 && name.is_some_and(|name| {
@@ -659,6 +667,13 @@ impl<'o> StreamsLeftOut<'o> {
             .filter(|_| self.read_otherwise_by_the_reference.is_none())
             .and_then(|inflated| inflated.up_to.get(&chain))
             .copied()
+    }
+
+    fn inflates_to_its_last_byte(&self, chain: StreamChain, stream: &ChainedStream<'_>) -> bool {
+        matches!(
+            self.raw_stream_inflated(chain),
+            Some(InflatedUpTo::TheEnd(up_to)) if up_to >= stream.length()
+        )
     }
 
     fn the_reference_inflates_as_raw(&self, entry: &DirectoryEntry) -> bool {
@@ -742,12 +757,10 @@ impl<'o> StreamsLeftOut<'o> {
             {
                 pending.push_back(child_owed(PartBytes::Regenerable(Box::new(tail)), context));
             }
-            if ended_before.is_none_or(|up_to| up_to < stream.length()) {
-                pending.push_back(child_owed(
-                    PartBytes::Regenerable(Box::new(stream)),
-                    context,
-                ));
-            }
+            pending.push_back(child_owed(
+                PartBytes::Regenerable(Box::new(stream)),
+                context,
+            ));
         }
         if let Some(workbook) = workbook {
             listing_and_pictures_of(&workbook, context, pending)?;

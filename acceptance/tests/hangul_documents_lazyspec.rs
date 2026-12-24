@@ -10,10 +10,12 @@ use std::process::Command;
 mod distribution;
 
 use acceptance::hangul_document::{
-    BYTES_BEFORE_THE_CIPHERED, COMPRESSED, DISTRIBUTED, PASSWORD, RIGHTS_MANAGED,
+    BYTES_BEFORE_THE_CIPHERED, COMPRESSED, DISTRIBUTED, PASSWORD, RIGHTS_MANAGED, binary_item,
     document_information, header, raw_deflate, zlib,
 };
-use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::ole2_document::{
+    Node, directory_entry_offset, ole2_document, ole2_document_with_layout,
+};
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, lowercase_hex,
     native_scan, release_binaries, run, scratch_directory, write_file,
@@ -27,6 +29,8 @@ const FILE_TYPES: &str = "\
 0:4:d0cf11e0a1b11ae1:OLE2 container behind its size:CL_TYPE_ANY:CL_TYPE_HWPOLE2
 ";
 const SIGNATURES: &str = "Test.Body:0:*:424f4459544f46494e44\n";
+const DIRECTORY_START_FIELD: usize = 116;
+const DIRECTORY_SIZE_FIELD: usize = 120;
 const DAMAGED: &str = "damaged-structure";
 const MARKER: &[u8] = b"BODYTOFIND";
 const BYTES_INFLATED_AT_ONCE: usize = 8_192;
@@ -329,6 +333,11 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
         "beside a stream of a Word document",
     );
     holds(
+        &ole2_document(&nodes(header(COMPRESSED)[..37].to_vec())),
+        &section,
+        "a header cut short behind its flags",
+    );
+    holds(
         &ole2_document(&nodes(header(COMPRESSED))[1..]),
         &history,
         "without a header, beside two entries of a document",
@@ -345,20 +354,53 @@ fn no_stream_of_an_hwp_5_document_goes_unscanned_in_native_mode() {
             .contains(&DAMAGED.to_owned()),
         "{REQUIREMENT}: a history that does not inflate"
     );
-    let inflates_past_the_largest_file = ole2_document(&[
-        header_stream(COMPRESSED),
-        Node::stream("Section0", &raw_deflate(&vec![0; 3_000_000])),
-    ]);
-    assert_eq!(
-        scanned.findings_under(
-            &["--limits.file-size=1MiB"],
-            &inflates_past_the_largest_file
-        ),
-        ["file-size"],
-        "{REQUIREMENT}: a section larger than the largest file"
-    );
+    for (name, document) in
+        in_a_section_and_in_another_stream(COMPRESSED, &raw_deflate(&vec![0; 3_000_000]))
+    {
+        assert_eq!(
+            scanned.findings_under(&["--limits.file-size=1MiB"], &document),
+            ["file-size"],
+            "{REQUIREMENT}: a {name} larger than the largest file"
+        );
+    }
+    more_streams_sharing_sectors_than_may_be_read_again_are_named(&scanned, REQUIREMENT);
     a_whole_stream_is_whole_wherever_its_last_copy_ends(&scanned, REQUIREMENT);
     what_inflates_before_the_damage_is_scanned_and_the_damage_named(&scanned, REQUIREMENT);
+}
+
+fn more_streams_sharing_sectors_than_may_be_read_again_are_named(
+    scanned: &Scanned,
+    requirement: &str,
+) {
+    const STREAMS: u32 = 40;
+    const FIRST_SHARED_ENTRY: usize = 2;
+    const LENGTH: usize = 20_000;
+    let shared = [
+        &[3, 0][..],
+        &noise("a stream many entries name", LENGTH - 2),
+    ]
+    .concat();
+    let mut streams = vec![header_stream(COMPRESSED)];
+    streams.push(Node::stream("Other", &shared));
+    streams.extend((1..STREAMS).map(|number| Node::stream(&format!("Other{number}"), &[])));
+    let (mut document, layout) = ole2_document_with_layout(&streams);
+    let field = |index: usize, field: usize| directory_entry_offset(layout, index) + field;
+    let start = field(FIRST_SHARED_ENTRY, DIRECTORY_START_FIELD);
+    let start: [u8; 4] = document[start..start + 4].try_into().unwrap();
+    for (index, fewer) in (FIRST_SHARED_ENTRY + 1..).zip(1..STREAMS) {
+        let length = u32::try_from(LENGTH).unwrap() - fewer;
+        for (at, bytes) in [
+            (DIRECTORY_START_FIELD, start),
+            (DIRECTORY_SIZE_FIELD, length.to_le_bytes()),
+        ] {
+            document[field(index, at)..][..4].copy_from_slice(&bytes);
+        }
+    }
+    assert_eq!(
+        scanned.findings_under(&["--limits.extra-size=256KiB"], &document),
+        ["extra-size"],
+        "{requirement}: more shared than may be read again"
+    );
 }
 
 fn in_a_section_and_in_another_stream(flags: u32, stream: &[u8]) -> [(&'static str, Vec<u8>); 2] {
@@ -379,7 +421,7 @@ fn in_a_section_and_in_another_stream(flags: u32, stream: &[u8]) -> [(&'static s
 
 fn a_whole_stream_is_whole_wherever_its_last_copy_ends(scanned: &Scanned, requirement: &str) {
     let ending_at = |length: usize| {
-        let mut contents = text("a section", 300);
+        let mut contents = noise("a section", 900);
         contents.resize(length, 0);
         contents
     };
@@ -523,6 +565,7 @@ fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
             "{REQUIREMENT}: an item that begins as a whole compressed stream"
         );
     }
+    what_a_document_lists_decides_only_what_is_damage(&scanned, REQUIREMENT);
     let behind_its_size = [&9u32.to_le_bytes()[..], &zlib(&picture)].concat();
     for items in [&[0x1a][..], &[]] {
         assert!(
@@ -530,6 +573,72 @@ fn what_an_hwp_5_document_keeps_uncompressed_is_no_damage() {
                 .natively(&document(items, "BIN001A.xyz", &behind_its_size))
                 .contains(&hashes(&[&picture])[0]),
             "{REQUIREMENT}: zlib data behind its size"
+        );
+    }
+}
+
+fn what_a_document_lists_decides_only_what_is_damage(scanned: &Scanned, requirement: &str) {
+    const LINK: u16 = 0;
+    const EMBEDDED: u16 = 1;
+    const NEVER_COMPRESSED: u16 = 0x20;
+    const ITEM: u16 = 1;
+    let never = binary_item(EMBEDDED | NEVER_COMPRESSED, ITEM);
+    let compressed = binary_item(EMBEDDED, ITEM);
+    let link = binary_item(LINK | NEVER_COMPRESSED, ITEM);
+    let list = |records: &[&[u8]]| Node::stream("DocInfo", &raw_deflate(&records.concat()));
+    let said: [(&str, Vec<Node>, bool); 6] = [
+        ("never compressed", vec![list(&[&never])], true),
+        ("both", vec![list(&[&never, &compressed])], false),
+        (
+            "both, the other way",
+            vec![list(&[&compressed, &never])],
+            false,
+        ),
+        ("a link", vec![list(&[&link])], false),
+        (
+            "a second list in a folder that says otherwise",
+            vec![
+                list(&[&never]),
+                Node::storage("Another", vec![list(&[&compressed])]),
+            ],
+            false,
+        ),
+        (
+            "a second list in a folder",
+            vec![
+                list(&[&compressed]),
+                Node::storage("Another", vec![list(&[&never])]),
+            ],
+            false,
+        ),
+    ];
+    let marked = text("what is at both ends", 120);
+    let mut across_the_last_copy = marked.clone();
+    across_the_last_copy.resize(BYTES_INFLATED_AT_ONCE - 60, 0);
+    across_the_last_copy.extend(&marked);
+    let stored = raw_deflate(&across_the_last_copy);
+    let does_not_inflate = [&[0x01u8][..], &noise("a picture", 7_000)].concat();
+    for (what, lists, names_nothing) in said {
+        let holding = |contents: &[u8]| {
+            let mut nodes = vec![header_stream(COMPRESSED)];
+            nodes.extend(lists.clone());
+            nodes.push(Node::storage(
+                "BinData",
+                vec![Node::stream("BIN0001.xyz", contents)],
+            ));
+            ole2_document(&nodes)
+        };
+        let found = scanned.natively(&holding(&stored));
+        for (object, form) in [(&across_the_last_copy, "inflated"), (&stored, "stored")] {
+            assert!(
+                found.contains(&hashes(&[object])[0]),
+                "{requirement}: {form}, listed as {what}"
+            );
+        }
+        assert_eq!(
+            scanned.findings(&holding(&does_not_inflate)).is_empty(),
+            names_nothing,
+            "{requirement}: listed as {what}"
         );
     }
 }
