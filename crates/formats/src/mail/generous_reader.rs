@@ -168,6 +168,7 @@ enum HeadersOf {
     APartThatIsAMessage,
 }
 
+#[derive(Clone)]
 struct Content {
     from: u64,
     first_text: Option<u64>,
@@ -483,9 +484,8 @@ impl<'o> GenerousReader<'o> {
                 .take_if(|delimiter| delimiter.ends == line.start)
         {
             if self.read_as == ReadAs::OneMessage && self.first_separator.is_some() {
-                self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
-                self.at = At::LeftUntilTheNextDelimiter;
-                return Ok(());
+                self.base64_ended_past_a_separator(&delimiter, context)?;
+                return self.within_what_is_open(line, context);
             }
             return self.part_behind(delimiter, line, context);
         }
@@ -512,6 +512,27 @@ impl<'o> GenerousReader<'o> {
             }
         }
         self.within_what_is_open(line, context)
+    }
+
+    fn base64_ended_past_a_separator(
+        &mut self,
+        delimiter: &UndeclaredDelimiter,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let read_on = match &self.at {
+            At::Content(part) if part.encodings.quoted_printable => {
+                let mut read_on = part.clone();
+                read_on.encodings.base64 = false;
+                Some(read_on)
+            }
+            _ => None,
+        };
+        if let At::Content(part) = &mut self.at {
+            part.encodings.quoted_printable = false;
+        }
+        self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
+        self.at = read_on.map_or(At::LeftUntilTheNextDelimiter, At::Content);
+        Ok(())
     }
 
     const fn goes_on_as_data_past_any_text(&self) -> bool {
@@ -992,6 +1013,12 @@ impl<'o> GenerousReader<'o> {
         ends: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
+        let ends_text_of_a_later_message = self.sections.is_of_an_earlier_message(delimiter)
+            && matches!(&self.at, At::Content(part)
+                if part.encodings.base64 || part.encodings.quoted_printable);
+        if ends_text_of_a_later_message {
+            self.reached(Limit::DamagedStructure, context);
+        }
         self.end_what_is_open(starts, starts.min(self.previous_ends), context)?;
         let closed = self.sections.reached(delimiter);
         self.name_the_sections_never_read(&closed, context);

@@ -628,6 +628,24 @@ fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Fo
             DetectedAndNamed,
         ),
         (
+            "an undeclared delimiter past a separator, in text stated in two encodings",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\
+Content-Transfer-Encoding: base64\n\nwords\n{another}\n--x\nContent-Type: text/plain\n\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            Detected,
+        ),
+        (
+            "a delimiter of an earlier message in a later one that is encoded",
+            format!(
+                "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=b\n\n--b\n\nwords\n\
+{another}Content-Transfer-Encoding: quoted-printable\n\nwords\n--b--\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            DetectedAndNamed,
+        ),
+        (
             "a separator behind a line of blanks in the headers of a section",
             format!(
                 "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=b\n \n{DATED}{HEAD}\n\
