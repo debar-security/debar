@@ -417,6 +417,11 @@ impl<'m> LogicalState<'m> {
             && set_bit(&mut self.armed, id.0, self.view.signature_count());
         if newly_armed {
             self.armed_in_order.push(id.0);
+            work.charge_candidates_within_the_budget(CandidateWork::Armed {
+                subsignatures: record.subsignature_count,
+                steps: LogicalGroup::expression_steps(&record),
+            })
+            .map_err(PatternScanError::Input)?;
             if !self.second_pass_wanted {
                 for other in 0..record.subsignature_count {
                     let other = u16::try_from(other).unwrap_or(u16::MAX);
@@ -601,8 +606,9 @@ impl<'m> LogicalState<'m> {
         context: &ObjectContext<'_>,
         object_length: u64,
         layout: LayoutState<'_>,
-        findings: &mut LogicalFindings,
-    ) -> Result<(), PatternScanError> {
+        work: &WorkMeter,
+    ) -> Result<LogicalFindings, PatternScanError> {
+        let mut findings = LogicalFindings::default();
         let mut candidates: Vec<u32> = self.armed_in_order.clone();
         candidates.extend(self.view.holding_with_no_matches().map(|id| id.0));
         candidates.sort_unstable();
@@ -616,6 +622,11 @@ impl<'m> LogicalState<'m> {
                 .view
                 .signature(id)
                 .map_err(|reason| self.malformed(reason))?;
+            if !self.is_armed(id) {
+                work.charge_candidates(CandidateWork::JudgedUnmatched {
+                    steps: LogicalGroup::expression_steps(&record),
+                });
+            }
             if !reported_under_the_settings(image, settings, &record)? {
                 continue;
             }
@@ -676,10 +687,10 @@ impl<'m> LogicalState<'m> {
             let strong = outcome.is_strong_detection();
             findings.events.push(outcome.into_event());
             if strong && !settings.every_match {
-                return Ok(());
+                return Ok(findings);
             }
         }
-        Ok(())
+        Ok(findings)
     }
 
     fn facts_of(&self, record: &LogicalSignatureRecord<'_>) -> Vec<SubsignatureFacts> {

@@ -26,7 +26,7 @@ use crate::pattern_scan::{PatternScanError, PatternSettings};
 use crate::searched_work::{SearchedWork, units_searching};
 use crate::text_present::{TextPresent, first_piece_of_one_of};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
-use crate::work_meter::{ExpressionWork, WorkMeter};
+use crate::work_meter::{CandidateWork, ExpressionWork, WorkMeter};
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
@@ -365,6 +365,10 @@ fn expression_to_search<'m>(
     let record = plug_ins
         .expression(index)
         .map_err(|reason| malformed(group, reason))?;
+    work.charge_expression_within_the_budget(ExpressionWork::TriggerSteps {
+        steps: PlugInSubsignatures::trigger_steps(&record),
+    })
+    .map_err(PatternScanError::Input)?;
     let holds = plug_ins
         .trigger_holds(&record, |index| {
             state.current_matches(record.signature, index).unwrap_or(0)
@@ -491,6 +495,8 @@ fn compare_bytes(
     windows: &Windows,
     work: &WorkMeter,
 ) -> Result<(), PatternScanError> {
+    work.charge_candidates_within_the_budget(CandidateWork::BytesCompared)
+        .map_err(PatternScanError::Input)?;
     let comparison = &record.comparison;
     if !state.has_pattern(record.signature, comparison.subsignature)? {
         return Ok(());
@@ -501,9 +507,12 @@ fn compare_bytes(
         let (start, end) = windows.span(window);
         let starts = state.recorded_starts(record.signature, comparison.subsignature)?;
         let end_position = u64::try_from(end).unwrap_or(u64::MAX);
-        let Some(last) = starts.iter().rev().find(|found| **found < end_position) else {
+        let before_the_end = starts.partition_point(|found| *found < end_position);
+        let Some(last) = before_the_end.checked_sub(1).and_then(|at| starts.get(at)) else {
             continue;
         };
+        work.charge_candidates_within_the_budget(CandidateWork::BytesCompared)
+            .map_err(PatternScanError::Input)?;
         let Some(position) = i64::try_from(*last)
             .ok()
             .and_then(|last| last.checked_add(comparison.displacement))

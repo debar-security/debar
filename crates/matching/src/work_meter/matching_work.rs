@@ -9,6 +9,10 @@ const INSTRUCTIONS_FOR_A_SIGNATURE_PLACED: u64 = 60;
 const INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE: u64 = 350;
 const INSTRUCTIONS_FOR_A_CANDIDATE_VERIFIED: u64 = 550;
 const INSTRUCTIONS_FOR_A_MATCH_COUNTED: u64 = 1_000;
+const INSTRUCTIONS_FOR_A_SUBSIGNATURE_ARMED: u64 = 50;
+const INSTRUCTIONS_FOR_A_STEP_OF_A_CONDITION: u64 = 120;
+const INSTRUCTIONS_FOR_A_SIGNATURE_JUDGED_UNMATCHED: u64 = 900;
+const INSTRUCTIONS_FOR_A_BYTE_COMPARISON: u64 = 800;
 const INSTRUCTIONS_FOR_A_PART_CHAINED: u64 = 900;
 const INSTRUCTIONS_FOR_A_PART_END_WEIGHED: u64 = 60;
 const INSTRUCTIONS_FOR_A_CANDIDATE_KEPT_WAITING: u64 = 3_000;
@@ -63,6 +67,9 @@ pub(crate) enum CandidateWork {
     Found { candidates: u64 },
     TypeFound,
     Counted,
+    Armed { subsignatures: u32, steps: u32 },
+    JudgedUnmatched { steps: u32 },
+    BytesCompared,
     Examined(Examined),
     Verified { examined: Examined, kept: Kept },
 }
@@ -109,6 +116,22 @@ impl CandidateWork {
             ),
             Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
             Self::Counted => parts_for_instructions(INSTRUCTIONS_FOR_A_MATCH_COUNTED),
+            Self::Armed {
+                subsignatures,
+                steps,
+            } => parts_for_instructions(
+                u64::from(subsignatures)
+                    .saturating_mul(INSTRUCTIONS_FOR_A_SUBSIGNATURE_ARMED)
+                    .saturating_add(
+                        u64::from(steps).saturating_mul(INSTRUCTIONS_FOR_A_STEP_OF_A_CONDITION),
+                    ),
+            ),
+            Self::JudgedUnmatched { steps } => parts_for_instructions(
+                u64::from(steps)
+                    .saturating_mul(INSTRUCTIONS_FOR_A_STEP_OF_A_CONDITION)
+                    .saturating_add(INSTRUCTIONS_FOR_A_SIGNATURE_JUDGED_UNMATCHED),
+            ),
+            Self::BytesCompared => parts_for_instructions(INSTRUCTIONS_FOR_A_BYTE_COMPARISON),
             Self::Examined(examined) => parts_for_instructions(examined.instructions()),
             Self::Verified { examined, kept } => {
                 parts_for_instructions(examined.instructions().saturating_add(kept.instructions()))
@@ -139,6 +162,9 @@ impl EntryWork {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ExpressionWork {
     TriggerWeighed,
+    TriggerSteps {
+        steps: u32,
+    },
     Considered {
         alternatives: usize,
     },
@@ -205,6 +231,9 @@ impl ExpressionWork {
     pub(crate) fn parts(self) -> u64 {
         parts_for_instructions(match self {
             Self::TriggerWeighed => INSTRUCTIONS_FOR_A_TRIGGER_WEIGHED,
+            Self::TriggerSteps { steps } => {
+                u64::from(steps).saturating_mul(INSTRUCTIONS_FOR_A_STEP_OF_A_CONDITION)
+            }
             Self::Considered { alternatives } => as_count(alternatives)
                 .saturating_mul(INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR)
                 .saturating_add(INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED),

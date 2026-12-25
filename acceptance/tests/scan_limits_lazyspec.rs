@@ -2965,7 +2965,7 @@ mod expression_search_cost {
         repeated: &'static str,
     }
 
-    const SIGNATURES_THAT_SEARCH_NOTHING: [Signature; 4] = [
+    const SIGNATURES_THAT_SEARCH_NOTHING: [Signature; 6] = [
         Signature {
             described: "an expression waiting for more matches than the file holds",
             written: |number| format!("0&1;4d41524b;0>5/needle{number}[a-z]+x/"),
@@ -2985,6 +2985,26 @@ mod expression_search_cost {
             described: "text counted at every match",
             written: |number| format!("0>{};4d41524b", 50_000 + number),
             repeated: "MARK ",
+        },
+        Signature {
+            described: "an expression waiting for many texts the file lacks",
+            written: |number| {
+                let texts = (0..62).fold(String::new(), |texts, text| {
+                    texts + &format!(";ffee{number:04x}{text:02x}cc")
+                });
+                let any = (1..63).map(|text| text.to_string()).collect::<Vec<_>>();
+                format!(
+                    "(0|({}))&63;4d41524b{texts};0&({})/needle{number}[a-z]+x/",
+                    any.join("&"),
+                    any.join("|")
+                )
+            },
+            repeated: "some words ",
+        },
+        Signature {
+            described: "bytes compared behind text the file holds",
+            written: |number| format!("0&1;4d41524b;0(>>{number}#ib2#>70000)"),
+            repeated: "some words ",
         },
     ];
 
