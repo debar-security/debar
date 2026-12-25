@@ -6,6 +6,7 @@ use debar_image::CivilTime;
 use debar_platform::network;
 use debar_platform::walk;
 use debar_scan::DeepestLevel;
+use debar_updater::publishers_databases;
 
 use crate::following::Taken;
 use crate::settings_table::SettingId;
@@ -690,11 +691,13 @@ impl Kind {
             Self::Follows { taken, .. } => format!("{}, or {AUTO}", taken.kind().expected()),
 
             Self::Versions => format!(
-                "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
+                "database:version pairs separated by commas, such as daily:28200,main:63, for the publisher's databases ({}), or {NONE}",
+                the_publishers_databases()
             ),
-            Self::DatabaseNames => {
-                format!("database names separated by commas, such as bytecode,main, or {NONE}")
-            }
+            Self::DatabaseNames => format!(
+                "names of the publisher's databases ({}) separated by commas, or {NONE} alone",
+                the_publishers_databases()
+            ),
             Self::Moment => format!(
                 "{SCAN_TIME}, {DATABASES}, a moment in RFC 3339, or a whole number of seconds since 1970-01-01T00:00:00Z"
             ),
@@ -1001,7 +1004,7 @@ fn versions(text: &str) -> Option<Vec<(String, u32)>> {
             let (name, version) = pair.split_once(':')?;
             let version_is_digits =
                 !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
-            (is_a_plain_name(name) && version_is_digits)
+            (is_a_publishers_database(name) && version_is_digits)
                 .then(|| {
                     version
                         .parse()
@@ -1018,15 +1021,16 @@ fn database_names(text: &str) -> Option<Vec<String>> {
         return Some(Vec::new());
     }
     text.split(',')
-        .map(|name| is_a_plain_name(name).then(|| name.to_owned()))
+        .map(|name| is_a_publishers_database(name).then(|| name.to_owned()))
         .collect()
 }
 
-fn is_a_plain_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+fn is_a_publishers_database(name: &str) -> bool {
+    publishers_databases().any(|database| database == name)
+}
+
+fn the_publishers_databases() -> String {
+    publishers_databases().collect::<Vec<_>>().join(", ")
 }
 
 #[cfg(test)]
@@ -1063,8 +1067,31 @@ mod tests {
             );
             assert_eq!(kind.written(value).bare(), text);
         }
-        for refused in ["", "main,", "main, daily", "main.cvd", "main:63"] {
+        for refused in [
+            "",
+            "main,",
+            "main, daily",
+            "main.cvd",
+            "main:63",
+            "Main",
+            "none,main",
+            "main,none",
+            "dayly",
+            "my-own",
+            "my_own",
+        ] {
             assert!(kind.parse(refused).is_err(), "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_minimum_version_is_taken_only_for_a_database_of_the_publisher_s() {
+        assert_eq!(
+            Kind::Versions.parse("daily:28200,main:63").unwrap(),
+            Value::Versions(vec![("daily".to_owned(), 28_200), ("main".to_owned(), 63)])
+        );
+        for refused in ["dayly:1", "Daily:1", "my-own:1", "my_own:1", "none,main:63"] {
+            assert!(Kind::Versions.parse(refused).is_err(), "{refused:?}");
         }
     }
 

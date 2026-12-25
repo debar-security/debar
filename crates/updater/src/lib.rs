@@ -26,7 +26,9 @@ use debar_platform::filesystem::{
     real_path_of, refuse_unless_only_this_user_may_write, sync_folder,
 };
 
-pub use debar_clamav_update_rules::{DatabaseValidityMoment, ExpiredCertificates};
+pub use debar_clamav_update_rules::{
+    DatabaseValidityMoment, ExpiredCertificates, mirrored_databases as publishers_databases,
+};
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
 pub use database_set::{DatabaseRecord, SignedTime};

@@ -42,6 +42,7 @@ How each setting is named and set, and what `debar settings` shows.
 
 - On the command line, in the settings file or in a `DEBAR_<SCOPE>__<SETTING>` variable, the refusal names the setting and where it was given, and `debar settings` exits 4 printing no settings.
 - A table in the settings file that is not a scope is refused the same way, even an empty one.
+- A name in `update.optional-databases` or `update.minimum-versions` that is not one of the publisher's databases as the format writes it, whatever its letters' case, is refused the same way, and so is `none` beside another name.
 
 ## A Value Too Large For Its Setting Is Refused With The Largest It Takes
 

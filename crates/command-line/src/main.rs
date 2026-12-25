@@ -57,8 +57,9 @@ const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unacc
                     [--SCOPE.SETTING=VALUE]...\n\
   Takes the whole databases their publisher signed from FOLDER, which the publisher's mirroring\n\
   tool fills, or without --from from the mirrors update.mirrors names, which serve that tool's\n\
-  output over HTTP or HTTPS, verifies each before it is parsed, refuses one below its floor or a set older than\n\
-  update.max-age, compiles them in a separate process bounded by update.compile-memory and\n\
+  output over HTTP or HTTPS, verifies each before it is parsed, refuses one below its floor, a set older than\n\
+  update.max-age, or a set without one of the publisher's databases that update.optional-databases\n\
+  does not name, compiles them in a separate process bounded by update.compile-memory and\n\
   update.compile-time and confined to its folders, checks the new image as a scanner opens it,\n\
   and publishes it at image.path by one rename, as a new generation in update.directory. It\n\
   refuses to publish over an image at image.path that no generation in update.directory accounts\n\

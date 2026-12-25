@@ -95,9 +95,17 @@ To do without a database on purpose, leave it out of the folder or mirror and na
 optional-databases = "bytecode"
 ```
 
-Several names are separated by commas. A database named there is still taken from a source that offers it, and one the generation in use holds is kept; to be rid of that one, start from an empty `update.directory`.
+Several names are separated by commas. Any other name than those three, written so, refuses the settings, as does `none` beside a name. A database named there is still taken from a source that offers it, and one the generation in use holds is kept, whether the source is a folder or a mirror. A held database that is not named may be absent from a folder, but a mirror that does not serve it is refused.
 
-`debar update` always takes at least one of the publisher's databases. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
+**Doing without `daily` needs `update.max-age` too.** The publisher signs `daily` every day or so and leaves `main` and `bytecode` as they are for months, so without `daily` every signed time in the set is older than the 3 days `update.max-age` allows, and the update is refused as too old. Set it to an age you accept, or to `unbounded`.
+
+**To be rid of a database the generation in use holds,** name it, take it out of the source, and start from an empty `update.directory`:
+
+1. Empty `update.directory`, but for the `proxy-credentials` file if you have one there, or name a new folder. Without its generations Debar no longer accounts for the image at `image.path`, so the next `debar update` refuses to publish over it.
+2. Run `debar update --replace-unaccounted-image` once. It publishes the smaller image over that one. The versions held before are gone with the old folder, so only this release's own floors and `update.minimum-versions` keep the source from offering an older database this once.
+3. Restart every running scanner. One that holds the larger image refuses the smaller one, naming the missing database, and goes on scanning with the image it has until it is restarted.
+
+`debar update` always takes at least one of the publisher's databases. A file the publisher signed does not count as one of them when it lies in `update.own-databases`: put it in the folder or on the mirror the update takes from. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
 
 ## A folder with no signature
 

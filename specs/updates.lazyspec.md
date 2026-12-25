@@ -67,6 +67,8 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
 - A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
 - With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from a source that offers it.
+- A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike. A mirror answering anything for it but that it is not found fails as for any other database.
+- A held database the setting does not name, not found on a mirror, refuses that mirror, naming the file and the setting.
 
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
 
@@ -202,7 +204,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## A Mirror Whose Files Are Refused Is Passed Over, With A Warning Naming It
 
-- A mirror is passed over for the next, without another attempt, when a database it serves fails verification, offers a version older than the current generation's, or is not found though the current generation holds it.
+- A mirror is passed over for the next, without another attempt, when a database it serves fails verification, offers a version older than the current generation's, or is not found though the current generation holds it and `update.optional-databases` does not name it.
 - The next mirror's databases alone are verified and published, and the update exits 2, warning with each passed-over mirror's address and what was refused.
 - When every mirror fails, the update exits 1, naming each mirror's failure, and `image.path` is left as it was.
 

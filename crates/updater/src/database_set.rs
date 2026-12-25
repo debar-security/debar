@@ -122,15 +122,18 @@ impl DatabaseSet {
             return Err(UpdateError::NoDatabases);
         }
         let set = Self { kept, taken };
-        set.refuse_without_a_required_database(&settings.optional_databases)?;
+        set.refuse_without_a_required_database(settings)?;
         Ok(set)
     }
 
-    fn refuse_without_a_required_database(&self, optional: &[String]) -> Result<(), UpdateError> {
+    fn refuse_without_a_required_database(
+        &self,
+        settings: &UpdateSettings,
+    ) -> Result<(), UpdateError> {
         let records = self.records();
         let missing: Vec<&'static str> = mirrored_databases()
             .filter(|database| !records.iter().any(|record| record.name == *database))
-            .filter(|database| !optional.iter().any(|name| name == database))
+            .filter(|database| !may_be_absent(database, settings))
             .collect();
         if missing.is_empty() {
             Ok(())
@@ -161,6 +164,13 @@ impl DatabaseSet {
         records.sort_by(|left, right| left.name.cmp(&right.name));
         records
     }
+}
+
+pub(crate) fn may_be_absent(database: &str, settings: &UpdateSettings) -> bool {
+    settings
+        .optional_databases
+        .iter()
+        .any(|name| name == database)
 }
 
 fn refuse_unless_the_format_lists(record: &DatabaseRecord) -> Result<(), UpdateError> {
@@ -304,6 +314,35 @@ mod tests {
             refused,
             Err(UpdateError::NotAListedDatabase { database }) if database == "safebrowsing"
         ));
+    }
+
+    #[test]
+    fn a_set_lacking_any_one_database_is_refused_unless_its_very_name_is_optional() {
+        for missing in ["bytecode", "daily", "main"] {
+            let set_with = |optional: &str| {
+                DatabaseSet::from_current_and_taken(
+                    None,
+                    ["bytecode", "daily", "main"]
+                        .into_iter()
+                        .filter(|name| *name != missing)
+                        .map(|name| offered(name, 99_999))
+                        .collect(),
+                    &MinimumVersions::from_settings(&[]),
+                    &UpdateSettings {
+                        optional_databases: vec![optional.to_owned()],
+                        ..settings()
+                    },
+                )
+            };
+            assert!(set_with(missing).is_ok(), "{missing}");
+            assert!(
+                matches!(
+                    set_with(&missing.to_uppercase()),
+                    Err(UpdateError::MissingDatabases { missing: named }) if named == [missing]
+                ),
+                "{missing}"
+            );
+        }
     }
 
     #[test]

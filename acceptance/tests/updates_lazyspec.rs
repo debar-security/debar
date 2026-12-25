@@ -803,6 +803,73 @@ fn an_update_refuses_a_set_without_one_of_the_publisher_s_databases_unless_the_s
             && text(&every_database_held.stdout).contains("main 63"),
         "{REQUIREMENT}: a database the current generation holds is not missing: {every_database_held:?}"
     );
+
+    a_folder_lacking_one_database_alone_is_refused(REQUIREMENT);
+    a_mirror_lacking_a_held_database_is_judged_by_the_setting(REQUIREMENT);
+}
+
+fn a_folder_lacking_one_database_alone_is_refused(requirement: &str) {
+    for missing in ["bytecode", "daily", "main"] {
+        let others: Vec<&str> = EVERY_PINNED_FILE
+            .into_iter()
+            .filter(|file| !file.starts_with(missing))
+            .collect();
+        let mut deployment = Deployment::new(&format!("lacking-{missing}"), &others);
+        deployment.given_part_of_the_set = false;
+        let output = deployment.update(&[]);
+        assert_refused_and_unchanged(&deployment, &output, None, requirement);
+        assert!(
+            text(&output.stderr).contains(&format!("without {missing}, ")),
+            "{requirement}: {output:?}"
+        );
+    }
+}
+
+fn a_mirror_lacking_a_held_database_is_judged_by_the_setting(requirement: &str) {
+    let (mut deployment, held) = deployment_holding_main("held-and-not-served");
+    deployment.given_part_of_the_set = false;
+    let bytecode = || {
+        SMALLEST_SIGNED_SET
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect::<Vec<_>>()
+    };
+    let without_main = mirror_serving(bytecode());
+
+    let not_named = deployment.update_from_mirrors(
+        &[&without_main.address],
+        &["--update.optional-databases=daily"],
+    );
+    assert_refused_and_unchanged(&deployment, &not_named, held, requirement);
+    let said = text(&not_named.stderr);
+    assert!(
+        said.contains("main.cvd was not found") && said.contains("update.optional-databases"),
+        "{requirement}: {not_named:?}"
+    );
+
+    let mut failing = bytecode();
+    failing.push(("main.cvd", Served::Forbidden));
+    let failing = mirror_serving(failing);
+    let failed = deployment.update_from_mirrors(
+        &[&failing.address],
+        &[EVERY_DATABASE_IS_OPTIONAL, "--update.attempts=1"],
+    );
+    assert_refused_and_unchanged(&deployment, &failed, held, requirement);
+    assert!(
+        text(&failed.stderr).contains("main.cvd refuses Debar (status 403)"),
+        "{requirement}: {failed:?}"
+    );
+
+    let named =
+        deployment.update_from_mirrors(&[&without_main.address], &[EVERY_DATABASE_IS_OPTIONAL]);
+    let published = text(&named.stdout);
+    assert!(
+        named.status.success()
+            && published.contains("published generation")
+            && published.contains("bytecode 339")
+            && published.contains("main 63"),
+        "{requirement}: a held database the setting names is kept: {named:?}"
+    );
 }
 
 #[test]
@@ -2666,7 +2733,9 @@ fn a_mirror_s_database_below_its_floor_is_refused_and_the_current_generation_sta
 fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
     const REQUIREMENT: &str =
         "A Mirror Whose Files Are Refused Is Passed Over, With A Warning Naming It";
-    let (deployment, published) = deployment_holding_main("mirror-passed-over");
+    const DOING_WITHOUT_BYTECODE: &str = "--update.optional-databases=bytecode";
+    let (mut deployment, published) = deployment_holding_main("mirror-passed-over");
+    deployment.given_part_of_the_set = false;
     let mut tampered_daily = pinned("daily.cvd");
     let last = tampered_daily.len() - 1;
     tampered_daily[last] ^= 1;
@@ -2699,7 +2768,7 @@ fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
         .map(|mirror| mirror.address.as_str())
         .collect();
 
-    let output = deployment.update_from_mirrors(&addresses, &[]);
+    let output = deployment.update_from_mirrors(&addresses, &[DOING_WITHOUT_BYTECODE]);
     assert_refused_and_unchanged(&deployment, &output, published, REQUIREMENT);
     for address in &addresses {
         assert!(
@@ -2718,7 +2787,7 @@ fn a_mirror_whose_files_are_refused_is_passed_over_with_a_warning_naming_it() {
     ]);
     let mut in_order = addresses.clone();
     in_order.push(&good.address);
-    let output = deployment.update_from_mirrors(&in_order, &[]);
+    let output = deployment.update_from_mirrors(&in_order, &[DOING_WITHOUT_BYTECODE]);
     assert_eq!(
         output.status.code(),
         Some(FINISHED_WITH_WARNINGS),
