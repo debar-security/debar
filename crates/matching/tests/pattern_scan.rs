@@ -11,9 +11,10 @@
 use std::collections::BTreeSet;
 
 use debar_image::{
-    ByteSet, Category, ContextTest, Image, ImageBuilder, Indicator, KindDescription, MaskedByte,
-    ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, ReportWindows, SignatureGroup, TypeFinding, TypingRules,
+    ByteBeside, ByteSet, Category, ContextTest, Image, ImageBuilder, Indicator, KindDescription,
+    MaskedByte, ObjectKind, OwnBytes, PartMemory, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, ReportWindows, Side, SignatureGroup, TypeFinding,
+    TypingRules,
 };
 use debar_matching::{
     GroupSelection, MatchingBounds, ObjectContext, ObjectSource, PatternRequest, PatternScan,
@@ -135,11 +136,31 @@ fn random_pattern(random: &mut Random) -> Pattern {
             random,
         ))));
     }
+    if random.chance(10) {
+        elements.insert(0, random_byte_beside(random));
+    }
+    if random.chance(10) {
+        elements.push(random_byte_beside(random));
+    }
     Pattern {
         before: random_context(random),
         elements,
         after: random_context(random),
     }
+}
+
+fn random_byte_beside(random: &mut Random) -> PatternElement {
+    let nearest = random.below(3) as u32;
+    PatternElement::ByteBeside(ByteBeside {
+        side: if random.chance(50) {
+            Side::Before
+        } else {
+            Side::After
+        },
+        byte: random_masked(random),
+        nearest,
+        farthest: nearest + random.below(4) as u32,
+    })
 }
 
 fn random_placement(random: &mut Random) -> Placement {
@@ -305,6 +326,19 @@ fn matches_from(
                     .iter()
                     .any(|run| run.len() == width && run_matches(run, object, position))
                 && next(position + width)
+        }
+        PatternElement::ByteBeside(beside) => {
+            (beside.nearest as usize..=beside.farthest as usize)
+                .filter_map(|between| match beside.side {
+                    Side::Before => position.checked_sub(between + 1),
+                    Side::After => Some(position + between),
+                })
+                .any(|at| {
+                    object
+                        .get(at)
+                        .is_some_and(|byte| beside.byte.accepts(*byte))
+                })
+                && next(position)
         }
     }
 }

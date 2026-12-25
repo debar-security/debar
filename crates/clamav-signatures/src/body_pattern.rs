@@ -1,7 +1,7 @@
 use std::fmt;
 
 use crate::numbers::{scanned_number, scanned_range, scanned_wide_number, whole_number};
-use debar_image::{ByteSet, ContextTest, MaskedByte, Pattern, PatternElement};
+use debar_image::{ByteBeside, ByteSet, ContextTest, MaskedByte, Pattern, PatternElement, Side};
 
 const BEFORE_A_WORD: &[u8] = b" -./_<@";
 const AFTER_A_WORD: &[u8] = b"\n\r \"'-/=>_";
@@ -232,7 +232,7 @@ fn read_body_at_least(
         if let Some(gap) = part.gap_before {
             elements.push(gap);
         }
-        elements.extend(part_elements(part.tokens)?);
+        elements.extend(part_elements(&part.tokens)?);
     }
     Ok(ReadBody::Pattern {
         pattern: Pattern {
@@ -478,32 +478,65 @@ fn validate_part(tokens: &[Token]) -> Result<(), MalformedBody> {
     Ok(())
 }
 
-fn part_elements(tokens: Vec<Token>) -> Result<Vec<PatternElement>, MalformedBody> {
-    let mut elements = Vec::with_capacity(tokens.len());
-    let mut previous_was_any_byte = false;
-    for token in tokens {
-        let element = match token {
-            Token::Byte(byte) => {
-                previous_was_any_byte = byte.mask == 0;
-                elements.push(PatternElement::Byte(byte));
-                continue;
-            }
-            Token::LoneByteDistance { .. } if previous_was_any_byte => continue,
-            Token::LoneByteDistance {
-                minimum, maximum, ..
-            } => PatternElement::Gap {
-                minimum,
-                maximum: Some(maximum),
-            },
-            Token::Choice(alternatives) => PatternElement::Choice(alternatives),
-            Token::NoneOf { width, excluded } => PatternElement::NoneOf { width, excluded },
-            Token::Class { name, negated } => middle_class(name, negated),
-            Token::Gap { .. } | Token::Star => return Err(MalformedBody::EmptyPart),
-        };
-        previous_was_any_byte = false;
-        elements.push(element);
+fn part_elements(tokens: &[Token]) -> Result<Vec<PatternElement>, MalformedBody> {
+    let (byte_before, tokens) = match tokens {
+        [
+            Token::Byte(byte),
+            distance @ Token::LoneByteDistance { .. },
+            matched @ ..,
+        ] => (byte_beside(Side::Before, *byte, distance), matched),
+        _ => (None, tokens),
+    };
+    let (byte_after, tokens) = match tokens {
+        [
+            matched @ ..,
+            distance @ Token::LoneByteDistance { .. },
+            Token::Byte(byte),
+        ] => (byte_beside(Side::After, *byte, distance), matched),
+        _ => (None, tokens),
+    };
+    let matched = tokens
+        .iter()
+        .map(matched_element)
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(byte_before
+        .into_iter()
+        .chain(matched)
+        .chain(byte_after)
+        .collect())
+}
+
+fn byte_beside(side: Side, byte: MaskedByte, distance: &Token) -> Option<PatternElement> {
+    match distance {
+        Token::LoneByteDistance {
+            minimum, maximum, ..
+        } if byte.mask != 0 => Some(PatternElement::ByteBeside(ByteBeside {
+            side,
+            byte,
+            nearest: *minimum,
+            farthest: *maximum,
+        })),
+        _ => None,
     }
-    Ok(elements)
+}
+
+fn matched_element(token: &Token) -> Result<PatternElement, MalformedBody> {
+    Ok(match token {
+        Token::Byte(byte) => PatternElement::Byte(*byte),
+        Token::LoneByteDistance {
+            minimum, maximum, ..
+        } => PatternElement::Gap {
+            minimum: *minimum,
+            maximum: Some(*maximum),
+        },
+        Token::Choice(alternatives) => PatternElement::Choice(alternatives.clone()),
+        Token::NoneOf { width, excluded } => PatternElement::NoneOf {
+            width: *width,
+            excluded: excluded.clone(),
+        },
+        Token::Class { name, negated } => middle_class(*name, *negated),
+        Token::Gap { .. } | Token::Star => return Err(MalformedBody::EmptyPart),
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

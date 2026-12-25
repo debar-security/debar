@@ -81,13 +81,13 @@ pub use logical_group::{
 };
 pub use matching_counts::MatchingCounts;
 pub use model::{
-    ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
+    ByteBeside, ByteComparison, ByteEncoding, ByteOrder, ByteSet, Category, ContainerSignature,
     ContentSubsignature, ContextTest, CountComparison, CountTest, DatabaseRecord, Digest,
     DigestAlgorithm, ExecutableAnchor, Expression, ExpressionAnchoring, ExpressionForm,
     ExpressionMatches, HashPurpose, HashSignature, HashedSize, IconGroup, IconGroupNames,
     InclusiveRange, Indicator, KindCondition, LogicalConditions, LogicalOutcome, LogicalSignature,
     MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    Provenance, RegularExpressionSubsignature, ReportWindows, SignatureGroup, SignatureName,
+    Provenance, RegularExpressionSubsignature, ReportWindows, Side, SignatureGroup, SignatureName,
     SignatureProgramId, SizeCondition, Subsignature, TypeFinding, UnwantedCategory,
     ValueComparison, WithItsOptionsSwitchedOff,
 };

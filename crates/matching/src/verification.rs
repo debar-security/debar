@@ -4,8 +4,8 @@ use std::ops::{ControlFlow, Range};
 use debar_platform::input::InputError;
 
 use debar_image::{
-    AnchorBytes, AnchorCase, ContextView, MaskedRun, ProgramHeader, ProgramMalformed, ProgramView,
-    StepView, set_in_sequence_contains,
+    AnchorBytes, AnchorCase, ByteBeside, ContextView, MaskedRun, ProgramHeader, ProgramMalformed,
+    ProgramView, Side, StepView, set_in_sequence_contains,
 };
 
 use crate::work_meter::{CandidateWork, WorkMeter};
@@ -797,13 +797,47 @@ fn apply_step(
             }
             Ok(next)
         }
+        StepView::ByteBeside(beside) => {
+            let mut held = PositionSet::default();
+            for position in positions.positions() {
+                let Some(stands_beside) = holds_beside(beside, bytes, position) else {
+                    break;
+                };
+                if stands_beside {
+                    held.add_position(position);
+                }
+            }
+            Ok(held)
+        }
     }
 }
 
-#[derive(Clone, Copy)]
-enum Side {
-    Before,
-    After,
+fn holds_beside(beside: ByteBeside, bytes: &RetainedBytes<'_>, position: u64) -> Option<bool> {
+    let nearest = u64::from(beside.nearest);
+    let after_the_farthest = u64::from(beside.farthest).saturating_add(1);
+    let searched = match beside.side {
+        Side::Before => {
+            position.saturating_sub(after_the_farthest)..position.saturating_sub(nearest)
+        }
+        Side::After => {
+            position.saturating_add(nearest)
+                ..position
+                    .saturating_add(after_the_farthest)
+                    .min(bytes.object_length)
+        }
+    };
+    let length = usize::try_from(searched.end.saturating_sub(searched.start)).ok()?;
+    if !bytes
+        .examined
+        .compared(length.saturating_add(BYTES_A_COMPARISON_STARTS_FOR))
+    {
+        return None;
+    }
+    Some(
+        bytes
+            .slice(searched.start, length)
+            .is_some_and(|window| window.iter().any(|byte| beside.byte.accepts(*byte))),
+    )
 }
 
 fn context_holds(

@@ -206,6 +206,21 @@ pub enum PatternElement {
         width: u32,
         excluded: Vec<Vec<MaskedByte>>,
     },
+    ByteBeside(ByteBeside),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Before,
+    After,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ByteBeside {
+    pub side: Side,
+    pub byte: MaskedByte,
+    pub nearest: u32,
+    pub farthest: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
