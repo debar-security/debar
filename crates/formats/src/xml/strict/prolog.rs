@@ -1,7 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::xml::characters::{Broken, Encoding};
-use crate::xml::declaration::{DECLARATION_READ, DeclaredCharacters, declaration_in};
+use crate::xml::declaration::{DECLARATION_READ, Declared, DeclaredCharacters, declaration_in};
 use crate::xml::names::pass_a_name;
 use crate::xml::strict::{Entities, Event, Place, StrictReader, UNITS_FOR_A_STOP};
 
@@ -10,7 +10,8 @@ const UNITS_FOR_A_PART_OF_THE_SUBSET: u64 = 8;
 
 impl StrictReader<'_> {
     pub(super) fn pass_the_declaration(&mut self) -> Result<bool, InputError> {
-        let Some(declaration) = declaration_in(self.bytes.at_least(DECLARATION_READ)?) else {
+        let declared = declaration_in(self.bytes.at_least(DECLARATION_READ)?);
+        let Declared::Understood(declaration) = declared else {
             return Ok(false);
         };
         let (encoding, known_to_the_reference) = match declaration.characters {

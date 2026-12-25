@@ -321,7 +321,7 @@ pub fn characters_named(encoding: &[u8]) -> DeclaredCharacters {
             characters: family.characters,
             known_to_the_reference: family.known_to_the_reference && year.is_none(),
         }
-    } else if let Some(encoding) = OneByte::named(name) {
+    } else if let Some(encoding) = OneByte::named(name_the_library_knows(name)) {
         DeclaredCharacters::ToTranscode {
             characters: CharactersToTranscode::OneByte(encoding),
             known_to_the_reference: year.is_none(),
@@ -329,4 +329,16 @@ pub fn characters_named(encoding: &[u8]) -> DeclaredCharacters {
     } else {
         DeclaredCharacters::Unknown
     }
+}
+
+const NAMES_THE_REFERENCE_MAPS_ITSELF: [(&[u8], &[u8]); 2] = [
+    (b"iso-latin-1", b"iso-8859-1"),
+    (b"iso-latin-2", b"iso-8859-2"),
+];
+
+fn name_the_library_knows(name: &[u8]) -> &[u8] {
+    NAMES_THE_REFERENCE_MAPS_ITSELF
+        .iter()
+        .find(|(said, _)| name.eq_ignore_ascii_case(said))
+        .map_or(name, |(_, known)| *known)
 }

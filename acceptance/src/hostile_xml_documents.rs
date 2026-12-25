@@ -543,6 +543,51 @@ fn changed_after_the_name(encoding: &str, words: &str, bytes: usize) -> Vec<u8> 
     before.bytes().chain(name.bytes()).chain(after).collect()
 }
 
+fn in_encodings_that_join_letters(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
+    vec![
+        (
+            Language::Word,
+            "a text in TCVN of letters with their marks",
+            declared_with("TCVN", b"a\xb3", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1255 of letters without points",
+            declared_with("windows-1255", b"\xe0", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1255 of letters with their points",
+            declared_with("windows-1255", b"\xe0\xc7", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1255 of letters with two points",
+            declared_with("windows-1255", b"\xf9\xcc\xd1", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1258 of letters without tones",
+            declared_with("windows-1258", b"A", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1258 of tones without letters",
+            declared_with("windows-1258", b"\xcc", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in TCVN of tones without letters",
+            declared_with("TCVN", b"\xb3", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1255 of bytes that mean nothing",
+            declared_with("windows-1255", b"\xd9", bytes),
+        ),
+    ]
+}
+
 fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
     let words = |text: &str| Language::Word.document(&format!("<t>{}</t>", repeated(text, bytes)));
     vec![
@@ -598,16 +643,6 @@ fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
         ),
         (
             Language::Word,
-            "a text in TCVN of letters with their marks",
-            declared_with("TCVN", b"a\xb3", bytes),
-        ),
-        (
-            Language::Word,
-            "a text in windows-1255 of bytes that mean nothing",
-            declared_with("windows-1255", b"\xd9", bytes),
-        ),
-        (
-            Language::Word,
             "a text in EUC-KR",
             declared_with("EUC-KR", b"\xb0\xa1", bytes),
         ),
@@ -651,5 +686,6 @@ pub fn hostile_documents(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)>
         )
     }))
     .chain(in_other_encodings(bytes))
+    .chain(in_encodings_that_join_letters(bytes))
     .collect()
 }

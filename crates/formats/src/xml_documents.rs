@@ -23,7 +23,7 @@ use crate::module::{
 use crate::object::Object;
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
-use crate::xml::transcoded::{TranscodedDocument, in_utf_8};
+use crate::xml::transcoded::{InUtf8, TranscodedDocument, in_utf_8};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
@@ -224,7 +224,7 @@ impl<'o> EmbeddedContent<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let Some(TranscodedDocument {
+        let InUtf8::Transcoded(TranscodedDocument {
             document,
             transcoded,
         }) = in_utf_8(&self.object, context)?
