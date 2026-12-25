@@ -54,6 +54,23 @@ struct Tables<'t, 'o> {
     read: Option<TableRead>,
 }
 
+struct MiniStream {
+    first_sector: u32,
+    sectors: u64,
+}
+
+impl MiniStream {
+    const NONE: Self = Self {
+        first_sector: END_OF_CHAIN,
+        sectors: 0,
+    };
+}
+
+struct WhatLeadsToEach<'s> {
+    led_to: &'s mut SectorSet,
+    streams_start: &'s mut SectorSet,
+}
+
 struct TableRead {
     sector: u32,
     bytes: Vec<u8>,
@@ -122,7 +139,8 @@ impl Tables<'_, '_> {
             return Ok(Some(()));
         }
         let sectors = self.sectors_with_an_entry();
-        let (Some(mut structure), Some(mut led_to), Some(mut judged)) = (
+        let (Some(mut structure), Some(mut led_to), Some(mut streams_start), Some(mut judged)) = (
+            SectorSet::of(sectors, self.memory),
             SectorSet::of(sectors, self.memory),
             SectorSet::of(sectors, self.memory),
             SectorSet::of(sectors, self.memory),
@@ -131,25 +149,46 @@ impl Tables<'_, '_> {
         };
         let directory = as_stored(self.geometry.first_directory_sector.0);
         let mini_fat = as_stored(self.geometry.first_mini_fat_sector.0);
-        let mini_stream = self.start_of_the_mini_stream(directory)?;
+        let mini_stream = self.mini_stream_named_in(directory)?;
         let mut a_sector_is_met_again = false;
-        for start in [directory, mini_fat, mini_stream] {
+        let mut past_the_mini_streams_size = END_OF_CHAIN;
+        for (start, sectors_at_most) in [
+            (directory, u64::MAX),
+            (mini_fat, u64::MAX),
+            (mini_stream.first_sector, mini_stream.sectors),
+        ] {
+            let mut left = sectors_at_most;
             self.each_in_a_chain(start, &mut |_, sector| {
+                if left == 0 {
+                    past_the_mini_streams_size = sector;
+                    return Ok(false);
+                }
+                left = left.saturating_sub(1);
                 let new = structure.newly_holds(sector);
                 a_sector_is_met_again |= !new && sector < sectors;
                 Ok(new)
             })?;
         }
+        for table in self.fat_sectors.as_slice() {
+            structure.newly_holds(*table);
+        }
         if a_sector_is_met_again {
             each(self.everything_after_the_header());
             return Ok(Some(()));
         }
-        if self.note_what_leads_to_each(directory, &structure, &mut led_to)?
+        let leads = WhatLeadsToEach {
+            led_to: &mut led_to,
+            streams_start: &mut streams_start,
+        };
+        if self.note_what_leads_to_each(directory, &structure, leads)?
             == Entries::StartWhereNoStreamCan
         {
             each(self.everything_after_the_header());
             return Ok(Some(()));
         }
+        self.each_in_a_chain(past_the_mini_streams_size, &mut |_, sector| {
+            Ok(!streams_start.holds(sector) && structure.newly_holds(sector))
+        })?;
         let mut joined = Joined::told_to(each);
         for sector in 0..sectors {
             if !is_used(self.next_after(sector)?) || structure.holds(sector) {
@@ -176,7 +215,7 @@ impl Tables<'_, '_> {
                 return Ok(Some(()));
             }
         }
-        self.mini_sectors_told_to(mini_fat, mini_stream, &mut joined)?;
+        self.mini_sectors_told_to(mini_fat, mini_stream.first_sector, &mut joined)?;
         joined.end();
         Ok(Some(()))
     }
@@ -283,22 +322,30 @@ impl Tables<'_, '_> {
         }
     }
 
-    fn start_of_the_mini_stream(&mut self, directory: u32) -> Result<u32, InputError> {
+    fn mini_stream_named_in(&self, directory: u32) -> Result<MiniStream, InputError> {
         let bytes = self.sector_bytes(directory)?;
         let (entries, _) = bytes.as_chunks::<DIRECTORY_ENTRY_BYTES>();
         Ok(entries
             .first()
             .map(|root| Fields::of(root))
             .filter(|root| root.u32_at(ENTRY_SIZE_AT) > 0)
-            .map_or(END_OF_CHAIN, |root| root.u32_at(ENTRY_START_AT)))
+            .map_or(MiniStream::NONE, |root| MiniStream {
+                first_sector: root.u32_at(ENTRY_START_AT),
+                sectors: u64::from(root.u32_at(ENTRY_SIZE_AT))
+                    .div_ceil(self.geometry.sector_bytes().max(1)),
+            }))
     }
 
     fn note_what_leads_to_each(
         &mut self,
         directory: u32,
         structure: &SectorSet,
-        led_to: &mut SectorSet,
+        leads: WhatLeadsToEach<'_>,
     ) -> Result<Entries, InputError> {
+        let WhatLeadsToEach {
+            led_to,
+            streams_start,
+        } = leads;
         let sectors = self.sectors_with_an_entry();
         for sector in 0..sectors {
             let next = self.next_after(sector)?;
@@ -313,8 +360,11 @@ impl Tables<'_, '_> {
             for entry in entries {
                 let start = Fields::of(entry).u32_at(ENTRY_START_AT);
                 led_to.newly_holds(start);
-                if holds_whole_sectors(entry)
-                    && start < tables.sectors_present()
+                if !holds_whole_sectors(entry) {
+                    continue;
+                }
+                streams_start.newly_holds(start);
+                if start < tables.sectors_present()
                     && (structure.holds(start) || !is_used(tables.next_after(start)?))
                 {
                     entries_seen = Entries::StartWhereNoStreamCan;

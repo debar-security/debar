@@ -302,9 +302,11 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveCab
         | EngineFeature::ArchiveOle2
         | EngineFeature::ArchiveTar
+        | EngineFeature::ArchiveAutoIt
         | EngineFeature::ArchiveCpio
         | EngineFeature::ArchiveSevenZip
         | EngineFeature::ArchiveXz
+        | EngineFeature::ArchiveLha
         | EngineFeature::DocumentHtml
         | EngineFeature::DocumentRtf
         | EngineFeature::DocumentPdf
@@ -341,7 +343,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveBinhex
         | EngineFeature::ArchiveNsis
         | EngineFeature::ArchiveArj
-        | EngineFeature::ArchiveAutoIt
         | EngineFeature::ArchiveInstallShield
         | EngineFeature::ArchiveIso9660
         | EngineFeature::ArchiveDmg
@@ -353,7 +354,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveApm
         | EngineFeature::ArchiveEgg
         | EngineFeature::ArchiveUdf
-        | EngineFeature::ArchiveLha
         | EngineFeature::ArchiveAlz
         | EngineFeature::DocumentMsXml
         | EngineFeature::DocumentHwp
