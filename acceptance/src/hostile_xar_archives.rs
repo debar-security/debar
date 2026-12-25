@@ -2,6 +2,7 @@ use std::io;
 
 use crate::xar_archive::{Method, Place, archive_around, data, table_of_contents, zlib_stored};
 
+const MOST_STREAMS_AT_THE_END: usize = 4_096;
 const TINY: &[u8] = b"tiny";
 const BYTES_OF_A_MEMBER_ELEMENT: usize = 120;
 const LARGEST_DICTIONARY_DECLARED: [u8; 4] = [0xff, 0xff, 0xff, 0x3f];
@@ -219,6 +220,62 @@ fn heaps(bytes: usize) -> io::Result<Vec<(&'static str, String, Vec<u8>)>> {
     Ok(all)
 }
 
+fn subdocuments(bytes: usize) -> Vec<(&'static str, String)> {
+    let one = |inside: &str| format!("<subdoc>{inside}</subdoc>");
+    vec![
+        (
+            "documents before the table",
+            repeated("<subdoc>a</subdoc>\n", bytes),
+        ),
+        (
+            "documents of ten letters before the table",
+            repeated("<subdoc>ten letter</subdoc>\n", bytes),
+        ),
+        (
+            "a document of words",
+            one(&repeated("words and words, ", bytes)),
+        ),
+        ("a document of references", one(&repeated("&lt;", bytes))),
+        ("a document of brackets", one(&repeated(">", bytes))),
+        (
+            "a document of empty elements",
+            one(&repeated("<a/>", bytes)),
+        ),
+        (
+            "a document of elements closed at once",
+            one(&repeated("<a></a>", bytes)),
+        ),
+        (
+            "a document of attributes",
+            one(&repeated("<a b='\"' xmlns='\"' c='>'/>", bytes)),
+        ),
+        (
+            "a document of a long attribute",
+            one(&format!("<a b='{}'/>", repeated("&#10;\" ", bytes))),
+        ),
+        (
+            "a document of a long namespace",
+            one(&format!("<a xmlns='{}'/>", repeated("&amp;\"\n", bytes))),
+        ),
+        (
+            "a document of long names",
+            one(&format!(
+                "<{0} {0}=''/><{0} {0}=''/>",
+                repeated("name", bytes.div_euclid(4))
+            )),
+        ),
+        ("a document of comments", one(&repeated("<!---->", bytes))),
+        (
+            "a document of character data",
+            one(&repeated("<![CDATA[]]>", bytes)),
+        ),
+        (
+            "a document of line ends",
+            one(&format!("<!--{}-->", repeated("\r", bytes))),
+        ),
+    ]
+}
+
 pub fn hostile_archives(bytes: usize) -> io::Result<Vec<HostileArchive>> {
     let built = |table: &[u8], heap: &[u8]| -> io::Result<Vec<u8>> {
         Ok(archive_around(&zlib_stored(table)?, table.len(), heap))
@@ -240,16 +297,45 @@ pub fn hostile_archives(bytes: usize) -> io::Result<Vec<HostileArchive>> {
             bytes: built(&table_of_contents(&table), &heap)?,
         });
     }
-    let subdocs = String::from_utf8_lossy(&table_of_contents("")).replace(
-        "<toc>",
-        &format!("{}<toc>", repeated("<subdoc>a</subdoc>\n", bytes)),
-    );
+    for (named, inside) in subdocuments(bytes) {
+        let table = String::from_utf8_lossy(&table_of_contents(""))
+            .replace("<toc>", &format!("{inside}<toc>"));
+        all.push(HostileArchive {
+            named,
+            grows_with_its_length: true,
+            is_read_whole: true,
+            bytes: built(table.as_bytes(), TINY)?,
+        });
+    }
+    let characters = repeated("\u{e9}", bytes);
     all.push(HostileArchive {
-        named: "documents before the table",
+        named: "a document of characters written as numbers",
         grows_with_its_length: true,
         is_read_whole: true,
-        bytes: built(subdocs.as_bytes(), TINY)?,
+        bytes: built(
+            format!("<xar><subdoc><a b='{characters}'/></subdoc><toc></toc></xar>").as_bytes(),
+            TINY,
+        )?,
     });
+    for (named, stream) in [
+        ("tiny zlib streams at the end", Method::Zlib.packed(TINY)?),
+        (
+            "tiny LZMA streams at the end",
+            Method::LzmaAlone.packed(TINY)?,
+        ),
+        (
+            "LZMA streams of zeros at the end",
+            Method::LzmaAlone.packed(&vec![0; bytes])?,
+        ),
+    ] {
+        let heap = stream.repeat(bytes.div_ceil(stream.len()).min(MOST_STREAMS_AT_THE_END));
+        all.push(HostileArchive {
+            named,
+            grows_with_its_length: false,
+            is_read_whole: true,
+            bytes: built(&table_of_contents(""), &heap)?,
+        });
+    }
     let shared = Method::Zlib.packed(&noise(bytes / 8))?;
     let one = data("data", place(0, shared.len()), Method::Zlib.style());
     all.push(HostileArchive {

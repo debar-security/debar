@@ -310,6 +310,7 @@ fn what_else_a_xar_archive_holds_is_scanned_in_native_mode_as_extra_content() {
     let (directory, compiled) = databases("xar-extra", &[]);
     let checksum = "<checksum style=\"sha1\"><offset>0</offset><size>20</size></checksum>";
     let packed = Method::Zlib.packed(SECOND).unwrap();
+    let packed_first = Method::LzmaAlone.packed(FIRST).unwrap();
     let first = |offset| {
         file(
             "a",
@@ -356,6 +357,23 @@ fn what_else_a_xar_archive_holds_is_scanned_in_native_mode_as_extra_content() {
                 &[FIRST],
                 &[&[&packed[..], ticket].concat(), SECOND, ticket],
                 &[],
+            ),
+            Layout::of(first(0), &[FIRST, &packed, &packed_first, ticket]).case(
+                "two packed files and a ticket after the last file",
+                &[FIRST],
+                &[
+                    &[&packed[..], &packed_first, ticket].concat(),
+                    SECOND,
+                    FIRST,
+                    ticket,
+                ],
+                &[],
+            ),
+            Layout::of(first(0), &[FIRST, &packed[..packed.len() - 4]]).case(
+                "a packed file that breaks off after the last file",
+                &[FIRST],
+                &[&packed[..packed.len() - 4], SECOND],
+                &["damaged-structure"],
             ),
             Layout::of(first(0), &[FIRST, &[0; 512]]).case("zeros", &[FIRST], &[], &[]),
             Layout::of(first(0) + &odd("application/zlib"), &[FIRST, &packed]).case(
@@ -436,6 +454,285 @@ fn a_xar_archive_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_read_an
         objects(&directory, &compiled.image, &damaged, &[]).len(),
         3,
         "{REQUIREMENT}"
+    );
+}
+
+fn stored(place: Place) -> String {
+    data("data", place, Method::Stored.style())
+}
+
+fn noise(length: usize) -> Vec<u8> {
+    let mut state = 0x2545_f491_u32;
+    std::iter::repeat_with(|| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        state.to_le_bytes()[1]
+    })
+    .take(length)
+    .collect()
+}
+
+fn with_a_header(
+    header_length: u16,
+    packed_table_longer_by: i64,
+    files: &str,
+    heap: &[&[u8]],
+) -> (Vec<u8>, Vec<u8>) {
+    let table = table_of_contents(files);
+    let mut archive = archive(&table, &heap.concat()).unwrap();
+    let declared = i64::try_from(zlib(&table).unwrap().len()).unwrap() + packed_table_longer_by;
+    archive[4..6].copy_from_slice(&header_length.to_be_bytes());
+    archive[8..16].copy_from_slice(&declared.to_be_bytes());
+    let more = usize::from(header_length - HEADER_BYTES);
+    archive.splice(
+        usize::from(HEADER_BYTES)..usize::from(HEADER_BYTES),
+        std::iter::repeat_n(b'h', more),
+    );
+    (table, archive)
+}
+
+#[test]
+fn a_header_that_is_longer_or_gives_another_length_for_the_table_hides_nothing() {
+    const REQUIREMENT: &str =
+        "What Else A XAR Archive Holds Is Scanned In Native Mode As Extra Content";
+    let (directory, compiled) = databases("xar-headers", &[]);
+    let first = file("a", &stored(at(0, FIRST, FIRST.len())));
+    let mut cases = Vec::new();
+    for (named, header_length, longer_by, is_read_by_the_reference) in [
+        ("a longer header", HEADER_BYTES + 12, 0, true),
+        (
+            "a table given as shorter than it is",
+            HEADER_BYTES,
+            -9,
+            false,
+        ),
+        (
+            "a table given as longer than the archive",
+            HEADER_BYTES,
+            1 << 40,
+            false,
+        ),
+    ] {
+        let (table, archive) = with_a_header(header_length, longer_by, &first, &[FIRST]);
+        let header = vec![b'h'; usize::from(header_length - HEADER_BYTES)];
+        let both = vec![table, FIRST.to_vec()];
+        let (by_the_reference, mut by_debar_alone) = if is_read_by_the_reference {
+            (both, Vec::new())
+        } else {
+            (Vec::new(), both)
+        };
+        if !header.is_empty() {
+            by_debar_alone.push(header);
+        }
+        cases.push(Case {
+            named,
+            archive,
+            by_the_reference,
+            by_debar_alone,
+            limits_named: if is_read_by_the_reference {
+                &[]
+            } else {
+                &["damaged-structure"]
+            },
+        });
+    }
+    check(REQUIREMENT, &directory, &compiled.image, &cases);
+    let (_, archive) = with_a_header(HEADER_BYTES, 3, &first, &[FIRST, SECOND]);
+    let found = members_reported(&objects(&directory, &compiled.image, &archive, &[UNPROVED]));
+    for contents in digests(&owned(&[
+        FIRST,
+        &[FIRST, SECOND].concat()[3..FIRST.len() + 3],
+    ])) {
+        assert!(found.contains(&contents), "{REQUIREMENT}");
+    }
+}
+
+#[test]
+fn a_member_whose_place_or_length_is_not_that_of_its_data_is_scanned_and_named() {
+    const REQUIREMENT: &str =
+        "A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named";
+    let (directory, compiled) = databases("xar-places", &[]);
+    let zlibbed = Method::Zlib.packed(SECOND).unwrap();
+    let lzma = Method::LzmaAlone.packed(SECOND).unwrap();
+    let long = noise(5_000);
+    let long_packed = Method::Zlib.packed(&long).unwrap();
+    let member = |method: Method, offset, length, size| {
+        file(
+            "a",
+            &data(
+                "data",
+                Place {
+                    offset,
+                    length,
+                    size,
+                },
+                method.style(),
+            ),
+        )
+    };
+    let first = |offset| member(Method::Stored, offset, FIRST.len(), FIRST.len());
+    let damaged: &[&str] = &["damaged-structure"];
+    let mut other_dictionary = lzma.clone();
+    other_dictionary[1..5].fill(0xff);
+    let mut shorter = lzma.clone();
+    shorter[5..13].copy_from_slice(&9u64.to_le_bytes());
+    let cut = lzma.len() - 4;
+    check(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &[
+            Layout::of(
+                member(Method::Zlib, 0, long_packed.len() - 9, long.len()),
+                &[&long_packed],
+            )
+            .case("a length some bytes too small", &[&long], &[], &[]),
+            Layout::of(member(Method::Stored, 0, 400, 400), &[FIRST]).case(
+                "a length past the end",
+                &[FIRST],
+                &[],
+                damaged,
+            ),
+            Layout::of(
+                member(Method::Zlib, 0, zlibbed.len() + 3, SECOND.len())
+                    + &first(zlibbed.len() + 3),
+                &[&zlibbed, b"zzz", FIRST],
+            )
+            .case("three bytes after its data", &[SECOND, FIRST], &[], &[]),
+            Layout::of(
+                member(Method::Stored, FIRST.len(), 9, 9) + &first(0),
+                &[FIRST],
+            )
+            .case("a place at the end", &[], &[FIRST], damaged),
+            Layout::of(
+                member(Method::LzmaAlone, FIRST.len(), 6, 9) + &first(0),
+                &[FIRST, b"zzzzzz"],
+            )
+            .case(
+                "too little for a header of LZMA",
+                &[],
+                &[b"zzzzzz", FIRST],
+                damaged,
+            ),
+            Layout::of(
+                member(Method::LzmaAlone, 0, lzma.len(), SECOND.len()) + &first(lzma.len()),
+                &[&other_dictionary, FIRST],
+            )
+            .case(
+                "a dictionary larger than any",
+                &[FIRST],
+                &[&other_dictionary],
+                damaged,
+            ),
+            Layout::of(
+                member(Method::LzmaAlone, 0, cut, SECOND.len()) + &first(cut),
+                &[&lzma[..cut], FIRST],
+            )
+            .case(
+                "LZMA data that breaks off",
+                &[&SECOND[..34], FIRST],
+                &[],
+                damaged,
+            ),
+            Layout::of(member(Method::LzmaAlone, 0, shorter.len(), 9), &[&shorter]).case(
+                "LZMA data that goes on after the length it gives",
+                &[&SECOND[..9]],
+                &[&shorter[27..]],
+                &[],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn an_empty_file_and_one_in_an_encoding_that_is_another_name_no_limit() {
+    const REQUIREMENT: &str =
+        "What Else A XAR Archive Holds Is Scanned In Native Mode As Extra Content";
+    let (directory, compiled) = databases("xar-encodings", &[]);
+    let first = file("a", &stored(at(0, FIRST, FIRST.len())));
+    let member = |packed: &[u8], size, style: &str| {
+        first.clone() + &file("b", &data("data", at(FIRST.len(), packed, size), style))
+    };
+    let empty = Method::Zlib.packed(b"").unwrap();
+    let bzip2 = Method::Bzip2.packed(SECOND).unwrap();
+    let xz = Method::Xz.packed(SECOND).unwrap();
+    let zlibbed = Method::Zlib.packed(SECOND).unwrap();
+    let signature = |length: usize| {
+        first.clone()
+            + &format!(
+                "<signature><offset>{}</offset><size>{length}</size></signature>",
+                FIRST.len()
+            )
+    };
+    let certificate = [&b"\x30\x82"[..], &noise(4_000)].concat();
+    let own = "application/x-own";
+    check(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &[
+            Layout::of(member(&empty, 0, Method::Zlib.style()), &[FIRST, &empty]).case(
+                "an empty file",
+                &[FIRST],
+                &[&empty],
+                &[],
+            ),
+            Layout::of(member(&bzip2, 900, own), &[FIRST, &bzip2]).case(
+                "bzip2 under another name",
+                &[FIRST, &bzip2],
+                &[],
+                &[],
+            ),
+            Layout::of(member(&xz, 900, own), &[FIRST, &xz]).case(
+                "xz under another name",
+                &[FIRST, &xz],
+                &[],
+                &[],
+            ),
+            Layout::of(member(SECOND, SECOND.len(), own), &[FIRST, SECOND]).case(
+                "stored under another name",
+                &[FIRST, SECOND],
+                &[],
+                &[],
+            ),
+            Layout::of(
+                member(&zlibbed, zlibbed.len(), Method::Stored.style()),
+                &[FIRST, &zlibbed],
+            )
+            .case(
+                "a stored file that is itself zlib data",
+                &[FIRST, &zlibbed],
+                &[SECOND],
+                &[],
+            ),
+            Layout::of(
+                member(&zlibbed[..zlibbed.len() - 6], zlibbed.len() - 6, own),
+                &[FIRST, &zlibbed[..zlibbed.len() - 6]],
+            )
+            .case(
+                "a stored file that only starts as zlib data",
+                &[FIRST, &zlibbed[..zlibbed.len() - 6]],
+                &[],
+                &[],
+            ),
+            Layout::of(signature(certificate.len()), &[FIRST, &certificate]).case(
+                "a long signature",
+                &[FIRST],
+                &[&certificate],
+                &[],
+            ),
+            Layout::of(
+                signature(4_000) + &stored(at(FIRST.len() + 4_000, FIRST, FIRST.len())),
+                &[FIRST, &noise(4_000), FIRST],
+            )
+            .case(
+                "a long signature that is none",
+                &[FIRST, FIRST],
+                &[&noise(4_000)],
+                &["damaged-structure"],
+            ),
+        ],
     );
 }
 

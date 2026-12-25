@@ -12,6 +12,7 @@ use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::unpacking::{Unpacking, UnpackingEnd};
 
+const FIRST_READ_AT_ONCE: u64 = 512;
 const READ_AT_ONCE: u64 = 16 * 1024;
 const LZMA_OUTPUT_AT_ONCE: usize = 16 * 1024;
 const LZMA_HEADER_BYTES: usize = 13;
@@ -31,12 +32,14 @@ pub struct Unpacked {
 struct Pieces<'a, 'o> {
     object: &'a Object<'o>,
     left: ObjectWindow,
+    at_once: u64,
     piece: Vec<u8>,
 }
 
 impl Pieces<'_, '_> {
     fn next(&mut self) -> Result<Option<&[u8]>, InputError> {
-        let length = self.left.length.min(READ_AT_ONCE);
+        let length = self.left.length.min(self.at_once);
+        self.at_once = self.at_once.saturating_mul(2).min(READ_AT_ONCE);
         if length == 0 {
             return Ok(None);
         }
@@ -67,6 +70,7 @@ pub fn inflate(
     let mut pieces = Pieces {
         object,
         left: window,
+        at_once: FIRST_READ_AT_ONCE,
         piece: Vec::new(),
     };
     while !unpacking.has_ended()
@@ -132,6 +136,7 @@ pub fn unpack_lzma(
             offset: window.offset.saturating_add(header_length),
             length: window.length.saturating_sub(header_length),
         },
+        at_once: FIRST_READ_AT_ONCE,
         piece: Vec::new(),
     };
     let (ended, unread) = decode_lzma(decoder, &mut pieces, declared, most_decoded, production)?;

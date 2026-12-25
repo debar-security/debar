@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::context::{CharacterReferences, PageReading};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::Output;
@@ -41,7 +42,7 @@ impl<'o> PageInChunks<'o> {
         without_comments: Output,
         without_tags: Output,
         scripts: Output,
-        decoding_allowance: Option<u64>,
+        reading: PageReading,
     ) -> Self {
         Self {
             page,
@@ -49,21 +50,35 @@ impl<'o> PageInChunks<'o> {
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(without_comments, without_tags),
+            normaliser: PageNormaliser::new(
+                without_comments,
+                without_tags,
+                reading.character_references,
+            ),
             open_script: None,
             scripts,
-            decoding_allowance,
+            decoding_allowance: reading.most_decoded_script_bytes,
             reads_scripts: true,
             a_script_was_cut_by_the_decoding_allowance: false,
             finished: false,
         }
     }
 
-    pub fn for_its_links(page: Object<'o>) -> Self {
+    pub fn for_its_links(page: Object<'o>, character_references: CharacterReferences) -> Self {
         Self {
-            normaliser: PageNormaliser::new(Output::new(), Output::new()).noting_its_links(),
+            normaliser: PageNormaliser::new(Output::new(), Output::new(), character_references)
+                .noting_its_links(),
             reads_scripts: false,
-            ..Self::new(page, Output::new(), Output::new(), Output::new(), None)
+            ..Self::new(
+                page,
+                Output::new(),
+                Output::new(),
+                Output::new(),
+                PageReading {
+                    most_decoded_script_bytes: None,
+                    character_references,
+                },
+            )
         }
     }
 

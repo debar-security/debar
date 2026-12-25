@@ -17,7 +17,7 @@ use crate::database_set::{DatabaseRecord, DatabaseSet, SignedTime};
 use crate::random_names::random_name;
 use crate::staging::{Intake, STAGING_PREFIX, names_that_are_text_in, text_names_in};
 use crate::update_error::UpdateError;
-use crate::{ImageCheck, UpdateSettings};
+use crate::{CheckedImage, ImageCheck, UpdateSettings};
 
 const GENERATIONS_FOLDER: &str = "generations";
 const UNFINISHED_PREFIX: &str = ".building-";
@@ -434,7 +434,7 @@ pub(crate) struct BuildingGeneration<'a> {
 
 struct Compiled {
     confinement: CompileConfinement,
-    signatures_left_out: Vec<SignaturesLeftOut>,
+    checked: CheckedImage,
 }
 
 pub(crate) struct FinishedGeneration {
@@ -456,7 +456,16 @@ impl FinishedGeneration {
     }
 
     pub(crate) fn signatures_left_out(&self) -> &[SignaturesLeftOut] {
-        &self.compiled.signatures_left_out
+        &self.compiled.checked.signatures_left_out
+    }
+
+    pub(crate) fn lines_switching_off(&self) -> Vec<String> {
+        self.compiled
+            .checked
+            .switched_off
+            .iter()
+            .map(ToString::to_string)
+            .collect()
     }
 
     pub(crate) fn discard(self, error: UpdateError) -> UpdateError {
@@ -553,7 +562,7 @@ impl<'a> BuildingGeneration<'a> {
                 },
             ));
         }
-        let signatures_left_out = check_image_as_a_scanner_would(&image, test_object)
+        let checked = check_image_as_a_scanner_would(&image, test_object)
             .map_err(|reason| UpdateError::ImageRefused { reason })?;
         for folder in [&databases, &own, &compiled] {
             seal(folder)?;
@@ -561,7 +570,7 @@ impl<'a> BuildingGeneration<'a> {
         seal(&self.folder)?;
         Ok(Compiled {
             confinement,
-            signatures_left_out,
+            checked,
         })
     }
 }

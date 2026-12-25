@@ -4,13 +4,17 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::xar_archive::as_the_reference_reads::{AsTheReferenceReads, HandedOn, Node, NodeRead};
+use crate::xar_archive::as_the_reference_reads::{
+    AsTheReferenceReads, HandedOn, Node, NodeRead, Subdocument,
+};
 use crate::xar_archive::every_member::{Described, EveryMember};
 use crate::xar_archive::extent::{Extent, Field};
 use crate::xar_archive::numbers::Number;
 use crate::xml::names::Name;
-use crate::xml::pushes::{SeenIn, push_of};
-use crate::xml::strict::{Attribute, Event, Fault, NumbersOfReferences, ShortValue, StrictReader};
+use crate::xml::pushes::{SeenIn, open_text_seen_in, push_of};
+use crate::xml::strict::{
+    Attribute, Construct, Event, Fault, NumbersOfReferences, ShortValue, StrictReader,
+};
 use crate::xml::text::{Markup, TextOfAnElement};
 use crate::xml::tolerant::TolerantReader;
 use crate::xml::transcoded::Transcoded;
@@ -33,7 +37,7 @@ pub enum Found {
     },
     OfTheArchiveItself(Extent),
     Subdocument {
-        window: ObjectWindow,
+        subdocument: Subdocument,
         read_by: ReadBy,
     },
 }
@@ -45,8 +49,8 @@ impl Found {
                 extent,
                 read_by: ReadBy::DebarAlone,
             },
-            Self::Subdocument { window, .. } => Self::Subdocument {
-                window,
+            Self::Subdocument { subdocument, .. } => Self::Subdocument {
+                subdocument,
                 read_by: ReadBy::DebarAlone,
             },
             Self::OfTheArchiveItself(_) => self,
@@ -57,6 +61,20 @@ impl Found {
 struct Waiting {
     found: Found,
     seen_in: u64,
+}
+
+#[derive(Clone, Copy)]
+struct BeforeANumber {
+    reference: AsTheReferenceReads,
+    number_seen_in: u64,
+}
+
+impl BeforeANumber {
+    fn unless_an_open_text_follows(self, text: ObjectWindow, push: u64) -> Option<Self> {
+        let seen_in = open_text_seen_in(text.offset, text.end());
+        let follows = seen_in.is_some_and(|seen| seen == self.number_seen_in && seen < push);
+        (!follows).then_some(self)
+    }
 }
 
 enum Reader<'o> {
@@ -71,7 +89,7 @@ pub struct TableOfContents<'o> {
     position: u64,
     reference: Option<AsTheReferenceReads>,
     reference_before_this_push: AsTheReferenceReads,
-    before_a_number_nothing_follows: Option<AsTheReferenceReads>,
+    before_a_number_nothing_follows: Option<BeforeANumber>,
     this_push: u64,
     every_member: EveryMember,
     waiting: VecDeque<Waiting>,
@@ -173,6 +191,10 @@ impl<'o> TableOfContents<'o> {
             window,
             style: style.as_ref(),
             number,
+            a_namespace_is_declared: match &self.reader {
+                Reader::Strict(reader) => reader.a_namespace_is_declared(),
+                Reader::Tolerant(_) | Reader::Ended => true,
+            },
         };
         let seen_in = push_of(match node {
             Node::Text => self.position,
@@ -199,16 +221,30 @@ impl<'o> TableOfContents<'o> {
         let reference = self.reference.as_mut()?;
         if seen_in > self.this_push {
             self.this_push = seen_in;
-            self.reference_before_this_push =
-                self.before_a_number_nothing_follows.unwrap_or(*reference);
+            self.reference_before_this_push = self
+                .before_a_number_nothing_follows
+                .and_then(|before| {
+                    if read.node == Node::Text {
+                        before.unless_an_open_text_follows(read.window, seen_in)
+                    } else {
+                        Some(before)
+                    }
+                })
+                .map_or(*reference, |before| before.reference);
         }
         let follows = match read.node {
             Node::Start { .. } | Node::Other => true,
             Node::End => read.name.is_none_or(|name| Field::named(name).is_none()),
-            Node::Text => self.position < self.object.length(),
+            Node::Text => {
+                self.position < self.object.length()
+                    || open_text_seen_in(read.window.offset, read.window.end()).is_some()
+            }
         };
         if read.node == Node::Text && reference.reads_a_number() {
-            self.before_a_number_nothing_follows = Some(*reference);
+            self.before_a_number_nothing_follows = Some(BeforeANumber {
+                reference: *reference,
+                number_seen_in: seen_in,
+            });
         } else if follows {
             self.before_a_number_nothing_follows = None;
         }
@@ -264,7 +300,8 @@ impl<'o> TableOfContents<'o> {
             return;
         };
         self.broken |= reader.an_entity_may_hold_elements();
-        let is_read_by_the_reference = reader.is_read_by_the_reference();
+        let is_read_by_the_reference =
+            reader.is_read_by_the_reference() && !reader.a_document_type_declares_something();
         if let Some(fault) = reader.outgrew_the_reference() {
             self.the_reference_stops_at(fault);
         } else if !is_read_by_the_reference {
@@ -278,9 +315,22 @@ impl<'o> TableOfContents<'o> {
             SeenIn::TheEnd => u64::MAX,
         };
         self.release_what_was_seen_before(push);
+        let text = ObjectWindow {
+            offset: self.position,
+            length: fault.at.saturating_sub(self.position),
+        };
+        let breaks_in_a_text = matches!(fault.construct, Construct::Text | Construct::Reference);
         let before_the_fault = self.reference.take().map(|reference| {
             if push > self.this_push {
-                self.before_a_number_nothing_follows.unwrap_or(reference)
+                self.before_a_number_nothing_follows
+                    .and_then(|before| {
+                        if breaks_in_a_text {
+                            before.unless_an_open_text_follows(text, push)
+                        } else {
+                            Some(before)
+                        }
+                    })
+                    .map_or(reference, |before| before.reference)
             } else {
                 self.reference_before_this_push
             }
@@ -316,8 +366,8 @@ const fn by_the_reference(handed_on: HandedOn) -> Found {
             extent,
             read_by: ReadBy::TheReference,
         },
-        HandedOn::Subdocument(window) => Found::Subdocument {
-            window,
+        HandedOn::Subdocument(subdocument) => Found::Subdocument {
+            subdocument,
             read_by: ReadBy::TheReference,
         },
     }
@@ -330,8 +380,8 @@ const fn by_debar(described: Described) -> Found {
             read_by: ReadBy::DebarAlone,
         },
         Described::OfTheArchiveItself(extent) => Found::OfTheArchiveItself(extent),
-        Described::Subdocument(window) => Found::Subdocument {
-            window,
+        Described::Subdocument(subdocument) => Found::Subdocument {
+            subdocument,
             read_by: ReadBy::DebarAlone,
         },
     }
@@ -362,3 +412,6 @@ fn both_readings(
     };
     first.into_iter().chain(second)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use debar_image::FoundBy;
 use debar_platform::input::InputError;
 
 use crate::accounts::ContentOwed;
@@ -37,6 +38,9 @@ pub fn read_beyond_the_reference<'o>(
         Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
             Limit::AddedScanTime
         }
+        Err(ModuleError::Input(failure)) if failure.ends_only_the_object_read() => {
+            Limit::ExtraContentFailed
+        }
         Err(error) => return Err(error),
     };
     beyond.left_out_under(limit).settles(owed);
@@ -46,4 +50,31 @@ pub fn read_beyond_the_reference<'o>(
 
 pub const fn refused(limit: Limit) -> ModuleError {
     ModuleError::Store(StoreError::Refused(limit))
+}
+
+pub fn contained_beyond_the_reference<T>(
+    found_by: FoundBy,
+    read: Result<T, ModuleError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    match read {
+        Ok(read) => Ok(Some(read)),
+        Err(ModuleError::Input(InputError::WorkSpent))
+            if found_by == FoundBy::DebarAlone && !context.scan_stopped() =>
+        {
+            context.reached_beyond_the_reference(Limit::AddedScanTime);
+            Ok(None)
+        }
+        Err(ModuleError::Store(StoreError::Refused(limit))) if found_by == FoundBy::DebarAlone => {
+            context.reached_beyond_the_reference(limit);
+            Ok(None)
+        }
+        Err(ModuleError::Input(failure))
+            if found_by == FoundBy::DebarAlone && failure.ends_only_the_object_read() =>
+        {
+            context.reached_beyond_the_reference(Limit::ExtraContentFailed);
+            Ok(None)
+        }
+        Err(failure) => Err(failure),
+    }
 }

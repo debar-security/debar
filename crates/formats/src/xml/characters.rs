@@ -72,6 +72,19 @@ pub const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
 }
 
+pub fn pass_spaces(bytes: &mut XmlBytes<'_>) -> Result<bool, InputError> {
+    let from = bytes.position();
+    loop {
+        let rest = bytes.rest()?;
+        let held = rest.len();
+        let spaces = rest.iter().take_while(|byte| is_space(**byte)).count();
+        bytes.pass(spaces);
+        if spaces < held || held == 0 {
+            return Ok(bytes.position() > from);
+        }
+    }
+}
+
 pub fn pass_characters(
     bytes: &mut XmlBytes<'_>,
     encoding: Encoding,

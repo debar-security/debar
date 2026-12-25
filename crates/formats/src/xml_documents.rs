@@ -14,7 +14,7 @@ use crate::accounts::{AccountsForItself, DecodingEnd, ReadFrom, WhereItLies};
 use crate::beyond_the_reference::{read_beyond_the_reference, refused};
 use crate::byte_store::released_unfinished;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
-use crate::facts::Unsupported;
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -24,7 +24,7 @@ use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
-use crate::xml::transcoded::{CharactersToTranscode, Opening, opening_of, transcode};
+use crate::xml::transcoded::{TranscodedDocument, in_utf_8};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
@@ -91,32 +91,32 @@ pub static XML_DATA_PACKAGES: XmlDocuments = XmlDocuments {
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn word_document_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::WordXmlDocument))
+const fn word_document_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::WordXmlDocument))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn excel_document_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::ExcelXmlDocument))
+const fn excel_document_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::ExcelXmlDocument))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn hangul_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::HangulXmlDocument))
+const fn hangul_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::HangulXmlDocument))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn data_package_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::XmlDataPackage))
+const fn data_package_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::XmlDataPackage))
 }
 
 impl FormatModule for XmlDocuments {
@@ -198,7 +198,7 @@ impl<'o> PartSource<'o> for EmbeddedContent<'o> {
                 return Ok(Some(output));
             }
             match std::mem::replace(&mut self.step, Step::Walking) {
-                Step::Opening => self.transcode_what_is_not_in_ascii(context)?,
+                Step::Opening => self.transcode_what_is_not_in_utf_8(context)?,
                 Step::Walking => self.walk_on(context)?,
                 Step::NodesOf { run, text } => self.next_node(run, text, context)?,
                 Step::TheWholeOf { run, handed_on } => {
@@ -214,38 +214,18 @@ impl<'o> PartSource<'o> for EmbeddedContent<'o> {
 }
 
 impl<'o> EmbeddedContent<'o> {
-    fn transcode_what_is_not_in_ascii(
+    fn transcode_what_is_not_in_utf_8(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let (characters, known_to_the_reference, starts_at) = match opening_of(&self.object)? {
-            Opening::ToTranscode {
-                characters,
-                known_to_the_reference,
-                starts_at,
-            } if characters != CharactersToTranscode::Latin1
-                || self.language == Language::Hangul =>
-            {
-                (characters, known_to_the_reference, starts_at)
-            }
-            Opening::ToTranscode { .. } | Opening::ReadInPlace => return Ok(()),
-            Opening::InUnknownCharacters => {
-                context.reached_silently(Limit::DamagedStructure);
-                return Ok(());
-            }
+        let Some(TranscodedDocument {
+            document,
+            transcoded,
+        }) = in_utf_8(&self.object, context)?
+        else {
+            return Ok(());
         };
-        let mut production = context.produce()?;
-        let transcoded = transcode(
-            &self.object,
-            characters,
-            known_to_the_reference,
-            starts_at,
-            production.as_mut(),
-        )?;
-        if transcoded.malformed {
-            context.reached_silently(Limit::DamagedStructure);
-        }
-        self.object = Object::kept(production.finished(), context.work());
+        self.object = Object::kept(document, context.work());
         self.walk = Walk::of_a_transcoded_document(
             self.language,
             self.object.clone(),

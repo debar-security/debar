@@ -1,0 +1,180 @@
+use crate::xml::characters::{Encoding, is_space};
+use crate::xml::transcoded::CharactersToTranscode;
+use crate::xml::transcoded::names::characters_named;
+
+pub const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
+const DECLARATION_OPENS: &[u8] = b"<?xml";
+pub const DECLARATION_ENDS: &[u8] = b"?>";
+pub const DECLARATION_READ: usize = 1_024;
+const NAMES_THE_ENCODING: &[u8] = b"encoding";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeclaredCharacters {
+    ReadInPlace {
+        encoding: Encoding,
+        known_to_the_reference: bool,
+    },
+    ToTranscode {
+        characters: CharactersToTranscode,
+        known_to_the_reference: bool,
+    },
+    Utf16,
+    Unknown,
+}
+
+impl DeclaredCharacters {
+    pub const IN_UTF_8: Self = Self::ReadInPlace {
+        encoding: Encoding::Utf8,
+        known_to_the_reference: true,
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Declaration {
+    pub characters: DeclaredCharacters,
+    pub encoding_is_named_until: usize,
+    pub ends_at: Option<usize>,
+    pub names_an_encoding: bool,
+    pub begins_as_it_should: bool,
+    pub ends_as_it_should: bool,
+}
+
+pub fn opens_with_a_declaration(document: &[u8]) -> bool {
+    document
+        .strip_prefix(DECLARATION_OPENS)
+        .and_then(<[u8]>::first)
+        .is_some_and(|byte| is_space(*byte))
+}
+
+pub fn declaration_in(document_starts: &[u8]) -> Option<Declaration> {
+    let mark = if document_starts.starts_with(BYTE_ORDER_MARK) {
+        BYTE_ORDER_MARK.len()
+    } else {
+        0
+    };
+    let document = document_starts.get(mark..).unwrap_or_default();
+    if !opens_with_a_declaration(document) {
+        return Some(Declaration {
+            characters: DeclaredCharacters::IN_UTF_8,
+            encoding_is_named_until: mark,
+            ends_at: Some(mark),
+            names_an_encoding: false,
+            begins_as_it_should: true,
+            ends_as_it_should: true,
+        });
+    }
+    let end = memchr::memmem::find(document, DECLARATION_ENDS);
+    let value = value_of_the_encoding(document.get(..end.unwrap_or(document.len()))?, document);
+    let ends_at = end.map(|end| {
+        mark.saturating_add(end)
+            .saturating_add(DECLARATION_ENDS.len())
+    });
+    let names_an_encoding = matches!(value, ValueOfTheEncoding::Named { .. });
+    let (characters, until) = match value {
+        ValueOfTheEncoding::Named { from, to } => (
+            characters_named(document.get(from..to).unwrap_or_default()),
+            to.saturating_add(1),
+        ),
+        ValueOfTheEncoding::NotSaid => (DeclaredCharacters::IN_UTF_8, end?),
+        ValueOfTheEncoding::NotQuoted => (DeclaredCharacters::Unknown, end?),
+    };
+    Some(Declaration {
+        characters,
+        encoding_is_named_until: mark.saturating_add(until),
+        ends_at,
+        names_an_encoding,
+        begins_as_it_should: names_a_version(
+            document.get(..until).unwrap_or_default(),
+            names_an_encoding,
+        ),
+        ends_as_it_should: end
+            .is_some_and(|end| ends_as_it_should(document.get(until..end).unwrap_or_default())),
+    })
+}
+
+fn names_a_version(declaration: &[u8], an_encoding_follows: bool) -> bool {
+    let version = declaration
+        .strip_prefix(DECLARATION_OPENS)
+        .map(<[u8]>::trim_ascii_start)
+        .and_then(|rest| rest.strip_prefix(b"version"))
+        .map(<[u8]>::trim_ascii_start)
+        .and_then(|rest| rest.strip_prefix(b"="))
+        .map(<[u8]>::trim_ascii_start);
+    let Some((quote, rest)) = version.and_then(<[u8]>::split_first) else {
+        return false;
+    };
+    let Some(number) = rest.strip_prefix(b"1.") else {
+        return false;
+    };
+    let digits = number
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let Some(rest) = number
+        .get(digits..)
+        .and_then(|rest| rest.strip_prefix(&[*quote]))
+    else {
+        return false;
+    };
+    let is_parted = rest.first().is_none_or(u8::is_ascii_whitespace);
+    is_parted
+        && if an_encoding_follows {
+            rest.trim_ascii_start().starts_with(NAMES_THE_ENCODING)
+        } else {
+            ends_as_it_should(rest)
+        }
+}
+
+pub fn ends_as_it_should(after_the_encoding: &[u8]) -> bool {
+    let rest = after_the_encoding.trim_ascii();
+    if rest.is_empty() {
+        return true;
+    }
+    rest.strip_prefix(b"standalone")
+        .map(<[u8]>::trim_ascii_start)
+        .and_then(|rest| rest.strip_prefix(b"="))
+        .map(<[u8]>::trim_ascii_start)
+        .is_some_and(|value| matches!(value, b"'yes'" | b"'no'" | b"\"yes\"" | b"\"no\""))
+}
+
+enum ValueOfTheEncoding {
+    NotSaid,
+    NotQuoted,
+    Named { from: usize, to: usize },
+}
+
+fn value_of_the_encoding(declaration: &[u8], document: &[u8]) -> ValueOfTheEncoding {
+    for from in memchr::memmem::find_iter(declaration, NAMES_THE_ENCODING) {
+        let mut at = after_spaces(document, from.saturating_add(NAMES_THE_ENCODING.len()));
+        if document.get(at) != Some(&b'=') {
+            continue;
+        }
+        at = after_spaces(document, at.saturating_add(1));
+        let Some(quote) = document.get(at) else {
+            return ValueOfTheEncoding::NotQuoted;
+        };
+        let from = at.saturating_add(1);
+        let length = document
+            .get(from..)
+            .unwrap_or_default()
+            .iter()
+            .position(|byte| byte == quote);
+        return length.map_or(ValueOfTheEncoding::NotQuoted, |length| {
+            ValueOfTheEncoding::Named {
+                from,
+                to: from.saturating_add(length),
+            }
+        });
+    }
+    ValueOfTheEncoding::NotSaid
+}
+
+fn after_spaces(document: &[u8], from: usize) -> usize {
+    let spaces = document
+        .get(from..)
+        .unwrap_or_default()
+        .iter()
+        .take_while(|byte| is_space(**byte))
+        .count();
+    from.saturating_add(spaces)
+}

@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use acceptance::xml_document::{
-    LANGUAGES, Language, base64, base64_lines, file_types, stored_deflate,
+    LANGUAGES, Language, WORD_MARK, base64, base64_lines, file_types, stored_deflate,
 };
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -275,6 +275,28 @@ fn the_files_a_word_or_excel_2003_xml_document_holds_are_scanned_as_objects_of_t
             ),
         ],
     );
+    let found = objects(&directory, &compiled.image, &in_wide_characters(), &[]);
+    assert_eq!(
+        contents_reported(&found),
+        digests(&[FIRST]),
+        "{REQUIREMENT}"
+    );
+}
+
+fn in_wide_characters() -> Vec<u8> {
+    let name = "UTF-16LE\"";
+    let document = String::from_utf8(Language::Word.document(&office(FIRST))).unwrap();
+    let (before, after) = document.split_once("UTF-8\"").unwrap();
+    let (declaration, body) = after.split_once(WORD_MARK).unwrap();
+    let wide = |text: &str| -> Vec<u8> { text.encode_utf16().flat_map(u16::to_le_bytes).collect() };
+    [
+        before.as_bytes(),
+        name.as_bytes(),
+        &wide(&format!("{declaration}<!--")),
+        WORD_MARK.as_bytes(),
+        &wide(&format!("-->{body}")),
+    ]
+    .concat()
 }
 
 #[test]
@@ -339,9 +361,10 @@ fn the_binary_data_and_scripts_of_an_hwpml_document_are_scanned_as_objects_of_th
     );
     for (encoding, handed_on, left_out) in [
         ("ISO-8859-1", "caf\u{e9} noir".as_bytes(), vec![]),
+        ("windows-1251", "caf\u{439} noir".as_bytes(), vec![]),
         (
             "EUC-KR",
-            b"caf\xe9 noir",
+            "caf\u{fffd} noir".as_bytes(),
             vec!["content-found-and-not-handed-on"],
         ),
     ] {

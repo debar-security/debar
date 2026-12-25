@@ -6,6 +6,7 @@ on:
   schedule:
     - cron: "17 2 * * *"
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - "**/Cargo.toml"
       - "**/Cargo.lock"
@@ -35,6 +36,7 @@ concurrency:
 jobs:
   build:
     name: release archive (${{ matrix.architecture }})
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: true
       matrix:
@@ -60,6 +62,7 @@ jobs:
 
   build-again:
     name: a release built again is the same (${{ matrix.architecture }})
+    if: ${{ !github.event.pull_request.draft }}
     needs: build
     strategy:
       fail-fast: false

@@ -40,7 +40,7 @@ const FEWEST_BYTES_FOR_A_UNIT: u64 = 32;
 const FEWEST_UNITS_FOR_A_PART: u64 = 16;
 const UNITS_CHARGED_AT_ONCE: u64 = 40_000;
 const HELD_BY_A_BOUNDED_READING: usize = 32 * 1024;
-const HELD_BESIDE_WHAT_IS_BOUNDED: usize = 192 * 1024;
+const HELD_BESIDE_WHAT_IS_BOUNDED: usize = 256 * 1024;
 
 fn alone() -> std::sync::MutexGuard<'static, ()> {
     MEASURED_ALONE

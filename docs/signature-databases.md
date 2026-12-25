@@ -16,7 +16,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
-| `.cfg`, `.ftm` | engine switches; file types |
+| `.cfg`, `.ftm` | switches, below; file types |
 
 ## Not supported
 
@@ -30,6 +30,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.cat` | security catalogues |
 | `.rmd`, `.zmd` | archive entry signatures of the oldest form |
 | in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
+| a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
 | in a `.ndb` or `.ndu` file | a word, line or alphanumeric boundary at the inner edge of a part |
 
 A scanner without these would call a file clean that they would detect. So a compile that meets one of yours is refused, naming each file, and `debar update` leaves the image in use as it was. To go on without them, remove them, or accept the loss with `--skip-unsupported-signatures` for `debar-compiler` or `update.skip-unsupported-signatures = true` for `debar update`.
@@ -37,6 +38,27 @@ A scanner without these would call a file clean that they would detect. So a com
 Every scan result then says so in `signatures_left_out`, whatever its verdict: how many files and lines were left out, and the first three files. The full list is in the account written when the image was compiled, under the same name: the file `debar-compiler --account` names, or `compiled/account.json` in the published generation's folder, under `generations` in `update.directory`.
 
 A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
+
+## Switches
+
+A line of a `.cfg` file turns parts of a scan on or off, for every database in the folder. Debar does with each switch what the scanner the format was written for does, wherever it has the thing switched. The publisher's own file holds 21 such lines; none applies at Debar's functionality level, so with the publisher's databases alone every switch stands at its default.
+
+**A switch that changes what Debar finds is never silent.** `debar-compiler` and the `debar update` that publishes print one line for each, such as `own.cfg line 3 turns off archive-rar, so Debar scans less` or `own.cfg line 4 turns off regular-expression-options, so Debar matches differently`, and the account lists them in `switched_off`. A scan names what it left because of one in a `not-scanned` finding with `cause` `database-switch` and the switch in `switch`, so a file with nothing detected is `incomplete`, not `clean`.
+
+| Switches turned off | What a scan does | What the result says |
+| --- | --- | --- |
+| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `document-pdf`, `document-rtf`, `document-swf`, `mail-mbox`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
+| `document-html` | matches a page as its own bytes, and makes none of its views; the scanner the format was written for matches nothing of it | names `web-page` |
+| `document-script`, `document-javascript-normalisation` | does not match normalised text, or a page's normalised scripts | names `normalised-text` or `web-page-scripts` |
+| `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
+| `unpack-upx` and the other `unpack-` switches | does not unpack executables of that packer | names the packed image, such as `upx-packed-image` |
+| `other-image-fuzzy-hash`, `other-png`, `other-gif`, `other-jpeg`, `other-tiff` | makes no fingerprint of such a picture | names `picture-fingerprint`, when a signature could test it |
+| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
+| `other-pdf-name-objects` | does not check a PDF's names | nothing: only the line at the compile |
+
+Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
+
+Turning off something Debar does not do changes nothing, and [`not-scanned.md`](not-scanned.md) lists what that is.
 
 ## Lines that load but never detect
 

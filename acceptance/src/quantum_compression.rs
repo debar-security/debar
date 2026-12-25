@@ -42,15 +42,17 @@ pub struct QuantumSettings {
 
 #[must_use]
 pub fn quantum_steps(contents: &[u8], settings: QuantumSettings) -> Vec<QuantumStep> {
-    let window = 1usize << settings.window_bits;
+    let window = 1usize
+        .checked_shl(settings.window_bits)
+        .unwrap_or(usize::MAX);
     let mut places: BTreeMap<&[u8], Vec<usize>> = BTreeMap::new();
     let mut steps = Vec::new();
     let mut at = 0usize;
-    while at < contents.len() {
-        let to_the_frame_end = FRAME_BYTES - at % FRAME_BYTES;
-        let to_the_window_end = window - at % window;
+    while let Some(&byte) = contents.get(at) {
+        let to_the_frame_end = FRAME_BYTES.saturating_sub(at % FRAME_BYTES);
+        let to_the_window_end = window.saturating_sub(at.checked_rem(window).unwrap_or(0));
         let most = LONGEST_MATCH
-            .min(contents.len() - at)
+            .min(contents.len().saturating_sub(at))
             .min(to_the_frame_end)
             .min(match settings.matches {
                 QuantumMatches::None => 0,
@@ -58,14 +60,15 @@ pub fn quantum_steps(contents: &[u8], settings: QuantumSettings) -> Vec<QuantumS
                 QuantumMatches::AcrossWindowEnds => usize::MAX,
             });
         let step = longest_match(contents, at, most, window, settings.window_bits, &places)
-            .unwrap_or(QuantumStep::Literal(contents[at]));
-        for passed in at..at + step.length() {
-            if let Some(key) = contents.get(passed..passed + SHORTEST_MATCH) {
+            .unwrap_or(QuantumStep::Literal(byte));
+        let next = at.saturating_add(step.length());
+        for passed in at..next {
+            if let Some(key) = contents.get(passed..passed.saturating_add(SHORTEST_MATCH)) {
                 places.entry(key).or_default().push(passed);
             }
         }
         steps.push(step);
-        at += step.length();
+        at = next;
     }
     steps
 }
@@ -78,15 +81,18 @@ fn longest_match(
     window_bits: u32,
     places: &BTreeMap<&[u8], Vec<usize>>,
 ) -> Option<QuantumStep> {
-    let key = contents.get(at..at + SHORTEST_MATCH)?;
+    let key = contents.get(at..at.saturating_add(SHORTEST_MATCH))?;
     let mut best = None;
     for &from in places.get(key)?.iter().rev().take(MATCHES_TRIED) {
-        let offset = at - from;
+        let offset = at.saturating_sub(from);
         if offset > window {
             break;
         }
-        let length = (0..most)
-            .take_while(|&ahead| contents[from + ahead] == contents[at + ahead])
+        let length = contents
+            .iter()
+            .skip(from)
+            .zip(contents.iter().skip(at).take(most))
+            .take_while(|(earlier, later)| earlier == later)
             .count();
         if length >= SHORTEST_MATCH
             && offset <= farthest_offset(length, window_bits)
@@ -103,7 +109,11 @@ pub fn farthest_offset(length: usize, window_bits: u32) -> usize {
     let slots = position_slots(length, window_bits);
     slot_table(slots, 2)
         .last()
-        .map_or(0, |&(base, extra)| base + (1 << extra))
+        .map_or(0, |&(base, extra)| base.saturating_add(values_of(extra)))
+}
+
+fn values_of(bits: u32) -> usize {
+    1usize.checked_shl(bits).unwrap_or(usize::MAX)
 }
 
 fn position_slots(length: usize, window_bits: u32) -> usize {
@@ -112,16 +122,20 @@ fn position_slots(length: usize, window_bits: u32) -> usize {
         4 => 36,
         _ => 42,
     };
-    usize::try_from(window_bits * 2).map_or(most, |slots| slots.min(most))
+    usize::try_from(window_bits.saturating_mul(2)).map_or(most, |slots| slots.min(most))
 }
 
 fn slot_table(slots: usize, slots_for_each_width: usize) -> Vec<(usize, u32)> {
     let mut table = Vec::new();
     let mut base = 0usize;
     for slot in 0..slots {
-        let extra = u32::try_from(slot.saturating_sub(2) / slots_for_each_width).unwrap_or(0);
+        let extra = slot
+            .saturating_sub(2)
+            .checked_div(slots_for_each_width)
+            .and_then(|extra| u32::try_from(extra).ok())
+            .unwrap_or(0);
         table.push((base, extra));
-        base += 1 << extra;
+        base = base.saturating_add(values_of(extra));
     }
     table
 }
@@ -137,7 +151,8 @@ pub fn quantum_decoded(steps: &[QuantumStep]) -> Vec<u8> {
                     let byte = decoded
                         .len()
                         .checked_sub(offset)
-                        .map_or(0, |from| decoded[from]);
+                        .and_then(|from| decoded.get(from).copied())
+                        .unwrap_or(0);
                     decoded.push(byte);
                 }
             }
@@ -157,10 +172,10 @@ pub fn quantum_frames(steps: &[QuantumStep], window_bits: u32) -> Option<Vec<Vec
     let mut in_the_frame = 0usize;
     for step in steps {
         coders.write(*step, &mut frame)?;
-        in_the_frame += step.length();
-        if in_the_frame >= FRAME_BYTES {
+        in_the_frame = in_the_frame.saturating_add(step.length());
+        if let Some(beyond) = in_the_frame.checked_sub(FRAME_BYTES) {
             frames.push(std::mem::replace(&mut frame, FrameWriter::new()).finished());
-            in_the_frame -= FRAME_BYTES;
+            in_the_frame = beyond;
         }
     }
     if in_the_frame > 0 {
@@ -201,7 +216,9 @@ impl Coders {
             QuantumStep::Literal(byte) => {
                 let quarter = usize::from(byte / 64);
                 self.selector.write(quarter, frame)?;
-                self.literals[quarter].write(usize::from(byte % 64), frame)
+                self.literals
+                    .get_mut(quarter)?
+                    .write(usize::from(byte % 64), frame)
             }
             QuantumStep::Match { offset, length } => {
                 let wanted = offset.checked_sub(1)?;
@@ -242,13 +259,16 @@ fn write_slot(
     value: usize,
     frame: &mut FrameWriter,
 ) -> Option<()> {
-    let slot = table.partition_point(|&(base, _)| base <= value) - 1;
-    let (base, extra) = table[slot];
-    if value - base >= 1 << extra {
+    let slot = table
+        .partition_point(|&(base, _)| base <= value)
+        .checked_sub(1)?;
+    let &(base, extra) = table.get(slot)?;
+    let beyond = value.checked_sub(base)?;
+    if beyond >= values_of(extra) {
         return None;
     }
     coder.write(slot, frame)?;
-    frame.raw(value - base, extra);
+    frame.raw(beyond, extra);
     Some(())
 }
 
@@ -269,48 +289,48 @@ impl Coder {
 
     fn write(&mut self, symbol: usize, frame: &mut FrameWriter) -> Option<()> {
         let place = self.ranked.iter().position(|&(held, _)| held == symbol)?;
-        let below = self.frequency_of(place + 1..self.ranked.len());
-        let total = self.frequency_of(0..self.ranked.len());
-        frame.narrow(below, below + self.ranked[place].1, total);
-        self.ranked[place].1 += ENCODER_GROWTH;
-        if total + ENCODER_GROWTH > ENCODER_SHRUNK_ABOVE {
+        let below = sum_of(self.ranked.get(place.checked_add(1)?..)?);
+        let total = sum_of(&self.ranked);
+        let (_, frequency) = self.ranked.get_mut(place)?;
+        frame.narrow(below, below.checked_add(*frequency)?, total)?;
+        *frequency = frequency.checked_add(ENCODER_GROWTH)?;
+        if total.checked_add(ENCODER_GROWTH)? > ENCODER_SHRUNK_ABOVE {
             self.shrink();
         }
         Some(())
     }
 
-    fn frequency_of(&self, places: std::ops::Range<usize>) -> u32 {
-        self.ranked[places]
-            .iter()
-            .map(|&(_, frequency)| frequency)
-            .sum()
-    }
-
     fn shrink(&mut self) {
-        self.shrinks += 1;
+        self.shrinks = self.shrinks.saturating_add(1);
         if self.shrinks == self.next_sort {
-            self.next_sort += SORTS_EVERY;
+            self.next_sort = self.next_sort.saturating_add(SORTS_EVERY);
             for (_, frequency) in &mut self.ranked {
                 *frequency = frequency.div_ceil(2);
             }
-            for place in 0..self.ranked.len() {
-                for later in place + 1..self.ranked.len() {
-                    if self.ranked[place].1 < self.ranked[later].1 {
-                        self.ranked.swap(place, later);
+            let mut unsorted = self.ranked.as_mut_slice();
+            while let Some((first, later)) = unsorted.split_first_mut() {
+                for other in later.iter_mut() {
+                    if first.1 < other.1 {
+                        std::mem::swap(first, other);
                     }
                 }
+                unsorted = later;
             }
             return;
         }
-        let mut before = 0;
-        let mut after = 0;
+        let mut before = 0u32;
+        let mut after = 0u32;
         for (_, frequency) in self.ranked.iter_mut().rev() {
-            before += *frequency;
-            let halved = (before / 2).max(after + 1);
-            *frequency = halved - after;
+            before = before.saturating_add(*frequency);
+            let halved = (before / 2).max(after.saturating_add(1));
+            *frequency = halved.saturating_sub(after);
             after = halved;
         }
     }
+}
+
+fn sum_of(ranked: &[(usize, u32)]) -> u32 {
+    ranked.iter().map(|&(_, frequency)| frequency).sum()
 }
 
 struct FrameWriter {
@@ -332,19 +352,20 @@ impl FrameWriter {
         }
     }
 
-    fn narrow(&mut self, below: u32, up_to: u32, total: u32) {
-        let range = self.high - self.low + 1;
-        self.high = self.low + up_to * range / total - 1;
-        self.low += below * range / total;
+    fn narrow(&mut self, below: u32, up_to: u32, total: u32) -> Option<()> {
+        let range = self.high.checked_sub(self.low)?.checked_add(1)?;
+        let share_of = |frequency: u32| frequency.checked_mul(range)?.checked_div(total);
+        self.high = self.low.checked_add(share_of(up_to)?)?.checked_sub(1)?;
+        self.low = self.low.checked_add(share_of(below)?)?;
         loop {
             if self.high < 0x8000 || self.low >= 0x8000 {
                 self.settle(self.low >= 0x8000);
             } else if self.low >= 0x4000 && self.high < 0xc000 {
-                self.straddled += 1;
-                self.low -= 0x4000;
-                self.high -= 0x4000;
+                self.straddled = self.straddled.checked_add(1)?;
+                self.low = self.low.checked_sub(0x4000)?;
+                self.high = self.high.checked_sub(0x4000)?;
             } else {
-                return;
+                return Some(());
             }
             self.low = (self.low & 0x7fff) << 1;
             self.high = ((self.high & 0x7fff) << 1) | 1;
@@ -359,33 +380,40 @@ impl FrameWriter {
         ));
     }
 
+    const fn bits_read_so_far(&self) -> usize {
+        self.coded
+            .len()
+            .saturating_add(self.straddled)
+            .saturating_add(16)
+    }
+
     fn raw(&mut self, value: usize, bits: u32) {
         if bits > 0 {
-            let read_after = self.coded.len() + self.straddled + 16;
             self.raw.push((
-                read_after,
+                self.bits_read_so_far(),
                 (0..bits).rev().map(|bit| value >> bit & 1 == 1).collect(),
             ));
         }
     }
 
     fn finished(mut self) -> Vec<u8> {
-        let read = self.coded.len() + self.straddled + 16;
-        self.straddled += 1;
+        let read = self.bits_read_so_far();
+        self.straddled = self.straddled.saturating_add(1);
         self.settle(self.low >= 0x4000);
         self.coded.resize(read, false);
+        let mut coded = self.coded.into_iter();
         let mut bits = Vec::new();
         let mut taken = 0usize;
-        for (at, raw) in &self.raw {
-            bits.extend_from_slice(&self.coded[taken..*at]);
-            bits.extend_from_slice(raw);
-            taken = *at;
+        for (at, raw) in self.raw {
+            bits.extend(coded.by_ref().take(at.saturating_sub(taken)));
+            bits.extend(raw);
+            taken = at;
         }
-        bits.extend_from_slice(&self.coded[taken..]);
+        bits.extend(coded);
         bits.chunks(8)
             .map(|byte| {
-                byte.iter().enumerate().fold(0u8, |held, (place, bit)| {
-                    held | u8::from(*bit) << (7 - place)
+                (0..8).fold(0u8, |held, place| {
+                    held << 1 | u8::from(byte.get(place).copied().unwrap_or(false))
                 })
             })
             .collect()

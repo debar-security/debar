@@ -5,6 +5,7 @@ mod heap;
 mod numbers;
 mod table_of_contents;
 mod unpacked;
+mod written_anew;
 
 use std::collections::VecDeque;
 use std::rc::Rc;
@@ -19,8 +20,7 @@ use crate::accounts::{
 use crate::beyond_the_reference::read_beyond_the_reference;
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
-use crate::facts::Unsupported;
-use crate::kept_window::KeptWindow;
+use crate::facts::LeftByASwitch;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -28,11 +28,15 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
+use crate::xar_archive::as_the_reference_reads::Subdocument;
 use crate::xar_archive::extent::{Encoding, Extent};
 use crate::xar_archive::heap::{BytesNotRead, BytesRead};
 use crate::xar_archive::table_of_contents::{Found, ReadBy, TableOfContents};
 use crate::xar_archive::unpacked::{Unpacked, inflate, unpack_lzma};
-use crate::xml::transcoded::{CharactersToTranscode, Opening, Transcoded, opening_of, transcode};
+use crate::xar_archive::written_anew::{LikeTheReference, PastAsciiInValues, write_anew};
+use crate::xml::characters::Encoding as Characters;
+use crate::xml::declaration::{DECLARATION_READ, declaration_in};
+use crate::xml::transcoded::{Transcoded, TranscodedDocument, in_utf_8};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Xar];
 const HEADER_BYTES: usize = 28;
@@ -55,8 +59,8 @@ pub static XAR_ARCHIVES: XarArchives = XarArchives;
     clippy::unnecessary_wraps,
     reason = "the type of the switch asks for it"
 )]
-const fn left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
-    Ok(Some(Unsupported::XarArchive))
+const fn left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::XarArchive))
 }
 
 impl FormatModule for XarArchives {
@@ -89,6 +93,7 @@ impl FormatModule for XarArchives {
             archive: object,
             step: Step::Header,
             ready: VecDeque::new(),
+            after_a_stream: None,
             the_reference_stopped: false,
         }))
     }
@@ -109,6 +114,8 @@ impl StatesBytesInUse for XarArchives {
 struct Table<'o> {
     contents: TableOfContents<'o>,
     kept: Rc<dyn ObjectBytes>,
+    past_ascii: PastAsciiInValues,
+    every_character_is_known: bool,
     heap: Heap,
 }
 
@@ -129,8 +136,15 @@ struct XarParts<'o> {
     archive: Object<'o>,
     step: Step<'o>,
     ready: VecDeque<ModuleOutput<'o>>,
+    after_a_stream: Option<AfterAStream>,
     read: BytesRead,
     the_reference_stopped: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AfterAStream {
+    left: ObjectWindow,
+    accepted: Accepted,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -138,6 +152,23 @@ enum Handed {
     AllOfIt,
     ItsBytesAsTheyLie,
     Nothing,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accepted {
+    WholeStreams,
+    StreamsCutShortAsWell,
+}
+
+impl Accepted {
+    fn holds(self, ended: UnpackingEnd) -> bool {
+        match self {
+            Self::WholeStreams => {
+                !matches!(ended, UnpackingEnd::Damaged | UnpackingEnd::InputRanOut)
+            }
+            Self::StreamsCutShortAsWell => ended != UnpackingEnd::Damaged,
+        }
+    }
 }
 
 impl<'o> PartSource<'o> for XarParts<'o> {
@@ -148,6 +179,12 @@ impl<'o> PartSource<'o> for XarParts<'o> {
         loop {
             if let Some(output) = self.ready.pop_front() {
                 return Ok(Some(output));
+            }
+            if let Some(AfterAStream { left, accepted }) = self.after_a_stream.take() {
+                if !self.unpacked_on_trial(left, accepted, context)? {
+                    self.bytes_as_they_lie(left, context)?;
+                }
+                continue;
             }
             self.step = match std::mem::replace(&mut self.step, Step::Ended) {
                 Step::Header => self.table_of_contents(context)?,
@@ -215,19 +252,23 @@ impl<'o> XarParts<'o> {
         self.read.note(table);
         if is_read_by_the_reference {
             context.charge_noting_any_refusal(written);
+            let part = decoded(Rc::clone(&kept), table, FoundBy::TheReference, context);
+            self.ready.push_back(owed.handed_on_as(part));
+        } else {
+            not_compressed(owed);
+            read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
+                let kept = Rc::clone(&kept);
+                Ok(Some(decoded(kept, table, FoundBy::DebarAlone, beyond)))
+            })?;
         }
-        self.ready.push_back(owed.handed_on_as(decoded(
-            Rc::clone(&kept),
-            table,
-            if is_read_by_the_reference {
-                FoundBy::TheReference
-            } else {
-                FoundBy::DebarAlone
-            },
-            context,
-        )));
         self.the_reference_stopped = !is_read_by_the_reference;
+        let names_an_encoding = self.names_an_encoding(&kept)?;
         let (kept, transcoded) = self.in_characters_that_are_read(kept, context)?;
+        let past_ascii = if transcoded.map_or(names_an_encoding, |read| read.names_an_encoding) {
+            PastAsciiInValues::StandsForItself
+        } else {
+            PastAsciiInValues::IsWrittenAsANumber
+        };
         Ok(Step::Members(Box::new(Table {
             contents: TableOfContents::new(
                 Object::kept(Rc::clone(&kept), context.work()),
@@ -235,11 +276,23 @@ impl<'o> XarParts<'o> {
                 is_read_by_the_reference,
             ),
             kept,
+            past_ascii,
+            every_character_is_known: transcoded
+                .is_none_or(|read| read.encoding != Characters::HoldsAscii),
             heap: Heap {
                 as_the_reference_reads_it_at: at.saturating_add(declared),
                 at: table.end(),
             },
         })))
+    }
+
+    fn names_an_encoding(&self, table: &Rc<dyn ObjectBytes>) -> Result<bool, ModuleError> {
+        let table = Object::kept(Rc::clone(table), self.archive.work());
+        let read = usize::try_from(table.length())
+            .map_or(DECLARATION_READ, |length| length.min(DECLARATION_READ));
+        let mut starts = vec![0; read];
+        table.read_at(0, &mut starts)?;
+        Ok(declaration_in(&starts).is_some_and(|declaration| declaration.names_an_encoding))
     }
 
     fn in_characters_that_are_read(
@@ -248,31 +301,13 @@ impl<'o> XarParts<'o> {
         context: &mut ModuleContext,
     ) -> Result<(Rc<dyn ObjectBytes>, Option<Transcoded>), ModuleError> {
         let as_written = Object::kept(Rc::clone(&table), self.archive.work());
-        match opening_of(&as_written)? {
-            Opening::ToTranscode {
-                characters,
-                known_to_the_reference,
-                starts_at,
-            } if characters != CharactersToTranscode::Latin1 => {
-                let mut production = context.produce()?;
-                let transcoded = transcode(
-                    &as_written,
-                    characters,
-                    known_to_the_reference,
-                    starts_at,
-                    production.as_mut(),
-                )?;
-                if transcoded.malformed {
-                    context.reached_silently(Limit::DamagedStructure);
-                }
-                Ok((production.finished(), Some(transcoded)))
-            }
-            Opening::InUnknownCharacters => {
-                context.reached_silently(Limit::DamagedStructure);
-                Ok((table, None))
-            }
-            Opening::ToTranscode { .. } | Opening::ReadInPlace => Ok((table, None)),
-        }
+        Ok(match in_utf_8(&as_written, context)? {
+            Some(TranscodedDocument {
+                document,
+                transcoded,
+            }) => (document, Some(transcoded)),
+            None => (table, None),
+        })
     }
 
     fn next_member(
@@ -290,9 +325,10 @@ impl<'o> XarParts<'o> {
             .work()
             .charge_within_the_budget(UNITS_FOR_A_MEMBER)?;
         match found {
-            Found::Subdocument { window, read_by } => {
-                self.subdocument(&table.kept, window, read_by, context)?;
-            }
+            Found::Subdocument {
+                subdocument,
+                read_by,
+            } => self.subdocument(&table, subdocument, read_by, context)?,
             Found::OfTheArchiveItself(extent) => {
                 self.checksum_or_signature(table.heap, extent, context)?;
             }
@@ -318,32 +354,41 @@ impl<'o> XarParts<'o> {
 
     fn subdocument(
         &mut self,
-        table: &Rc<dyn ObjectBytes>,
-        window: ObjectWindow,
+        table: &Table<'o>,
+        subdocument: Subdocument,
         read_by: ReadBy,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let Some(kept) = KeptWindow::of(table, window.offset, window.length)
-            .filter(|_| window.length > LARGEST_OBJECT_LEFT_UNSCANNED)
-        else {
-            return Ok(());
-        };
-        let part = |found_by| Part {
-            bytes: PartBytes::Decoded {
-                kept: Rc::new(kept),
-                from: ReadFrom::BytesOtherPartsHold,
-                ended: DecodingEnd::WhereTheFormatEndsIt,
-            },
-            role: found_by_role(found_by),
-        };
+        let written = Object::kept(Rc::clone(&table.kept), context.work());
         if read_by != ReadBy::DebarAlone && !self.the_reference_stopped {
             let owed = context.content_owed();
-            self.ready
-                .push_back(owed.handed_on_as(part(FoundBy::TheReference)));
-            return Ok(());
+            return match anew(&written, table, subdocument, context) {
+                Ok(Some((kept, LikeTheReference::ToTheByte))) => {
+                    let part = of_the_table(kept, FoundBy::TheReference);
+                    self.ready.push_back(owed.handed_on_as(part));
+                    Ok(())
+                }
+                Ok(Some((kept, LikeTheReference::Nearly))) => {
+                    drop(owed);
+                    read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
+                        Ok(Some(of_the_table(kept, FoundBy::DebarAlone)))
+                    })
+                }
+                Ok(None) => {
+                    not_compressed(owed);
+                    Ok(())
+                }
+                Err(ModuleError::Store(StoreError::Refused(limit))) => {
+                    context.left_out_under(limit).settles(owed);
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            };
         }
-        read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
-            Ok(Some(part(FoundBy::DebarAlone)))
+        read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
+            let written = written.read_again_and_metered_by(beyond.work());
+            Ok(anew(&written, table, subdocument, beyond)?
+                .map(|(kept, _)| of_the_table(kept, FoundBy::DebarAlone)))
         })
     }
 
@@ -491,6 +536,9 @@ impl<'o> XarParts<'o> {
             context.reached_silently(Limit::DamagedStructure);
         }
         if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED {
+            if handed != Handed::ItsBytesAsTheyLie {
+                self.bytes_as_they_lie(window, context)?;
+            }
             return Ok(());
         }
         if matches!(extent.encoding, Encoding::Zlib | Encoding::LzmaAlone)
@@ -502,7 +550,7 @@ impl<'o> XarParts<'o> {
             self.bytes_as_they_lie(window, context)?;
         }
         let is_as_it_says = match extent.encoding {
-            Encoding::Zlib | Encoding::LzmaAlone => false,
+            Encoding::Zlib | Encoding::LzmaAlone => extent.size == Some(0),
             Encoding::Bzip2 => self.starts_with(window, b"BZh")?,
             Encoding::Xz => self.starts_with(window, b"\xfd7zXZ\0")?,
             Encoding::Stored => extent.size.is_none_or(|size| size == extent.length),
@@ -512,7 +560,12 @@ impl<'o> XarParts<'o> {
                     || extent.size == Some(extent.length)
             }
         };
-        if is_as_it_says || self.unpacked_on_trial(window, context)? {
+        let accepted = if is_as_it_says {
+            Accepted::WholeStreams
+        } else {
+            Accepted::StreamsCutShortAsWell
+        };
+        if self.unpacked_on_trial(window, accepted, context)? || is_as_it_says {
             return Ok(());
         }
         let limit = if extent.encoding == Encoding::Unknown {
@@ -538,6 +591,7 @@ impl<'o> XarParts<'o> {
                 || self.starts_with(window, &[SEQUENCE_OF_DER])?);
         if is_what_it_says {
             self.bytes_as_they_lie(window, context)?;
+            self.unpacked_on_trial(window, Accepted::WholeStreams, context)?;
         }
         Ok(())
     }
@@ -576,7 +630,8 @@ impl<'o> XarParts<'o> {
             context.reached_silently(Limit::DamagedStructure);
         }
         self.bytes_as_they_lie(window, context)?;
-        self.unpacked_on_trial(window, context).map(|_| ())
+        self.unpacked_on_trial(window, Accepted::StreamsCutShortAsWell, context)
+            .map(|_| ())
     }
 
     fn holds_only_zeros(&self, window: ObjectWindow) -> Result<bool, ModuleError> {
@@ -605,11 +660,10 @@ impl<'o> XarParts<'o> {
         window: ObjectWindow,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED {
-            self.read.note(window);
+        self.read.note(window);
+        if window.length == 0 {
             return Ok(());
         }
-        self.read.note(window);
         read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
             Ok(Some(as_it_lies(window, FoundBy::DebarAlone)))
         })
@@ -618,21 +672,18 @@ impl<'o> XarParts<'o> {
     fn unpacked_on_trial(
         &mut self,
         window: ObjectWindow,
+        accepted: Accepted,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
-        let mut left = window;
-        let mut unpacked_some = false;
-        while let Some(encoding) = self.may_be_packed(left)? {
-            let Some(read) = self.whole_stream_beyond(left, encoding, context)? else {
-                break;
-            };
-            unpacked_some = true;
-            left = from_to(left.offset.saturating_add(read), left.end());
-        }
-        if unpacked_some {
-            self.bytes_as_they_lie(left, context)?;
-        }
-        Ok(unpacked_some)
+        let Some(encoding) = self.may_be_packed(window)? else {
+            return Ok(false);
+        };
+        let read = self.whole_stream_beyond(window, encoding, accepted, context)?;
+        self.after_a_stream = read.map(|read| AfterAStream {
+            left: from_to(window.offset.saturating_add(read), window.end()),
+            accepted,
+        });
+        Ok(read.is_some())
     }
 
     fn may_be_packed(&self, window: ObjectWindow) -> Result<Option<Encoding>, ModuleError> {
@@ -702,13 +753,14 @@ impl<'o> XarParts<'o> {
         &mut self,
         window: ObjectWindow,
         encoding: Encoding,
+        accepted: Accepted,
         context: &mut ModuleContext,
     ) -> Result<Option<u64>, ModuleError> {
         let mut read = None;
         let archive = self.archive.clone();
         read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
             let Some((kept, unpacked)) = unpacked_whole(&archive, window, encoding, beyond)?
-                .filter(|(_, unpacked)| unpacked.ended != UnpackingEnd::Damaged)
+                .filter(|(_, unpacked)| accepted.holds(unpacked.ended))
             else {
                 return Ok(None);
             };
@@ -724,6 +776,47 @@ impl<'o> XarParts<'o> {
             }))
         })?;
         Ok(read)
+    }
+}
+
+type WrittenAnew = (Rc<dyn ObjectBytes>, LikeTheReference);
+
+fn anew(
+    written: &Object<'_>,
+    table: &Table<'_>,
+    subdocument: Subdocument,
+    context: &ModuleContext,
+) -> Result<Option<WrittenAnew>, ModuleError> {
+    let mut production = context.produce()?;
+    let likeness = write_anew(
+        written,
+        subdocument.window,
+        table.past_ascii,
+        production.as_mut(),
+    )?;
+    if production.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+        released_unfinished(production);
+        return Ok(None);
+    }
+    let is_exact = !subdocument.may_inherit_a_namespace && table.every_character_is_known;
+    Ok(Some((
+        production.finished(),
+        if is_exact {
+            likeness
+        } else {
+            LikeTheReference::Nearly
+        },
+    )))
+}
+
+fn of_the_table<'o>(kept: Rc<dyn ObjectBytes>, found_by: FoundBy) -> Part<'o> {
+    Part {
+        bytes: PartBytes::Decoded {
+            kept,
+            from: ReadFrom::BytesOtherPartsHold,
+            ended: DecodingEnd::WhereTheFormatEndsIt,
+        },
+        role: found_by_role(found_by),
     }
 }
 
@@ -766,7 +859,9 @@ fn unpacked_whole(
 }
 
 fn not_compressed(owed: ContentOwed) {
-    owed.was_never_of_this_format("bytes of a XAR archive that unpack as nothing");
+    owed.was_never_of_this_format(
+        "content of a XAR archive that the supported format does not hold",
+    );
 }
 
 const fn from_to(from: u64, to: u64) -> ObjectWindow {

@@ -11,7 +11,7 @@ What a scan finds inside a XAR archive, the form of macOS installer packages (`.
 ## The Table Of Contents Of A XAR Archive Is Scanned As An Object Of Its Own
 
 - It is the first object of the archive, one level below it, unpacked.
-- The text inside each `subdoc` element before the table proper is an object as well.
+- The text inside each `subdoc` element before the table proper is an object as well, written anew as the reference writes it: entities resolved, attributes in double quotes, declared namespaces first. Where Debar cannot write it to the byte, as under a namespace declared further out, it is extra content and `content-found-and-not-handed-on` is named.
 
 ## The Files In A XAR Archive Are Scanned As Objects Of Their Own
 

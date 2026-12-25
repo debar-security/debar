@@ -8,7 +8,7 @@ use crate::object::Object;
 use crate::xml::bytes::{HELD_AT_ONCE, XmlBytes};
 use crate::xml::characters::{
     Broken, Encoding, IN_A_COMMENT, IN_AN_INSTRUCTION, IN_CHARACTER_DATA, IN_TEXT, is_space,
-    pass_characters,
+    pass_characters, pass_spaces,
 };
 use crate::xml::names::{Name, NameHash, ShortText, pass_a_name};
 use crate::xml::pushes::{
@@ -35,6 +35,7 @@ pub enum NumbersOfReferences {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Fault {
     pub construct_at: u64,
+    pub at: u64,
     pub seen_in: SeenIn,
     pub construct: Construct,
 }
@@ -126,6 +127,12 @@ enum Entities {
     MayHoldElements,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DocumentType {
+    DeclaresNothing,
+    DeclaresSomething,
+}
+
 impl Fault {
     pub const fn is_in_a_text(&self) -> bool {
         matches!(self.construct, Construct::Text | Construct::Reference)
@@ -148,6 +155,7 @@ pub struct StrictReader<'o> {
     an_empty_element_is_open: bool,
     is_read_by_the_reference: bool,
     outgrown: Option<Fault>,
+    document_type: DocumentType,
 }
 
 impl<'o> StrictReader<'o> {
@@ -184,6 +192,7 @@ impl<'o> StrictReader<'o> {
             an_empty_element_is_open: false,
             is_read_by_the_reference: true,
             outgrown: None,
+            document_type: DocumentType::DeclaresNothing,
         }
     }
 
@@ -220,6 +229,7 @@ impl<'o> StrictReader<'o> {
             if !self.pass_the_declaration()? {
                 return Ok(Event::Broken(Fault {
                     construct_at: 0,
+                    at: self.bytes.position(),
                     seen_in: SeenIn::Push(0),
                     construct: Construct::Instruction,
                 }));
@@ -245,6 +255,7 @@ impl<'o> StrictReader<'o> {
     fn fault(&mut self) -> Result<Fault, InputError> {
         Ok(Fault {
             construct_at: self.construct_at,
+            at: self.bytes.position(),
             seen_in: self.fault_seen_in()?,
             construct: self.construct,
         })
@@ -254,6 +265,14 @@ impl<'o> StrictReader<'o> {
         let fault_at = self.bytes.position();
         if fault_at >= self.bytes.ends_at() && self.construct != Construct::Tag {
             return Ok(SeenIn::TheEnd);
+        }
+        if self.place == Place::After && self.construct == Construct::Text {
+            let next = fault_at.saturating_add(1);
+            return Ok(if next < self.bytes.ends_at() {
+                SeenIn::Push(push_of(next))
+            } else {
+                SeenIn::TheEnd
+            });
         }
         let construct_at = self.construct_at;
         let bytes = &mut self.bytes;
@@ -347,16 +366,15 @@ impl<'o> StrictReader<'o> {
     }
 
     fn pass_spaces(&mut self) -> Result<bool, InputError> {
-        let from = self.bytes.position();
-        loop {
-            let rest = self.bytes.rest()?;
-            let held = rest.len();
-            let spaces = rest.iter().take_while(|byte| is_space(**byte)).count();
-            self.bytes.pass(spaces);
-            if spaces < held || held == 0 {
-                return Ok(self.bytes.position() > from);
-            }
-        }
+        pass_spaces(&mut self.bytes)
+    }
+
+    pub const fn a_document_type_declares_something(&self) -> bool {
+        matches!(self.document_type, DocumentType::DeclaresSomething)
+    }
+
+    pub const fn a_namespace_is_declared(&self) -> bool {
+        !self.prefixes.is_empty()
     }
 
     fn comment_or_character_data(&mut self) -> Result<Event, Broken> {

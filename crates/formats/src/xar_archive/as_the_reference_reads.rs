@@ -19,18 +19,50 @@ pub struct NodeRead<'n> {
     pub window: ObjectWindow,
     pub style: Option<&'n ShortValue>,
     pub number: Number,
+    pub a_namespace_is_declared: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Subdocument {
+    pub window: ObjectWindow,
+    pub may_inherit_a_namespace: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SubdocumentOpen {
+    from: u64,
+    may_inherit_a_namespace: bool,
+}
+
+impl SubdocumentOpen {
+    pub const fn at(start: &NodeRead<'_>) -> Self {
+        Self {
+            from: start.window.end(),
+            may_inherit_a_namespace: start.a_namespace_is_declared,
+        }
+    }
+
+    pub const fn ended_at(self, end: &NodeRead<'_>) -> Subdocument {
+        Subdocument {
+            window: ObjectWindow {
+                offset: self.from,
+                length: end.window.offset.saturating_sub(self.from),
+            },
+            may_inherit_a_namespace: self.may_inherit_a_namespace,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HandedOn {
     Member(Extent),
-    Subdocument(ObjectWindow),
+    Subdocument(Subdocument),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     SeekingTheTable,
-    InsideASubdocument { from: u64, deeper: u64 },
+    InsideASubdocument { open: SubdocumentOpen, deeper: u64 },
     BetweenMembers,
     InsideData,
     InsideAttributes,
@@ -88,27 +120,24 @@ impl AsTheReferenceReads {
                     self.next = NextNodeIs::PassedOver;
                 } else {
                     self.step = Step::InsideASubdocument {
-                        from: read.window.end(),
+                        open: SubdocumentOpen::at(read),
                         deeper: 0,
                     };
                 }
             }
-            (Step::InsideASubdocument { from, deeper }, Node::Start { empty: false }) => {
+            (Step::InsideASubdocument { open, deeper }, Node::Start { empty: false }) => {
                 self.step = Step::InsideASubdocument {
-                    from,
+                    open,
                     deeper: deeper.saturating_add(1),
                 };
             }
-            (Step::InsideASubdocument { from, deeper }, Node::End) => {
+            (Step::InsideASubdocument { open, deeper }, Node::End) => {
                 let Some(deeper) = deeper.checked_sub(1) else {
                     self.step = Step::SeekingTheTable;
                     self.next = NextNodeIs::PassedOver;
-                    return Some(HandedOn::Subdocument(ObjectWindow {
-                        offset: from,
-                        length: read.window.offset.saturating_sub(from),
-                    }));
+                    return Some(HandedOn::Subdocument(open.ended_at(read)));
                 };
-                self.step = Step::InsideASubdocument { from, deeper };
+                self.step = Step::InsideASubdocument { open, deeper };
             }
             (Step::BetweenMembers, Node::Start { .. }) => {
                 if is(b"data") {

@@ -158,7 +158,9 @@ impl StrictReader<'_> {
     }
 
     fn note_a_declaration(&mut self, name: &Name, value: ObjectWindow) -> Result<(), Broken> {
-        if name.prefix != Some(PREFIX_OF_DECLARATIONS) || value.length == 0 {
+        let declares = name.prefix == Some(PREFIX_OF_DECLARATIONS)
+            || (name.prefix.is_none() && name.local_hash == PREFIX_OF_DECLARATIONS);
+        if !declares || value.length == 0 {
             return Ok(());
         }
         if self.prefixes.len() >= MOST_PREFIXES_IN_SCOPE {

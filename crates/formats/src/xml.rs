@@ -1,5 +1,6 @@
 pub mod bytes;
 pub mod characters;
+pub mod declaration;
 pub mod names;
 pub mod pushes;
 pub mod strict;

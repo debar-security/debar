@@ -1,7 +1,7 @@
 mod biff_names;
 mod biff_records;
 mod bytes_in_use;
-mod codepages;
+pub mod codepages;
 mod compressed_container;
 mod directory;
 mod directory_in_order;
@@ -23,6 +23,7 @@ mod projects_left_out;
 mod sectors;
 mod stream_bytes;
 mod stream_decoding;
+mod stream_texts;
 mod streams;
 mod streams_left_out;
 mod utf16_text;

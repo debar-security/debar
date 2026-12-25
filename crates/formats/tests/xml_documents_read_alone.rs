@@ -489,7 +489,7 @@ fn a_document_is_read_in_the_encoding_it_declares_or_named() {
             "a script in EUC-KR",
             Language::Hangul,
             raw("EUC-KR", b"\xb0\xa1"),
-            "+2-bytes",
+            "+6-bytes",
         ),
         (
             "a script in UTF-8",
@@ -1374,4 +1374,191 @@ fn what_only_looks_like_content_or_damage_is_told_apart() {
         cases.push((named, language, document, expected));
     }
     check(cases);
+}
+
+fn in_ebcdic(text: &str) -> Vec<u8> {
+    text.bytes()
+        .map(|byte| match byte {
+            b'a'..=b'i' => byte.wrapping_add(0x20),
+            b'j'..=b'r' => byte.wrapping_add(0x27),
+            b's'..=b'z' => byte.wrapping_add(0x2f),
+            b'A'..=b'I' => byte.wrapping_add(0x80),
+            b'J'..=b'R' => byte.wrapping_add(0x87),
+            b'S'..=b'Z' => byte.wrapping_add(0x8f),
+            b'0'..=b'9' => byte.wrapping_add(0xc0),
+            b'\n' => 0x25,
+            b' ' => 0x40,
+            b'.' => 0x4b,
+            b'<' => 0x4c,
+            b'+' => 0x4e,
+            b'-' => 0x60,
+            b'/' => 0x61,
+            b'>' => 0x6e,
+            b'?' => 0x6f,
+            b':' => 0x7a,
+            b'=' => 0x7e,
+            b'"' => 0x7f,
+            _ => 0,
+        })
+        .collect()
+}
+
+fn in_utf_16(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+fn in_utf_16_most_first(text: &str) -> Vec<u8> {
+    text.encode_utf16().flat_map(u16::to_be_bytes).collect()
+}
+
+fn in_utf_32(text: &str) -> Vec<u8> {
+    text.chars()
+        .flat_map(|character| u32::from(character).to_le_bytes())
+        .collect()
+}
+
+fn in_utf_32_most_first(text: &str) -> Vec<u8> {
+    text.chars()
+        .flat_map(|character| u32::from(character).to_be_bytes())
+        .collect()
+}
+
+fn in_ascii(text: &str) -> Vec<u8> {
+    text.as_bytes().to_vec()
+}
+
+type Characters = fn(&str) -> Vec<u8>;
+
+fn naming(encoding: &str) -> String {
+    String::from_utf8_lossy(&Language::Word.document(&holding(FIRST)))
+        .replacen("UTF-8", encoding, 1)
+}
+
+fn changed_after_the_name(encoding: &str, characters: Characters) -> Vec<u8> {
+    let document = naming(encoding);
+    let quoted = format!("{encoding}\"");
+    let (before, after) = document.split_once(&quoted).unwrap_or_default();
+    [before.as_bytes(), quoted.as_bytes(), &characters(after)].concat()
+}
+
+#[test]
+fn a_document_changes_to_the_encoding_it_names_right_after_the_name() {
+    let changing: [(&str, Characters); 7] = [
+        ("cp037", in_ebcdic),
+        ("IBM1047", in_ebcdic),
+        ("ucs-2", in_utf_16),
+        ("utf-16le", in_utf_16),
+        ("UTF-16BE", in_utf_16_most_first),
+        ("ucs-4le", in_utf_32),
+        ("ISO-10646", in_utf_32_most_first),
+    ];
+    let mut cases = Vec::new();
+    for (encoding, characters) in changing {
+        cases.push((
+            encoding,
+            Language::Word,
+            changed_after_the_name(encoding, characters),
+            "firstone",
+        ));
+    }
+    for encoding in ["utf-16", "utf-16le", "unicode", "ucs-4", "cp037"] {
+        cases.push((
+            encoding,
+            Language::Word,
+            changed_after_the_name(encoding, in_ascii),
+            "+firstone",
+        ));
+    }
+    cases.push((
+        "a declaration in UTF-16 with a letter where it ends",
+        Language::Word,
+        [
+            naming("utf-16le")
+                .split("\" standalone")
+                .next()
+                .unwrap_or_default()
+                .as_bytes(),
+            b"\"",
+            &in_utf_16("\u{e9}?><w:t/>"),
+        ]
+        .concat(),
+        "DamagedStructure",
+    ));
+    cases.push((
+        "a declaration in UTF-7 that holds a bracket",
+        Language::Word,
+        changed_after_the_name("utf-7", |text| [b"<", text.as_bytes()].concat()),
+        "+firstone DamagedStructure",
+    ));
+    cases.push((
+        "a declaration that ends past what is read",
+        Language::Word,
+        changed_after_the_name("latin1", |text| {
+            [" ".repeat(2_000).as_bytes(), text.as_bytes()].concat()
+        }),
+        "+firstone DamagedStructure",
+    ));
+    check(cases);
+}
+
+#[test]
+fn a_whole_document_in_wide_characters_or_in_ebcdic_is_read() {
+    let marked = |mark: &[u8], document: Vec<u8>| [mark, &document].concat();
+    let undeclared = |text: &str| text.split_once("?>").unwrap_or_default().1.to_owned();
+    let cases = [
+        (
+            "UTF-16 with its mark",
+            marked(b"\xff\xfe", in_utf_16(&naming("UTF-16"))),
+            "firstone",
+        ),
+        (
+            "UTF-16 with its mark that names nothing",
+            marked(b"\xfe\xff", in_utf_16_most_first(&undeclared(&naming("")))),
+            "firstone",
+        ),
+        ("UTF-16", in_utf_16(&naming("utf-16le")), "firstone"),
+        (
+            "UTF-16 said to be UTF-8",
+            in_utf_16_most_first(&naming("UTF-8")),
+            "firstone",
+        ),
+        (
+            "UTF-16 said to be Latin",
+            in_utf_16(&naming("latin1")),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-16 said to be in the other order",
+            in_utf_16(&naming("utf-16be")),
+            "+firstone DamagedStructure",
+        ),
+        ("UCS-4", in_utf_32_most_first(&naming("UCS-4")), "firstone"),
+        (
+            "UCS-4 said to be UTF-16",
+            in_utf_32_most_first(&naming("UTF-16")),
+            "+firstone DamagedStructure",
+        ),
+        ("EBCDIC", in_ebcdic(&naming("cp037")), "firstone"),
+        (
+            "EBCDIC said to be UTF-8",
+            in_ebcdic(&naming("UTF-8")),
+            "firstone",
+        ),
+        (
+            "EBCDIC said to be Latin",
+            in_ebcdic(&naming("latin1")),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "EBCDIC said to be UTF-16",
+            in_ebcdic(&naming("UTF-16")),
+            "+firstone DamagedStructure",
+        ),
+    ];
+    check(
+        cases
+            .into_iter()
+            .map(|(named, document, expected)| (named, Language::Word, document, expected))
+            .collect(),
+    );
 }

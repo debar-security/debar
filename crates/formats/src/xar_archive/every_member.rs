@@ -1,5 +1,4 @@
-use crate::module::ObjectWindow;
-use crate::xar_archive::as_the_reference_reads::{Node, NodeRead};
+use crate::xar_archive::as_the_reference_reads::{Node, NodeRead, Subdocument, SubdocumentOpen};
 use crate::xar_archive::extent::{Encoding, Extent, Field, Fields};
 use crate::xar_archive::numbers::Number;
 use crate::xml::names::LocalName;
@@ -37,13 +36,13 @@ struct Open {
 pub enum Described {
     Member(Extent),
     OfTheArchiveItself(Extent),
-    Subdocument(ObjectWindow),
+    Subdocument(Subdocument),
 }
 
 pub struct EveryMember {
     open: Vec<Open>,
     number: Option<(Field, Number)>,
-    subdocument_from: Option<u64>,
+    subdocument_open: Option<SubdocumentOpen>,
     pub some_were_not_understood: bool,
 }
 
@@ -52,7 +51,7 @@ impl EveryMember {
         Self {
             open: Vec::new(),
             number: None,
-            subdocument_from: None,
+            subdocument_open: None,
             some_were_not_understood: false,
         }
     }
@@ -114,7 +113,8 @@ impl EveryMember {
             return;
         }
         if name.is(b"subdoc") {
-            self.subdocument_from.get_or_insert(read.window.end());
+            self.subdocument_open
+                .get_or_insert(SubdocumentOpen::at(read));
         }
         let Some(kind) = Kind::named(name) else {
             return;
@@ -131,12 +131,10 @@ impl EveryMember {
 
     fn element_ended(&mut self, name: &LocalName, read: &NodeRead<'_>) -> Option<Described> {
         if name.is(b"subdoc") {
-            return self.subdocument_from.take().map(|from| {
-                Described::Subdocument(ObjectWindow {
-                    offset: from,
-                    length: read.window.offset.saturating_sub(from),
-                })
-            });
+            return self
+                .subdocument_open
+                .take()
+                .map(|open| Described::Subdocument(open.ended_at(read)));
         }
         let kind = Kind::named(name)?;
         let open = self.open.pop_if(|open| open.kind == kind)?;

@@ -531,6 +531,18 @@ fn declared_with(encoding: &str, characters: &[u8], bytes: usize) -> Vec<u8> {
     .concat()
 }
 
+fn changed_after_the_name(encoding: &str, words: &str, bytes: usize) -> Vec<u8> {
+    let document = declared_in(
+        encoding,
+        &Language::Word.document(&format!("<t>{}</t>", repeated(words, bytes))),
+    );
+    let name = format!("{encoding}\"");
+    let text = String::from_utf8_lossy(&document);
+    let (before, after) = text.split_once(&name).unwrap_or_default();
+    let after = after.encode_utf16().flat_map(u16::to_le_bytes);
+    before.bytes().chain(name.bytes()).chain(after).collect()
+}
+
 fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
     let words = |text: &str| Language::Word.document(&format!("<t>{}</t>", repeated(text, bytes)));
     vec![
@@ -578,6 +590,26 @@ fn in_other_encodings(bytes: usize) -> Vec<(Language, &'static str, Vec<u8>)> {
             Language::Word,
             "a text in Shift JIS of characters broken off",
             declared_with("Shift_JIS", b"\x83 ", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in UCS-2",
+            changed_after_the_name("UCS-2", "words ", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in TCVN of letters with their marks",
+            declared_with("TCVN", b"a\xb3", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in windows-1255 of bytes that mean nothing",
+            declared_with("windows-1255", b"\xd9", bytes),
+        ),
+        (
+            Language::Word,
+            "a text in EUC-KR",
+            declared_with("EUC-KR", b"\xb0\xa1", bytes),
         ),
         (
             Language::Word,

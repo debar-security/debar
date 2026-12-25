@@ -101,6 +101,11 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - A file in `update.own-databases` whose name holds a database's extension but does not end with it refuses the update, naming it, and `image.path` keeps the image it had.
 - A file there whose name holds no database's extension is not read, and the update that publishes names it and exits 0.
 
+## An Update Whose Own Databases Turn Switches Off Says Which
+
+- An update that publishes prints one line for each switch a `.cfg` file in `update.own-databases` turns off that makes Debar scan less or match differently, naming the switch, the file and the line, and exits 0.
+- An update that finds nothing new compiles nothing again because of them.
+
 ## A Link Or A Folder In update.own-databases Refuses The Update
 
 - The refusal names it, and `image.path` keeps the image it had.

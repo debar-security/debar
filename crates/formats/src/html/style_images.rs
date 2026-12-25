@@ -118,7 +118,7 @@ impl StyleImages {
             Output::new(),
             Output::new(),
             Output::new(),
-            context.most_decoded_script_bytes(),
+            context.page_reading(),
         );
         let mut style = StyleCollector::new(context.produce()?);
         while chunks.normalise_a_chunk(Reread::Yes)? {

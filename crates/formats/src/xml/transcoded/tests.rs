@@ -1,6 +1,7 @@
 use Characters::{Malformed, WellFormed};
 
-use crate::xml::strict::prolog::{DeclaredCharacters, declaration_in};
+use crate::xml::declaration::{DeclaredCharacters, declaration_in};
+use crate::xml::transcoded::one_byte::OneByte;
 use crate::xml::transcoded::{Reading, Written};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,9 +23,10 @@ fn read_as(name: &str, given: &[u8]) -> (String, Characters) {
     };
     let mut reading = Reading::of(characters);
     reading.read(given, &mut written);
+    reading.finish(&mut written);
     (
         String::from_utf8(written.bytes).unwrap(),
-        if written.some_was_malformed || !reading.is_between_characters() {
+        if written.some_was_malformed {
             Malformed
         } else {
             WellFormed
@@ -32,7 +34,7 @@ fn read_as(name: &str, given: &[u8]) -> (String, Characters) {
     )
 }
 
-const CASES: [Case; 57] = [
+const CASES: [Case; 87] = [
     (
         "shift_jis",
         b"\x83]]>\\~\xb1",
@@ -205,6 +207,46 @@ const CASES: [Case; 57] = [
     ("utf-7", b"+ADwAPA<", "<<<", WellFormed),
     ("utf-7", b"a\x80b", "a\u{fffd}b", Malformed),
     ("utf-7", b"a+2D0", "a", Malformed),
+    ("shift_jis", b"\x1a", "\u{1a}", WellFormed),
+    (
+        "ibm943",
+        b"\x1a\x1c\x7f<",
+        "\u{1c}\u{7f}\u{1a}<",
+        WellFormed,
+    ),
+    ("latin1", b"caf\xe9<\x80", "caf\u{e9}<\u{80}", WellFormed),
+    ("cp1252", b"\x80\x81a", "\u{20ac}\u{fffd}a", Malformed),
+    ("armscii-8", b"\xa5\xa6>", "(\u{bb}>", WellFormed),
+    ("ibm1047", b"\x4c\x81\x6e", "<a>", WellFormed),
+    ("cp1255", b"\xf9\xcc\xd1a", "\u{fb2c}a", WellFormed),
+    ("cp1255", b"\xf9", "\u{5e9}", WellFormed),
+    ("cp1258", b"a\xec<", "\u{e1}<", WellFormed),
+    ("tcvn", b"\x01\x02", "\u{da}\u{1ee4}", WellFormed),
+    ("t.61", b"\xc1a<", "\u{fffd}<", WellFormed),
+    ("t.61", b"\xc1<", "\u{fffd}<", Malformed),
+    ("t.61", b"\xc1", "", Malformed),
+    ("ibm930", b"\x0e\x4c\x6e\x0f\x4c", "\u{fffd}<", WellFormed),
+    ("ibm930", b"\x0e\x4c\x0f\x4c", "\u{fffd}<", Malformed),
+    ("euc-kr", b"\xb0\xa1<", "\u{fffd}\u{fffd}<", WellFormed),
+    ("ucs-2", b"<\0\xff\xfe", "<\u{feff}", WellFormed),
+    ("ucs-2be", b"\0<\xd8\0", "<\u{fffd}", Malformed),
+    ("unicode", b"\xfe\xff\0<", "<", WellFormed),
+    ("unicode", b"\xff\xfe<\0", "<", WellFormed),
+    ("unicode", b"<\0\xfe\xff", "<\u{fffe}", WellFormed),
+    ("utf-16le", b"\x3d\xd8\x00\xdca\0", "\u{1f400}a", WellFormed),
+    ("utf-16be", b"\xd8\x3d\0a", "\u{fffd}a", Malformed),
+    ("utf-16be", b"\xd8\x3d", "", Malformed),
+    ("utf-16be", b"\xdc\x3d\0a", "\u{fffd}a", Malformed),
+    ("utf-16le", b"<\0a", "<", Malformed),
+    ("ucs-4", b"\0\0\0<\0\x11\0\0", "<\u{fffd}", Malformed),
+    ("wchar_t", b"<\0\0\0", "<", WellFormed),
+    ("utf-32", b"\0\0\xfe\xff\0\0\0<", "<", WellFormed),
+    (
+        "utf-7-imap",
+        b"&ADw-+&-&,,,,-",
+        "<+&\u{ffff}\u{fffd}",
+        Malformed,
+    ),
 ];
 
 #[test]
@@ -216,5 +258,38 @@ fn each_encoding_is_read_as_its_own_rules_say() {
             "{name}: {}",
             given.escape_ascii()
         );
+    }
+}
+
+#[test]
+fn every_encoding_of_one_byte_is_found_by_its_names_and_lies_whole_in_the_table() {
+    let table = include_bytes!("tables/one_byte.table");
+    let names = include_str!("tables/names.table");
+    let encodings = usize::from(u16::from_le_bytes([table[0], table[1]]));
+    assert_eq!(names.lines().count(), encodings);
+    let (rows, halves) = table[2..].split_at(5 * encodings);
+    let mut all_names = Vec::new();
+    let mut halves_used = 0;
+    for (row, names) in rows.chunks(5).zip(names.lines()) {
+        for half in row[1..].chunks(2) {
+            halves_used = halves_used.max(1 + usize::from(u16::from_le_bytes([half[0], half[1]])));
+        }
+        for name in names.trim_matches('|').split('|') {
+            let encoding = OneByte::named(name.to_uppercase().as_bytes()).unwrap();
+            assert_eq!(
+                encoding.every_character_is_known(),
+                !matches!(row[0], 2 | 3),
+                "{name}"
+            );
+            all_names.push(name);
+        }
+    }
+    assert_eq!(halves.len(), 256 * halves_used);
+    let count = all_names.len();
+    all_names.sort_unstable();
+    all_names.dedup();
+    assert_eq!(all_names.len(), count);
+    for unknown in ["", "|", "cp1252|", "\n", "latin", "iso-10646-ucs-2"] {
+        assert_eq!(OneByte::named(unknown.as_bytes()), None, "{unknown:?}");
     }
 }

@@ -648,6 +648,15 @@ fn switched_off_unpacking_names_only_what_it_would_have_unpacked(requirement: &s
                 vec![json!("upx-packed-image")],
             ),
             (
+                UpxPacked {
+                    decompressor: Decompressor::Unnamed,
+                    ..rebuilt()
+                }
+                .bytes(),
+                "incomplete",
+                vec![json!("upx-packed-image")],
+            ),
+            (
                 program_with_its_header(&[(0x1000, 0x800, b"text of the program ".repeat(40))]),
                 "clean",
                 vec![],
