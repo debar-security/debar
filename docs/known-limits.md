@@ -18,18 +18,18 @@ Please report a weakness that is not here privately, as [SECURITY.md](../SECURIT
 
 **A database's signature is read less strictly than established libraries read it.** The checks take a few encodings those libraries refuse. The digest and the trusted keys are checked in full, and no forged signature was found to pass. There is nothing to do. [#1029](https://github.com/debar-security/debar/issues/1029)
 
-**An update says and bounds less than it could.** In none of these cases was `debar update` found to take a forged database, or one older than it already holds. [#1033](https://github.com/debar-security/debar/issues/1033)
+**An update says and bounds less than it could.** In none of these cases was `debar update` found to take a forged database. [#1033](https://github.com/debar-security/debar/issues/1033)
 
 - What it prints does not say by which of a database's two forms of signature it was verified, and you cannot ask for the newer one. A database verified by the newer form is kept in `update.directory` with a `.sign` file beside it.
 - A mirror reached over plain HTTP can send a request on to another host, at most three times. No answer goes back to the mirror. Name mirrors by `https://`, which are never sent on to plain HTTP.
-- `update.directory`, `update.own-databases` and the image's folder are checked for who may write them, but not the folders above. Another user who may write above one can stop updates, and the refusal names the folder itself, not the one above it. Put them under folders that only root or Debar's own user can write.
+- `update.directory`, `update.own-databases` and the image's folder are checked for who may write them, but not the folders above. Another user who may write above one can stop an update or change what it is made from, and a refusal names the folder itself, not the one above it. Put them under folders that only root or Debar's own user can write.
 - `debar-compiler --databases` compiles a folder that lacks some of the publisher's databases without saying so. Use `debar update --from`, which refuses one unless `update.optional-databases` names what is missing.
 
 ## The compiled image
 
 **An image damaged on disk can lose a signature without a word.** When a scanner opens an image it compares only its header and list of sections with their checksum, not the sections themselves. It takes a fault of the disk, or someone with the operator's rights. `debar update` compares every section each time it has taken its databases, new or not, and replaces a damaged image, so run it regularly, and after any fault of the disk. [#1046](https://github.com/debar-security/debar/issues/1046)
 
-**A scanner does not check who may write the folder an image is in**, unless it maps the image from a network folder declared by `image.shared-folder-written-only-by-updater`. Someone who may can put an older image of the same owner back. Let only root or the user who runs `debar update` write that folder. [#1046](https://github.com/debar-security/debar/issues/1046) (Its third point, about a listening socket handed to Debar, touches no program of this release.)
+**A scanner does not check who may write the folder an image is in**, unless it maps the image from a network folder declared by `image.shared-folder-written-only-by-updater`. Someone who may can put an older image of the same owner back. Let only root or the user who runs `debar update` write that folder and the folders above it. [#1046](https://github.com/debar-security/debar/issues/1046) (Its first point, about a listening socket handed to Debar, touches no program of this release.)
 
 ## Containers
 

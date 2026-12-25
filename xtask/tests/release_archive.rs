@@ -496,22 +496,37 @@ fn the_notes_of_a_release_give_the_documented_check_of_who_built_it() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let text = |file: &str| String::from_utf8_lossy(&read(&root.join(file))).into_owned();
     let page = text(SYSTEMS_IT_RUNS_ON);
-    let documented: Vec<&str> = page
-        .lines()
-        .skip_while(|line| !line.starts_with("gh attestation verify "))
-        .take_while(|line| *line != "```")
-        .flat_map(str::split_whitespace)
-        .filter(|word| word.starts_with("--"))
-        .collect();
-    assert_eq!(documented, ["--repo", "--signer-workflow", "--source-ref"]);
+    let options_of = |command: &str| -> Vec<String> {
+        command
+            .split_whitespace()
+            .filter(|word| *word != "\\")
+            .skip_while(|word| !word.starts_with("--"))
+            .map(str::to_owned)
+            .collect()
+    };
+    let (_, documented) = page
+        .split_once("\ngh attestation verify ")
+        .unwrap_or_else(|| panic!("the page gives no check"));
+    let (documented, _) = documented
+        .split_once("```")
+        .unwrap_or_else(|| panic!("the documented check does not end"));
     let workflow = text(".github/workflows/release.yml");
     let notes = workflow
         .lines()
         .find(|line| line.contains("gh attestation verify "))
         .unwrap_or_else(|| panic!("the notes give no check"));
-    for option in documented {
-        assert!(notes.contains(option), "{option} is not in {notes}");
-    }
+    let as_run_for_the_tag = notes
+        .replace("$GITHUB_REPOSITORY", "debar-security/debar")
+        .replace("$GITHUB_REF_NAME", "vX.Y.Z")
+        .replace("$GITHUB_REF", "refs/tags/vX.Y.Z");
+    let (_, given) = as_run_for_the_tag
+        .split_once("gh attestation verify ")
+        .unwrap_or_else(|| panic!("the notes give no check"));
+    let (given, _) = given
+        .split_once("\\`")
+        .unwrap_or_else(|| panic!("the check in the notes does not end"));
+    assert_eq!(options_of(given), options_of(documented));
+    assert_eq!(options_of(given).len(), 6, "{given}");
 }
 
 #[test]
