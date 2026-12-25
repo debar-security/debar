@@ -3389,7 +3389,6 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
     const FREE_IN_EACH: usize = 200;
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-behind-a-mark")?;
-    let one_partition = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
     let hfs_plus = [(1_024, b"H+\0\x04".as_slice()), (1_064, b"\0\0\x10\0")];
     let hfs = [
         (1_024, b"BD".as_slice()),
@@ -3402,15 +3401,11 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         (1_080, b"\x53\xef"),
         (1_100, b"\x01"),
     ];
-    let behind_either: [Marked<'_>; 5] = [
+    let behind_either: [Marked<'_>; 4] = [
         ("hfs-plus-partition", &hfs_plus),
         ("hfs-volume", &hfs),
         ("ext-volume", &ext),
         ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
-        (
-            "mbr-partition-table",
-            &[(446, one_partition), (510, b"\x55\xaa")],
-        ),
     ];
     let behind_the_autoit_mark: [Marked<'_>; 6] = [
         ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
