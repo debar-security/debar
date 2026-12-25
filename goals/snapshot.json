@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:00:01Z",
+ "generatedAt": "2026-12-25T11:00:44Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2975,7 +2975,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 121,
+    "open": 123,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4186,6 +4186,26 @@
      "number": 1021,
      "title": "The night's fuzzing of main did not finish",
      "url": "https://github.com/debar-security/debar/issues/1021",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1027,
+     "title": "Some signatures do not see the unsigned part of a trusted program",
+     "url": "https://github.com/debar-security/debar/issues/1027",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1028,
+     "title": "Two limits a certificate states are not read when a program is trusted",
+     "url": "https://github.com/debar-security/debar/issues/1028",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
