@@ -63,7 +63,9 @@ impl FormatModule for ArjArchives {
     ) -> Result<HeaderCheck, ModuleError> {
         Ok(match archive_length_the_reference_measures(from)? {
             Some(length) => HeaderCheck::Holds { length },
-            None => HeaderCheck::Fails,
+            None => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "an ARJ mark with no main header after it that holds",
+            },
         })
     }
 }

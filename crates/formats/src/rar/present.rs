@@ -1,10 +1,8 @@
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::module::ModuleError;
 use crate::object::Object;
 
-pub fn bytes_present(object: &Object<'_>, at: u64, wanted: u64) -> Result<Vec<u8>, ModuleError> {
+pub fn bytes_present(object: &Object<'_>, at: u64, wanted: u64) -> Result<Vec<u8>, InputError> {
     let present = object.length().saturating_sub(at).min(wanted);
     let mut bytes = vec![0u8; usize::try_from(present).unwrap_or(0)];
     if !bytes.is_empty() {
@@ -13,43 +11,22 @@ pub fn bytes_present(object: &Object<'_>, at: u64, wanted: u64) -> Result<Vec<u8
     Ok(bytes)
 }
 
-const CRC_PIECE: u64 = 64 * 1024;
+const PIECE: u64 = 64 * 1024;
 
-pub fn crc32_of_present(object: &Object<'_>, at: u64, wanted: u64) -> Result<u32, ModuleError> {
-    crc32_of_pieces(object, at, wanted, |_| Ok(()))
-}
-
-pub fn crc32_of_present_charged_as_digested(
+pub fn each_piece_present(
     object: &Object<'_>,
     at: u64,
     wanted: u64,
-) -> Result<u32, ModuleError> {
-    let work = object.work();
-    crc32_of_pieces(object, at, wanted, |piece| {
-        work.charge_bytes_within_the_budget(ByteWork::Digested, piece)
-    })
-}
-
-fn crc32_of_pieces(
-    object: &Object<'_>,
-    at: u64,
-    wanted: u64,
-    charge_a_piece: impl Fn(u64) -> Result<(), InputError>,
-) -> Result<u32, ModuleError> {
-    let mut crc = flate2::Crc::new();
+    each: &mut dyn FnMut(&[u8]) -> Result<(), InputError>,
+) -> Result<(), InputError> {
     let end = at.saturating_add(object.length().saturating_sub(at).min(wanted));
     let mut piece_at = at;
     while piece_at < end {
-        let piece = bytes_present(
-            object,
-            piece_at,
-            CRC_PIECE.min(end.saturating_sub(piece_at)),
-        )?;
-        charge_a_piece(u64::try_from(piece.len()).unwrap_or(u64::MAX))?;
-        crc.update(&piece);
-        piece_at = piece_at.saturating_add(CRC_PIECE);
+        let piece = bytes_present(object, piece_at, PIECE.min(end.saturating_sub(piece_at)))?;
+        each(&piece)?;
+        piece_at = piece_at.saturating_add(PIECE);
     }
-    Ok(crc.sum())
+    Ok(())
 }
 
 #[cfg(test)]

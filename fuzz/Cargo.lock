@@ -361,6 +361,7 @@ dependencies = [
  "debar-image",
  "debar-matching",
  "debar-platform",
+ "memchr",
 ]
 
 [[package]]

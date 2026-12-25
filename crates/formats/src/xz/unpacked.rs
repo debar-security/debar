@@ -169,6 +169,10 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
         }
     }
 
+    fn read_to(&self) -> u64 {
+        self.input.taken()
+    }
+
     fn damaged_content(&self) -> DamagedContent {
         match self.ending {
             Ending::Damaged { content, .. } => content,

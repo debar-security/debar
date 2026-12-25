@@ -82,6 +82,13 @@ impl AccountOfAnObject {
         }
     }
 
+    pub(crate) fn a_part_scanned_the_byte_at(&self, offset: u64) -> bool {
+        let the_byte = ObjectWindow { offset, length: 1 };
+        self.accounts
+            .each_gap_in(the_byte, &mut |_| AfterTheWindow::Stop)
+            .is_ok_and(|looked| looked == AfterTheWindow::GoOn)
+    }
+
     pub(crate) fn closed_with(
         &self,
         module: &AccountsForItself<'_>,

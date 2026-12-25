@@ -1385,7 +1385,7 @@ fn many_tiny_steps_count_and_reach_the_limit(
     of_steps: fn(usize) -> Vec<u8>,
 ) {
     const REQUIREMENT: &str =
-        "Every Stage That Works On Scanned Content Counts Against The Scan Time Limit";
+        "Every Stage That Works On Scanned Content Counts Against The Scan Work Limit";
     let fewer = directory.join(format!("{steps} fewer"));
     let more = directory.join(format!("{steps} more"));
     write_file(&fewer, &of_steps(TINY_STEPS)).unwrap();
@@ -1419,9 +1419,9 @@ fn many_tiny_steps_count_and_reach_the_limit(
 }
 
 #[test]
-fn every_stage_that_works_on_scanned_content_counts_against_the_scan_time_limit() {
+fn every_stage_that_works_on_scanned_content_counts_against_the_scan_work_limit() {
     const REQUIREMENT: &str =
-        "Every Stage That Works On Scanned Content Counts Against The Scan Time Limit";
+        "Every Stage That Works On Scanned Content Counts Against The Scan Work Limit";
     let decoded = zeros_ending_in_the_last_mark();
     let decoded_bytes = bytes_as_u64(decoded.len());
     let (directory, compiled) = gzip_databases("every-stage-counts", None);
@@ -1561,7 +1561,7 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
     write_file(&input, &gzip_of(&vec![0u8; DECODED_BEYOND_THE_HELD_ROOM])).unwrap();
 
     let (stopped, stopped_ending) =
-        native_report(&compiled.image, &input, "--limits.scan-time=1ms");
+        native_report(&compiled.image, &input, "--limits.scan-work=1ms");
     assert_eq!(stopped["verdict"], "NotWhollyScanned", "{REQUIREMENT}");
     assert_eq!(
         stopped["limits"],
@@ -1571,14 +1571,14 @@ fn a_scan_that_leaves_content_unscanned_is_never_reported_as_nothing_found() {
     assert_eq!(stopped_ending["ending"], "limit-reached", "{REQUIREMENT}");
 
     let (whole, whole_ending) =
-        native_report(&compiled.image, &input, "--limits.scan-time=unbounded");
+        native_report(&compiled.image, &input, "--limits.scan-work=unbounded");
     assert_eq!(whole["verdict"], "NothingFound", "{REQUIREMENT}");
     assert_eq!(whole_ending["ending"], "complete", "{REQUIREMENT}");
 
     let five_bytes = directory.join("five-bytes");
     write_file(&five_bytes, b"zeros").unwrap();
     let (never_scanned, never_scanned_ending) =
-        native_report(&compiled.image, &five_bytes, "--limits.scan-time=unbounded");
+        native_report(&compiled.image, &five_bytes, "--limits.scan-work=unbounded");
     assert_eq!(never_scanned["verdict"], "NothingFound", "{REQUIREMENT}");
     assert_eq!(never_scanned_ending["ending"], "complete", "{REQUIREMENT}");
 
@@ -1672,9 +1672,9 @@ fn instructions_in(profile: &Path) -> u64 {
 }
 
 #[test]
-fn matching_counts_every_signature_candidate_it_checks_against_the_scan_time_limit() {
+fn matching_counts_every_signature_candidate_it_checks_against_the_scan_work_limit() {
     const REQUIREMENT: &str =
-        "Matching Counts Every Signature Candidate It Checks Against The Scan Time Limit";
+        "Matching Counts Every Signature Candidate It Checks Against The Scan Work Limit";
     let directory = scratch_directory("signatures-sharing-every-byte").unwrap();
     let compiled = signatures_sharing_every_byte(&directory);
     let shared = directory.join("shared");
@@ -1793,9 +1793,9 @@ fn measured_scan(image: &Path, input: &Path) -> Value {
 }
 
 #[test]
-fn an_ordinary_windows_program_of_15_mb_is_scanned_to_its_end_within_a_fifth_of_the_default_scan_time_limit()
+fn an_ordinary_windows_program_of_15_mb_is_scanned_to_its_end_within_a_fifth_of_the_default_scan_work_limit()
  {
-    const REQUIREMENT: &str = "An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Time Limit";
+    const REQUIREMENT: &str = "An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Work Limit";
     let directory = scratch_directory("ordinary-windows-program").unwrap();
     let official = acceptance::official_image().unwrap();
     let program = directory.join("ordinary.exe");
