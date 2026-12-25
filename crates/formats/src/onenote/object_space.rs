@@ -171,7 +171,8 @@ impl<'a, 'o> Store<'a, 'o> {
             | Seen::NamedBlob(_)
             | Seen::HeldWhole(_)
             | Seen::KindOfAnObject(_)
-            | Seen::PropertiesOfAnObject(_) => Ok(()),
+            | Seen::PropertiesOfAnObject(_)
+            | Seen::PartsNotAsDeclared => Ok(()),
         })
         .ended?;
         charge_an_ordering(&object.work(), elements.len())?;

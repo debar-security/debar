@@ -381,19 +381,27 @@ pub fn revision_manifest(base: Id, groups: &[Id]) -> Vec<u8> {
 }
 
 pub fn group_declaring_only_a_kind(of: Id) -> Vec<u8> {
+    group_declaring_and_holding(of, 1, 1)
+}
+
+pub fn group_declaring_and_holding(of: Id, declared_parts: usize, held_parts: usize) -> Vec<u8> {
     let mut declared = Stream::default();
     declared.id(of);
     for value in [4, 4, 0, 0] {
         declared.compact(value);
     }
     let mut declarations = Stream::default();
-    declarations.sized(0x18, false, &declared.0);
+    for _ in 0..declared_parts {
+        declarations.sized(0x18, false, &declared.0);
+    }
     let mut body = Stream::default();
     body.compact(0);
     body.compact(0);
     body.item(&0x0008_0036u32.to_le_bytes());
     let mut data = Stream::default();
-    data.sized(0x16, false, &body.0);
+    for _ in 0..held_parts {
+        data.sized(0x16, false, &body.0);
+    }
     let mut group = Stream::default();
     for (kind, contents) in [(0x1d, declarations), (0x1e, data)] {
         group.start(u32::from(kind), true, 0);

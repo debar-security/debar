@@ -24,10 +24,10 @@ use onenote_reading::{
     FIRST_BLOB_ELEMENT, MARKED_AFTER_THE_END, OTHER_FILE, OUTLINE, PAGE_CELL, PAGE_GROUP_ELEMENT,
     PAGE_MANIFEST_ELEMENT, PAGE_REVISION, PARAGRAPH, RICH_TEXT, STYLE, THIRD_FILE, TheReference,
     Window, assert_read_as, attached_with, attachments, blob_body, blob_element, element_of,
-    fragment_element, group_declaring_only_a_kind, group_of_the_page, mapping,
-    marked_after_the_end, number, one_file, one_page, opened, page_objects, paragraph_with,
-    place_of, put, revision_manifest, rich_text, telling_how_often_objects_change, units,
-    window_of,
+    fragment_element, group_declaring_and_holding, group_declaring_only_a_kind, group_of_the_page,
+    mapping, marked_after_the_end, number, one_file, one_page, opened, page_objects,
+    paragraph_with, place_of, put, revision_manifest, rich_text, telling_how_often_objects_change,
+    units, window_of,
 };
 
 const CELL_SCHEMA: [u8; 16] = [
@@ -64,6 +64,34 @@ fn properties_that_do_not_read_are_held_whole_and_slack_after_them_is_held()
     });
     let opened = opened(&file)?;
     assert_eq!(opened.by_debar_alone(), [&window_of(slack, &file)]);
+    Ok(())
+}
+
+#[test]
+fn a_group_that_declares_more_or_fewer_parts_than_it_holds_is_damaged() -> Result<(), ModuleError> {
+    for (declared, held) in [
+        (0, 0),
+        (1, 1),
+        (2, 2),
+        (1, 0),
+        (2, 1),
+        (0, 1),
+        (1, 2),
+        (1, 3),
+    ] {
+        let mut package = one_file();
+        package.elements_beside = element_of(
+            id(ADDED_GROUP),
+            5,
+            &group_declaring_and_holding(id(ATTACHED + 1), declared, held),
+        );
+        let opened = opened(&package.bytes())?;
+        assert_eq!(
+            opened.names(Limit::DamagedStructure),
+            declared != held,
+            "{declared} declared and {held} held"
+        );
+    }
     Ok(())
 }
 

@@ -244,7 +244,7 @@ fn a_blob_a_declaration_names_has_to_be_there() -> Result<(), ModuleError> {
             let opened = opened(&a_container_last(blob_there, of_the_blob))?;
             assert_eq!(
                 opened.names(Limit::DamagedStructure),
-                !blob_there,
+                !blob_there || of_the_blob == OfTheBlob::WithoutData,
                 "{of_the_blob:?}, blob there {blob_there}"
             );
         }

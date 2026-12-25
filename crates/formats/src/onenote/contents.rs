@@ -98,6 +98,10 @@ impl Contents {
                 self.in_pieces = true;
                 self.hold(window)
             }
+            Seen::PartsNotAsDeclared => {
+                self.damaged = true;
+                Ok(())
+            }
             Seen::HeldWhole(window) => self.hold(window),
             Seen::KindOfAnObject(window) => {
                 self.hold_what_is_not_padding(object, after(window, LENGTH_OF_A_KIND))

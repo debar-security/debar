@@ -114,6 +114,7 @@ pub enum Seen {
     HeldWhole(ObjectWindow),
     KindOfAnObject(ObjectWindow),
     PropertiesOfAnObject(ObjectWindow),
+    PartsNotAsDeclared,
 }
 
 pub struct ReadUpTo {
@@ -500,14 +501,14 @@ fn read_a_group(
     cursor.expect_a_start(DECLARATIONS)?;
     let mut declared_beside = Cursor::between(object, cursor.at(), cursor.end());
     past_the_declarations(cursor, grammar, &mut |blob| seen(Seen::NamedBlob(blob)))?;
-    let mut more_are_declared = true;
+    let mut as_declared = true;
     while let Some(data) = next_data(cursor)? {
-        let declared = if more_are_declared {
+        let declared = if as_declared {
             next_declared(&mut declared_beside)?
         } else {
             None
         };
-        more_are_declared = declared.is_some();
+        as_declared = declared.is_some();
         match data.held {
             Held::Here(window) => {
                 seen(match declared.map(|declared| declared.partition) {
@@ -519,6 +520,9 @@ fn read_a_group(
             Held::InTheBlob(blob) => seen(Seen::NamedBlob(blob))?,
             Held::Excluded => {}
         }
+    }
+    if !as_declared || next_declared(&mut declared_beside)?.is_some() {
+        seen(Seen::PartsNotAsDeclared)?;
     }
     cursor.expect_the_end_of(DATA_ELEMENT)
 }
