@@ -51,7 +51,7 @@ pub enum Choice {
 pub struct UnmaskedStates<'h> {
     pub states: &'h [StateRecord],
     pub mask: &'h Mask,
-    of_the_groups: [u32; GROUPS_IN_A_CONTEXT],
+    of_the_groups: [u16; GROUPS_IN_A_CONTEXT],
     pub frequencies: u32,
     pub total: u32,
 }
@@ -65,12 +65,13 @@ pub struct UnmaskedState {
 impl<'h> UnmaskedStates<'h> {
     #[inline]
     fn of(states: &'h [StateRecord], mask: &'h Mask, escape: u32) -> Self {
-        let mut of_the_groups = [0u32; GROUPS_IN_A_CONTEXT];
+        let mut of_the_groups = [0u16; GROUPS_IN_A_CONTEXT];
         let mut frequencies = 0u32;
         let (groups, rest) = states.as_chunks::<STATES_IN_A_GROUP>();
         for (group, slot) in groups.iter().zip(&mut of_the_groups) {
-            *slot = unmasked_frequencies(group, mask);
-            frequencies = frequencies.wrapping_add(*slot);
+            let of_the_group = unmasked_frequencies(group, mask);
+            *slot = low_16(of_the_group);
+            frequencies = frequencies.wrapping_add(of_the_group);
         }
         frequencies = frequencies.wrapping_add(unmasked_frequencies(rest, mask));
         Self {
@@ -87,11 +88,12 @@ impl<'h> UnmaskedStates<'h> {
         let (groups, _) = self.states.as_chunks::<STATES_IN_A_GROUP>();
         let mut left = threshold;
         let mut index = 0usize;
-        for (_, frequencies) in groups.iter().zip(&self.of_the_groups) {
-            if left < *frequencies {
+        for (_, of_the_group) in groups.iter().zip(&self.of_the_groups) {
+            let frequencies = u32::from(*of_the_group);
+            if left < frequencies {
                 break;
             }
-            left = left.wrapping_sub(*frequencies);
+            left = left.wrapping_sub(frequencies);
             index = index.wrapping_add(STATES_IN_A_GROUP);
         }
         for state in self.states.get(index..)? {
@@ -165,16 +167,16 @@ struct State {
 impl State {
     #[inline]
     fn read(heap: &[u8], at: u32) -> Result<Self, Stop> {
-        Ok(Self::of(*record::<STATE_SIZE>(heap, at)?))
+        record::<STATE_SIZE>(heap, at).copied().map(Self::of)
     }
 
     #[inline]
     fn of(bytes: StateRecord) -> Self {
-        let [symbol, frequency, s0, s1, s2, s3] = bytes;
+        let [symbol, frequency, successor @ ..] = bytes;
         Self {
             symbol,
             frequency: u32::from(frequency),
-            successor: u32::from_le_bytes([s0, s1, s2, s3]),
+            successor: u32::from_le_bytes(successor),
         }
     }
 
@@ -347,18 +349,20 @@ impl PpmdModel {
         let found = State::of(*state);
         let raised = state[1].wrapping_add(4);
         state[1] = raised;
-        self.previous_success =
-            u32::from(index == 0 && found.frequency.wrapping_mul(2) > context.summed);
-        self.run_length = self
-            .run_length
-            .wrapping_add(self.previous_success.cast_signed());
         let mut place = index;
-        if let Some(before) = index.checked_sub(1)
-            && let Some([ahead, found]) = states.get_mut(before..=index)
-            && raised > ahead[1]
-        {
-            std::mem::swap(ahead, found);
-            place = before;
+        if let Some(before) = index.checked_sub(1) {
+            self.previous_success = 0;
+            if let Some([ahead, found]) = states.get_mut(before..=index)
+                && raised > ahead[1]
+            {
+                std::mem::swap(ahead, found);
+                place = before;
+            }
+        } else {
+            self.previous_success = u32::from(found.frequency.wrapping_mul(2) > context.summed);
+            self.run_length = self
+                .run_length
+                .wrapping_add(self.previous_success.cast_signed());
         }
         self.found_state = state_at(context.first_state, place)?;
         self.found_symbol = found.symbol;

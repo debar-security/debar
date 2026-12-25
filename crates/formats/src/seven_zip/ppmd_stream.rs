@@ -126,15 +126,19 @@ impl<'o> PpmdStream<'o> {
             &self.archive,
         );
         let before = piece.len();
-        let mut decoded = before;
-        piece.resize(wanted.max(decoded), 0);
-        for slot in piece.get_mut(decoded..).unwrap_or_default() {
-            let Ok(Some(symbol)) = self.model.coded(heap, &mut decoding) else {
-                break;
-            };
-            *slot = symbol;
-            decoded = decoded.wrapping_add(1);
-        }
+        piece.resize(wanted.max(before), 0);
+        let ended_at = piece
+            .get_mut(before..)
+            .unwrap_or_default()
+            .iter_mut()
+            .position(|slot| match self.model.coded(heap, &mut decoding) {
+                Ok(Some(symbol)) => {
+                    *slot = symbol;
+                    false
+                }
+                Ok(None) | Err(_) => true,
+            });
+        let decoded = ended_at.map_or(piece.len(), |ended_at| before.saturating_add(ended_at));
         self.coder = decoding.coder.coder;
         decoding.charged_for(decoded.saturating_sub(before))?;
         piece.truncate(decoded);

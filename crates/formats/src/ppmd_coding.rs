@@ -139,9 +139,16 @@ impl<C: RangeCoding> SymbolCoding for Decoding<'_, '_, C> {
     #[inline]
     fn among_all(&mut self, states: &[StateRecord], total: u32) -> Result<Choice, Stop> {
         let threshold = self.threshold(total)?;
-        let mut left = threshold;
+        let (first, others) = states.split_first().ok_or(Stop::Broken)?;
+        let frequency_of_the_first = u32::from(first[1]);
+        if threshold < frequency_of_the_first {
+            self.coder.narrowed(0, frequency_of_the_first);
+            self.normalised()?;
+            return Ok(Choice::Found(0));
+        }
+        let mut left = threshold.wrapping_sub(frequency_of_the_first);
         let mut found = None;
-        for (index, state) in states.iter().enumerate() {
+        for (index, state) in (1usize..).zip(others) {
             let frequency = u32::from(state[1]);
             if left < frequency {
                 found = Some((index, frequency));
