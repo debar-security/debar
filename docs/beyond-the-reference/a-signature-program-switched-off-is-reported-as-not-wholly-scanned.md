@@ -1,0 +1,7 @@
+# A signature program switched off is reported as not wholly scanned
+
+- **Debar reports**: in native mode, with `matching.programs` off, a file with nothing detected on which a program would have run or been named as not built is `incomplete`, with a `not-scanned` finding giving `what` `signature-program`, the program, `cause` `setting` and `setting` `matching.programs`. With `matching.unsigned-programs` off, a program from a database file outside its publisher's signed containers is named the same way, naming `matching.unsigned-programs`. A file the databases trust by a false-positive hash stays `clean`.
+- **The reference scanner reports**: `OK` for such a file when nothing else is detected, its signature programs being off.
+- **Settings that matter**: native mode only: `matching.programs` off (it is on by default), or `matching.unsigned-programs` off (its default) with a program loaded from outside its publisher's signed containers. Compatibility mode and the comparison report (`debar comparison-report`) report nothing found, as the reference scanner does.
+- **Proved by**: `specs/signature-programs.lazyspec.md`, "matching.programs Off Runs No Signature Program And Names Each One It Skips" and "A Signature Program From An Unsigned Database File Runs Only With matching.unsigned-programs".
+- **Never a false positive because**: it is not a detection. No signature name is reported; the finding names a loaded signature the operator's setting kept from running.
