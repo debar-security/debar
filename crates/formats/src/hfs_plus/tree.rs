@@ -97,6 +97,10 @@ impl Node {
         self.is_of(INDEX_NODE, height)
     }
 
+    pub fn is_a_header(&self) -> bool {
+        self.is_of(HEADER_NODE, 0)
+    }
+
     pub fn is_a_map(&self) -> bool {
         self.is_of(MAP_NODE, 0)
     }
@@ -181,6 +185,10 @@ impl<'o> Tree<'o> {
 
     pub const fn first_leaf(&self) -> u32 {
         self.first_leaf
+    }
+
+    pub const fn records_of_all_leaves(&self) -> u32 {
+        self.records_of_all_leaves
     }
 
     pub fn charge(&self, units: u64) -> Result<(), InputError> {

@@ -12,6 +12,7 @@ use crate::hfs_plus::catalog_record::{
     DigestOfWhatWasRead, FILE, FILE_RECORD_BYTES, FOLDER, FileRecord, HandedOn, PIECES_OF_A_FILE,
     PieceOfAFile, PlaceInTheCatalog, THREADS, digest_of_an_attribute,
 };
+use crate::hfs_plus::checked::what_keeps_it_from_holding_up;
 use crate::hfs_plus::compressed_content::{
     ContentRead, MarkOfAStoredChunk, chunks_listed_as_unpacked, compressed_content,
 };
@@ -57,6 +58,7 @@ enum Phase<'o> {
         file: Option<File>,
     },
     Attributes(Leaves<'o>),
+    WhetherItHoldsUp,
     Finished,
 }
 
@@ -225,11 +227,24 @@ impl<'o> EverythingInTheVolume<'o> {
                     file,
                 } => self.next_in_the_catalog((leaves, of_the_fork), file, context, beyond)?,
                 Phase::Attributes(mut leaves) => {
-                    let Some(attribute) = next_attribute(&self.object, &mut leaves)? else {
-                        return Ok(None);
-                    };
-                    self.phase = Phase::Attributes(leaves);
-                    self.attribute(attribute, context, beyond)?
+                    if let Some(attribute) = next_attribute(&self.object, &mut leaves)? {
+                        self.phase = Phase::Attributes(leaves);
+                        self.attribute(attribute, context, beyond)?
+                    } else {
+                        self.phase = Phase::WhetherItHoldsUp;
+                        None
+                    }
+                }
+                Phase::WhetherItHoldsUp => {
+                    if let Some(why) = what_keeps_it_from_holding_up(
+                        &self.object,
+                        volume,
+                        &self.forks,
+                        &self.memory,
+                    )? {
+                        context.reached_beyond_the_reference(why);
+                    }
+                    return Ok(None);
                 }
                 Phase::Finished => return Ok(None),
             };
@@ -273,7 +288,7 @@ impl<'o> EverythingInTheVolume<'o> {
             }
             self.attributes
                 .leaves()?
-                .map_or(Phase::Finished, Phase::Attributes)
+                .map_or(Phase::WhetherItHoldsUp, Phase::Attributes)
         };
         Ok(None)
     }
@@ -349,7 +364,7 @@ impl<'o> EverythingInTheVolume<'o> {
         Ok(self
             .attributes
             .leaves()?
-            .map_or(Phase::Finished, Phase::Attributes))
+            .map_or(Phase::WhetherItHoldsUp, Phase::Attributes))
     }
 
     fn piece_of(

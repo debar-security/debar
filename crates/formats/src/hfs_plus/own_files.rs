@@ -14,7 +14,7 @@ use crate::module::ObjectWindow;
 
 pub const THE_EXTENTS_FILE: u32 = 3;
 pub const THE_CATALOG_FILE: u32 = 4;
-const THE_ALLOCATION_FILE: u32 = 6;
+pub const THE_ALLOCATION_FILE: u32 = 6;
 pub const THE_STARTUP_FILE: u32 = 7;
 pub const THE_ATTRIBUTES_FILE: u32 = 8;
 const BLOCKS_IN_A_BYTE: u64 = 8;

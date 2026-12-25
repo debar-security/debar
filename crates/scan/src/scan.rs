@@ -5918,8 +5918,7 @@ const KINDS_THEIR_MODULE_NAMES_AT_A_MARK: [ObjectKind; 3] = [
     ObjectKind::ApplePartitionMap,
 ];
 
-const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 4] = [
-    ObjectKind::HfsPlusPartition,
+const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 3] = [
     ObjectKind::MasterBootRecord,
     ObjectKind::GuidPartitionTable,
     ObjectKind::ApplePartitionMap,

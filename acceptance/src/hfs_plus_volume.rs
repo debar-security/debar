@@ -274,7 +274,7 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     let attributes_file = if attributes.is_empty() {
         Vec::new()
     } else {
-        tree(attributes, 264)
+        tree(attributes, 266)
     };
     let extents_placed = blocks.placed(&extents_file, 1, 0);
     let catalog_placed = blocks.placed(&catalog_file, 1, 0);
@@ -300,8 +300,14 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     header.extend(word_of(0));
     header.extend(word_of(BLOCK));
     header.extend(word_of(all));
-    header.resize(64, 0);
+    let free = blocks.allocated.iter().filter(|is_so| !**is_so).count();
+    header.extend(word_of(free));
+    header.resize(56, 0);
+    header.extend(word_of(BLOCK));
+    header.extend(word_of(BLOCK));
     header.extend(word_of(volume.files.len().saturating_add(16)));
+    header.resize(72, 0);
+    header.extend(1u64.to_be_bytes());
     header.resize(112, 0);
     header.extend(fork_of(bitmap.len(), &allocation_placed));
     header.extend(fork_of(extents_file.len(), &extents_placed));
@@ -391,7 +397,8 @@ fn thread(kind: u16, parent: u32, name: &str) -> Vec<u8> {
 }
 
 fn file_record(number: u32, file: &File, data: &[Extent], resource: &[Extent]) -> Vec<u8> {
-    let mut body = vec![0, 2, 0, 2, 0, 0, 0, 0];
+    let has_attributes = if file.attributes.is_empty() { 0 } else { 4 };
+    let mut body = vec![0, 2, 0, 2 | has_attributes, 0, 0, 0, 0];
     body.extend(number.to_be_bytes());
     body.resize(41, 0);
     body.push(if file.said_to_be_compressed {
@@ -474,7 +481,7 @@ fn fork_of(length: usize, extents: &[Extent]) -> Vec<u8> {
         .unwrap_or(u64::MAX)
         .to_be_bytes()
         .to_vec();
-    bytes.extend([0; 4]);
+    bytes.extend(word_of(if extents.is_empty() { 0 } else { BLOCK }));
     bytes.extend(word_of(blocks_of(extents)));
     bytes.extend(extent_record(
         extents
@@ -556,6 +563,9 @@ fn tree(mut records: Vec<Record>, longest_key: u16) -> Vec<u8> {
     header.extend(longest_key.to_be_bytes());
     header.extend(word_of(nodes.len()));
     header.extend(word_of(0));
+    header.resize(38, 0);
+    let has_long_keys_of_any_length = 6;
+    header.extend(word_of(has_long_keys_of_any_length));
     header.resize(106, 0);
     let mut map = vec![0u8; MAP_OF_NODES_BYTES];
     for number in 0..nodes.len() {

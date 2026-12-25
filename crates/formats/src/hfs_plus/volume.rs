@@ -128,7 +128,7 @@ impl Volume {
         Ok(Self::marked_in(&header))
     }
 
-    fn is_one_macos_opens(&self) -> bool {
+    pub fn is_one_macos_opens(&self) -> bool {
         VERSIONS.contains(&big_endian_u16(&self.mark, VERSION_AT))
             && self.block_size.is_power_of_two()
             && self.block_size >= SMALLEST_BLOCK_OF_MACOS

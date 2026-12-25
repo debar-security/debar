@@ -3,13 +3,13 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::hfs_plus::nodes_used::NodesUsed;
 use crate::hfs_plus::tree::{NODE_HEADER_BYTES, Node, OFFSETS_OF_A_HEADER_BYTES, Tree, WasRead};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const RESERVED_IN_THE_HEADER_AT: usize = 56;
 const USER_RECORD_ENDS_AT: usize = 248;
-const NODES_IN_A_WORD: u32 = 64;
 const UNITS_FOR_A_NODE_LOOKED_UP: u64 = 2;
 const UNITS_FOR_A_BYTE_OF_THE_MAP: u64 = 2;
 const CHILD_BYTES: usize = 4;
@@ -24,10 +24,6 @@ pub struct BytesOfARecord {
 pub struct BytesOfATree {
     pub unused: ChargedList<ObjectWindow>,
     pub read: WasRead,
-}
-
-struct NodesUsed {
-    words: ChargedList<u64>,
 }
 
 struct Survey<'t, 'o> {
@@ -59,22 +55,23 @@ pub fn bytes_of_a_tree(
             },
         });
     };
+    let Some(used) = NodesUsed::none_of(tree.nodes(), memory) else {
+        return Ok(BytesOfATree {
+            unused,
+            read: WasRead::NoRoom,
+        });
+    };
     let mut survey = Survey {
-        used: NodesUsed {
-            words: ChargedList::within(memory),
-        },
+        used,
         tree: &tree,
         unused,
         has_room: true,
         is_contradicted: false,
     };
-    survey.has_room = survey.used.has_room_for(tree.nodes());
-    if survey.has_room {
-        survey.leaves(bytes_of)?;
-        survey.index(memory, bytes_of)?;
-        survey.map(memory)?;
-        survey.nodes_left(file)?;
-    }
+    survey.leaves(bytes_of)?;
+    survey.index(memory, bytes_of)?;
+    survey.map(memory)?;
+    survey.nodes_left(file)?;
     Ok(BytesOfATree {
         read: if !survey.has_room {
             WasRead::NoRoom
@@ -85,35 +82,6 @@ pub fn bytes_of_a_tree(
         },
         unused: survey.unused,
     })
-}
-
-impl NodesUsed {
-    fn has_room_for(&mut self, nodes: u32) -> bool {
-        (0..nodes.div_ceil(NODES_IN_A_WORD)).all(|_| self.words.pushed(0))
-    }
-
-    fn place_of(node: u32) -> (usize, u64) {
-        let word = usize::try_from(node / NODES_IN_A_WORD).unwrap_or(usize::MAX);
-        (word, 1u64.wrapping_shl(node % NODES_IN_A_WORD))
-    }
-
-    fn holds(&self, node: u32) -> bool {
-        let (word, bit) = Self::place_of(node);
-        self.words
-            .as_slice()
-            .get(word)
-            .is_some_and(|word| word & bit != 0)
-    }
-
-    fn is_new(&mut self, node: u32) -> bool {
-        let (word, bit) = Self::place_of(node);
-        let Some(word) = self.words.get_mut(word) else {
-            return false;
-        };
-        let is_new = *word & bit == 0;
-        *word |= bit;
-        is_new
-    }
 }
 
 impl Survey<'_, '_> {
@@ -251,11 +219,7 @@ impl Survey<'_, '_> {
             )?;
             let mut agrees = true;
             for byte in map.get(..of_the_nodes).unwrap_or_default() {
-                let expected = (0..8u32).fold(0u8, |bits, bit| {
-                    let is_used = self.used.holds(first.saturating_add(bit));
-                    bits << 1 | u8::from(is_used)
-                });
-                agrees &= *byte == expected;
+                agrees &= *byte == self.used.byte_of_a_map(first);
                 first = first.saturating_add(8);
             }
             let starts_at = if agrees {
