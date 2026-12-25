@@ -21,7 +21,7 @@ const HFS_MARK: &[u8] = b"BD";
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
 const HFS_NAME_AT: usize = 36;
-const LENGTHS_OF_AN_HFS_NAME: std::ops::RangeInclusive<u8> = 1..=27;
+const LONGEST_HFS_NAME: u8 = 27;
 const HFS_BLOCK_SIZE_AT: usize = 20;
 const HFS_FIRST_BLOCK_AT: usize = 28;
 const HFS_SECTOR_BYTES: u64 = 512;
@@ -262,7 +262,7 @@ fn marked_as_hfs(header: &[u8]) -> Option<FileSystemVolume> {
     let has_its_bitmap_before_them = (1..big_endian_u16(header, HFS_FIRST_BLOCK_AT))
         .contains(&big_endian_u16(header, HFS_BITMAP_STARTS_AT));
     let is_laid_out_as_a_volume = holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START)
-        || LENGTHS_OF_AN_HFS_NAME.contains(header.get(HFS_NAME_AT)?)
+        || (1..=LONGEST_HFS_NAME).contains(header.get(HFS_NAME_AT)?)
             && (has_blocks || has_its_bitmap_before_them);
     let marked = holds(header, 0, HFS_MARK)
         && (wraps_a_volume(header) || has_whole_sectors && is_laid_out_as_a_volume);
