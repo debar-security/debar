@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T15:03:09Z",
+ "generatedAt": "2026-12-25T15:26:29Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1878,7 +1878,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 10,
     "closed14d": 18,
     "active": 3,
     "waiting": 0
@@ -1986,6 +1986,16 @@
      "number": 1054,
      "title": "A small disk image can take more than a minute to scan",
      "url": "https://github.com/debar-security/debar/issues/1054",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1062,
+     "title": "Some formats hold memory between the parts of a file that one scan's stated peak does not count",
+     "url": "https://github.com/debar-security/debar/issues/1062",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
