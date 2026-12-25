@@ -1246,7 +1246,7 @@ fn a_name_and_its_prefix_are_read_as_the_reference_reads_them() {
     };
     let said = |attributes: &str| hangul("", &binary(attributes, FIRST), "").2;
     let after = |markup: &str| {
-        let far = format!("<!--{}-->", "c".repeat(1_100));
+        let far = "<A/>".repeat(300);
         hangul(
             "",
             &format!(
