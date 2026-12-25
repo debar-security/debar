@@ -1,5 +1,6 @@
 mod ciphers;
 mod closed_literals;
+mod cross_reference;
 mod document;
 mod document_parts;
 #[cfg(test)]

@@ -1,4 +1,5 @@
 use crate::pdf::searchable::Searchable;
+use crate::pdf::syntax::cross_reference_sections::Placed;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token};
 use crate::pdf::syntax::stream_dictionary::{skip_a_value, skip_to_the_close};
 
@@ -6,6 +7,7 @@ const KEYWORD_OF_A_TABLE: &[u8] = b"xref";
 const IN_USE: u8 = b'n';
 const FREE: &[u8] = b"f";
 const ROW_OF_AN_OBJECT_IN_USE: u64 = 1;
+const ROW_OF_A_MEMBER: u64 = 2;
 const FIELDS_OF_A_ROW: usize = 3;
 const BYTES_OF_A_NUMBER: u64 = 8;
 const FIRST_ROW_IS_FREE_WITH: u64 = 65_535;
@@ -172,6 +174,60 @@ impl<T: Searchable + ?Sized> Rows<'_, T> {
 }
 
 impl RowsOfAStream {
+    pub const fn length_of_a_row(&self) -> Option<u64> {
+        let [kind, offset, generation] = self.widths;
+        if kind <= BYTES_OF_A_NUMBER
+            && offset <= BYTES_OF_A_NUMBER
+            && generation <= BYTES_OF_A_NUMBER
+        {
+            Some(kind.saturating_add(offset).saturating_add(generation))
+        } else {
+            None
+        }
+    }
+
+    pub fn each_section<D: Searchable + ?Sized>(
+        &self,
+        document: &D,
+        numbered_below: u64,
+        take: &mut dyn FnMut(u64, u64),
+    ) -> Option<()> {
+        let Some(sections_at) = self.sections_at else {
+            take(0, numbered_below);
+            return Some(());
+        };
+        let mut sections = Lexer::within(document, sections_at, document.length());
+        if sections.next() != Ok(Some(Token::ArrayOpen)) {
+            return None;
+        }
+        loop {
+            match sections.next() {
+                Ok(Some(Token::ArrayClose)) => return Some(()),
+                Ok(Some(Token::Count(first))) => match sections.next() {
+                    Ok(Some(Token::Count(count))) => take(first, count),
+                    _ => return None,
+                },
+                _ => return None,
+            }
+        }
+    }
+
+    pub fn row_held_in(&self, row: &[u8]) -> Placed {
+        let mut at = 0u64;
+        let [kind, offset, generation] = self.widths.map(|width| {
+            let field = field_at(row, at, width);
+            at = at.saturating_add(width);
+            field
+        });
+        let [width_of_the_kind, ..] = self.widths;
+        match kind {
+            _ if width_of_the_kind == 0 => Placed::At { offset, generation },
+            ROW_OF_AN_OBJECT_IN_USE => Placed::At { offset, generation },
+            ROW_OF_A_MEMBER => Placed::InAnObjectStream,
+            _ => Placed::Nowhere,
+        }
+    }
+
     pub fn each<D: Searchable + ?Sized, T: Searchable + ?Sized>(
         &self,
         document: &D,
@@ -228,6 +284,7 @@ pub fn value_of_the_object_at<T: Searchable + ?Sized>(text: &T, offset: u64) -> 
 mod tests {
     use super::{ListedAt, each_row_of_a_table, rows_laid_out_by};
     use crate::pdf::searchable::Searchable;
+    use crate::pdf::syntax::cross_reference_sections::Placed;
 
     const fn listed(number: u64, offset: u64) -> ListedAt {
         ListedAt { number, offset }
@@ -261,5 +318,53 @@ mod tests {
         assert_eq!(rows, [listed(4, 256), listed(9, 7)]);
         assert_eq!(rows_laid_out_by(b"<</W[0 0 0]>>".as_slice(), 0), None);
         assert_eq!(data.length(), 12);
+    }
+
+    #[test]
+    fn a_stream_lists_its_sections_only_as_pairs_of_numbers() {
+        for (dictionary, expected) in [
+            ("<</W[1 2 1]>>", Some(vec![(0, 7)])),
+            ("<</W[1 2 1]/Index[]>>", Some(vec![])),
+            ("<</W[1 2 1]/Index[4 2 9 1]>>", Some(vec![(4, 2), (9, 1)])),
+            ("<</W[1 2 1]/Index[4 2 9]>>", None),
+            ("<</W[1 2 1]/Index[4 x]>>", None),
+            ("<</W[1 2 1]/Index 3 0 R>>", None),
+        ] {
+            let document = dictionary.as_bytes();
+            let mut sections = Vec::new();
+            let listed = rows_laid_out_by(document, 0).and_then(|layout| {
+                layout.each_section(document, 7, &mut |first, count| {
+                    sections.push((first, count));
+                })
+            });
+            assert_eq!(listed.map(|()| sections), expected, "{dictionary}");
+        }
+    }
+
+    #[test]
+    fn a_row_of_a_stream_says_whether_and_where_its_object_lies() {
+        for (widths, row, expected) in [
+            ("1 2 1", [1, 1, 0, 3], at(256, 3)),
+            ("0 2 1", [1, 0, 3, 0], at(256, 3)),
+            ("1 2 1", [0, 1, 0, 3], Placed::Nowhere),
+            ("1 2 1", [2, 1, 0, 3], Placed::InAnObjectStream),
+            ("1 2 1", [3, 1, 0, 3], Placed::Nowhere),
+        ] {
+            let layout = rows_laid_out_by(format!("<</W[{widths}]>>").as_bytes(), 0);
+            let placed = layout.map(|layout| layout.row_held_in(&row));
+            assert_eq!(placed, Some(expected), "{widths}: {row:?}");
+        }
+        for (widths, length) in [("1 8 2", Some(11)), ("1 9 2", None)] {
+            let layout = rows_laid_out_by(format!("<</W[{widths}]>>").as_bytes(), 0);
+            assert_eq!(
+                layout.map(|layout| layout.length_of_a_row()),
+                Some(length),
+                "{widths}"
+            );
+        }
+    }
+
+    const fn at(offset: u64, generation: u64) -> Placed {
+        Placed::At { offset, generation }
     }
 }
