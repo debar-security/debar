@@ -16,6 +16,25 @@ fn claimed_by(modules: &[&dyn FormatModule]) -> Vec<ObjectKind> {
     claimed
 }
 
+const OPENED_FORMATS_WITHOUT_SAMPLES: [&str; 16] = [
+    "gzip",
+    "bzip2",
+    "xz",
+    "cabinet",
+    "tar",
+    "cpio",
+    "any_partition",
+    "mach_o_universal",
+    "ole2_behind_its_size",
+    "pdf",
+    "flash",
+    "rtf",
+    "html",
+    "mail",
+    "plain_text",
+    "windows_executables",
+];
+
 #[test]
 fn no_two_formats_hold_the_same_kind() {
     let mut held: Vec<ObjectKind> = FORMATS
@@ -65,4 +84,16 @@ fn each_format_has_the_name_of_its_file_and_no_two_share_one() {
         let source = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("src/{name}.rs"));
         assert!(read_file(&source).is_ok(), "{name}");
     }
+}
+
+#[test]
+fn each_format_debar_opens_has_samples_to_put_beside_the_others_or_is_known_to_lack_them() {
+    let samples = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../acceptance/tests/samples");
+    let without_samples: Vec<&str> = FORMATS
+        .iter()
+        .filter(|format| !format.opened_by.is_empty())
+        .map(|format| format.name)
+        .filter(|name| !samples.join(format!("{name}.rs")).is_file())
+        .collect();
+    assert_eq!(without_samples, OPENED_FORMATS_WITHOUT_SAMPLES);
 }

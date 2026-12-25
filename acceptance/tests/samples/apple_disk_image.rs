@@ -11,16 +11,25 @@ use super::{BesideOthers, Format, Marks, Planted, text_starting_with};
 pub const FORMAT: Format = Format {
     name: "apple_disk_image",
     samples: |marks| vec![planted_disk_image(marks)],
-    holding: None,
+    holding: |file| {
+        let mut sectors = file.to_vec();
+        sectors.resize(file.len().next_multiple_of(SECTOR), 0);
+        let count = sectors.len() / SECTOR;
+        apple_disk_image(&DiskImage::of(vec![
+            Partition::named("held")
+                .followed_by(Holding::Stored, count, sectors)
+                .terminated(),
+        ]))
+        .bytes
+    },
+    holds_multiples_of: SECTOR,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[(
-            "zip",
-            "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-        )],
-        unread_before_other_bytes: Some(
+        unread_behind_another: None,
+        read_only_at_the_end: Some(
             "docs/not-scanned/not-yet/apple-disk-images-that-are-encrypted-sparse-not-whole-or-not-known-as-one.md",
         ),
+        pairs: &[],
     },
 };
 

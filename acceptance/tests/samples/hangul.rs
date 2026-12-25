@@ -9,18 +9,26 @@ use distribution::distributed;
 
 use super::ole2::{LARGE_STREAM_BYTES, OLE2_MAGIC_BYTES};
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, EVERY_FORMAT, Format, Marks, Planted, numbers_after,
-    position_of, text_starting_with,
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, numbers_after, position_of,
+    text_starting_with,
 };
 
 pub const FORMAT: Format = Format {
     name: "hangul",
     samples: |marks| vec![planted_hangul_document(marks)],
-    holding: None,
+    holding: |file| {
+        ole2_document(&[
+            Node::stream("FileHeader", &header(COMPRESSED)),
+            Node::stream("DocInfo", &raw_deflate(&document_information(&[0x1a]))),
+            Node::storage("BinData", vec![Node::stream("BIN001A.txt", file)]),
+        ])
+    },
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[(EVERY_FORMAT, BEHIND_THE_END_OF_ANOTHER)],
-        unread_before_other_bytes: None,
+        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        read_only_at_the_end: None,
+        pairs: &[],
     },
 };
 

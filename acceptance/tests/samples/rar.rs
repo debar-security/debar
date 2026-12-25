@@ -28,8 +28,7 @@ pub use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Entry14};
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, EVERY_FORMAT, Format, Marks, Planted,
-    text_starting_with,
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, text_starting_with,
 };
 
 pub const FORMAT: Format = Format {
@@ -39,25 +38,30 @@ pub const FORMAT: Format = Format {
             .map(|packed_by| planted_rar_archive(marks, packed_by))
             .into()
     },
-    holding: Some(|file| PackedBy::Rar5Stored.archive(&[file]).bytes()),
+    holding: |file| PackedBy::Rar5Stored.archive(&[file]).bytes(),
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[(
-            "rar",
-            "docs/not-scanned/not-planned/rar-archives-that-do-not-end-an-archive-not-searched-for-embedded-types.md",
-        )],
-        unread_before_other_bytes: None,
+        unread_behind_another: None,
+        read_only_at_the_end: None,
+        pairs: &[Pair {
+            first: "rar",
+            second: "rar",
+            unread: Some("docs/not-scanned/not-yet/what-follows-a-rar-archives-end-block.md"),
+        }],
     },
 };
 
 pub const RAR14: Format = Format {
     name: "rar14",
     samples: |marks| vec![planted_rar14_archive(marks)],
-    holding: Some(|file| Archive14::new(&[Entry14::stored("held", file)]).bytes()),
+    holding: |file| Archive14::new(&[Entry14::stored("held", file)]).bytes(),
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: true,
-        unread_behind: &[(EVERY_FORMAT, BEHIND_THE_END_OF_ANOTHER)],
-        unread_before_other_bytes: None,
+        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        read_only_at_the_end: None,
+        pairs: &[],
     },
 };
 

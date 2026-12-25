@@ -2,19 +2,18 @@ use std::io::Write;
 
 use acceptance::ole2_document::{Node, ole2_document};
 
-use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, EVERY_FORMAT, Format, Marks, Planted,
-    text_starting_with,
-};
+use super::{BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, text_starting_with};
 
 pub const FORMAT: Format = Format {
     name: "ole2",
     samples: |marks| vec![planted_ole2_document(marks)],
-    holding: Some(|file| ole2_document(&[Node::stream("Held", file)])),
+    holding: |file| ole2_document(&[Node::stream("Held", file)]),
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[(EVERY_FORMAT, BEHIND_THE_END_OF_ANOTHER)],
-        unread_before_other_bytes: None,
+        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        read_only_at_the_end: None,
+        pairs: &[],
     },
 };
 

@@ -9,18 +9,34 @@ use autoit_script::{
 };
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, EVERY_FORMAT, Format, Marks, Planted,
-    text_starting_with,
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, text_starting_with,
 };
 
 pub const FORMAT: Format = Format {
     name: "autoit",
     samples: |marks| vec![planted_autoit_script(marks, Version::Ea06)],
-    holding: Some(|file| autoit_archive(Version::Ea06, &[Member::stored("FILE", file)]).bytes),
+    holding: |file| {
+        let line = script(&[vec![variable("LINE"), EQUALS, quoted("text")]]);
+        autoit_archive(
+            Version::Ea06,
+            &[
+                Member::stored("FILE", file),
+                Member::stored(BEFORE_THE_SCRIPT, b"no command line"),
+                Member::packed(Version::Ea06, TOKENISED_SCRIPT, &line),
+            ],
+        )
+        .bytes
+    },
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[(EVERY_FORMAT, BEHIND_THE_END_OF_ANOTHER)],
-        unread_before_other_bytes: None,
+        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        read_only_at_the_end: None,
+        pairs: &[Pair {
+            first: "autoit",
+            second: "autoit",
+            unread: None,
+        }],
     },
 };
 

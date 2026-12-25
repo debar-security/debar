@@ -2,16 +2,40 @@ use std::ops::Range;
 
 use acceptance::zip_archive::{Member as ZipMember, zip_archive};
 
-use super::{BesideOthers, Format, Marks, Planted, text_starting_with};
+use super::{BesideOthers, Format, Marks, Pair, Planted, text_starting_with};
 
 pub const FORMAT: Format = Format {
     name: "zip",
     samples: |marks| vec![planted_zip_archive(marks, b"")],
-    holding: Some(|file| zip_archive(&[ZipMember::stored("held", file)])),
+    holding: |file| zip_archive(&[ZipMember::stored("held", file)]),
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[],
-        unread_before_other_bytes: None,
+        unread_behind_another: None,
+        read_only_at_the_end: None,
+        pairs: &[
+            Pair {
+                first: "zip",
+                second: "apple_disk_image",
+                unread: Some(
+                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
+                ),
+            },
+            Pair {
+                first: "zip",
+                second: "arj",
+                unread: Some(
+                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
+                ),
+            },
+            Pair {
+                first: "zip",
+                second: "seven_zip",
+                unread: Some(
+                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
+                ),
+            },
+        ],
     },
 };
 

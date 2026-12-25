@@ -15,11 +15,10 @@ use std::ops::Range;
 
 pub type Marks = [&'static [u8]; 5];
 
-pub const EVERY_FORMAT: &str = "every format";
 pub const BEHIND_THE_END_OF_ANOTHER: &str =
     "docs/not-scanned/not-yet/files-of-most-formats-behind-the-end-of-another.md";
 
-pub const FORMATS: [&Format; 13] = [
+pub const FORMATS: &[&Format] = &[
     &apple_disk_image::FORMAT,
     &arj::FORMAT,
     &autoit::FORMAT,
@@ -40,14 +39,23 @@ pub type Holding = fn(&[u8]) -> Vec<u8>;
 pub struct Format {
     pub name: &'static str,
     pub samples: fn(&Marks) -> Vec<Planted>,
-    pub holding: Option<Holding>,
+    pub holding: Holding,
+    pub holds_multiples_of: usize,
     pub beside_others: BesideOthers,
 }
 
 pub struct BesideOthers {
     pub names_what_follows: bool,
-    pub unread_behind: &'static [(&'static str, &'static str)],
-    pub unread_before_other_bytes: Option<&'static str>,
+    pub unread_behind_another: Option<&'static str>,
+    pub read_only_at_the_end: Option<&'static str>,
+    pub pairs: &'static [Pair],
+}
+
+#[derive(Debug)]
+pub struct Pair {
+    pub first: &'static str,
+    pub second: &'static str,
+    pub unread: Option<&'static str>,
 }
 
 pub struct Planted {

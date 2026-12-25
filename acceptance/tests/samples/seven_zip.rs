@@ -2,29 +2,31 @@ use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
 
-use super::{BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, text_starting_with};
+use super::{
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, text_starting_with,
+};
 
 pub const FORMAT: Format = Format {
     name: "seven_zip",
     samples: |marks| vec![planted_7z_archive(marks)],
-    holding: Some(|file| {
+    holding: |file| {
         seven_zip_archive(&SevenZipArchive::new(
             &[Folder::of(Method::Copy)],
             vec![Entry::file("held", file, 0)],
         ))
         .unwrap()
         .bytes
-    }),
+    },
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[
-            ("seven_zip", BEHIND_THE_END_OF_ANOTHER),
-            (
-                "zip",
-                "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-            ),
-        ],
-        unread_before_other_bytes: None,
+        unread_behind_another: None,
+        read_only_at_the_end: None,
+        pairs: &[Pair {
+            first: "seven_zip",
+            second: "seven_zip",
+            unread: Some(BEHIND_THE_END_OF_ANOTHER),
+        }],
     },
 };
 

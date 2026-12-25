@@ -19,7 +19,7 @@ use acceptance::{
     workspace_root, write_file,
 };
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
-use samples::{EVERY_FORMAT, FORMATS, Format, Marks, Planted};
+use samples::{FORMATS, Format, Marks, Pair, Planted, text_starting_with};
 
 const MARKS_OF_THE_FIRST: Marks = [
     b"FIRSTMARK",
@@ -37,19 +37,35 @@ const MARKS_OF_THE_SECOND: Marks = [
 ];
 const BYTES_BETWEEN: [u8; 777] = [0x5a; 777];
 const FILE_TYPES: &str = "daily.ftm";
+const THE_FIRST: &str = "Test.First";
+const THE_SECOND: &str = "Test.Second";
+const FEWEST_MARKS_AT_THE_START_OF_A_PART: usize = 4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Unread {
-    TheFirst,
-    TheSecond,
+struct Sample {
+    format: &'static Format,
+    planted: Planted,
+    found_alone: BTreeSet<String>,
+}
+
+struct Placed {
+    how: &'static str,
+    file: Vec<u8>,
+    is_behind: bool,
+    first_is_whole: bool,
+    bytes_follow_the_second: bool,
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Silent {
-    first: &'static str,
-    second: &'static str,
-    unread: Unread,
-    placed: &'static str,
+struct Lost {
+    how: &'static str,
+    first: String,
+    second: String,
+    unread: &'static str,
+}
+
+struct Seen {
+    detections: BTreeSet<String>,
+    names_something: bool,
 }
 
 fn scanner(directory: &Path) -> (Image, Scanner) {
@@ -62,17 +78,17 @@ fn scanner(directory: &Path) -> (Image, Scanner) {
         .unwrap();
     write_file(&databases.join(FILE_TYPES), &file_types.contents).unwrap();
     let signature = |of: &str, (number, mark): (usize, &&[u8])| {
-        format!("Test.{of}.{number}:0:*:{}\n", lowercase_hex(mark))
+        format!("{of}.{number}:0:0:{}\n", lowercase_hex(mark))
     };
     let signatures: String = MARKS_OF_THE_FIRST
         .iter()
         .enumerate()
-        .map(|mark| signature("First", mark))
+        .map(|mark| signature(THE_FIRST, mark))
         .chain(
             MARKS_OF_THE_SECOND
                 .iter()
                 .enumerate()
-                .map(|mark| signature("Second", mark)),
+                .map(|mark| signature(THE_SECOND, mark)),
         )
         .collect();
     write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
@@ -91,168 +107,193 @@ fn scanner(directory: &Path) -> (Image, Scanner) {
     (image, scanner)
 }
 
-fn silently_unread(scanner: &Scanner, file: &[u8], first: usize, second: usize) -> Vec<Unread> {
+fn seen_in(scanner: &Scanner, file: &[u8]) -> Seen {
     let (result, _) = scanner
         .per_scan_settings(&[])
         .unwrap()
         .scan_stream(&mut &file[..], PathBuf::from("beside"));
-    match &result {
-        FileResult::Scanned { not_scanned, .. } if not_scanned.is_empty() => {}
-        FileResult::Scanned { .. } | FileResult::Failed { .. } => return Vec::new(),
-        FileResult::Skipped { .. } => panic!("a stream is never skipped"),
-    }
-    let found = |of: &str| {
-        result
+    let FileResult::Scanned { not_scanned, .. } = &result else {
+        panic!("not scanned to its end: {result:?}");
+    };
+    Seen {
+        detections: result
             .detections()
             .iter()
-            .filter(|name| name.contains(of))
-            .count()
+            .map(|&name| name.to_owned())
+            .collect(),
+        names_something: !not_scanned.is_empty(),
+    }
+}
+
+fn samples_carrying(marks: &Marks, scanner: &Scanner) -> Vec<Sample> {
+    FORMATS
+        .iter()
+        .flat_map(|format| {
+            (format.samples)(marks).into_iter().map(|planted| {
+                let seen = seen_in(scanner, &planted.file);
+                assert!(
+                    !seen.names_something,
+                    "{} names something alone",
+                    planted.name
+                );
+                let found = seen.detections.len();
+                assert!(
+                    found >= FEWEST_MARKS_AT_THE_START_OF_A_PART,
+                    "{}: {found} marks found at the start of a part",
+                    planted.name
+                );
+                Sample {
+                    format,
+                    planted,
+                    found_alone: seen.detections,
+                }
+            })
+        })
+        .collect()
+}
+
+fn placings(first: &Sample, second: &Sample) -> [Placed; 5] {
+    let format = first.format;
+    let (first, second) = (&first.planted.file[..], &second.planted.file[..]);
+    let behind = [first, second].concat();
+    let placed_behind = |how, file| Placed {
+        how,
+        file,
+        is_behind: true,
+        first_is_whole: true,
+        bytes_follow_the_second: false,
     };
+    let left_of_the_first = first.get(second.len()..).unwrap_or_default();
     [
-        (Unread::TheFirst, found("Test.First."), first),
-        (Unread::TheSecond, found("Test.Second."), second),
-    ]
-    .into_iter()
-    .filter(|(_, found, planted)| found < planted)
-    .map(|(unread, ..)| unread)
-    .collect()
-}
-
-fn over_the_start(first: &[u8], second: &[u8]) -> Vec<u8> {
-    let left = first.get(second.len()..).unwrap_or_default();
-    [second, left].concat()
-}
-
-fn placings(
-    first: (&Format, &Planted),
-    second: &Planted,
-) -> Vec<(&'static str, Vec<u8>, [usize; 2])> {
-    let (format, first) = first;
-    let behind = [&first.file[..], &second.file].concat();
-    let both = [first.markers, second.markers];
-    let only_the_second = [0, second.markers];
-    let mut placings = vec![
-        (
+        placed_behind(
             "behind, both in a ZIP",
             zip_archive(&[Member::stored("both", &behind)]),
-            both,
         ),
-        ("behind", behind, both),
-        (
+        placed_behind("behind", behind),
+        placed_behind(
             "behind other bytes",
-            [&first.file[..], &BYTES_BETWEEN, &second.file].concat(),
-            both,
+            [first, &BYTES_BETWEEN, second].concat(),
         ),
-        (
-            "over the start",
-            over_the_start(&first.file, &second.file),
-            only_the_second,
-        ),
-    ];
-    if let Some(holding) = format.holding {
-        placings.push(("inside", holding(&second.file), only_the_second));
-    }
-    placings
+        Placed {
+            how: "over the start",
+            file: [second, left_of_the_first].concat(),
+            is_behind: false,
+            first_is_whole: false,
+            bytes_follow_the_second: !left_of_the_first.is_empty(),
+        },
+        Placed {
+            how: "inside",
+            file: (format.holding)(second),
+            is_behind: false,
+            first_is_whole: false,
+            bytes_follow_the_second: !second.len().is_multiple_of(format.holds_multiples_of),
+        },
+    ]
 }
 
-fn known_limit(silent: &Silent) -> Option<&'static str> {
-    let format = |name: &str| FORMATS.into_iter().find(|format| format.name == name);
-    let (first, second) = (format(silent.first)?, format(silent.second)?);
-    match (silent.unread, silent.placed) {
-        (_, "inside") => None,
-        (Unread::TheFirst, _) => first.beside_others.unread_before_other_bytes,
-        (Unread::TheSecond, "over the start") => second.beside_others.unread_before_other_bytes,
-        (Unread::TheSecond, _) if first.beside_others.names_what_follows => None,
-        (Unread::TheSecond, _) => second
-            .beside_others
-            .unread_behind
-            .iter()
-            .find(|(behind, _)| [EVERY_FORMAT, first.name].contains(behind))
-            .map(|(_, page)| *page),
+fn page_where_unread_behind(first: &Format, second: &Format) -> Option<&'static str> {
+    stated_pair(first, second).map_or_else(
+        || unread_behind_by_the_rule(first, second),
+        |pair| pair.unread,
+    )
+}
+
+fn unread_behind_by_the_rule(first: &Format, second: &Format) -> Option<&'static str> {
+    if first.beside_others.names_what_follows {
+        None
+    } else {
+        second.beside_others.unread_behind_another
     }
 }
 
-fn each_silent_loss() -> BTreeSet<Silent> {
+fn stated_pair(first: &Format, second: &Format) -> Option<&'static Pair> {
+    let mut stated = FORMATS
+        .iter()
+        .flat_map(|format| format.beside_others.pairs)
+        .filter(|pair| pair.first == first.name && pair.second == second.name);
+    let pair = stated.next();
+    assert!(stated.next().is_none(), "{pair:?} is stated twice");
+    pair
+}
+
+fn known_losses(placed: &Placed, first: &Format, second: &Format) -> [bool; 2] {
+    let (before, after) = (&first.beside_others, &second.beside_others);
+    let the_first = placed.first_is_whole
+        && before.read_only_at_the_end.is_some()
+        && after.read_only_at_the_end.is_none();
+    let the_second = (placed.is_behind && page_where_unread_behind(first, second).is_some())
+        || (placed.bytes_follow_the_second && after.read_only_at_the_end.is_some());
+    [the_first, the_second]
+}
+
+#[test]
+fn a_format_beside_another_is_read_or_named_but_for_exactly_the_known_limits() {
     let directory = scratch_directory("formats-beside-each-other").unwrap();
     let (_image, scanner) = scanner(&directory);
-    let planted_with = |marks: &Marks| {
-        FORMATS
-            .into_iter()
-            .flat_map(|format| {
-                (format.samples)(marks)
-                    .into_iter()
-                    .map(move |one| (format, one))
-            })
-            .collect::<Vec<_>>()
-    };
-    let (firsts, seconds) = (
-        planted_with(&MARKS_OF_THE_FIRST),
-        planted_with(&MARKS_OF_THE_SECOND),
-    );
-    let mut silent = BTreeSet::new();
-    for (format, first) in &firsts {
-        assert_eq!(
-            silently_unread(&scanner, &first.file, first.markers, 0),
-            [],
-            "{}",
-            first.name
-        );
-        for (other, second) in &seconds {
-            for (placed, file, [of_the_first, of_the_second]) in placings((format, first), second) {
-                for unread in silently_unread(&scanner, &file, of_the_first, of_the_second) {
-                    silent.insert(Silent {
-                        first: format.name,
-                        second: other.name,
-                        unread,
-                        placed,
-                    });
+    let firsts = samples_carrying(&MARKS_OF_THE_FIRST, &scanner);
+    let seconds = samples_carrying(&MARKS_OF_THE_SECOND, &scanner);
+    let (mut lost, mut known) = (BTreeSet::new(), BTreeSet::new());
+    for first in &firsts {
+        for second in &seconds {
+            for placed in placings(first, second) {
+                let seen = seen_in(&scanner, &placed.file);
+                let silent = |sample: &Sample| {
+                    !seen.names_something && !sample.found_alone.is_subset(&seen.detections)
+                };
+                let losses = [placed.first_is_whole && silent(first), silent(second)];
+                let known_ones = known_losses(&placed, first.format, second.format);
+                for (list, each) in [(&mut lost, losses), (&mut known, known_ones)] {
+                    for (is_lost, unread) in each.into_iter().zip(["the first", "the second"]) {
+                        if is_lost {
+                            list.insert(Lost {
+                                how: placed.how,
+                                first: first.planted.name.clone(),
+                                second: second.planted.name.clone(),
+                                unread,
+                            });
+                        }
+                    }
                 }
             }
         }
     }
-    silent
+    let new: Vec<&Lost> = lost.difference(&known).collect();
+    let no_more: Vec<&Lost> = known.difference(&lost).collect();
+    assert!(
+        new.is_empty(),
+        "clean with a part unread, {} in all: {new:#?}",
+        new.len()
+    );
+    assert!(
+        no_more.is_empty(),
+        "read or named, so its limit must go, {} in all: {no_more:#?}",
+        no_more.len()
+    );
 }
 
 #[test]
-fn a_format_beside_another_is_read_or_named_but_for_the_known_limits() {
-    let silent = each_silent_loss();
-    let new: Vec<&Silent> = silent
-        .iter()
-        .filter(|silent| known_limit(silent).is_none())
-        .collect();
-    assert!(new.is_empty(), "clean with a part unread: {new:#?}");
-
-    let behind = |silent: &&Silent| {
-        silent.unread == Unread::TheSecond && !["inside", "over the start"].contains(&silent.placed)
-    };
+fn a_format_hands_on_what_it_holds_and_names_nothing() {
+    let directory = scratch_directory("formats-holding-a-text").unwrap();
+    let (_image, scanner) = scanner(&directory);
     for format in FORMATS {
-        let limits = &format.beside_others;
-        assert_eq!(
-            limits.names_what_follows,
-            !silent
-                .iter()
-                .filter(behind)
-                .any(|silent| silent.first == format.name),
-            "{}: names_what_follows",
-            format.name
+        let seen = seen_in(
+            &scanner,
+            &(format.holding)(&text_starting_with(MARKS_OF_THE_SECOND[0], 300)),
         );
-        for (first, page) in limits.unread_behind {
-            assert!(
-                silent.iter().filter(behind).any(|silent| {
-                    silent.second == format.name && [EVERY_FORMAT, silent.first].contains(first)
-                }),
-                "{} is read or named behind {first}: take the limit of {page} off",
-                format.name
-            );
+        assert!(!seen.names_something, "{}", format.name);
+        assert_eq!(seen.detections.len(), 1, "{}", format.name);
+    }
+}
+
+#[test]
+fn each_pair_is_stated_by_one_of_its_two_formats_and_differs_from_the_rule() {
+    let named = |name: &str| FORMATS.iter().find(|format| format.name == name).unwrap();
+    for format in FORMATS {
+        for pair in format.beside_others.pairs {
+            assert!([pair.first, pair.second].contains(&format.name), "{pair:?}");
+            let by_the_rule = unread_behind_by_the_rule(named(pair.first), named(pair.second));
+            assert_ne!(by_the_rule.is_some(), pair.unread.is_some(), "{pair:?}");
         }
-        assert_eq!(
-            limits.unread_before_other_bytes.is_some(),
-            silent
-                .iter()
-                .any(|silent| silent.unread == Unread::TheFirst && silent.first == format.name),
-            "{}: unread_before_other_bytes",
-            format.name
-        );
     }
 }
 
@@ -261,10 +302,11 @@ fn each_known_limit_has_its_page() {
     for format in FORMATS {
         let limits = &format.beside_others;
         for page in limits
-            .unread_behind
+            .pairs
             .iter()
-            .map(|(_, page)| page)
-            .chain(&limits.unread_before_other_bytes)
+            .filter_map(|pair| pair.unread)
+            .chain(limits.unread_behind_another)
+            .chain(limits.read_only_at_the_end)
         {
             assert!(
                 workspace_root().join(page).is_file(),
@@ -272,5 +314,23 @@ fn each_known_limit_has_its_page() {
                 format.name
             );
         }
+    }
+}
+
+#[test]
+fn each_file_of_samples_is_put_beside_the_others() {
+    let listed: BTreeSet<String> = FORMATS
+        .iter()
+        .map(|format| format.name.to_owned())
+        .collect();
+    assert_eq!(listed.len(), FORMATS.len(), "a name stands twice");
+    let samples = workspace_root().join("acceptance/tests/samples");
+    for file in std::fs::read_dir(samples).unwrap() {
+        let path = file.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        assert!(
+            name == "mod" || listed.contains(name),
+            "{name} is not in FORMATS"
+        );
     }
 }

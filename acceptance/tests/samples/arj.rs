@@ -9,21 +9,20 @@ use super::{BesideOthers, Format, Marks, Planted, text_starting_with};
 pub const FORMAT: Format = Format {
     name: "arj",
     samples: |marks| vec![planted_arj_archive(marks)],
-    holding: Some(|file| {
+    holding: |file| {
         [
             arj_archive::main_header(b""),
             arj_archive::Entry::stored("held", file).bytes(),
             arj_archive::END_MARK.to_vec(),
         ]
         .concat()
-    }),
+    },
+    holds_multiples_of: 1,
     beside_others: BesideOthers {
         names_what_follows: false,
-        unread_behind: &[(
-            "zip",
-            "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-        )],
-        unread_before_other_bytes: None,
+        unread_behind_another: None,
+        read_only_at_the_end: None,
+        pairs: &[],
     },
 };
 
