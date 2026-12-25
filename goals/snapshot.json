@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T10:24:18Z",
+ "generatedAt": "2026-12-25T10:29:37Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -228,8 +228,8 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "none",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -843,7 +843,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pass",
+      "review": "pass-merges",
       "harness": "pending"
      }
     },
@@ -3725,7 +3725,7 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 4,
+    "open": 5,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
@@ -3773,6 +3773,16 @@
      "pr": null
     },
     {
+     "number": 1023,
+     "title": "Deep security review of every piece before the first release",
+     "url": "https://github.com/debar-security/debar/issues/1023",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 871,
      "title": "A release cannot be built again and compared, byte for byte",
      "url": "https://github.com/debar-security/debar/issues/871",
@@ -3806,9 +3816,9 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 15,
     "closed14d": 10,
-    "active": 5,
+    "active": 3,
     "waiting": 1
    },
    "measurement": null,
@@ -3940,12 +3950,20 @@
      "url": "https://github.com/debar-security/debar/issues/1010",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1022,
+      "title": "Check each thing once in CI, and fuzz on every processor",
+      "url": "https://github.com/debar-security/debar/pull/1022",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1014,
@@ -4094,42 +4112,6 @@
       "review": "none",
       "harness": "none"
      }
-    },
-    {
-     "number": 1012,
-     "title": "Fuzz as many targets at once as the machine has processors",
-     "url": "https://github.com/debar-security/debar/pull/1012",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1013,
-     "title": "Check the files of a merge once, and all of main every night",
-     "url": "https://github.com/debar-security/debar/pull/1013",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1019,
-     "title": "Build what the tests measure once, before any test waits for it",
-     "url": "https://github.com/debar-security/debar/pull/1019",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "none"
-     }
     }
    ]
   },
@@ -4190,7 +4172,6 @@
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
-  "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#1010 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+  "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
