@@ -165,7 +165,7 @@ pub struct PdfObject {
 }
 
 impl PdfObject {
-    fn new(id: u32, start: u64, size: u64, home: Home) -> Self {
+    pub fn new(id: u32, start: u64, size: u64, home: Home) -> Self {
         Self {
             id,
             start,

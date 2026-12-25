@@ -1,5 +1,7 @@
 use crate::pdf::searchable::Searchable;
 
+pub const END_OF_A_STREAM: &[u8] = b"endstream";
+pub const FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT: usize = 3;
 const LARGEST_LONG: u64 = 0x7fff_ffff_ffff_ffff;
 const LARGEST_NEGATED_LONG: u64 = 0x8000_0000_0000_0000;
 const LOWER_HEX_LETTER_BASE: u8 = 87;
