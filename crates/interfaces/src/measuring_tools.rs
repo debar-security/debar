@@ -37,7 +37,7 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   not matched in an object larger than BYTES (default 104857600; 0 matches them in any object).\n\
   SCAN OPTION is --raw-only, which types each object and matches it once against the\n\
   signatures for any kind, with no other pass, no object found inside it and no limit alert,\n\
-  or a limit: --max-scan-time MILLISECONDS (default 120000, counted as work done, never on a\n\
+  or a limit: --max-scan-time MILLISECONDS (default 300000, counted as work done, never on a\n\
   clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
   --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
   default 16777216) (0 switches each off),\n\
@@ -69,7 +69,7 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   history the MSZIP CAB folders being decoded hold together at every depth, and that each\n\
   PPMd or BCJ2 7z folder or xz block with more than one filter holds on its own, a size such\n\
   as 1MiB (default 64MiB); limits.scan-time, the work one scan may do, a duration such as 1ms\n\
-  or 2s (0ms allows no work; unbounded switches the limit off; default 120000ms);\n\
+  or 2s (0ms allows no work; unbounded switches the limit off; default 300000ms);\n\
   limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
   limits.solid-blocks-kept, the most decoded bytes the solid blocks a scan keeps at once hold\n\
   together, a size such as 1MiB, or unbounded (default 2GiB); limits.files, the most objects\n\

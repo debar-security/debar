@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::compressed_bits::HighBitsFirst;
@@ -31,6 +31,7 @@ pub struct Bzip2<'o> {
     largest_block: u32,
     combined_crc: u32,
     state: State,
+    bytes_charged: u64,
     work: WorkMeter,
 }
 
@@ -86,6 +87,7 @@ impl<'o> Bzip2<'o> {
             largest_block: 0,
             combined_crc: 0,
             state: State::StreamHeader,
+            bytes_charged: 0,
         }
     }
 
@@ -137,10 +139,14 @@ impl<'o> Bzip2<'o> {
     }
 
     pub fn emit(&mut self, into: &mut [u8]) -> usize {
-        match &mut self.state {
-            State::Emitting(block) => block.emit(into),
-            State::StreamHeader | State::BlockHeader | State::Ended(_) => 0,
-        }
+        let State::Emitting(block) = &mut self.state else {
+            return 0;
+        };
+        let written = block.emit(into);
+        self.work.charge_decoding(DecodingWork::HandedOutByBzip2 {
+            bytes: as_count(written),
+        });
+        written
     }
 
     pub fn block_emitted(&self) -> bool {
@@ -165,6 +171,17 @@ impl<'o> Bzip2<'o> {
 
     pub fn bytes_taken(&self) -> u64 {
         self.bits.bytes_taken()
+    }
+
+    fn charge_what_was_taken(&mut self) -> Result<(), InputError> {
+        let taken = self.bits.bytes_taken();
+        let bytes = taken.saturating_sub(self.bytes_charged);
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.bytes_charged = taken;
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::TakenByBzip2 { bytes })
     }
 
     fn stream_header(&mut self) -> Result<State, InputError> {
@@ -271,6 +288,10 @@ impl<'o> Bzip2<'o> {
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
         };
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::SortedBackByBzip2 {
+                bytes: as_count(vector.len()),
+            })?;
         Ok(Some(
             inverted(vector, origin).map_or(Read::Invalid, |vector| {
                 Read::Value(Block::new(vector, origin, stored_crc))
@@ -311,6 +332,7 @@ impl<'o> Bzip2<'o> {
             .collect();
         let mut selectors = Vec::new();
         for _ in 0..count {
+            self.charge_what_was_taken()?;
             let mut moved = 0u32;
             loop {
                 match self.bits.bit()? {
@@ -344,6 +366,7 @@ impl<'o> Bzip2<'o> {
         let mut lengths = Vec::with_capacity(alphabet);
         for _ in 0..alphabet {
             loop {
+                self.charge_what_was_taken()?;
                 if !(SHORTEST_CODE..=LONGEST_CODE).contains(&current) {
                     return Ok(Some(Read::Invalid));
                 }
@@ -376,6 +399,9 @@ impl<'o> Bzip2<'o> {
         let mut run = 0u32;
         let mut run_weight = 1u32;
         loop {
+            if decoded.is_multiple_of(SYMBOLS_PER_GROUP) {
+                self.charge_what_was_taken()?;
+            }
             let group = usize::try_from(decoded / SYMBOLS_PER_GROUP).unwrap_or(usize::MAX);
             let Some(code) = selectors
                 .get(group)
@@ -409,6 +435,7 @@ impl<'o> Bzip2<'o> {
                 run_weight = 1;
             }
             if symbol == end_of_block {
+                self.charge_what_was_taken()?;
                 return Ok(Some(Read::Value(vector)));
             }
             if vector.len() >= largest {
@@ -530,6 +557,10 @@ impl Block {
         }
         written
     }
+}
+
+fn as_count(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 static CRC_TABLE: LazyLock<[u32; 256]> = LazyLock::new(|| {

@@ -606,7 +606,7 @@ mod tests {
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
 
-    use debar_matching::{SetupWork, WorkMeter};
+    use debar_matching::{DecodingWork, SetupWork, WorkMeter};
     use debar_platform::input::InputError;
     use miniz_oxide::inflate::TINFLStatus;
     use miniz_oxide::inflate::core::{DecompressorOxide, decompress, inflate_flags};
@@ -1186,6 +1186,10 @@ mod tests {
             blocks.charge_setup(SetupWork::InflatedBlock);
         }
         let least = u64::try_from(decoded.len()).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
+        blocks.charge_decoding(DecodingWork::Inflated {
+            from_bytes: u64::try_from(compressed.len()).unwrap(),
+            bytes: u64::try_from(decoded.len()).unwrap(),
+        });
         let most = read_and_written.div_ceil(BYTES_DECODED_FOR_A_WORK_UNIT) + blocks.spent() + 1;
         assert!(
             work.spent() >= least,

@@ -1,4 +1,5 @@
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
+use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -7,7 +8,6 @@ const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_QUANTUM_BLOCK: u64 = 150;
 const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
-const INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL: u64 = 400;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
@@ -35,6 +35,9 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
+const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 48_000;
@@ -65,7 +68,6 @@ pub enum SetupWork {
     LzxBlock,
     QuantumBlock,
     BytePassedOverAfterAQuantumFrame,
-    QuantumSymbol,
     QuantumModelShrunk {
         symbols: usize,
         sorted: bool,
@@ -111,6 +113,11 @@ pub enum SetupWork {
     Lzma2Decoder,
     LzmaModel {
         literal_coders: u64,
+    },
+    Lzfse(LzfseWork),
+    PpmdModel,
+    FolderOfNothing {
+        streams: u64,
     },
     PictureFingerprint(PictureCounts),
     CipherKeyed,
@@ -167,7 +174,6 @@ impl SetupWork {
             Self::BytePassedOverAfterAQuantumFrame => {
                 INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME
             }
-            Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
                 instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
@@ -222,6 +228,10 @@ impl SetupWork {
             Self::LzmaModel { literal_coders } => literal_coders
                 .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                 .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            Self::FolderOfNothing { streams } => INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING
+                .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
+            Self::PpmdModel => INSTRUCTIONS_FOR_A_PPMD_MODEL,
+            Self::Lzfse(lzfse) => lzfse.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),

@@ -196,8 +196,8 @@ struct Unpacked<'p> {
 impl Unpacked<'_> {
     fn push(&mut self, byte: u8) -> Result<(), ModuleError> {
         let at = usize::try_from(self.length).unwrap_or(usize::MAX) & HISTORY_BYTES.wrapping_sub(1);
-        if let Some(kept) = self.history.byte_mut(at) {
-            *kept = byte;
+        if let Some(kept) = self.history.bytes_mut(at..at.saturating_add(1)) {
+            kept.fill(byte);
         }
         self.length = self.length.saturating_add(1);
         self.waiting.push(byte);
