@@ -39,6 +39,9 @@ impl<'b> StructureRead<'b> {
     }
 
     pub fn used(&mut self, bytes: Range<usize>) {
+        if bytes.is_empty() {
+            return;
+        }
         if let Some(last) = self.used.last_mut()
             && last.end == bytes.start
         {
@@ -148,6 +151,13 @@ pub struct ContentLeft {
     pub run: Strided,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum NextLeft {
+    Content(ContentLeft),
+    Nothing,
+    MoreThanThereWasRoomFor,
+}
+
 struct ContentLeftByReaders {
     in_order: ChargedList<ContentLeft>,
     had_room: bool,
@@ -247,12 +257,13 @@ impl StructuresUsed {
         left.had_room &= there_was_room;
     }
 
-    pub fn next_content_left(&self) -> Option<ContentLeft> {
-        self.left.borrow_mut().in_order.pop()
-    }
-
-    pub fn had_room_for_all_that_was_left(&self) -> bool {
-        self.left.borrow().had_room
+    pub fn next_left(&self) -> NextLeft {
+        let mut left = self.left.borrow_mut();
+        match left.in_order.pop() {
+            Some(content) => NextLeft::Content(content),
+            None if left.had_room => NextLeft::Nothing,
+            None => NextLeft::MoreThanThereWasRoomFor,
+        }
     }
 
     pub fn read_behind_a_file(
@@ -345,4 +356,70 @@ fn the_object_begins_an_image(volume: &Volume, object: &Object<'_>) -> Result<bo
         }
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VOLUME: Volume = Volume {
+        starts_at: 0,
+        sector_bytes: 2_352,
+        block_bytes: 2_048,
+        object_length: 100_000,
+    };
+
+    fn piece_at(address: u64) -> PieceThere {
+        PieceThere {
+            address,
+            length: 100,
+        }
+    }
+
+    #[test]
+    fn what_a_reader_left_is_told_or_that_there_was_no_room_to_note_it() {
+        let there_is_room = StructuresUsed::told_to(None, &BoundedMemory::bounded_by(None));
+        there_is_room.was_left(piece_at(2_000), &VOLUME);
+
+        assert_eq!(
+            there_is_room.next_left(),
+            NextLeft::Content(ContentLeft {
+                address: 2_000,
+                run: VOLUME.run_from(2_000, 100),
+            })
+        );
+        assert_eq!(there_is_room.next_left(), NextLeft::Nothing);
+
+        let there_is_none = StructuresUsed::told_to(None, &BoundedMemory::bounded_by(Some(50)));
+        there_is_none.was_left(piece_at(0), &VOLUME);
+
+        assert_eq!(there_is_none.next_left(), NextLeft::MoreThanThereWasRoomFor);
+    }
+
+    #[test]
+    fn content_left_is_what_no_field_used_and_neighbours_are_one_stretch() {
+        let stored: Vec<u8> = (0..=255).collect();
+        let left_of = |used: &[Range<usize>]| {
+            let each = used.iter().cloned();
+            each.fold(StructureRead::of(&stored), StructureRead::using)
+                .content_nobody_used()
+        };
+
+        assert_eq!(left_of(&[]), vec![0..256]);
+        assert_eq!(left_of(&[0..100, 172..200]).len(), 0);
+        assert_eq!(left_of(&[0..100, 173..200]), vec![100..173]);
+        assert_eq!(left_of(&[200..256, 0..4, 2..10, 90..90]), vec![10..200]);
+    }
+
+    #[test]
+    fn zeros_around_a_stretch_and_one_byte_repeated_are_no_content() {
+        let mut stored = [0u8; 200];
+        stored[60..132].fill(b'k');
+        stored[60] = b'j';
+        assert!(!holds_content(&stored));
+
+        stored[132] = b'k';
+        assert!(holds_content(&stored));
+        assert!(!holds_content(&[b' '; 200]));
+    }
 }

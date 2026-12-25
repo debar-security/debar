@@ -135,7 +135,7 @@ impl Packed {
             let (start, end) = (u64::from(fields.u32_at(0)), u64::from(fields.u32_at(4)));
             let block = self
                 .block_bytes
-                .min(self.unpacked_bytes.saturating_sub(production.length()));
+                .min(most.saturating_sub(production.length()));
             let whole = if start == end {
                 zeros_written(production, file, block, most)?;
                 true

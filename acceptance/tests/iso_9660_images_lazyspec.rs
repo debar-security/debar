@@ -240,6 +240,22 @@ Test.AsZip:CL_TYPE_ZIP:*:EVIL:*:*:*:*:*:
     );
 }
 
+fn images_a_file_is_left_out_of(packed: &[u8], interleaved: &[u8]) -> [(&'static str, Vec<u8>); 2] {
+    let packed_by_the_second_version = [
+        &[0xef, 0x22, 0x55, 0xa1, 0xbc, 0x1b, 0x95, 0xa0][..],
+        &packed[8..],
+    ]
+    .concat();
+    let second_version = iso_9660_image(&Contents {
+        primary: vec![Node::file("PACKED.TXT;1", &packed_by_the_second_version)],
+        ..Contents::default()
+    });
+    [
+        ("undecoded-compression", second_version),
+        ("not-built", in_raw_sectors(interleaved, 2_352, 16)),
+    ]
+}
+
 #[test]
 fn what_an_iso_9660_image_holds_beside_its_two_main_trees_is_scanned_as_extra_content() {
     const REQUIREMENT: &str =
@@ -295,7 +311,12 @@ fn what_an_iso_9660_image_holds_beside_its_two_main_trees_is_scanned_as_extra_co
         primary: vec![Node::file("PACKED.TXT;1", &packed), beside.clone()],
         ..Contents::default()
     });
+    let left_out = images_a_file_is_left_out_of(&packed, &interleaved);
     let (directory, compiled) = databases("iso-9660-extra-content", "");
+    for (left_out, disc) in left_out {
+        let (_, findings) = detected_natively(&directory, &compiled.image, &disc);
+        assert!(findings.to_string().contains(left_out), "{REQUIREMENT}");
+    }
     for (named, disc) in [
         ("several extents", several_extents),
         ("interleaved", interleaved),

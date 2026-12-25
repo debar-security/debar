@@ -652,6 +652,39 @@ fn an_interleaved_file_that_is_cut_or_lies_in_raw_sectors_is_named() {
     assert_eq!(raw.scanned().left(), ["NotBuilt"]);
 }
 
+#[test]
+fn a_tree_that_goes_deeper_than_there_is_memory_for_names_the_limit() {
+    let below = |nth: usize| INNER + nth;
+    let depth = 8;
+    let disc = (0..depth).fold(
+        Disc::of(&[directory("D0", below(0), 1), first()]),
+        |disc, nth| {
+            let listed = if nth + 1 == depth {
+                second()
+            } else {
+                directory(&format!("D{}", nth + 1), below(nth + 1), 1)
+            };
+            disc.with(below(nth), &listing(below(nth), &[listed]))
+        },
+    );
+    let one_twentieth_more = |memory: &u64| Some(memory + memory.div_ceil(20));
+    let mut was_named = false;
+    for memory in
+        std::iter::successors(Some(16), one_twentieth_more).take_while(|memory| *memory < 1 << 24)
+    {
+        let limits = Limits {
+            most_regenerated_reading_memory: Some(memory),
+            ..Limits::default()
+        };
+        let found = scanned_within(&limits, &[&ISO_9660_IMAGES], &disc.0);
+        let both = found.found_by(FoundBy::TheReference).len() == 2;
+        assert!(both || !found.left().is_empty(), "{memory}");
+        was_named |= !both;
+    }
+    assert!(was_named);
+    assert_eq!(disc.scanned().found_by(FoundBy::TheReference).len(), 2);
+}
+
 const ZISOFS: [u8; 8] = [0x37, 0xe4, 0x53, 0x96, 0xc9, 0xdb, 0xd6, 0x07];
 
 fn deflated(block: &[u8]) -> Vec<u8> {

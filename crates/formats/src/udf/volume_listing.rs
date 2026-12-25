@@ -7,7 +7,7 @@ use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::iso_9660::beside_the_files::{DescriptorsRead, second_partition_table_of};
 use crate::iso_9660::files_listed::{FilesListed, Listed};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
-use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
+use crate::iso_9660::structures_used::{NextLeft, StructureRead, StructuresUsed};
 use crate::iso_9660::volume::{SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::object::Object;
@@ -754,19 +754,26 @@ impl UdfListing {
     }
 
     fn list_the_content_left_by_readers(&mut self, object: &Object<'_>) -> Result<(), InputError> {
-        while let Some(left) = self.used.next_content_left() {
-            object
-                .work()
-                .charge_within_the_budget(UNITS_FOR_CONTENT_LEFT)?;
-            let mut extents = Extents::within(&self.memory);
-            self.left.for_want_of_room |= !extents.read_on_in(Extent {
-                content: Content::StoredAt(left.address),
-                length: left.run.length,
-            });
-            self.list_beside(extents);
+        loop {
+            match self.used.next_left() {
+                NextLeft::Content(left) => {
+                    object
+                        .work()
+                        .charge_within_the_budget(UNITS_FOR_CONTENT_LEFT)?;
+                    let mut extents = Extents::within(&self.memory);
+                    self.left.for_want_of_room |= !extents.read_on_in(Extent {
+                        content: Content::StoredAt(left.address),
+                        length: left.run.length,
+                    });
+                    self.list_beside(extents);
+                }
+                NextLeft::Nothing => return Ok(()),
+                NextLeft::MoreThanThereWasRoomFor => {
+                    self.left.for_want_of_room = true;
+                    return Ok(());
+                }
+            }
         }
-        self.left.for_want_of_room |= !self.used.had_room_for_all_that_was_left();
-        Ok(())
     }
 
     pub fn files_listed(self) -> FilesListed {

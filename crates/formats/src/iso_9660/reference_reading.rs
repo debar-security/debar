@@ -140,6 +140,7 @@ pub struct TreeTheReferenceReads {
     names: NamesStoredAs,
     directories: ChargedList<Directory>,
     blocks_seen: BTreeSet<u32>,
+    had_no_room: bool,
 }
 
 struct Directory {
@@ -162,6 +163,7 @@ pub enum FoundInTheTree {
     },
     Ended,
     EndedWithTheReading,
+    EndedForWantOfRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,6 +185,7 @@ impl TreeTheReferenceReads {
             names,
             directories: ChargedList::within(memory),
             blocks_seen: BTreeSet::new(),
+            had_no_room: false,
         };
         tree.open_a_directory(root);
         tree
@@ -197,6 +200,7 @@ impl TreeTheReferenceReads {
             });
             if !kept {
                 self.directories.clear();
+                self.had_no_room = true;
             }
         }
     }
@@ -272,7 +276,11 @@ impl TreeTheReferenceReads {
                 },
             });
         }
-        Ok(FoundInTheTree::Ended)
+        Ok(if self.had_no_room {
+            FoundInTheTree::EndedForWantOfRoom
+        } else {
+            FoundInTheTree::Ended
+        })
     }
 }
 

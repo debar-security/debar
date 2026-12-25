@@ -28,9 +28,10 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 - The extents of a file of several are scanned each and, joined, as the one file they are.
 - A file stored interleaved is scanned as it reads.
 - A file packed by zisofs is scanned as stored and as it unpacks, also where only its directory record still says that it is packed.
+- One packed by the second version of zisofs is scanned as stored only, and names `undecoded-compression`. A file stored interleaved in an image of raw sectors names `not-built`. Neither scan is wholly scanned.
 - A directory is read as far as, and where, its own first record says, not only the record that leads to it.
 - A directory only Rock Ridge fields lead to, or call one, is read.
-- The scan is wholly scanned when nothing else was left out.
+- The scan is wholly scanned when nothing was left out.
 
 ## Damage To An ISO 9660 Image Is Named And What Is Left Of It Is Scanned
 

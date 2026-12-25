@@ -200,6 +200,10 @@ impl<'o> FilesOfAnImage<'o> {
                     })));
                 }
                 FoundInTheTree::Ended => return Ok(Walked::TreeEnded),
+                FoundInTheTree::EndedForWantOfRoom => {
+                    context.reached_silently(Limit::RegeneratedReadingMemory);
+                    return Ok(Walked::TreeEnded);
+                }
                 FoundInTheTree::EndedWithTheReading => return Ok(Walked::ReadingEnded),
             }
         }

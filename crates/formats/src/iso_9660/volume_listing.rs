@@ -16,7 +16,7 @@ use crate::iso_9660::reference_reading::{SUPPLEMENTARY, root_record_of};
 use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{NextLeft, StructuresUsed};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::zisofs::{PackedAs, packed_as_it_states};
 use crate::object::Object;
@@ -1085,14 +1085,21 @@ impl VolumeListing {
     }
 
     fn list_the_content_left_by_readers(&mut self, object: &Object<'_>) -> Result<(), InputError> {
-        while let Some(left) = self.used.next_content_left() {
-            object
-                .work()
-                .charge_within_the_budget(UNITS_FOR_CONTENT_LEFT)?;
-            self.list_only(left.run);
+        loop {
+            match self.used.next_left() {
+                NextLeft::Content(left) => {
+                    object
+                        .work()
+                        .charge_within_the_budget(UNITS_FOR_CONTENT_LEFT)?;
+                    self.list_only(left.run);
+                }
+                NextLeft::Nothing => return Ok(()),
+                NextLeft::MoreThanThereWasRoomFor => {
+                    self.left.for_want_of_room = true;
+                    return Ok(());
+                }
+            }
         }
-        self.left.for_want_of_room |= !self.used.had_room_for_all_that_was_left();
-        Ok(())
     }
 
     fn list_only(&mut self, run: Strided) {
