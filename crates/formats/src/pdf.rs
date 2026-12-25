@@ -10,6 +10,7 @@ mod file_key;
 mod filter_chain;
 mod filters;
 mod javascript;
+mod keyword_finders;
 mod names;
 mod object_dictionary;
 mod object_members;

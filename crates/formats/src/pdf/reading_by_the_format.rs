@@ -319,7 +319,9 @@ impl<'o> Extraction<'_, 'o> {
             the_reference_met_damage: damage_by_the_reference,
             ..Alternatives::default()
         };
-        for read in read.into_iter().flatten() {
+        let read = read.unwrap_or_default();
+        alternatives.waiting.reserve_exact(read.len());
+        for read in read {
             match read {
                 ReadAgain::Otherwise(stream) => alternatives.waiting.push(*stream),
                 ReadAgain::TheSame(reading) | ReadAgain::TheSameUnlessAttached(reading) => {

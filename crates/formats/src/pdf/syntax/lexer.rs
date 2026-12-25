@@ -98,6 +98,10 @@ pub const fn is_delimiter(byte: u8) -> bool {
     )
 }
 
+const fn is_regular(byte: u8) -> bool {
+    !is_structure_space(byte) && !is_delimiter(byte)
+}
+
 impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
     pub fn within(text: &'t T, from: u64, end: u64) -> Self {
         Self {
@@ -180,11 +184,13 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
     }
 
     pub fn peek(&mut self) -> Option<u8> {
+        self.held_ahead().or_else(|| self.first_read_ahead_again())
+    }
+
+    #[inline(never)]
+    fn first_read_ahead_again(&mut self) -> Option<u8> {
         if self.at >= self.end {
             return None;
-        }
-        if let Some(byte) = self.held_ahead() {
-            return Some(byte);
         }
         self.count_what_was_read_ahead();
         self.ahead.clear();
@@ -249,7 +255,7 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
                 .unwrap_or_default();
             let run = held
                 .iter()
-                .position(|byte| is_structure_space(*byte) || is_delimiter(*byte) || !takes(*byte))
+                .position(|byte| !is_regular(*byte) || !takes(*byte))
                 .unwrap_or(held.len());
             word.push_all(held.get(..run).unwrap_or_default());
             self.at = self
@@ -262,9 +268,7 @@ impl<'t, T: Searchable + ?Sized> Lexer<'t, T> {
     }
 
     fn regular(&mut self) -> Option<u8> {
-        let byte = self
-            .peek()
-            .filter(|byte| !is_structure_space(*byte) && !is_delimiter(*byte))?;
+        let byte = self.peek().filter(|byte| is_regular(*byte))?;
         self.step();
         Some(byte)
     }

@@ -174,13 +174,14 @@ impl ObjectReader {
         for dictionary in &dictionaries {
             let mut every_bounds = stated.clone();
             for start in &read_to_the_end_found_from {
-                every_bounds.extend(self.found_bounds(
+                self.found_bounds(
                     text,
                     *start,
                     dictionary,
                     &lengths,
                     neighbours.next_object,
-                ));
+                    &mut every_bounds,
+                );
             }
             for bounds in &every_bounds {
                 let read = StreamRead {
@@ -207,7 +208,8 @@ impl ObjectReader {
         dictionary: &StreamDictionary,
         lengths: &Counts,
         next_object: u64,
-    ) -> Vec<Bounds> {
+        bounds: &mut Vec<Bounds>,
+    ) {
         let end_of_the_stream = self.end_of_a_stream.of(END_OF_A_STREAM, text, first_byte);
         let stream_ends = end_of_the_stream.unwrap_or_else(|| text.length());
         let object_ends = self
@@ -227,12 +229,18 @@ impl ObjectReader {
         let end_of_the_data = match dictionary.filters.first().map(|first| first.filter) {
             Some(Filter::AsciiHex) => END_OF_HEXADECIMAL_DATA,
             Some(Filter::Ascii85) => END_OF_BASE_85_DATA,
-            Some(_) => return vec![found],
+            Some(_) => {
+                bounds.push(found);
+                return;
+            }
             None => {
                 let is_past_every_length = end_of_the_stream.is_some_and(|end| {
                     found.no_length_reaches_past_it(text, end, lengths, next_object)
                 });
-                return found.beside_each_shorter_length(is_past_every_length, &lengths.stated);
+                bounds.extend(
+                    found.beside_each_shorter_length(is_past_every_length, &lengths.stated),
+                );
+                return;
             }
         };
         let found = match text.find(end_of_the_data, first_byte, next_object.max(nearest)) {
@@ -255,7 +263,7 @@ impl ObjectReader {
                 ..found
             },
         };
-        vec![found]
+        bounds.push(found);
     }
 }
 
@@ -398,7 +406,11 @@ impl Bounds {
                 .is_none()
     }
 
-    fn beside_each_shorter_length(self, is_past_every_length: bool, lengths: &[u64]) -> Vec<Self> {
+    fn beside_each_shorter_length(
+        self,
+        is_past_every_length: bool,
+        lengths: &[u64],
+    ) -> impl Iterator<Item = Self> {
         let whole = Self {
             ends_where: if is_past_every_length {
                 EndsWhere::NoLengthReachesPastItsEnd
@@ -409,13 +421,13 @@ impl Bounds {
         };
         let shorter = lengths
             .iter()
-            .filter(|stated| (1..self.length).contains(*stated))
-            .map(|stated| Self {
+            .filter(move |stated| (1..self.length).contains(*stated))
+            .map(move |stated| Self {
                 length: *stated,
                 ends_where: EndsWhere::AShorterLengthSays,
                 ..self
             });
-        std::iter::once(whole).chain(shorter).collect()
+        std::iter::once(whole).chain(shorter)
     }
 }
 

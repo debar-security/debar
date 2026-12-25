@@ -106,7 +106,7 @@ pub struct StreamWindow<'o> {
     pub document: Object<'o>,
     pub offset: u64,
     pub length: u64,
-    pub retry_points: Rc<[Option<u64>]>,
+    retry_points: Option<Rc<[Option<u64>]>>,
     cipher: Option<Cipher>,
     kept_inflater: KeptInflater,
 }
@@ -117,7 +117,7 @@ impl<'o> StreamWindow<'o> {
             document,
             offset,
             length,
-            retry_points: Rc::from([]),
+            retry_points: None,
             cipher: None,
             kept_inflater: KeptInflater::default(),
         }
@@ -139,6 +139,10 @@ impl<'o> StreamWindow<'o> {
 
     pub const fn is_deciphered(&self) -> bool {
         self.cipher.is_some()
+    }
+
+    pub fn retry_points(&self) -> &[Option<u64>] {
+        self.retry_points.as_deref().unwrap_or_default()
     }
 
     fn source(&self) -> SourceFactory<'o> {
@@ -173,7 +177,7 @@ impl<'o> StreamWindow<'o> {
             reading,
             &self.document.work(),
             Resume {
-                retry_points: &self.retry_points,
+                retry_points: self.retry_points(),
                 kept_inflater: &self.kept_inflater,
                 retry_memory: None,
             },
@@ -183,7 +187,7 @@ impl<'o> StreamWindow<'o> {
 
     pub fn resuming_at(self, retry_points: Vec<Option<u64>>) -> Self {
         Self {
-            retry_points: retry_points.into(),
+            retry_points: (!retry_points.is_empty()).then(|| retry_points.into()),
             ..self
         }
     }
@@ -220,7 +224,7 @@ pub fn measure(
         Reading::First,
         &stream.document.work(),
         Resume {
-            retry_points: &stream.retry_points,
+            retry_points: stream.retry_points(),
             kept_inflater: &stream.kept_inflater,
             retry_memory: Some(context.decoder_memory()),
         },
@@ -232,8 +236,7 @@ pub fn measure(
         keeping,
         context.most_written_before_admission(),
     )?;
-    let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
-    let verdict = verdict(&reports);
+    let verdict = verdict(&decoding.reports());
     let kept = match verdict.scanned {
         Content::Decoded { through, length }
             if through == filters.len() && production.length() == length =>
@@ -330,15 +333,14 @@ fn decoded_beyond_the_reference(
         Reading::First,
         &stream.document.work(),
         Resume {
-            retry_points: &stream.retry_points,
+            retry_points: stream.retry_points(),
             kept_inflater: &stream.kept_inflater,
             retry_memory: None,
         },
     );
     let decoded_by_every_filter =
         kept_beyond_the_reference(decoding.output.as_mut(), &stream.document.work(), context)?;
-    let reports: Vec<StageReport> = decoding.reports.iter().map(|report| report.get()).collect();
-    let verdict = verdict(&reports);
+    let verdict = verdict(&decoding.reports());
     let bytes = match verdict.scanned {
         Content::Decoded { through, .. } if through == decodings.len() => {
             BytesRead::Decoded(decoded_by_every_filter)

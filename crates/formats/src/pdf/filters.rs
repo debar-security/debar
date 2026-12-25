@@ -203,8 +203,8 @@ struct RetryInput {
 
 struct PlaceInTheChain {
     decoding: Decoding,
-    report: Rc<Cell<StageReport>>,
-    begins_again_at: Rc<Cell<Option<u64>>>,
+    report: Cell<StageReport>,
+    begins_again_at: Cell<Option<u64>>,
 }
 
 impl<'a> Chain<'a> {
@@ -264,7 +264,6 @@ impl<'a> Chain<'a> {
                 upstream_finished: false,
                 produced: 0,
                 is_paid_for: false,
-                report: Rc::clone(&place.report),
                 retry_input,
                 replayed: false,
             });
@@ -284,7 +283,6 @@ struct FilterStage<'a> {
     upstream_finished: bool,
     produced: u64,
     is_paid_for: bool,
-    report: Rc<Cell<StageReport>>,
     retry_input: Option<RetryInput>,
     replayed: bool,
 }
@@ -398,14 +396,17 @@ impl FilterStage<'_> {
         self.let_go_of_the_retry_input();
         self.replayed = false;
         self.pending = PendingInput::new();
-        self.report.set(StageReport {
+        let report = StageReport {
             outcome,
             produced: self.produced,
             needed_beyond_the_limit: self.decoder.needed_beyond_the_limit(),
             cut_short_by_damage: self.decoder.cut_short_by_damage(),
             ends: self.decoder.ends(),
             decoded_from: self.decoder.decoded_from(),
-        });
+        };
+        if let Some(place) = self.chain.places.get(self.position) {
+            place.report.set(report);
+        }
         self.pending.clear();
         while !self.upstream_finished {
             self.pending.clear();
@@ -480,13 +481,18 @@ impl Pull for FilterStage<'_> {
 
 pub struct Pipeline<'a> {
     pub output: Box<dyn Pull + 'a>,
-    pub reports: Vec<Rc<Cell<StageReport>>>,
-    retry_points: Vec<Rc<Cell<Option<u64>>>>,
+    chain: Rc<Chain<'a>>,
 }
 
 impl Pipeline<'_> {
     pub fn retry_points(&self) -> Vec<Option<u64>> {
-        self.retry_points.iter().map(|point| point.get()).collect()
+        let places = self.chain.places.iter();
+        places.map(|place| place.begins_again_at.get()).collect()
+    }
+
+    pub fn reports(&self) -> Vec<StageReport> {
+        let places = self.chain.places.iter();
+        places.map(|place| place.report.get()).collect()
     }
 }
 
@@ -519,8 +525,8 @@ pub fn pipeline<'a>(
             )
             .map(|(decoding, retry_point)| PlaceInTheChain {
                 decoding: *decoding,
-                report: Rc::new(Cell::new(StageReport::UNFINISHED)),
-                begins_again_at: Rc::new(Cell::new(retry_point)),
+                report: Cell::new(StageReport::UNFINISHED),
+                begins_again_at: Cell::new(retry_point),
             })
             .collect(),
         limit,
@@ -528,22 +534,8 @@ pub fn pipeline<'a>(
         retry_memory: resume.retry_memory,
         kept_inflater: resume.kept_inflater.clone(),
     });
-    let reports = chain
-        .places
-        .iter()
-        .map(|place| Rc::clone(&place.report))
-        .collect();
-    let retry_points = chain
-        .places
-        .iter()
-        .map(|place| Rc::clone(&place.begins_again_at))
-        .collect();
     let output = chain.stages(decodings.len(), reading);
-    Pipeline {
-        output,
-        reports,
-        retry_points,
-    }
+    Pipeline { output, chain }
 }
 
 fn decoder(
@@ -731,21 +723,17 @@ mod tests {
     }
 
     fn decoded(source: SourceFactory<'static>, filters: &[Filter]) -> (Vec<u8>, Vec<StageOutcome>) {
-        let decoding = pipeline(
+        let mut decoding = pipeline(
             source,
             filters,
             None,
             Reading::First,
             &WorkMeter::unlimited(),
         );
-        let mut stage = decoding.output;
         let mut into = Vec::new();
-        while stage.pull(&mut into).unwrap() {}
-        let outcomes = decoding
-            .reports
-            .iter()
-            .map(|report| report.get().outcome)
-            .collect();
+        while decoding.output.pull(&mut into).unwrap() {}
+        let reports = decoding.reports();
+        let outcomes = reports.iter().map(|report| report.outcome).collect();
         (into, outcomes)
     }
 
@@ -789,22 +777,20 @@ mod tests {
         let mut filters = vec![Filter::AsciiHex];
         filters.extend([Filter::Flate; RETRIED_FLATE_FILTERS]);
         let built = Rc::new(Cell::new(0));
-        let decoding = pipeline(
+        let mut decoding = pipeline(
             counted(stream, Rc::clone(&built)),
             &filters,
             None,
             Reading::First,
             &WorkMeter::unlimited(),
         );
-        let mut stage = decoding.output;
         let mut output = Vec::new();
 
-        while stage.pull(&mut output).unwrap() {}
+        while decoding.output.pull(&mut output).unwrap() {}
 
         assert!(output == layers[0]);
         assert!(built.get() > 1, "no stage was rebuilt to read again");
-        let reports: Vec<StageReport> =
-            decoding.reports.iter().map(|report| report.get()).collect();
+        let reports: Vec<StageReport> = decoding.reports();
         let second_line_of = |layer: usize| {
             let read = layers.get(layer + 1);
             read.map_or(0, |read| read.len() - zlib(&layers[layer]).len())
@@ -1014,7 +1000,7 @@ mod tests {
     }
 
     fn reports_of(decoding: &Pipeline<'_>) -> Vec<StageReport> {
-        decoding.reports.iter().map(|report| report.get()).collect()
+        decoding.reports()
     }
 
     const RETRIED_FILTERS: usize = 8;

@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::OnceLock;
 
 use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -9,46 +8,11 @@ use memchr::{memchr, memchr2_iter, memmem};
 use crate::object::Object;
 use crate::pdf::encryption::EncryptKeyWatch;
 use crate::pdf::filters::flate::KeptInflater;
+use crate::pdf::keyword_finders::finder_of;
 use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
-const KEYWORDS_SOUGHT: [&[u8]; 31] = [
-    b"obj",
-    b"endstream",
-    b"endobj",
-    b"stream",
-    b"/Length",
-    b"/XRef",
-    b"/Type/ObjStm",
-    b"/First",
-    b"/N",
-    b"/JavaScript",
-    b"/JS",
-    b"/Encrypt",
-    b"%%EOF",
-    b">",
-    b"~>",
-    b"/EncryptMetadata",
-    b"/ID",
-    b"/Standard",
-    b"/R",
-    b"/P",
-    b"/O",
-    b"/U",
-    b"/OE",
-    b"/UE",
-    b"/CF",
-    b"/CFM",
-    b"/StmF",
-    b"/StrF",
-    b"/EFF",
-    b"Identity",
-    b"false",
-];
-
-static FINDERS_OF_THE_KEYWORDS: [OnceLock<memmem::Finder<'static>>; KEYWORDS_SOUGHT.len()] =
-    [const { OnceLock::new() }; KEYWORDS_SOUGHT.len()];
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
 const SEARCHES_BETWEEN_CHARGES: u64 = 256;
@@ -57,7 +21,6 @@ const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
     pages: Rc<RefCell<Vec<Page>>>,
-    pages_held_beside: Option<Rc<RefCell<Vec<Page>>>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
     bytes_examined_uncharged: Cell<u64>,
@@ -73,16 +36,27 @@ struct Page {
 
 impl<'o> DocumentBytes<'o> {
     pub fn new(document: Object<'o>) -> Self {
+        Self::keeping(
+            Rc::new(RefCell::new(Vec::with_capacity(PAGES_KEPT))),
+            KeptInflater::for_a_document(),
+            document,
+        )
+    }
+
+    fn keeping(
+        pages: Rc<RefCell<Vec<Page>>>,
+        kept_inflater: KeptInflater,
+        document: Object<'o>,
+    ) -> Self {
         Self {
             document,
-            pages: Rc::new(RefCell::new(Vec::with_capacity(PAGES_KEPT))),
-            pages_held_beside: None,
+            pages,
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
             bytes_examined_uncharged: Cell::new(0),
             reads_and_searches_uncharged: Cell::new(DocumentWalk::NONE),
             encrypt_key_watch: None,
-            kept_inflater: KeptInflater::for_a_document(),
+            kept_inflater,
         }
     }
 
@@ -93,16 +67,7 @@ impl<'o> DocumentBytes<'o> {
     }
 
     pub fn read_beside(&self, document: Object<'o>) -> Self {
-        let mut beside = Self::new(document);
-        beside.pages_held_beside = Some(Rc::clone(&self.pages));
-        beside.kept_inflater = self.kept_inflater.clone();
-        beside
-    }
-
-    fn page_held_beside(&self, number: u64) -> Option<Rc<[u8]>> {
-        let beside = self.pages_held_beside.as_ref()?.borrow();
-        let page = beside.iter().rev().find(|page| page.number == number)?;
-        Some(Rc::clone(&page.bytes))
+        Self::keeping(Rc::clone(&self.pages), self.kept_inflater.clone(), document)
     }
 
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
@@ -146,27 +111,18 @@ impl<'o> DocumentBytes<'o> {
             pages.push(page);
             return Some(bytes);
         }
-        if let Some(bytes) = self.page_held_beside(number) {
-            if pages.len() >= PAGES_KEPT {
-                pages.remove(0);
-            }
-            pages.push(Page {
-                number,
-                bytes: Rc::clone(&bytes),
-            });
-            return Some(bytes);
-        }
         let start = number.checked_mul(PAGE_BYTES)?;
         let length = self.document.length().checked_sub(start)?.min(PAGE_BYTES);
         if length == 0 {
             return None;
         }
-        let mut bytes = vec![0u8; usize::try_from(length).ok()?];
+        let mut bytes: Rc<[u8]> = std::iter::repeat_n(0u8, usize::try_from(length).ok()?).collect();
+        let unshared = Rc::get_mut(&mut bytes)?;
         let read = if number >= self.first_unread_page.get() {
             self.first_unread_page.set(number.saturating_add(1));
-            self.document.read_at(start, &mut bytes)
+            self.document.read_at(start, unshared)
         } else {
-            self.document.read_again_at(start, &mut bytes)
+            self.document.read_again_at(start, unshared)
         };
         if let Err(failure) = read {
             drop(pages);
@@ -174,12 +130,15 @@ impl<'o> DocumentBytes<'o> {
             return None;
         }
         if let Some(watch) = &self.encrypt_key_watch {
-            watch.borrow_mut().read(number, &bytes);
+            if length == self.document.length() {
+                watch.borrow_mut().read_whole(&bytes);
+            } else {
+                watch.borrow_mut().read(number, &bytes);
+            }
         }
         if pages.len() >= PAGES_KEPT {
             pages.remove(0);
         }
-        let bytes: Rc<[u8]> = Rc::from(bytes);
         pages.push(Page {
             number,
             bytes: Rc::clone(&bytes),
@@ -207,7 +166,7 @@ impl Searchable for DocumentBytes<'_> {
         {
             return latest.bytes.get(within).copied();
         }
-        self.page(number)?.get(within).copied()
+        self.byte_of_another_page(number, within)
     }
 
     fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
@@ -260,16 +219,17 @@ impl Searchable for DocumentBytes<'_> {
 }
 
 impl DocumentBytes<'_> {
+    #[cold]
+    #[inline(never)]
+    fn byte_of_another_page(&self, number: u64, within: usize) -> Option<u8> {
+        self.page(number)?.get(within).copied()
+    }
+
     fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let needle_length = Searchable::length(needle);
         let mut at = from;
-        let of_a_keyword = KEYWORDS_SOUGHT
-            .iter()
-            .zip(&FINDERS_OF_THE_KEYWORDS)
-            .find(|(keyword, _)| **keyword == needle)
-            .map(|(keyword, finder)| finder.get_or_init(|| memmem::Finder::new(*keyword)));
         let built;
-        let finder = if let Some(finder) = of_a_keyword {
+        let finder = if let Some(finder) = finder_of(needle) {
             finder
         } else {
             built = memmem::Finder::new(needle);
