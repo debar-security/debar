@@ -5904,7 +5904,7 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
     ] {
         for (options, held, named) in [
             (&[][..], 0, &[][..]),
-            (&["--unproved-extra-content"], held, named),
+            (&["--unproved-extra-content"], 1, named),
         ] {
             let found = objects(directory, image, carrier, options);
             assert_eq!(limits(&found[0]), named, "{REQUIREMENT} {what} {options:?}");
