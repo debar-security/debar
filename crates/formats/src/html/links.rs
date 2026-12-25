@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
-use debar_matching::{Link, LinkFoundIn, SetupWork, WorkMeter};
+use debar_matching::{Link, LinkFoundIn, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::context::{CharacterReferences, ContentBeingScanned, PageReading};
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::{FULL_STOP_LEAD, View, is_a_full_stop, makes_a_full_stop};
@@ -21,12 +21,6 @@ pub enum LinkEvent {
     MarkupOpens { at: usize },
     TagCloses { element: ClosedElement, at: usize },
     TagOpens { element: OpenedElement, at: usize },
-}
-
-impl LinkEvent {
-    const fn is_a_tag(&self) -> bool {
-        matches!(self, Self::TagCloses { .. } | Self::TagOpens { .. })
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,28 +49,12 @@ pub fn links_in(
     content: ContentBeingScanned,
     work: &WorkMeter,
 ) -> Result<Vec<Link>, InputError> {
-    work.charge_setup_within_the_budget(SetupWork::LinksRead {
-        bytes: ObjectBytes::length(text.as_slice()),
-        tags: 0,
-    })?;
     let page = Object::held(text, work.clone());
-    let mut chunks = PageInChunks::for_its_links(
-        page.clone(),
-        PageReading {
-            most_decoded_script_bytes: None,
-            character_references: references,
-            content,
-        },
-    );
+    let mut chunks = PageInChunks::for_its_links(page.clone(), references, content);
     let mut collected = LinkCollector::default();
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
         let chunk = chunks.text_of_the_chunk();
-        work.charge_setup_within_the_budget(SetupWork::LinksRead {
-            bytes: 0,
-            tags: u64::try_from(events.iter().filter(|event| event.is_a_tag()).count())
-                .unwrap_or(u64::MAX),
-        })?;
         collected.read(events, chunk);
         for view in View::ALL {
             chunks.output(view).let_go_of(Ready::Every);

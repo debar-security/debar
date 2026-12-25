@@ -19,7 +19,7 @@ const PATTERNS: &str = "\
 Test.Absent:0:*:6465626172206d6561737572656d656e74
 Test.Attached:0:*:50415254424f4459
 ";
-const NO_TIME_FOR_EXTRA_CONTENT: &str = "--limits.added-scan-time=1ms";
+const NO_TIME_FOR_EXTRA_CONTENT: &str = "--limits.extra-content-work=1ms";
 const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_WORK_DONE_FOR_THE_WORK_CHARGED: u64 = 2;
 const BYTES_OF_EACH_MESSAGE: usize = 96 * 1024;

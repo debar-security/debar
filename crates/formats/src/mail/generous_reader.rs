@@ -69,7 +69,7 @@ pub struct GenerousReader<'o> {
     read_as: ReadAs,
     first_separator: Option<u64>,
     undeclared: Option<UndeclaredDelimiter>,
-    texts_with_other_blocks: VecDeque<ContentLeft>,
+    texts_with_other_blocks: VecDeque<(ContentLeft, bool)>,
     blocks_of_a_text: Option<Box<Self>>,
 }
 
@@ -84,7 +84,7 @@ struct UndeclaredDelimiter {
 enum ReadAs {
     AMailbox { some_text_goes_on: bool },
     OneMessage,
-    TheBlocksOfAText,
+    TheBlocksOfAText { each_starts_as_written_too: bool },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -236,13 +236,16 @@ impl<'o> GenerousReader<'o> {
 
     fn of_the_blocks_in(
         text: &Object<'o>,
+        each_starts_as_written_too: bool,
         memory: &BoundedMemory,
         context: &ModuleContext,
     ) -> Self {
         Self {
             at: At::Content(Content::starting(0, AS_WRITTEN, Holds::TextOfTheFileItself)),
             blocks: BlockSearch::going_on_past_damage(),
-            read_as: ReadAs::TheBlocksOfAText,
+            read_as: ReadAs::TheBlocksOfAText {
+                each_starts_as_written_too,
+            },
             ..Self::new(text, HandedOn::within(memory), memory.clone(), 0, context)
         }
     }
@@ -345,19 +348,18 @@ impl<'o> GenerousReader<'o> {
 
     fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<DecodedText<'o>, ModuleError> {
         let refused = || ModuleError::Store(StoreError::Refused(Limit::ExtraSize));
-        let last = match self.decoded_last.get() {
-            Some(last) => last,
-            None => {
-                let last = DecodedLast::within(&self.memory).ok_or_else(refused)?;
-                self.decoded_last.get_or_init(|| last)
-            }
+        let last = if let Some(last) = self.decoded_last.get() {
+            last
+        } else {
+            let last = DecodedLast::within(&self.memory).ok_or_else(refused)?;
+            self.decoded_last.get_or_init(|| last)
         };
         DecodedText::of(&self.object, left, last)?.ok_or_else(refused)
     }
 
     fn blocks_of(
         &self,
-        text: ContentLeft,
+        (text, each_starts_as_written_too): (ContentLeft, bool),
         context: &ModuleContext,
     ) -> Result<Box<Self>, ModuleError> {
         let decoded = self.decoded_as_it_is_read(text)?;
@@ -371,6 +373,7 @@ impl<'o> GenerousReader<'o> {
         );
         Ok(Box::new(Self::of_the_blocks_in(
             &decoded,
+            each_starts_as_written_too,
             &self.memory,
             context,
         )))
@@ -433,7 +436,7 @@ impl<'o> GenerousReader<'o> {
         if goes_on {
             self.goes_on(&line);
         } else {
-            if self.read_as != ReadAs::TheBlocksOfAText {
+            if !matches!(self.read_as, ReadAs::TheBlocksOfAText { .. }) {
                 self.a_line(&line, context)?;
             }
             if self.read_as != ReadAs::OneMessage {
@@ -657,7 +660,10 @@ impl<'o> GenerousReader<'o> {
 
     fn reached(&self, limit: Limit, context: &mut ModuleContext) {
         let leaves_nothing_out = match self.read_as {
-            ReadAs::AMailbox { .. } | ReadAs::TheBlocksOfAText => false,
+            ReadAs::AMailbox { .. } => false,
+            ReadAs::TheBlocksOfAText {
+                each_starts_as_written_too,
+            } => each_starts_as_written_too && limit == Limit::DamagedStructure,
             ReadAs::OneMessage => self.first_separator.is_none(),
         };
         if !leaves_nothing_out {
@@ -1228,7 +1234,8 @@ impl<'o> GenerousReader<'o> {
         let only_decoding_shows = what_only_decoding_shows(&self.object, &whole)?;
         let is_typed_as_mail = self.typed_as_mail(&whole, context)?;
         if only_decoding_shows.blocks && !is_typed_as_mail {
-            self.texts_with_other_blocks.push_back(whole);
+            self.texts_with_other_blocks
+                .push_back((whole, !only_decoding_shows.starts_of_blocks));
         }
         self.left.push_back(self.accounts.found(ContentLeft {
             mail_in_it: if is_typed_as_mail || only_decoding_shows.content_headers {

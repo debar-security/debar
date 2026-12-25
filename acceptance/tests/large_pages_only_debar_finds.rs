@@ -118,12 +118,12 @@ fn a_hostile_page_only_debar_finds_stops_at_the_added_scan_time_and_names_it() {
         &directory,
         &compiled,
         &mailbox,
-        &["--limits.added-scan-time=200ms"],
+        &["--limits.extra-content-work=200ms"],
     );
     assert_eq!(
         stopped.result["verdict"], "incomplete",
         "{}",
         stopped.result
     );
-    assert_eq!(limits_named(&stopped.result), ["added-scan-time"]);
+    assert_eq!(limits_named(&stopped.result), ["extra-content-work"]);
 }

@@ -189,6 +189,13 @@ impl<'o> Object<'o> {
         )
     }
 
+    pub fn charge_read_as_comment_text(&self, stored: usize) -> Result<(), InputError> {
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::ReadAsCommentText,
+            u64::try_from(stored).unwrap_or(u64::MAX),
+        )
+    }
+
     pub fn count_decoded_after_the_budget(&self, decoded: usize) {
         self.work.charge_bytes(
             ByteWork::Decoded,

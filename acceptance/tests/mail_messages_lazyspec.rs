@@ -558,6 +558,18 @@ fn messages_with_a_block_or_a_section_gone_past() -> Vec<(String, Vec<u8>)> {
     .into()
 }
 
+fn a_bounced_message_whose_content_headers_only_decoding_shows() -> String {
+    mailbox(&[
+        mail("Content-Transfer-Encoding: quoted-printable\n\nwords=20\n"),
+        mail(&format!(
+            "\nwords\n\nReceived: from x\n{}",
+            mail(&multipart("mixed", &[HARMLESS_TEXT, ENCODED_PARTBODY]))
+                .replace('=', "=3D")
+                .replace("Content-T", "=43ontent-T")
+        )),
+    ])
+}
+
 fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
     let mut messages: Vec<(String, Vec<u8>)> = [
         "html", "plain", "enriched", "richtext", "signed", "parallel",
@@ -587,6 +599,10 @@ fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
                     "mixed",
                     &[HARMLESS_TEXT, UNREADABLE_SECTION, ENCODED_PARTBODY],
                 )),
+            ),
+            (
+                "a bounced message whose content headers only decoding shows",
+                a_bounced_message_whose_content_headers_only_decoding_shows(),
             ),
             (
                 "a mailbox whose last message cannot be read",
@@ -864,7 +880,11 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         );
     }
 
-    let not_scanned = content_that_cannot_be_scanned();
+    let not_scanned = [
+        content_that_cannot_be_scanned().as_slice(),
+        damaged_blocks_only_decoding_shows().as_slice(),
+    ]
+    .concat();
     let files: Vec<(String, Vec<u8>)> = not_scanned
         .iter()
         .map(|(named, message)| ((*named).to_owned(), message.clone().into_bytes()))
@@ -889,7 +909,21 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     }
 }
 
-fn content_that_cannot_be_scanned() -> [(&'static str, String); 23] {
+fn damaged_blocks_only_decoding_shows() -> [(&'static str, String); 2] {
+    [
+        "=62egin-base64 644 a.bin\nd29yZHMg\nzz!z\nd29yZHMK\n=3D=3D=3D=3D\n",
+        "=62egin 644 a.bin\n#86)C\nzz\n#86)C\n`\nend\n",
+    ]
+    .map(|block| {
+        let messages = [
+            mail("Content-Transfer-Encoding: quoted-printable\n\nwords=20\n"),
+            mail(&format!("\n{block}")),
+        ];
+        ("damaged-structure", mailbox(&messages))
+    })
+}
+
+fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
         .replace("PARTBODY", "words words");
@@ -899,24 +933,8 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 23] {
             "Content-Type: multipart/mixed{stated}\n\n--b\n{HARMLESS_TEXT}--b--\n"
         ))
     };
-    let block_only_decoding_shows = |block: &str| {
-        mailbox(&[
-            mail("Content-Transfer-Encoding: quoted-printable\n\nwords=20\n"),
-            mail(&format!("\n{block}")),
-        ])
-    };
     [
-        ("recursion", mailbox(&[nested_too_deep, text("words\n")])),
-        (
-            "damaged-structure",
-            block_only_decoding_shows(
-                "=62egin-base64 644 a.bin\nd29yZHMg\nzz!z\nd29yZHMK\n=3D=3D=3D=3D\n",
-            ),
-        ),
-        (
-            "damaged-structure",
-            block_only_decoding_shows("=62egin 644 a.bin\n#86)C\nzz\n#86)C\n`\nend\n"),
-        ),
+        ("depth", mailbox(&[nested_too_deep, text("words\n")])),
         ("damaged-structure", section("")),
         ("damaged-structure", section("; boundary=another")),
         ("damaged-structure", section("; boundary=\"\"")),

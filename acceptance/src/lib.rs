@@ -22,6 +22,7 @@ pub mod database_container;
 pub mod hangul3_document;
 pub mod hangul_document;
 mod held_bytes_losses;
+pub mod hostile_pages;
 pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzfse_stream;
@@ -719,14 +720,40 @@ pub struct NativeVerdict {
 }
 
 pub fn native_scan(image: &Path, settings: &[&str], input: &Path) -> Outcome<Value> {
-    let output = Command::new(&release_binaries()?.debar)
-        .env_clear()
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .args(settings)
-        .arg(input)
-        .output()?;
+    native_result_of(
+        Command::new(&release_binaries()?.debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .args(settings)
+            .arg(input),
+    )
+}
+
+pub fn native_scan_within_memory(
+    most_kibibytes: u64,
+    image: &Path,
+    settings: &[&str],
+    input: &Path,
+) -> Outcome<Value> {
+    native_result_of(
+        Command::new("sh")
+            .env_clear()
+            .arg("-c")
+            .arg(format!(r#"ulimit -v {most_kibibytes} && exec "$0" "$@""#))
+            .arg(&release_binaries()?.debar)
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .arg("--threads.scans=1")
+            .args(settings)
+            .arg(input),
+    )
+}
+
+fn native_result_of(scan: &mut Command) -> Outcome<Value> {
+    let output = scan.output()?;
     if output.stdout.is_empty() {
         return Err(Failure(format!(
             "debar scan gave no result: {}: {}",

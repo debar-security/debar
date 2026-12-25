@@ -62,7 +62,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - Lines longer than Debar reads at once decode as if read whole.
 - Where a line can be read in more than one way, and content depends on which, the message is `incomplete`, naming `damaged-structure`: a delimiter not written exactly as its boundary is stated, a mailbox separator inside encoded content of an open section, or one that no message follows, and a header block that breaks off or holds two lines that are no header.
 - Content that cannot be scanned leaves the message `incomplete`, naming why (`specs/scan-results.lazyspec.md`): a section whose boundary is missing, empty or never appears, an encoded block with a line that does not decode or that never ends, a BinHex file, yEnc, uuencoded or base64 text that is quoted, one fragment of a `message/partial`, an S/MIME message, and an encrypted part, or PGP text, quoted or not. A limit reached in any message of a mailbox is named.
-- Reading a message again for this takes time proportional to its length, charged to `limits.added-scan-time`, and what it keeps meanwhile, the boundaries its headers state included, is held within `limits.extra-size`, never within what the message's other parts need; what does not fit is named.
+- Reading a message again for this takes time proportional to its length, charged to `limits.extra-content-work`, and what it keeps meanwhile, the boundaries its headers state included, is held within `memory.extra-content`, never within what the message's other parts need; what does not fit is named.
 - What the supported signature format's scanner scans in the message is still scanned.
 
 ## An Ordinary Mail Message With Nothing Detected Is Clean

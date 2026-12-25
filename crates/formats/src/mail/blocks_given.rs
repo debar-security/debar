@@ -25,6 +25,7 @@ struct Given {
     data: Vec<u8>,
     named: Vec<BlockEnded>,
     more_than_is_compared: bool,
+    more_starts_than_are_compared: bool,
     content_headers: Vec<Vec<u8>>,
     more_headers_than_are_compared: bool,
 }
@@ -32,6 +33,7 @@ struct Given {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct OnlyDecodingShows {
     pub blocks: bool,
+    pub starts_of_blocks: bool,
     pub content_headers: bool,
 }
 
@@ -39,12 +41,13 @@ impl OnlyDecodingShows {
     pub const fn and(self, other: Self) -> Self {
         Self {
             blocks: self.blocks || other.blocks,
+            starts_of_blocks: self.starts_of_blocks || other.starts_of_blocks,
             content_headers: self.content_headers || other.content_headers,
         }
     }
 
     pub const fn everything_looked_for(self) -> bool {
-        self.blocks && self.content_headers
+        self.starts_of_blocks && self.content_headers
     }
 }
 
@@ -90,12 +93,14 @@ impl BlocksGiven {
     pub fn beyond(&mut self, as_written: &mut Self) -> OnlyDecodingShows {
         let given = std::mem::take(&mut self.given);
         let by_the_other = std::mem::take(&mut as_written.given);
-        let blocks = given.more_than_is_compared
-            || (!given.data.is_empty() && given.data != by_the_other.data)
+        let starts_of_blocks = given.more_starts_than_are_compared
             || given
                 .announced
                 .iter()
-                .any(|line| !by_the_other.announced.contains(line))
+                .any(|line| !by_the_other.announced.contains(line));
+        let blocks = starts_of_blocks
+            || given.more_than_is_compared
+            || (!given.data.is_empty() && given.data != by_the_other.data)
             || given
                 .named
                 .iter()
@@ -107,6 +112,7 @@ impl BlocksGiven {
                 .any(|line| !by_the_other.content_headers.contains(line));
         OnlyDecodingShows {
             blocks,
+            starts_of_blocks,
             content_headers,
         }
     }
@@ -152,7 +158,7 @@ impl Given {
         if self.announced.len() < ANNOUNCEMENTS_COMPARED_AT_ONCE {
             self.announced.push(line.to_vec());
         } else {
-            self.more_than_is_compared = true;
+            self.more_starts_than_are_compared = true;
         }
     }
 
@@ -202,7 +208,7 @@ mod tests {
     #[test]
     fn each_thing_a_text_gives_alone_is_more_than_a_text_that_does_not_give_it() {
         type Giving = fn() -> Given;
-        let gives: [Giving; 5] = [
+        let gives: [Giving; 6] = [
             || Given {
                 announced: vec![b"begin 644 a".to_vec()],
                 ..Given::default()
@@ -216,25 +222,30 @@ mod tests {
                 ..Given::default()
             },
             || Given {
+                more_than_is_compared: true,
+                ..Given::default()
+            },
+            || Given {
                 content_headers: vec![b"Content-Type: a/b".to_vec()],
                 ..Given::default()
             },
             || Given {
-                more_than_is_compared: true,
+                more_starts_than_are_compared: true,
                 more_headers_than_are_compared: true,
                 ..Given::default()
             },
         ];
         for (nth, given) in gives.iter().enumerate() {
             let alone = giving(given()).beyond(&mut BlocksGiven::default());
-            assert_eq!(alone.blocks, nth != 3, "{nth}");
-            assert_eq!(alone.content_headers, nth >= 3, "{nth}");
+            assert_eq!(alone.blocks, nth != 4, "{nth}");
+            assert_eq!(alone.starts_of_blocks, [0, 5].contains(&nth), "{nth}");
+            assert_eq!(alone.content_headers, nth >= 4, "{nth}");
             let nothing = BlocksGiven::default().beyond(&mut giving(given()));
             assert_eq!(nothing, OnlyDecodingShows::default(), "{nth}");
-        }
-        for given in gives.iter().take(4) {
-            let same = giving(given()).beyond(&mut giving(given()));
-            assert_eq!(same, OnlyDecodingShows::default());
+            if ![3, 5].contains(&nth) {
+                let same = giving(given()).beyond(&mut giving(given()));
+                assert_eq!(same, OnlyDecodingShows::default(), "{nth}");
+            }
         }
     }
 }

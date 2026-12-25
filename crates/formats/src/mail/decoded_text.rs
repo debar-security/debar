@@ -308,14 +308,14 @@ mod tests {
             let mut end = whole.len();
             while end > 0 {
                 let start = end.saturating_sub(wanted);
-                let mut bytes = vec![0; end - start];
+                let mut bytes = vec![0; end.saturating_sub(start)];
                 read.read_at(u64::try_from(start).unwrap(), &mut bytes)
                     .unwrap();
                 assert!(bytes == whole[start..end], "{decoded:?}, {start}..{end}");
                 end = start.min(end.saturating_sub(whole.len() / 50));
             }
         }
-        let mut beyond = vec![0; whole.len() + 1];
+        let mut beyond = vec![0; whole.len().saturating_add(1)];
         assert!(read.read_at(0, &mut beyond).is_err());
     }
 

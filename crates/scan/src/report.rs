@@ -102,7 +102,7 @@ impl fmt::Display for ScanFailure {
             ),
             Self::ModuleOutputsBeyondBound { most } => write!(
                 formatter,
-                "format modules gave more than {most} views, entries and facts in one scan"
+                "the containers of one scan gave more than {most} records"
             ),
             Self::Store(fault) => write!(formatter, "{fault}"),
             Self::Stopped(StopReason::ShuttingDown) => {
