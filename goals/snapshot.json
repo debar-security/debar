@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T12:57:39Z",
+ "generatedAt": "2026-12-25T13:10:01Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -950,7 +950,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 4,
     "closed14d": 11,
     "active": 2,
     "waiting": 0
@@ -998,16 +998,6 @@
        "harness": "none"
       }
      }
-    },
-    {
-     "number": 1041,
-     "title": "YARA rule files do not load",
-     "url": "https://github.com/debar-security/debar/issues/1041",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
     },
     {
      "number": 1042,
@@ -2693,11 +2683,11 @@
     "Full audit incl. ring's C/assembly"
    ],
    "label": "goal: Release gates",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 9,
     "closed14d": 3,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -2738,9 +2728,20 @@
      "url": "https://github.com/debar-security/debar/issues/1025",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1047,
+      "title": "Refuse a settings file another user could change, and a walk.exclude that leaves out every path",
+      "url": "https://github.com/debar-security/debar/pull/1047",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1026,
@@ -3137,7 +3138,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 124,
+    "open": 125,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4368,6 +4369,16 @@
      "number": 1033,
      "title": "What an update accepted, and where it may be sent, could be said and bounded more tightly",
      "url": "https://github.com/debar-security/debar/issues/1033",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1041,
+     "title": "YARA rule files do not load",
+     "url": "https://github.com/debar-security/debar/issues/1041",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
