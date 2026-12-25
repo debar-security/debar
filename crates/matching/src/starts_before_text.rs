@@ -1,3 +1,5 @@
+use std::collections::VecDeque;
+
 use debar_image::{InnerText, LazyExpression};
 
 use crate::expression_search::{
@@ -9,6 +11,8 @@ use crate::measured_cache::MeasuredCache;
 use crate::searched_work::SearchedWork;
 use crate::text_finder::TextFinder;
 use crate::work_meter::ExpressionWork;
+
+const MOST_TEXTS_KEPT: usize = 64 * 1024;
 
 #[derive(Clone, Copy)]
 struct TextMet {
@@ -22,7 +26,8 @@ pub(crate) struct StartsBeforeText<'a> {
     object: &'a [u8],
     next_text_from: usize,
     text_ahead: Option<usize>,
-    met: Vec<TextMet>,
+    met: VecDeque<TextMet>,
+    keeps_too_many: bool,
     cache: MeasuredCache,
     from_a_start: OneStartCache,
 }
@@ -42,7 +47,8 @@ impl<'a> StartsBeforeText<'a> {
             object,
             next_text_from: searched_from,
             text_ahead: None,
-            met: Vec::new(),
+            met: VecDeque::new(),
+            keeps_too_many: false,
             from_a_start: OneStartCache::sharing(steps),
         }
     }
@@ -54,9 +60,10 @@ impl<'a> StartsBeforeText<'a> {
         searched: &SearchedWork<'_>,
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
         self.cache.search_begun();
+        self.keeps_too_many = false;
         loop {
             let earliest = self.earliest_from(from, searched).await;
-            if self.cache.gave_up() {
+            if self.cache.gave_up() || self.keeps_too_many {
                 return Ok(FirstMatch::NotKnown);
             }
             let Some(start) = earliest? else {
@@ -83,8 +90,14 @@ impl<'a> StartsBeforeText<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<usize>, ExpressionSearchFailure> {
-        let mut number = self.met.partition_point(|text| text.at < from);
-        let first = number;
+        let kept = self.met.len();
+        while self
+            .met
+            .pop_front_if(|text| text.at < from || text.furthest_back.is_none())
+            .is_some()
+        {}
+        let passed = kept.saturating_sub(self.met.len());
+        let mut number = 0usize;
         let mut earliest = None;
         while let Some(text) = self.text_numbered(number, from, searched).await? {
             if self.starts_no_earlier_than(text, earliest) {
@@ -96,7 +109,7 @@ impl<'a> StartsBeforeText<'a> {
             }
             number = number.saturating_add(1);
         }
-        texts_gone_over(number.saturating_sub(first), searched)?;
+        texts_gone_over(number.saturating_add(passed), searched)?;
         Ok(earliest)
     }
 
@@ -105,14 +118,12 @@ impl<'a> StartsBeforeText<'a> {
         start: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<(), ExpressionSearchFailure> {
-        let first = self.met.partition_point(|text| text.at < start);
-        let texts = self.met.get_mut(first..).unwrap_or_default();
-        for text in &mut *texts {
+        for text in &mut self.met {
             if text.furthest_back == Some(start) {
                 text.furthest_back = None;
             }
         }
-        texts_gone_over(texts.len(), searched)
+        texts_gone_over(self.met.len(), searched)
     }
 
     fn starts_no_earlier_than(&self, text: TextMet, earliest: Option<usize>) -> bool {
@@ -130,12 +141,18 @@ impl<'a> StartsBeforeText<'a> {
         searched: &SearchedWork<'_>,
     ) -> Result<Option<TextMet>, ExpressionSearchFailure> {
         while self.met.len() <= number {
-            let Some(at) = self.next_text(from, searched)? else {
+            if self.met.len() >= MOST_TEXTS_KEPT {
+                self.keeps_too_many = true;
+                return Ok(None);
+            }
+            let Some(at) = self.next_text(from, searched).await? else {
                 return Ok(None);
             };
             let furthest_back = self.furthest_back((from, at), searched).await?;
             self.text_ahead = None;
-            self.met.push(TextMet { at, furthest_back });
+            if furthest_back.is_some() {
+                self.met.push_back(TextMet { at, furthest_back });
+            }
             searched.next_turn().await;
         }
         let Some(text) = self.met.get(number).copied() else {
@@ -170,7 +187,7 @@ impl<'a> StartsBeforeText<'a> {
         .await
     }
 
-    fn next_text(
+    async fn next_text(
         &mut self,
         from: usize,
         searched: &SearchedWork<'_>,
@@ -179,7 +196,8 @@ impl<'a> StartsBeforeText<'a> {
             self.next_text_from = self.next_text_from.max(from);
             self.text_ahead = self
                 .texts
-                .next(self.object, self.next_text_from, searched)?;
+                .next(self.object, self.next_text_from, searched)
+                .await?;
             self.next_text_from = self
                 .text_ahead
                 .map_or(self.object.len(), |at| at.saturating_add(1));
@@ -197,4 +215,64 @@ fn texts_gone_over(
         places_tried: 0,
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use debar_image::{compile_text_lazily, texts_of};
+
+    use super::{MOST_TEXTS_KEPT, StartsBeforeText};
+    use crate::expression_search::{FirstMatch, without_turns};
+    use crate::expression_threads::StepsShared;
+    use crate::searched_work::SearchedWork;
+    use crate::text_finder::TextFinder;
+    use crate::work_meter::WorkMeter;
+
+    fn found_and_kept(expression: &str, object: &[u8]) -> (FirstMatch, usize) {
+        let texts = texts_of(expression).unwrap();
+        let inner = texts
+            .in_order
+            .iter()
+            .find(|text| !text.starts_a_match)
+            .unwrap();
+        let mut starts = StartsBeforeText::of(
+            texts.before(inner).unwrap(),
+            TextFinder::of(&inner.one_of).unwrap(),
+            object,
+            0,
+            &StepsShared::default(),
+        );
+        let work = WorkMeter::unlimited();
+        let found = without_turns(starts.first_match_from(
+            &compile_text_lazily(expression).unwrap(),
+            0,
+            &SearchedWork::charging(&work),
+        ))
+        .unwrap();
+        (found, starts.met.capacity())
+    }
+
+    #[test]
+    fn only_texts_that_a_match_may_still_be_around_are_kept() {
+        let no_way_back = [b"b".repeat(100_000), b"a7b7".to_vec()].concat();
+        let end = no_way_back.len();
+        let (found, kept) = found_and_kept("a[^\\n]{0,9}[0-9]b[0-9]", &no_way_back);
+        assert_eq!(found, FirstMatch::Known(Some((end - 4, end))));
+        assert!(kept < 100, "{kept}");
+
+        let leads_nowhere = [b"a7b\n".repeat(50_000), b"a7b7".to_vec()].concat();
+        let end = leads_nowhere.len();
+        let (found, kept) = found_and_kept("a[^\\n]{0,9}[0-9]b[0-9]", &leads_nowhere);
+        assert_eq!(found, FirstMatch::Known(Some((end - 4, end))));
+        assert!(kept < 100, "{kept}");
+    }
+
+    #[test]
+    fn no_more_texts_than_a_bound_are_kept() {
+        let object = [b"z".to_vec(), b"ab".repeat(2 * MOST_TEXTS_KEPT)].concat();
+        let (found, kept) = found_and_kept(r"(a|\n[^\n]*d)b[0-9]", &object);
+        assert_eq!(found, FirstMatch::NotKnown);
+        assert!(kept <= 2 * MOST_TEXTS_KEPT, "{kept}");
+    }
 }

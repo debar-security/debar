@@ -67,7 +67,7 @@ impl<'a> StartsTried<'a> {
         searched: &SearchedWork<'_>,
     ) -> Result<Option<usize>, ExpressionSearchFailure> {
         if let Some(first_texts) = &self.first_texts {
-            return Ok(first_texts.next(self.object, from, searched)?);
+            return first_texts.next(self.object, from, searched).await;
         }
         let mut from = from;
         while let Some(ahead) = self.object.get(from..).filter(|ahead| !ahead.is_empty()) {

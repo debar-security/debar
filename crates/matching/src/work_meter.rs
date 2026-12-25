@@ -18,7 +18,7 @@ pub use setup_work::SetupWork;
 
 pub(crate) use instructions::PARTS_OF_A_UNIT;
 pub(crate) use matching_work::{
-    CandidateWork, EntryWork, ExpressionWork, PARTS_OF_A_LAZY_STEP, ProbedWork, StepsWalked, Walked,
+    CandidateWork, EntryWork, ExpressionWork, ProbedWork, StepsWalked, Walked,
 };
 
 use byte_work::PARTS_FOR_A_PAGE_OPENED_FROM_THE_SPILL;

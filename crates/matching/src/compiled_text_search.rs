@@ -96,7 +96,7 @@ impl<'a> CompiledTextSearch<'a> {
                 FirstMatch::NotKnown => Err(ExpressionSearchFailure::Unsearchable),
             };
         };
-        if !held.ahead.are_met_from(from, searched)? {
+        if !without_turns(held.ahead.are_met_from(from, searched))? {
             return Ok(None);
         }
         let others = held.other_ways.get_or_insert_with(|| OtherWays {
@@ -258,7 +258,9 @@ mod tests {
 
     #[test]
     fn each_way_alone_and_all_in_turn_find_what_the_library_finds_however_often_they_pause() {
-        const EXPRESSIONS: [&str; 19] = [
+        const EXPRESSIONS: [&str; 21] = [
+            "(ab)*",
+            "c*|ab",
             ".{0,6}cab",
             "(a.*b|c)ab",
             "[ab]+?cab(c|$)",
@@ -359,6 +361,9 @@ mod tests {
             no_text,
             &[b" ".as_slice(), &b"x".repeat(100), b"bea7"].concat(),
         );
+        let alike = texts_alike_in_all_but_their_last_byte();
+        let nearly_held = nearly_holding_them(300_000);
+        let one_line_over_and_over = a_line_over_and_over(3_600, 300_000);
         for (expression, object) in [
             (r"(?is)eval\(.{0,900}document.{0,901}window\s", &scripts),
             (
@@ -395,6 +400,8 @@ mod tests {
             (r"(?s)[a-m].{0,60}reads.{0,60}scan[0-9]", &rare_text_early),
             (r"[^#]{87,900}b[a-m]{0,100}e[a-m]+[0-9]", &plain_words),
             (r"[^#]{87,2000}b[a-m]{0,100}e[a-m]+[0-9]", &plain_words),
+            (&alike, &nearly_held),
+            (r"a[^\n]{900}[0-9]", &one_line_over_and_over),
         ] {
             let (found, cheapest) = ALONE
                 .into_iter()
@@ -423,6 +430,69 @@ mod tests {
                 panic!("{expression}: more than {most_units} units, {cheapest} for the cheapest")
             });
             assert_eq!(found_in_turn, found, "{expression}");
+        }
+    }
+
+    fn texts_alike_in_all_but_their_last_byte() -> String {
+        let texts: Vec<String> = ('g'..='v')
+            .map(|last| format!("{}{last}", "a".repeat(31)))
+            .collect();
+        format!(
+            r"[b-m][^\n]{{0,900}}(?:{})[^\n]{{900}}[0-9]",
+            texts.join("|")
+        )
+    }
+
+    fn holding_one_of_them() -> Vec<u8> {
+        [b"c".as_slice(), &b"a".repeat(31), b"q", &b"x".repeat(900)].concat()
+    }
+
+    fn nearly_holding_them(bytes: usize) -> Vec<u8> {
+        let held = holding_one_of_them();
+        [
+            &held,
+            b"\n".as_slice(),
+            &b"a".repeat(bytes),
+            b"\n",
+            &held,
+            b"7",
+        ]
+        .concat()
+    }
+
+    fn a_line_over_and_over(line: usize, bytes: usize) -> Vec<u8> {
+        [
+            drawn(b"ab", line).repeat(bytes / line).as_slice(),
+            &b"a".repeat(909),
+            b"7",
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn what_every_way_has_to_do_costs_little_for_a_byte() {
+        let nearly_held_first = [
+            b"a".repeat(300_000),
+            b"\n".to_vec(),
+            holding_one_of_them(),
+            b"7".to_vec(),
+        ]
+        .concat();
+        let lines = a_line_over_and_over(3_600, 1_800_000);
+        for (expression, object, most_units_for_a_byte) in [
+            (
+                texts_alike_in_all_but_their_last_byte(),
+                &nearly_held_first,
+                4,
+            ),
+            (String::from(r"a[^\n]{900}[0-9]"), &lines, 40),
+        ] {
+            let most_units = u64::try_from(object.len()).unwrap() * most_units_for_a_byte;
+            let found = found_and_units(EVERY_WAY, &expression, object, most_units);
+            assert!(
+                found.is_some_and(|(found, _)| found.len() == 1),
+                "{expression}"
+            );
         }
     }
 

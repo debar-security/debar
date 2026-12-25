@@ -3,6 +3,7 @@ use std::hash::{Hash as _, Hasher};
 use regex_automata::hybrid::LazyStateID;
 
 const FEWEST_PLACES: usize = 64;
+const BITS_OF_A_WORD: usize = 64;
 
 #[derive(Default)]
 struct NumberOf(u32);
@@ -26,69 +27,90 @@ impl Hasher for NumberOf {
 }
 
 #[derive(Clone, Copy)]
-struct Step {
-    from: LazyStateID,
-    class: u32,
-    to: LazyStateID,
+struct StateLeft {
+    state: LazyStateID,
+    first_word: usize,
 }
 
-#[derive(Default)]
 pub(crate) struct StepsMet {
-    places: Vec<Option<Step>>,
-    held: usize,
+    places: Vec<Option<StateLeft>>,
+    states: usize,
+    classes_met: Vec<u64>,
+    words_of_a_state: usize,
 }
 
 impl StepsMet {
+    pub(crate) fn of_classes(classes: usize) -> Self {
+        Self {
+            places: Vec::new(),
+            states: 0,
+            classes_met: Vec::new(),
+            words_of_a_state: classes.div_ceil(BITS_OF_A_WORD),
+        }
+    }
+
     pub(crate) fn clear(&mut self) {
         self.places.clear();
-        self.held = 0;
+        self.states = 0;
+        self.classes_met.clear();
     }
 
     #[inline]
-    pub(crate) fn after(&self, from: LazyStateID, class: u32) -> Option<LazyStateID> {
-        let step = self.places.get(self.place_of(from, class)?)?.as_ref()?;
-        Some(step.to)
+    pub(crate) fn is_met(&self, from: LazyStateID, class: usize) -> bool {
+        let (word, bit) = place_in_words(class);
+        self.place_of(from)
+            .and_then(|place| self.places.get(place)?.as_ref())
+            .and_then(|left| self.classes_met.get(left.first_word.saturating_add(word)))
+            .is_some_and(|met| met & bit != 0)
     }
 
-    pub(crate) fn meet(&mut self, from: LazyStateID, class: u32, to: LazyStateID) {
-        if self.held.saturating_mul(2) >= self.places.len() {
+    pub(crate) fn meet(&mut self, from: LazyStateID, class: usize) {
+        let (word, bit) = place_in_words(class);
+        if let Some(met) = self
+            .first_word_of(from)
+            .and_then(|first| self.classes_met.get_mut(first.saturating_add(word)))
+        {
+            *met |= bit;
+        }
+    }
+
+    fn first_word_of(&mut self, state: LazyStateID) -> Option<usize> {
+        if self.states.saturating_mul(2) >= self.places.len() {
             self.grow();
         }
-        self.place(Step { from, class, to });
-    }
-
-    fn place(&mut self, step: Step) {
-        let Some(place) = self
-            .place_of(step.from, step.class)
-            .and_then(|place| self.places.get_mut(place))
-        else {
-            return;
-        };
-        if place.is_none() {
-            self.held = self.held.saturating_add(1);
+        let place = self.place_of(state)?;
+        let place = self.places.get_mut(place)?;
+        if let Some(left) = place {
+            return Some(left.first_word);
         }
-        *place = Some(step);
+        let first_word = self.classes_met.len();
+        *place = Some(StateLeft { state, first_word });
+        self.states = self.states.saturating_add(1);
+        self.classes_met
+            .resize(first_word.saturating_add(self.words_of_a_state), 0);
+        Some(first_word)
     }
 
     fn grow(&mut self) {
         let places = self.places.len().saturating_mul(2).max(FEWEST_PLACES);
-        let met = std::mem::replace(&mut self.places, vec![None; places]);
-        self.held = 0;
-        for step in met.into_iter().flatten() {
-            self.place(step);
+        let left = std::mem::replace(&mut self.places, vec![None; places]);
+        for one in left.into_iter().flatten() {
+            let place = self.place_of(one.state);
+            if let Some(place) = place.and_then(|place| self.places.get_mut(place)) {
+                *place = Some(one);
+            }
         }
     }
 
     #[inline]
-    fn place_of(&self, from: LazyStateID, class: u32) -> Option<usize> {
+    fn place_of(&self, state: LazyStateID) -> Option<usize> {
         let last = self.places.len().checked_sub(1)?;
         let mut number = NumberOf::default();
-        from.hash(&mut number);
-        number.write_u32(class);
+        state.hash(&mut number);
         let mut place = usize::try_from(number.finish()).unwrap_or(0) & last;
         loop {
             match self.places.get(place)? {
-                Some(step) if step.from != from || step.class != class => {
+                Some(left) if left.state != state => {
                     place = place.wrapping_add(1) & last;
                 }
                 Some(_) | None => return Some(place),
@@ -97,8 +119,12 @@ impl StepsMet {
     }
 }
 
+const fn place_in_words(class: usize) -> (usize, u64) {
+    (class / BITS_OF_A_WORD, 1 << (class % BITS_OF_A_WORD))
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 mod tests {
     use regex_automata::Input;
     use regex_automata::hybrid::dfa::DFA;
@@ -121,26 +147,29 @@ mod tests {
         states.sort_unstable();
         states.dedup();
         assert!(states.len() > 8);
-        let mut met = StepsMet::default();
+        let mut met = StepsMet::of_classes(130);
         let steps = || {
             states
                 .iter()
-                .flat_map(|from| (0..40).map(move |class| (*from, class)))
-                .zip(states.iter().cycle())
+                .enumerate()
+                .flat_map(|(number, from)| (0..130).map(move |class| (number, *from, class)))
         };
-        for ((from, class), to) in steps() {
-            assert_eq!(met.after(from, class), None);
-            met.meet(from, class, *to);
+        let is_taken = |number: usize, class: usize| (number * 7 + class * 3) % 5 < 2;
+        for (number, from, class) in steps() {
+            assert!(!met.is_met(from, class));
+            if is_taken(number, class) {
+                met.meet(from, class);
+            }
         }
 
-        for ((from, class), to) in steps() {
-            assert_eq!(met.after(from, class), Some(*to));
+        for (number, from, class) in steps() {
+            assert_eq!(met.is_met(from, class), is_taken(number, class));
         }
-        assert_eq!(met.after(states[0], 40), None);
 
         met.clear();
-        assert_eq!(met.after(states[0], 0), None);
-        met.meet(states[0], 0, states[1]);
-        assert_eq!(met.after(states[0], 0), Some(states[1]));
+        assert!(!met.is_met(states[0], 0));
+        met.meet(states[0], 0);
+        assert!(met.is_met(states[0], 0));
+        assert!(!met.is_met(states[1], 0));
     }
 }

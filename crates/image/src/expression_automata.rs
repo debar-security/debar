@@ -157,9 +157,6 @@ pub fn compile_text_lazily(text: &str) -> Result<LazyExpression, AutomatonMalfor
         .map_err(|_| AutomatonMalformed)
 }
 
-const MOST_BYTES_OF_STATES_OF_ALL_WAYS: usize = 8 * 1024 * 1024;
-const CACHES_OF_ALL_WAYS: usize = 5;
-
 pub(crate) fn lazily_compiled() -> thompson::Config {
     thompson::Config::new()
         .utf8(false)
@@ -173,7 +170,6 @@ pub(crate) fn lazily_built() -> hybrid::dfa::Config {
         .byte_classes(true)
         .minimum_cache_clear_count(Some(TIMES_CLEARED_BEFORE_GIVING_UP))
         .minimum_bytes_per_state(Some(FEWEST_BYTES_SEARCHED_FOR_A_STATE))
-        .cache_capacity(MOST_BYTES_OF_STATES_OF_ALL_WAYS / CACHES_OF_ALL_WAYS)
         .skip_cache_capacity_check(true)
 }
 
@@ -233,4 +229,33 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
         states: nfa.states().len(),
         automaton,
     })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use regex_automata::meta;
+
+    use super::{REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON, with_repeats_unbounded};
+
+    #[test]
+    fn a_wider_automaton_matches_whatever_the_expression_matches() {
+        for most_required in REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON {
+            for least in [most_required, most_required.saturating_add(1), 2] {
+                let expression = format!("xa{{{least}}}y");
+                let wider = with_repeats_unbounded(
+                    &regex_syntax::parse(&expression).unwrap(),
+                    most_required,
+                );
+                let object = format!("x{}y", "a".repeat(usize::try_from(least).unwrap()));
+                assert!(
+                    meta::Regex::builder()
+                        .build_from_hir(&wider)
+                        .unwrap()
+                        .is_match(&object),
+                    "{expression} asking for {most_required}"
+                );
+            }
+        }
+    }
 }

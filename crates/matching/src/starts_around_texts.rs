@@ -40,7 +40,7 @@ impl<'a> StartsAroundTexts<'a> {
     ) -> Result<FirstMatch, ExpressionSearchFailure> {
         if !self.is_compiled {
             if !needs_more_than_a_cache_holds(expression.forward()) {
-                self.before_the_rarest = self.compiled(ahead, from, searched)?;
+                self.before_the_rarest = self.compiled(ahead, from, searched).await?;
             }
             self.is_compiled = true;
         }
@@ -50,13 +50,13 @@ impl<'a> StartsAroundTexts<'a> {
         }
     }
 
-    fn compiled(
+    async fn compiled(
         &self,
         ahead: &TextsAhead<'a>,
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<StartsBeforeText<'a>>, ExpressionSearchFailure> {
-        let Some(rarest) = ahead.rarest_inside(from, searched)? else {
+        let Some(rarest) = ahead.rarest_inside(from, searched).await? else {
             return Ok(None);
         };
         let Some(inner) = self.texts.before(rarest.required) else {
@@ -82,6 +82,7 @@ mod tests {
     use debar_image::texts_of;
 
     use super::StartsAroundTexts;
+    use crate::expression_search::without_turns;
     use crate::expression_threads::StepsShared;
     use crate::searched_work::SearchedWork;
     use crate::texts_ahead::TextsAhead;
@@ -96,8 +97,7 @@ mod tests {
             let work = WorkMeter::unlimited();
             let around = StartsAroundTexts::of(&texts, object, StepsShared::default());
             assert!(
-                around
-                    .compiled(&ahead, 0, &SearchedWork::charging(&work))
+                without_turns(around.compiled(&ahead, 0, &SearchedWork::charging(&work)))
                     .unwrap()
                     .is_some()
             );

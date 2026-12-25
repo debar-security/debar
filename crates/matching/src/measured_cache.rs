@@ -10,8 +10,6 @@ use crate::work_meter::ExpressionWork;
 
 const BYTES_KEPT_BESIDE_A_STATE: usize = 2 * size_of::<&[u8]>() + size_of::<LazyStateID>();
 
-const END_OF_INPUT: u32 = u32::MAX;
-
 struct Grown {
     states: u64,
     cleared: bool,
@@ -113,7 +111,7 @@ impl MeasuredCache {
             cache: (!needs_more_than_it_holds).then(|| automaton.create_cache()),
             states_in: BTreeMap::new(),
             states_in_a_start: 0,
-            after_a_tagged_state: StepsMet::default(),
+            after_a_tagged_state: StepsMet::of_classes(automaton.byte_classes().alphabet_len()),
             since_cleared: SinceCleared::default(),
             bytes_not_reported: 0,
             never_gives_up: false,
@@ -184,8 +182,11 @@ impl MeasuredCache {
     ) -> Option<LazyStateID> {
         self.stepped(1);
         if state.is_tagged() {
-            let class = u32::from(automaton.byte_classes().get(byte));
-            return self.after_a_tagged_state.after(state, class);
+            let class = usize::from(automaton.byte_classes().get(byte));
+            return self
+                .after_a_tagged_state
+                .is_met(state, class)
+                .then(|| automaton.next_state(self.cache.as_mut()?, state, byte).ok())?;
         }
         let next = automaton.next_state_untagged(self.cache.as_ref()?, state, byte);
         (!next.is_unknown()).then_some(next)
@@ -200,7 +201,7 @@ impl MeasuredCache {
         if self.gave_up {
             return None;
         }
-        let class = u32::from(automaton.byte_classes().get(byte));
+        let class = usize::from(automaton.byte_classes().get(byte));
         self.left(automaton, (state, class), |cache| {
             automaton.next_state(cache, state, byte).ok()
         })
@@ -211,10 +212,10 @@ impl MeasuredCache {
         automaton: &DFA,
         state: LazyStateID,
     ) -> Option<StateReached> {
-        let class = END_OF_INPUT;
-        if let Some(known) = self.after_a_tagged_state.after(state, class) {
+        let class = automaton.byte_classes().eoi().as_usize();
+        if self.after_a_tagged_state.is_met(state, class) {
             return Some(StateReached {
-                state: known,
+                state: automaton.next_eoi_state(self.cache.as_mut()?, state).ok()?,
                 made: None,
             });
         }
@@ -268,7 +269,7 @@ impl MeasuredCache {
     fn left(
         &mut self,
         automaton: &DFA,
-        (from, class): (LazyStateID, u32),
+        (from, class): (LazyStateID, usize),
         make: impl Fn(&mut Cache) -> Option<LazyStateID>,
     ) -> Option<StateReached> {
         let left = self.states_held_in(from);
@@ -276,8 +277,10 @@ impl MeasuredCache {
         if grown.states > 0 {
             self.states_in.insert(state, grown.states);
         }
-        if !grown.cleared && (from.is_tagged() || class == END_OF_INPUT) {
-            self.after_a_tagged_state.meet(from, class, state);
+        if !grown.cleared
+            && (from.is_tagged() || class == automaton.byte_classes().eoi().as_usize())
+        {
+            self.after_a_tagged_state.meet(from, class);
         }
         let held_by_both_ends = left.saturating_add(self.states_held_in(state));
         let new_state = StateMade {

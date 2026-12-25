@@ -1,6 +1,9 @@
-use debar_image::{ByteSet, rarity_of_any_byte};
-use debar_platform::input::InputError;
+use std::cell::{Cell, OnceCell};
 
+use aho_corasick::{AhoCorasick, AhoCorasickKind, MatchKind};
+use debar_image::{ByteSet, rarity_of_any_byte};
+
+use crate::expression_search::ExpressionSearchFailure;
 use crate::searched_work::SearchedWork;
 use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::ExpressionWork;
@@ -9,6 +12,11 @@ const HOW_OFTEN_THE_COMMONEST_BYTE_IS_MET: u32 = 1 << 16;
 const RARITY_OF_A_BIT: u8 = 16;
 const VALUES_LOOKED_FOR_AT_ONCE: u32 = 3;
 const BYTES_BETWEEN_CHARGES: usize = 64 * 1024;
+const BYTES_SEARCHED_TOGETHER_BETWEEN_CHARGES: usize = 4 * 1024;
+const BYTES_COMPARED_FOR_A_BYTE_PASSED: usize = 8;
+const BYTES_COMPARED_FOR_THE_COST_OF_A_PLACE: usize = 12;
+const BYTES_COMPARED_FOR_THE_COST_OF_A_TEXT: usize = 5;
+const BYTES_COMPARED_FREELY: usize = 4 * 1024;
 
 #[derive(Clone)]
 pub(crate) struct TextFinder<'a> {
@@ -16,6 +24,10 @@ pub(crate) struct TextFinder<'a> {
     shared_with_the_one_before: Vec<usize>,
     looked_for_at: usize,
     looked_for: WantedBytes,
+    longest: usize,
+    bytes_passed: Cell<usize>,
+    bytes_compared: Cell<usize>,
+    all_together: OnceCell<Option<AhoCorasick>>,
 }
 
 impl<'a> TextFinder<'a> {
@@ -28,17 +40,29 @@ impl<'a> TextFinder<'a> {
             shared_with_the_one_before: shared_with_the_ones_before(one_of),
             looked_for_at,
             looked_for,
+            longest: one_of.iter().map(Vec::len).max()?,
+            bytes_passed: Cell::new(0),
+            bytes_compared: Cell::new(0),
+            all_together: OnceCell::new(),
         })
     }
 
-    pub(crate) fn next(
+    pub(crate) async fn next(
         &self,
         object: &[u8],
         from: usize,
         searched: &SearchedWork<'_>,
-    ) -> Result<Option<usize>, InputError> {
+    ) -> Result<Option<usize>, ExpressionSearchFailure> {
         let mut from = from;
         loop {
+            searched.next_turn().await;
+            if self.compares_more_than_it_passes()
+                && let Some(all_together) = self.all_together(searched)?
+            {
+                return self
+                    .next_of_all_together(all_together, object, from, searched)
+                    .await;
+            }
             let Some(ahead) = object
                 .get(from.saturating_add(self.looked_for_at)..)
                 .filter(|ahead| !ahead.is_empty())
@@ -53,6 +77,7 @@ impl<'a> TextFinder<'a> {
                 places_tried: usize::from(met.is_some()),
             })?;
             from = from.saturating_add(passed);
+            add_to(&self.bytes_passed, passed.saturating_add(1));
             if met.is_none() {
                 continue;
             }
@@ -62,11 +87,79 @@ impl<'a> TextFinder<'a> {
                 bytes,
             } = self.compared_with(object.get(from..).unwrap_or_default());
             searched.expression_worked(ExpressionWork::TextsCompared { texts, bytes })?;
+            add_to(
+                &self.bytes_compared,
+                texts
+                    .saturating_mul(BYTES_COMPARED_FOR_THE_COST_OF_A_TEXT)
+                    .saturating_add(BYTES_COMPARED_FOR_THE_COST_OF_A_PLACE)
+                    .saturating_add(bytes),
+            );
             if is_met {
                 return Ok(Some(from));
             }
             from = from.saturating_add(1);
         }
+    }
+
+    const fn compares_more_than_it_passes(&self) -> bool {
+        self.bytes_compared.get()
+            > self
+                .bytes_passed
+                .get()
+                .saturating_mul(BYTES_COMPARED_FOR_A_BYTE_PASSED)
+                .saturating_add(BYTES_COMPARED_FREELY)
+    }
+
+    fn all_together(
+        &self,
+        searched: &SearchedWork<'_>,
+    ) -> Result<Option<&AhoCorasick>, ExpressionSearchFailure> {
+        if self.all_together.get().is_none() {
+            let states = self
+                .one_of
+                .iter()
+                .map(Vec::len)
+                .fold(1, usize::saturating_add);
+            searched.expression_worked(ExpressionWork::TextCompiled {
+                states: u32::try_from(states).unwrap_or(u32::MAX),
+            })?;
+        }
+        let compiled = self.all_together.get_or_init(|| {
+            AhoCorasick::builder()
+                .kind(Some(AhoCorasickKind::DFA))
+                .match_kind(MatchKind::LeftmostFirst)
+                .ascii_case_insensitive(true)
+                .prefilter(false)
+                .build(self.one_of)
+                .ok()
+        });
+        Ok(compiled.as_ref())
+    }
+
+    async fn next_of_all_together(
+        &self,
+        all_together: &AhoCorasick,
+        object: &[u8],
+        from: usize,
+        searched: &SearchedWork<'_>,
+    ) -> Result<Option<usize>, ExpressionSearchFailure> {
+        let mut from = from;
+        while from < object.len() {
+            let next = from.saturating_add(BYTES_SEARCHED_TOGETHER_BETWEEN_CHARGES);
+            let to = next.saturating_add(self.longest).min(object.len());
+            let met = all_together.find(aho_corasick::Input::new(object).span(from..to));
+            let searched_to = met.map_or(to, |met| met.end());
+            searched.expression_worked(ExpressionWork::TextsCompared {
+                texts: 1,
+                bytes: searched_to.saturating_sub(from),
+            })?;
+            if let Some(met) = met.filter(|met| met.start() < next) {
+                return Ok(Some(met.start()));
+            }
+            from = next;
+            searched.next_turn().await;
+        }
+        Ok(None)
     }
 
     fn compared_with(&self, here: &[u8]) -> Compared {
@@ -99,6 +192,10 @@ impl<'a> TextFinder<'a> {
             bytes,
         }
     }
+}
+
+fn add_to(all: &Cell<usize>, more: usize) {
+    all.set(all.get().saturating_add(more));
 }
 
 struct Compared {
@@ -149,23 +246,27 @@ fn commonness_at(one_of: &[Vec<u8>], place: usize) -> (bool, u32) {
 }
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 mod tests {
     use super::TextFinder;
+    use crate::expression_search::without_turns;
     use crate::searched_work::SearchedWork;
     use crate::wanted_bytes::WantedBytes;
     use crate::work_meter::WorkMeter;
 
     fn places(one_of: &[&str], object: &[u8]) -> Vec<usize> {
         let one_of: Vec<Vec<u8>> = one_of.iter().map(|text| text.as_bytes().to_vec()).collect();
-        let finder = TextFinder::of(&one_of).unwrap();
+        places_of(&one_of, object)
+    }
+
+    fn places_of(one_of: &[Vec<u8>], object: &[u8]) -> Vec<usize> {
+        let finder = TextFinder::of(one_of).unwrap();
         let work = WorkMeter::unlimited();
         let searched = SearchedWork::charging(&work);
-        std::iter::successors(finder.next(object, 0, &searched).unwrap(), |at| {
-            finder
-                .next(object, at.saturating_add(1), &searched)
-                .unwrap()
-        })
+        std::iter::successors(
+            without_turns(finder.next(object, 0, &searched)).unwrap(),
+            |at| without_turns(finder.next(object, at.saturating_add(1), &searched)).unwrap(),
+        )
         .collect()
     }
 
@@ -200,7 +301,7 @@ mod tests {
         let work = WorkMeter::unlimited();
         let searched = SearchedWork::charging(&work);
         let mut from = 0;
-        while let Some(at) = finder.next(object, from, &searched).unwrap() {
+        while let Some(at) = without_turns(finder.next(object, from, &searched)).unwrap() {
             from = at.saturating_add(1);
         }
         work.spent()
@@ -210,14 +311,53 @@ mod tests {
     fn bytes_passed_over_places_tried_and_texts_compared_are_each_charged() {
         let one = [b"#abcdefghijklmno".to_vec()];
         let passed_over = units_for_all_places(&one, &b" ".repeat(1 << 20));
-        let tried = units_for_all_places(&one, &b"#".repeat(1 << 14));
+        let far_apart = b"#               ".repeat(1 << 14);
+        let tried = units_for_all_places(&one, &far_apart);
         let compared = units_for_all_places(&one, &b"#abcdefghijklmn#".repeat(1 << 14));
         let sixteen: Vec<Vec<u8>> = (b'a'..=b'p').map(|last| vec![b'#', last, b'!']).collect();
-        let sixteen_tried = units_for_all_places(&sixteen, &b"#".repeat(1 << 14));
+        let sixteen_tried = units_for_all_places(&sixteen, &far_apart);
 
         assert!((1_000..100_000).contains(&passed_over), "{passed_over}");
         assert!(tried > 3 << 14, "{tried}");
         assert!(compared > tried.saturating_add(3 << 14), "{compared}");
         assert!(sixteen_tried > tried.saturating_mul(4), "{sixteen_tried}");
+    }
+
+    #[test]
+    fn texts_alike_in_a_file_that_nearly_holds_them_cost_little_for_a_byte() {
+        let alike: Vec<Vec<u8>> = (b'g'..=b'v')
+            .map(|last| [vec![b'a'; 31], vec![last]].concat())
+            .collect();
+        let object = [b"a".repeat(1 << 20), b"q".to_vec()].concat();
+
+        assert_eq!(places_of(&alike, &object), [(1 << 20) - 31]);
+        let units = units_for_all_places(&alike, &object);
+        assert!(units < 1 << 19, "{units}");
+    }
+
+    #[test]
+    fn texts_looked_for_together_are_found_where_each_alone_is() {
+        let texts = ["aab", "ab", "abaaba", "b", "aabaaaa", "baaaaaaab"];
+        let mut number = 7usize;
+        for round in 0..600 {
+            let object: Vec<u8> = (0..round * 20)
+                .map(|_| {
+                    number = (number * 75 + 74) % 65_537;
+                    b"aaaaAB"[number / 11 % 6]
+                })
+                .collect();
+            let one_of: Vec<Vec<u8>> = (0..texts.len())
+                .filter(|text| (round + 1) >> text & 1 == 1)
+                .map(|text| texts[text].as_bytes().to_vec())
+                .collect();
+            if one_of.is_empty() {
+                continue;
+            }
+            let lowered = object.to_ascii_lowercase();
+            let expected: Vec<usize> = (0..object.len())
+                .filter(|at| one_of.iter().any(|text| lowered[*at..].starts_with(text)))
+                .collect();
+            assert_eq!(places_of(&one_of, &object), expected, "{one_of:?}");
+        }
     }
 }

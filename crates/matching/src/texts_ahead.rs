@@ -1,13 +1,13 @@
 use std::cmp::Ordering;
 
 use debar_image::RequiredText;
-use debar_platform::input::InputError;
 
+use crate::expression_search::ExpressionSearchFailure;
 use crate::searched_work::SearchedWork;
 use crate::text_finder::TextFinder;
-use crate::work_meter::PARTS_OF_A_LAZY_STEP;
 
 const PLACES_COUNTED_AT_FIRST: usize = 16;
+const BYTES_FOR_A_PLACE_COUNTED: usize = 16;
 
 struct TextAhead<'a> {
     required: &'a RequiredText,
@@ -68,11 +68,11 @@ impl<'a> TextsAhead<'a> {
         }
     }
 
-    pub(crate) fn are_met_from(
+    pub(crate) async fn are_met_from(
         &mut self,
         from: usize,
         searched: &SearchedWork<'_>,
-    ) -> Result<bool, InputError> {
+    ) -> Result<bool, ExpressionSearchFailure> {
         if self.one_is_lacking {
             return Ok(false);
         }
@@ -81,7 +81,7 @@ impl<'a> TextsAhead<'a> {
             if ahead.at.is_some_and(|at| at >= from) {
                 return Ok(true);
             }
-            ahead.at = ahead.text.next(self.object, from, searched)?;
+            ahead.at = ahead.text.next(self.object, from, searched).await?;
             let Some(at) = ahead.at else {
                 self.one_is_lacking = true;
                 return Ok(false);
@@ -91,17 +91,17 @@ impl<'a> TextsAhead<'a> {
         Ok(true)
     }
 
-    pub(crate) fn rarest_inside(
+    pub(crate) async fn rarest_inside(
         &self,
         from: usize,
         searched: &SearchedWork<'_>,
-    ) -> Result<Option<RarestText<'a>>, InputError> {
+    ) -> Result<Option<RarestText<'a>>, ExpressionSearchFailure> {
         let inside: Vec<&TextAhead<'a>> = self
             .in_order
             .iter()
             .filter(|ahead| !ahead.required.starts_a_match)
             .collect();
-        let counted = self.counted_from(&inside, from, searched)?;
+        let counted = self.counted_from(&inside, from, searched).await?;
         let rarest = inside
             .into_iter()
             .zip(counted)
@@ -112,22 +112,19 @@ impl<'a> TextsAhead<'a> {
         }))
     }
 
-    fn counted_from(
+    async fn counted_from(
         &self,
         texts: &[&TextAhead<'a>],
         from: usize,
         searched: &SearchedWork<'_>,
-    ) -> Result<Vec<Counted>, InputError> {
+    ) -> Result<Vec<Counted>, ExpressionSearchFailure> {
         let started = Counted {
             met: 0,
             from,
             is_counted_to_the_end: false,
         };
         let mut counted = vec![started; texts.len()];
-        let bytes = u64::try_from(self.object.len().saturating_sub(from)).unwrap_or(u64::MAX);
-        let most_parts = searched
-            .charged_parts()
-            .saturating_add(bytes.saturating_mul(PARTS_OF_A_LAZY_STEP));
+        let mut places_left = self.object.len().saturating_sub(from) / BYTES_FOR_A_PLACE_COUNTED;
         let mut places = PLACES_COUNTED_AT_FIRST;
         if counted.is_empty() {
             return Ok(counted);
@@ -135,10 +132,11 @@ impl<'a> TextsAhead<'a> {
         'counting: while !counted.iter().any(|counted| counted.is_counted_to_the_end) {
             for (ahead, counted) in texts.iter().zip(&mut counted) {
                 while counted.met < places && !counted.is_counted_to_the_end {
-                    if searched.charged_parts() >= most_parts {
+                    let Some(left) = places_left.checked_sub(1) else {
                         break 'counting;
-                    }
-                    let met = ahead.text.next(self.object, counted.from, searched)?;
+                    };
+                    places_left = left;
+                    let met = ahead.text.next(self.object, counted.from, searched).await?;
                     counted.is_counted_to_the_end = met.is_none();
                     counted.met = counted.met.saturating_add(usize::from(met.is_some()));
                     counted.from = met.map_or(self.object.len(), |at| at.saturating_add(1));
@@ -156,6 +154,7 @@ mod tests {
     use debar_image::texts_of;
 
     use super::TextsAhead;
+    use crate::expression_search::without_turns;
     use crate::searched_work::SearchedWork;
     use crate::work_meter::WorkMeter;
 
@@ -173,8 +172,7 @@ mod tests {
             let mut ahead = TextsAhead::of(&texts, object);
             for from in 0..=object.len() {
                 assert_eq!(
-                    ahead
-                        .are_met_from(from, &SearchedWork::charging(&work))
+                    without_turns(ahead.are_met_from(from, &SearchedWork::charging(&work)))
                         .unwrap(),
                     met_up_to.is_some_and(|last| from <= last),
                     "{object:?} from {from}"
@@ -192,8 +190,7 @@ mod tests {
             let mut ahead = TextsAhead::of(&texts, &object);
             for from in 0..places {
                 assert!(
-                    ahead
-                        .are_met_from(from, &SearchedWork::charging(&work))
+                    without_turns(ahead.are_met_from(from, &SearchedWork::charging(&work)))
                         .unwrap()
                 );
             }
@@ -207,9 +204,8 @@ mod tests {
         let texts = texts_of(expression).unwrap().in_order;
         let work = WorkMeter::unlimited();
         let ahead = TextsAhead::of(&texts, object);
-        let rarest = ahead
-            .rarest_inside(from, &SearchedWork::charging(&work))
-            .unwrap();
+        let rarest =
+            without_turns(ahead.rarest_inside(from, &SearchedWork::charging(&work))).unwrap();
         (
             rarest.map(|rarest| rarest.required.one_of.clone()),
             work.spent(),
