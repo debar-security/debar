@@ -3,7 +3,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, Regenerable, ReleasedLater,
+    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ReadAs, Regenerable, ReleasedLater,
     ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
@@ -66,6 +66,16 @@ impl Arrival {
             Self::TopLevel | Self::Part | Self::Retyped => true,
             Self::Embedded(_) | Self::View | Self::NormalisedPart => false,
         }
+    }
+
+    pub(crate) const fn brings_data_alone(self) -> bool {
+        matches!(
+            self,
+            Self::Embedded(Embedding::MemberToldOfByItsListing(ToldByItsListing {
+                read_as: ReadAs::DataAlone { .. },
+                ..
+            }))
+        )
     }
 
     pub(crate) const fn listing(self) -> Option<ToldByItsListing> {

@@ -10,15 +10,16 @@ use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::{Fact, Unsupported};
 use crate::limits::{Extent, Limit};
 use crate::module::{
-    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
-    ToldByItsListing,
+    IfItFails, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+    ReadAs, ToldByItsListing,
 };
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
 use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
 use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
 use crate::zip::headers::{
-    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, LocalParse, Record, SizesTold, local_record_at,
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, ENCRYPTED, LocalParse, Record, SizesTold,
+    local_record_at,
 };
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
@@ -33,6 +34,24 @@ pub struct Members<'o> {
     object: Object<'o>,
     phase: Phase,
     pending: VecDeque<ModuleOutput<'o>>,
+    damage: DamageOfItsMembers,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DamageOfItsMembers {
+    IsNamed,
+    IsNamedOfAFurtherReading(IfItFails),
+}
+
+impl DamageOfItsMembers {
+    const fn is_named_where_data_ends_early(self) -> bool {
+        matches!(self, Self::IsNamed)
+    }
+
+    fn is_named_where_decoding_fails(self, method: Method) -> bool {
+        self != Self::IsNamedOfAFurtherReading(IfItFails::NothingIsNamed)
+            || method != Method::Deflate
+    }
 }
 
 enum Phase {
@@ -59,6 +78,7 @@ impl<'o> Members<'o> {
             object,
             phase,
             pending: VecDeque::new(),
+            damage: DamageOfItsMembers::IsNamed,
         }
     }
 }
@@ -90,6 +110,20 @@ impl<'o> PartSource<'o> for Members<'o> {
                 Phase::TheOneRecordAtTheStart => {
                     self.phase = Phase::Finished;
                     let told = context.told_by_its_listing();
+                    if let Some(ToldByItsListing {
+                        read_as: ReadAs::DataAlone { flags, if_it_fails },
+                        ..
+                    }) = told
+                    {
+                        self.damage = DamageOfItsMembers::IsNamedOfAFurtherReading(if_it_fails);
+                        let record = Record {
+                            flags,
+                            encrypted: flags & ENCRYPTED != 0,
+                            ..Record::UNREAD
+                        };
+                        self.extract(record.read_as_told(told), context)?;
+                        continue;
+                    }
                     let sizes = told.map_or(SizesTold::Nowhere, |told| {
                         SizesTold::ByTheListingItIsReadBy(DeclaredSizes {
                             compressed: told.compressed_size,
@@ -238,9 +272,13 @@ impl<'o> Members<'o> {
                 if !record.encrypted
                     && let Some(owed) = owed
                 {
-                    context
-                        .left_out_under(Limit::DamagedStructure)
-                        .settles(owed);
+                    if self.damage.is_named_where_decoding_fails(method) {
+                        context
+                            .left_out_under(Limit::DamagedStructure)
+                            .settles(owed);
+                    } else {
+                        owed.was_never_of_this_format("data read as another listing tells of it");
+                    }
                 }
                 let worth_scanning = length > LARGEST_OBJECT_LEFT_UNSCANNED;
                 if worth_scanning
@@ -269,7 +307,9 @@ impl<'o> Members<'o> {
                 };
                 if decoded != record.real_size {
                     ended = DecodingEnd::BeforeIt;
-                    name_the_damage_of(record, context);
+                    if self.damage.is_named_where_data_ends_early() {
+                        name_the_damage_of(record, context);
+                    }
                 }
                 length
             }
