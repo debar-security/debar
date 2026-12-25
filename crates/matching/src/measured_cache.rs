@@ -77,8 +77,8 @@ pub(crate) struct MeasuredCache {
     after_a_tagged_state: StepsMet,
     since_cleared: SinceCleared,
     bytes_not_reported: usize,
-    never_gives_up: bool,
-    gave_up: bool,
+    goes_on: bool,
+    costs_more_than_threads: bool,
     ranges_of_a_state: u64,
 }
 
@@ -114,15 +114,17 @@ impl MeasuredCache {
             after_a_tagged_state: StepsMet::of_classes(automaton.byte_classes().alphabet_len()),
             since_cleared: SinceCleared::default(),
             bytes_not_reported: 0,
-            never_gives_up: false,
-            gave_up: needs_more_than_it_holds,
+            goes_on: false,
+            costs_more_than_threads: false,
             ranges_of_a_state: ranges_of_an_average_state(automaton.get_nfa()),
         }
     }
 
-    #[cfg(test)]
-    pub(crate) const fn go_on_however_many_states_it_makes(&mut self) {
-        self.never_gives_up = true;
+    pub(crate) fn that_goes_on(automaton: &DFA) -> Self {
+        Self {
+            goes_on: true,
+            ..Self::of(automaton)
+        }
     }
 
     #[cfg(test)]
@@ -195,7 +197,7 @@ impl MeasuredCache {
         state: LazyStateID,
         byte: u8,
     ) -> Option<StateReached> {
-        if self.gave_up {
+        if self.gave_up() {
             return None;
         }
         let class = usize::from(automaton.byte_classes().get(byte));
@@ -222,11 +224,15 @@ impl MeasuredCache {
     }
 
     pub(crate) const fn search_begun(&mut self) {
-        self.gave_up = self.cache.is_none();
+        self.costs_more_than_threads = false;
     }
 
     pub(crate) const fn gave_up(&self) -> bool {
-        self.gave_up
+        self.cache.is_none() || (self.costs_more_than_threads && !self.goes_on)
+    }
+
+    pub(crate) const fn costs_more_than_threads(&self) -> bool {
+        self.costs_more_than_threads
     }
 
     #[inline]
@@ -254,12 +260,12 @@ impl MeasuredCache {
         if let Some(state) = make(self.cache.as_mut()?) {
             return Some(state);
         }
-        if self.never_gives_up || self.since_cleared.cost_less_than_threads() {
+        self.costs_more_than_threads |= !self.since_cleared.cost_less_than_threads();
+        if self.goes_on || !self.costs_more_than_threads {
             let cache = self.cache.as_mut()?;
             report_searched(cache, enough_bytes_to_go_on(automaton));
             return make(cache);
         }
-        self.gave_up = true;
         None
     }
 

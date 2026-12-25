@@ -1,3 +1,5 @@
+use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
 use std::ops::ControlFlow;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -15,6 +17,7 @@ use crate::backtracking_search::SubjectBytes;
 use crate::expression_threads::{StepsShared, ThreadSearch};
 use crate::measured_cache::{MeasuredCache, StateReached};
 use crate::searched_work::SearchedWork;
+use crate::ways_in_turn::{Search, WaysInTurn};
 use crate::whole_object::{ObjectPages, PagedSubject};
 use crate::work_meter::{ExpressionWork, StepsWalked, Walked, WorkMeter};
 
@@ -242,6 +245,7 @@ struct LazyStepping<'a, 'w> {
     cache: &'a mut MeasuredCache,
     searched: &'a SearchedWork<'w>,
     refused: Option<InputError>,
+    threads_would_help: Option<&'a Cell<bool>>,
 }
 
 impl<'a, 'w> LazyStepping<'a, 'w> {
@@ -255,11 +259,25 @@ impl<'a, 'w> LazyStepping<'a, 'w> {
             cache,
             searched,
             refused: None,
+            threads_would_help: None,
+        }
+    }
+
+    fn telling(self, threads_would_help: &'a Cell<bool>) -> Self {
+        Self {
+            threads_would_help: Some(threads_would_help),
+            ..self
         }
     }
 
     fn once_charged(&mut self, reached: Option<StateReached>) -> Option<LazyStateID> {
         let reached = reached?;
+        if self.cache.costs_more_than_threads()
+            && let Some(told) = self.threads_would_help
+            && !told.replace(true)
+        {
+            self.searched.turn_ends_here();
+        }
         if let Some(made) = reached.made {
             self.refused = self
                 .searched
@@ -411,62 +429,152 @@ pub(crate) fn ends_only_at_the_end(expression: &LazyExpression) -> bool {
     expression.reverse().get_nfa().is_always_start_anchored()
 }
 
-pub(crate) async fn search_lazily(
+async fn search_lazily(
     expression: &LazyExpression,
-    cache: &mut LazyExpressionCache,
+    (forward, reverse): (&mut MeasuredCache, &mut MeasuredCache),
+    subject: &mut impl SearchedBytes,
+    from: usize,
+    anchored: Anchored,
+    (searched, threads_would_help): (&SearchedWork<'_>, &Cell<bool>),
+) -> Result<FirstMatch, ExpressionSearchFailure> {
+    forward.search_begun();
+    reverse.search_begun();
+    if forward.gave_up() || reverse.gave_up() {
+        return Ok(FirstMatch::NotKnown);
+    }
+    let states = expression.forward().get_nfa();
+    let anchored_at_from = anchored == Anchored::Yes || states.is_always_start_anchored();
+    let mut back =
+        LazyStepping::charging(expression.reverse(), reverse, searched).telling(threads_would_help);
+    if !anchored_at_from && ends_only_at_the_end(expression) {
+        let end = subject.length();
+        let start = match_start(&mut back, subject, from, end, searched).await?;
+        return Ok(FirstMatch::Known(start.map(|start| (start, end))));
+    }
+    search(
+        &mut LazyStepping::charging(expression.forward(), forward, searched)
+            .telling(threads_would_help),
+        &mut back,
+        anchored_at_from,
+        subject,
+        from,
+        anchored,
+        searched,
+    )
+    .await
+    .map(FirstMatch::Known)
+}
+
+struct SubjectOfTwo<'s, 't, S>(&'s RefCell<&'t mut S>);
+
+impl<S: SearchedBytes> SearchedBytes for SubjectOfTwo<'_, '_, S> {
+    fn length(&self) -> usize {
+        self.0.borrow().length()
+    }
+
+    fn byte(&mut self, at: usize) -> Result<Option<u8>, InputError> {
+        self.0.borrow_mut().byte(at)
+    }
+
+    fn visit_forward(
+        &mut self,
+        from: usize,
+        visit: impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), InputError> {
+        self.0.borrow_mut().visit_forward(from, visit)
+    }
+
+    fn visit_backward(
+        &mut self,
+        from: usize,
+        to: usize,
+        visit: impl FnMut(&[u8]) -> ControlFlow<()>,
+    ) -> Result<(), InputError> {
+        self.0.borrow_mut().visit_backward(from, to, visit)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ThreadsJoin {
+    AsOneOfTwo,
+    AsTheLikelier,
+}
+
+impl ThreadsJoin {
+    const fn what_a_part_of_each_counts_for(self) -> [u64; 2] {
+        match self {
+            Self::AsOneOfTwo => [1, 1],
+            Self::AsTheLikelier => [4, 1],
+        }
+    }
+}
+
+async fn joined_by_threads(
+    mut lazily: Search<'_>,
+    by_threads: Search<'_>,
+    (threads_would_help, join): (&Cell<bool>, ThreadsJoin),
+    searched: &SearchedWork<'_>,
+) -> Result<FirstMatch, ExpressionSearchFailure> {
+    let turn_of_all_ends_at = Cell::new(searched.end_of_the_turn());
+    let alone = poll_fn(|context| {
+        turn_of_all_ends_at.set(searched.end_of_the_turn());
+        match lazily.as_mut().poll(context) {
+            Poll::Ready(ended) => Poll::Ready(Some(ended)),
+            Poll::Pending if threads_would_help.get() => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    })
+    .await;
+    searched.turn_ends_at(turn_of_all_ends_at.get());
+    match alone {
+        Some(Ok(FirstMatch::NotKnown)) => by_threads.await,
+        Some(ended) => ended,
+        None => {
+            WaysInTurn::all_from_the_beginning(join.what_a_part_of_each_counts_for())
+                .first_to_answer([Some(lazily), Some(by_threads)], searched)
+                .await
+        }
+    }
+}
+
+pub(crate) async fn search_the_whole(
+    expression: &LazyExpression,
+    (cache, join): (&mut LazyExpressionCache, ThreadsJoin),
     subject: &mut impl SearchedBytes,
     from: usize,
     anchored: Anchored,
     searched: &SearchedWork<'_>,
 ) -> Result<FirstMatch, ExpressionSearchFailure> {
-    cache.forward.search_begun();
-    cache.reverse.search_begun();
-    let states = expression.forward().get_nfa();
-    let anchored_at_from = anchored == Anchored::Yes || states.is_always_start_anchored();
-    if !anchored_at_from && !cache.reverse.gave_up() && ends_only_at_the_end(expression) {
-        let end = subject.length();
-        let mut reverse =
-            LazyStepping::charging(expression.reverse(), &mut cache.reverse, searched);
-        let start = match_start(&mut reverse, subject, from, end, searched).await;
-        if !cache.reverse.gave_up() {
-            return Ok(FirstMatch::Known(start?.map(|start| (start, end))));
-        }
-    }
-    if !cache.gave_up() {
-        let found = search(
-            &mut LazyStepping::charging(expression.forward(), &mut cache.forward, searched),
-            &mut LazyStepping::charging(expression.reverse(), &mut cache.reverse, searched),
-            anchored_at_from,
-            subject,
-            from,
-            anchored,
-            searched,
-        )
-        .await;
-        if !cache.gave_up() {
-            return Ok(FirstMatch::Known(found?));
-        }
-    }
-    Ok(FirstMatch::NotKnown)
-}
-
-pub(crate) async fn search_by_threads(
-    expression: &LazyExpression,
-    cache: &mut LazyExpressionCache,
-    subject: &mut impl SearchedBytes,
-    from: usize,
-    anchored: Anchored,
-    searched: &SearchedWork<'_>,
-) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
-    threads_of(&mut cache.threads, &cache.steps, expression)
-        .search(
-            subject,
-            from,
-            anchored,
-            SearchedFor::WhereTheMatchEnds,
-            searched,
-        )
-        .await
+    let LazyExpressionCache {
+        forward,
+        reverse,
+        threads,
+        steps,
+    } = cache;
+    let subject = RefCell::new(subject);
+    let (mut for_states, mut for_threads) = (SubjectOfTwo(&subject), SubjectOfTwo(&subject));
+    let threads_would_help = Cell::new(false);
+    let lazily = pin!(search_lazily(
+        expression,
+        (forward, reverse),
+        &mut for_states,
+        from,
+        anchored,
+        (searched, &threads_would_help),
+    ));
+    let by_threads = pin!(async {
+        threads_of(threads, steps, expression)
+            .search(
+                &mut for_threads,
+                from,
+                anchored,
+                SearchedFor::WhereTheMatchEnds,
+                searched,
+            )
+            .await
+            .map(FirstMatch::Known)
+    });
+    joined_by_threads(lazily, by_threads, (&threads_would_help, join), searched).await
 }
 
 fn threads_of<'c>(
@@ -564,30 +672,49 @@ pub(crate) fn matches_lazily(
     subject: &mut impl SearchedBytes,
     searched: &SearchedWork<'_>,
 ) -> Result<bool, ExpressionSearchFailure> {
-    let mut cache = MeasuredCache::of(expression);
-    let end = without_turns(match_end(
-        &mut LazyStepping::charging(expression, &mut cache, searched),
-        subject,
-        0,
-        Anchored::No,
-        SearchedFor::AnyMatch,
-        searched,
-    ));
-    if !cache.gave_up() {
-        return end.map(|end| end.is_some());
-    }
-    let states = expression.get_nfa();
-    let found = without_turns(ThreadSearch::of(states).search(
-        subject,
-        0,
-        Anchored::No,
-        SearchedFor::AnyMatch,
+    let mut cache = MeasuredCache::that_goes_on(expression);
+    let subject = RefCell::new(subject);
+    let (mut for_states, mut for_threads) = (SubjectOfTwo(&subject), SubjectOfTwo(&subject));
+    let threads_would_help = Cell::new(false);
+    let whether = |end: Option<usize>| FirstMatch::Known(end.map(|end| (0, end)));
+    let lazily = pin!(async {
+        if cache.gave_up() {
+            return Ok(FirstMatch::NotKnown);
+        }
+        match_end(
+            &mut LazyStepping::charging(expression, &mut cache, searched)
+                .telling(&threads_would_help),
+            &mut for_states,
+            0,
+            Anchored::No,
+            SearchedFor::AnyMatch,
+            searched,
+        )
+        .await
+        .map(whether)
+    });
+    let by_threads = pin!(async {
+        ThreadSearch::of(expression.get_nfa())
+            .search(
+                &mut for_threads,
+                0,
+                Anchored::No,
+                SearchedFor::AnyMatch,
+                searched,
+            )
+            .await
+            .map(FirstMatch::Known)
+    });
+    let found = without_turns(joined_by_threads(
+        lazily,
+        by_threads,
+        (&threads_would_help, ThreadsJoin::AsOneOfTwo),
         searched,
     ))?;
-    Ok(found.is_some())
+    Ok(matches!(found, FirstMatch::Known(Some(_))))
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum FirstMatch {
     Known(Option<(usize, usize)>),
     NotKnown,
@@ -603,15 +730,11 @@ pub(crate) struct LazyExpressionCache {
 impl LazyExpressionCache {
     pub(crate) fn of(expression: &LazyExpression, steps: &StepsShared) -> Self {
         Self {
-            forward: MeasuredCache::of(expression.forward()),
-            reverse: MeasuredCache::of(expression.reverse()),
+            forward: MeasuredCache::that_goes_on(expression.forward()),
+            reverse: MeasuredCache::that_goes_on(expression.reverse()),
             threads: None,
             steps: steps.clone(),
         }
-    }
-
-    const fn gave_up(&self) -> bool {
-        self.forward.gave_up() || self.reverse.gave_up()
     }
 }
 
@@ -1088,10 +1211,9 @@ mod tests {
 
     use super::{
         ExpressionSearchFailure, FirstMatch, FirstMatchEnd, HeldSubject, LazyExpressionCache,
-        SearchedBytes, SearchedFor, SharedSearch, first_end_in_place,
-        first_match_ends_sharing_one_read, search_by_threads, search_lazily,
-        start_furthest_back_from, start_of_the_match_ending_at, starts_where_it_is_searched_from,
-        without_turns,
+        SearchedBytes, SearchedFor, SharedSearch, ThreadsJoin, first_end_in_place,
+        first_match_ends_sharing_one_read, search_the_whole, start_furthest_back_from,
+        start_of_the_match_ending_at, starts_where_it_is_searched_from, without_turns,
     };
     use crate::backtracking_search::{BacktrackingBounds, backtracking_search, search_subject};
     use crate::expression_threads::{StepsShared, ThreadSearch};
@@ -1145,13 +1267,17 @@ mod tests {
         anchored: Anchored,
         searched: &SearchedWork<'_>,
     ) -> Found {
-        match without_turns(search_lazily(
-            expression, cache, subject, from, anchored, searched,
-        ))? {
+        let first = without_turns(search_the_whole(
+            expression,
+            (cache, ThreadsJoin::AsOneOfTwo),
+            subject,
+            from,
+            anchored,
+            searched,
+        ))?;
+        match first {
             FirstMatch::Known(found) => Ok(found),
-            FirstMatch::NotKnown => without_turns(search_by_threads(
-                expression, cache, subject, from, anchored, searched,
-            )),
+            FirstMatch::NotKnown => Err(ExpressionSearchFailure::Unsearchable),
         }
     }
 
@@ -1440,8 +1566,6 @@ mod tests {
         for expression in ["[ab]*a[ab]{3}", "a[ab]{2}b*a", "([ab]*b)?a[ab]{4}c?"] {
             let lazy = cleared_every_few_states(expression);
             let mut cache = LazyExpressionCache::of(&lazy, &StepsShared::default());
-            cache.forward.go_on_however_many_states_it_makes();
-            cache.reverse.go_on_however_many_states_it_makes();
 
             for _ in 0..3 {
                 assert_eq!(
@@ -1556,7 +1680,7 @@ mod tests {
     }
 
     #[test]
-    fn a_lazy_search_that_gave_up_states_goes_on_by_threads_and_finds_the_same() {
+    fn a_lazy_search_that_threads_join_finds_the_same() {
         const EXPRESSION: &str = "a[ab]{0,300}b[ab]{250}c";
         let object: Vec<u8> = letters(40_000)
             .chunks(5_000)
@@ -1581,9 +1705,9 @@ mod tests {
         let work = WorkMeter::unlimited();
         for walks_known in [false, true] {
             let searched = SearchedWork::charging(&work);
-            without_turns(search_lazily(
+            without_turns(search_the_whole(
                 &expression,
-                &mut cache,
+                (&mut cache, ThreadsJoin::AsOneOfTwo),
                 &mut HeldSubject(object),
                 0,
                 Anchored::No,
@@ -1706,7 +1830,7 @@ mod tests {
     }
 
     #[test]
-    fn a_search_back_from_the_end_that_gave_up_does_not_answer_that_nothing_matches() {
+    fn a_search_back_from_the_end_that_threads_join_finds_what_the_compiled_text_finds() {
         for expression in [r"[ab]{900}b[ab]*\z", r"c([ab]{900}b[ab]*|x)\z"] {
             let mut drawn = Haystacks(0x1eaf);
             let mostly_as: Vec<u8> = (0..300_000)
@@ -1721,23 +1845,22 @@ mod tests {
             let object = [b"c".to_vec(), mostly_as].concat();
             let lazy = compile_text_lazily(expression).unwrap();
             let mut cache = LazyExpressionCache::of(&lazy, &StepsShared::default());
-            let found = without_turns(search_lazily(
+            let found = without_turns(search_the_whole(
                 &lazy,
-                &mut cache,
+                (&mut cache, ThreadsJoin::AsOneOfTwo),
                 &mut HeldSubject(&object),
                 0,
                 Anchored::No,
                 &SearchedWork::charging(&WorkMeter::unlimited()),
             ))
             .unwrap();
-            assert!(cache.reverse.gave_up(), "{expression}");
+            assert!(cache.reverse.costs_more_than_threads(), "{expression}");
             let expected = found_by_the_compiled_text(expression, &object);
-            match found {
-                FirstMatch::Known(known) => {
-                    assert_eq!(known, expected.first().copied(), "{expression}");
-                }
-                FirstMatch::NotKnown => {}
-            }
+            assert_eq!(
+                found,
+                FirstMatch::Known(expected.first().copied()),
+                "{expression}"
+            );
         }
     }
 
@@ -1746,12 +1869,11 @@ mod tests {
         let expression = compile_text_lazily("#[ab]").unwrap();
         let object = b" ".repeat(1 << 20);
         let work = WorkMeter::unlimited();
-        let found = without_turns(search_by_threads(
-            &expression,
-            &mut LazyExpressionCache::of(&expression, &StepsShared::default()),
+        let found = without_turns(ThreadSearch::of(expression.forward().get_nfa()).search(
             &mut HeldSubject(&object),
             0,
             Anchored::No,
+            SearchedFor::WhereTheMatchEnds,
             &SearchedWork::charging(&work),
         ))
         .unwrap();

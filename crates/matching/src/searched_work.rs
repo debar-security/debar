@@ -51,6 +51,14 @@ impl<'w> SearchedWork<'w> {
         self.turn_ends_at.set(turn_ends_at);
     }
 
+    pub(crate) const fn end_of_the_turn(&self) -> u64 {
+        self.turn_ends_at.get()
+    }
+
+    pub(crate) fn turn_ends_here(&self) {
+        self.turn_ends_at.set(0);
+    }
+
     pub(crate) const fn turn_is_over(&self) -> bool {
         self.charged_parts.get() > self.turn_ends_at.get()
     }

@@ -362,4 +362,18 @@ mod tests {
             assert_eq!(places_of(&one_of, &object), expected, "{one_of:?}");
         }
     }
+
+    #[test]
+    fn a_text_across_the_end_of_a_stretch_searched_together_is_found() {
+        let one_of = [b"abcdefgh".to_vec()];
+        let finder = TextFinder::of(&one_of).unwrap();
+        let work = WorkMeter::unlimited();
+        let searched = SearchedWork::charging(&work);
+        let together = finder.all_together(&searched).unwrap().unwrap();
+        for place in (4_080..4_100).chain(8_184..8_194) {
+            let object = [b".".repeat(place), b"aBcDefgh".to_vec()].concat();
+            let found = without_turns(finder.next_of_all_together(together, &object, 0, &searched));
+            assert_eq!(found.unwrap(), Some(place));
+        }
+    }
 }
