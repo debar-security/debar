@@ -278,6 +278,8 @@ pub fn settled(
         last_statement_at: 0,
         end_records_followed_to: 0,
         left_to_find_nothing_in: archive.length(),
+        left_to_contradict_from_carried_data: archive.length(),
+        hands_on: true,
     }
     .settled()
 }
@@ -295,6 +297,8 @@ struct Settling<'a, 'o> {
     last_statement_at: u64,
     end_records_followed_to: u64,
     left_to_find_nothing_in: u64,
+    left_to_contradict_from_carried_data: u64,
+    hands_on: bool,
 }
 
 struct CentralRecord {
@@ -322,6 +326,8 @@ impl Settling<'_, '_> {
         let mut last: Option<Statement> = None;
         let mut lists_bytes_twice: Option<u64> = None;
         let mut tells_of_nothing: Option<u64> = None;
+        let mut contradicted_from_carried_data: Option<u64> = None;
+        let mut last_carried_to_nowhere: Option<Statement> = None;
         while let Some(end_record) = self.next_end_record()? {
             let at = end_record.at;
             let statement = Statement::of(self.archive, end_record)?;
@@ -332,7 +338,15 @@ impl Settling<'_, '_> {
                 tells_of_nothing.get_or_insert(at);
                 continue;
             }
+            if self.contradicts_from_carried_data(&statement)? {
+                contradicted_from_carried_data.get_or_insert(at);
+                continue;
+            }
             match &statement.leads_to {
+                LeadsTo::NoDirectory if self.is_carried(at)? => {
+                    last_carried_to_nowhere = Some(statement);
+                    continue;
+                }
                 LeadsTo::NoDirectory => {}
                 LeadsTo::Several(_) => return self.contradicted(&statement),
                 LeadsTo::OneDirectory { directory, ends_at } => {
@@ -353,6 +367,7 @@ impl Settling<'_, '_> {
             }
             self.last_statement_at = at;
             last = Some(statement);
+            last_carried_to_nowhere = None;
         }
         if let Some(last) = &last
             && self.leaves_its_archive_untold(last)?
@@ -363,6 +378,14 @@ impl Settling<'_, '_> {
             && !last.is_some_and(|last| last.is_read_alike_from_either_end(self.archive))
         {
             return Ok(Settled::Contradicted { at });
+        }
+        if let Some(carried) = &last_carried_to_nowhere
+            && self.leaves_its_archive_untold(carried)?
+        {
+            contradicted_from_carried_data.get_or_insert(carried.end_record.at);
+        }
+        if let Some(at) = contradicted_from_carried_data {
+            return Ok(Settled::ContradictedFromCarriedData { at });
         }
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
@@ -382,6 +405,47 @@ impl Settling<'_, '_> {
         self.end_records_followed_to = at.saturating_add(1);
         let fixed = read_within(self.archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
         Ok(EndRecord::at_the_start_of(&fixed, at))
+    }
+
+    fn is_carried(&mut self, at: u64) -> Result<bool, InputError> {
+        Ok(self.read.scanned_apart_around(at).is_some() || self.data_holding(at)?.is_some())
+    }
+
+    fn contradicts_from_carried_data(&mut self, statement: &Statement) -> Result<bool, InputError> {
+        let at = statement.end_record.at;
+        if !self.is_carried(at)? {
+            return Ok(false);
+        }
+        let is_contradicted = match &statement.leads_to {
+            LeadsTo::NoDirectory => false,
+            LeadsTo::Several(_) => true,
+            LeadsTo::OneDirectory { directory, ends_at } => {
+                self.hands_on = false;
+                let followed = self.followed(directory, *ends_at);
+                self.hands_on = true;
+                match followed? {
+                    Followed::ToItsEnd { listed, .. } => !statement.lists_as_many_as(listed),
+                    Followed::Contradicted => true,
+                }
+            }
+        };
+        if !is_contradicted {
+            return Ok(false);
+        }
+        let directories_length = statement
+            .directories()
+            .iter()
+            .map(|directory| at.saturating_sub(directory.starts_at))
+            .fold(0u64, u64::saturating_add);
+        let Some(left) = self
+            .left_to_contradict_from_carried_data
+            .checked_sub(directories_length)
+        else {
+            return Ok(false);
+        };
+        self.left_to_contradict_from_carried_data = left;
+        self.each_way_it_tells_of_handed_on(statement)?;
+        Ok(true)
     }
 
     fn a_whole_copy_around(&mut self, at: u64) -> Result<Option<Range<u64>>, InputError> {
@@ -530,14 +594,19 @@ impl Settling<'_, '_> {
     }
 
     fn contradicted(&mut self, statement: &Statement) -> Result<Settled, InputError> {
+        self.each_way_it_tells_of_handed_on(statement)?;
+        Ok(Settled::Contradicted {
+            at: statement.end_record.at,
+        })
+    }
+
+    fn each_way_it_tells_of_handed_on(&mut self, statement: &Statement) -> Result<(), InputError> {
         if self.told_in_several_ways == ToldInSeveralWays::HandedOn {
             for directory in statement.directories() {
                 self.what_one_way_tells_of_handed_on(directory)?;
             }
         }
-        Ok(Settled::Contradicted {
-            at: statement.end_record.at,
-        })
+        Ok(())
     }
 
     fn what_one_way_tells_of_handed_on(&mut self, directory: &Directory) -> Result<(), InputError> {
@@ -558,7 +627,9 @@ impl Settling<'_, '_> {
     }
 
     fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, length: u64) {
-        if let Some(sizes) = record.sizes {
+        if let Some(sizes) = record.sizes
+            && self.hands_on
+        {
             (self.not_read)(ListedMember {
                 starts_at,
                 length,

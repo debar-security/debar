@@ -1240,6 +1240,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             settled,
             Ok(Settled::EveryListedMemberIsAccountedFor
                 | Settled::BytesAreListedTwice { .. }
+                | Settled::ContradictedFromCarriedData { .. }
                 | Settled::ItsFirstHeaderMayBePassedOver { .. })
         );
         if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
@@ -1251,6 +1252,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(
                 Settled::Contradicted { .. }
                 | Settled::BytesAreListedTwice { .. }
+                | Settled::ContradictedFromCarriedData { .. }
                 | Settled::ItsFirstHeaderMayBePassedOver { .. },
             )
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {

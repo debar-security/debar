@@ -132,6 +132,7 @@ pub enum HeaderCheck {
 pub enum Settled {
     EveryListedMemberIsAccountedFor,
     BytesAreListedTwice { at: u64 },
+    ContradictedFromCarriedData { at: u64 },
     ItsFirstHeaderMayBePassedOver { at: u64 },
     Contradicted { at: u64 },
 }

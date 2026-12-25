@@ -1334,6 +1334,50 @@ fn sound_where_it_is_carried(
     [bytes, listed, end].concat()
 }
 
+fn listing_the_hidden_beside(carried: &[u8], is_in_the_comment: bool) -> Vec<u8> {
+    let hiding = Hiding::in_an_extra_field(HOST, &second());
+    let holder = holding(carried, false);
+    let at = hiding.bytes.len();
+    if is_in_the_comment {
+        let both = hiding.of_both();
+        let end = end_of(2, both.len(), at, &holder.local_record());
+        return hiding.ended_by(&both, &end);
+    }
+    let bytes = [&hiding.bytes[..], &holder.local_record()].concat();
+    let listed = [hiding.of_both(), holder.central_record(at)].concat();
+    let end = end_of(3, listed.len(), bytes.len(), b"");
+    [bytes, listed, end].concat()
+}
+
+#[test]
+fn an_end_record_in_carried_data_takes_no_member_from_the_archives_own_directory() {
+    let contradicting = {
+        let listed = first().central_record(3);
+        [&listed[..], &end_of(2, listed.len(), 0, b"")].concat()
+    };
+    let leading_nowhere = end_of(1, 0, 5, b"");
+    check_each(
+        "zip-members-listed-beside-carried-end-records",
+        &[
+            case(
+                "nothing carried",
+                listing_the_hidden_beside(b"plain words", false),
+                &[SECOND_SCANNED],
+            ),
+            case(
+                "one that contradicts itself",
+                listing_the_hidden_beside(&contradicting, false),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "one that leads nowhere, at the end of the comment",
+                listing_the_hidden_beside(&leading_nowhere, true),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+        ],
+    );
+}
+
 fn second_name() -> String {
     String::from_utf8(second().local.name).unwrap()
 }

@@ -452,6 +452,7 @@ impl Catalogue {
         match settled {
             Settled::Contradicted { .. }
             | Settled::BytesAreListedTwice { .. }
+            | Settled::ContradictedFromCarriedData { .. }
             | Settled::ItsFirstHeaderMayBePassedOver { .. }
                 if context.records_wanted() =>
             {
@@ -459,6 +460,7 @@ impl Catalogue {
             }
             Settled::Contradicted { .. }
             | Settled::BytesAreListedTwice { .. }
+            | Settled::ContradictedFromCarriedData { .. }
             | Settled::ItsFirstHeaderMayBePassedOver { .. }
             | Settled::EveryListedMemberIsAccountedFor => {}
         }

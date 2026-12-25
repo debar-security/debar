@@ -99,6 +99,7 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 
 - In a file nothing else is detected in, or when every match is asked for, `debar scan` scans each member that only the directory of a settled archive tells of, as extra content (`specs/extra-content.lazyspec.md`): one whose sizes follow its data in an archive behind other bytes, as in a Java module file, one whose header no search finds, and one that lies inside another member's extra field.
 - Each such member is an object one level below the file that holds the archive, decoded as the directory says. The archive names nothing for it.
+- An end record in carried data, a member's or a part's, that contradicts itself or the file names `damaged-structure`, but takes nothing from what the archive's own directory lists: those members are scanned as in a settled archive.
 - What two statements of an archive that is not settled tell of differently is extra content no comparison has proved (`specs/extra-content.lazyspec.md`), so only `debar comparison-report --unproved-extra-content` scans it, and the scan names `damaged-structure`.
 - `debar comparison-report` scans none of it, unless it is given `--unproved-extra-content`.
 
