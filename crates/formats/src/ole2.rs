@@ -33,6 +33,7 @@ mod stream_decoding;
 mod stream_tail;
 mod stream_texts;
 mod streams;
+mod streams_by_folder;
 mod streams_left_out;
 mod utf16_text;
 mod visited;
