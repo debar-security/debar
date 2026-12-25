@@ -1086,6 +1086,17 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     })
     .collect();
     messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
+    messages.push((
+        "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
+        mailbox(&[
+            mail(
+                "Content-Transfer-Encoding: quoted-printable\n\n\
+words=20\n--zz\nContent-Transfer-Encoding: base64\n",
+            ),
+            mail(&multipart("mixed", &[HARMLESS_TEXT, ATTACHMENT])),
+        ])
+        .into_bytes(),
+    ));
     for ((name, _), result) in
         messages
             .iter()
