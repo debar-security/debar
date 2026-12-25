@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
-use crate::hfs_plus::nodes_used::NodesUsed;
+use crate::hfs_plus::nodes_used::{NODES_IN_A_BYTE, NodesUsed};
 use crate::hfs_plus::tree::{NODE_HEADER_BYTES, Node, OFFSETS_OF_A_HEADER_BYTES, Tree, WasRead};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -209,9 +209,14 @@ impl Survey<'_, '_> {
         for (number, (from, to)) in pieces.as_slice().iter().copied() {
             let node = self.tree.node(number)?;
             let map = node.bytes.get(from..to).unwrap_or_default();
-            let of_the_nodes = usize::try_from(self.tree.nodes().saturating_sub(first).div_ceil(8))
-                .unwrap_or(usize::MAX)
-                .min(map.len());
+            let of_the_nodes = usize::try_from(
+                self.tree
+                    .nodes()
+                    .saturating_sub(first)
+                    .div_ceil(NODES_IN_A_BYTE),
+            )
+            .unwrap_or(usize::MAX)
+            .min(map.len());
             self.tree.charge(
                 u64::try_from(of_the_nodes)
                     .unwrap_or(u64::MAX)
@@ -219,8 +224,8 @@ impl Survey<'_, '_> {
             )?;
             let mut agrees = true;
             for byte in map.get(..of_the_nodes).unwrap_or_default() {
-                agrees &= *byte == self.used.byte_of_a_map(first);
-                first = first.saturating_add(8);
+                agrees &= *byte == self.used.byte_of_a_map(first / NODES_IN_A_BYTE);
+                first = first.saturating_add(NODES_IN_A_BYTE);
             }
             let starts_at = if agrees {
                 from.saturating_add(of_the_nodes)

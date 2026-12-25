@@ -1,7 +1,9 @@
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 
+pub const NODES_IN_A_BYTE: u32 = 8;
 const NODES_IN_A_WORD: u32 = 64;
+const BYTES_IN_A_WORD: u32 = 8;
 
 pub struct NodesUsed {
     words: ChargedList<u64>,
@@ -38,9 +40,14 @@ impl NodesUsed {
         is_new
     }
 
-    pub fn byte_of_a_map(&self, first: u32) -> u8 {
-        (0..8u32).fold(0u8, |bits, bit| {
-            bits << 1 | u8::from(self.holds(first.saturating_add(bit)))
-        })
+    pub fn byte_of_a_map(&self, byte: u32) -> u8 {
+        let word = usize::try_from(byte / BYTES_IN_A_WORD).unwrap_or(usize::MAX);
+        let within = usize::try_from(byte % BYTES_IN_A_WORD).unwrap_or(usize::MAX);
+        self.words
+            .as_slice()
+            .get(word)
+            .and_then(|word| word.to_le_bytes().get(within).copied())
+            .unwrap_or(0)
+            .reverse_bits()
     }
 }

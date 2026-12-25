@@ -5,7 +5,7 @@ use debar_platform::input::ObjectBytes as _;
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::held_bytes::BoundedMemory;
 use crate::hfs_plus::checked::{Checked, Stopped, agreed};
-use crate::hfs_plus::nodes_used::NodesUsed;
+use crate::hfs_plus::nodes_used::{NODES_IN_A_BYTE, NodesUsed};
 use crate::hfs_plus::tree::{NODE_HEADER_BYTES, Node, Tree};
 use crate::object::Object;
 
@@ -26,7 +26,6 @@ const USER_RECORD_ENDS_AT: usize = 248;
 const DEPTHS: std::ops::RangeInclusive<u16> = 0..=8;
 const CHILD_BYTES: usize = 4;
 const LENGTH_OF_A_KEY_BYTES: usize = 2;
-const NODES_IN_A_BYTE: u32 = 8;
 const UNITS_FOR_A_BYTE_OF_THE_MAP: u64 = 2;
 const BYTES_OF_A_KEY_FOR_A_UNIT: usize = 2;
 
@@ -261,7 +260,7 @@ impl Walk<'_, '_> {
         for byte in map {
             let left = self.tree.nodes().saturating_sub(*node).min(NODES_IN_A_BYTE);
             self.tree.charge(UNITS_FOR_A_BYTE_OF_THE_MAP)?;
-            agreed(*byte == self.used.byte_of_a_map(*node))?;
+            agreed(*byte == self.used.byte_of_a_map(*node / NODES_IN_A_BYTE))?;
             *free = free.saturating_add(left.saturating_sub(byte.count_ones()));
             *node = node.saturating_add(NODES_IN_A_BYTE);
         }
