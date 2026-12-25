@@ -164,7 +164,7 @@ pub enum UnsignedPrograms {
     Run,
 }
 
-pub const DEFAULT_LARGEST_PICTURE: u64 = 2 << 30;
+pub const DEFAULT_LARGEST_PICTURE: u64 = 576 << 20;
 
 pub const DEFAULT_LARGEST_EMBEDDED_EXECUTABLE: u64 = 40 << 20;
 

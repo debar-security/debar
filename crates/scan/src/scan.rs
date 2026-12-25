@@ -58,6 +58,7 @@ use crate::evidence::{
     Alert, AlertPosition, Alerting, AlertsHeldUntilTheNextPass, HeldAlert, Repeats,
 };
 use crate::extra_work::ExtraWork;
+use crate::finds_kept::{ActedOn, FindsKept, room_for_finds_past_the_count};
 use crate::format_modules::FormatModules;
 use crate::layers::{
     Arrival, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming, OwnBytesPass,
@@ -290,6 +291,7 @@ fn scan_stopped_by(
         regenerated_reading: BoundedMemory::bounded_by(
             settings.limits.most_regenerated_reading_memory,
         ),
+        finds_past_the_count: room_for_finds_past_the_count(&settings.limits.matching),
         solid_blocks_kept: &solid_blocks_kept,
         auxiliary_content_kept: &auxiliary_content_kept,
         kept: &kept,
@@ -745,6 +747,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     held_beyond_the_reference: ProducedBytesHeld,
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
+    finds_past_the_count: BoundedMemory,
     solid_blocks_kept: &'b SolidBlocksKept,
     auxiliary_content_kept: &'b AuxiliaryContentKept,
     kept: &'b KeptBytes,
@@ -4042,15 +4045,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 TypesSought::NotAny => None,
             },
         });
-        let (waiting, acted_on_now) = self.finds_waiting_for_the_parts(&types_found)?;
+        let taken_from = self.layers.kind_the_current_was_taken_from();
+        let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
+        let finds = FindsKept::of(types_found, &self.finds_past_the_count, |found| {
+            self.when_a_find_is_acted_on(found)
+        })?;
+        if finds.some_found_no_room {
+            self.limit_reached_silently(Limit::HeldTypeFinds);
+        }
         let mut opened = OpenedStretches::default();
-        if self.found_at_offsets(kind, sought, &acted_on_now, &mut opened)? == Flow::Abort {
+        if self.found_at_offsets(kind, sought, &finds.at_once, &mut opened)? == Flow::Abort {
             return Ok(OwnBytesPassed::Aborted);
         }
         let waiting = FindsWaitingForTheParts {
             passed_as: kind,
             sought,
-            finds: waiting,
+            finds: finds.left_once_the_parts_are_scanned(),
             opened,
         };
         if self.current().trusted_by_its_signature {
@@ -4059,8 +4069,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 waiting,
             });
         }
-        let taken_from = self.layers.kind_the_current_was_taken_from();
-        let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
         if found_kind != kind
             && !self.found_kind_a_switch_leaves_unopened(found_kind)?
             && self.retype(found_kind, None)? == Flow::Abort
@@ -4073,24 +4081,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn finds_waiting_for_the_parts(
-        &self,
-        types_found: &[TypeFound],
-    ) -> Result<(Vec<TypeFound>, Vec<TypeFound>), ScanFailure> {
-        let mut waiting = Vec::new();
-        let mut acted_on_now = Vec::new();
-        for found in types_found {
-            let description = self.description(found.kind)?;
-            let embedded_beyond_the_reference = description.recognition.found_by
-                == FoundBy::DebarAlone
-                && matches!(description.offset_action, Some(OffsetAction::Embedded(_)));
-            if embedded_beyond_the_reference {
-                waiting.push(*found);
-            } else {
-                acted_on_now.push(*found);
-            }
-        }
-        Ok((waiting, acted_on_now))
+    fn when_a_find_is_acted_on(&self, found: &TypeFound) -> Result<ActedOn, ScanFailure> {
+        let description = self.description(found.kind)?;
+        let embedded_beyond_the_reference = description.recognition.found_by == FoundBy::DebarAlone
+            && matches!(description.offset_action, Some(OffsetAction::Embedded(_)));
+        Ok(if embedded_beyond_the_reference {
+            ActedOn::OnceThePartsAreScanned
+        } else {
+            ActedOn::AtOnce
+        })
     }
 
     fn sought_where_types_are_not_searched(&mut self) -> Result<TypesSought, ScanFailure> {

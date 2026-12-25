@@ -6,6 +6,7 @@ mod byte_store;
 mod carried_bytes;
 mod evidence;
 mod extra_work;
+mod finds_kept;
 mod format_modules;
 mod layers;
 mod ledger;

@@ -6083,7 +6083,25 @@ fn marks_acted_on_at_offsets_builder() -> ImageBuilder {
     marks_recorded_at_offsets_builder(OffsetsRecorded::UpToTheTypingRulesCount)
 }
 
+fn marks_ending_a_gzip_file_of(length: u16) -> Vec<u8> {
+    let mut builder = marks_opening(
+        ObjectKind::Gzip,
+        length,
+        OffsetsRecorded::UpToTheTypingRulesCount,
+    );
+    builder.describe_object_kind(ObjectKind::Gzip, matched_kind(ObjectKind::Gzip));
+    builder.finish().unwrap()
+}
+
 fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder {
+    marks_opening(ObjectKind::MicrosoftCabinet, 0, recorded)
+}
+
+fn marks_opening(
+    scanned_as: ObjectKind,
+    starts_before_the_match: u16,
+    recorded: OffsetsRecorded,
+) -> ImageBuilder {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 32,
@@ -6116,8 +6134,8 @@ fn marks_recorded_at_offsets_builder(recorded: OffsetsRecorded) -> ImageBuilder 
             own_bytes: OwnBytes::NotMatched,
             found_at_an_offset: Some(FoundAtAnOffset::Embedded {
                 object: EmbeddedObject {
-                    scanned_as: ObjectKind::MicrosoftCabinet,
-                    starts_before_the_match: 0,
+                    scanned_as,
+                    starts_before_the_match,
                     recorded,
                     held_starts: HeldStarts::CompletingStartFirst,
                 },
@@ -6187,6 +6205,53 @@ fn memory_type_finds_bounds_the_type_finds_held_at_offsets_and_keeps_every_detec
     a_listed_file_reaching_the_bound_is_trusted(REQUIREMENT);
     the_bound_reached_while_typing_is_named(REQUIREMENT);
     the_recognised_type_is_the_same_whatever_the_bound_holds(REQUIREMENT);
+    the_objects_open_together_keep_no_more_than_the_bound(REQUIREMENT);
+}
+
+fn the_objects_open_together_keep_no_more_than_the_bound(requirement: &str) {
+    const PAST_THE_COUNT_IN_EACH: usize = 12;
+    let marks = |ending: &[u8]| {
+        let mut object = Vec::new();
+        for _ in 0..=PAST_THE_COUNT_IN_EACH {
+            object.extend_from_slice(ACTED_ON_MARK);
+            object.extend_from_slice(b"\x00\x01");
+        }
+        object.extend_from_slice(ending);
+        object
+    };
+    let compressed = gzip_file(
+        &[
+            b"BIN!\x00\x01binary BEFORETHEMARKS ".as_slice(),
+            &marks(b""),
+        ]
+        .concat(),
+    );
+    let object = [
+        b"BIN!\x00\x01binary ".as_slice(),
+        &compressed,
+        &marks(b"AFTERTHEMARKS"),
+    ]
+    .concat();
+    let image = marks_ending_a_gzip_file_of(u16::try_from(compressed.len()).unwrap());
+    let named_at = |bound: usize| {
+        let (found, limits, _) =
+            found_and_limits(&image, &object, &[("memory.type-finds", bound.to_string())]);
+        assert_eq!(
+            found,
+            [AFTER_THE_MARKS, BEFORE_THE_MARKS],
+            "{requirement}: at {bound}, a detection was lost"
+        );
+        limits.contains(&Limit::HeldTypeFinds)
+    };
+
+    assert!(
+        named_at(PAST_THE_COUNT_IN_EACH),
+        "{requirement}: an object keeping as many finds as the bound leaves no room to one in it"
+    );
+    assert!(
+        !named_at(2 * PAST_THE_COUNT_IN_EACH),
+        "{requirement}: with room for the finds of both, no limit is named"
+    );
 }
 
 fn finds_within_the_count_count_only_while_the_files_are_unbounded(

@@ -20,19 +20,11 @@ use debar_platform::spill::{
 use crate::byte_store::open_pages::OpenPages;
 use crate::byte_store::program_buffers::BufferPages;
 use crate::byte_store::slots::Slots;
+use crate::peak_memory::widened;
 use crate::process_spill::ProcessSpill;
 
 pub const CHUNK_LENGTH: u64 = widened(CHUNK_BYTES);
 const CHUNKS_IN_MEMORY_AT_THE_TOP: usize = 2;
-
-#[expect(
-    clippy::as_conversions,
-    reason = "a usize is never wider than a u64, as the assertion proves"
-)]
-const fn widened(bytes: usize) -> u64 {
-    const { assert!(usize::BITS <= u64::BITS) };
-    bytes as u64
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeptBytesSettings {

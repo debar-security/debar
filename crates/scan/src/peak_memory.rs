@@ -1,6 +1,7 @@
 use debar_formats::PDF_STREAM_DECODING_HELD_BYTES;
+use debar_image::ObjectKind;
 use debar_matching::{
-    BYTES_FOR_A_WAITING_CANDIDATE, largest_armed_search_bytes, one_pass_hits_bytes,
+    BYTES_FOR_A_WAITING_CANDIDATE, TypeFound, largest_armed_search_bytes, one_pass_hits_bytes,
 };
 use debar_platform::spill::PAGE_BYTES;
 
@@ -15,7 +16,13 @@ const CHUNK_TABLE_BYTES_PER_CHUNK: u64 = 16;
 const BUFFER_PAGE_TABLE_BYTES_PER_PAGE: u64 = 32;
 const BUFFER_WORKING_SET_BYTES: u64 = 64 * 1024;
 const LEAST_WHOLE_OBJECT_HOLDING_BYTES: u64 = 128 * 1024;
-const TYPE_FIND_HELD_BYTES: u64 = 96;
+const TYPE_FIND_HELD_WHILE_MATCHING_BYTES: u64 = 96;
+pub const FIND_KEPT_BYTES: u64 = widened(size_of::<TypeFound>());
+const STRETCH_A_FIND_OPENED_BYTES: u64 = 32;
+const START_OF_A_MEMBER_SCANNED_BYTES: u64 = 16;
+const FIND_ACTED_ON_BYTES: u64 =
+    FIND_KEPT_BYTES + STRETCH_A_FIND_OPENED_BYTES + START_OF_A_MEMBER_SCANNED_BYTES;
+const ONE_FIND_OF_EACH_KIND_BYTES: u64 = widened(ObjectKind::ALL.len()) * FIND_KEPT_BYTES;
 const LEVEL_BOOKKEEPING_BYTES: u64 = 16 * 1024;
 const BACKTRACKING_STACK_ENTRY_BYTES: u64 = 32;
 
@@ -34,23 +41,57 @@ impl ScanSettings<'_> {
 
     fn peak_memory_bytes(&self) -> Option<u64> {
         let limits = &self.limits;
-        let matching = &limits.matching;
         [
             Some(SCAN_FIXED_STATE_BYTES),
             Some(ROOM_FOR_THE_ACCOUNTS),
-            limits.largest_matching_state,
+            self.matching_or_a_picture_or_a_script(),
             limits.most_produced_bytes_held,
             Some(self.byte_store_working_bytes()),
             self.chunk_table_bytes(),
             Some(self.program_buffer_page_table_bytes()),
+            self.held_by_the_levels(),
+            limits
+                .matching
+                .held_type_finds
+                .and_then(|finds| finds.checked_mul(FIND_KEPT_BYTES)),
+            Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
+            Some(limits.largest_decoder_history),
+            limits.most_regenerated_reading_memory,
+            limits.most_signature_trust_memory,
+            limits.largest_program_state,
+            Some(limits.extra_content.most_bytes_held),
+        ]
+        .into_iter()
+        .try_fold(0u64, |sum, term| sum.checked_add(term?))
+    }
+
+    fn matching_or_a_picture_or_a_script(&self) -> Option<u64> {
+        let picture_or_script = self
+            .limits
+            .largest_picture?
+            .max(self.limits.most_held_for_a_script?);
+        self.held_while_one_object_is_matched()
+            .map(|matching| matching.max(picture_or_script))
+    }
+
+    fn held_while_one_object_is_matched(&self) -> Option<u64> {
+        let matching = &self.limits.matching;
+        [
+            self.limits.largest_matching_state,
             matching
                 .whole_object_bytes
                 .map(|bytes| bytes.max(LEAST_WHOLE_OBJECT_HOLDING_BYTES)),
             matching
                 .waiting_candidates
                 .and_then(|count| count.checked_mul(BYTES_FOR_A_WAITING_CANDIDATE)),
-            self.held_by_the_levels(),
-            Some(widened(PDF_STREAM_DECODING_HELD_BYTES)),
+            matching
+                .held_type_finds
+                .zip(self.finds_acted_on_in_an_object())
+                .and_then(|(past_the_count, acted_on)| {
+                    past_the_count
+                        .checked_add(acted_on)?
+                        .checked_mul(TYPE_FIND_HELD_WHILE_MATCHING_BYTES)
+                }),
             matching
                 .second_pass_programs
                 .map(largest_armed_search_bytes),
@@ -59,32 +100,24 @@ impl ScanSettings<'_> {
                 .backtracking
                 .stack_entries
                 .checked_mul(BACKTRACKING_STACK_ENTRY_BYTES),
-            Some(limits.largest_decoder_history),
-            limits.most_regenerated_reading_memory,
-            limits.most_signature_trust_memory,
-            limits.largest_program_state,
-            limits
-                .largest_picture
-                .zip(limits.most_held_for_a_script)
-                .map(|(picture, script)| picture.max(script)),
-            Some(limits.extra_content.most_bytes_held),
         ]
         .into_iter()
         .try_fold(0u64, |sum, term| sum.checked_add(term?))
     }
 
+    fn finds_acted_on_in_an_object(&self) -> Option<u64> {
+        self.limits
+            .most_files?
+            .checked_add(self.limits.extra_content.most_files)
+    }
+
     fn held_by_the_levels(&self) -> Option<u64> {
-        let limits = &self.limits;
-        let levels = u64::from(limits.deepest_level.level()).checked_add(1)?;
-        let type_finds = limits
-            .matching
-            .held_type_finds?
-            .checked_add(limits.most_files?)?
-            .checked_add(limits.extra_content.most_files)?;
-        let one_level = type_finds
-            .checked_mul(TYPE_FIND_HELD_BYTES)?
-            .checked_add(LEVEL_BOOKKEEPING_BYTES)?;
-        one_level.checked_mul(levels)
+        let levels = u64::from(self.limits.deepest_level.level()).checked_add(1)?;
+        self.finds_acted_on_in_an_object()?
+            .checked_mul(FIND_ACTED_ON_BYTES)?
+            .checked_add(ONE_FIND_OF_EACH_KIND_BYTES)?
+            .checked_add(LEVEL_BOOKKEEPING_BYTES)?
+            .checked_mul(levels)
     }
 
     fn byte_store_working_bytes(&self) -> u64 {
@@ -118,6 +151,11 @@ impl ScanSettings<'_> {
     }
 }
 
-fn widened(bytes: usize) -> u64 {
-    u64::try_from(bytes).unwrap_or(u64::MAX)
+#[expect(
+    clippy::as_conversions,
+    reason = "a usize is never wider than a u64, as the assertion proves"
+)]
+pub const fn widened(bytes: usize) -> u64 {
+    const { assert!(usize::BITS <= u64::BITS) };
+    bytes as u64
 }
