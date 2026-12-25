@@ -6,79 +6,29 @@
     clippy::panic
 )]
 
-#[path = "builders/arj_archive.rs"]
+#[path = "samples/mod.rs"]
 #[allow(dead_code)]
-mod arj_archive;
-#[path = "builders/autoit_script.rs"]
-#[allow(dead_code)]
-mod autoit_script;
+mod samples;
 
-mod distribution;
-#[path = "builders/lha_archive.rs"]
-#[allow(dead_code)]
-mod lha_archive;
-#[path = "builders/rar14_archive.rs"]
-#[allow(dead_code)]
-mod rar14_archive;
-#[path = "builders/rar15_compression.rs"]
-#[allow(dead_code)]
-mod rar15_compression;
-#[path = "builders/rar20_compression.rs"]
-#[allow(dead_code)]
-mod rar20_compression;
-#[path = "builders/rar3_compression.rs"]
-mod rar3_compression;
-#[path = "builders/rar3_ppmd_encoding.rs"]
-mod rar3_ppmd_encoding;
-#[path = "builders/rar5_compression.rs"]
-mod rar5_compression;
-#[path = "builders/rar_archive.rs"]
-#[allow(dead_code)]
-mod rar_archive;
-#[path = "builders/rar_of_each_version.rs"]
-#[allow(dead_code)]
-mod rar_of_each_version;
-
-use std::io::Write;
-use std::ops::Range;
 use std::path::{Path, PathBuf};
 
-use acceptance::apple_disk_image::{
-    DiskImage, Holding, Partition, SECTOR, TRAILER_BYTES, adc_run, apple_disk_image,
-};
-use acceptance::bzip2_files::bzip2_file;
-use acceptance::hangul_document::{
-    BYTES_BEFORE_THE_CIPHERED, COMPRESSED, document_information, header, raw_deflate,
-};
-use acceptance::hangul3_document::{
-    HEADERS_END_AT, Hangul3Document, OLE2_BLOCK, SIGNATURE as HANGUL_3_SIGNATURE, block, body,
-    drawing, paragraph, picture,
-};
-use acceptance::ole2_document::{Node, ole2_document};
-use acceptance::seven_zip_archive::{
-    Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
-};
-use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
-use acceptance::tnef_file::{
-    BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, SIGNATURE, TEXT_VALUE, attachment_properties, data,
-    message_properties, message_text, packed_rich_text, property, property_list,
-    rich_text_property, title, tnef_file, version,
-};
-use acceptance::xz_files::{Check, compressed_xz_file};
-use acceptance::zip_archive::{Member as ZipMember, zip_archive};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
-use autoit_script::{
-    BEFORE_THE_SCRIPT, EQUALS, Member, PLAIN_SCRIPT, TOKENISED_SCRIPT, Version, autoit_archive,
-    quoted, script, variable,
-};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
-use distribution::distributed;
-use lha_archive::Entry as LhaEntry;
-use rar_archive::Format;
-use rar_of_each_version::PackedBy;
-use rar14_archive::{Archive14, Entry14};
+use samples::apple_disk_image::planted_disk_image;
+use samples::arj::planted_arj_archive;
+use samples::autoit::{Version, planted_autoit_script};
+use samples::hangul::planted_hangul_document;
+use samples::hangul3_documents::planted_hangul_3_document;
+use samples::lha::{planted_lha_archives, planted_lha_archives_behind_an_end_mark};
+use samples::ole2::planted_ole2_document;
+use samples::rar::{PackedBy, planted_rar_archive, planted_rar14_archive};
+use samples::seven_zip::planted_7z_archive;
+use samples::szdd::{NO_LETTER, planted_szdd_file};
+use samples::tnef::planted_tnef_file;
+use samples::zip::planted_zip_archive;
+use samples::{Marks, Planted};
 
-const MARKERS: [&[u8]; 5] = [
+const MARKERS: Marks = [
     b"FIRSTMARK",
     b"SECONDMARK",
     b"THIRDMARK",
@@ -99,747 +49,6 @@ const FILE_TYPES: &str = "\
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
-const SZDD_MARK_BYTES: usize = 8;
-const BYTES_OF_EIGHT_LITERALS: usize = 9;
-const ONE_FLAG_BYTE_IN: usize = 8;
-const AUTOIT_MARK_BYTES: usize = 24;
-const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
-const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
-const DMG_MAGIC_BYTES: usize = 4;
-const OLE2_MAGIC_BYTES: usize = 8;
-const ZIP_MAGIC_BYTES: usize = 4;
-const LARGE_STREAM_BYTES: usize = 5_000;
-const LHA_MARK: Range<usize> = 2..7;
-const KEY_SEED: u32 = 0x1234_567d;
-const ARJ_MARK_BYTES: usize = 2;
-
-struct Planted {
-    name: String,
-    markers: usize,
-    file: Vec<u8>,
-    structure: Vec<Range<usize>>,
-    fields_at_every_value: Vec<Range<usize>>,
-    where_bytes_come_and_go: Vec<Range<usize>>,
-    resealed: fn(&mut [u8]),
-}
-
-fn text_starting_with(marker: &[u8], length: usize) -> Vec<u8> {
-    let mut text = marker.to_vec();
-    let mut line = 0u32;
-    while text.len() < length {
-        text.extend_from_slice(format!(" line {line} of a part").as_bytes());
-        line += 1;
-    }
-    text.truncate(length);
-    text
-}
-
-fn numbers_after(marker: &[u8], length: usize) -> Vec<u8> {
-    let mut number = 1u32;
-    let mut numbers = marker.to_vec();
-    while numbers.len() < length {
-        number = number.wrapping_mul(0x9e37_79b1).rotate_left(7);
-        numbers.extend_from_slice(format!("{number} ").as_bytes());
-    }
-    numbers
-}
-
-fn compressed_stream(text: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::ZlibEncoder::new(
-        u32::try_from(text.len()).unwrap().to_le_bytes().to_vec(),
-        flate2::Compression::default(),
-    );
-    encoder.write_all(text).unwrap();
-    encoder.finish().unwrap()
-}
-
-fn planted_ole2_document() -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let file = ole2_document(&[
-        Node::stream("One", &text_starting_with(first, 200)),
-        Node::storage(
-            "Inner",
-            vec![
-                Node::stream("Two", &text_starting_with(second, LARGE_STREAM_BYTES)),
-                Node::stream("Three", &text_starting_with(third, 700)),
-            ],
-        ),
-        Node::stream("Four", &text_starting_with(fourth, LARGE_STREAM_BYTES)),
-        Node::stream(
-            "Compressed",
-            &compressed_stream(&text_starting_with(fifth, LARGE_STREAM_BYTES)),
-        ),
-    ]);
-    let first_stream_at = file
-        .windows(first.len())
-        .position(|window| window == first)
-        .unwrap();
-    Planted {
-        name: "ole2".to_owned(),
-        markers: MARKERS.len(),
-        file,
-        structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn planted_7z_archive() -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let written = seven_zip_archive(&SevenZipArchive::new(
-        &[
-            Folder::of(Method::Lzma2),
-            Folder::of(Method::Copy),
-            Folder::of(Method::Lzma),
-        ],
-        vec![
-            Entry::file("one", &text_starting_with(first, 200), 0),
-            Entry::file("two", &text_starting_with(second, 900), 0),
-            Entry::file("three", &text_starting_with(third, 70), 1),
-            Entry::file("four", &text_starting_with(fourth, 300), 1),
-            Entry::file("five", &text_starting_with(fifth, 400), 2),
-        ],
-    ))
-    .unwrap();
-    Planted {
-        name: "7z".to_owned(),
-        markers: MARKERS.len(),
-        structure: vec![
-            SEVEN_ZIP_MAGIC_BYTES..SEVEN_ZIP_START_HEADER_BYTES,
-            written.header,
-        ],
-        file: written.bytes,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: a_7z_archives_header_resealed,
-    }
-}
-
-fn a_7z_archives_header_resealed(file: &mut [u8]) {
-    let field = |file: &[u8], at: usize| {
-        usize::try_from(u64::from_le_bytes(file[at..at + 8].try_into().unwrap())).ok()
-    };
-    let header = field(file, 12)
-        .and_then(|offset| offset.checked_add(SEVEN_ZIP_START_HEADER_BYTES))
-        .zip(field(file, 20))
-        .and_then(|(start, length)| Some(start..start.checked_add(length)?));
-    if let Some(header) = header.and_then(|header| file.get(header)) {
-        let check = crc32(header).to_le_bytes();
-        file[28..32].copy_from_slice(&check);
-    }
-    let check = crc32(&file[12..32]).to_le_bytes();
-    file[8..12].copy_from_slice(&check);
-}
-
-fn planted_autoit_script(version: Version) -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let packed =
-        |kind, marker, length| Member::packed(version, kind, &text_starting_with(marker, length));
-    let script = match version {
-        Version::Ea05 => packed(PLAIN_SCRIPT, third, 600),
-        Version::Ea06 => Member::packed(
-            version,
-            TOKENISED_SCRIPT,
-            &script(&[vec![
-                variable("LINE"),
-                EQUALS,
-                quoted(&String::from_utf8(text_starting_with(third, 300)).unwrap()),
-            ]]),
-        ),
-    };
-    let written = autoit_archive(
-        version,
-        &[
-            packed("FILE", first, 200),
-            Member::stored("FILE", &text_starting_with(second, 60)),
-            Member::stored(BEFORE_THE_SCRIPT, b"no command line"),
-            script,
-            Member::stored("FILE", &text_starting_with(fourth, 300)),
-            packed("FILE", fifth, 900),
-        ],
-    );
-    let headers = written
-        .members
-        .iter()
-        .zip(&written.data)
-        .map(|(member, data)| member.start..data.start);
-    let bytes_of_file = match version {
-        Version::Ea05 => 4,
-        Version::Ea06 => 8,
-    };
-    let fields = [0, 4]
-        .into_iter()
-        .flat_map(|index| {
-            let (starts_at, data_at) = (written.members[index].start, written.data[index].start);
-            let name_length_at = starts_at + 8 + bytes_of_file;
-            [
-                starts_at..starts_at + 8,
-                name_length_at..name_length_at + 4,
-                data_at - 29..data_at - 20,
-            ]
-        })
-        .collect();
-    Planted {
-        name: match version {
-            Version::Ea05 => "autoit-ea05".to_owned(),
-            Version::Ea06 => "autoit-ea06".to_owned(),
-        },
-        markers: MARKERS.len(),
-        structure: std::iter::once(AUTOIT_MARK_BYTES..written.members[0].start)
-            .chain(headers)
-            .chain(written.data.clone())
-            .collect(),
-        fields_at_every_value: fields,
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-        file: written.bytes,
-    }
-}
-
-fn planted_szdd_file(name: &'static str, letter: u8) -> Planted {
-    let contents = planted_ole2_document().file;
-    let file = szdd_file(
-        letter,
-        u32::try_from(contents.len()).unwrap(),
-        &szdd_file::data_of(&literals(&contents)),
-    );
-    let flags =
-        (szdd_file::HEADER_BYTES..file.len()).step_by(BYTES_OF_EIGHT_LITERALS * ONE_FLAG_BYTE_IN);
-    Planted {
-        name: name.to_owned(),
-        markers: MARKERS.len(),
-        structure: std::iter::once(SZDD_MARK_BYTES..szdd_file::HEADER_BYTES)
-            .chain(flags.map(|at| at..at + 1))
-            .collect(),
-        file,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn planted_lha_archives(level: u8, joined: &[usize]) -> Planted {
-    const COMMENT: u8 = 0x3f;
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let stored = LhaEntry::stored("one", &text_starting_with(second, 300)).at_level(level);
-    let entries = [
-        if level == 0 {
-            stored.with_bytes_beside_the_name(first)
-        } else {
-            stored.extended_by(COMMENT, first)
-        },
-        LhaEntry::compressed("two", "-lh5-", &text_starting_with(third, 900)).at_level(level),
-        LhaEntry::compressed("three", "-lh1-", &text_starting_with(fourth, 500)).at_level(level),
-        LhaEntry::compressed("four", "-lhx-", &text_starting_with(fifth, 700)).at_level(level),
-    ]
-    .map(LhaEntry::with_a_checked_header);
-    let mut file = Vec::new();
-    let mut structure = Vec::new();
-    let mut left = &entries[..];
-    for files in joined {
-        let (these, more) = left.split_at(*files);
-        for entry in these {
-            structure.push(file.len()..file.len() + entry.header_length());
-            file.extend_from_slice(&entry.bytes());
-        }
-        structure.push(file.len()..file.len() + 1);
-        file.push(0);
-        left = more;
-    }
-    assert!(left.is_empty());
-    let comment_at = file
-        .windows(first.len())
-        .position(|window| window == first)
-        .unwrap();
-    let behind_the_comment = comment_at + first.len()..structure[0].end;
-    structure[0] = LHA_MARK.end..comment_at;
-    structure.push(behind_the_comment);
-    let where_bytes_come_and_go = structure.clone();
-    structure.push(0..LHA_MARK.start);
-    let archives = joined.len();
-    Planted {
-        name: format!("lha-level-{level}-in-{archives}"),
-        markers: MARKERS.len(),
-        file,
-        structure,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go,
-        resealed: lha_headers_resealed,
-    }
-}
-
-fn planted_lha_archives_behind_an_end_mark() -> Vec<Planted> {
-    const ON_AN_AMIGA: u8 = b'A';
-    const ON_UNIX: u8 = b'U';
-    const COMMENT: u8 = 0x3f;
-    const FIRST_FILE: &str = "first";
-    let [marker, ..] = MARKERS;
-    let text = text_starting_with(marker, 300);
-    let file = |name: &str| LhaEntry::compressed(name, "-lh5-", &text);
-    let ends_in_zeros = [&text[..], &[0; 40]].concat();
-    let commented = "name\0and a comment";
-    let stating_two_bytes_less = {
-        let mut bytes = file("name").at_level(2).extended_by(COMMENT, b"").bytes();
-        bytes[0] -= 2;
-        bytes
-    };
-    let before = LhaEntry::stored(FIRST_FILE, &text_starting_with(b"nothing", 100)).bytes();
-    [
-        (
-            "an Amiga comment, level 0",
-            file(commented).made_on(ON_AN_AMIGA).bytes(),
-            &b"\0"[..],
-        ),
-        (
-            "an Amiga comment, level 1",
-            file(commented).made_on(ON_AN_AMIGA).at_level(1).bytes(),
-            b"\0",
-        ),
-        (
-            "data that ends in zeros",
-            LhaEntry::packed_as("name", "-lz4-", &ends_in_zeros, ends_in_zeros.clone())
-                .at_level(2)
-                .bytes(),
-            b"\0",
-        ),
-        (
-            "text behind its end",
-            file("name").at_level(3).bytes(),
-            b"\0a line of text\r\n",
-        ),
-        (
-            "no name",
-            file("")
-                .made_on(ON_UNIX)
-                .with_bytes_beside_the_name(&[7; 11])
-                .bytes(),
-            b"\0",
-        ),
-        ("a size of two bytes less", stating_two_bytes_less, b"\0"),
-    ]
-    .into_iter()
-    .map(|(name, second, behind)| {
-        let archive_at = before.len() + 1;
-        let mark = archive_at + LHA_MARK.start - 1..archive_at + LHA_MARK.end;
-        let file = [&before[..], b"\0", &second, behind].concat();
-        Planted {
-            name: format!("lha-behind-{name}"),
-            markers: 1,
-            file,
-            structure: vec![mark.clone()],
-            fields_at_every_value: Vec::new(),
-            where_bytes_come_and_go: vec![mark],
-            resealed: lha_headers_resealed,
-        }
-    })
-    .collect()
-}
-
-fn lha_headers_resealed(file: &mut [u8]) {
-    for at in 0..file.len().saturating_sub(40) {
-        if file[at + 2..at + 4] == *b"-l" && file[at + 6] == b'-' {
-            lha_archive::reseal(&mut file[at..]);
-        }
-    }
-}
-
-fn planted_disk_image() -> Planted {
-    const SECTORS: usize = 3;
-    let [first, second, third, fourth, fifth] =
-        MARKERS.map(|marker| text_starting_with(marker, SECTORS * SECTOR));
-    let holding = |name, holding, packed| {
-        Partition::named(name)
-            .followed_by(holding, SECTORS, packed)
-            .followed_by(Holding::Ignored, 1, Vec::new())
-            .terminated()
-    };
-    let written = apple_disk_image(&DiskImage::of(vec![
-        holding("stored", Holding::Stored, first),
-        holding("zlib", Holding::Zlib, zlib(&second)),
-        holding("adc", Holding::Adc, adc_run(&third)),
-        holding("bzip2", Holding::Bzip2, bzip2_file(&fourth)),
-        holding(
-            "lzma",
-            Holding::Lzma,
-            compressed_xz_file(&fifth, Check::Crc32).unwrap(),
-        ),
-    ]));
-    let end = written.bytes.len();
-    Planted {
-        name: "dmg".to_owned(),
-        markers: MARKERS.len(),
-        structure: vec![
-            written.property_list.clone(),
-            end - TRAILER_BYTES + DMG_MAGIC_BYTES..end,
-        ],
-        file: written.bytes,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn zlib(contents: &[u8]) -> Vec<u8> {
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(contents).unwrap();
-    encoder.finish().unwrap()
-}
-
-fn planted_tnef_file() -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let texts = [
-        text_starting_with(first, 200),
-        text_starting_with(second, 90),
-        text_starting_with(third, 61),
-        text_starting_with(fifth, 80),
-    ];
-    let [attached, body, value, inside] = &texts;
-    let embedded = tnef_file(&[version(), title(b"inner"), data(inside)]);
-    let object = [EMBEDDED_MESSAGE.as_slice(), &embedded].concat();
-    let file = tnef_file(&[
-        version(),
-        message_text(BODY, body),
-        message_properties(&property_list(&[
-            property(TEXT_VALUE, 0x1000, &[value]),
-            rich_text_property(&packed_rich_text(&text_starting_with(fourth, 300))),
-        ])),
-        title(b"a.txt"),
-        data(attached),
-        attachment_properties(&property_list(&[property(
-            OBJECT_VALUE,
-            0x3701,
-            &[&object],
-        )])),
-    ]);
-    let mut texts_at: Vec<Range<usize>> = texts
-        .iter()
-        .map(|text| {
-            let at = file
-                .windows(text.len())
-                .position(|window| window == text)
-                .unwrap();
-            at..at + text.len()
-        })
-        .collect();
-    texts_at.sort_by_key(|range| range.start);
-    let ends = texts_at.iter().map(|range| range.start).chain([file.len()]);
-    let starts = std::iter::once(SIGNATURE.len()).chain(texts_at.iter().map(|range| range.end));
-    Planted {
-        name: "tnef".to_owned(),
-        markers: MARKERS.len(),
-        structure: starts.zip(ends).map(|(start, end)| start..end).collect(),
-        file,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn position_of(wanted: &[u8], file: &[u8]) -> usize {
-    file.windows(wanted.len())
-        .position(|window| window == wanted)
-        .unwrap()
-}
-
-fn planted_hangul_document() -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let small = |marker: &[u8]| raw_deflate(&text_starting_with(marker, 400));
-    let large = |marker: &[u8]| raw_deflate(&numbers_after(marker, 3 * LARGE_STREAM_BYTES));
-    let information = raw_deflate(&document_information(&[0x1a]));
-    let view = distributed(&large(fourth), KEY_SEED);
-    let file = ole2_document(&[
-        Node::stream("FileHeader", &header(COMPRESSED)),
-        Node::stream("DocInfo", &information),
-        Node::storage(
-            "BodyText",
-            vec![
-                Node::stream("Section0", &large(first)),
-                Node::stream("Section1", &small(second)),
-            ],
-        ),
-        Node::storage(
-            "DocHistory",
-            vec![Node::stream("VersionLog0", &small(third))],
-        ),
-        Node::storage("ViewText", vec![Node::stream("Section0", &view)]),
-        Node::storage(
-            "BinData",
-            vec![Node::stream("BIN001A.txt", &text_starting_with(fifth, 300))],
-        ),
-    ]);
-    let section_at = position_of(&large(first), &file);
-    let view_at = position_of(&view, &file);
-    let small_streams_at = position_of(&header(COMPRESSED), &file);
-    let small_streams_end = position_of(&small(second), &file);
-    assert!(small_streams_at < small_streams_end);
-    Planted {
-        name: "hangul".to_owned(),
-        structure: vec![
-            OLE2_MAGIC_BYTES..section_at.min(small_streams_at),
-            small_streams_at..small_streams_end,
-            view_at..view_at + BYTES_BEFORE_THE_CIPHERED,
-        ],
-        file,
-        markers: MARKERS.len(),
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn planted_hangul_3_document() -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let starting_with = |marker: &[u8]| text_starting_with(marker, 300);
-    let ole2 = ole2_document(&[Node::stream("Contents", &starting_with(second))]);
-    let document = Hangul3Document {
-        first_block: starting_with(fourth),
-        behind_the_body: starting_with(fifth),
-        ..Hangul3Document::compressed(body(
-            &[
-                paragraph(drawing(&starting_with(first))),
-                paragraph(b"m o r e "),
-            ],
-            &[picture(&starting_with(third)), block(OLE2_BLOCK, &ole2)],
-        ))
-    };
-    Planted {
-        name: "hangul-3".to_owned(),
-        file: document.file(),
-        structure: std::iter::once(HANGUL_3_SIGNATURE.len()..HEADERS_END_AT).collect(),
-        markers: MARKERS.len(),
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn planted_arj_archive() -> Planted {
-    let [first, second, third, fourth, fifth] = MARKERS;
-    let main_header = arj_archive::main_header(first);
-    let mut structure: Vec<Range<usize>> =
-        std::iter::once(ARJ_MARK_BYTES..main_header.len()).collect();
-    let mut file = main_header;
-    for entry in [
-        arj_archive::Entry::stored("two", &text_starting_with(second, 300)),
-        arj_archive::Entry::compressed("three", 1, &text_starting_with(third, 900)),
-        arj_archive::Entry::compressed("four", 4, &text_starting_with(fourth, 500))
-            .extended_by(b"an extended header"),
-        arj_archive::Entry::compressed("five", 3, &text_starting_with(fifth, 200)),
-    ] {
-        structure.push(file.len()..file.len() + entry.header_length());
-        file.extend_from_slice(&entry.bytes());
-    }
-    structure.push(file.len()..file.len() + arj_archive::END_MARK.len());
-    file.extend_from_slice(&arj_archive::END_MARK);
-    Planted {
-        name: "arj".to_owned(),
-        markers: MARKERS.len(),
-        file,
-        structure,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-const RAR4_MARKER_BYTES: usize = 7;
-const RAR5_MARKER_BYTES: usize = 8;
-const RAR_SIGNATURE_BYTES: usize = 4;
-
-fn texts_starting_with_each_marker() -> Vec<Vec<u8>> {
-    MARKERS
-        .iter()
-        .zip([200, 900, 70, 300, 400])
-        .map(|(marker, length)| text_starting_with(marker, length))
-        .collect()
-}
-
-fn planted_rar_archive(packed_by: PackedBy) -> Planted {
-    let texts = texts_starting_with_each_marker();
-    let texts: Vec<&[u8]> = texts.iter().map(Vec::as_slice).collect();
-    let archive = packed_by.archive(&texts);
-    let file = archive.bytes();
-    let (first_block, resealed): (usize, fn(&mut [u8])) = match packed_by.format() {
-        Format::Rar4 => (RAR4_MARKER_BYTES, rar4_headers_resealed),
-        Format::Rar5 => (RAR5_MARKER_BYTES, rar5_headers_resealed),
-    };
-    let block_of = match packed_by.format() {
-        Format::Rar4 => rar4_block,
-        Format::Rar5 => rar5_block,
-    };
-    let mut structure = std::iter::once(RAR_SIGNATURE_BYTES..first_block).collect::<Vec<_>>();
-    let mut at = first_block;
-    while let Some((header, next)) = block_of(&file, at) {
-        structure.push(header);
-        at = next;
-    }
-    assert_eq!(at, file.len());
-    Planted {
-        name: format!("{packed_by:?}"),
-        markers: MARKERS.len(),
-        file,
-        structure,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed,
-    }
-}
-
-fn planted_rar14_archive() -> Planted {
-    const PREFIX: &[u8] = b"Rar!\0\0\0";
-    const MAIN_HEADER: usize = 7;
-    const FILE_HEADER: usize = 21;
-    const NAME: &str = "one";
-    let mut structure =
-        std::iter::once(PREFIX.len()..PREFIX.len() + MAIN_HEADER).collect::<Vec<_>>();
-    let mut at = PREFIX.len() + MAIN_HEADER;
-    let mut entries = Vec::new();
-    for (number, contents) in texts_starting_with_each_marker().iter().enumerate() {
-        let packed = if number % 2 == 0 {
-            contents.clone()
-        } else {
-            rar15_compression::Writer::new().entry(&rar15_compression::literals(contents))
-        };
-        let header = at..at + FILE_HEADER + NAME.len();
-        at = header.end + packed.len();
-        structure.push(header);
-        let entry = Entry14::stored(NAME, contents);
-        entries.push(if number % 2 == 0 {
-            entry
-        } else {
-            entry.packed_as(packed)
-        });
-    }
-    let file = Archive14::new(&entries).behind(PREFIX).bytes();
-    assert_eq!(at, file.len());
-    Planted {
-        name: "rar14".to_owned(),
-        markers: MARKERS.len(),
-        file,
-        structure,
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        resealed: |_| {},
-    }
-}
-
-fn rar4_block(file: &[u8], at: usize) -> Option<(Range<usize>, usize)> {
-    const DATA_FOLLOWS: u16 = 0x8000;
-    let base = file.get(at..at + 7)?;
-    let size = usize::from(u16::from_le_bytes([base[5], base[6]]));
-    if size < base.len() {
-        return None;
-    }
-    let data = if u16::from_le_bytes([base[3], base[4]]) & DATA_FOLLOWS == 0 {
-        0
-    } else {
-        let field = file.get(at + 7..at + 11)?;
-        usize::try_from(u32::from_le_bytes(field.try_into().unwrap())).unwrap()
-    };
-    let header = at..at + size;
-    file.get(header.clone())?;
-    let next = header.end + data;
-    Some((header, next))
-}
-
-fn vint(file: &[u8], at: &mut usize) -> Option<usize> {
-    let mut value = 0usize;
-    for shift in (0..56).step_by(7) {
-        let byte = *file.get(*at)?;
-        *at += 1;
-        value |= usize::from(byte & 0x7f) << shift;
-        if byte & 0x80 == 0 {
-            return Some(value);
-        }
-    }
-    None
-}
-
-fn rar5_block(file: &[u8], start: usize) -> Option<(Range<usize>, usize)> {
-    const HAS_EXTRA: usize = 1;
-    const HAS_DATA: usize = 2;
-    let mut at = start + 4;
-    let size = vint(file, &mut at)?;
-    let end = at + size;
-    let _kind = vint(file, &mut at)?;
-    let flags = vint(file, &mut at)?;
-    if flags & HAS_EXTRA != 0 {
-        vint(file, &mut at)?;
-    }
-    let data = if flags & HAS_DATA == 0 {
-        0
-    } else {
-        vint(file, &mut at)?
-    };
-    file.get(start..end)?;
-    Some((start..end, end + data))
-}
-
-fn rar4_headers_resealed(file: &mut [u8]) {
-    let mut at = RAR4_MARKER_BYTES;
-    while let Some((header, next)) = rar4_block(file, at) {
-        let check = crc32(&file[header.start + 2..header.end]).to_le_bytes();
-        file[header.start..header.start + 2].copy_from_slice(&check[..2]);
-        at = next;
-    }
-}
-
-fn rar5_headers_resealed(file: &mut [u8]) {
-    let mut at = RAR5_MARKER_BYTES;
-    while let Some((header, next)) = rar5_block(file, at) {
-        let check = crc32(&file[header.start + 4..header.end]).to_le_bytes();
-        file[header.start..header.start + 4].copy_from_slice(&check);
-        at = next;
-    }
-}
-
-fn planted_zip_archive(inside: &[u8]) -> Planted {
-    let members: Vec<ZipMember> = MARKERS
-        .iter()
-        .zip([200, 900, 70, 5_000, 400])
-        .enumerate()
-        .map(|(number, (marker, length))| {
-            let text = text_starting_with(marker, length);
-            let name = format!("{number}.txt");
-            if number == 1 {
-                ZipMember::stored(&name, &text)
-            } else {
-                ZipMember::deflated(&name, &text)
-            }
-        })
-        .collect();
-    let archive = zip_archive(&members);
-    let start = inside.len();
-    let starts_with = |mark: &'static [u8], length: usize| {
-        archive
-            .windows(mark.len())
-            .enumerate()
-            .filter(move |(_, window)| *window == mark)
-            .map(move |(at, _)| start + at..start + at + length)
-    };
-    let mut structure: Vec<Range<usize>> = starts_with(b"PK\x03\x04", 35)
-        .chain(starts_with(b"PK\x01\x02", 51))
-        .chain(starts_with(b"PK\x05\x06", 22))
-        .collect();
-    if inside.is_empty() {
-        structure[0].start = ZIP_MAGIC_BYTES;
-    }
-    Planted {
-        name: if inside.is_empty() {
-            "zip".to_owned()
-        } else {
-            "zip-in-a-file".to_owned()
-        },
-        markers: MARKERS.len(),
-        resealed: |_| {},
-        fields_at_every_value: Vec::new(),
-        where_bytes_come_and_go: Vec::new(),
-        structure,
-        file: [inside, &archive, inside].concat(),
-    }
-}
-
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -962,27 +171,27 @@ fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
 #[test]
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let mut every = vec![
-        planted_ole2_document(),
-        planted_7z_archive(),
-        planted_arj_archive(),
-        planted_tnef_file(),
-        planted_szdd_file("szdd", NO_LETTER),
-        planted_szdd_file("szdd-keeping-a-letter", b'l'),
-        planted_autoit_script(Version::Ea05),
-        planted_autoit_script(Version::Ea06),
+        planted_ole2_document(&MARKERS),
+        planted_7z_archive(&MARKERS),
+        planted_arj_archive(&MARKERS),
+        planted_tnef_file(&MARKERS),
+        planted_szdd_file(&MARKERS, "szdd", NO_LETTER),
+        planted_szdd_file(&MARKERS, "szdd-keeping-a-letter", b'l'),
+        planted_autoit_script(&MARKERS, Version::Ea05),
+        planted_autoit_script(&MARKERS, Version::Ea06),
     ];
     for level in [0, 1, 2, 3] {
-        every.push(planted_lha_archives(level, &[4]));
-        every.push(planted_lha_archives(level, &[1, 3]));
+        every.push(planted_lha_archives(&MARKERS, level, &[4]));
+        every.push(planted_lha_archives(&MARKERS, level, &[1, 3]));
     }
-    every.extend(planted_lha_archives_behind_an_end_mark());
+    every.extend(planted_lha_archives_behind_an_end_mark(&MARKERS));
     never_lose_a_part_silently("containers", &every);
 }
 
 #[test]
 fn a_rar_archive_damaged_in_one_byte_never_loses_a_part_silently() {
-    let mut every = vec![planted_rar14_archive()];
-    every.extend(PackedBy::ALL.map(planted_rar_archive));
+    let mut every = vec![planted_rar14_archive(&MARKERS)];
+    every.extend(PackedBy::ALL.map(|packed_by| planted_rar_archive(&MARKERS, packed_by)));
     never_lose_a_part_silently("rar", &every);
 }
 
@@ -991,23 +200,26 @@ fn a_zip_archive_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently(
         "zip",
         &[
-            planted_zip_archive(b""),
-            planted_zip_archive(b"\x01\x02 bytes of a file that holds an archive \xff\x00"),
+            planted_zip_archive(&MARKERS, b""),
+            planted_zip_archive(
+                &MARKERS,
+                b"\x01\x02 bytes of a file that holds an archive \xff\x00",
+            ),
         ],
     );
 }
 
 #[test]
 fn a_disk_image_damaged_in_one_byte_never_loses_a_part_silently() {
-    never_lose_a_part_silently("disk-images", &[planted_disk_image()]);
+    never_lose_a_part_silently("disk-images", &[planted_disk_image(&MARKERS)]);
 }
 
 #[test]
 fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
-    never_lose_a_part_silently("hangul", &[planted_hangul_document()]);
+    never_lose_a_part_silently("hangul", &[planted_hangul_document(&MARKERS)]);
 }
 
 #[test]
 fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
-    never_lose_a_part_silently("hangul-3", &[planted_hangul_3_document()]);
+    never_lose_a_part_silently("hangul-3", &[planted_hangul_3_document(&MARKERS)]);
 }
