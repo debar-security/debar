@@ -1,0 +1,76 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+#[path = "builders/default_password_document.rs"]
+#[allow(dead_code, reason = "the cost needs only some of the documents")]
+mod default_password_document;
+mod instructions_a_unit;
+
+use default_password_document::{
+    Information, KEY_OF_ANOTHER_PASSWORD, default_password_document, document, package,
+    protected_document,
+};
+use instructions_a_unit::{Shape, assert_a_unit_costs_what_it_stands_for};
+
+const FILE_TYPES: &str = "0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n";
+const LEAST_SHARE: f64 = 0.5;
+const LEAST_SHARE_OF_BYTES_READ_OFTEN: f64 = 1.0 / 5.0;
+
+fn text(length: usize) -> Vec<u8> {
+    (0u32..)
+        .flat_map(|line| format!("line {line} of a package\n").into_bytes())
+        .take(length)
+        .collect()
+}
+
+fn padded(salt_size: u32) -> Vec<u8> {
+    let salted = Information {
+        salt_size,
+        ..Information::default()
+    };
+    protected_document(&salted, &package(&text(5000)), &[])
+}
+
+#[test]
+fn a_unit_costs_what_it_stands_for_on_a_document_the_default_password_opens() {
+    let not_tried = Information {
+        reserved: 1,
+        ..Information::default()
+    };
+    let information = not_tried.bytes();
+    let small = text(5000);
+    let large = text(4_000_000);
+    let stored = |contents: &[u8]| document(&[("Information", &information), ("Text", contents)]);
+    let another = Information {
+        key: KEY_OF_ANOTHER_PASSWORD,
+        ..Information::default()
+    };
+    assert_a_unit_costs_what_it_stands_for(
+        "default-password-cost",
+        FILE_TYPES,
+        &[
+            Shape {
+                named: "the rounds of the password",
+                document: protected_document(&another, &small, &[]),
+                the_same_objects_stored: stored(&small),
+                least_share_of_what_a_unit_stands_for: LEAST_SHARE,
+            },
+            Shape {
+                named: "a long salt",
+                document: padded(16_000_000),
+                the_same_objects_stored: padded(16),
+                least_share_of_what_a_unit_stands_for: LEAST_SHARE,
+            },
+            Shape {
+                named: "a large package",
+                document: default_password_document(&package(&large), &[]),
+                the_same_objects_stored: stored(&large),
+                least_share_of_what_a_unit_stands_for: LEAST_SHARE_OF_BYTES_READ_OFTEN,
+            },
+        ],
+    );
+}

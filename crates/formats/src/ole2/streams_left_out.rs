@@ -10,6 +10,9 @@ use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::ole2::codepages::Decoding;
+use crate::ole2::deciphered_stream::{
+    DecipheredStream, StatedLength, StreamsDeciphered, is_large, is_the_encrypted_package,
+};
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
@@ -56,6 +59,7 @@ pub struct ReadByTheReference {
     pub streams: StreamsHandedOver,
     pub storages: Option<StoragesHandedOver>,
     pub raw_streams: Option<RawStreamsInflated>,
+    pub deciphered: Option<StreamsDeciphered>,
     pub a_project_leaves_a_stream_out: bool,
     pub a_projects_ascii_reads_otherwise: bool,
 }
@@ -67,6 +71,7 @@ impl ReadByTheReference {
             streams,
             storages: None,
             raw_streams: None,
+            deciphered: None,
             a_project_leaves_a_stream_out: false,
             a_projects_ascii_reads_otherwise: false,
         }
@@ -191,6 +196,14 @@ struct Given {
     storages: bool,
     as_stored: bool,
     inflated: bool,
+    package: Package,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Package {
+    #[default]
+    NotDeciphered,
+    Deciphered,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -198,6 +211,7 @@ struct LeftToHandOver {
     as_stored: bool,
     inflated: Option<NotWhole>,
     decoded: bool,
+    deciphered: bool,
 }
 
 impl Drop for StreamsLeftOut<'_> {
@@ -234,9 +248,15 @@ impl<'o> StreamsLeftOut<'o> {
             return Ok(Err(NotLookedFor::WithoutMemory));
         };
         let mut reached = Visited::new(&charge);
-        if let Err(why) =
-            every_stream_reached_marked(&as_the_reference_does, most_storage_levels, &mut reached)?
-        {
+        if let Err(why) = every_stream_reached_marked(
+            &as_the_reference_does,
+            by_the_reference
+                .deciphered
+                .as_ref()
+                .and_then(StreamsDeciphered::where_the_walk_ended),
+            most_storage_levels,
+            &mut reached,
+        )? {
             return Ok(Err(why));
         }
         let (sectors, read_otherwise_by_the_reference) = if reads_alike {
@@ -521,7 +541,10 @@ impl<'o> StreamsLeftOut<'o> {
         let reached = !self.reached.first_visit(entry.index.0);
         let named_alike = entry.name.as_deref() == name;
         let inflated_as_raw = self.the_reference_inflates_as_raw(entry);
+        let is_deciphered = self.the_reference_deciphers(entry.chain);
+        self.note_a_package_too_small_to_decipher(entry.chain, name);
         let the_reference_inflated_it = inflated_as_raw
+            && !is_deciphered
             && self.raw_stream_inflated(entry.chain) != Some(InflatedUpTo::ByteTheReferenceStopsAt)
             && reached
             && self.read_otherwise_by_the_reference.is_none();
@@ -548,7 +571,7 @@ impl<'o> StreamsLeftOut<'o> {
         {
             let is_compressed = carries_the_compressed_stream_mark(&beginning)?;
             if self
-                .left_to_hand_over(entry, reached, named_alike, is_compressed)
+                .left_to_hand_over(entry, name, reached, named_alike, is_compressed)
                 .is_nothing()
             {
                 self.note_who_read(entry, true);
@@ -594,7 +617,37 @@ impl<'o> StreamsLeftOut<'o> {
         }
         let left = self.still_left(entry, name, handed_over, read_alike, named_alike);
         self.note_what_is_handed_over(entry.chain, name, handed_over, left);
+        if left.deciphered {
+            return self.package_handed_over(stream, read.is_read_whole, context, pending);
+        }
         self.handed_over(entry.chain, stream, name, left, context, pending)
+    }
+
+    fn note_a_package_too_small_to_decipher(&mut self, chain: StreamChain, name: Option<&str>) {
+        if is_the_encrypted_package(name)
+            && self.by_the_reference.deciphered.is_some()
+            && !self.the_reference_deciphers(chain)
+        {
+            self.findings.package.note(false);
+        }
+    }
+
+    fn package_handed_over(
+        &mut self,
+        stream: ChainedStream<'o>,
+        is_read_whole: bool,
+        context: &ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<(), ModuleError> {
+        if let Some(deciphered) = &self.by_the_reference.deciphered {
+            let cipher = deciphered.cipher();
+            let package = DecipheredStream::whole_package(stream, cipher, context.work())?;
+            let fits = package.stated_length() != StatedLength::PastTheEnd;
+            self.findings.package.note(is_read_whole && fits);
+            let package = PartBytes::Regenerable(Box::new(package));
+            pending.push_back(child_owed(package, context));
+        }
+        Ok(())
     }
 
     fn still_left(
@@ -605,8 +658,13 @@ impl<'o> StreamsLeftOut<'o> {
         read_alike: bool,
         named_alike: bool,
     ) -> LeftToHandOver {
-        let left =
-            self.left_to_hand_over(entry, read_alike, named_alike, handed_over.is_compressed);
+        let left = self.left_to_hand_over(
+            entry,
+            name,
+            read_alike,
+            named_alike,
+            handed_over.is_compressed,
+        );
         let may_be_an_item_kept_as_it_is = [name, entry.name.as_deref()]
             .into_iter()
             .flatten()
@@ -616,6 +674,7 @@ impl<'o> StreamsLeftOut<'o> {
                 && !handed_over.given.as_stored
                 && (!handed_over.inflates_to_its_last_byte || may_be_an_item_kept_as_it_is),
             inflated: left.inflated.filter(|_| !handed_over.given.inflated),
+            deciphered: left.deciphered && handed_over.given.package == Package::NotDeciphered,
             decoded: left.decoded
                 && name.is_some_and(|name| {
                     (name == PACKAGE_STREAM || Findings::are_read_from_a_stream_named(name))
@@ -635,6 +694,11 @@ impl<'o> StreamsLeftOut<'o> {
             given: Given {
                 as_stored: before.given.as_stored || now.as_stored,
                 inflated: before.given.inflated || now.inflated.is_some(),
+                package: if now.deciphered {
+                    Package::Deciphered
+                } else {
+                    before.given.package
+                },
                 ..before.given
             },
             ..before
@@ -700,13 +764,31 @@ impl<'o> StreamsLeftOut<'o> {
                 .is_some_and(|header| header.the_reference_inflates(entry.name.as_deref()))
     }
 
+    fn the_reference_deciphers(&self, chain: StreamChain) -> bool {
+        self.by_the_reference.deciphered.is_some() && is_large(chain, self.sectors.geometry())
+    }
+
     fn left_to_hand_over(
         &self,
         entry: &DirectoryEntry,
+        name: Option<&str>,
         read_alike: bool,
         named_alike: bool,
         is_compressed: bool,
     ) -> LeftToHandOver {
+        let decoded = !(read_alike && named_alike);
+        if self.the_reference_deciphers(entry.chain)
+            && let Some(deciphered) = &self.by_the_reference.deciphered
+        {
+            let is_the_package = is_the_encrypted_package(name);
+            return LeftToHandOver {
+                as_stored: !is_the_package,
+                inflated: (is_compressed && !is_the_package).then_some(NotWhole::Damaged),
+                decoded,
+                deciphered: is_the_package
+                    && !(read_alike && named_alike && deciphered.gave_the_whole_of(entry.chain)),
+            };
+        }
         let read_as_raw = self.the_reference_inflates_as_raw(entry);
         let to_the_reference = is_compressed && self.by_the_reference.findings.hangul.is_none();
         let (as_stored, inflated) = match self.by_the_reference.streams {
@@ -725,7 +807,8 @@ impl<'o> StreamsLeftOut<'o> {
             } else {
                 NotWhole::Damaged
             }),
-            decoded: !(read_alike && named_alike),
+            decoded,
+            deciphered: false,
         }
     }
 
@@ -797,7 +880,7 @@ impl<'o> StreamsLeftOut<'o> {
 
 impl LeftToHandOver {
     const fn is_nothing(self) -> bool {
-        !(self.as_stored || self.inflated.is_some() || self.decoded)
+        !(self.as_stored || self.inflated.is_some() || self.decoded || self.deciphered)
     }
 }
 
@@ -810,6 +893,7 @@ fn bytes_that_may_be_read_again(sectors: &Sectors<'_>, memory: &BoundedMemory) -
 
 fn every_stream_reached_marked(
     sectors: &Sectors<'_>,
+    up_to: Option<EntryIndex>,
     most_storage_levels: u32,
     reached: &mut Visited,
 ) -> Result<Result<(), NotLookedFor>, InputError> {
@@ -819,6 +903,7 @@ fn every_stream_reached_marked(
     let mut streams = 0u64;
     while let Some(visit) = walk.next(sectors, streams, most_storage_levels)? {
         match visit {
+            Visit::Stream { entry, .. } if Some(entry.index) == up_to => break,
             Visit::Stream { entry, .. } => {
                 streams = streams.saturating_add(1);
                 reached.first_visit(place_in_the_directory(sectors.geometry(), entry.index));

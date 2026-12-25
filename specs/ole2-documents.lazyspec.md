@@ -142,13 +142,31 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - Where the reference scanner scans only what such a stream inflates to, native mode scans it as it is stored as well, as extra content, so bytes after its compressed data are scanned. The raw deflate streams of an HWP 5 document are not marked so, and only what follows their compressed data is scanned as it is stored (`specs/hangul-documents.lazyspec.md`, "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode").
 - A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
 
+## An Office Document Protected With The Default Password Is Scanned Decrypted
+
+- A document whose encryption information, four sector sizes from its start, states AES with 128-bit keys and SHA-1, and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`), has every stream of at least the header's mini-stream size decrypted: the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. Each is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
+- Its shorter streams are scanned as they are stored.
+- A document whose encrypted package was decrypted whole names nothing for it.
+- A document read for its macros or its workbook listing is not decrypted.
+
+## Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted
+
+- In a document the default password opens, native mode scans every stream but the encrypted package as it is stored as well, as extra content (`extra-content`), and what a compressed one inflates to.
+- Where the encrypted package holds more than the length it states, native mode also scans all it decrypts to, as extra content.
+- Where the last bytes of a stream end the reference scanner's walk, native mode scans that stream and those behind it as extra content.
+
+## An Encrypted Package That Is Not Decrypted Whole Is Named
+
+- A document protected with another password, another algorithm or a longer key, or whose encryption information lies elsewhere, names `encrypted-document`.
+- So does one the default password opens whose encrypted package is cut short, states more bytes than it holds, or is too short to be decrypted.
+
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches
 
 - A VBA project, a macro sheet's listing, a drawing group's pictures, a PowerPoint document's storages, a packaged file and a compressed stream are read from the streams only native mode reaches as from any other, and each is scanned as extra content (`extra-content`), as an object one level below the document.
 - Native mode reads a VBA project whatever streams the document holds beside it, and whatever else links to its entries: the entries joined to one another as siblings are one storage's, a module not among them is looked for by its name in the whole document, and each stream of that name gives its text, also beside a stream the reference scanner reads for the module.
 - The projects one storage holds are matched as one text, holding each module stream once however many modules or projects name it. A stream already in another storage's text is not written again, and `damaged-structure` is named.
 - A project with a module whose stream is nowhere in the document, or whose streams do not decompress, names `damaged-structure`.
-- A password-protected document is named as `encrypted-document` whichever entry says that it is.
+- A password-protected document that was not decrypted is named as `encrypted-document` whichever entry says that it is.
 - A comparison report holds none of it; `debar comparison-report --unproved-extra-content` adds it.
 
 ## A Short OLE2 Stream Is Read From The Mini Stream Whatever The Header Says

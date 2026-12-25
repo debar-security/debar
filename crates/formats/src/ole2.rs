@@ -1,8 +1,11 @@
 mod biff_names;
 mod biff_records;
 mod bytes_in_use;
+mod ciphered_blocks;
 mod codepages;
 mod compressed_container;
+mod deciphered_stream;
+mod default_password;
 mod directory;
 mod directory_in_order;
 mod distributed_stream;

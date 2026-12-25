@@ -36,7 +36,7 @@ const BYTES_THAT_INFLATE_ONLY_WHERE_COMPRESSED: u64 = 256;
 const COMPRESSED_STREAM_MARK: [u8; 2] = [0x78, 0x9c];
 pub const BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK: u64 = 6;
 
-pub fn carries_the_compressed_stream_mark(stream: &ChainedStream<'_>) -> Result<bool, InputError> {
+pub fn carries_the_compressed_stream_mark(stream: &dyn ObjectBytes) -> Result<bool, InputError> {
     let mark_end = COMPRESSED_STREAM_MARK_AT.saturating_add(COMPRESSED_STREAM_MARK.length());
     if stream.length() < mark_end {
         return Ok(false);
