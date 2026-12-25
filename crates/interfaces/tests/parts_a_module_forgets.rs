@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/tests/builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "../../../acceptance/tests/builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
@@ -15,6 +18,9 @@ mod autoit_script;
 #[path = "../../../acceptance/src/bzip2_files.rs"]
 #[allow(dead_code)]
 mod bzip2_files;
+#[path = "../../../acceptance/tests/builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 #[path = "../../../acceptance/src/hangul3_document.rs"]
 #[allow(dead_code)]
 mod hangul3_document;
@@ -72,9 +78,10 @@ use autoit_script::{
 };
 use bzip2_files::bzip2_file;
 use debar_formats::{
-    ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS,
-    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource,
-    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES, ZIP_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, EGG_ARCHIVES, FormatModule,
+    HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
+    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
+    ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -321,6 +328,54 @@ fn a_file_or_comment_of_an_lha_archive_a_module_forgets_is_named_whichever_it_is
         entries.push(comment);
         each_part_forgotten_is_named(&LHA_ARCHIVES, &lha_archive(&entries), entries.len());
     }
+}
+
+#[test]
+fn a_file_or_text_of_an_egg_archive_a_module_forgets_is_named_whichever_it_is() {
+    let mut archive = egg_archive::head();
+    for name in 0u32..4 {
+        let contents = text(name, 30_000);
+        let entry = if name.is_multiple_of(2) {
+            egg_archive::Entry::stored("file", &contents)
+        } else {
+            egg_archive::Entry::deflated("file", &contents)
+        };
+        archive.extend_from_slice(&entry.bytes());
+    }
+    let with_a_comment = egg_archive::Entry::stored("last", &text(4, 400)).commented(&text(5, 200));
+    archive.extend_from_slice(&with_a_comment.bytes());
+    archive.extend_from_slice(&egg_archive::comment(&text(6, 300)));
+    archive.extend_from_slice(&egg_archive::END_MARK);
+    each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, 7);
+}
+
+#[test]
+fn a_file_of_a_solid_egg_archive_a_module_forgets_is_named_whichever_it_is() {
+    let files = [text(0, 9_000), text(1, 70), text(2, 30_000)];
+    let run = files.concat();
+    let named: Vec<(&str, &[u8])> = files.iter().map(|file| ("file", file.as_slice())).collect();
+    let blocks: Vec<egg_archive::Block> = run
+        .chunks(10_000)
+        .map(egg_archive::Block::deflated)
+        .collect();
+    let archive = egg_archive::solid_egg_archive(&named, &blocks);
+    each_part_forgotten_is_named(&EGG_ARCHIVES, &archive, files.len());
+}
+
+#[test]
+fn a_file_of_an_alz_archive_a_module_forgets_is_named_whichever_it_is() {
+    let entries: Vec<alz_archive::Entry> = (0u32..6)
+        .map(|name| {
+            let contents = text(name, 20_000);
+            if name.is_multiple_of(2) {
+                alz_archive::Entry::stored("file", &contents)
+            } else {
+                alz_archive::Entry::deflated("file", &contents)
+            }
+        })
+        .collect();
+    let archive = alz_archive::alz_archive(&entries);
+    each_part_forgotten_is_named(&ALZ_ARCHIVES, &archive, entries.len());
 }
 
 #[test]

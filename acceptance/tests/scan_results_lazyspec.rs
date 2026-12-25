@@ -1534,8 +1534,6 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
 }
 
 const UNOPENED_TYPES: &[(&str, &str)] = &[
-    ("CL_TYPE_ALZ", "alz-archive"),
-    ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_MSCHM", "chm-file"),
     ("CL_TYPE_BINHEX", "binhex-file"),
@@ -1581,7 +1579,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 7] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 6] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     (
@@ -1600,7 +1598,6 @@ const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 7] = [
         "nsis-installer",
         FoundInside::AnExecutable,
     ),
-    ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
 ];
 
 fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
@@ -3459,6 +3456,13 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
 
 type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
 
+const EGG_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"EGGA\0\x01\x11\x11\x11\x11\0\0\0\0\x22\x82\xe2\x08\xe3\x90\x85\x0a\0\0\0\0\x06\0\0\0\
+    \0\0\0\0\xac\x91\x85\x0a\0\x01\0a\x22\x82\xe2\x08\x13\x0c\xb5\x02\0\0\x06\0\0\0\x06\
+    \0\0\0U\xf8\x1eQ\x22\x82\xe2\x08a word\x22\x82\xe2\x08";
+const ALZ_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"ALZ\x01\x0a\0\0\0BLZ\x01\x01\0 \0\0\0\0\x10\0\0\0U\xf8\x1eQ\x06\x06aa wordCLZ\x01\0\
+    \0\0\0\0\0\0\0CLZ\x02";
 const ARJ_ARCHIVE_OF_ONE_WORD: &[u8] = b"`\xea%\0\x1e\x0b\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0 \0\0\0a.arj\0\0\x01(G^\0\0\
     `\xea!\0\x1e\x0b\x01\0\0\0\0\0\0\0\0\0\x05\0\0\0\x05\0\0\0\x8c\x1e}q\0\0 \0\0\0a\0\0\x88\xaepQ\0\0words`\xea\0\0";
 const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
@@ -3520,6 +3524,8 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             [
                 (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
                 (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+                (*what, *marks, 0, EGG_ARCHIVE_OF_ONE_WORD, "egg"),
+                (*what, *marks, 0, ALZ_ARCHIVE_OF_ONE_WORD, "alz"),
                 (*what, *marks, 0, ARJ_ARCHIVE_OF_ONE_WORD, "arj"),
                 (*what, *marks, 0, &seven_zip, "7z"),
             ]

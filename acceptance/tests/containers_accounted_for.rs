@@ -6,12 +6,18 @@
     clippy::panic
 )]
 
+#[path = "builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
 #[path = "builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 
 mod distribution;
 #[path = "builders/lha_archive.rs"]
@@ -87,6 +93,8 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
+0:0:414c5a01:ALZ:CL_TYPE_ANY:CL_TYPE_ALZ
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
@@ -109,6 +117,8 @@ const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
 const ZIP_MAGIC_BYTES: usize = 4;
 const LARGE_STREAM_BYTES: usize = 5_000;
+const EGG_MAGIC_BYTES: usize = 4;
+const ALZ_MAGIC_BYTES: usize = 4;
 const LHA_MARK: Range<usize> = 2..7;
 const KEY_SEED: u32 = 0x1234_567d;
 const ARJ_MARK_BYTES: usize = 2;
@@ -444,6 +454,73 @@ fn lha_headers_resealed(file: &mut [u8]) {
     }
 }
 
+fn planted_egg_archive() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let mut file = egg_archive::head();
+    let mut structure: Vec<Range<usize>> = std::iter::once(EGG_MAGIC_BYTES..file.len()).collect();
+    for (entry, comment) in [
+        (
+            egg_archive::Entry::stored("one", &text_starting_with(first, 300)),
+            b"".as_slice(),
+        ),
+        (
+            egg_archive::Entry::deflated("two", &text_starting_with(second, 900)).commented(third),
+            third,
+        ),
+        (
+            egg_archive::Entry::deflated("four", &text_starting_with(fourth, 500)),
+            b"",
+        ),
+    ] {
+        let header = entry.header();
+        structure.extend(around_the_comment(file.len(), header.len(), comment));
+        file.extend_from_slice(&header);
+        file.extend_from_slice(&entry.blocks_bytes());
+    }
+    let ending = [egg_archive::comment(fifth), egg_archive::END_MARK.to_vec()].concat();
+    structure.extend(around_the_comment(file.len(), ending.len(), fifth));
+    file.extend_from_slice(&ending);
+    Planted {
+        name: "egg".to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn around_the_comment(at: usize, length: usize, comment: &[u8]) -> [Range<usize>; 2] {
+    let end = at + length;
+    let after = end - egg_archive::END_MARK.len();
+    [at..after - comment.len(), after..end]
+}
+
+fn planted_solid_egg_archive() -> Planted {
+    let texts: Vec<Vec<u8>> = MARKERS
+        .iter()
+        .map(|marker| text_starting_with(marker, 400))
+        .collect();
+    let files: Vec<(&str, &[u8])> = texts.iter().map(|text| ("file", text.as_slice())).collect();
+    let run = egg_archive::Block::deflated(&texts.concat());
+    let file = egg_archive::solid_egg_archive(&files, std::slice::from_ref(&run));
+    let data_at = file.len() - egg_archive::END_MARK.len() - run.packed_size();
+    let structure = [
+        EGG_MAGIC_BYTES..data_at,
+        file.len() - egg_archive::END_MARK.len()..file.len(),
+    ];
+    Planted {
+        name: "solid-egg".to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure: structure.into(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
 fn planted_disk_image() -> Planted {
     const SECTORS: usize = 3;
     let [first, second, third, fourth, fifth] =
@@ -530,6 +607,33 @@ fn planted_tnef_file() -> Planted {
         markers: MARKERS.len(),
         structure: starts.zip(ends).map(|(start, end)| start..end).collect(),
         file,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn planted_alz_archive() -> Planted {
+    let mut file = alz_archive::head();
+    let mut structure: Vec<Range<usize>> = std::iter::once(ALZ_MAGIC_BYTES..file.len()).collect();
+    for (marker, is_stored) in MARKERS.iter().zip([true, false, false, true, false]) {
+        let contents = text_starting_with(marker, 500);
+        let entry = if is_stored {
+            alz_archive::Entry::stored("file", &contents)
+        } else {
+            alz_archive::Entry::deflated("file", &contents)
+        };
+        structure.push(file.len()..file.len() + entry.header().len());
+        file.extend_from_slice(&entry.bytes());
+    }
+    let ending = alz_archive::ending();
+    structure.push(file.len()..file.len() + ending.len());
+    file.extend_from_slice(&ending);
+    Planted {
+        name: "alz".to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure,
         fields_at_every_value: Vec::new(),
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
@@ -840,6 +944,59 @@ fn planted_zip_archive(inside: &[u8]) -> Planted {
     }
 }
 
+fn small_egg_archive(name: &'static str, head: Vec<u8>) -> Planted {
+    let mut file = head;
+    let mut structure: Vec<Range<usize>> = std::iter::once(EGG_MAGIC_BYTES..file.len()).collect();
+    for marker in MARKERS {
+        for entry in [
+            egg_archive::Entry::of("a", Vec::new()).packed_on_windows(true),
+            egg_archive::Entry::stored("b", marker),
+        ] {
+            let packed = if entry.blocks_bytes().is_empty() {
+                0
+            } else {
+                marker.len()
+            };
+            let bytes = entry.bytes();
+            structure.push(file.len()..file.len() + bytes.len() - packed);
+            file.extend_from_slice(&bytes);
+        }
+    }
+    file.extend_from_slice(&egg_archive::END_MARK);
+    Planted {
+        name: name.to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure: Vec::new(),
+        fields_at_every_value: structure,
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn small_alz_archive() -> Planted {
+    let mut file = alz_archive::head();
+    let mut structure: Vec<Range<usize>> = std::iter::once(ALZ_MAGIC_BYTES..file.len()).collect();
+    for marker in MARKERS {
+        file.extend_from_slice(&alz_archive::Entry::directory("a").bytes());
+        let entry = alz_archive::Entry::stored("b", marker);
+        file.extend_from_slice(&entry.bytes());
+        let header = entry.header().len() + alz_archive::Entry::directory("a").bytes().len();
+        let end = file.len() - marker.len();
+        structure.push(end - header..end);
+    }
+    file.extend_from_slice(&alz_archive::ending());
+    Planted {
+        name: "small-alz".to_owned(),
+        markers: MARKERS.len(),
+        file,
+        structure: Vec::new(),
+        fields_at_every_value: structure,
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -963,6 +1120,9 @@ fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let mut every = vec![
         planted_ole2_document(),
+        planted_egg_archive(),
+        planted_solid_egg_archive(),
+        planted_alz_archive(),
         planted_7z_archive(),
         planted_arj_archive(),
         planted_tnef_file(),
@@ -1010,4 +1170,78 @@ fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently("hangul-3", &[planted_hangul_3_document()]);
+}
+
+#[test]
+fn a_small_archive_with_a_byte_of_any_other_value_never_loses_a_file_silently() {
+    let directory = scratch_directory("small-archives-accounted-for").unwrap();
+    let (_image, scanner) = scanner(&directory);
+    for planted in [
+        small_egg_archive("small-egg", egg_archive::head()),
+        small_egg_archive("small-solid-egg", egg_archive::head_of_a_solid_archive(&[])),
+        small_alz_archive(),
+    ] {
+        let silent = silent_losses(&scanner, &planted);
+        write_file(&directory.join(&planted.name), &planted.file).unwrap();
+        assert_eq!(silent, [], "{}", planted.name);
+    }
+}
+
+fn an_egg_of(head: Vec<u8>, marker: &[u8]) -> Vec<u8> {
+    [
+        head,
+        egg_archive::Entry::stored("a", marker).bytes(),
+        egg_archive::Entry::of("b", Vec::new()).bytes(),
+        egg_archive::END_MARK.to_vec(),
+    ]
+    .concat()
+}
+
+fn a_plain_egg_of(marker: &[u8]) -> Vec<u8> {
+    an_egg_of(egg_archive::head(), marker)
+}
+
+fn a_solid_egg_of(marker: &[u8]) -> Vec<u8> {
+    an_egg_of(egg_archive::head_of_a_solid_archive(&[]), marker)
+}
+
+fn an_alz_of(marker: &[u8]) -> Vec<u8> {
+    alz_archive::alz_archive(&[
+        alz_archive::Entry::stored("a", marker),
+        alz_archive::Entry::directory("b"),
+    ])
+}
+
+#[test]
+fn three_archives_behind_each_other_never_lose_a_file_silently() {
+    let directory = scratch_directory("three-archives-accounted-for").unwrap();
+    let (_image, scanner) = scanner(&directory);
+    let kinds = [a_plain_egg_of, a_solid_egg_of, an_alz_of];
+    let [first, second, third, ..] = MARKERS;
+    for (one, two, three) in kinds.iter().flat_map(|one| {
+        let others = kinds.iter().flat_map(|two| kinds.map(|three| (two, three)));
+        others.map(move |(two, three)| (one, two, three))
+    }) {
+        let before = one(first);
+        let marker_at = before
+            .windows(first.len())
+            .position(|bytes| bytes == first)
+            .unwrap();
+        let mut file = [before.clone(), two(second), three(third)].concat();
+        let its_structure =
+            (EGG_MAGIC_BYTES..marker_at).chain(marker_at + first.len()..before.len());
+        for at in its_structure {
+            let whole = file[at];
+            for changed in 0..=u8::MAX {
+                file[at] = changed;
+                assert_ne!(
+                    seen(&scanner, &file, 3),
+                    Seen::Silent,
+                    "byte {at} is {changed} in {}",
+                    lowercase_hex(&file)
+                );
+            }
+            file[at] = whole;
+        }
+    }
 }

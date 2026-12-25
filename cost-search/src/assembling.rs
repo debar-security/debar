@@ -14,8 +14,10 @@ use acceptance::zip_archive::{self, zip_archive};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 
+use crate::alz_archive::{self, alz_archive};
 use crate::arj_archive::{self, arj_archive};
 use crate::cpio_archive::{self, Variant, cpio_archive};
+use crate::egg_archive::{self, egg_archive, solid_egg_archive};
 use crate::lha_archive::{self, lha_archive};
 use crate::rar_archive::{self, Format, rar_archive};
 
@@ -50,6 +52,9 @@ pub enum Assembly {
     SevenZipSolid,
     Rar4,
     Rar5,
+    Egg,
+    EggSolid,
+    Alz,
     LhaStored,
     LhaCompressed,
     ArjStored,
@@ -60,7 +65,7 @@ pub enum Assembly {
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 19] = [
+pub const EVERY_ASSEMBLY: [Assembly; 22] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -72,6 +77,9 @@ pub const EVERY_ASSEMBLY: [Assembly; 19] = [
     Assembly::SevenZipSolid,
     Assembly::Rar4,
     Assembly::Rar5,
+    Assembly::Egg,
+    Assembly::EggSolid,
+    Assembly::Alz,
     Assembly::LhaStored,
     Assembly::LhaCompressed,
     Assembly::ArjStored,
@@ -110,6 +118,19 @@ impl Assembly {
             Self::CabinetDeflated => cabinet_of(parts, cabinet::Compression::Mszip),
             Self::SevenZipStored => seven_zip(parts, seven_zip_archive::Method::Copy),
             Self::SevenZipSolid => seven_zip(parts, seven_zip_archive::Method::Lzma2),
+            Self::Egg => egg_archive(
+                &parts
+                    .iter()
+                    .map(|part| egg_archive::Entry::deflated(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::EggSolid => solid_egg(parts),
+            Self::Alz => alz_archive(
+                &parts
+                    .iter()
+                    .map(|part| alz_archive::Entry::deflated(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
             Self::LhaStored => lha_archive(
                 &parts
                     .iter()
@@ -235,6 +256,22 @@ fn seven_zip(parts: &[FilePart], method: seven_zip_archive::Method) -> Vec<u8> {
     let archive =
         seven_zip_archive::Archive::new(&[seven_zip_archive::Folder::of(method)], entries);
     seven_zip_archive(&archive).map_or_default(|written| written.bytes)
+}
+
+fn solid_egg(parts: &[FilePart]) -> Vec<u8> {
+    let named: Vec<(String, &[u8])> = parts
+        .iter()
+        .map(|part| (text(&part.name), part.contents.as_slice()))
+        .collect();
+    let files: Vec<(&str, &[u8])> = named
+        .iter()
+        .map(|(name, contents)| (name.as_str(), *contents))
+        .collect();
+    let run = parts
+        .iter()
+        .flat_map(|part| part.contents.iter().copied())
+        .collect::<Vec<_>>();
+    solid_egg_archive(&files, &[egg_archive::Block::deflated(&run)])
 }
 
 fn rar(parts: &[FilePart], format: Format) -> Vec<u8> {

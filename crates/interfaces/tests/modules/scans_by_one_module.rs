@@ -8,8 +8,10 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 11] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 13] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
+    (0, b"EGGA", ObjectKind::Egg),
+    (0, b"ALZ\x01", ObjectKind::Alz),
     (0, b"SZDD", ObjectKind::MicrosoftSzdd),
     (
         0,
@@ -47,6 +49,8 @@ fn image_knowing_each_format() -> Vec<u8> {
     for kind in [
         ObjectKind::Hangul3,
         ObjectKind::Ole2,
+        ObjectKind::Egg,
+        ObjectKind::Alz,
         ObjectKind::MicrosoftSzdd,
         ObjectKind::AutoIt,
         ObjectKind::Lha,

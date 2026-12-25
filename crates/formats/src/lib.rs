@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod alz;
 mod any_partition;
 mod apple_disk_image;
 mod arj;
@@ -27,6 +28,7 @@ mod decoder_history;
 mod decoding;
 mod decoding_tally;
 mod deflate_decoder;
+mod egg;
 mod encoded_text;
 mod executable_layout;
 mod facts;
@@ -44,6 +46,7 @@ mod in_place_sort;
 mod inflater;
 mod installer_payloads;
 mod instruction_decoding;
+mod kept_output;
 mod kept_window;
 mod lha;
 mod limits;
@@ -87,11 +90,13 @@ mod szdd;
 mod tar;
 mod tnef;
 mod unopened_format;
+mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
 mod volume_behind_another_mark;
 mod walk_state;
+mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
@@ -104,6 +109,7 @@ pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
     Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
 };
+pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
@@ -162,6 +168,7 @@ pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
+pub use egg::{EGG_ARCHIVES, EggArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
@@ -214,6 +221,8 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &EGG_ARCHIVES,
+    &ALZ_ARCHIVES,
     &ARJ_ARCHIVES,
     &AUTOIT_SCRIPTS,
     &LHA_ARCHIVES,

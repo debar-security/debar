@@ -6,6 +6,14 @@
     clippy::unwrap_used,
     reason = "a builder the tests share; a file it cannot write is one try left out"
 )]
+#[path = "../../acceptance/tests/builders/alz_archive.rs"]
+pub mod alz_archive;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a builder the tests share; a file it cannot write is one try left out"
+)]
 #[path = "../../acceptance/tests/builders/arj_archive.rs"]
 pub mod arj_archive;
 pub mod assembling;
@@ -17,6 +25,14 @@ pub mod assembling;
 )]
 #[path = "../../acceptance/tests/builders/cpio_archive.rs"]
 pub mod cpio_archive;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a builder the tests share; a file it cannot write is one try left out"
+)]
+#[path = "../../acceptance/tests/builders/egg_archive.rs"]
+pub mod egg_archive;
 pub mod elites;
 pub mod formats;
 pub mod found_stretches;

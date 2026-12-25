@@ -5582,6 +5582,8 @@ enum VolumeBehindTheMark {
 const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
     match kind {
         ObjectKind::Arj
+        | ObjectKind::Egg
+        | ObjectKind::Alz
         | ObjectKind::Tnef
         | ObjectKind::SevenZip
         | ObjectKind::Hangul3
@@ -5643,7 +5645,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Xar
         | ObjectKind::ScannerMetadata
         | ObjectKind::PostScript
-        | ObjectKind::Egg
         | ObjectKind::OneNote
         | ObjectKind::PythonCompiled
         | ObjectKind::AiModel
@@ -5667,7 +5668,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::XmlHangul
         | ObjectKind::WindowsShortcut
         | ObjectKind::Udf
-        | ObjectKind::Alz
         | ObjectKind::Other
         | ObjectKind::Ignored
         | ObjectKind::Rar5SelfExtracting
