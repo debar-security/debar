@@ -92,6 +92,7 @@ pub struct HowFieldsAreRead {
 pub struct EachWayTold {
     pub ways: Vec<ReadByOneWay>,
     pub fields_looked_at: u64,
+    pub farthest_place_taken_in_turn: u64,
     pub left_untold: SizesLeftUntold,
 }
 
@@ -136,6 +137,7 @@ pub fn each_way_a_central_record_tells(
                     in_four_bytes: raw,
                     are_wanted: [real, compressed, place],
                     places_are_moved_by: if are_moved { how.places_count_from } else { 0 },
+                    place_is_looked_at_once_moved: !are_moved,
                 },
             );
         }
@@ -174,6 +176,7 @@ pub fn each_way_a_local_header_tells(
                 in_four_bytes: raw,
                 are_wanted: [real, compressed, false],
                 places_are_moved_by: 0,
+                place_is_looked_at_once_moved: false,
             },
         );
     }
@@ -194,6 +197,10 @@ pub fn place_after_a_field_taken_for_a_full_one(extra: &[u8], next_at: u64) -> O
             .saturating_add(LONGEST_ZIP64_FIELD_LENGTH)
             .saturating_sub(told)
     })
+}
+
+pub const fn is_negative(place: u64) -> bool {
+    place > i64::MAX.cast_unsigned()
 }
 
 const fn is_told_in_eight_bytes(value: u32) -> bool {
@@ -226,7 +233,7 @@ impl ExtraRead {
         let held = most.min(object.length().saturating_sub(at));
         let bytes_and_beyond = read_within(object, at, held)?.unwrap_or_default();
         let extra = bytes_and_beyond
-            .get(..usize::from(length))
+            .get(..usize::from(length).min(bytes_and_beyond.len()))
             .unwrap_or_default();
         let fields = zip64_fields_in(extra).collect();
         Ok(Self {
@@ -241,12 +248,14 @@ struct Asked {
     in_four_bytes: [u64; 3],
     are_wanted: [bool; 3],
     places_are_moved_by: u64,
+    place_is_looked_at_once_moved: bool,
 }
 
 impl EachWayTold {
     fn in_four_bytes(raw: [u64; 3], [real, compressed]: [bool; 2]) -> Self {
         let mut told = Self::default();
         told.note(raw);
+        told.taken_in_turn(raw);
         told.left_untold = SizesLeftUntold { real, compressed };
         told
     }
@@ -265,6 +274,12 @@ impl EachWayTold {
             .any(|known| *known == way)
         {
             self.ways.push(way);
+        }
+    }
+
+    fn taken_in_turn(&mut self, [_, _, place]: [u64; 3]) {
+        if !is_negative(place) {
+            self.farthest_place_taken_in_turn = self.farthest_place_taken_in_turn.max(place);
         }
     }
 
@@ -295,6 +310,9 @@ impl EachWayTold {
         }
         if extra.fields.is_empty() {
             self.note(untold.values);
+        }
+        if !asked.place_is_looked_at_once_moved {
+            self.taken_in_turn(past_each_field.values);
         }
         for left in [within_each_field, past_each_field] {
             let [real, compressed, _] = left.are_wanted;

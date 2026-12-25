@@ -72,3 +72,13 @@ security = "a file chooses how many readings it tells of, so a setting above thi
 path = "crates/formats/src/zip/marks.rs"
 name = "MOST_PLACES_KEPT"
 security = "a file chooses how many end records it holds, so a setting above this would let it choose how much memory their places take; past it the records are searched for and charged again"
+
+[[bound]]
+path = "crates/formats/src/zip/passed_over.rs"
+name = "LONGEST_NAME_TAKEN"
+security = "7-Zip passes over a first member whose name is longer than 16,384 bytes and looks for another archive, so a setting above that would let what it finds there be reported clean"
+
+[[bound]]
+path = "crates/formats/src/zip/listed_sizes.rs"
+name = "LONGEST_ZIP64_FIELD_LENGTH"
+format = "a ZIP64 extra field holds at most three values of eight bytes and a disk number of four, 28 bytes"

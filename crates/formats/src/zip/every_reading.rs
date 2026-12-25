@@ -16,7 +16,7 @@ use crate::zip::directories::{
 use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED};
 use crate::zip::listed_sizes::{
     EachWayTold, HowFieldsAreRead, ReadByOneWay, SizesLeftUntold, a_local_header_asks,
-    each_way_a_central_record_tells, each_way_a_local_header_tells,
+    each_way_a_central_record_tells, each_way_a_local_header_tells, is_negative,
     place_after_a_field_taken_for_a_full_one,
 };
 use crate::zip::marks::{RecordsMarked, SearchedForAMark};
@@ -35,6 +35,7 @@ const READ_HOWEVER_SHORT_THE_FILE: u64 = 64 * 1024;
 const MOST_HELD_TO_TELL_REPEATS: usize = 65_536;
 const LENGTH_A_ZIP64_RECORD_DOES_NOT_COUNT: u64 = 12;
 const AN_END_RECORD_IS_LOOKED_FOR_WITHIN: u64 = 0x1_0011;
+const BLOCK_SEARCHED_FROM_ITS_LAST_BYTE: u64 = 8192;
 const START_OF_EVERY_MARK: &[u8] = b"PK";
 const MARKS_A_DIRECTORY_IS_LOOKED_FOR_BY: [&[u8]; 3] = [
     CENTRAL_RECORD_MAGIC,
@@ -125,6 +126,8 @@ enum Way {
     FromTheFirstHeader,
     FromTheFirstHeaderWhereTheLastMisleads,
     WhereItIsSaidToBe,
+    WhereTheLastSaysItIs,
+    ByTheLengthOfTheLastZip64Record,
     FromTheNextMark,
 }
 
@@ -140,6 +143,8 @@ impl Way {
             Self::FromTheFirstHeaderWhereTheLastMisleads => 1 << 6,
             Self::WhereItIsSaidToBe => 1 << 7,
             Self::FromTheNextMark => 1 << 8,
+            Self::WhereTheLastSaysItIs => 1 << 9,
+            Self::ByTheLengthOfTheLastZip64Record => 1 << 10,
         }
     }
 }
@@ -149,10 +154,16 @@ struct Ways(u16);
 
 impl Ways {
     const TAKEN_WITHOUT_A_HEADERS_MARK: Self = Self::of(&[Way::WhereItIsSaidToBe]);
+    const LEADING_WHEREVER_A_RECORD_SAYS: Self = Self::of(&[
+        Way::ByTheLengthOfTheLast,
+        Way::ByTheLengthOfTheLastWithPlacesOutright,
+        Way::WhereTheLastSaysItIs,
+    ]);
     const GOING_ON_PAST_OTHER_MARKS: Self = Self::of(&[
         Way::ByTheLengthOfTheLast,
         Way::ByTheLengthOfTheLastWithPlacesOutright,
     ]);
+    const GOING_ON_PAST_END_RECORDS: Self = Self::of(&[Way::ByTheLengthOfTheLastZip64Record]);
     const GOING_ON_PAST_DAMAGE: Self = Self::of(&[
         Way::ByItsLengthWhereTheLastMisleads,
         Way::ByTheLengthOfTheLast,
@@ -303,6 +314,10 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         let end_records_are_met_as_headers =
             last.is_too_far_from_the_end_of(self.archive) && self.starts_as_an_archive()?;
         self.the_last_misleads = self.does_the_last_mislead(&last)?;
+        self.has_a_zip64_record |= last.zip64_record_without_its_mark.is_some();
+        if let Some(at) = last.leads_outside_the_file_at {
+            self.left_out(at);
+        }
         if let Some(unmarked) = &last.zip64_record_without_its_mark {
             self.each_way_followed(unmarked, None)?;
         }
@@ -329,6 +344,8 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                             self.end_record_read_as_a_header(at)?;
                         }
                         self.followed_with_the_zip64_record_before(&end, wide)?;
+                    } else if self.is_cut_short_where_one_is_taken(at) {
+                        self.left_out(at);
                     }
                     next = self.marked.end_records.next_from(at.saturating_add(1))?;
                 }
@@ -339,6 +356,12 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             self.followed_where_it_stands(&before)?;
         }
         Ok(())
+    }
+
+    fn is_cut_short_where_one_is_taken(&self, at: u64) -> bool {
+        let length = self.archive.length();
+        let in_whole_blocks = length.saturating_sub(length % BLOCK_SEARCHED_FROM_ITS_LAST_BYTE);
+        at < in_whole_blocks && at.saturating_add(END_RECORD_LENGTH) > length
     }
 
     fn starts_as_an_archive(&self) -> Result<bool, InputError> {
@@ -458,11 +481,19 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         let by_its_length = end.directory_by_its_length();
         let mut ways = WaysTo::default();
         ways.note(Way::WhereItIsSaidToBe, said, 0);
+        if end.is_told_by_the_last {
+            ways.note(Way::WhereTheLastSaysItIs, said, 0);
+        }
         if let Some(starts_at) = by_its_length {
             let base = starts_at.wrapping_sub(said);
             if end.is_told_by_the_last {
                 ways.note(Way::ByTheLengthOfTheLast, starts_at, base);
                 ways.note(Way::ByTheLengthOfTheLastWithPlacesOutright, starts_at, 0);
+                if matches!(end.looked_for_from, LookedForFrom::WhereItIsSaidToBe) {
+                    let way = Way::ByTheLengthOfTheLastZip64Record;
+                    ways.note(way, starts_at, base);
+                    ways.note(way, starts_at, 0);
+                }
                 if self.length_misleads(starts_at, said)? {
                     let misled = Way::OutrightWhereTheLengthOfTheLastMisleads;
                     ways.note(misled, starts_at, 0);
@@ -525,7 +556,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         {
             charge_a_structure(self.archive)?;
             let central = Fields::of(&fixed);
-            for told in self.each_way_told_at(at, &central, base)? {
+            for told in self.each_way_told_at(at, &central, base)?.ways {
                 charge_a_structure(self.archive)?;
                 let header = match self.place_in_the_file(told.local_header_at) {
                     Some(place) => self.headers.read::<30>(place)?,
@@ -550,9 +581,11 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         while let Some(fixed) = self.records.read::<46>(at)? {
             if !fixed.starts_with(CENTRAL_RECORD_MAGIC) {
                 let is_taken_for_one = way.ways.hold_any_of(Ways::GOING_ON_PAST_OTHER_MARKS)
-                    && MARKS_TAKEN_FOR_A_RECORDS
+                    && (MARKS_TAKEN_FOR_A_RECORDS
                         .iter()
-                        .any(|mark| fixed.starts_with(mark));
+                        .any(|mark| fixed.starts_with(mark))
+                        || (way.ways.hold_any_of(Ways::GOING_ON_PAST_END_RECORDS)
+                            && fixed.starts_with(END_RECORD_MAGIC)));
                 if !is_taken_for_one {
                     break;
                 }
@@ -609,13 +642,32 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         copy: Option<&Range<u64>>,
     ) -> Result<(), InputError> {
         let central = Fields::of(&record.fixed);
-        for told in self.each_way_told_at(record.at, &central, way.base)? {
+        let told = self.each_way_told_at(record.at, &central, way.base)?;
+        if way.ways.hold_any_of(Ways::LEADING_WHEREVER_A_RECORD_SAYS)
+            && record.fixed.starts_with(CENTRAL_RECORD_MAGIC)
+            && self.leads_outside_the_file(&told, way.base)
+        {
+            self.left_out(record.at);
+        }
+        for told in told.ways {
             let Some(place) = self.place_in_the_file(told.local_header_at) else {
                 continue;
             };
             self.member_read_at(place, &central, told, way, copy)?;
         }
         Ok(())
+    }
+
+    fn leads_outside_the_file(&self, told: &EachWayTold, base: u64) -> bool {
+        let length = self.archive.length();
+        told.farthest_place_taken_in_turn
+            .saturating_add(LOCAL_HEADER_LENGTH)
+            > length
+            || (!is_negative(base)
+                && told
+                    .ways
+                    .iter()
+                    .any(|way| way.local_header_at.wrapping_neg().wrapping_sub(1) < length))
     }
 
     fn charge_for_the_fields_of(&self, told: &EachWayTold) -> Result<(), InputError> {
@@ -630,7 +682,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         record_at: u64,
         central: &Fields<'_>,
         base: u64,
-    ) -> Result<Vec<ReadByOneWay>, InputError> {
+    ) -> Result<EachWayTold, InputError> {
         let how = HowFieldsAreRead {
             places_count_from: base,
             left_untold_before: self.left_untold,
@@ -639,7 +691,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         let told = each_way_a_central_record_tells(self.archive, record_at, central, how)?;
         self.charge_for_the_fields_of(&told)?;
         self.left_untold_now = self.left_untold_now.and(told.left_untold);
-        Ok(told.ways)
+        Ok(told)
     }
 
     fn place_in_the_file(&self, place: u64) -> Option<u64> {
@@ -886,6 +938,7 @@ struct LastEndRecord {
     at: Option<u64>,
     zip64_records_at: [Option<u64>; 2],
     zip64_record_without_its_mark: Option<EndOfADirectory>,
+    leads_outside_the_file_at: Option<u64>,
 }
 
 impl LastEndRecord {
@@ -894,6 +947,7 @@ impl LastEndRecord {
             at: last_end_record(archive)?.map(|end_record| end_record.at),
             zip64_records_at: [None; 2],
             zip64_record_without_its_mark: None,
+            leads_outside_the_file_at: None,
         };
         let Some(locator_at) = last
             .at
@@ -912,11 +966,23 @@ impl LastEndRecord {
         let ends_at = told_at
             .checked_add(LENGTH_A_ZIP64_RECORD_DOES_NOT_COUNT)
             .and_then(|counted_from| counted_from.checked_add(Fields::of(&record).u64_at(4)));
-        if !record.is_empty() && ends_at == Some(locator_at) {
+        let is_told_of = locator.starts_with(ZIP64_END_LOCATOR_MAGIC);
+        if is_told_of && record.is_empty() {
+            last.leads_outside_the_file_at = Some(locator_at);
+        }
+        if !record.is_empty() && (is_told_of || ends_at == Some(locator_at)) {
             last.zip64_records_at = [Some(told_at), last.zip64_records_at[1]];
             if !record.starts_with(ZIP64_END_RECORD_MAGIC) {
                 last.zip64_record_without_its_mark =
                     EndOfADirectory::told_by_a_zip64_record(archive, told_at, &last)?;
+            }
+        }
+        for at in last.zip64_records_at.into_iter().flatten() {
+            let record = read_within(archive, at, ZIP64_END_RECORD_LENGTH)?.unwrap_or_default();
+            if record.starts_with(ZIP64_END_RECORD_MAGIC)
+                && Fields::of(&record).u64_at(48) > archive.length()
+            {
+                last.leads_outside_the_file_at = Some(at);
             }
         }
         Ok(last)

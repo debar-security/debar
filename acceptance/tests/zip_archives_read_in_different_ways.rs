@@ -1165,7 +1165,7 @@ fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
             case(
                 "a member outside, told of by the start alone in stored data",
                 telling_inside_a_member(&[b'h'; 400], false, of_the_hidden_by_its_start),
-                &[SECOND_SCANNED],
+                &[DAMAGED, SECOND_SCANNED],
             ),
             case(
                 "a whole archive in a stored block, more bytes behind",

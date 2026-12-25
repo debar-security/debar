@@ -645,6 +645,18 @@ fn each_directory_an_end_record_leads_to_is_read_and_named_as_the_programs_that_
         the_last(&mut archive, directory_at);
         archive
     };
+    let beside_a_wide_record_that_leads_right = {
+        let mut archive = Archive::default();
+        archive.put(BEFORE_THE_MEMBER);
+        archive.put(&member().holding(&DATA));
+        let first_at = archive.put(&member().listed_at(MEMBER_AT));
+        archive.put(&end(RECORD, first_at));
+        let directory_at = archive.put(&member().listed_at(MEMBER_AT));
+        let wide_at = archive.put(&wide_end(RECORD, directory_at));
+        archive.put(&locator(wide_at));
+        archive.put(&end(0, NOWHERE));
+        archive
+    };
     let in_two_wide_records = {
         let mut archive = Archive::default();
         archive.put(&member().holding(&DATA));
@@ -726,12 +738,11 @@ fn each_directory_an_end_record_leads_to_is_read_and_named_as_the_programs_that_
         ),
         case(
             "before a last record that leads nowhere beside a ZIP64 record that leads right",
-            told_twice(|archive, directory_at| {
-                let wide_at = archive.put(&wide_end(RECORD + END_RECORD, directory_at));
-                archive.put(&locator(wide_at));
-                archive.put(&end(0, NOWHERE));
-            }),
-            vec![member_read(0).naming_nothing(), member_read(0)],
+            beside_a_wide_record_that_leads_right,
+            vec![
+                member_read(MEMBER_AT).naming_nothing(),
+                member_read(MEMBER_AT),
+            ],
         ),
         case(
             "each by a ZIP64 record of its own, in a file cut behind the second",
@@ -793,13 +804,13 @@ fn each_directory_an_end_record_leads_to_is_read_and_named_as_the_programs_that_
             vec![member_read(MEMBER_AT)],
         ),
         wide_record(
-            "by bytes without a mark that do not end at the locator",
+            "by bytes without a mark that do not end at the locator that leads to them",
             &WideRecord {
                 mark: *b"none",
                 counts: 45,
                 ..SOUND
             },
-            vec![],
+            vec![member_read(MEMBER_AT)],
         ),
     ]);
 }
@@ -965,12 +976,28 @@ fn what_lies_whole_in_data_scanned_apart_is_not_read_again_and_all_else_is() {
         ]
         .concat()
     };
+    let listed_behind_a_short_field = {
+        let mut archive = Archive::default();
+        archive.put(BEFORE_THE_MEMBER);
+        archive.put(&member().holding(&DATA));
+        let short = member().telling_more(zip64_field(&[5]));
+        let directory_at = archive.put(&short.listed_at(NOWHERE));
+        archive.put(&[b'-'; 20]);
+        archive.put(&member().listed_at(MEMBER_AT));
+        archive.put(&end(archive.here() - directory_at, directory_at));
+        archive.bytes
+    };
     let in_the_first_block = HEADER + 5 + MEMBER_AT;
 
     check(vec![
         case(
             "whole, in a part scanned apart",
             behind_a_host(&Carried::whole(), b" and more"),
+            vec![],
+        ),
+        case(
+            "whole, in a part scanned apart, listed behind a ZIP64 field that is too short",
+            behind_a_host(&listed_behind_a_short_field, b" and more"),
             vec![],
         ),
         case(
@@ -1393,4 +1420,1187 @@ fn each_length_a_header_tells_is_charged_and_no_more_is_read_than_is_allowed() {
     let bytes_read: u64 = read.readings.iter().map(|read| read.length).sum();
     assert!((1..=allowed).contains(&bytes_read), "{bytes_read}");
     assert_eq!(read.settled, Settled::SomeReadingIsLeftOut { at: data_at });
+}
+
+const UNITS_FOR_A_FIELD: u64 = 12;
+
+struct Directory {
+    headers: [Fields; 2],
+    records: Vec<Vec<u8>>,
+    counted_from: Option<u64>,
+    then: Vec<u8>,
+}
+
+impl Directory {
+    fn of(records: Vec<Vec<u8>>) -> Self {
+        Self {
+            headers: [fields(DEFLATED, 0, 0), fields(DEFLATED, 0, 0)],
+            records,
+            counted_from: None,
+            then: Vec::new(),
+        }
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut archive = Archive::default();
+        for header in &self.headers {
+            archive.put(&header.holding(&DATA));
+        }
+        let directory_at = archive.put(&self.records.concat());
+        let said = self
+            .counted_from
+            .map_or(NOWHERE, |place| directory_at - place);
+        archive.put(&end(archive.here() - directory_at, said));
+        archive.put(&self.then);
+        archive.bytes
+    }
+}
+
+struct Told {
+    how: &'static str,
+    by: Directory,
+    places_and_lengths: Vec<(u64, u64)>,
+}
+
+fn told(how: &'static str, by: Directory, places_and_lengths: &[(u64, u64)]) -> Told {
+    Told {
+        how,
+        by,
+        places_and_lengths: places_and_lengths.to_vec(),
+    }
+}
+
+fn check_places_and_lengths(cases: Vec<Told>) {
+    let otherwise: Vec<String> = cases
+        .into_iter()
+        .filter_map(|mut case| {
+            let mut found: Vec<(u64, u64)> = read_from(case.by.bytes())
+                .readings
+                .iter()
+                .map(|reading| (reading.data_at - HEADER, reading.length))
+                .collect();
+            found.sort_unstable();
+            found.dedup();
+            case.places_and_lengths.sort_unstable();
+            (found != case.places_and_lengths)
+                .then(|| format!("{}: {found:?}, not {:?}", case.how, case.places_and_lengths))
+        })
+        .collect();
+    assert!(otherwise.is_empty(), "{}", otherwise.join("\n"));
+}
+
+fn listed(packed: u32, real: u32, extra: Vec<u8>) -> Fields {
+    fields(DEFLATED, packed, real).telling_more(extra)
+}
+
+const PLACE_ELSEWHERE: u64 = 0xffff_ffff;
+
+#[test]
+fn the_sizes_of_a_member_are_taken_again_from_each_further_zip64_field_and_its_place_is_kept() {
+    let of_two_fields = |packed, real, one: &[u64], another: &[u64]| {
+        let extra = [zip64_field(one), zip64_field(another)].concat();
+        Directory::of(vec![listed(packed, real, extra).listed_at(PLACE_ELSEWHERE)])
+    };
+    check_places_and_lengths(vec![
+        told(
+            "sizes that both fields tell",
+            of_two_fields(ELSEWHERE, ELSEWHERE, &[5, 61, SECOND_AT], &[6, 62]),
+            &[(SECOND_AT, 61), (SECOND_AT, 62)],
+        ),
+        told(
+            "a place that both fields tell",
+            of_two_fields(ELSEWHERE, ELSEWHERE, &[5, 61, SECOND_AT], &[6, 62, 0]),
+            &[(SECOND_AT, 61), (SECOND_AT, 62), (0, 62)],
+        ),
+        told(
+            "sizes the record tells itself",
+            of_two_fields(50, 60, &[SECOND_AT], &[NOWHERE << 32 | NOWHERE, 78]),
+            &[(SECOND_AT, 50)],
+        ),
+    ]);
+}
+
+#[test]
+fn a_whole_zip64_field_tells_all_three_values_in_an_archive_with_a_zip64_end_record_alone() {
+    let whole = zip64_field(&[60, 90, SECOND_AT]);
+    let longer = zip64_field(&[60, 90, SECOND_AT, 7]);
+    let a_byte_short = {
+        let values = wide(&[60, 90, SECOND_AT]);
+        let (last, short_of_it) = values.split_last().unwrap();
+        [&[1, 0, 23, 0][..], short_of_it, &[*last, 2, 0, 0]].concat()
+    };
+    let behind_another = [zip64_field(&[5]), whole.clone()].concat();
+    let told_of = |extra: &[u8], then: Vec<u8>| Directory {
+        then,
+        ..Directory::of(vec![listed(50, 60, extra.to_vec()).listed_at(0)])
+    };
+    let zip64_record = wide_end(0, NOWHERE);
+    check_places_and_lengths(vec![
+        told(
+            "a whole field",
+            told_of(&whole, zip64_record.clone()),
+            &[(0, 50), (SECOND_AT, 90)],
+        ),
+        told(
+            "a longer field",
+            told_of(&longer, zip64_record.clone()),
+            &[(0, 50), (SECOND_AT, 90)],
+        ),
+        told(
+            "a second field",
+            told_of(&behind_another, zip64_record.clone()),
+            &[(0, 50), (SECOND_AT, 90)],
+        ),
+        told(
+            "a field a byte short",
+            told_of(&a_byte_short, zip64_record.clone()),
+            &[(0, 50)],
+        ),
+        told(
+            "a whole field in an archive without such a record",
+            told_of(&whole, Vec::new()),
+            &[(0, 50)],
+        ),
+        told(
+            "a place counted from further on",
+            Directory {
+                counted_from: Some(10),
+                then: zip64_record,
+                ..Directory::of(vec![
+                    listed(50, 60, zip64_field(&[60, 90, SECOND_AT - 10])).listed_at(NOWHERE),
+                ])
+            },
+            &[(SECOND_AT, 90)],
+        ),
+    ]);
+}
+
+#[test]
+fn a_place_is_moved_unless_it_tells_of_a_zip64_field_only_once_it_is_moved() {
+    const MOVED_BY: u64 = 10;
+    let counted_further_on = |packed, extra: Vec<u8>, place| Directory {
+        counted_from: Some(MOVED_BY),
+        ..Directory::of(vec![listed(packed, 60, extra).listed_at(place)])
+    };
+    let of_two_fields = |place_in_the_first| {
+        let extra = [
+            zip64_field(&[71, place_in_the_first]),
+            zip64_field(&[SECOND_AT - MOVED_BY]),
+        ]
+        .concat();
+        counted_further_on(ELSEWHERE, extra, PLACE_ELSEWHERE)
+    };
+    let elsewhere_once_moved = PLACE_ELSEWHERE - MOVED_BY;
+    check_places_and_lengths(vec![
+        told(
+            "a place in the record",
+            counted_further_on(50, Vec::new(), SECOND_AT - MOVED_BY),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "a place in the field",
+            counted_further_on(50, zip64_field(&[SECOND_AT - MOVED_BY]), PLACE_ELSEWHERE),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "a place at its own place in the field",
+            counted_further_on(
+                50,
+                zip64_field(&[7, 8, SECOND_AT - MOVED_BY]),
+                PLACE_ELSEWHERE,
+            ),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "a place in the field of a record that reads ffffffff once moved",
+            counted_further_on(50, zip64_field(&[SECOND_AT]), elsewhere_once_moved),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "a field that reads ffffffff, and then the next",
+            of_two_fields(STILL_ELSEWHERE),
+            &[(SECOND_AT, 71)],
+        ),
+        told(
+            "a field that reads ffffffff only once it is moved",
+            of_two_fields(elsewhere_once_moved),
+            &[],
+        ),
+    ]);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_size_one_record_or_header_leaves_untold_is_taken_from_the_field_of_another() {
+    let leaving = |packed, real, extra| listed(packed, real, extra).listed_at(NOWHERE);
+    let nothing_untold = || leaving(50, 60, Vec::new());
+    let the_length = || leaving(ELSEWHERE, 60, Vec::new());
+    let the_real_size = || leaving(50, ELSEWHERE, Vec::new());
+    let both = || leaving(ELSEWHERE, ELSEWHERE, Vec::new());
+    let second = |extra| listed(50, 60, extra).listed_at(SECOND_AT);
+    let second_placed_by_its_field = |extra| listed(50, 60, extra).listed_at(PLACE_ELSEWHERE);
+    let with_a_second_header = |header: Fields, records| Directory {
+        headers: [fields(DEFLATED, 0, 0), header],
+        ..Directory::of(records)
+    };
+    let telling = || zip64_field(&[72, 73]);
+    let of_its_field = &[(SECOND_AT, 50), (SECOND_AT, 72), (SECOND_AT, 73)];
+    let header_telling = |method| fields(method, 40, 45).telling_more(telling());
+    let behind_its_field = SECOND_AT + ZIP64_SIZES;
+    let of_its_header = &[
+        (behind_its_field, 40),
+        (behind_its_field, 50),
+        (behind_its_field, 72),
+        (behind_its_field, 73),
+    ];
+    let behind_a_first_header_that_leaves_the_length = |second_header, extra| Directory {
+        headers: [fields(DEFLATED, ELSEWHERE, 60), second_header],
+        ..Directory::of(vec![listed(20, 60, Vec::new()).listed_at(0), second(extra)])
+    };
+    let to_the_end_of_the_first = |file: &Directory| (0, length_of(&file.bytes()) - HEADER);
+    let to_a_record =
+        behind_a_first_header_that_leaves_the_length(fields(DEFLATED, 0, 0), telling());
+    let to_a_header =
+        behind_a_first_header_that_leaves_the_length(header_telling(DEFLATED), Vec::new());
+    let the_first = [
+        &[(0, 20), to_the_end_of_the_first(&to_a_record)][..],
+        of_its_field,
+    ]
+    .concat();
+    let the_first_and_its_header = [
+        &[(0, 20), to_the_end_of_the_first(&to_a_header)][..],
+        of_its_header,
+    ]
+    .concat();
+    let behind_a_header_whose_field_is_too_short = Directory {
+        headers: [
+            listed(ELSEWHERE, 60, zip64_field(&[7])),
+            fields(DEFLATED, 0, 0),
+        ],
+        ..Directory::of(vec![
+            listed(20, 60, Vec::new()).listed_at(0),
+            listed(50, 60, telling()).listed_at(SECOND_AT + 12),
+        ])
+    };
+    let to_the_end = length_of(&behind_a_header_whose_field_is_too_short.bytes()) - 42;
+    check_places_and_lengths(vec![
+        told(
+            "the length, by a header that takes both sizes from a field too short for them",
+            behind_a_header_whose_field_is_too_short,
+            &[
+                (12, 7),
+                (12, 20),
+                (12, to_the_end),
+                (SECOND_AT + 12, 50),
+                (SECOND_AT + 12, 72),
+                (SECOND_AT + 12, 73),
+            ],
+        ),
+        told(
+            "nothing, to a record",
+            Directory::of(vec![nothing_untold(), second(telling())]),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "nothing, to a header",
+            with_a_second_header(
+                header_telling(DEFLATED),
+                vec![nothing_untold(), second(Vec::new())],
+            ),
+            &[(behind_its_field, 40), (behind_its_field, 50)],
+        ),
+        told(
+            "the length, by a record to the next",
+            Directory::of(vec![the_length(), second(telling())]),
+            of_its_field,
+        ),
+        told(
+            "the length, by a record to the one before",
+            Directory::of(vec![second(telling()), the_length()]),
+            of_its_field,
+        ),
+        told(
+            "the length, by a record whose field is too short",
+            Directory::of(vec![
+                leaving(ELSEWHERE, ELSEWHERE, zip64_field(&[5])),
+                second(telling()),
+            ]),
+            of_its_field,
+        ),
+        told(
+            "the length, by a record whose field reads ffffffff",
+            Directory::of(vec![
+                leaving(ELSEWHERE, 60, zip64_field(&[STILL_ELSEWHERE])),
+                second(telling()),
+            ]),
+            of_its_field,
+        ),
+        told(
+            "the length, by a record whose first field is taken to go on past its end",
+            Directory::of(vec![
+                leaving(
+                    ELSEWHERE,
+                    ELSEWHERE,
+                    [
+                        zip64_field(&[]),
+                        [&[2, 0, 12, 0, 0, 0, 0, 0][..], &wide(&[STILL_ELSEWHERE])].concat(),
+                        zip64_field(&[STILL_ELSEWHERE, 7]),
+                    ]
+                    .concat(),
+                ),
+                second(telling()),
+            ]),
+            of_its_field,
+        ),
+        told(
+            "the real size, by a record to another whose field then tells its place",
+            Directory::of(vec![
+                the_real_size(),
+                second_placed_by_its_field(zip64_field(&[5, SECOND_AT])),
+            ]),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "the length, by a record to another whose field then tells its place",
+            Directory::of(vec![
+                the_length(),
+                second_placed_by_its_field(zip64_field(&[74, SECOND_AT])),
+            ]),
+            &[(SECOND_AT, 74)],
+        ),
+        told(
+            "the real size, by a record whose field reads ffffffff",
+            Directory::of(vec![
+                leaving(50, ELSEWHERE, zip64_field(&[STILL_ELSEWHERE])),
+                second_placed_by_its_field(zip64_field(&[5, SECOND_AT])),
+            ]),
+            &[(SECOND_AT, 50)],
+        ),
+        told(
+            "both, by a record to another whose field then tells one and its place",
+            Directory::of(vec![
+                both(),
+                second_placed_by_its_field(zip64_field(&[5, SECOND_AT])),
+            ]),
+            &[(SECOND_AT, 5), (SECOND_AT, 50)],
+        ),
+        told(
+            "both, by a record to another that tells its place in a second field",
+            Directory::of(vec![
+                both(),
+                second_placed_by_its_field(
+                    [zip64_field(&[5, 75]), zip64_field(&[SECOND_AT])].concat(),
+                ),
+            ]),
+            &[(SECOND_AT, 50), (SECOND_AT, 75)],
+        ),
+        told(
+            "the length, by a record to a header",
+            with_a_second_header(
+                header_telling(DEFLATED),
+                vec![the_length(), second(Vec::new())],
+            ),
+            of_its_header,
+        ),
+        told(
+            "the real size, by a record to the header of a stored member",
+            with_a_second_header(
+                header_telling(STORED),
+                vec![the_real_size(), second(Vec::new())],
+            ),
+            &[
+                (behind_its_field, 40),
+                (behind_its_field, 45),
+                (behind_its_field, 50),
+                (behind_its_field, 72),
+            ],
+        ),
+        told(
+            "the length, by a header to a record",
+            to_a_record,
+            &the_first,
+        ),
+        told(
+            "the length, by a header to another",
+            to_a_header,
+            &the_first_and_its_header,
+        ),
+    ]);
+}
+
+#[test]
+fn an_archive_is_followed_again_only_where_a_size_is_left_untold() {
+    const RECORDS: usize = 1_000;
+    let of_a_last_record = |packed| {
+        let mut records = vec![listed(50, 60, Vec::new()).listed_at(0); RECORDS];
+        records.push(listed(packed, 60, Vec::new()).listed_at(NOWHERE));
+        read_from(Directory::of(records).bytes()).units
+    };
+    let [sound, left_untold] = [50, ELSEWHERE].map(of_a_last_record);
+    let charged = 2 * UNITS_FOR_A_STRUCTURE * u64::try_from(RECORDS).unwrap();
+    assert!(
+        left_untold >= sound + charged,
+        "{left_untold} units, and {sound} where no size is left untold"
+    );
+}
+
+#[test]
+fn a_record_that_lies_where_a_zip64_field_of_28_bytes_would_lead_is_read() {
+    let first_with = |extra: Vec<u8>| listed(20, 60, extra).listed_at(0);
+    let second = listed(50, 60, Vec::new()).listed_at(SECOND_AT);
+    let with_a_short_field = || first_with(zip64_field(&[5]));
+    let behind_a_short_field = |records: &[&[u8]]| {
+        let mut directory = vec![with_a_short_field()];
+        directory.extend(records.iter().map(|record| [&[b'-'; 20], *record].concat()));
+        Directory::of(directory)
+    };
+    let from_within_a_long_field = {
+        let (within, rest) = second.split_at(8);
+        let value = [&[b'-'; 28][..], within].concat();
+        let field = [&[1, 0][..], &short(&value), &value].concat();
+        Directory::of(vec![first_with(field), rest.to_vec()])
+    };
+    let of_28_bytes = {
+        let field = [&[1, 0, 28, 0][..], &[b'-'; 28]].concat();
+        Directory::of(vec![first_with(field), [&[b'-'; 20], &second[..]].concat()])
+    };
+    let another_mark = listed(50, 60, Vec::new())
+        .marked(ANOTHER_MARK)
+        .listed_at(NOWHERE);
+    check_places_and_lengths(vec![
+        told(
+            "behind a shorter field",
+            behind_a_short_field(&[&second]),
+            &[(0, 20), (SECOND_AT, 50)],
+        ),
+        told(
+            "behind a shorter field, as its header tells",
+            Directory {
+                headers: [fields(DEFLATED, 0, 0), fields(DEFLATED, 40, 45)],
+                ..behind_a_short_field(&[&second])
+            },
+            &[(0, 20), (SECOND_AT, 40), (SECOND_AT, 50)],
+        ),
+        told(
+            "behind a shorter field, its place counted from further on",
+            Directory {
+                counted_from: Some(10),
+                ..behind_a_short_field(&[&listed(50, 60, Vec::new()).listed_at(SECOND_AT - 10)])
+            },
+            &[(0, 20), (SECOND_AT, 50)],
+        ),
+        told(
+            "from within a longer field",
+            from_within_a_long_field,
+            &[(0, 20), (SECOND_AT, 50)],
+        ),
+        told(
+            "by the first of two fields",
+            Directory::of(vec![
+                first_with([zip64_field(&[5]), zip64_field(&[5, 6])].concat()),
+                [&[b'-'; 20], &second[..]].concat(),
+            ]),
+            &[(0, 20), (SECOND_AT, 50)],
+        ),
+        told(
+            "one after another",
+            behind_a_short_field(&[&listed(30, 60, zip64_field(&[5])).listed_at(0), &second]),
+            &[(0, 20), (0, 30), (SECOND_AT, 50)],
+        ),
+        told(
+            "right behind a field of that length alone",
+            of_28_bytes,
+            &[(0, 20)],
+        ),
+        told(
+            "behind a field of another kind",
+            Directory::of(vec![
+                first_with([&[2, 0, 8, 0][..], &[0; 8]].concat()),
+                [&[b'-'; 20], &second[..]].concat(),
+            ]),
+            &[(0, 20)],
+        ),
+        told(
+            "where another mark lies",
+            behind_a_short_field(&[&[&another_mark[..], &second].concat()]),
+            &[(0, 20)],
+        ),
+    ]);
+}
+
+#[test]
+fn a_header_with_one_size_in_a_zip64_field_takes_both_from_it() {
+    let of_a_header = |packed, real| Directory {
+        headers: [
+            listed(packed, real, zip64_field(&[80, 45])),
+            fields(DEFLATED, 0, 0),
+        ],
+        ..Directory::of(vec![listed(50, 60, Vec::new()).listed_at(0)])
+    };
+    check_places_and_lengths(vec![
+        told(
+            "the real size",
+            of_a_header(40, ELSEWHERE),
+            &[(ZIP64_SIZES, 40), (ZIP64_SIZES, 45), (ZIP64_SIZES, 50)],
+        ),
+        told(
+            "the length",
+            of_a_header(ELSEWHERE, 60),
+            &[(ZIP64_SIZES, 45), (ZIP64_SIZES, 50), (ZIP64_SIZES, 80)],
+        ),
+    ]);
+}
+
+#[test]
+fn each_zip64_field_looked_at_is_charged_in_a_record_and_in_a_header() {
+    const FIELDS: usize = 10_000;
+    let of_one_kind = |kind: u8| [kind, 0, 0, 0].repeat(FIELDS);
+    let in_a_record = |kind| {
+        let record = listed(ELSEWHERE, 60, of_one_kind(kind)).listed_at(NOWHERE);
+        read_from(Directory::of(vec![record]).bytes()).units
+    };
+    let in_a_whole_archive = |kind| {
+        let directory = Directory {
+            then: wide_end(0, NOWHERE),
+            ..Directory::of(vec![listed(50, 60, of_one_kind(kind)).listed_at(NOWHERE)])
+        };
+        read_from(directory.bytes()).units
+    };
+    let in_a_header = |kind| {
+        let header = listed(ELSEWHERE, 60, of_one_kind(kind));
+        read_from(listed_soundly(&header, &DATA, 1)).units
+    };
+    let charged = UNITS_FOR_A_FIELD * u64::try_from(FIELDS).unwrap();
+    let where_a_field_may_tell_all = |then| {
+        let record = listed(ELSEWHERE, 60, of_one_kind(1)).listed_at(NOWHERE);
+        let directory = Directory {
+            then,
+            ..Directory::of(vec![record])
+        };
+        read_from(directory.bytes()).units
+    };
+    assert!(
+        where_a_field_may_tell_all(wide_end(0, NOWHERE))
+            >= where_a_field_may_tell_all(vec![0; 56]) + charged
+    );
+    let each: [(&str, &dyn Fn(u8) -> u64); 3] = [
+        ("a record", &in_a_record),
+        ("a record that may tell all", &in_a_whole_archive),
+        ("a header", &in_a_header),
+    ];
+    for (told, units_of) in each {
+        let [of_zip64, of_another] = [1, 2].map(units_of);
+        assert!(
+            of_zip64 >= of_another + charged,
+            "{told}: {of_zip64} units, and {of_another} for fields of another kind"
+        );
+    }
+}
+
+#[test]
+fn each_place_looked_at_to_tell_whether_a_length_misleads_is_charged() {
+    const LENGTHS: u64 = 100;
+    const TIMES_LOOKED_AT: u64 = 2;
+    let telling_many = (0..LENGTHS)
+        .flat_map(|length| zip64_field(&[60, 1 + length]))
+        .collect();
+    let many = listed(ELSEWHERE, ELSEWHERE, telling_many).listed_at(0);
+    let misleading = listed(50, 60, Vec::new()).listed_at(NOWHERE);
+    let units_of = |records| {
+        let directory = Directory {
+            counted_from: Some(0),
+            ..Directory::of(records)
+        };
+        read_from(directory.bytes()).units
+    };
+    let not_looked_at = units_of(vec![misleading.clone(), many.clone()]);
+    let looked_at = units_of(vec![many, misleading]);
+    let charged = TIMES_LOOKED_AT * LENGTHS * (UNITS_FOR_A_STRUCTURE + UNITS_FOR_A_FIELD);
+    assert!(
+        looked_at >= not_looked_at + charged,
+        "{looked_at} units, and {not_looked_at} where the first record misleads"
+    );
+}
+
+#[test]
+fn a_look_for_a_record_behind_a_zip64_field_of_28_bytes_is_charged() {
+    const RECORDS: usize = 1_000;
+    let units_of = |length: u8| {
+        let field = [&[1, 0, length, 0][..], &vec![b'-'; usize::from(length)]].concat();
+        let records = vec![listed(50, 60, field).listed_at(0); RECORDS];
+        read_from(Directory::of(records).bytes()).units
+    };
+    let [looked_for, not_looked_for] = [27, 28].map(units_of);
+    let charged = UNITS_FOR_A_STRUCTURE * u64::try_from(RECORDS).unwrap();
+    assert!(
+        looked_for >= not_looked_for + charged,
+        "{looked_for} units, and {not_looked_for} where the next record lies there"
+    );
+}
+
+#[test]
+fn a_long_extra_field_is_charged_where_another_record_leaves_a_size_untold() {
+    const LONGEST_EXTRA: usize = 65_532;
+    const BYTES_FOR_A_UNIT: usize = 256;
+    const RECORDS: usize = 4;
+    let units_of = |[packed, extra]: [u32; 2]| {
+        let empty_fields = [2, 0, 0, 0].repeat(usize::try_from(extra).unwrap() / 4);
+        let mut records = vec![listed(50, 60, Vec::new()).listed_at(0); RECORDS];
+        records.push(listed(packed, 60, Vec::new()).listed_at(NOWHERE));
+        let directory = Directory {
+            headers: [listed(40, 45, empty_fields), fields(DEFLATED, 0, 0)],
+            ..Directory::of(records)
+        };
+        read_from(directory.bytes()).units
+    };
+    let longest = u32::try_from(LONGEST_EXTRA).unwrap();
+    let for_its_length = |packed| units_of([packed, longest]) - units_of([packed, 4]);
+    let [untold, told] = [ELSEWHERE, 50].map(for_its_length);
+    let charged = u64::try_from(RECORDS * (LONGEST_EXTRA / BYTES_FOR_A_UNIT)).unwrap();
+    assert!(
+        untold >= told + charged,
+        "{untold} units, and {told} where every size is told"
+    );
+}
+
+#[test]
+fn records_that_long_zip64_fields_lead_to_in_many_ways_are_each_read_once_from_there() {
+    const RECORDS: u32 = 20;
+    let records = (0..RECORDS)
+        .map(|number| {
+            let within = listed(50 + number, 60, Vec::new()).listed_at(SECOND_AT);
+            let value = [&[b'-'; 28][..], &within].concat();
+            let field = [&[1, 0][..], &short(&value), &value].concat();
+            listed(20, 60, field).listed_at(0)
+        })
+        .collect();
+    let handed = read_from(Directory::of(records).bytes());
+    let lengths: Vec<u64> = handed
+        .readings
+        .iter()
+        .filter(|reading| reading.data_at == SECOND_AT + HEADER)
+        .map(|reading| reading.length)
+        .collect();
+    assert_eq!(lengths.len(), usize::try_from(RECORDS).unwrap());
+    let from_each_to_the_last = u64::from(RECORDS * (RECORDS + 1));
+    let most = 4 * UNITS_FOR_A_STRUCTURE * from_each_to_the_last;
+    assert!(handed.units <= most, "{} units, not {most}", handed.units);
+}
+
+struct FollowedOrNot {
+    told: &'static str,
+    file: Vec<u8>,
+    left_out_at: Option<u64>,
+}
+
+fn followed(told: &'static str, file: Vec<u8>) -> FollowedOrNot {
+    FollowedOrNot {
+        told,
+        file,
+        left_out_at: None,
+    }
+}
+
+fn left_out(told: &'static str, file: Vec<u8>, at: u64) -> FollowedOrNot {
+    FollowedOrNot {
+        told,
+        file,
+        left_out_at: Some(at),
+    }
+}
+
+fn check_what_is_left_out(cases: Vec<FollowedOrNot>) {
+    let otherwise: Vec<String> = cases
+        .into_iter()
+        .filter_map(|case| {
+            let expected = case
+                .left_out_at
+                .map_or(Settled::EveryListedMemberIsAccountedFor, |at| {
+                    Settled::SomeReadingIsLeftOut { at }
+                });
+            let found = handed_on(case.file, &AlreadyRead::at_the_start()).settled;
+            (found != expected).then(|| format!("{}: {found:?}, not {expected:?}", case.told))
+        })
+        .collect();
+    assert!(otherwise.is_empty(), "{}", otherwise.join("\n"));
+}
+
+fn in_a_member_read(archive: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(archive.len()).unwrap();
+    fields(STORED, length, length).holding(archive)
+}
+
+const LISTED_FROM: u64 = HEADER;
+
+struct Placed {
+    record: Vec<u8>,
+    said_past_its_start: i64,
+}
+
+impl Placed {
+    fn file(&self) -> Vec<u8> {
+        let said = LISTED_FROM.strict_add_signed(self.said_past_its_start);
+        in_a_member_read(&[&self.record[..], &end(length_of(&self.record), said)].concat())
+    }
+}
+
+fn placed(record: Vec<u8>) -> Placed {
+    Placed {
+        record,
+        said_past_its_start: 0,
+    }
+}
+
+fn placed_by_a_field(values: &[u64]) -> Vec<u8> {
+    listed(50, 60, zip64_field(values)).listed_at(PLACE_ELSEWHERE)
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_record_of_the_last_directory_that_places_a_member_outside_the_file_is_left_out() {
+    const MOVED: u64 = 10;
+    const MOVED_ON: i64 = -10;
+    const MOVED_BACK: i64 = 10;
+    const FARTHEST: u64 = i64::MAX.cast_unsigned();
+    let in_four_bytes = |place| listed(50, 60, Vec::new()).listed_at(place);
+    let length = HEADER + RECORD + END_RECORD;
+    let last_place = length - HEADER;
+    let wide_length = length + 12;
+    let last_wide_place = wide_length - HEADER;
+    let counted_from = |record, said_past_its_start| {
+        Placed {
+            record,
+            said_past_its_start,
+        }
+        .file()
+    };
+    let with_fixed_places = |place: u64| {
+        let behind_the_field = [&[2, 0, 12, 0, 0, 0, 0, 0][..], &wide(&[place])].concat();
+        let extra = [zip64_field(&[5]), behind_the_field].concat();
+        placed(listed(50, 60, extra).listed_at(PLACE_ELSEWHERE)).file()
+    };
+    let of_an_earlier_end_record = {
+        let record = in_four_bytes(NOWHERE);
+        let archive = [&record[..], &end(RECORD, LISTED_FROM), &end(0, NOWHERE)].concat();
+        in_a_member_read(&archive)
+    };
+    let where_it_is_said_to_be_alone = {
+        let archive = [&in_four_bytes(NOWHERE)[..], &end(0, LISTED_FROM)].concat();
+        in_a_member_read(&archive)
+    };
+    let behind_another = |mark| {
+        let records = [
+            in_four_bytes(5),
+            listed(50, 60, Vec::new()).marked(mark).listed_at(NOWHERE),
+        ]
+        .concat();
+        placed(records).file()
+    };
+    let sound = |place| {
+        let nothing = fields(STORED, 0, 0);
+        let archive = [
+            nothing.header(),
+            nothing.listed_at(place),
+            end_record([1, 1], RECORD, HEADER),
+        ];
+        archive.concat()
+    };
+    check_what_is_left_out(vec![
+        followed(
+            "the last whole header",
+            placed(in_four_bytes(last_place)).file(),
+        ),
+        left_out(
+            "a byte further",
+            placed(in_four_bytes(last_place + 1)).file(),
+            LISTED_FROM,
+        ),
+        followed(
+            "the last whole header of a sound archive",
+            sound(last_place),
+        ),
+        left_out(
+            "a byte further in a sound archive",
+            sound(last_place + 1),
+            HEADER,
+        ),
+        followed(
+            "the last whole header, by a field",
+            placed(placed_by_a_field(&[last_wide_place])).file(),
+        ),
+        left_out(
+            "a byte further, by a field",
+            placed(placed_by_a_field(&[last_wide_place + 1])).file(),
+            LISTED_FROM,
+        ),
+        left_out(
+            "in a field there is none of",
+            placed(in_four_bytes(PLACE_ELSEWHERE)).file(),
+            LISTED_FROM,
+        ),
+        left_out(
+            "in a field of another kind",
+            placed(listed(50, 60, vec![2, 0, 0, 0]).listed_at(PLACE_ELSEWHERE)).file(),
+            LISTED_FROM,
+        ),
+        left_out(
+            "the farthest place that is not negative",
+            placed(placed_by_a_field(&[FARTHEST])).file(),
+            LISTED_FROM,
+        ),
+        followed(
+            "the lowest negative place",
+            placed(placed_by_a_field(&[FARTHEST + 1])).file(),
+        ),
+        left_out(
+            "right before the file",
+            placed(placed_by_a_field(&[1_u64.wrapping_neg()])).file(),
+            LISTED_FROM,
+        ),
+        left_out(
+            "as far before the file as it is long",
+            placed(placed_by_a_field(&[wide_length.wrapping_neg()])).file(),
+            LISTED_FROM,
+        ),
+        followed(
+            "a byte further before the file",
+            placed(placed_by_a_field(&[(wide_length + 1).wrapping_neg()])).file(),
+        ),
+        followed(
+            "before the file by where its places count from",
+            counted_from(in_four_bytes(5), MOVED_BACK),
+        ),
+        followed(
+            "the last whole header once moved",
+            counted_from(in_four_bytes(last_place - MOVED), MOVED_ON),
+        ),
+        left_out(
+            "a byte further once moved",
+            counted_from(in_four_bytes(last_place - MOVED + 1), MOVED_ON),
+            LISTED_FROM,
+        ),
+        left_out(
+            "a byte further unless it is moved",
+            counted_from(in_four_bytes(last_place + 1), MOVED_BACK),
+            LISTED_FROM,
+        ),
+        left_out(
+            "where the directory is said to be, whatever its length",
+            where_it_is_said_to_be_alone,
+            LISTED_FROM,
+        ),
+        followed("by an earlier end record", of_an_earlier_end_record),
+        followed(
+            "a place alone in its field, and bytes behind it",
+            with_fixed_places(NOWHERE),
+        ),
+        followed(
+            "a place taken from behind a field too short for it",
+            placed(
+                listed(50, 60, [zip64_field(&[]), vec![0; 8]].concat()).listed_at(PLACE_ELSEWHERE),
+            )
+            .file(),
+        ),
+        left_out(
+            "a place that reads ffffffff once moved, by a program that looks at it before",
+            counted_from(
+                listed(50, 60, zip64_field(&[5])).listed_at(PLACE_ELSEWHERE - MOVED),
+                MOVED_ON,
+            ),
+            LISTED_FROM,
+        ),
+        followed(
+            "a place in a field, in an archive bytes were put before",
+            counted_from(placed_by_a_field(&[5]), MOVED_ON),
+        ),
+        followed("a record with another mark", behind_another(ANOTHER_MARK)),
+        left_out(
+            "a second record",
+            behind_another(CENTRAL),
+            LISTED_FROM + RECORD,
+        ),
+    ]);
+}
+
+#[test]
+fn a_zip64_locator_or_record_that_leads_outside_the_file_is_left_out() {
+    const BEFORE: u64 = 100;
+    const LOCATOR_LENGTH: u64 = 20;
+    const WIDE: u64 = 56;
+    let nothing = vec![0; usize::try_from(BEFORE).unwrap()];
+    let last = || end(0, NOWHERE);
+    let with_a_locator = |locator: Vec<u8>, then: Vec<u8>| {
+        in_a_member_read(&[nothing.clone(), locator, last(), then].concat())
+    };
+    let length = HEADER + BEFORE + LOCATOR_LENGTH + END_RECORD;
+    let locator_at = HEADER + BEFORE;
+    let last_place = length - WIDE;
+    let mut without_its_mark = locator(last_place + 1);
+    without_its_mark[..4].copy_from_slice(&NO_MARK);
+    let with_records = |[first, second]: [u64; 2], leading_to| {
+        let archive = [
+            wide_end(0, first),
+            wide_end(0, second),
+            locator(leading_to),
+            last(),
+        ];
+        in_a_member_read(&archive.concat())
+    };
+    let whole = HEADER + 2 * WIDE + LOCATOR_LENGTH + END_RECORD;
+    let [first_at, second_at] = [HEADER, HEADER + WIDE];
+    let lacking_its_mark = {
+        let mut file = with_records([whole + 1, 0], first_at);
+        file[30..34].copy_from_slice(&NO_MARK);
+        file
+    };
+    check_what_is_left_out(vec![
+        followed(
+            "a locator to the last place a record fits",
+            with_a_locator(locator(last_place), Vec::new()),
+        ),
+        left_out(
+            "a locator a byte further",
+            with_a_locator(locator(last_place + 1), Vec::new()),
+            locator_at,
+        ),
+        left_out(
+            "a locator to the farthest place",
+            with_a_locator(locator(u64::MAX), Vec::new()),
+            locator_at,
+        ),
+        followed(
+            "a locator without its mark",
+            with_a_locator(without_its_mark, Vec::new()),
+        ),
+        followed(
+            "a locator before an earlier end record",
+            with_a_locator(locator(u64::MAX), last()),
+        ),
+        followed(
+            "directories said to start at the end",
+            with_records([whole, whole], first_at),
+        ),
+        left_out(
+            "a directory said to start past the end, by the record the locator leads to",
+            with_records([whole + 1, 0], first_at),
+            first_at,
+        ),
+        left_out(
+            "a directory said to start past the end, by the record before the locator",
+            with_records([0, whole + 1], first_at),
+            second_at,
+        ),
+        followed(
+            "a directory said to start past the end, by a record nothing leads to",
+            with_records([whole + 1, 0], second_at),
+        ),
+        followed(
+            "a directory said to start past the end, by what lacks the mark",
+            lacking_its_mark,
+        ),
+    ]);
+}
+
+#[test]
+fn an_end_record_cut_short_is_left_out_where_it_starts_in_a_whole_block_of_the_file() {
+    const BLOCK: u64 = 8192;
+    let with_a_mark = |at: u64, length: u64| {
+        let mut file = vec![0; usize::try_from(length).unwrap()];
+        let at = usize::try_from(at).unwrap();
+        file[at..at + END.len()].copy_from_slice(&END);
+        file
+    };
+    let settled_at = |[at, length]: [u64; 2]| read_from(with_a_mark(at, length)).settled;
+    for [at, length] in [
+        [BLOCK - 21, BLOCK],
+        [BLOCK - 4, BLOCK],
+        [BLOCK - 1, BLOCK + 3],
+        [BLOCK - 1, BLOCK + 20],
+        [2 * BLOCK - 21, 2 * BLOCK],
+    ] {
+        assert_eq!(
+            settled_at([at, length]),
+            Settled::SomeReadingIsLeftOut { at },
+            "at {at} of {length}"
+        );
+    }
+    for [at, length] in [
+        [BLOCK - 22, BLOCK],
+        [BLOCK - 1, BLOCK + 21],
+        [BLOCK, BLOCK + 4],
+        [BLOCK, BLOCK + 21],
+        [BLOCK - 22, BLOCK - 1],
+        [2 * BLOCK - 21, 2 * BLOCK - 1],
+    ] {
+        assert_eq!(
+            settled_at([at, length]),
+            Settled::EveryListedMemberIsAccountedFor,
+            "at {at} of {length}"
+        );
+    }
+}
+
+#[test]
+fn a_zip64_end_record_a_marked_locator_leads_to_is_followed_without_its_mark_wherever_it_ends() {
+    const MISCOUNTED: u64 = 7;
+    const RIGHTLY_COUNTED: u64 = 44;
+    let whole = zip64_field(&[60, 90, SECOND_AT]);
+    let led_to_by = |mark: [u8; 4], counted, extra: Vec<u8>| {
+        let mut archive = Archive::default();
+        for _ in 0..2 {
+            archive.put(&fields(DEFLATED, 0, 0).holding(&DATA));
+        }
+        let directory_at = archive.put(&listed(50, 60, extra).listed_at(0));
+        let mut record = wide_end_counting(counted, 0, directory_at);
+        record[..4].copy_from_slice(&NO_MARK);
+        let record_at = archive.put(&record);
+        let mut locator = locator(record_at);
+        locator[..4].copy_from_slice(&mark);
+        archive.put(&locator);
+        archive.put(&end(0, NOWHERE));
+        archive.bytes
+    };
+    for (told, file, expected) in [
+        (
+            "miscounted, by a marked locator",
+            led_to_by(LOCATOR, MISCOUNTED, Vec::new()),
+            vec![(HEADER, 50)],
+        ),
+        (
+            "ending at a locator without its mark",
+            led_to_by(NO_MARK, RIGHTLY_COUNTED, Vec::new()),
+            vec![(HEADER, 50)],
+        ),
+        (
+            "miscounted, by a locator without its mark",
+            led_to_by(NO_MARK, MISCOUNTED, Vec::new()),
+            vec![],
+        ),
+        (
+            "in an archive whose record has a whole ZIP64 field",
+            led_to_by(LOCATOR, MISCOUNTED, whole),
+            vec![(HEADER, 50), (SECOND_AT + HEADER, 90)],
+        ),
+    ] {
+        let mut found: Vec<(u64, u64)> = read_from(file)
+            .readings
+            .iter()
+            .map(|reading| (reading.data_at, reading.length))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found, expected, "{told}");
+    }
+}
+
+#[test]
+fn a_directory_the_length_in_the_last_zip64_record_leads_to_goes_on_past_an_end_records_mark() {
+    const MOVED: u64 = 10;
+    let archive = |mark, place: u64, ends: &dyn Fn(u64, u64) -> Vec<u8>| {
+        let first = listed(50, 60, Vec::new()).marked(mark).listed_at(NOWHERE);
+        let records = [&first[..], &listed(50, 60, Vec::new()).listed_at(place)].concat();
+        let mut file = [&fields(DEFLATED, 0, 0).holding(&DATA)[..]; 2].concat();
+        let directory_at = length_of(&file);
+        file.extend_from_slice(&records);
+        file.extend_from_slice(&ends(directory_at, length_of(&records)));
+        file
+    };
+    let wide_and_last = |at: u64, length: u64, said, leading_to: Option<u64>| {
+        [
+            wide_end(length, said),
+            leading_to.map_or_else(Vec::new, |further| locator(at + length + further)),
+            end(0, NOWHERE),
+        ]
+        .concat()
+    };
+    for (told, file, expected) in [
+        (
+            "by the last ZIP64 record",
+            archive(END, SECOND_AT, &|at, length| {
+                wide_and_last(at, length, NOWHERE, Some(0))
+            }),
+            vec![(SECOND_AT + HEADER, 50)],
+        ),
+        (
+            "by the last ZIP64 record, its places counted from further on",
+            archive(END, SECOND_AT - MOVED, &|at, length| {
+                wide_and_last(at, length, at - MOVED, Some(0))
+            }),
+            vec![(SECOND_AT + HEADER, 50)],
+        ),
+        (
+            "by a ZIP64 record no locator leads to",
+            archive(END, SECOND_AT, &|at, length| {
+                wide_and_last(at, length, NOWHERE, None)
+            }),
+            vec![],
+        ),
+        (
+            "by the last ZIP64 record, past what has no mark",
+            archive(NO_MARK, SECOND_AT, &|at, length| {
+                wide_and_last(at, length, NOWHERE, Some(0))
+            }),
+            vec![],
+        ),
+        (
+            "by the last end record",
+            archive(END, SECOND_AT, &|_, length| end(length, NOWHERE)),
+            vec![],
+        ),
+    ] {
+        let found: Vec<(u64, u64)> = read_from(file)
+            .readings
+            .iter()
+            .map(|reading| (reading.data_at, reading.length))
+            .collect();
+        assert_eq!(found, expected, "{told}");
+    }
+}
+
+#[test]
+fn an_extra_field_is_read_as_far_as_it_is_told_to_go_and_the_file_goes() {
+    let mut record = listed(ELSEWHERE, 60, zip64_field(&[77])).listed_at(SECOND_AT);
+    record[30..32].copy_from_slice(&500_u16.to_le_bytes());
+    let before_a_field_in_a_comment = listed(ELSEWHERE, 60, vec![2, 0, 0, 0])
+        .listed_with_a_comment(SECOND_AT, &zip64_field(&[77]));
+    let lengths_told_by = |record: &[u8]| {
+        let mut archive = Archive::default();
+        for _ in 0..2 {
+            archive.put(&fields(DEFLATED, 0, 0).holding(&DATA));
+        }
+        archive.put(&end(0, archive.here() + END_RECORD));
+        archive.put(record);
+        let to_the_end = archive.here() - SECOND_AT - HEADER;
+        read_from(archive.bytes)
+            .readings
+            .iter()
+            .map(|reading| (reading.length < to_the_end).then_some(reading.length))
+            .collect::<Vec<Option<u64>>>()
+    };
+    assert_eq!(lengths_told_by(&record), [Some(77), None]);
+    assert_eq!(lengths_told_by(&before_a_field_in_a_comment), [None]);
+}
+
+#[test]
+fn a_first_header_with_a_name_or_a_method_some_program_does_not_take_may_be_passed_over() {
+    let named = |method, length: usize| {
+        let mut header = fields(method, 200, 200).header();
+        let name = vec![b'n'; length];
+        header[26..28].copy_from_slice(&short(&name));
+        [header, name, DATA.to_vec()].concat()
+    };
+    let settled = |file| handed_on(file, &AlreadyRead::at_the_start()).settled;
+    for (method, name) in [(STORED, 16_384), (256, 1)] {
+        assert_eq!(
+            settled(named(method, name)),
+            Settled::EveryListedMemberIsAccountedFor,
+            "method {method}, a name of {name} bytes"
+        );
+    }
+    for (method, name) in [(STORED, 16_385), (257, 1)] {
+        assert_eq!(
+            settled(named(method, name)),
+            Settled::ItsFirstHeaderMayBePassedOver { at: 0 },
+            "method {method}, a name of {name} bytes"
+        );
+    }
 }
