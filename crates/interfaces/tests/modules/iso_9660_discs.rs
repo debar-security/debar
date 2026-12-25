@@ -183,6 +183,12 @@ pub fn boot_entry(emulated: u8, sectors_loaded: u16, sector: usize) -> [u8; 32] 
     entry
 }
 
+pub fn header_of_boot_entries(entries: u8) -> [u8; 32] {
+    let mut header = [0; 32];
+    header[..3].copy_from_slice(&[0x91, 0xef, entries]);
+    header
+}
+
 pub fn holds(found: &Scanned, name: &str) -> bool {
     found
         .handed_on

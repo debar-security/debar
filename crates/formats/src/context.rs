@@ -15,8 +15,7 @@ use crate::held_bytes::{
 };
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
-use crate::module::ModuleError;
-use crate::module::ToldByItsListing;
+use crate::module::{ModuleError, ToldByItsListing};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};

@@ -1165,7 +1165,8 @@ fn a_file_that_goes_on_in_the_block_its_last_extent_ends_in_is_read_to_both_ends
         .map(|part| part.contents.len())
         .collect();
     handed_on.sort_unstable();
-    assert_eq!(handed_on, [300, longer]);
+    let behind_the_first_end = SECTOR - 300;
+    assert_eq!(handed_on, [300, longer, behind_the_first_end]);
     assert_eq!(found.left(), Vec::<String>::new());
 }
 

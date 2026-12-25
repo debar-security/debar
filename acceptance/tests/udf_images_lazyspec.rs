@@ -386,6 +386,7 @@ fn what_nothing_in_a_udf_image_leads_to_is_named() {
     const BITMAP_BLOCK: usize = 101;
     const BLOCKS_AT_SECTOR: usize = 257;
     const PARTITION_DESCRIPTORS_AT: usize = 131;
+    const INTEGRITY_AT_SECTOR: usize = 160;
     let listed = text_holding(b"nothing", "a file of the image", 9);
     let unlisted = text_holding(FIRST_BODY, "a file no directory lists", 9);
     let disc = udf_image(
@@ -422,6 +423,30 @@ fn what_nothing_in_a_udf_image_leads_to_is_named() {
         .unwrap();
     let behind_its_end = with(&disc, listed_at + listed.len(), b"old bytes");
     assert_eq!(found_in(&behind_its_end), nothing, "{REQUIREMENT}");
+    let content_behind_its_end = with(&disc, listed_at + listed.len(), &unlisted);
+    assert_eq!(found_in(&content_behind_its_end), scanned, "{REQUIREMENT}");
+
+    let mut kept_for_the_writer = disc.clone();
+    let integrity = &mut kept_for_the_writer[INTEGRITY_AT_SECTOR * SECTOR_BYTES..][..SECTOR_BYTES];
+    integrity[76..80].copy_from_slice(&u32::try_from(unlisted.len()).unwrap().to_le_bytes());
+    integrity[88..88 + unlisted.len()].copy_from_slice(&unlisted);
+    sealed_again(integrity);
+    assert_eq!(found_in(&kept_for_the_writer), scanned, "{REQUIREMENT}");
+
+    let mut around_what_is_not_stated = disc.clone();
+    let entry = around_what_is_not_stated
+        .chunks_mut(SECTOR_BYTES)
+        .find(|sector| sector[..2] == [5, 1] && sector[27] == 5)
+        .unwrap();
+    let kept = [FIRST_BODY, &[b'k'; 91]].concat();
+    entry[64..112].copy_from_slice(&kept[..48]);
+    entry[116..168].copy_from_slice(&kept[48..100]);
+    sealed_again(entry);
+    assert_eq!(
+        found_in(&around_what_is_not_stated),
+        scanned,
+        "{REQUIREMENT}"
+    );
 
     let mut bits = [0u8; 16];
     bits[FREE_BLOCK / 8] = 1 << (FREE_BLOCK % 8);

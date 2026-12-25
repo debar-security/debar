@@ -28,9 +28,10 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 - The extents of a file of several are scanned each and, joined, as the one file they are.
 - A file stored interleaved is scanned as it reads.
 - A file packed by zisofs is scanned as stored and as it unpacks, also where only its directory record still says that it is packed.
+- One packed by the second version of zisofs is scanned as stored only, and names `undecoded-compression`. A file stored interleaved in an image of raw sectors names `not-built`. Neither scan is wholly scanned.
 - A directory is read as far as, and where, its own first record says, not only the record that leads to it.
 - A directory only Rock Ridge fields lead to, or call one, is read.
-- The scan is wholly scanned when nothing else was left out.
+- The scan is wholly scanned when nothing was left out.
 
 ## Damage To An ISO 9660 Image Is Named And What Is Left Of It Is Scanned
 
@@ -54,6 +55,9 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 
 - Each sector of the image that is not one byte repeated is scanned in one of its parts, or is a structure Debar read. The scan is otherwise not wholly scanned, and names `bytes-in-use` with the cause `not-accounted-for`.
 - So a file no directory lists is named, and so is one whose directory was not read.
-- What writers leave beside the files names nothing, and is scanned as extra content: what stands before the descriptors of a session, the block that names the writer's version, a writer's checksums, and the second copy of a partition table.
-- What lies in a file's last block behind its end names nothing.
+- What writers leave beside the files names nothing, and is scanned as extra content: what stands before the descriptors of a session, the block that names the writer's version, a writer's checksums and the second copy of a partition table.
+- The bytes of a structure count as read only where Debar used them and they hold what the format has there. What a volume descriptor, a boot catalog or a directory record holds beside them is scanned as extra content, and so is what lies in a file's last block behind its end.
+- What structures beside each other leave this way is scanned as one stretch, though each of them leaves only a little, and though only zeros lie between them.
+- Where volumes in sectors of two lengths or beginnings leave such stretches beside each other, the scan names `bytes-in-use` with the cause `not-accounted-for`.
+- A stretch of up to 72 such bytes, not counting zeros around it, is too short to be content: it is not scanned by itself and names nothing. Nor is a name.
 - Of an image that starts inside other bytes, only what its own descriptor says it holds is looked at.

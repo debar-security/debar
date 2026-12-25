@@ -54,6 +54,17 @@ impl Volume {
             .saturating_add(address % SECTOR_DATA_BYTES)
     }
 
+    pub fn address_in_the_data_at(&self, place: u64) -> Option<u64> {
+        let from_the_start = place.checked_sub(self.starts_at)?;
+        let into_the_sector = from_the_start.checked_rem(self.sector_bytes)?;
+        let sector = from_the_start.checked_div(self.sector_bytes)?;
+        (into_the_sector < SECTOR_DATA_BYTES).then(|| {
+            sector
+                .saturating_mul(SECTOR_DATA_BYTES)
+                .saturating_add(into_the_sector)
+        })
+    }
+
     pub fn place_of_contiguous(&self, address: u64) -> Option<u64> {
         (self.sector_bytes == SECTOR_DATA_BYTES).then(|| self.place_of(address))
     }

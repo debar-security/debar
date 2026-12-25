@@ -1,6 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::iso_9660::placement::Descriptor;
+use crate::iso_9660::structures_used::StructureRead;
 use crate::iso_9660::volume::Volume;
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -14,6 +15,7 @@ const TABLES_AT: [(StoredFirst, usize); 4] = [
     (StoredFirst::HighByte, 152),
 ];
 const ENTRY_BYTES_BEFORE_ITS_NAME: usize = 8;
+const LONGEST_ENTRY: usize = 264;
 const SMALLEST_ENTRY: u64 = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,7 +34,8 @@ pub struct PathTable {
 #[derive(Debug, Clone, Copy)]
 pub struct DirectoryNamed {
     pub entry_at: u64,
-    pub entry_bytes: u64,
+    stored: [u8; LONGEST_ENTRY],
+    entry_bytes: usize,
     pub block: u32,
     pub attribute_blocks: u8,
 }
@@ -41,6 +44,13 @@ pub struct EntriesOfAPathTable {
     at: u64,
     end: u64,
     stored_first: StoredFirst,
+}
+
+impl DirectoryNamed {
+    pub fn structure_read(&self) -> StructureRead<'_> {
+        StructureRead::of(self.stored.get(..self.entry_bytes).unwrap_or_default())
+            .using(0..self.entry_bytes)
+    }
 }
 
 impl PathTable {
@@ -85,32 +95,35 @@ impl EntriesOfAPathTable {
         if self.at.saturating_add(SMALLEST_ENTRY) > self.end {
             return Ok(None);
         }
-        let mut stored = [0u8; ENTRY_BYTES_BEFORE_ITS_NAME];
-        if !volume.read_at_the_address(self.at, &mut stored, object)? {
+        let mut stored = [0u8; LONGEST_ENTRY];
+        let there = volume.read_what_is_there(self.at, &mut stored, object)?;
+        let Some(
+            [
+                name_length,
+                attribute_blocks,
+                first,
+                second,
+                third,
+                fourth,
+                _,
+                _,
+            ],
+        ) = there.first_chunk::<ENTRY_BYTES_BEFORE_ITS_NAME>().copied()
+        else {
             return Ok(None);
-        }
-        let [
-            name_length,
-            attribute_blocks,
-            first,
-            second,
-            third,
-            fourth,
-            _,
-            _,
-        ] = stored;
+        };
         if name_length == 0 {
             return Ok(None);
         }
-        let entry = u64::from(name_length)
-            .saturating_add(u64::from(name_length % 2))
-            .saturating_add(u64::try_from(ENTRY_BYTES_BEFORE_ITS_NAME).unwrap_or(u64::MAX));
+        let entry_bytes = ENTRY_BYTES_BEFORE_ITS_NAME
+            .saturating_add(usize::from(name_length).next_multiple_of(2));
         let entry_at = self.at;
-        self.at = entry_at.saturating_add(entry);
+        self.at = entry_at.saturating_add(u64::try_from(entry_bytes).unwrap_or(u64::MAX));
         let block = [first, second, third, fourth];
         Ok(Some(DirectoryNamed {
             entry_at,
-            entry_bytes: entry,
+            stored,
+            entry_bytes,
             block: match self.stored_first {
                 StoredFirst::LowByte => u32::from_le_bytes(block),
                 StoredFirst::HighByte => u32::from_be_bytes(block),

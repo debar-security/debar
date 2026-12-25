@@ -23,9 +23,9 @@ use debar_scan::Limits;
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, FLOPPY, FLOPPY_BYTES, HARD_DISK, HOLDS_A_DRIVER,
     INNER, JOLIET, NAMED, NOT_ACCOUNTED_FOR, PRIMARY, ROOT, SECOND, SECTOR, SUPPLEMENTARY,
-    a_directory, boot_entry, descriptor, directory, file, first, holds, is_named_as_damaged,
-    is_wholly_scanned, listing, listing_of_a_root, low, only_debar_opens, record, second,
-    terminator, text, text_of,
+    a_directory, boot_entry, descriptor, directory, file, first, header_of_boot_entries, holds,
+    is_named_as_damaged, is_wholly_scanned, listing, listing_of_a_root, low, only_debar_opens,
+    record, second, terminator, text, text_of,
 };
 use iso_9660_image::{Fields, GOES_ON, in_raw_sectors, stored_twice};
 use optical_image_scans::{
@@ -70,9 +70,10 @@ fn a_boot_image_is_handed_on_whole_whatever_file_starts_in_it() {
             .with(BOOT, &floppy[..whole])
             .booting(&[boot_entry(emulated, 8, BOOT)]);
         let found = disc.scanned();
-        assert_eq!(
-            found.found_by(FoundBy::DebarAlone),
-            [&floppy[..whole]],
+        assert!(
+            found
+                .found_by(FoundBy::DebarAlone)
+                .contains(&&floppy[..whole]),
             "{listed_at} {listed_length} {emulated}"
         );
         assert_eq!(found.left(), Vec::<String>::new());
@@ -110,9 +111,10 @@ fn a_boot_hard_disk_is_as_long_as_its_partitions_say() {
 
     let found = disc.scanned();
 
-    assert_eq!(
-        found.found_by(FoundBy::DebarAlone),
-        [partitioned.as_slice()]
+    assert!(
+        found
+            .found_by(FoundBy::DebarAlone)
+            .contains(&partitioned.as_slice())
     );
     assert_eq!(found.left(), Vec::<String>::new());
 
@@ -137,8 +139,7 @@ fn each_boot_image_that_is_not_there_is_named() {
 
 #[test]
 fn a_boot_catalogs_headers_are_no_images_and_its_images_all_are() {
-    let mut header = [0; 32];
-    header[0] = 0x91;
+    let mut header = header_of_boot_entries(1);
     header[8..12].copy_from_slice(&low(BOOT + 8));
     let mut extension = header;
     extension[0] = 0x44;
@@ -648,6 +649,39 @@ fn an_interleaved_file_that_is_cut_or_lies_in_raw_sectors_is_named() {
     let disc = Disc::of(&[first(), interleaved(2 * SECTOR, 1, 1)]);
     let raw = Disc(in_raw_sectors(&disc.0, 2_352, 16));
     assert_eq!(raw.scanned().left(), ["NotBuilt"]);
+}
+
+#[test]
+fn a_tree_that_goes_deeper_than_there_is_memory_for_names_the_limit() {
+    let below = |nth: usize| INNER + nth;
+    let depth = 8;
+    let disc = (0..depth).fold(
+        Disc::of(&[directory("D0", below(0), 1), first()]),
+        |disc, nth| {
+            let listed = if nth + 1 == depth {
+                second()
+            } else {
+                directory(&format!("D{}", nth + 1), below(nth + 1), 1)
+            };
+            disc.with(below(nth), &listing(below(nth), &[listed]))
+        },
+    );
+    let one_twentieth_more = |memory: &u64| Some(memory + memory.div_ceil(20));
+    let mut was_named = false;
+    for memory in
+        std::iter::successors(Some(16), one_twentieth_more).take_while(|memory| *memory < 1 << 24)
+    {
+        let limits = Limits {
+            most_regenerated_reading_memory: Some(memory),
+            ..Limits::default()
+        };
+        let found = scanned_within(&limits, &[&ISO_9660_IMAGES], &disc.0);
+        let both = found.found_by(FoundBy::TheReference).len() == 2;
+        assert!(both || !found.left().is_empty(), "{memory}");
+        was_named |= !both;
+    }
+    assert!(was_named);
+    assert_eq!(disc.scanned().found_by(FoundBy::TheReference).len(), 2);
 }
 
 const ZISOFS: [u8; 8] = [0x37, 0xe4, 0x53, 0x96, 0xc9, 0xdb, 0xd6, 0x07];

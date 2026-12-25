@@ -18,7 +18,7 @@ use acceptance::{
 };
 use iso_9660_image::{
     Contents, FIRST_DESCRIPTOR_AT, Fields, GOES_ON, Node, SECTOR_BYTES, in_raw_sectors,
-    iso_9660_image,
+    iso_9660_image, shared_out_between_a_plain_and_a_raw_volume,
 };
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -240,6 +240,22 @@ Test.AsZip:CL_TYPE_ZIP:*:EVIL:*:*:*:*:*:
     );
 }
 
+fn images_a_file_is_left_out_of(packed: &[u8], interleaved: &[u8]) -> [(&'static str, Vec<u8>); 2] {
+    let packed_by_the_second_version = [
+        &[0xef, 0x22, 0x55, 0xa1, 0xbc, 0x1b, 0x95, 0xa0][..],
+        &packed[8..],
+    ]
+    .concat();
+    let second_version = iso_9660_image(&Contents {
+        primary: vec![Node::file("PACKED.TXT;1", &packed_by_the_second_version)],
+        ..Contents::default()
+    });
+    [
+        ("undecoded-compression", second_version),
+        ("not-built", in_raw_sectors(interleaved, 2_352, 16)),
+    ]
+}
+
 #[test]
 fn what_an_iso_9660_image_holds_beside_its_two_main_trees_is_scanned_as_extra_content() {
     const REQUIREMENT: &str =
@@ -295,7 +311,12 @@ fn what_an_iso_9660_image_holds_beside_its_two_main_trees_is_scanned_as_extra_co
         primary: vec![Node::file("PACKED.TXT;1", &packed), beside.clone()],
         ..Contents::default()
     });
+    let left_out = images_a_file_is_left_out_of(&packed, &interleaved);
     let (directory, compiled) = databases("iso-9660-extra-content", "");
+    for (left_out, disc) in left_out {
+        let (_, findings) = detected_natively(&directory, &compiled.image, &disc);
+        assert!(findings.to_string().contains(left_out), "{REQUIREMENT}");
+    }
     for (named, disc) in [
         ("several extents", several_extents),
         ("interleaved", interleaved),
@@ -464,6 +485,8 @@ fn each_session_of_an_iso_9660_image_is_read_and_no_file_is_scanned_twice() {
 #[test]
 fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     const REQUIREMENT: &str = "What Nothing In An ISO 9660 Image Leads To Is Named";
+    const LISTED: &[u8] = b"LISTED.TXT;1";
+    const NAME_AT: usize = 33;
     let listed = text_holding(b"nothing", "a file of the image", 9);
     let unlisted = text_holding(b"FIRSTBODY", "a file no directory lists", 9);
     let mut disc = iso_9660_image(&Contents {
@@ -503,7 +526,65 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     assert_eq!(found_in(&boots), nothing, "{REQUIREMENT}");
     let behind_its_end = with(listed_at + listed.len(), b"old bytes");
     assert_eq!(found_in(&behind_its_end), nothing, "{REQUIREMENT}");
+    let first_body = (
+        vec!["Test.First.UNOFFICIAL".to_owned()],
+        serde_json::json!([]),
+    );
+    let content_behind_its_end = with(listed_at + listed.len(), &unlisted);
+    assert_eq!(
+        detected_natively(&directory, &compiled.image, &content_behind_its_end),
+        first_body,
+        "{REQUIREMENT}"
+    );
     let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
     let inside = [&old_bytes[..], &disc, &old_bytes].concat();
     assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
+
+    let kept = [&b"FIRSTBODY"[..], &[b'k'; 91]].concat();
+    let record_at = disc
+        .windows(LISTED.len())
+        .position(|bytes| bytes == LISTED)
+        .unwrap()
+        - NAME_AT;
+    let behind_its_name = record_at + usize::from(disc[record_at]);
+    let mut in_a_field = with(behind_its_name, &[b"AL\x68\x01", &kept[..]].concat());
+    in_a_field[record_at] += 0x68;
+    assert_eq!(
+        detected_natively(&directory, &compiled.image, &in_a_field),
+        first_body,
+        "{REQUIREMENT}"
+    );
+    let mut in_a_short_field = with(behind_its_name, &[b"AL\x48\x01", &kept[..68]].concat());
+    in_a_short_field[record_at] += 0x48;
+    assert_eq!(found_in(&in_a_short_field), nothing, "{REQUIREMENT}");
+
+    let boots = iso_9660_image(&Contents {
+        primary: vec![Node::file("LISTED.TXT;1", &listed)],
+        boot_image: Some(text_holding(b"nothing", "boot code", 9)),
+        ..Contents::default()
+    });
+    let catalog = boots
+        .chunks(SECTOR_BYTES)
+        .position(|sector| sector[28..32] == [0xaa, 0x55, 0x55, 0xaa])
+        .unwrap();
+    let mut only_like_headers = boots.clone();
+    for (nth, some) in kept.as_chunks::<30>().0.iter().enumerate() {
+        let header = [&[0x90, 0][..], some].concat();
+        let at = catalog * SECTOR_BYTES + 64 + 32 * nth;
+        only_like_headers[at..at + 32].copy_from_slice(&header);
+    }
+    assert_eq!(found_in(&boots), nothing, "{REQUIREMENT}");
+    assert_eq!(
+        detected_natively(&directory, &compiled.image, &only_like_headers),
+        first_body,
+        "{REQUIREMENT}"
+    );
+
+    let fields = [&b"zz\x48\x01FIRSTBODY"[..], &[b'k'; 59]]
+        .concat()
+        .repeat(20);
+    let shared_out =
+        |whose| shared_out_between_a_plain_and_a_raw_volume(&fields, fields.len() / 20, whose);
+    assert_eq!(found_in(&shared_out(|_| 0)), nothing, "{REQUIREMENT}");
+    assert_eq!(found_in(&shared_out(|nth| nth % 2)), named, "{REQUIREMENT}");
 }

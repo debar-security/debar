@@ -18,7 +18,7 @@ mod udf_image;
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use debar_image::FoundBy;
 use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
-use optical_image_scans::{Forgetting, Scanned, scanned_by};
+use optical_image_scans::{Forgetting, HandedOn, Scanned, scanned_by};
 use udf_image::{
     DELETED, Extent, FIRST_FILE_SECTOR, Form, HIDDEN, PartitionKind, UdfFile, UdfNode, Volume,
     udf_image, udf_volume_put_on,
@@ -442,21 +442,33 @@ fn a_file_a_module_forgets_is_named_whichever_it_is() {
             &tree(),
         );
         let whole = scanned(&disc);
-        for (the_part, handed_on) in whole.handed_on.iter().enumerate() {
-            if !texts(&FILES_OF_THE_TREE).contains(&handed_on.contents) {
-                continue;
-            }
+        let is_a_file = |part: &HandedOn| texts(&FILES_OF_THE_TREE).contains(&part.contents);
+        let files_in = |found: &Scanned| {
+            found
+                .handed_on
+                .iter()
+                .filter(|part| is_a_file(part))
+                .count()
+        };
+        let every_part = whole.handed_on.len() + whole.texts_of_volume_descriptors.len();
+        let mut files_forgotten = 0;
+        for the_part in 0..every_part {
             let forgetting = Forgetting {
                 module: &UDF_IMAGES,
                 the_part,
             };
             let found = scanned_by(&forgetting, &disc);
-            assert_eq!(found.handed_on.len(), whole.handed_on.len() - 1);
+            if files_in(&found) == files_in(&whole) {
+                continue;
+            }
+            files_forgotten += 1;
+            assert_eq!(files_in(&found), files_in(&whole) - 1);
             assert_eq!(
                 found.left(),
                 ["Content(\"bytes-in-use\") NotAccountedFor"],
                 "{partition:?} {the_part}"
             );
         }
+        assert_eq!(files_forgotten, files_in(&whole), "{partition:?}");
     }
 }

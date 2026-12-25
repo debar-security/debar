@@ -9,6 +9,7 @@ use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::left_beside_structures::LeftBesideStructures;
 use crate::limits::Limit;
 use crate::module::{ModuleOutput, ObjectWindow, Part};
 use crate::object::Object;
@@ -28,6 +29,7 @@ struct AccountOfOneObject {
     a_run_was_not_checked: Cell<bool>,
     scanned: Rc<RefCell<Covered>>,
     judged_whole: Rc<Cell<Option<JudgedWhole>>>,
+    left_beside_structures: Rc<RefCell<LeftBesideStructures>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +90,7 @@ impl Accounts {
         Self(Rc::new(AccountOfOneObject {
             scanned: Rc::new(RefCell::new(Covered::within(&memory))),
             judged_whole: Rc::new(Cell::new(None)),
+            left_beside_structures: Rc::new(RefCell::new(LeftBesideStructures::within(&memory))),
             memory,
             work,
             content_left_unsaid: Cell::new(false),
@@ -112,6 +115,7 @@ impl Accounts {
             a_run_was_not_checked: Cell::new(false),
             scanned: Rc::clone(&of_the_runs_before.scanned),
             judged_whole: Rc::clone(&of_the_runs_before.judged_whole),
+            left_beside_structures: Rc::clone(&of_the_runs_before.left_beside_structures),
         }))
     }
 
@@ -127,6 +131,20 @@ impl Accounts {
     #[must_use]
     pub fn judged_whole(&self) -> Option<JudgedWhole> {
         self.0.judged_whole.get()
+    }
+
+    pub(crate) fn left_beside_structures(&self) -> Rc<RefCell<LeftBesideStructures>> {
+        Rc::clone(&self.0.left_beside_structures)
+    }
+
+    pub fn structures_left_content_across_two_layouts(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        self.0
+            .left_beside_structures
+            .borrow_mut()
+            .content_lies_across_two_layouts(object)
     }
 
     pub fn read_as_structure(&self, window: ObjectWindow) {
@@ -663,6 +681,10 @@ mod tests {
 
         assert_eq!(gaps_in(&second, window(0, 40)), [(10, 10), (30, 10)]);
         assert!(!second.content_is_owed_or_was_left_unsaid());
+        assert!(Rc::ptr_eq(
+            &first.left_beside_structures(),
+            &second.left_beside_structures()
+        ));
     }
 
     #[test]

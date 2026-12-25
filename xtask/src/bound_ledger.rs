@@ -12,6 +12,104 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/iso_9660/directory_records.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Format {
+            fact: "a directory record stores the length of its name in one byte",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/beside_the_files.rs",
+        name: "LARGEST_PARTITION_ENTRIES",
+        basis: Basis::Format {
+            fact: "writers of partition tables make 128 entries of 128 bytes; a longer table is not handed on and so named",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/directory_records.rs",
+        name: "LONGEST_RECORD_READ",
+        basis: Basis::Format {
+            fact: "a directory record is 33 bytes and a name whose length is stored in one byte",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/placement.rs",
+        name: "MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-disk-images.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/reference_reading.rs",
+        name: "MOST_DIRECTORY_BLOCKS_THE_REFERENCE_READS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-disk-images.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/reference_reading.rs",
+        name: "NEXT_DESCRIPTOR_WITHIN",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-disk-images.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/path_tables.rs",
+        name: "LONGEST_ENTRY",
+        basis: Basis::Format {
+            fact: "ISO 9660 gives an entry of a path table 8 bytes, a name of up to 255 bytes, whose length is stated in one byte, and a byte of padding",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/rock_ridge.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Format {
+            fact: "Rock Ridge states POSIX file names, whose longest X/Open gives as 255 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/rock_ridge.rs",
+        name: "LONGEST_TARGET",
+        basis: Basis::Format {
+            fact: "Rock Ridge states POSIX links, whose longest path X/Open gives as 1,024 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/structures_used.rs",
+        name: "LONGEST_HEADER_OF_A_FIELD",
+        basis: Basis::Format {
+            fact: "the System Use Sharing Protocol begins each field with four bytes: two of a signature, a length and a version",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/structures_used.rs",
+        name: "LONGEST_PADDING_OF_A_FIELD",
+        basis: Basis::Format {
+            fact: "ISO 9660 pads a directory record to an even length, so with one byte at most",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/structures_used.rs",
+        name: "LONGEST_LEFT_IN_A_STRUCTURE",
+        basis: Basis::Format {
+            fact: "the longest stretch between two fields Debar uses in a structure written once for each file is the 72 bytes of a UDF extended file entry that hold the size of the object, its blocks and its times",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/udf/partition_maps.rs",
+        name: "MOST_TABLES",
+        basis: Basis::Format {
+            fact: "the map of a sparable partition has room for the places of four tables",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/udf/volume_descriptors.rs",
+        name: "LARGEST_BLOCK_BYTES",
+        basis: Basis::Format {
+            fact: "a block of a UDF volume is a sector of its medium, a power of two from 512 to 32,768 bytes",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/apple_disk_image/encoding_names.rs",
         name: "LONGEST_ENCODING_NAME",
         basis: Basis::Observed {
@@ -177,69 +275,6 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "MOST_PREFIXES_KEPT",
         basis: Basis::Security {
             risk: "each element's prefix is looked for among those declared, so a setting would let a scanned file set the work of every tag in it; while so many are declared every prefix counts as declared, so no element is passed over",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/iso_9660/directory_records.rs",
-        name: "LONGEST_NAME",
-        basis: Basis::Format {
-            fact: "a directory record stores the length of its name in one byte",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/iso_9660/beside_the_files.rs",
-        name: "LARGEST_PARTITION_ENTRIES",
-        basis: Basis::Format {
-            fact: "writers of partition tables make 128 entries of 128 bytes; a longer table is not handed on and so named",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/iso_9660/directory_records.rs",
-        name: "LONGEST_RECORD_READ",
-        basis: Basis::Format {
-            fact: "a directory record is 33 bytes and a name whose length is stored in one byte",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/iso_9660/placement.rs",
-        name: "MOST_DESCRIPTORS_BEFORE_THE_PRIMARY_ONE",
-        basis: Basis::Observed {
-            note: "knowledge/format-modules-disk-images.md",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/iso_9660/reference_reading.rs",
-        name: "MOST_DIRECTORY_BLOCKS_THE_REFERENCE_READS",
-        basis: Basis::Observed {
-            note: "knowledge/format-modules-disk-images.md",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/iso_9660/reference_reading.rs",
-        name: "NEXT_DESCRIPTOR_WITHIN",
-        basis: Basis::Observed {
-            note: "knowledge/format-modules-disk-images.md",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/udf/extended_attributes.rs",
-        name: "LONGEST_ATTRIBUTE_READ",
-        basis: Basis::Format {
-            fact: "the longest attribute the standard gives a fixed form holds the four times of a file in 64 bytes",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/udf/partition_maps.rs",
-        name: "MOST_TABLES",
-        basis: Basis::Format {
-            fact: "the map of a sparable partition has room for the places of four tables",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/udf/volume_descriptors.rs",
-        name: "LARGEST_BLOCK_BYTES",
-        basis: Basis::Format {
-            fact: "a block of a UDF volume is a sector of its medium, a power of two from 512 to 32,768 bytes",
         },
     },
     RecordedBound {

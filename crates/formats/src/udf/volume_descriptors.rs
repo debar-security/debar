@@ -1,10 +1,12 @@
+use std::ops::Range;
+
 use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -23,6 +25,9 @@ const ANCHOR_SECTOR: u64 = 256;
 const ANCHOR_SECTOR_OF_AN_OPEN_DISC: u64 = 512;
 const SECTORS_AN_END_MAY_BE_SHORT_OF_THE_LAST_ANCHOR: [u64; 5] = [0, 1, 2, 150, 152];
 const DESCRIPTOR_BYTES: usize = 512;
+const PARTITION_WRITER_USE: Range<usize> = 228..356;
+const LOGICAL_VOLUME_WRITER_USE: Range<usize> = 304..432;
+const WRITER_USE_OF_A_DESCRIPTOR_FOR_IT: Range<usize> = 52..512;
 const MAIN_SEQUENCE_AT: usize = 16;
 const RESERVE_SEQUENCE_AT: usize = 24;
 const NEXT_SEQUENCE_AT: usize = 20;
@@ -41,7 +46,7 @@ const INTEGRITY_FIXED_BYTES: usize = 80;
 const FREE_STRETCHES_AT: usize = 20;
 const FREE_STRETCHES_FIXED_BYTES: usize = 24;
 const PLACE_BYTES: usize = 8;
-const ANCHOR_BYTES_WITH_A_MEANING: u64 = 32;
+const ANCHOR_BYTES: usize = 32;
 const SPACE_TABLES_AT: [usize; 4] = [56, 64, 80, 88];
 const UNITS_FOR_A_DESCRIPTOR: u64 = 16;
 const SECTOR_OF_AN_IMAGE: usize = 2048;
@@ -184,7 +189,7 @@ impl SequencesFound {
                 if tag.is(ANCHOR) && tag.belongs_at(sector) {
                     found.standing = AnchorStanding::Sound;
                     found.add_those_of(&anchor, sector_bytes);
-                    used.used(volume, address, ANCHOR_BYTES_WITH_A_MEANING);
+                    used.read(anchor_read(&anchor), address, volume, object)?;
                     last_sound = last_sound.max(Some(sector));
                 } else if tag.is(ANCHOR) {
                     found.one_belongs_elsewhere |= !SECTOR_SIZES.into_iter().any(|size| {
@@ -206,7 +211,7 @@ impl SequencesFound {
             {
                 found.standing = AnchorStanding::OnlyDamagedOnes;
                 found.add_those_of(&anchor, SECTOR_DATA_BYTES);
-                used.used(volume, address, ANCHOR_BYTES_WITH_A_MEANING);
+                used.read(anchor_read(&anchor), address, volume, object)?;
             }
         }
         Ok(found)
@@ -236,7 +241,7 @@ impl SequencesFound {
                     .saturating_mul(u64::try_from(self.sequences.len()).unwrap_or(u64::MAX)),
             )?;
             self.add_those_of(&anchor, sector_bytes);
-            used.used(volume, address, ANCHOR_BYTES_WITH_A_MEANING);
+            used.read(anchor_read(&anchor), address, volume, object)?;
         }
         Ok(())
     }
@@ -364,7 +369,7 @@ impl Sequence {
             if !tag.belongs_at(at.checked_div(self.sector_bytes).unwrap_or(0)) {
                 self.something_was_damaged();
             }
-            used.used(volume, at, bytes_with_a_meaning(tag, sector));
+            used.read(descriptor_read(tag, sector), at, volume, object)?;
             let fields = Fields::of(sector);
             match tag.identifier {
                 TERMINATING if tag.standing != Standing::NoTag => return Ok(()),
@@ -453,14 +458,14 @@ impl Sequence {
                 }
                 let tag = Tag::of(&sector);
                 if tag.is(INTEGRITY) {
-                    used.used(volume, at, bytes_with_a_meaning(tag, &sector));
+                    used.read(descriptor_read(tag, &sector), at, volume, object)?;
                     let fields = Fields::of(&sector);
                     let more = fields.u32_at(NEXT_INTEGRITY_AT);
                     if more > 0 {
                         next = Some((fields.u32_at(NEXT_INTEGRITY_AT.saturating_add(4)), more));
                     }
                 } else if tag.is(TERMINATING) {
-                    used.used(volume, at, bytes_with_a_meaning(tag, &sector));
+                    used.read(descriptor_read(tag, &sector), at, volume, object)?;
                 } else if !is_unrecorded(&sector) {
                     break;
                 }
@@ -548,24 +553,61 @@ fn last_that_is_not_blank(volume: &Volume, object: &Object<'_>) -> Result<Option
     Ok(None)
 }
 
-fn bytes_with_a_meaning(tag: Tag, sector: &[u8]) -> u64 {
+fn anchor_read(anchor: &[u8]) -> StructureRead<'_> {
+    StructureRead::of(anchor.get(..ANCHOR_BYTES).unwrap_or_default()).using(0..ANCHOR_BYTES)
+}
+
+fn descriptor_read(tag: Tag, sector: &[u8]) -> StructureRead<'_> {
     let fields = Fields::of(sector);
     let length_at = |at: usize| usize::try_from(fields.u32_at(at)).unwrap_or(usize::MAX);
-    let bytes = match tag.identifier {
-        PARTITION | SEQUENCE_GOES_ON => DESCRIPTOR_BYTES,
-        PRIMARY_VOLUME | IMPLEMENTATION_USE_VOLUME if tag.standing != Standing::NoTag => {
-            DESCRIPTOR_BYTES
-        }
-        LOGICAL_VOLUME => MAPS_AT.saturating_add(length_at(MAPS_LENGTH_AT)),
-        UNALLOCATED_SPACE if tag.standing != Standing::NoTag => FREE_STRETCHES_FIXED_BYTES
-            .saturating_add(length_at(FREE_STRETCHES_AT).saturating_mul(PLACE_BYTES)),
-        INTEGRITY if tag.standing != Standing::NoTag => INTEGRITY_FIXED_BYTES
-            .saturating_add(length_at(INTEGRITY_PARTITIONS_AT).saturating_mul(PLACE_BYTES))
-            .saturating_add(length_at(INTEGRITY_WRITER_USE_LENGTH_AT)),
-        TERMINATING if tag.standing != Standing::NoTag => TAG_BYTES,
-        _ => 0,
+    let places_counted_at = |at: usize| length_at(at).saturating_mul(PLACE_BYTES);
+    let as_far_as = |end: usize| {
+        StructureRead::of(sector.get(..end.min(sector.len())).unwrap_or_default())
+            .using(0..TAG_BYTES)
     };
-    u64::try_from(bytes.min(sector.len())).unwrap_or(0)
+    let field = |at: usize, bytes: usize| at..at.saturating_add(bytes);
+    let is_a_tag = tag.standing != Standing::NoTag;
+    match tag.identifier {
+        PARTITION => SPACE_TABLES_AT.iter().fold(
+            as_far_as(DESCRIPTOR_BYTES)
+                .using(field(PARTITION_NUMBER_AT, 2))
+                .using(field(PARTITION_START_AT, 4))
+                .holding_a_field(PARTITION_WRITER_USE),
+            |read, at| read.using(field(*at, PLACE_BYTES)),
+        ),
+        SEQUENCE_GOES_ON => as_far_as(DESCRIPTOR_BYTES).using(field(NEXT_SEQUENCE_AT, PLACE_BYTES)),
+        LOGICAL_VOLUME => {
+            let end = MAPS_AT.saturating_add(length_at(MAPS_LENGTH_AT));
+            as_far_as(end)
+                .using(field(BLOCK_BYTES_AT, 4))
+                .using(FILE_SETS_AT..MAPS_LENGTH_AT.saturating_add(4))
+                .using(INTEGRITY_AT..end)
+                .holding_a_field(LOGICAL_VOLUME_WRITER_USE)
+        }
+        PRIMARY_VOLUME if is_a_tag => as_far_as(DESCRIPTOR_BYTES),
+        IMPLEMENTATION_USE_VOLUME if is_a_tag => {
+            as_far_as(DESCRIPTOR_BYTES).holding_a_field(WRITER_USE_OF_A_DESCRIPTOR_FOR_IT)
+        }
+        UNALLOCATED_SPACE if is_a_tag => as_far_as(
+            FREE_STRETCHES_FIXED_BYTES.saturating_add(places_counted_at(FREE_STRETCHES_AT)),
+        )
+        .using(field(FREE_STRETCHES_AT, 4)),
+        INTEGRITY if is_a_tag => {
+            let writer_use_at = INTEGRITY_FIXED_BYTES
+                .saturating_add(places_counted_at(INTEGRITY_PARTITIONS_AT))
+                .min(sector.len());
+            let end = writer_use_at
+                .saturating_add(length_at(INTEGRITY_WRITER_USE_LENGTH_AT))
+                .min(sector.len());
+            as_far_as(end)
+                .using(field(NEXT_INTEGRITY_AT, PLACE_BYTES))
+                .using(INTEGRITY_PARTITIONS_AT..INTEGRITY_FIXED_BYTES)
+                .holding_a_field(INTEGRITY_FIXED_BYTES..writer_use_at)
+                .holding_a_field(writer_use_at..end)
+        }
+        TERMINATING if is_a_tag => as_far_as(TAG_BYTES),
+        _ => StructureRead::of(&[]),
+    }
 }
 
 fn units_to_compare(partitions: usize) -> u64 {

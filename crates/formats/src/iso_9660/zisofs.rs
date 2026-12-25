@@ -22,7 +22,6 @@ const UNITS_TO_BEGIN_A_FILE: u64 = 4_000;
 const PACKED_READ_BYTES: usize = 8 * 1024;
 const UNPACKED_WRITE_BYTES: usize = 16 * 1024;
 const UNITS_FOR_A_BLOCK: u64 = 160;
-const ZEROS_WRITTEN_FOR_A_UNIT: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PackedAs {
@@ -135,7 +134,7 @@ impl Packed {
             let (start, end) = (u64::from(fields.u32_at(0)), u64::from(fields.u32_at(4)));
             let block = self
                 .block_bytes
-                .min(self.unpacked_bytes.saturating_sub(production.length()));
+                .min(most.saturating_sub(production.length()));
             let whole = if start == end {
                 zeros_written(production, file, block, most)?;
                 true
@@ -167,11 +166,6 @@ fn zeros_written(
     while left > 0 {
         let now = zeros.get(..left).unwrap_or(&zeros);
         file.charge_decoded(now.len())?;
-        file.work().charge_within_the_budget(
-            u64::try_from(now.len())
-                .unwrap_or(u64::MAX)
-                .div_ceil(ZEROS_WRITTEN_FOR_A_UNIT),
-        )?;
         write_within(production, now, most)?;
         left = left.saturating_sub(now.len());
     }

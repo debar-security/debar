@@ -16,10 +16,11 @@ mod optical_image_scans;
 mod udf_image;
 
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
+use debar_scan::Limits;
 use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
-use optical_image_scans::{Scanned, scanned_by};
+use optical_image_scans::{Scanned, scanned_by, scanned_within};
 use udf_image::{
-    Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,
+    Extent, Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,
     udf_volume_put_on,
 };
 
@@ -319,6 +320,195 @@ fn what_is_left_in_a_packet_stored_elsewhere_is_handed_on() {
     is_handed_on(&disc, "a replaced packet");
 }
 
+fn is_a_stretch(found: &Scanned, contents: &[u8]) -> bool {
+    found.handed_on.iter().any(|part| {
+        part.contents
+            .windows(contents.len())
+            .any(|bytes| bytes == contents)
+    })
+}
+
+#[test]
+fn entries_of_a_sparing_table_that_place_no_packet_are_handed_on() {
+    let spared = disc_in(PartitionKind::Spared);
+    let table = (PARTITION..spared.len() / SECTOR)
+        .find(|sector| spared[sector * SECTOR + 17..].starts_with(b"*UDF Sparing Table"))
+        .unwrap();
+    let of_entries = |entries: &[[u8; 8]]| {
+        let mut disc = spared.clone();
+        change(&mut disc, table, |table| {
+            let count = u16::try_from(1 + entries.len()).unwrap();
+            put(table, 48, &count.to_le_bytes());
+            put(table, 64, &entries.concat());
+            let checked = 64 + 8 * entries.len() - 16;
+            put(table, 10, &u16::try_from(checked).unwrap().to_le_bytes());
+        });
+        scanned(&disc)
+    };
+    let kept = text(HIDDEN);
+    let unused: Vec<[u8; 8]> = kept[..80]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|some| [[0xff; 4], *some].concat().try_into().unwrap())
+        .collect();
+    let elsewhere: Vec<[u8; 8]> = (0..20u32)
+        .map(|nth| {
+            let first_block = (32 * (nth + 1)).to_le_bytes();
+            [first_block, [b'a' + u8::try_from(nth).unwrap(); 4]]
+                .concat()
+                .try_into()
+                .unwrap()
+        })
+        .collect();
+    let outside: Vec<[u8; 8]> = kept[..80]
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|some| [*some, low_32(PARTITION)].concat().try_into().unwrap())
+        .collect();
+    for entries in [unused, elsewhere, outside] {
+        assert!(is_a_stretch(&of_entries(&entries), &entries.concat()));
+    }
+
+    let not_yet_spared = vec![[[0xff; 4], low_32(PARTITION)].concat().try_into().unwrap(); 20];
+    assert_eq!(
+        of_entries(&not_yet_spared).handed_on.len(),
+        scanned(&spared).handed_on.len()
+    );
+}
+
+#[test]
+fn what_a_file_entry_holds_around_a_place_it_does_not_state_is_handed_on() {
+    let kept = text(HIDDEN);
+    for (extended_entries, fields, unstated) in [(false, 64..168, 112), (true, 72..208, 152)] {
+        let mut disc = udf_image(
+            Volume {
+                extended_entries,
+                ..Volume::default()
+            },
+            &files(),
+        );
+        let mut written = Vec::new();
+        change(&mut disc, PARTITION + 4, |entry| {
+            assert_eq!(entry[1], 1);
+            put(entry, fields.start, &kept[..fields.len()]);
+            entry[unstated..unstated + 4].fill(0);
+            if extended_entries {
+                entry[136..140].fill(0);
+            }
+            written = entry[fields.clone()].to_vec();
+        });
+        assert!(
+            is_a_stretch(&scanned(&disc), &written),
+            "{extended_entries}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_no_writer_left_anything_in_is_no_content() {
+    for extended_entries in [false, true] {
+        let volume = Volume {
+            extended_entries,
+            ..Volume::default()
+        };
+        let files_and_the_tags_of_the_volume = scanned(&udf_image(volume, &files()));
+        assert_eq!(files_and_the_tags_of_the_volume.handed_on.len(), 2);
+    }
+}
+
+fn with_a_writers_use_in_the_last_name(kept: &[u8]) -> Vec<u8> {
+    let mut disc = disc();
+    let names = (PARTITION..disc.len() / SECTOR)
+        .find(|sector| disc[sector * SECTOR..][..2] == [1, 1])
+        .unwrap();
+    let mut at = 0;
+    let mut last = 0;
+    let mut end = 0;
+    let listed = &disc[names * SECTOR..][..SECTOR];
+    while listed[at..at + 2] == [1, 1] {
+        last = at;
+        at +=
+            (38 + usize::from(listed[at + 36]) + usize::from(listed[at + 19])).next_multiple_of(4);
+        end = at;
+    }
+    let identifier = &listed[last..end];
+    let mut body = [&identifier[16..36], &[u8::try_from(kept.len()).unwrap(), 0]].concat();
+    body.extend(kept);
+    body.extend(&identifier[38..38 + usize::from(identifier[19])]);
+    body.resize((16 + body.len()).next_multiple_of(4) - 16, 0);
+    let block =
+        usize::try_from(u32::from_le_bytes(identifier[12..16].try_into().unwrap())).unwrap();
+    let longer = tagged(257, &body, block);
+    put(&mut disc, names * SECTOR + last, &longer);
+    let length = last + longer.len();
+    let root = (PARTITION..disc.len() / SECTOR)
+        .find(|sector| disc[sector * SECTOR..][..2] == [5, 1] && disc[sector * SECTOR + 27] == 4)
+        .unwrap();
+    change(&mut disc, root, |entry| {
+        assert_eq!(entry[176..180], low_32(end));
+        put(entry, 56, &low_32(length));
+        put(entry, 176, &low_32(length));
+    });
+    disc
+}
+
+#[test]
+fn what_a_name_keeps_for_its_writer_is_handed_on() {
+    let kept = &text(HIDDEN)[..100];
+
+    let found = scanned(&with_a_writers_use_in_the_last_name(kept));
+
+    assert!(is_a_stretch(&found, kept));
+    assert!(holds(&found, "one") && holds(&found, "two"));
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_long_name_is_no_content() {
+    let long_name: String = ('a'..='z').cycle().take(200).collect();
+    let [one, _] = files();
+    let named = udf_image(
+        Volume::default(),
+        &[one, UdfNode::file(&long_name, &text("two"))],
+    );
+
+    let found = scanned(&named);
+
+    assert_eq!(found.handed_on.len(), scanned(&disc()).handed_on.len());
+}
+
+#[test]
+fn what_attributes_hold_is_handed_on_or_the_limit_is_named_whatever_memory_there_is() {
+    let bodies: Vec<Vec<u8>> = (0..8)
+        .map(|nth| text(&format!("kept {nth}"))[..120].to_vec())
+        .collect();
+    let each: Vec<u8> = bodies
+        .iter()
+        .flat_map(|body| an_attribute(65_536, body))
+        .collect();
+    let disc = with_attributes_in_the_entry_of_two(&each);
+    let mut were_all_handed_on = false;
+    let mut was_named = false;
+    let one_fiftieth_more = |memory: &u64| Some(memory + memory.div_ceil(50));
+    for memory in
+        std::iter::successors(Some(256), one_fiftieth_more).take_while(|memory| *memory <= 1 << 26)
+    {
+        let limits = Limits {
+            most_regenerated_reading_memory: Some(memory),
+            ..Limits::default()
+        };
+        let found = scanned_within(&limits, &[&UDF_IMAGES], &disc);
+        let all = bodies.iter().all(|body| is_a_stretch(&found, body));
+        assert!(all || !found.left().is_empty(), "{memory}");
+        were_all_handed_on |= all;
+        was_named |= !all;
+    }
+    assert!(were_all_handed_on, "never all");
+    assert!(was_named, "never named");
+}
+
 #[test]
 fn an_attribute_long_enough_to_hold_content_is_handed_on() {
     let embedded = UdfNode::File(UdfFile {
@@ -343,6 +533,124 @@ fn an_attribute_long_enough_to_hold_content_is_handed_on() {
         put(entry, 168, &low_32(372));
     });
     is_handed_on(&disc, "an attribute");
+}
+
+fn with_attributes_in_the_entry_of_two(each: &[u8]) -> Vec<u8> {
+    let embedded = UdfNode::File(UdfFile {
+        form: Form::Embedded,
+        ..UdfFile::new("two", &text("two"))
+    });
+    let [one, _] = files();
+    let mut disc = udf_image(Volume::default(), &[one, embedded]);
+    let body = [&low_32(24)[..], &low_32(24)].concat();
+    let attributes = [&tagged(262, &body, 5)[..], each].concat();
+    change(&mut disc, PARTITION + 5, |entry| {
+        entry.copy_within(176..476, 176 + attributes.len());
+        put(entry, 176, &attributes);
+        put(entry, 168, &low_32(attributes.len()));
+    });
+    disc
+}
+
+fn an_attribute(kind: usize, body: &[u8]) -> Vec<u8> {
+    [
+        &low_32(kind)[..],
+        &[1, 0, 0, 0],
+        &low_32(12 + body.len()),
+        body,
+    ]
+    .concat()
+}
+
+#[test]
+fn short_attributes_side_by_side_are_scanned_as_one_stretch() {
+    let kept = text(HIDDEN);
+    let each: Vec<u8> = kept[..240]
+        .chunks(48)
+        .flat_map(|some| an_attribute(65_536, some))
+        .collect();
+
+    let found = scanned(&with_attributes_in_the_entry_of_two(&each));
+
+    assert!(found.handed_on.iter().any(|part| part.contents == each));
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_short_attribute_is_no_content() {
+    let without = scanned(&with_attributes_in_the_entry_of_two(&[]));
+    let attribute = an_attribute(65_536, &text(HIDDEN)[..60]);
+
+    let found = scanned(&with_attributes_in_the_entry_of_two(&attribute));
+
+    assert_eq!(found.handed_on.len(), without.handed_on.len());
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_list_of_extents_past_the_end_of_its_file_is_handed_on() {
+    let mut disc = disc();
+    change(&mut disc, PARTITION + 4, |entry| {
+        assert_eq!(entry[..2], [5, 1]);
+        let kept = text(HIDDEN);
+        put(entry, 172, &low_32(8 + kept.len()));
+        put(entry, 184, &kept);
+    });
+    is_handed_on(&disc, "in the entry itself");
+
+    let in_another_block = UdfNode::File(UdfFile {
+        extents: vec![Extent::GoesOnInAnotherBlock, Extent::Recorded(300)],
+        ..UdfFile::new("two", &text("two"))
+    });
+    let [one, _] = files();
+    let mut disc = udf_image(Volume::default(), &[one, in_another_block]);
+    let list = (PARTITION..disc.len() / SECTOR)
+        .find(|sector| disc[sector * SECTOR..][..2] == [2, 1])
+        .unwrap();
+    change(&mut disc, list, |list| {
+        let kept = text(HIDDEN);
+        put(list, 20, &low_32(8 + kept.len()));
+        put(list, 32, &kept);
+    });
+    is_handed_on(&disc, "in a block the list goes on in");
+}
+
+#[test]
+fn what_lies_behind_a_files_end_in_its_block_is_handed_on() {
+    let mut disc = disc();
+    let one = text("one");
+    let at = (PARTITION * SECTOR..disc.len())
+        .step_by(SECTOR)
+        .find(|at| disc[*at..].starts_with(&one))
+        .unwrap();
+    put(&mut disc, at + one.len(), &text(HIDDEN));
+    is_handed_on(&disc, "behind the end of a file");
+}
+
+#[test]
+fn what_a_volume_descriptor_keeps_for_its_writer_is_handed_on() {
+    let first_of_the_kind = |disc: &[u8], kind: u8| {
+        (SEQUENCE..AFTER_THE_SEQUENCE)
+            .find(|sector| disc[sector * SECTOR..][..2] == [kind, 0])
+            .unwrap()
+    };
+    for (kind, at, length) in [(5, 228, 128), (6, 304, 128), (4, 52, 300)] {
+        let mut disc = disc();
+        let sector = first_of_the_kind(&disc, kind);
+        let kept = text(HIDDEN)[..length].to_vec();
+        change(&mut disc, sector, |descriptor| {
+            put(descriptor, at, &kept);
+            descriptor[at + length..512].fill(0);
+        });
+        let found = scanned(&disc);
+        assert!(
+            found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.starts_with(&kept)),
+            "{kind}"
+        );
+    }
 }
 
 #[test]
@@ -377,6 +685,57 @@ fn every_extent_of_the_integrity_sequence_is_read() {
         put(descriptor, 32, &low_32(further));
     });
     assert_eq!(scanned(&disc).left(), Vec::<String>::new());
+}
+
+#[test]
+fn what_an_integrity_descriptor_keeps_for_its_writer_is_handed_on() {
+    let mut disc = disc();
+    change(&mut disc, INTEGRITY, |descriptor| {
+        put(descriptor, 72, &low_32(1));
+        put(descriptor, 76, &low_32(46 + 300));
+        put(descriptor, 88 + 46, &text(HIDDEN));
+    });
+    is_handed_on(&disc, "an integrity descriptor");
+
+    change(&mut disc, INTEGRITY, |descriptor| {
+        put(descriptor, 72, &low_32(38));
+        put(descriptor, 80, &text(HIDDEN));
+        put(descriptor, 80 + 38 * 8, &[0; 100]);
+    });
+    is_handed_on(&disc, "the partitions of an integrity descriptor");
+
+    let kept = &text(HIDDEN)[..128];
+    change(&mut disc, INTEGRITY, |descriptor| {
+        descriptor[72..512].fill(0);
+        put(descriptor, 72, &low_32(8));
+        put(descriptor, 76, &low_32(64));
+        put(descriptor, 80, kept);
+    });
+    let found = scanned(&disc);
+    assert!(found.handed_on.iter().any(|part| part.contents == kept));
+}
+
+#[test]
+fn what_stands_where_free_stretches_are_counted_is_handed_on() {
+    let mut in_the_sequence = disc();
+    let unallocated_space = (SEQUENCE..AFTER_THE_SEQUENCE)
+        .find(|sector| in_the_sequence[sector * SECTOR..][..2] == [7, 0])
+        .unwrap();
+    change(&mut in_the_sequence, unallocated_space, |descriptor| {
+        put(descriptor, 20, &low_32(38));
+        put(descriptor, 24, &text(HIDDEN));
+    });
+    is_handed_on(&in_the_sequence, "a descriptor of free space");
+
+    let mut in_the_partition = disc();
+    let body = [&[0; 20][..], &low_32(300), &text(HIDDEN)].concat();
+    put(
+        &mut in_the_partition,
+        (PARTITION + BITMAP_BLOCK) * SECTOR,
+        &tagged(UNALLOCATED_SPACE_ENTRY, &body, BITMAP_BLOCK),
+    );
+    space_table_at(&mut in_the_partition, 56, BITMAP_BLOCK, SECTOR);
+    is_handed_on(&in_the_partition, "an entry of free space");
 }
 
 #[test]

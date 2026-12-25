@@ -5651,6 +5651,8 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Egg
         | ObjectKind::Alz
         | ObjectKind::MicrosoftHelp
+        | ObjectKind::Iso9660
+        | ObjectKind::Udf
         | ObjectKind::Tnef
         | ObjectKind::SevenZip
         | ObjectKind::Hangul3
@@ -5725,7 +5727,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::EggSelfExtracting
         | ObjectKind::NullsoftInstaller
         | ObjectKind::InstallShieldMsi
-        | ObjectKind::Iso9660
         | ObjectKind::GuidPartitionTable
         | ObjectKind::ApplePartitionMap
         | ObjectKind::XmlDataPackage
@@ -5733,7 +5734,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::XmlSpreadsheet
         | ObjectKind::XmlHangul
         | ObjectKind::WindowsShortcut
-        | ObjectKind::Udf
         | ObjectKind::Other
         | ObjectKind::Ignored
         | ObjectKind::Rar5SelfExtracting

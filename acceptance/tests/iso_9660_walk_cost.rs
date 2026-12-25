@@ -254,6 +254,35 @@ fn chained_areas(count: usize, field: &[u8]) -> Disc {
     })
 }
 
+fn each_leading_to_a_field_of(length: usize, apart: usize, count: usize) -> Vec<u8> {
+    let in_a_sector = SECTOR_BYTES / apart;
+    let sectors = |stretches: usize| stretches.div_ceil(in_a_sector);
+    let leading: Vec<Vec<u8>> = (0..count)
+        .map(|nth| {
+            let elsewhere = going_on_at(
+                CONTENTS + nth / in_a_sector,
+                nth % in_a_sector * apart,
+                length,
+            );
+            with_fields(file(nth, ROOT + 1 + nth % 9, 16), &elsewhere)
+        })
+        .collect();
+    let mut field = a_field_of(length);
+    field.resize(apart, 0);
+    (0..sectors(count))
+        .fold(Disc::listing(&leading), |disc, nth| {
+            disc.put(CONTENTS + nth, &field.repeat(in_a_sector))
+        })
+        .0
+}
+
+fn a_field_of(length: usize) -> Vec<u8> {
+    let mut field = b"ZZ\x00\x01".to_vec();
+    field[2] = u8::try_from(length).unwrap();
+    field.resize(length, b'k');
+    field
+}
+
 fn areas_across_raw_sectors(count: usize) -> Vec<u8> {
     let half = SECTOR_BYTES / 2;
     let leading: Vec<Vec<u8>> = (0..count)
@@ -669,6 +698,52 @@ fn directories() -> Vec<Shape> {
     ]
 }
 
+fn areas_of_fields() -> Vec<Shape> {
+    vec![
+        Shape::new("chained areas of short fields", 40, |count| {
+            chained_areas(count, b"ZZ\x04\x01").0
+        }),
+        Shape::new("chained areas of short file modes", 40, |count| {
+            chained_areas(count, b"PX\x04\x01").0
+        }),
+        Shape::new("chained areas of short packings", 40, |count| {
+            chained_areas(count, b"ZF\x08\x01pz\x04\x0f").0
+        }),
+        Shape::new("chained areas of short names", 40, |count| {
+            chained_areas(count, b"NM\x05\x01\0").0
+        }),
+        Shape::new("chained areas of short links", 40, |count| {
+            chained_areas(count, b"SL\x05\x01\0").0
+        }),
+        Shape::new(
+            "chained areas of moved directories beside unknown fields",
+            40,
+            |count| chained_areas(count, b"CL\x04\x01ZZ\x03").0,
+        ),
+        Shape::new(
+            "chained areas of names beside unknown fields",
+            40,
+            |count| chained_areas(count, b"NM\x04\x01ZZ\x03").0,
+        ),
+        Shape::new(
+            "chained areas of times beside unknown fields",
+            40,
+            |count| chained_areas(count, b"TF\x05\x01\0ZZ\x03").0,
+        ),
+        Shape::new(
+            "chained areas of file modes beside unknown fields",
+            40,
+            |count| chained_areas(count, b"PX\x0c\x01\x01\0\0\0\0\0\0\x01ZZ\x03").0,
+        ),
+        Shape::new("chained areas of long fields", 40, |count| {
+            chained_areas(count, &a_field_of(100)).0
+        }),
+        Shape::new("chained areas of the longest blank fields", 40, |count| {
+            chained_areas(count, &[&b"ZZ\xff\x01"[..], &[0; 251]].concat()).0
+        }),
+    ]
+}
+
 fn fields_of_records() -> Vec<Shape> {
     let each_with = |fields: Vec<u8>| {
         move |count: usize| {
@@ -694,14 +769,43 @@ fn fields_of_records() -> Vec<Shape> {
             300,
             each_with(moved_to(ROOT)),
         ),
-        Shape::new("chained areas of short fields", 40, |count| {
-            chained_areas(count, b"ZZ\x04\x01").0
+        Shape::new(
+            "records that each hold a long field",
+            300,
+            each_with(a_field_of(180)),
+        ),
+        Shape::new(
+            "records that each hold short fields between known ones",
+            300,
+            each_with(
+                [b"PX\x0c\x01\x01\0\0\0\0\0\0\x01".to_vec(), a_field_of(24)]
+                    .concat()
+                    .repeat(5),
+            ),
+        ),
+        Shape::new("records that share out one stretch", 1_000, |count| {
+            each_leading_to_a_field_of(60, 60, count)
         }),
-        Shape::new("chained areas of short file modes", 40, |count| {
-            chained_areas(count, b"PX\x04\x01").0
-        }),
-        Shape::new("chained areas of short packings", 40, |count| {
-            chained_areas(count, b"ZF\x08\x01pz\x04\x0f").0
+        Shape::new(
+            "records that share out stretches between zeros",
+            1_000,
+            |count| each_leading_to_a_field_of(60, 60 + 68, count),
+        ),
+        Shape::new(
+            "records that share out stretches too far apart",
+            1_000,
+            |count| each_leading_to_a_field_of(60, 256, count),
+        ),
+        Shape::new("files with old bytes behind their ends", 300, |count| {
+            let listed: Vec<Vec<u8>> = (0..count)
+                .map(|nth| file(nth, CONTENTS + nth, 16))
+                .collect();
+            let old = b"what an earlier file left here, ".repeat(SECTOR_BYTES / 32);
+            (0..count)
+                .fold(Disc::listing(&listed), |disc, nth| {
+                    disc.put(CONTENTS + nth, &old)
+                })
+                .0
         }),
         Shape::new("areas across raw sectors", 40, areas_across_raw_sectors),
         Shape::new("records behind the names of others", 200, |count| {
@@ -777,6 +881,7 @@ fn reading_an_iso_9660_image_costs_what_it_is_charged() {
         packed_files(),
         directories(),
         fields_of_records(),
+        areas_of_fields(),
         descriptors(),
     ];
 

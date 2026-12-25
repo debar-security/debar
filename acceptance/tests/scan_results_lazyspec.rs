@@ -1,7 +1,23 @@
 #![forbid(unsafe_code)]
 
+#[path = "builders/iso_9660_image.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod iso_9660_image;
 #[path = "builders/pictures.rs"]
 mod pictures;
+#[path = "builders/udf_image.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod udf_image;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -2941,6 +2957,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
     a_volume_is_named_by_its_header(REQUIREMENT)?;
     a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(REQUIREMENT)?;
+    a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_marks(REQUIREMENT)?;
     a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
     a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
@@ -3524,6 +3541,54 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
     Ok(())
 }
 
+fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_marks(
+    requirement: &str,
+) -> Checked<()> {
+    const HIDDEN: u8 = 1;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-two-marks")?;
+    let hidden = iso_9660_image::Node::file_with(
+        "HIDDEN.EGG;1",
+        b"EGGA\0\x01words of an archive",
+        iso_9660_image::Fields {
+            flags: HIDDEN,
+            ..iso_9660_image::Fields::default()
+        },
+    );
+    let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+        primary: vec![hidden],
+        sectors_after_the_descriptors: 5,
+        ..iso_9660_image::Contents::default()
+    });
+    let of_two_marks = udf_image::udf_volume_put_on(
+        &iso_9660,
+        udf_image::Volume::default(),
+        18 * iso_9660_image::SECTOR_BYTES,
+        &[udf_image::UdfNode::file("listed.txt", b"words")],
+    );
+    let hfs_plus = [
+        (0, b"%PDF-1.4\n".as_slice()),
+        (HFS_PLUS_VOLUME_HEADER, b"H+\0\x04"),
+        (HFS_PLUS_VOLUME_HEADER + 40, b"\0\0\x10\0"),
+    ];
+    for (name, image) in [("iso-9660", iso_9660), ("iso-9660-and-udf", of_two_marks)] {
+        let file = directory.join(name);
+        write_file(&file, &marked(&image, &hfs_plus))?;
+        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
+        let record = records.first().ok_or("no record")?;
+        let mut named = content_findings(record)?;
+        named.sort();
+        assert_eq!(
+            named,
+            ["egg-archive", "hfs-plus-partition"]
+                .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
+            "{requirement}: {name}: {record}"
+        );
+        assert_eq!(exit, Some(2), "{requirement}: {name}");
+    }
+    Ok(())
+}
+
 const HWP_3_FREE_TEXT_END: usize = 1_166;
 
 fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec<u8>)>> {
@@ -3578,6 +3643,33 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
         |at: usize, length: usize| help.iter().skip(at).take(length).all(|byte| *byte == 0);
     if marks.iter().all(|(at, mark)| is_free(*at, mark.len())) {
         documents.push(("chm", marked(&help, marks)));
+    }
+    if marks
+        .iter()
+        .all(|(at, _)| *at < iso_9660_image::FIRST_DESCRIPTOR_AT)
+    {
+        let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+            primary: vec![iso_9660_image::Node::file("WORDS.TXT;1", b"words")],
+            ..iso_9660_image::Contents::default()
+        });
+        let udf = udf_image::udf_image(
+            udf_image::Volume::default(),
+            &[udf_image::UdfNode::file("words.txt", b"words")],
+        );
+        let like_a_document = [&[(0, b"%PDF-1.4\n".as_slice())], marks].concat();
+        let like_a_program = [&[(0, b"MZ".as_slice())], marks].concat();
+        documents.push(("iso-9660", marked(&iso_9660, marks)));
+        documents.push((
+            "iso-9660-like-a-document",
+            marked(&iso_9660, &like_a_document),
+        ));
+        documents.push((
+            "iso-9660-like-a-program",
+            marked(&iso_9660, &like_a_program),
+        ));
+        documents.push(("udf", marked(&udf, marks)));
+        documents.push(("udf-like-a-document", marked(&udf, &like_a_document)));
+        documents.push(("udf-like-a-program", marked(&udf, &like_a_program)));
     }
     if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
         documents.push(("hwp3", marked(&hangul3, marks)));

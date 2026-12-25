@@ -2,6 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::placement::Descriptor;
+use crate::iso_9660::structures_used::StructureRead;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -20,6 +21,11 @@ const EMULATED_MEDIUM_AT: usize = 1;
 const SECTORS_AT: usize = 6;
 const BLOCK_AT: usize = 8;
 const SECTION_HEADERS: [u8; 2] = [0x90, 0x91];
+const VALIDATION_BYTES_USED: usize = 2;
+const IMAGE_BYTES_USED: usize = 12;
+const SECTION_HEADER_BYTES_USED: usize = 4;
+const IMAGES_IN_A_SECTION_AT: usize = 2;
+const FIRST_IMAGE: usize = 1;
 const EXTENSION: u8 = 0x44;
 const KIND_OF_MEDIUM: u8 = 0x0f;
 const HARD_DISK: u8 = 4;
@@ -72,15 +78,44 @@ impl BootCatalog {
         self.entries.first() == Some(&VALIDATION_ENTRY) || key == Some(&VALIDATION_KEY)
     }
 
-    pub fn bytes_up_to_its_first_blank_entry(&self) -> u64 {
-        let entries = self
+    pub fn structure_read(&self) -> StructureRead<'_> {
+        let filled = self
             .entries
             .as_chunks::<ENTRY_BYTES>()
             .0
             .iter()
             .take_while(|entry| entry.iter().any(|byte| *byte != 0))
-            .count();
-        u64::try_from(entries.saturating_mul(ENTRY_BYTES)).unwrap_or(0)
+            .count()
+            .saturating_mul(ENTRY_BYTES);
+        let mut structure = StructureRead::of(self.entries.get(..filled).unwrap_or_default())
+            .using(0..VALIDATION_BYTES_USED)
+            .using(VALIDATION_KEY_AT..ENTRY_BYTES);
+        let entries = self.entries.as_chunks::<ENTRY_BYTES>().0;
+        let mut use_an_entry = |nth: usize, used: usize| {
+            let starts_at = nth.saturating_mul(ENTRY_BYTES);
+            structure.used(starts_at..starts_at.saturating_add(used).min(filled));
+        };
+        let mut nth = FIRST_IMAGE;
+        if entries.get(nth).is_some_and(states_an_image_alone) {
+            use_an_entry(nth, ENTRY_BYTES);
+        }
+        nth = nth.saturating_add(1);
+        while let Some(images) = entries.get(nth).and_then(images_a_header_states) {
+            let first = nth.saturating_add(1);
+            let end = first.saturating_add(images);
+            let all_follow = entries
+                .get(first..end)
+                .is_some_and(|section| section.iter().all(states_an_image_alone));
+            if !all_follow {
+                break;
+            }
+            use_an_entry(nth, SECTION_HEADER_BYTES_USED);
+            for image in first..end {
+                use_an_entry(image, ENTRY_BYTES);
+            }
+            nth = end;
+        }
+        structure
     }
 
     pub fn goes_on_past_what_was_read(&self) -> bool {
@@ -97,23 +132,42 @@ impl BootCatalog {
             .0
             .iter()
             .enumerate()
-            .skip(1)
-            .filter_map(|(place, entry)| {
-                let kind = entry.first()?;
-                let fields = Fields::of(entry);
-                let image = BootImage {
-                    is_stated: place == 1 || [BOOTABLE, NOT_BOOTABLE].contains(kind),
-                    block: fields.u32_at(BLOCK_AT),
-                    emulated_medium: entry.get(EMULATED_MEDIUM_AT)? & KIND_OF_MEDIUM,
-                    sectors_loaded: fields.u16_at(SECTORS_AT),
-                };
-                (!SECTION_HEADERS.contains(kind) && *kind != EXTENSION && image.block != 0)
-                    .then_some(image)
-            })
+            .filter_map(|(nth, entry)| BootImage::stated_in(nth, entry))
     }
 }
 
+fn images_a_header_states(entry: &[u8; ENTRY_BYTES]) -> Option<usize> {
+    let [kind, ..] = *entry;
+    let images = usize::from(Fields::of(entry).u16_at(IMAGES_IN_A_SECTION_AT));
+    let is_one = SECTION_HEADERS.contains(&kind) && images > 0;
+    is_one.then_some(images)
+}
+
+fn states_an_image_alone(entry: &[u8; ENTRY_BYTES]) -> bool {
+    let [kind, medium, ..] = *entry;
+    [BOOTABLE, NOT_BOOTABLE].contains(&kind)
+        && medium <= HARD_DISK
+        && Fields::of(entry).u32_at(BLOCK_AT) != 0
+        && entry
+            .get(IMAGE_BYTES_USED..)
+            .is_some_and(|criteria| criteria.iter().all(|byte| *byte == 0))
+}
+
 impl BootImage {
+    fn stated_in(nth: usize, entry: &[u8; ENTRY_BYTES]) -> Option<Self> {
+        let kind = entry.first()?;
+        let fields = Fields::of(entry);
+        let image = Self {
+            is_stated: nth == 1 || [BOOTABLE, NOT_BOOTABLE].contains(kind),
+            block: fields.u32_at(BLOCK_AT),
+            emulated_medium: entry.get(EMULATED_MEDIUM_AT)? & KIND_OF_MEDIUM,
+            sectors_loaded: fields.u16_at(SECTORS_AT),
+        };
+        let is_an_image =
+            nth > 0 && !SECTION_HEADERS.contains(kind) && *kind != EXTENSION && image.block != 0;
+        is_an_image.then_some(image)
+    }
+
     pub fn lies_in(
         self,
         volume: &Volume,

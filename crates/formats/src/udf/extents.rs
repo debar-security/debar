@@ -3,7 +3,7 @@ use sha2::{Digest as _, Sha256};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::object::Object;
 use crate::strided_bytes::{Run, RunsInOrder};
@@ -86,6 +86,8 @@ impl Extent {
     }
 }
 
+type ReaderOfABlankPiece<'r> = dyn Fn(u64, &[u8]) -> Result<(), InputError> + 'r;
+
 impl Extents {
     pub fn are_those_of(&self, other: &Self) -> bool {
         self.in_order.as_slice() == other.in_order.as_slice()
@@ -151,44 +153,43 @@ impl Extents {
         Some(part)
     }
 
-    pub fn were_used(&self, from: u64, length: u64, volume: &Volume, used: &StructuresUsed) {
-        let mut done = 0;
-        while let Some(extent) = self
-            .extent_at(from.saturating_add(done))
-            .filter(|_| done < length)
-        {
-            let now = extent.length.min(length.saturating_sub(done));
-            if let Content::StoredAt(address) = extent.content {
-                used.used(volume, address, now);
-            }
-            done = done.saturating_add(now);
-        }
-    }
-
-    pub fn went_on_to_the_end_of_its_block(
+    pub fn structure_read_in(
         &self,
-        block_bytes: u64,
+        structure: StructureRead<'_>,
+        position: u64,
         volume: &Volume,
         used: &StructuresUsed,
-    ) {
-        if let Some(PlacedExtent {
-            extent:
-                Extent {
-                    content: Content::StoredAt(address),
-                    length,
-                },
-            ..
-        }) = self.in_order.as_slice().last()
-        {
-            let rest = length
-                .next_multiple_of(block_bytes.max(1))
-                .saturating_sub(*length);
-            used.used(volume, address.saturating_add(*length), rest);
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        used.read_in_pieces(structure, volume, object, |at, _| {
+            let extent = self.extent_at(position.saturating_add(at));
+            Ok(extent.and_then(|extent| match extent.content {
+                Content::StoredAt(address) => Some((address, extent.length)),
+                Content::Unwritten | Content::Missing => None,
+            }))
+        })
+    }
+
+    pub fn stored_end(&self) -> Option<u64> {
+        let last = self.in_order.as_slice().last()?.extent;
+        match last.content {
+            Content::StoredAt(address) => address.checked_add(last.length),
+            Content::Unwritten | Content::Missing => None,
         }
     }
 
     pub fn filled_part(
         &self,
+        volume: &Volume,
+        object: &Object<'_>,
+        memory: &BoundedMemory,
+    ) -> Result<Option<Self>, InputError> {
+        self.filled_part_beside(&|_, _| Ok(()), volume, object, memory)
+    }
+
+    pub fn filled_part_beside(
+        &self,
+        what_is_blank: &ReaderOfABlankPiece<'_>,
         volume: &Volume,
         object: &Object<'_>,
         memory: &BoundedMemory,
@@ -204,7 +205,9 @@ impl Extents {
                 break;
             }
             let end = at.saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
-            if !is_one_byte_repeated(bytes) {
+            if is_one_byte_repeated(bytes) {
+                what_is_blank(at, bytes)?;
+            } else {
                 filled = Some((filled.map_or(at, |(from, _)| from), end));
             }
             at = end;
