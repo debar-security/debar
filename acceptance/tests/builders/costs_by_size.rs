@@ -641,6 +641,18 @@ pub const SEVEN_ZIP: &[Shape] = &[
             &branches(4 * n),
         )
     }),
+    hostile("7z stored bytes without a branch in four streams", |n| {
+        seven_zip(
+            Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
+            &vec![0; 8 * n],
+        )
+    }),
+    hostile("7z stored jump escapes in four streams", |n| {
+        seven_zip(
+            Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
+            &vec![0x0f; 8 * n],
+        )
+    }),
     hostile("7z stored calls in four streams", |n| {
         seven_zip(
             Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
