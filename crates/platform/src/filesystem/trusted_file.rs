@@ -1,5 +1,5 @@
 use std::fmt;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
@@ -45,13 +45,23 @@ pub fn read_file_no_other_user_may_write(
     path: &Path,
     most_bytes: u64,
 ) -> Result<Vec<u8>, FileNotTrusted> {
-    let unread =
-        |error: FilesystemError| FileNotTrusted::Unread(BoundedReadError::Unreadable(error));
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOCTTY | NOT_WAITING_ON_A_PIPE)
         .open(path)
         .map_err(|reason| unread(failed(Operation::Read, path)(reason)))?;
+    contents_no_other_user_may_change(file, path, most_bytes)
+}
+
+fn unread(error: FilesystemError) -> FileNotTrusted {
+    FileNotTrusted::Unread(BoundedReadError::Unreadable(error))
+}
+
+fn contents_no_other_user_may_change(
+    file: File,
+    path: &Path,
+    most_bytes: u64,
+) -> Result<Vec<u8>, FileNotTrusted> {
     let metadata = file
         .metadata()
         .map_err(|reason| unread(failed(Operation::Inspect, path)(reason)))?;
@@ -74,4 +84,44 @@ pub fn read_file_no_other_user_may_write(
         });
     }
     contents_of_at_most(file, path, most_bytes).map_err(FileNotTrusted::Unread)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    fn written(path: &Path, contents: &str, mode: u32) {
+        std::fs::write(path, contents).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore)]
+    fn the_file_opened_is_judged_and_read_whatever_takes_its_name_after() {
+        let directory =
+            std::env::temp_dir().join(format!("debar-trusted-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).unwrap();
+        let named = directory.join("settings.toml");
+        let put_in_its_place = directory.join("other.toml");
+
+        written(&named, "one user's", 0o600);
+        written(&put_in_its_place, "anyone's", 0o666);
+        let opened = File::open(&named).unwrap();
+        std::fs::rename(&put_in_its_place, &named).unwrap();
+        assert_eq!(
+            contents_no_other_user_may_change(opened, &named, 100).unwrap(),
+            b"one user's"
+        );
+
+        written(&put_in_its_place, "one user's", 0o600);
+        let opened = File::open(&named).unwrap();
+        std::fs::rename(&put_in_its_place, &named).unwrap();
+        assert!(matches!(
+            contents_no_other_user_may_change(opened, &named, 100),
+            Err(FileNotTrusted::WritableByOthers { mode: 0o666, .. })
+        ));
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
 }

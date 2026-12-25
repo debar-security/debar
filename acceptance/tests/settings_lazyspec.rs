@@ -565,6 +565,10 @@ const YET_ANOTHER_USER: u32 = 54_322;
 const ANOTHER_USERS_FILE_IS_REFUSED: &str = "A Settings File Another User Could Change Is Refused";
 const SEVEN_OBJECTS: &[u8] = b"[limits]\nobjects = 7\n";
 
+fn copied_by_another_process(program: &Path, copy: &Path) {
+    run(Command::new("cp").arg(program).arg(copy)).unwrap();
+}
+
 struct RunByAnyUser {
     directory: acceptance::ScratchDirectory,
     debar: PathBuf,
@@ -575,7 +579,7 @@ impl RunByAnyUser {
     fn new() -> Self {
         let directory = temporary_directory("settings-file-trust").unwrap();
         let debar = directory.join("debar");
-        std::fs::copy(&release_binaries().unwrap().debar, &debar).unwrap();
+        copied_by_another_process(&release_binaries().unwrap().debar, &debar);
         let nothing_to_scan = directory.join("nothing");
         write_file(&nothing_to_scan, b"").unwrap();
         Self {
@@ -678,6 +682,7 @@ fn a_settings_file_another_user_could_change_is_refused() {
     for (owner, mode, user) in [
         (0, 0o664, 0),
         (0, 0o646, 0),
+        (0, 0o2664, 0),
         (0, 0o664, ANOTHER_USER),
         (ANOTHER_USER, 0o664, ANOTHER_USER),
         (ANOTHER_USER, 0o622, ANOTHER_USER),
@@ -728,10 +733,67 @@ fn a_settings_file_that_is_not_a_regular_file_is_refused_at_once() {
         assert_eq!(output.status.code(), Some(4), "{REQUIREMENT}: {output:?}");
         assert!(output.stdout.is_empty(), "{REQUIREMENT}: {output:?}");
         assert!(
-            error.contains("is not a regular file") && error.contains(path_text(not_regular)),
+            error.contains("is not a regular file")
+                && error.contains("write the settings to a file")
+                && error.contains(path_text(not_regular)),
             "{REQUIREMENT}: {error}"
         );
     }
+    a_terminal_is_refused_without_becoming_the_one_that_controls_debar(REQUIREMENT);
+}
+
+fn a_terminal_is_refused_without_becoming_the_one_that_controls_debar(requirement: &str) {
+    const RUNS_DEBAR_LEADING_A_SESSION_BESIDE_ONE_A_HANG_UP_REACHES: &str = r#"
+        use POSIX ();
+        open(my $master, "+<", "/dev/ptmx") or die "ptmx: $!";
+        my $unlocked = pack("i", 0);
+        ioctl($master, 0x40045431, $unlocked) or die "unlock: $!";
+        my $number = pack("I", 0);
+        ioctl($master, 0x80045430, $number) or die "number: $!";
+        my $terminal = "/dev/pts/" . unpack("I", $number);
+        pipe(my $told, my $tell) or die "pipe: $!";
+        my $leader = fork() // die "fork: $!";
+        if ($leader == 0) {
+            POSIX::setsid() > 0 or die "setsid: $!";
+            my ($hung_up, $debar_ended) = (0, 0);
+            $SIG{HUP} = sub { $hung_up = 1 };
+            $SIG{TERM} = sub { $debar_ended = 1 };
+            my $beside = fork() // die "fork: $!";
+            if ($beside == 0) {
+                sleep 1 until $debar_ended;
+                syswrite($tell, $hung_up ? "hung up" : "left alone");
+                POSIX::_exit(0);
+            }
+            syswrite($tell, "$beside\n");
+            exec($ARGV[0], "settings", "--settings-file", $terminal) or die "exec: $!";
+        }
+        close($tell);
+        my $beside = <$told>;
+        waitpid($leader, 0);
+        my $ended = $? >> 8;
+        kill("TERM", $beside);
+        print <$told>;
+        exit($ended);
+    "#;
+    let output = Command::new("perl")
+        .args([
+            "-e",
+            RUNS_DEBAR_LEADING_A_SESSION_BESIDE_ONE_A_HANG_UP_REACHES,
+        ])
+        .arg(&release_binaries().unwrap().debar)
+        .output()
+        .unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(4), "{requirement}: {output:?}");
+    assert!(
+        error.contains("is not a regular file"),
+        "{requirement}: {error}"
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "left alone",
+        "{requirement}: {error}"
+    );
 }
 
 #[test]

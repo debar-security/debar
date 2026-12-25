@@ -229,7 +229,7 @@ pub enum ValueNotTaken {
     TooLarge { largest: String },
     TooSmall { least: String },
     NotARegularExpression { reason: String },
-    MatchesEveryPath,
+    Empty,
 }
 
 impl fmt::Display for ValueNotTaken {
@@ -248,9 +248,9 @@ impl fmt::Display for ValueNotTaken {
             Self::NotARegularExpression { reason } => {
                 write!(formatter, "it is not a regular expression: {reason}")
             }
-            Self::MatchesEveryPath => write!(
+            Self::Empty => write!(
                 formatter,
-                "it matches / alone, which every path a walk meets holds, so every one would be left out: write {NONE} to leave out none"
+                "it is empty, and an empty expression matches every path: write {NONE} to leave out none"
             ),
         }
     }
@@ -479,15 +479,13 @@ impl Kind {
                 if text == NONE {
                     return Ok(Value::Absent);
                 }
+                if text.is_empty() {
+                    return Err(ValueNotTaken::Empty);
+                }
                 walk::ExcludedPaths::new(text)
                     .map(|excluded| Value::ExcludedPaths(ExcludedPaths(excluded)))
-                    .map_err(|refused| match refused {
-                        walk::ExcludedPathsError::NotARegularExpression { reason } => {
-                            ValueNotTaken::NotARegularExpression { reason }
-                        }
-                        walk::ExcludedPathsError::MatchesEveryPath => {
-                            ValueNotTaken::MatchesEveryPath
-                        }
+                    .map_err(|refused| ValueNotTaken::NotARegularExpression {
+                        reason: refused.reason,
                     })
             }
             Self::MemoryBudget => self.memory_budget(text),

@@ -540,7 +540,16 @@ pub struct UnreadableSettingsFile(FileNotTrusted);
 
 impl fmt::Display for UnreadableSettingsFile {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.0.fmt(formatter)
+        self.0.fmt(formatter)?;
+        match self.0 {
+            FileNotTrusted::NotARegularFile { .. } => write!(
+                formatter,
+                ", so it is not read: write the settings to a file and name that file"
+            ),
+            FileNotTrusted::Unread(_)
+            | FileNotTrusted::OwnedByAnotherUser { .. }
+            | FileNotTrusted::WritableByOthers { .. } => Ok(()),
+        }
     }
 }
 
