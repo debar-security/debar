@@ -39,6 +39,7 @@ use xtask::semantic_version::{
 };
 use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::shard::Shard;
+use xtask::start;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
@@ -359,12 +360,33 @@ fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
+    let every_test = ["nextest", "run", "--workspace", "--locked"];
+    build_the_tests_and_what_they_measure(root, &every_test)?;
     let partition = shard.map(Shard::nextest_partition);
-    let mut arguments = vec!["nextest", "run", "--workspace", "--locked"];
+    let mut arguments = every_test.to_vec();
     if let Some(partition) = &partition {
         arguments.extend(["--partition", partition]);
     }
     run_command(root, "cargo", &arguments)
+}
+
+fn build_the_tests_and_what_they_measure(root: &Path, every_test: &[&str]) -> Result<(), Failure> {
+    let tests_alone = [every_test, &["--no-run"]].concat();
+    std::thread::scope(|scope| {
+        let release_binaries = scope.spawn(|| run_command(root, "cargo", &["release-binaries"]));
+        let tests = run_command(root, "cargo", &tests_alone);
+        let release_binaries = release_binaries.join().unwrap_or_else(|_| {
+            Err(Failure(
+                "building the release binaries was cut short".to_owned(),
+            ))
+        });
+        match (tests, release_binaries) {
+            (Err(Failure(tests)), Err(Failure(release_binaries))) => {
+                Err(Failure(format!("{tests}\n{release_binaries}")))
+            }
+            (tests, release_binaries) => tests.and(release_binaries),
+        }
+    })
 }
 
 fn run_every_change_check(root: &Path, checks: &[Check]) -> Result<(), Failure> {
@@ -1020,7 +1042,7 @@ fn run_command_with_environment(
     arguments: &[&str],
     environment: &[(&str, &str)],
 ) -> Result<(), Failure> {
-    let status = Command::new(program)
+    let status = start::program(program)
         .args(arguments)
         .envs(environment.iter().copied())
         .current_dir(root)
@@ -1037,7 +1059,7 @@ fn run_command_with_environment(
 }
 
 fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<String, Failure> {
-    let output = Command::new(program)
+    let output = start::program(program)
         .args(arguments)
         .current_dir(root)
         .output()

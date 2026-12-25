@@ -84,7 +84,7 @@ impl FuzzRun<'_> {
         let corpus = corpus
             .to_str()
             .ok_or_else(|| TargetNotRun::CorpusNotUtf8(corpus.clone()))?;
-        let mut command = Command::new("cargo");
+        let mut command = crate::start::program("cargo");
         command.current_dir(self.fuzz_workspace).args([
             self.toolchain,
             "fuzz",

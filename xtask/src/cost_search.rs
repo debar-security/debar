@@ -412,7 +412,7 @@ struct Searcher<'a> {
 pub fn run(root: &Path, asked: &CostSearch, databases: &Path) -> Result<(), CostSearchError> {
     let results = root.join(RESULTS);
     std::fs::create_dir_all(&results).map_err(|error| failed(&results.display(), &error))?;
-    finished(Command::new("cargo").current_dir(root).args([
+    finished(crate::start::program("cargo").current_dir(root).args([
         "build",
         "--release",
         "--locked",
