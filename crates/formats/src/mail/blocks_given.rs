@@ -7,6 +7,8 @@ use crate::mail::marker_lines::names_binhex;
 
 const BYTES_COMPARED_AT_ONCE: usize = 1024;
 const ANNOUNCEMENTS_COMPARED_AT_ONCE: usize = 16;
+const HEADERS_COMPARED_AT_ONCE: usize = 16;
+const CONTENT_HEADER: &[u8] = b"content-";
 
 #[derive(Debug, Default)]
 pub struct BlocksGiven {
@@ -23,6 +25,27 @@ struct Given {
     data: Vec<u8>,
     named: Vec<BlockEnded>,
     more_than_is_compared: bool,
+    content_headers: Vec<Vec<u8>>,
+    more_headers_than_are_compared: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OnlyDecodingShows {
+    pub blocks: bool,
+    pub content_headers: bool,
+}
+
+impl OnlyDecodingShows {
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            blocks: self.blocks || other.blocks,
+            content_headers: self.content_headers || other.content_headers,
+        }
+    }
+
+    pub const fn everything_looked_for(self) -> bool {
+        self.blocks && self.content_headers
+    }
 }
 
 impl BlocksGiven {
@@ -64,10 +87,10 @@ impl BlocksGiven {
         !self.line.is_empty() && !self.line_is_cut && !self.given.more_than_is_compared
     }
 
-    pub fn more_than(&mut self, other: &mut Self) -> bool {
+    pub fn beyond(&mut self, as_written: &mut Self) -> OnlyDecodingShows {
         let given = std::mem::take(&mut self.given);
-        let by_the_other = std::mem::take(&mut other.given);
-        given.more_than_is_compared
+        let by_the_other = std::mem::take(&mut as_written.given);
+        let blocks = given.more_than_is_compared
             || (!given.data.is_empty() && given.data != by_the_other.data)
             || given
                 .announced
@@ -76,7 +99,16 @@ impl BlocksGiven {
             || given
                 .named
                 .iter()
-                .any(|named| !by_the_other.named.contains(named))
+                .any(|named| !by_the_other.named.contains(named));
+        let content_headers = given.more_headers_than_are_compared
+            || given
+                .content_headers
+                .iter()
+                .any(|line| !by_the_other.content_headers.contains(line));
+        OnlyDecodingShows {
+            blocks,
+            content_headers,
+        }
     }
 
     fn goes_on_with(&mut self, bytes: &[u8]) {
@@ -101,6 +133,9 @@ impl BlocksGiven {
         if may_announce_a_block(&line.text) {
             self.given.announces(&line.text);
         }
+        if starts_a_content_header(&line.text) {
+            self.given.states(&line.text);
+        }
         self.search
             .next(&line, line.after(), AS_WRITTEN, names_binhex(&line.text));
         self.given.holds(self.search.data_of(&line.text));
@@ -121,6 +156,14 @@ impl Given {
         }
     }
 
+    fn states(&mut self, header: &[u8]) {
+        if self.content_headers.len() < HEADERS_COMPARED_AT_ONCE {
+            self.content_headers.push(header.to_vec());
+        } else {
+            self.more_headers_than_are_compared = true;
+        }
+    }
+
     fn holds(&mut self, data: Vec<u8>) {
         if self.data.len().saturating_add(data.len()) <= BYTES_COMPARED_AT_ONCE {
             self.data.extend(data);
@@ -136,6 +179,62 @@ impl Given {
     }
 }
 
+fn starts_a_content_header(line: &[u8]) -> bool {
+    line.get(..CONTENT_HEADER.len())
+        .is_some_and(|start| start.eq_ignore_ascii_case(CONTENT_HEADER))
+}
+
 const fn is_one_line_end(ends: [u8; 2]) -> bool {
     matches!(ends, [b'\n', b'\r'] | [b'\r', b'\n'])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn giving(given: Given) -> BlocksGiven {
+        BlocksGiven {
+            given,
+            ..BlocksGiven::default()
+        }
+    }
+
+    #[test]
+    fn each_thing_a_text_gives_alone_is_more_than_a_text_that_does_not_give_it() {
+        type Giving = fn() -> Given;
+        let gives: [Giving; 5] = [
+            || Given {
+                announced: vec![b"begin 644 a".to_vec()],
+                ..Given::default()
+            },
+            || Given {
+                data: b"words".to_vec(),
+                ..Given::default()
+            },
+            || Given {
+                named: vec![BlockEnded::BinhexFile],
+                ..Given::default()
+            },
+            || Given {
+                content_headers: vec![b"Content-Type: a/b".to_vec()],
+                ..Given::default()
+            },
+            || Given {
+                more_than_is_compared: true,
+                more_headers_than_are_compared: true,
+                ..Given::default()
+            },
+        ];
+        for (nth, given) in gives.iter().enumerate() {
+            let alone = giving(given()).beyond(&mut BlocksGiven::default());
+            assert_eq!(alone.blocks, nth != 3, "{nth}");
+            assert_eq!(alone.content_headers, nth >= 3, "{nth}");
+            let nothing = BlocksGiven::default().beyond(&mut giving(given()));
+            assert_eq!(nothing, OnlyDecodingShows::default(), "{nth}");
+        }
+        for given in gives.iter().take(4) {
+            let same = giving(given()).beyond(&mut giving(given()));
+            assert_eq!(same, OnlyDecodingShows::default());
+        }
+    }
 }

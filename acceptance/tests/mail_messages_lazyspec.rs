@@ -889,7 +889,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     }
 }
 
-fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
+fn content_that_cannot_be_scanned() -> [(&'static str, String); 23] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
         .replace("PARTBODY", "words words");
@@ -899,8 +899,24 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
             "Content-Type: multipart/mixed{stated}\n\n--b\n{HARMLESS_TEXT}--b--\n"
         ))
     };
+    let block_only_decoding_shows = |block: &str| {
+        mailbox(&[
+            mail("Content-Transfer-Encoding: quoted-printable\n\nwords=20\n"),
+            mail(&format!("\n{block}")),
+        ])
+    };
     [
         ("recursion", mailbox(&[nested_too_deep, text("words\n")])),
+        (
+            "damaged-structure",
+            block_only_decoding_shows(
+                "=62egin-base64 644 a.bin\nd29yZHMg\nzz!z\nd29yZHMK\n=3D=3D=3D=3D\n",
+            ),
+        ),
+        (
+            "damaged-structure",
+            block_only_decoding_shows("=62egin 644 a.bin\n#86)C\nzz\n#86)C\n`\nend\n"),
+        ),
         ("damaged-structure", section("")),
         ("damaged-structure", section("; boundary=another")),
         ("damaged-structure", section("; boundary=\"\"")),
@@ -1011,6 +1027,46 @@ fn ordinary_text_that_holds_a_line_like_a_separator() -> Vec<(String, Vec<u8>)> 
     .into()
 }
 
+fn ordinary_mail_longer_than_the_extra_content_held() -> [(String, Vec<u8>); 3] {
+    const LONGER_THAN_THE_EXTRA_CONTENT_HELD: usize = 4_500_000;
+    const MESSAGES: usize = 200;
+    const LINE: &str = "Words and more words, one line of a letter like any other.\n";
+    let letter = |length: usize| {
+        mail(&format!(
+            "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n{}-- \nA. Name\n",
+            LINE.repeat(length / LINE.len())
+        ))
+    };
+    let letters = vec![letter(LONGER_THAN_THE_EXTRA_CONTENT_HELD / MESSAGES); MESSAGES];
+    let encoded = Base64::encode_string(
+        LINE.repeat(LONGER_THAN_THE_EXTRA_CONTENT_HELD / LINE.len())
+            .as_bytes(),
+    );
+    let lines: String = encoded
+        .as_bytes()
+        .chunks(76)
+        .flat_map(|line| [std::str::from_utf8(line).unwrap(), "\n"])
+        .collect();
+    [
+        (
+            "a mailbox of letters with a signature line".to_owned(),
+            mailbox(&letters).into_bytes(),
+        ),
+        (
+            "a long letter with a signature line".to_owned(),
+            letter(LONGER_THAN_THE_EXTRA_CONTENT_HELD).into_bytes(),
+        ),
+        (
+            "a long base64 text with the footer of a list".to_owned(),
+            mail(&format!(
+                "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{lines}\n\
+_______________\nA list\n"
+            ))
+            .into_bytes(),
+        ),
+    ]
+}
+
 #[test]
 fn an_ordinary_mail_message_with_nothing_detected_is_clean() {
     const REQUIREMENT: &str = "An Ordinary Mail Message With Nothing Detected Is Clean";
@@ -1086,6 +1142,7 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     })
     .collect();
     messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
+    messages.extend(ordinary_mail_longer_than_the_extra_content_held());
     messages.push((
         "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
         mailbox(&[

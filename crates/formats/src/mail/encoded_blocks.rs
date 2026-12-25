@@ -303,6 +303,7 @@ impl UuencodedSearch {
                 self.ended(line.start, false, ended);
             }
             UuencodedLine::Damaged if block.decoded_a_line => {
+                block.damaged = true;
                 if start.is_some() || !self.goes_on_past_damage {
                     self.ended(line.start, true, ended);
                 }
@@ -588,6 +589,19 @@ mod tests {
     fn uuencoded_data_cut_short_by_other_text_is_damaged() {
         let mut search = Search::through(TEXT, &["begin 644 a", "#86)C", "words, words"]);
         assert_eq!(search.ended(), [block(12, 18, Decoded::Uuencoded, true)]);
+    }
+
+    #[test]
+    fn a_search_going_on_past_damage_hands_the_whole_block_on_as_damaged() {
+        let mut search = Search {
+            blocks: BlockSearch::going_on_past_damage(),
+            ..Search::through(TEXT, &[])
+        };
+        for text in ["begin 644 a", "#86)C", "words, words", "#86)C", "`"] {
+            let line = search.line(text);
+            search.blocks.next(&line, line.after(), TEXT, false);
+        }
+        assert_eq!(search.ended(), [block(12, 37, Decoded::Uuencoded, true)]);
     }
 
     #[test]

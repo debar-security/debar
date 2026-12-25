@@ -1,8 +1,7 @@
 use debar_platform::input::InputError;
 use memchr::memchr2;
 
-use crate::byte_store::Production;
-use crate::mail::blocks_given::BlocksGiven;
+use crate::mail::blocks_given::{BlocksGiven, OnlyDecodingShows};
 use crate::mail::encoded_blocks::may_announce_a_block;
 use crate::mail::handed_on::Reading;
 use crate::mail::line_decoding::{
@@ -10,7 +9,6 @@ use crate::mail::line_decoding::{
     yenc_with_both_shifts,
 };
 use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
-use crate::module::ModuleError;
 use crate::object::Object;
 
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
@@ -192,10 +190,10 @@ pub fn announces_an_encoded_block(
     Ok(may_announce_a_block(&line.text))
 }
 
-pub fn decodes_to_blocks_its_lines_as_written_do_not_give(
+pub fn what_only_decoding_shows(
     object: &Object<'_>,
     content: &ContentLeft,
-) -> Result<bool, InputError> {
+) -> Result<OnlyDecodingShows, InputError> {
     charge_work_on(object, WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES)?;
     let mut decoding = Decoding::of(object, content);
     let mut as_written = Decoding::of(
@@ -209,6 +207,7 @@ pub fn decodes_to_blocks_its_lines_as_written_do_not_give(
     let mut written_gives = BlocksGiven::default();
     let mut piece = Vec::new();
     let mut written = Vec::new();
+    let mut shown = OnlyDecodingShows::default();
     while decoding.next_line(&mut piece)? {
         as_written.next_line(&mut written)?;
         charge_work_on(
@@ -220,17 +219,18 @@ pub fn decodes_to_blocks_its_lines_as_written_do_not_give(
         )?;
         written_gives.take(&written);
         decoded_gives.take(&piece);
-        if !decoded_gives.is_inside_a_line_to_compare()
-            && decoded_gives.more_than(&mut written_gives)
-        {
-            return Ok(true);
+        if !decoded_gives.is_inside_a_line_to_compare() {
+            shown = shown.and(decoded_gives.beyond(&mut written_gives));
+            if shown.everything_looked_for() {
+                return Ok(shown);
+            }
         }
         piece.clear();
         written.clear();
     }
     written_gives.end();
     decoded_gives.end();
-    Ok(decoded_gives.more_than(&mut written_gives))
+    Ok(shown.and(decoded_gives.beyond(&mut written_gives)))
 }
 
 #[derive(Debug, Default)]
@@ -250,23 +250,6 @@ impl LineLookedAt {
     }
 }
 
-pub fn decode(
-    object: &Object<'_>,
-    content: &ContentLeft,
-    production: &mut dyn Production,
-) -> Result<(), ModuleError> {
-    let mut decoding = Decoding::of(object, content);
-    let mut piece = Vec::new();
-    while decoding.next_line(&mut piece)? {
-        production.write(&piece)?;
-        if production.kept_whole().is_err() {
-            break;
-        }
-        piece.clear();
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 pub fn decoded_in_memory(
     object: &Object<'_>,
@@ -282,6 +265,7 @@ pub fn decoded_in_memory(
 pub struct Resumed {
     pub from: u64,
     pub unfinished_escape: Box<[u8]>,
+    carry: Base64Carry,
     after_a_cut: bool,
     after_a_soft_break_ended_by_a_return: bool,
 }
@@ -314,6 +298,7 @@ impl<'o> Decoding<'o> {
     pub fn resumed_at(object: &Object<'o>, content: &ContentLeft, resumed: Resumed) -> Self {
         Self {
             unfinished_escape: resumed.unfinished_escape.into_vec(),
+            carry: resumed.carry,
             after_a_cut: resumed.after_a_cut,
             after_a_soft_break_ended_by_a_return: resumed.after_a_soft_break_ended_by_a_return,
             ..Self::of(
@@ -334,6 +319,7 @@ impl<'o> Decoding<'o> {
         Resumed {
             from: self.place(),
             unfinished_escape: self.unfinished_escape.as_slice().into(),
+            carry: self.carry,
             after_a_cut: self.after_a_cut,
             after_a_soft_break_ended_by_a_return: self.after_a_soft_break_ended_by_a_return,
         }

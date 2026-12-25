@@ -1,4 +1,6 @@
+use std::cell::OnceCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -12,9 +14,9 @@ use crate::limits::Limit;
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
 use crate::mail::content_left::{
     Base64UpToItsPadding, ContentLeft, Decoded, Irregular, MailInIt, announces_an_encoded_block,
-    decode, decodes_to_blocks_its_lines_as_written_do_not_give, first_line_of,
+    first_line_of, what_only_decoding_shows,
 };
-use crate::mail::decoded_text::DecodedText;
+use crate::mail::decoded_text::{DecodedLast, DecodedText};
 use crate::mail::encoded_blocks::{
     BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
 };
@@ -45,6 +47,7 @@ pub struct GenerousReader<'o> {
     lines: LineReader<'o>,
     handed_on: HandedOn,
     memory: BoundedMemory,
+    decoded_last: OnceCell<Rc<DecodedLast>>,
     deepest_level: u32,
     accounts: Accounts,
     sections: OpenSections,
@@ -202,6 +205,7 @@ impl<'o> GenerousReader<'o> {
             object,
             handed_on,
             memory,
+            decoded_last: OnceCell::new(),
             deepest_level,
             accounts: Accounts::default(),
             sections: OpenSections::default(),
@@ -327,12 +331,8 @@ impl<'o> GenerousReader<'o> {
                 offset: left.from,
                 length: left.to.saturating_sub(left.from),
             }
-        } else if left.mail_in_it == MailInIt::WasOpenedAsItIsWritten {
-            PartBytes::Regenerable(Box::new(self.decoded_as_it_is_read(*left)?))
         } else {
-            let mut production = context.produce_beyond_the_reference()?;
-            decode(&self.object, left, production.as_mut())?;
-            PartBytes::Kept(production.finished())
+            PartBytes::Regenerable(Box::new(self.decoded_as_it_is_read(*left)?))
         };
         Ok(Part {
             bytes,
@@ -344,8 +344,15 @@ impl<'o> GenerousReader<'o> {
     }
 
     fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<DecodedText<'o>, ModuleError> {
-        DecodedText::of(&self.object, left, &self.memory)?
-            .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))
+        let refused = || ModuleError::Store(StoreError::Refused(Limit::ExtraSize));
+        let last = match self.decoded_last.get() {
+            Some(last) => last,
+            None => {
+                let last = DecodedLast::within(&self.memory).ok_or_else(refused)?;
+                self.decoded_last.get_or_init(|| last)
+            }
+        };
+        DecodedText::of(&self.object, left, last)?.ok_or_else(refused)
     }
 
     fn blocks_of(
@@ -650,9 +657,8 @@ impl<'o> GenerousReader<'o> {
 
     fn reached(&self, limit: Limit, context: &mut ModuleContext) {
         let leaves_nothing_out = match self.read_as {
-            ReadAs::AMailbox { .. } => false,
+            ReadAs::AMailbox { .. } | ReadAs::TheBlocksOfAText => false,
             ReadAs::OneMessage => self.first_separator.is_none(),
-            ReadAs::TheBlocksOfAText => limit == Limit::DamagedStructure,
         };
         if !leaves_nothing_out {
             context.reached_silently(limit);
@@ -1219,14 +1225,13 @@ impl<'o> GenerousReader<'o> {
         if is_a_message {
             return self.account_for(whole, None, context);
         }
-        let gives_other_blocks =
-            decodes_to_blocks_its_lines_as_written_do_not_give(&self.object, &whole)?;
+        let only_decoding_shows = what_only_decoding_shows(&self.object, &whole)?;
         let is_typed_as_mail = self.typed_as_mail(&whole, context)?;
-        if gives_other_blocks && !is_typed_as_mail {
+        if only_decoding_shows.blocks && !is_typed_as_mail {
             self.texts_with_other_blocks.push_back(whole);
         }
         self.left.push_back(self.accounts.found(ContentLeft {
-            mail_in_it: if is_typed_as_mail {
+            mail_in_it: if is_typed_as_mail || only_decoding_shows.content_headers {
                 MailInIt::IsOpened
             } else {
                 MailInIt::WasOpenedAsItIsWritten
