@@ -28,7 +28,8 @@ There is no decision log: never create one, write to one, or treat one as settle
 | Who audited each dependency, whose audits we accept, and what waits | `architecture-overview/dependency-audits.md` |
 | Work set aside for later | `DEFERRED.md` |
 | What Debar does not scan, and why | `docs/not-scanned/` |
-| How a user checks a release, and builds it again to compare | `docs/checking-a-release.md` |
+| Which systems a release runs on, how a user checks it, and builds it again to compare | `docs/checking-a-release.md` |
+| Open `security` issues kept for after the first release, as a user meets them | `docs/known-limits.md` |
 | Which signature databases Debar supports, and what happens with the others | `docs/signature-databases.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
 | What an automated review checks, in priority order | `REVIEWING.md`; CodeRabbit's checks are `.coderabbit/pre-merge-checks/` |
@@ -140,7 +141,7 @@ Everything builds and runs inside the toolchain image, on CI and on a developer 
 | record a faster scan in the throughput ratchet | nothing: a faster measurement passes, and only one slower than its record plus 2 % fails. The `speed-records` workflow (`.github/workflows/speed-records.yml`, every Monday and on dispatch) measures on amd64 and arm64 and opens or updates one pull request lowering every `acceptance/best-*.json` figure that measured lower. To lower this machine's architecture's figures by hand: `./in-toolchain cargo run --release --locked -p acceptance --bin tighten-speed-records`. Never raise a figure without the owner's approval recorded on the pull request. x86_64 records come from CI's figures, never from emulation |
 | bound the per-scan logical state of an image | `./in-toolchain cargo run --release --locked -p debar-matching --example logical_state_bound -- IMAGE` |
 | check that a release may be cut (no borrowed piece, and the version right against the previous release) | `./in-toolchain cargo xtask release-check` |
-| build the archive a release publishes for this machine's architecture, from a commit with nothing uncommitted beside it, into `target/release-archive/` | `./in-toolchain cargo xtask release-archive [--jobs COUNT]`. The same commit gives the same bytes wherever and whenever it is built; `docs/checking-a-release.md` tells a user how to compare |
+| build the archive a release publishes for this machine's architecture, from a commit with nothing uncommitted beside it, into `target/release-archive/` | `./in-toolchain cargo xtask release-archive [--jobs COUNT]`. The same commit gives the same bytes wherever and whenever it is built; `docs/checking-a-release.md` tells a user how to compare. It refuses a program that names a newer glibc than that page does, and a linked crate without a licence text that `licence-texts.toml` does not list |
 | claim an issue, classify it, take the next Open one, hand one back, record a pull request's size | `export GH_TOKEN="$(gh auth token)"`, then `./in-toolchain cargo xtask claim`, `classify-work`, `claim-next`, `check-claim`, `issue-brief`, `hand-back`, `record-pull-request-size` or `ready-for-review` (`.claude/README.md`; the token needs the `project` scope) |
 | format the code | `./in-toolchain cargo fmt --all` |
 | open a shell in the image | `./in-toolchain` |
