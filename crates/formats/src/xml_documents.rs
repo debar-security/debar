@@ -15,6 +15,7 @@ use crate::beyond_the_reference::{hand_on_beyond_the_reference, refused};
 use crate::byte_store::released_unfinished;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::LeftByASwitch;
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -50,6 +51,23 @@ pub struct XmlDocuments {
     kinds: &'static [ObjectKind],
     switch: FeatureSwitch,
 }
+
+pub const FORMAT: Format = Format {
+    name: "xml_documents",
+    kinds: &[
+        ObjectKind::XmlWord,
+        ObjectKind::XmlSpreadsheet,
+        ObjectKind::XmlHangul,
+        ObjectKind::XmlDataPackage,
+    ],
+    found_inside: &[],
+    opened_by: &[
+        &WORD_XML_DOCUMENTS,
+        &EXCEL_XML_DOCUMENTS,
+        &HANGUL_XML_DOCUMENTS,
+        &XML_DATA_PACKAGES,
+    ],
+};
 
 pub static WORD_XML_DOCUMENTS: XmlDocuments = XmlDocuments {
     language: Language::WordAndExcel,

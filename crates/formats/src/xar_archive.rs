@@ -22,6 +22,7 @@ use crate::beyond_the_reference::hand_on_beyond_the_reference;
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::LeftByASwitch;
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -54,6 +55,13 @@ const UNITS_TO_SORT_A_WINDOW: u64 = 4;
 const BYTES_LOOKED_AT_FOR_A_UNIT: u64 = 8;
 
 pub struct XarArchives;
+
+pub const FORMAT: Format = Format {
+    name: "xar_archive",
+    kinds: &[ObjectKind::Xar],
+    found_inside: &[],
+    opened_by: &[&XAR_ARCHIVES],
+};
 
 pub static XAR_ARCHIVES: XarArchives = XarArchives;
 

@@ -42,6 +42,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::ole2::streams::DocumentStreams;
@@ -49,6 +50,13 @@ use crate::ole2::streams::DocumentStreams;
 pub struct Ole2Documents;
 
 pub static OLE2_DOCUMENTS: Ole2Documents = Ole2Documents;
+
+pub const FORMAT: Format = Format {
+    name: "ole2",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&OLE2_DOCUMENTS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Ole2];
 

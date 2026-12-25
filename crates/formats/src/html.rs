@@ -34,6 +34,7 @@ use crate::accounts::AccountsForItself;
 use crate::byte_store::{Production, StoreError, write_within};
 use crate::context::{CharacterReferences, ModuleContext, PageScripts, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
+use crate::formats::Format;
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::Ready;
@@ -53,6 +54,13 @@ pub use crate::html::links::links_in;
 pub struct HtmlPages;
 
 pub static HTML_PAGES: HtmlPages = HtmlPages;
+
+pub const FORMAT: Format = Format {
+    name: "html",
+    kinds: &PAGE_KINDS,
+    found_inside: &[],
+    opened_by: &[&HTML_PAGES],
+};
 
 const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];
 

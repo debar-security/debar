@@ -5,6 +5,7 @@ use crate::accounts::AccountsForItself;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::header_fields::{ByteOrder, HeaderFields};
 use crate::facts::LeftByASwitch;
+use crate::formats::Format;
 use crate::little_endian::read_within;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -15,6 +16,13 @@ use crate::object::Object;
 pub struct MachOUniversalBinaries;
 
 pub static MACH_O_UNIVERSAL_BINARIES: MachOUniversalBinaries = MachOUniversalBinaries;
+
+pub const FORMAT: Format = Format {
+    name: "mach_o_universal",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&MACH_O_UNIVERSAL_BINARIES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MachOUniversal];
 
