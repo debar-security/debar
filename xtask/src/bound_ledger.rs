@@ -12,6 +12,34 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
+        path: "crates/formats/src/symbian/old_package_as_the_reference_reads.rs",
+        name: "MOST_LANGUAGES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-binhex-and-sis.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/symbian/old_packages.rs",
+        name: "LONGEST_NAME_BYTES",
+        basis: Basis::Security {
+            risk: "the bytes of a name a package points at are not scanned on their own, so a setting past this would let a package keep content in a name unscanned",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/symbian/old_packages.rs",
+        name: "MOST_BYTES_BEFORE_CERTIFICATES",
+        basis: Basis::Format {
+            fact: "the certificates of an old package start at a multiple of four bytes, so at most three bytes of padding lie before them",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/symbian/packages_of_fields.rs",
+        name: "DEEPEST_FIELD",
+        basis: Basis::Format {
+            fact: "the fields a package of Symbian 9 holds in one another nest fewer than sixteen deep, as the format says which field may hold which",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/apple_disk_image/encoding_names.rs",
         name: "LONGEST_ENCODING_NAME",
         basis: Basis::Observed {

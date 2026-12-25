@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 11] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -32,6 +32,15 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
     (
         "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",
+    ),
+    ("symbian/carried_files.rs", "a file of a few bytes"),
+    (
+        "symbian/carried_files.rs",
+        "bytes that only start like a packed file",
+    ),
+    (
+        "symbian/old_package_as_the_reference_reads.rs",
+        "a file read again with the whole package",
     ),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];

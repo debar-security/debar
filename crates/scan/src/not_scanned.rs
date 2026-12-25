@@ -351,7 +351,6 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
 
 pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanned {
     match format {
-        UnopenedFormat::SymbianInstaller => not_built("sis-file"),
         UnopenedFormat::OneNote => not_built("onenote-document"),
         UnopenedFormat::Lha => not_built("lha-archive"),
         UnopenedFormat::AppleDiskImage => not_built("dmg-image"),

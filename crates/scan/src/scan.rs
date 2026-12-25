@@ -3616,7 +3616,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 starts_at: 0,
             };
             let sought = TypesSought::BeyondTheReferenceEndingTheObject;
-            if self.embedded_find_checked(find, 0, sought, &mut 0)? == Flow::Abort {
+            if self.embedded_find_checked(
+                find,
+                0,
+                sought,
+                &mut OpenedStretches::default(),
+                &mut 0,
+            )? == Flow::Abort
+            {
                 return Ok(Flow::Abort);
             }
         }
@@ -5335,7 +5342,9 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Lha
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
-        | ObjectKind::Ole2 => VolumeBehindTheMark::Named,
+        | ObjectKind::Ole2
+        | ObjectKind::SymbianInstaller
+        | ObjectKind::SymbianPackageOfFields => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian
@@ -5374,7 +5383,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Elf
         | ObjectKind::MachO
         | ObjectKind::MicrosoftHelp
-        | ObjectKind::SymbianInstaller
         | ObjectKind::ScriptEncoded
         | ObjectKind::Graphics
         | ObjectKind::Gif
@@ -5420,7 +5428,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
-        | ObjectKind::SymbianPackageOfFields
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText

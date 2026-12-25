@@ -36,11 +36,13 @@ mod filtered_history;
 mod flash;
 mod folder_kept;
 mod fsg_packed_executables;
+mod gaps;
 mod gzip;
 mod hangul3_documents;
 mod held_bytes;
 mod html;
 mod in_place_sort;
+mod inflated_bytes;
 mod inflater;
 mod installer_payloads;
 mod instruction_decoding;
@@ -76,6 +78,7 @@ mod program_content;
 mod pulled;
 mod rar;
 mod raw_deflate_stream;
+mod read_ahead;
 mod resource_fork;
 mod rtf;
 mod scan_room;
@@ -83,6 +86,7 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod stands_unopened;
+mod symbian;
 mod szdd;
 mod tar;
 mod tnef;
@@ -189,6 +193,7 @@ pub use signature_program::{
     TriggerFacts, run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
+pub use symbian::{SYMBIAN_PACKAGES, SymbianPackages};
 pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
@@ -234,4 +239,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &WINDOWS_EXECUTABLE_SIGNATURES,
     &PACKED_EXECUTABLES,
     &INSTALLER_PAYLOADS,
+    &SYMBIAN_PACKAGES,
 ];

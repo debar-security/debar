@@ -8,7 +8,9 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 8] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 10] = [
+    (8, b"\x19\x04\x00\x10", ObjectKind::SymbianInstaller),
+    (0, b"\x7a\x1a\x20\x10", ObjectKind::SymbianInstaller),
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"SZDD", ObjectKind::MicrosoftSzdd),
     (
@@ -42,6 +44,7 @@ fn image_knowing_each_format() -> Vec<u8> {
         builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
     for kind in [
+        ObjectKind::SymbianInstaller,
         ObjectKind::Hangul3,
         ObjectKind::Ole2,
         ObjectKind::MicrosoftSzdd,

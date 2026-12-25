@@ -371,6 +371,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Never a false positive because**: each detection is one the reference scanner makes on the same file in an archive without the split entry before it.
 - **Admitted by**: the comparison harness's verified cause `rar-extra-content` (its pull request 43): an extractor independent of Debar, 7-Zip, finds the entries after a skipped split directory or encrypted entry, in a volume it lists without error, and extracts each file, stored or compressed, decoding a compressed one with 7-Zip's own decoder and keeping it only when its size and CRC-32 equal those its header lists; a file Debar scans there is proved only when its SHA-256 equals that extraction, and each detection Debar makes there passes only when the reference scanner makes it on that content under the carrier's trust and context.
 
+## The files of Symbian packages are scanned as their formats define
+
+- **Debar reports**: in native mode, the detections in the files of a package of Symbian 9, and in the files of a package of the older form that the reference scanner leaves unread: a package of the first version, with a header of 68 bytes, one made for several languages, and one whose records or files are damaged. A damaged package names `damaged-structure`, so with nothing detected it is `incomplete`.
+- **The reference scanner reports**: nothing for a package of Symbian 9; of the older form, the files its reader reaches, and `OK` for the rest.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; this is extra content (`specs/extra-content.lazyspec.md`).
+- **Proved by**: `specs/symbian-packages.lazyspec.md`, "Files The Reference Scanner Leaves Unread Of A Symbian Package Are Scanned In Native Mode" and "The Files Of A Symbian 9 Package Are Scanned In Native Mode".
+- **Never a false positive because**: the content is what the file's own encoding decodes to. Proof that the reference scanner makes each detection on that content is still owed, so a comparison report leaves it out unless given `--unproved-extra-content`.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

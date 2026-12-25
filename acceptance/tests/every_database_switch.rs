@@ -67,7 +67,7 @@ use acceptance::{
 };
 
 const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 34] = [
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 35] = [
     "archive-arj",
     "archive-autoit",
     "archive-bzip2",
@@ -79,6 +79,7 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 34] = [
     "archive-ole2",
     "archive-rar",
     "archive-seven-zip",
+    "archive-sis",
     "archive-szdd",
     "archive-tar",
     "archive-xz",

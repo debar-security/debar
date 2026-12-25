@@ -304,6 +304,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveAutoIt
         | EngineFeature::ArchiveCpio
         | EngineFeature::ArchiveSevenZip
+        | EngineFeature::ArchiveSis
         | EngineFeature::ArchiveXz
         | EngineFeature::ArchiveLha
         | EngineFeature::ArchiveArj
@@ -344,7 +345,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ExecutableImportHashes
         | EngineFeature::ArchiveChm
         | EngineFeature::ArchiveBinhex
-        | EngineFeature::ArchiveSis
         | EngineFeature::ArchiveNsis
         | EngineFeature::ArchiveInstallShield
         | EngineFeature::ArchiveIso9660

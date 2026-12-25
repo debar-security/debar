@@ -37,6 +37,10 @@ use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
+use acceptance::symbian::{
+    Edition as PackageEdition, OldSymbianPackage, Packing, SymbianPackageOfFields,
+    zlib_stream as packed_stream,
+};
 use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
 use acceptance::tnef_file::{
     BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, SIGNATURE, TEXT_VALUE, attachment_properties, data,
@@ -62,6 +66,7 @@ const MARKERS: [&[u8]; 5] = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+1:8,12:19040010:SIS:CL_TYPE_ANY:CL_TYPE_SIS
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
@@ -71,6 +76,12 @@ const FILE_TYPES: &str = "\
 0:0:48575020446f63756d656e742046696c652056332e3030201a0102030405:HWP3:CL_TYPE_ANY:CL_TYPE_HWP3
 0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
 ";
+const OLD_IDENTIFIER_AT: usize = 8;
+const OLD_IDENTIFIER_ENDS_AT: usize = 12;
+const FIELDS_IDENTIFIER_ENDS_AT: usize = 4;
+const FIRST_VERSION_RECORD_BYTES: usize = 36;
+const LATER_VERSION_RECORD_BYTES: usize = 48;
+const PLACE_WITHIN_A_RECORD: usize = 32;
 const SZDD_MARK_BYTES: usize = 8;
 const BYTES_OF_EIGHT_LITERALS: usize = 9;
 const ONE_FLAG_BYTE_IN: usize = 8;
@@ -266,6 +277,117 @@ fn planted_autoit_script(version: Version) -> Planted {
         resealed: |_| {},
         file: written.bytes,
     }
+}
+
+fn planted_parts() -> Vec<(String, Vec<u8>)> {
+    MARKERS
+        .iter()
+        .zip([300, 12_000, 700, 25_000, 10_240])
+        .enumerate()
+        .map(|(place, (marker, length))| {
+            (format!("{place}.exe"), text_starting_with(marker, length))
+        })
+        .collect()
+}
+
+fn places_of(file: &[u8], part: &[u8]) -> Range<usize> {
+    let start = file
+        .windows(part.len())
+        .position(|window| window == part)
+        .unwrap();
+    start..start + part.len()
+}
+
+fn everything_but(file: &[u8], data: &[&[u8]]) -> Vec<Range<usize>> {
+    let mut structure = Vec::new();
+    let mut from = 0;
+    for part in data {
+        let place = places_of(file, part);
+        structure.push(from..place.start);
+        from = place.end;
+    }
+    structure.push(from..file.len());
+    structure
+}
+
+fn after(start: usize, structure: Vec<Range<usize>>) -> Vec<Range<usize>> {
+    structure
+        .into_iter()
+        .map(|range| range.start.max(start)..range.end)
+        .collect()
+}
+
+fn without(structure: Vec<Range<usize>>, left_out: &Range<usize>) -> Vec<Range<usize>> {
+    structure
+        .into_iter()
+        .flat_map(|range| {
+            [
+                range.start..range.end.min(left_out.start),
+                range.start.max(left_out.end)..range.end,
+            ]
+        })
+        .collect()
+}
+
+fn planted_symbian_packages(packing: Packing) -> [Planted; 3] {
+    let parts = planted_parts();
+    let files: Vec<&[u8]> = parts
+        .iter()
+        .map(|(_, contents)| contents.as_slice())
+        .collect();
+    let stored = |contents: &[u8]| match packing {
+        Packing::Compressed => packed_stream(contents),
+        Packing::Stored => contents.to_vec(),
+    };
+    let data: Vec<Vec<u8>> = files.iter().map(|file| stored(file)).collect();
+    let data: Vec<&[u8]> = data.iter().map(Vec::as_slice).collect();
+
+    let older = |edition| {
+        let mut package = OldSymbianPackage::holding(&files);
+        package.packing = packing;
+        package.edition = edition;
+        let file = package.bytes();
+        let held: Vec<Vec<u8>> = files.iter().map(|file| package.stored_form(file)).collect();
+        let held: Vec<&[u8]> = held.iter().map(Vec::as_slice).collect();
+        let mut structure: Vec<Range<usize>> = std::iter::once(0..OLD_IDENTIFIER_AT).collect();
+        structure.extend(after(OLD_IDENTIFIER_ENDS_AT, everything_but(&file, &held)));
+        if edition == PackageEdition::First || packing == Packing::Stored {
+            let record_bytes = match edition {
+                PackageEdition::First => FIRST_VERSION_RECORD_BYTES,
+                PackageEdition::Later => LATER_VERSION_RECORD_BYTES,
+            };
+            for record in 0..files.len() {
+                let place = package.records_at() + record * record_bytes + PLACE_WITHIN_A_RECORD;
+                structure = without(structure, &(place..place + 4));
+            }
+        }
+        Planted {
+            name: format!("symbian-{edition:?}-{packing:?}"),
+            file,
+            structure,
+            markers: MARKERS.len(),
+            fields_at_every_value: Vec::new(),
+            where_bytes_come_and_go: Vec::new(),
+            resealed: |_| {},
+        }
+    };
+    let mut package = SymbianPackageOfFields::holding(files[0], &files[1..]);
+    package.packing = packing;
+    let file = package.bytes();
+    let of_fields = Planted {
+        name: format!("symbian-of-fields-{packing:?}"),
+        structure: after(FIELDS_IDENTIFIER_ENDS_AT, everything_but(&file, &data)),
+        file,
+        markers: MARKERS.len(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    };
+    [
+        older(PackageEdition::First),
+        older(PackageEdition::Later),
+        of_fields,
+    ]
 }
 
 fn planted_szdd_file(name: &'static str, letter: u8) -> Planted {
@@ -766,4 +888,17 @@ fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently("hangul-3", &[planted_hangul_3_document()]);
+}
+
+#[test]
+fn a_symbian_package_of_compressed_files_damaged_in_one_byte_never_loses_one_silently() {
+    never_lose_a_part_silently(
+        "symbian-packed",
+        &planted_symbian_packages(Packing::Compressed),
+    );
+}
+
+#[test]
+fn a_symbian_package_of_stored_files_damaged_in_one_byte_never_loses_one_silently() {
+    never_lose_a_part_silently("symbian-stored", &planted_symbian_packages(Packing::Stored));
 }

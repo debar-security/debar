@@ -284,7 +284,7 @@ pub enum FoundIn {
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
 const BTRFS_MARK_AT: u32 = 65_600;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
@@ -369,6 +369,21 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
         },
         priority: 1_006,
         once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "SIS-OF-FIELDS",
+        kind: ObjectKind::SymbianPackageOfFields,
+        marks: &[Mark::of(b"\x7a\x1a\x20\x10")],
+        characters: Characters::OneByte,
+        mark_at: Placement::FromStart {
+            distance: 0,
+            shift: 0,
+        },
+        priority: 1_008,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::SymbianInstaller,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
 ];
 
