@@ -5,6 +5,7 @@ use std::collections::VecDeque;
 use debar_platform::input::ObjectBytes;
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
+use crate::byte_store::released_unfinished;
 use crate::charged_list::ChargedItems;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::{Fact, Unsupported};
@@ -274,7 +275,7 @@ impl<'o> Members<'o> {
         let mut ended = DecodingEnd::WhereTheFormatEndsIt;
         let length = match decoded {
             Decoded::Failed { length } => {
-                drop(production);
+                released_unfinished(production);
                 if !record.encrypted
                     && let Some(owed) = owed
                 {
@@ -286,21 +287,23 @@ impl<'o> Members<'o> {
                         owed.was_never_of_this_format("data read as another listing tells of it");
                     }
                 }
-                let worth_scanning = length > LARGEST_OBJECT_LEFT_UNSCANNED;
-                if worth_scanning
-                    && record.says_its_data_is_compressed()
-                    && let Some(DecodedAhead { decoded, read }) =
+                let worth_scanning =
+                    length > LARGEST_OBJECT_LEFT_UNSCANNED && record.says_its_data_is_compressed();
+                if worth_scanning {
+                    if let Some(DecodedAhead { decoded, read }) =
                         decoded_before_the_damage(method, data, context)?
-                {
-                    let ended = DecodingEnd::BeforeIt;
-                    self.pending.push_back(ModuleOutput::Part(child(
-                        PartBytes::Decoded {
-                            kept: decoded,
-                            from: read_from(record, read, context),
-                            ended,
-                        },
-                        FoundBy::DebarAlone,
-                    )));
+                    {
+                        self.pending.push_back(ModuleOutput::Part(child(
+                            PartBytes::Decoded {
+                                kept: decoded,
+                                from: read_from(record, read, context),
+                                ended: DecodingEnd::BeforeIt,
+                            },
+                            FoundBy::DebarAlone,
+                        )));
+                    }
+                } else if matches!(extent, Extent::Cut { .. }) {
+                    context.reached_silently(Limit::LargestFile);
                 }
                 return Ok(false);
             }

@@ -48,7 +48,7 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
-    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>>;
+    fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>>;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -73,8 +73,8 @@ impl MembersRead for MembersReadInside<'_> {
         false
     }
 
-    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>> {
-        (self.scanned_apart_around)(at)
+    fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>> {
+        (self.scanned_apart_around)(record)
     }
 }
 
@@ -315,7 +315,7 @@ impl Settling<'_, '_> {
         let mut lists_bytes_twice: Option<u64> = None;
         while let Some(end_record) = self.next_end_record()? {
             let at = end_record.at;
-            if self.carried.holds(at)? {
+            if self.carried.holds_an_end_record(at)? {
                 continue;
             }
             let statement = Statement::of(self.archive, end_record)?;

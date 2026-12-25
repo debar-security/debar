@@ -255,8 +255,12 @@ struct HandedOn {
 fn handed_on(file: Vec<u8>, read: &AlreadyRead) -> HandedOn {
     let work = WorkMeter::unlimited();
     let object = Object::held(file, work.clone());
-    let scanned_apart_around =
-        |at: u64| read.apart.iter().find(|range| range.contains(&at)).cloned();
+    let scanned_apart_around = |record: &Range<u64>| {
+        read.apart
+            .iter()
+            .find(|range| range.start <= record.start && record.end <= range.end)
+            .cloned()
+    };
     let mut readings = Vec::new();
     let mut behind_their_headers = 0;
     let settled = ZIP_ARCHIVES

@@ -152,7 +152,7 @@ pub enum Settled {
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
-    pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+    pub scanned_apart_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -369,6 +369,10 @@ pub enum PartRole {
     Child {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
+    },
+    OwnBytesOnlyBeyondTheReference,
+    ChildAnotherPartOpensAs {
+        format: ObjectKind,
     },
     ReadingOfOtherParts {
         kind: Option<ObjectKind>,

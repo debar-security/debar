@@ -12,8 +12,26 @@ use acceptance::scan_speed::{
 use acceptance::small_object_cost::{
     BEST_SMALL_OBJECT_RECORD, best_small_object_cost, measured_small_object_cost,
 };
-use acceptance::speed_records::{AgainstRecord, against_record};
-use acceptance::{official_image, processor_model};
+use acceptance::speed_records::{
+    AgainstRecord, MainsFigure, above_the_ceiling, against_record, mains_figure_here,
+};
+use acceptance::{Failure, official_image, processor_model};
+
+fn judge(record: &str, kind: &str, measured: f64, best: u64, failures: &mut Vec<String>) {
+    match against_record(measured, best).unwrap() {
+        AgainstRecord::Slower { figure } => {
+            match above_the_ceiling(figure, best, mains_figure_here(record, kind)) {
+                Ok(allowed) => println!("{kind}: {allowed}"),
+                Err(refused) => failures.push(format!("{kind}: {refused}")),
+            }
+        }
+        AgainstRecord::Faster { figure_to_record } => println!(
+            "{kind} costs less than its record: set {} {kind} to {figure_to_record} in {record}",
+            this_architecture()
+        ),
+        AgainstRecord::Within => {}
+    }
+}
 
 #[test]
 fn debar_scans_at_least_twice_as_fast_as_the_reference_scanner() {
@@ -54,16 +72,13 @@ fn debar_never_scans_slower_than_its_best_measured_speed() {
         let per_mebibyte = measured.instructions_per_mebibyte;
         let best = best_measured(kind).unwrap();
         println!("{kind}: {per_mebibyte:.0} instructions per MiB, best recorded {best}");
-        match against_record(per_mebibyte, best).unwrap() {
-            AgainstRecord::Slower { ceiling } => failures.push(format!(
-                "{kind} scans slower than its best: {per_mebibyte:.0} > {ceiling:.0}"
-            )),
-            AgainstRecord::Faster { figure_to_record } => println!(
-                "{kind} scans faster than its record: set {} {kind} to {figure_to_record} in {BEST_MEASURED_RECORD}",
-                this_architecture()
-            ),
-            AgainstRecord::Within => {}
-        }
+        judge(
+            BEST_MEASURED_RECORD,
+            kind,
+            per_mebibyte,
+            best,
+            &mut failures,
+        );
     }
     assert!(
         failures.is_empty(),
@@ -86,16 +101,13 @@ fn debar_never_spends_more_on_a_small_object_than_its_best_measured_cost() {
             "{kind}: {} objects, {per_object:.0} instructions per object, best recorded {best}",
             measured.objects
         );
-        match against_record(per_object, best).unwrap() {
-            AgainstRecord::Slower { ceiling } => failures.push(format!(
-                "{kind} spends more per small object than its best: {per_object:.0} > {ceiling:.0}"
-            )),
-            AgainstRecord::Faster { figure_to_record } => println!(
-                "{kind} spends less per small object than its record: set {} {kind} to {figure_to_record} in {BEST_SMALL_OBJECT_RECORD}",
-                this_architecture()
-            ),
-            AgainstRecord::Within => {}
-        }
+        judge(
+            BEST_SMALL_OBJECT_RECORD,
+            kind,
+            per_object,
+            best,
+            &mut failures,
+        );
     }
     assert!(
         failures.is_empty(),
@@ -129,20 +141,102 @@ fn a_signature_program_never_spends_more_on_a_unit_of_program_work_than_its_best
                 continue;
             }
         };
-        match against_record(instructions, best).unwrap() {
-            AgainstRecord::Slower { ceiling } => failures.push(format!(
-                "{kind} spends more per unit of program work than its best: {instructions:.0} > {ceiling:.0}"
-            )),
-            AgainstRecord::Faster { figure_to_record } => println!(
-                "{kind} spends less per unit of program work than its record: set {} {kind} to {figure_to_record} in {BEST_PROGRAM_COST_RECORD}",
-                this_architecture()
-            ),
-            AgainstRecord::Within => {}
-        }
+        judge(
+            BEST_PROGRAM_COST_RECORD,
+            kind,
+            instructions,
+            best,
+            &mut failures,
+        );
     }
     assert!(
         failures.is_empty(),
         "{REQUIREMENT}, on {}: {failures:?}",
         processor_model()
     );
+}
+
+#[test]
+fn a_small_addition_may_merge_while_main_already_stands_above_a_record() {
+    const REQUIREMENT: &str = "A Small Addition May Merge While Main Already Stands Above A Record";
+    const RECORD: u64 = 100_000;
+    let on_main = |measured, record| {
+        Ok(MainsFigure {
+            commit: "c0ffee".to_owned(),
+            measured,
+            record,
+        })
+    };
+    for (main, now, passes) in [
+        (102_001, 102_001, true),
+        (102_001, 102_201, true),
+        (102_001, 102_202, false),
+        (102_001, 104_000, false),
+        (102_000, 102_001, false),
+        (101_970, 102_020, false),
+        (99_000, 102_001, false),
+        (102_300, 102_500, true),
+        (102_400, 102_501, false),
+        (102_500, 102_501, false),
+        (102_600, 102_601, false),
+        (103_000, 103_000, true),
+        (103_000, 102_900, true),
+    ] {
+        let judged = above_the_ceiling(now, RECORD, on_main(main, RECORD));
+        assert_eq!(
+            judged.is_ok(),
+            passes,
+            "{REQUIREMENT}: {main} to {now}: {judged:?}"
+        );
+    }
+
+    for (main, added, passes) in [
+        (1_030_000_000, 999, true),
+        (1_030_000_000, 1000, false),
+        (1_020_000_000, 0, false),
+        (1_020_000_001, 0, true),
+        (1_021_000_000, 2_000_000, true),
+        (1_021_000_000, 2_000_001, false),
+        (1_024_000_000, 1_000_000, true),
+        (1_024_000_000, 1_000_001, false),
+    ] {
+        let judged = above_the_ceiling(main + added, 1_000_000_000, on_main(main, 1_000_000_000));
+        assert_eq!(judged.is_ok(), passes, "{REQUIREMENT}: {judged:?}");
+    }
+
+    let mut main = 102_001;
+    let mut merged = 0;
+    while above_the_ceiling(main + 7, RECORD, on_main(main, RECORD)).is_ok() {
+        main += 7;
+        merged += 1;
+    }
+    assert_eq!((main, merged), (102_498, 71), "{REQUIREMENT}");
+
+    for mains_record in [RECORD - 1, RECORD + 1] {
+        let refused = above_the_ceiling(102_100, RECORD, on_main(102_090, mains_record));
+        assert!(
+            refused.unwrap_err().contains("alters the record"),
+            "{REQUIREMENT}"
+        );
+    }
+
+    let unknown = above_the_ceiling(
+        102_100,
+        RECORD,
+        Err(Failure("nobody measured it".to_owned())),
+    );
+    assert!(
+        unknown.unwrap_err().contains("nobody measured it"),
+        "{REQUIREMENT}"
+    );
+
+    let refused = above_the_ceiling(102_400, RECORD, on_main(102_100, RECORD)).unwrap_err();
+    for said in [
+        "2.400 % above",
+        "main already stood 2.100 % above",
+        "at c0ffee",
+        "adds 0.300 %",
+    ] {
+        assert!(refused.contains(said), "{REQUIREMENT}: {refused}");
+    }
 }

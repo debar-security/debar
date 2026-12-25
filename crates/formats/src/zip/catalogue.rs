@@ -517,7 +517,7 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
         true
     }
 
-    fn scanned_apart_around(&self, _at: u64) -> Option<Range<u64>> {
+    fn scanned_apart_around(&self, _record: &Range<u64>) -> Option<Range<u64>> {
         None
     }
 }

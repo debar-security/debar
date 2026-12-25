@@ -463,9 +463,10 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         self.each_way_followed(end, copy.as_ref())
     }
 
-    fn followed_where_it_stands(&mut self, end: &EndOfADirectory) -> Result<(), InputError> {
-        let copy = self.carried.as_it_stands_around(end.at)?;
-        self.each_way_followed(end, copy.as_ref())
+    fn followed_where_it_stands(&mut self, wide: &EndOfADirectory) -> Result<(), InputError> {
+        let record = wide.at..wide.at.saturating_add(ZIP64_END_RECORD_LENGTH);
+        let copy = self.carried.as_it_stands_around(&record)?;
+        self.each_way_followed(wide, copy.as_ref())
     }
 
     fn each_way_followed(

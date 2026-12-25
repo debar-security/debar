@@ -5,7 +5,7 @@ use debar_platform::input::InputError;
 use crate::little_endian::Fields;
 use crate::object::Object;
 use crate::zip::copied_out::{CopiedOut, DataOfAMember};
-use crate::zip::directories::LOCAL_HEADER_LENGTH;
+use crate::zip::directories::{END_RECORD_LENGTH, LOCAL_HEADER_LENGTH};
 use crate::zip::headers::LOCAL_HEADER_MAGIC;
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::settlement::{HowRead, MembersRead};
@@ -27,8 +27,9 @@ impl<'a, 'o> CarriedData<'a, 'o> {
         }
     }
 
-    pub fn holds(&mut self, at: u64) -> Result<bool, InputError> {
-        Ok(self.read.scanned_apart_around(at).is_some() || self.member_holding(at)?.is_some())
+    pub fn holds_an_end_record(&mut self, at: u64) -> Result<bool, InputError> {
+        let record = at..at.saturating_add(END_RECORD_LENGTH);
+        Ok(self.read.scanned_apart_around(&record).is_some() || self.member_holding(at)?.is_some())
     }
 
     pub fn member_holding(&mut self, at: u64) -> Result<Option<DataOfAMember>, InputError> {
@@ -57,12 +58,15 @@ impl<'a, 'o> CarriedData<'a, 'o> {
         Ok(data.holds(at).then_some(data))
     }
 
-    pub fn as_it_stands_around(&mut self, at: u64) -> Result<Option<Range<u64>>, InputError> {
-        if let Some(part) = self.read.scanned_apart_around(at) {
+    pub fn as_it_stands_around(
+        &mut self,
+        record: &Range<u64>,
+    ) -> Result<Option<Range<u64>>, InputError> {
+        if let Some(part) = self.read.scanned_apart_around(record) {
             return Ok(Some(part));
         }
         Ok(self
-            .member_holding(at)?
+            .member_holding(record.start)?
             .filter(|data| data.method == STORED)
             .map(|data| data.starts_at..data.ends_at))
     }
@@ -72,7 +76,7 @@ impl<'a, 'o> CarriedData<'a, 'o> {
         at: u64,
         holding: u64,
     ) -> Result<Option<Range<u64>>, InputError> {
-        if let Some(copy) = self.as_it_stands_around(at)? {
+        if let Some(copy) = self.as_it_stands_around(&(at..at.saturating_add(END_RECORD_LENGTH)))? {
             return Ok(Some(copy));
         }
         let Some(data) = self.member_holding(at)? else {

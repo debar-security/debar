@@ -345,18 +345,12 @@ fn a_member_stored_in_fewer_bytes_than_its_size_is_scanned_as_what_it_decodes_to
     let stored_behind_another_mark =
         told_as_stored(second()).whose(|member| member.local.mark = *b"PK\x03\x05");
     let inner = in_a_file(&archive_of(&[told_as_stored(second())]));
-    let holding_it_in_damaged_data = holding(&inner, true)
-        .whose(|member| {
-            member
-                .data
-                .splice(..5, BLOCK_OF_NO_KIND.iter().copied())
-                .for_each(drop)
-        })
-        .whose(|member| {
-            let length = u32::try_from(member.data.len()).unwrap();
-            member.local.compressed = length;
-            member.listed.compressed = length;
-        });
+    let holding_it_in_damaged_data = holding(&inner, true).whose(|member| {
+        member.data = [BLOCK_OF_NO_KIND, &inner].concat();
+        let length = u32::try_from(member.data.len()).unwrap();
+        member.local.compressed = length;
+        member.listed.compressed = length;
+    });
     check_each(
         "zip-stored-in-fewer-bytes",
         &[
@@ -937,6 +931,35 @@ fn an_archive_whose_end_record_is_wrong_in_one_field_is_named() {
             ),
         ],
     );
+}
+
+#[test]
+fn an_archive_a_pdf_attaches_is_judged_though_a_reading_of_it_ends_inside_the_end_record() {
+    let types = [FILE_TYPES, "0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n"].concat();
+    let archive = archive_of(&[second().whose(|member| {
+        member.local.method = 0;
+        member.local.real = member.local.compressed;
+    })]);
+    let attached = |stated: usize| {
+        let object = format!(
+            "%PDF-1.4\n1 0 obj\n<</Type/EmbeddedFile/Length {stated}/Desc (a streamendstream)>>stream\n\n"
+        );
+        [
+            object.as_bytes(),
+            &archive,
+            b"\nendstream\nendobj\ntrailer\n<</Root 1 0 R>>\n%%EOF\n",
+        ]
+        .concat()
+    };
+    let files: Vec<Vec<u8>> = (archive.len() - 24..=archive.len() + 1)
+        .map(attached)
+        .collect();
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    let named = named_with_types("zip-attached-to-a-pdf", &types, &files, EVERY_MATCH);
+    let silent: Vec<usize> = (0..named.len())
+        .filter(|index| named[*index].is_empty())
+        .collect();
+    assert!(silent.is_empty(), "{silent:?} of {named:#?}");
 }
 
 #[test]
