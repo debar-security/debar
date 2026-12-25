@@ -3750,7 +3750,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
-    let behind_the_autoit_mark: [Marked<'_>; 5] = [
+    let behind_the_autoit_mark: [Marked<'_>; 4] = [
         ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
         ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
         (
