@@ -564,7 +564,11 @@ const fn window(chunk: Chunk) -> Window {
 #[test]
 fn properties_that_break_off_are_handed_on_whole_beside_ones_that_do_not() -> Result<(), ModuleError>
 {
-    let sound = two_values(80);
+    let (sound, _) = property_sets(&[
+        (0x2222, Value::Bytes(VALUES[0].to_vec())),
+        (0x2223, Value::Bytes([VALUES[1].as_slice(), b"22"].concat())),
+    ]);
+    assert_eq!(sound.len() % 8, 0);
     let broken = two_values(4000);
     let mut disk = Disk::new();
     let both = disk.holding(&[sound.as_slice(), &broken].concat());
@@ -577,7 +581,8 @@ fn properties_that_break_off_are_handed_on_whole_beside_ones_that_do_not() -> Re
     disk.root_list(&nodes);
     let file = disk.finished();
     let broken = window(part_of(both, sound.len(), broken.len()));
-    let [first, second, _] = VALUES.map(|value| window_of(&value, &file));
+    let first = window_of(&VALUES[0], &file);
+    let second = window_of(&[VALUES[1].as_slice(), b"22"].concat(), &file);
     let found = windows_of(&file)?;
     let first_byte_set = file[broken.offset..]
         .iter()
@@ -806,13 +811,33 @@ fn files_named_inside_files_are_handed_on_until_they_sum_to_the_section() -> Res
         })
         .collect();
     disk.root_list(&nodes);
+    committed(&mut disk, &[(ROOT_LIST, 0)]);
     disk.holding(&vec![0; 20_000]);
     let file = disk.finished();
     let handed_on: usize = windows_of(&file)?.iter().map(|part| part.length).sum();
     assert!(
-        handed_on > file.len() / 2 && handed_on < 4 * file.len(),
+        handed_on > file.len() / 2 && handed_on < 2 * file.len(),
         "{handed_on}"
     );
     assert!(opened(&file)?.names(Limit::DamagedStructure));
     Ok(())
+}
+
+#[test]
+fn a_part_of_the_log_that_starts_unread_inside_a_file_is_handed_on_from_its_start()
+-> Result<(), ModuleError> {
+    let entries = [
+        [(0x6161_6161, 1); 12].as_slice(),
+        &[(ROOT_LIST, 1), (END_OF_A_TRANSACTION, 0)],
+    ]
+    .concat();
+    let log = log_fragment(&entries, None);
+    let mut disk = Disk::new();
+    let object = object_node(disk.properties(&VALUES[0]));
+    disk.root_list(&object);
+    let data = [[0xab; 60].as_slice(), &log, &[0xac; 60]].concat();
+    let file = disk.holding(&file_data_object(&data));
+    let within = part_of(file, BYTES_BEFORE_THE_DATA + 60, log.len());
+    disk.logged(1, within);
+    assert_hands_on("a log", &disk.finished(), within, false)
 }
