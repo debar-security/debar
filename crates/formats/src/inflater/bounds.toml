@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/inflater/end_of_block_check.rs"
+name = "LONGEST_CODE_LENGTH_CODE"
+format = "a Deflate block gives each code of its code lengths in 3 bits, so the longest is 7 bits"

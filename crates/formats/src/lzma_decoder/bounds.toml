@@ -1,0 +1,29 @@
+[[bound]]
+path = "crates/formats/src/lzma_decoder.rs"
+name = "LARGEST_COMBINED"
+format = "the LZMA properties byte is (pb * 5 + lp) * 9 + lc with pb and lp at most 4 and lc at most 8, so at most 224"
+
+[[bound]]
+path = "crates/formats/src/lzma_decoder.rs"
+name = "LARGEST_POSITION_STATES"
+format = "LZMA position bits are at most 4, so there are at most 16 position states"
+
+[[bound]]
+path = "crates/formats/src/lzma_decoder.rs"
+name = "LARGEST_LITERAL_STATE_BITS"
+format = "LZMA literal context bits are at most 8 and literal position bits at most 4, so literal states take at most 12 bits and the probability tables at most 0x300 << 12 two-byte literal probabilities plus the fixed ones, about 6.3 MB, reserved fallibly"
+
+[[bound]]
+path = "crates/formats/src/lzma_decoder.rs"
+name = "LONGEST_MATCH"
+format = "an LZMA match or repeated match copies at most 2 + 8 + 8 + 255 = 273 bytes"
+
+[[bound]]
+path = "crates/formats/src/lzma_decoder.rs"
+name = "LONGEST_EARLIER_READ"
+format = "a read of earlier LZMA output is one match of at most 273 bytes and the byte after it, which the literal that may follow the match is coded against"
+
+[[bound]]
+path = "crates/formats/src/lzma_decoder.rs"
+name = "LONGEST_SYMBOL_INPUT"
+observed = "knowledge/format-modules-swf.md"

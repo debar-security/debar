@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/arj/members.rs"
+never-of-its-format = "a member of no bytes"
+
+[[reason]]
+path = "crates/formats/src/arj.rs"
+found-by-its-mark-and-holding-nothing = "an ARJ mark with no main header after it that holds"

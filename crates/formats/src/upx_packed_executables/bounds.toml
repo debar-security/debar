@@ -1,0 +1,29 @@
+[[bound]]
+path = "crates/formats/src/upx_packed_executables.rs"
+name = "LARGEST_IMAGE"
+observed = "knowledge/upx.md"
+
+[[bound]]
+path = "crates/formats/src/upx_packed_executables/attempts.rs"
+name = "LARGEST_SKEW"
+observed = "knowledge/upx.md"
+
+[[bound]]
+path = "crates/formats/src/upx_packed_executables/nrv_streams.rs"
+name = "LARGEST_OFFSET_STEP"
+observed = "knowledge/upx.md"
+
+[[bound]]
+path = "crates/formats/src/upx_packed_executables/nrv_streams.rs"
+name = "LARGEST_LENGTH_STEP"
+observed = "knowledge/upx.md"
+
+[[bound]]
+path = "crates/formats/src/upx_packed_executables/nrv_streams.rs"
+name = "LARGEST_LENGTH_BEFORE_ITS_TWO"
+observed = "knowledge/upx.md"
+
+[[bound]]
+path = "crates/formats/src/upx_packed_executables/nrv_streams.rs"
+name = "LARGEST_OFFSET_HIGH_PART"
+observed = "knowledge/upx.md"

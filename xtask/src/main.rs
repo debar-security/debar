@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
-use xtask::bound_ledger::{LEDGER, UNSETTLED};
-use xtask::bounds::{bound_findings, is_checked_source};
+use xtask::bound_ledger::UNSETTLED;
+use xtask::bounds::{bound_findings, is_a_bounds_file, is_checked_source, recorded_bounds};
 use xtask::cost_search::{self, CostSearch};
 use xtask::dependency_audits::{
     AUDIT_CONFIGURATION, AUDIT_FOLDER, AUDITS, IMPORTED_AUDITS, audit_findings,
@@ -685,26 +685,38 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
 }
 
 fn check_bounds(root: &Path) -> Result<(), Failure> {
-    let sources = tracked_paths(root)?
-        .into_iter()
-        .filter(|path| is_checked_source(path))
-        .map(|path| {
-            Ok(TextFile {
-                text: read_text(root, &path)?,
-                path,
-            })
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
+    let tracked = tracked_paths(root)?;
+    let sources = tracked_texts(root, &tracked, is_checked_source)?;
+    let bounds_files = tracked_texts(root, &tracked, is_a_bounds_file)?;
     let settings_table = TextFile {
         text: read_text(root, SETTINGS_TABLE)?,
         path: SETTINGS_TABLE.to_owned(),
     };
-    report_findings(&bound_findings(
+    let (ledger, mut findings) = recorded_bounds(&bounds_files);
+    findings.extend(bound_findings(
         &sources,
         &settings_table,
-        LEDGER,
+        &ledger,
         UNSETTLED,
-    ))
+    ));
+    report_findings(&findings)
+}
+
+fn tracked_texts(
+    root: &Path,
+    tracked: &[String],
+    wanted: fn(&str) -> bool,
+) -> Result<Vec<TextFile>, Failure> {
+    tracked
+        .iter()
+        .filter(|path| wanted(path))
+        .map(|path| {
+            Ok(TextFile {
+                text: read_text(root, path)?,
+                path: path.clone(),
+            })
+        })
+        .collect()
 }
 
 fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {

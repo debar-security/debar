@@ -1,0 +1,19 @@
+[[bound]]
+path = "crates/formats/src/bzip2_stream.rs"
+name = "LARGEST_LEVEL"
+format = "the bzip2 header's block-size level is the digit 1 to 9"
+
+[[bound]]
+path = "crates/formats/src/bzip2_stream.rs"
+name = "MOST_GROUPS"
+format = "a bzip2 block has two to six coding tables"
+
+[[bound]]
+path = "crates/formats/src/bzip2_stream.rs"
+name = "MOST_SELECTORS_KEPT"
+format = "the bzip2 format allows 18,002 table selectors in one block"
+
+[[bound]]
+path = "crates/formats/src/bzip2_stream.rs"
+name = "LONGEST_CODE"
+format = "bzip2 code lengths run from 1 to 20 bits"

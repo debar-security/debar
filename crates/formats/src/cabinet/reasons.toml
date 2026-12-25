@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/cabinet.rs"
+found-by-its-mark-and-holding-nothing = "four letters with no cabinet header after them"
+
+[[reason]]
+path = "crates/formats/src/cabinet.rs"
+not-yet-on-the-accounts = "cabinet"
