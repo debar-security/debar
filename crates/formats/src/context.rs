@@ -106,6 +106,7 @@ pub enum LzwStreams {
 pub struct PageReading {
     pub most_decoded_script_bytes: Option<u64>,
     pub character_references: CharacterReferences,
+    pub content: ContentBeingScanned,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -421,6 +422,7 @@ impl<'s> ModuleContext<'s> {
         PageReading {
             most_decoded_script_bytes: self.most_decoded_script_bytes,
             character_references: self.content_switches.character_references,
+            content: self.content_being_scanned,
         }
     }
 

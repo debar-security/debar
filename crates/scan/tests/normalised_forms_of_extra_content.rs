@@ -102,6 +102,13 @@ fn extra_content_whose_normalised_form_does_not_fit_is_matched_through_it_whole(
             ),
         ),
         (
+            "a file in a data URI of a page whose style text does not fit",
+            format!(
+                "<html><img src=\"data:text/plain,planted%20normalised%20marker\"><style>{}</style>        words",
+                "a{url(data:image/png;base64,AAAA)}\u{1}".repeat(14_500)
+            ),
+        ),
+        (
             "a page whose style text alone does not fit",
             format!(
                 "<html>planted <!-- c -->normalised marker<style>{}</style>        ",
