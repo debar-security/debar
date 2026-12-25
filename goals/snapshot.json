@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T04:42:24Z",
+ "generatedAt": "2026-12-25T04:47:51Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1605,7 +1605,7 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass-merges",
@@ -1688,7 +1688,7 @@
       "title": "Account for all a tar or CPIO archive holds",
       "url": "https://github.com/debar-security/debar/pull/921",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -3296,10 +3296,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "10852bedccdea4b6c2aa316fafffd5ee5a8f311d",
-     "committedAt": "2026-12-25T04:13:38Z",
-     "commitsBehindMain": 0,
-     "mainHead": "10852bedccdea4b6c2aa316fafffd5ee5a8f311d"
+     "sha": "889cb109a4490ce5fe0e8004397528a9a7973350",
+     "committedAt": "2026-12-25T04:18:43Z",
+     "commitsBehindMain": 1,
+     "mainHead": "0916844eead7f41181a3311655b18a293e3fa2a5"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3825,10 +3825,10 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 14,
-    "closed14d": 6,
+    "open": 13,
+    "closed14d": 7,
     "active": 0,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -3953,27 +3953,6 @@
      "pr": null
     },
     {
-     "number": 983,
-     "title": "Branches that open different formats conflict in the list of what Debar does not scan",
-     "url": "https://github.com/debar-security/debar/issues/983",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 984,
-      "title": "Let branches that open different formats describe them without conflicting",
-      "url": "https://github.com/debar-security/debar/pull/984",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "pass",
-       "harness": "none"
-      }
-     }
-    },
-    {
      "number": 535,
      "title": "The swap-cost budget test's result depends on the wording of the repository's documents",
      "url": "https://github.com/debar-security/debar/issues/535",
@@ -4029,6 +4008,16 @@
      "url": "https://github.com/debar-security/debar/issues/950",
      "state": "closed",
      "closedAt": "2026-12-24T23:01:00Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 983,
+     "title": "Branches that open different formats conflict in the list of what Debar does not scan",
+     "url": "https://github.com/debar-security/debar/issues/983",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:46:41Z",
      "progress": "Done",
      "claim": null,
      "pr": null
