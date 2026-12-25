@@ -3,8 +3,8 @@
 use std::cell::Cell;
 
 use debar_formats::{
-    AccountsForItself, BUILT_IN_MODULES, FormatModule, ModuleContext, ModuleError, ModuleOutput,
-    Object, PACKED_EXECUTABLES, PartSource, Stage,
+    AccountsForItself, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, FormatModule,
+    ModuleContext, ModuleError, ModuleOutput, Object, PACKED_EXECUTABLES, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, Digest, EngineFeature, HashPurpose, HashSignature, HashedSize, Image,
@@ -525,7 +525,7 @@ fn section_running_to(length: u32, index: u32) -> Outcome<Section> {
 }
 
 #[test]
-fn a_listed_section_after_many_long_listed_sections_is_detected_within_a_one_millisecond_scan_time_limit()
+fn a_listed_section_after_many_long_listed_sections_is_detected_within_a_one_millisecond_scan_work_limit()
 -> Outcome {
     const PADDING_SECTIONS: u32 = 3;
     const LENGTH: u32 = 0x4000;
@@ -741,7 +741,7 @@ fn work_spent_scanning(image: &[u8], object: &[u8]) -> Outcome<u64> {
     Ok(scanned_within(image, object, Matching::EveryMatch, &unlimited)?.work_spent)
 }
 
-fn a_scan_time_limit_reached_while_hashing(object: &[u8], listed: &[Listed]) -> Outcome<ScanTime> {
+fn a_scan_work_limit_reached_while_hashing(object: &[u8], listed: &[Listed]) -> Outcome<ScanTime> {
     let before_hashing = work_spent_scanning(&image(listed, false)?, object)?;
     let with_hashing = work_spent_scanning(&image(listed, true)?, object)?;
     let milliseconds = before_hashing
@@ -769,7 +769,7 @@ fn scanned_reaching_the_time_limit(
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
         limits: Limits {
-            longest_scan: Some(a_scan_time_limit_reached_while_hashing(object, listed)?),
+            longest_scan: Some(a_scan_work_limit_reached_while_hashing(object, listed)?),
             section_hash_bytes_per_object_byte,
             ..Limits::default()
         },
@@ -790,7 +790,7 @@ fn scanned_reaching_the_time_limit(
 const EVERY_STAGGERED_SECTION: u64 = 256;
 
 #[test]
-fn section_hashing_stops_at_its_bound_whatever_the_scan_time_limit() -> Outcome {
+fn section_hashing_stops_at_its_bound_whatever_the_scan_work_limit() -> Outcome {
     let (object, listed) = staggered_sections()?;
     let compiled = image(&listed, true)?;
     let image = Image::open(&compiled)?;
@@ -820,7 +820,7 @@ fn section_hashing_stops_at_its_bound_whatever_the_scan_time_limit() -> Outcome 
 }
 
 #[test]
-fn sections_hashed_before_the_scan_time_limit_keep_their_detections_when_a_trust_entry_lists_the_programs_size()
+fn sections_hashed_before_the_scan_work_limit_keep_their_detections_when_a_trust_entry_lists_the_programs_size()
 -> Outcome {
     let (object, mut listed) = staggered_sections()?;
     listed.push(Listed {
@@ -840,7 +840,7 @@ fn sections_hashed_before_the_scan_time_limit_keep_their_detections_when_a_trust
 }
 
 #[test]
-fn section_hashing_started_within_the_scan_time_limit_runs_on_past_it_within_its_bound() -> Outcome
+fn section_hashing_started_within_the_scan_work_limit_runs_on_past_it_within_its_bound() -> Outcome
 {
     let (object, listed) = staggered_sections()?;
 
@@ -854,7 +854,7 @@ fn section_hashing_started_within_the_scan_time_limit_runs_on_past_it_within_its
 }
 
 #[test]
-fn section_hashing_without_a_scan_time_limit_hashes_every_section_within_its_bound() -> Outcome {
+fn section_hashing_without_a_scan_work_limit_hashes_every_section_within_its_bound() -> Outcome {
     const SECTIONS: u32 = 24;
     const LENGTH: u32 = 0x4000;
     let object = overlapping_sections(SECTIONS, LENGTH)?.bytes()?;
@@ -877,7 +877,7 @@ fn section_hashing_without_a_scan_time_limit_hashes_every_section_within_its_bou
 }
 
 #[test]
-fn hashing_sections_counts_against_the_scan_time_limit() -> Outcome {
+fn hashing_sections_counts_against_the_scan_work_limit() -> Outcome {
     let (object, listed) = staggered_sections()?;
     let hashed_bytes = u64::from(STAGGERED_SECTIONS) * u64::from(STAGGERED_WINDOW);
 
@@ -896,10 +896,10 @@ const ONE_READ_PARTS_A_BYTE: u64 = 1;
 const PARTS_OF_A_UNIT: u64 = 1024;
 
 #[test]
-fn section_hashing_past_the_scan_time_limit_spends_at_most_the_work_its_bound_allows_however_many_sections_overlap()
+fn section_hashing_past_the_scan_work_limit_spends_at_most_the_work_its_bound_allows_however_many_sections_overlap()
 -> Outcome {
     let (object, listed) = staggered_sections()?;
-    let longest_scan = a_scan_time_limit_reached_while_hashing(&object, &listed)?;
+    let longest_scan = a_scan_work_limit_reached_while_hashing(&object, &listed)?;
     let allowed = longest_scan
         .milliseconds()
         .checked_mul(work_units_a_millisecond())
@@ -1129,6 +1129,7 @@ fn a_tar_member_whose_sections_cannot_be_read_again_and_its_tar_are_each_reporte
     let tar = tar_holding(&program)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
+        not_scanned: NotScannedRecords::Dropped,
         ..ScanSettings::default()
     };
     let scanned = |listed: &[Listed]| -> Outcome<_> {
@@ -1211,6 +1212,7 @@ fn an_object_whose_sections_cannot_be_read_again_is_not_cacheable() -> Outcome {
     let object = Pe::new().bytes()?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
+        not_scanned: NotScannedRecords::Dropped,
         ..ScanSettings::default()
     };
     let scanned = |listed: &[Listed]| -> Outcome<_> {
@@ -1312,7 +1314,8 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
             off,
             bytes_read(
                 &switched_off,
-                FormatModules::new(&without_sections),
+                FormatModules::new(&without_sections)
+                    .with_those_for_any_kind(BUILT_IN_MODULES_FOR_ANY_KIND),
                 not_scanned
             )?,
             "{not_scanned:?}"
@@ -1322,7 +1325,8 @@ fn a_program_scanned_with_section_hashes_off_has_no_section_table_parsed() -> Ou
                 off,
                 bytes_read(
                     &switched_off,
-                    FormatModules::new(&without_reading_its_headers),
+                    FormatModules::new(&without_reading_its_headers)
+                        .with_those_for_any_kind(BUILT_IN_MODULES_FOR_ANY_KIND),
                     not_scanned
                 )?,
                 "with every unpacker off and no records wanted, nothing is read to unpack"

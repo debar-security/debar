@@ -123,6 +123,9 @@ fn run_compiler(
     if settings.skip_unsupported_signatures {
         arguments.push("--skip-unsupported-signatures".into());
     }
+    if settings.expired_database_certificates == crate::ExpiredCertificates::Allow {
+        arguments.push("--allow-expired-database-certificates".into());
+    }
     if settings.confinement_required {
         arguments.push("--confinement-required".into());
     }
@@ -132,12 +135,8 @@ fn run_compiler(
     judged(end.how, error_output, settings)
 }
 
-fn program_proof_arguments(settings: &UpdateSettings) -> [OsString; 6] {
+fn program_proof_arguments(settings: &UpdateSettings) -> [OsString; 2] {
     [
-        "--program-proof-values".into(),
-        settings.program_proof_values.to_string().into(),
-        "--program-proof-steps".into(),
-        settings.program_proof_steps.to_string().into(),
         "--program-proof-database-steps".into(),
         settings.program_proof_database_steps.to_string().into(),
     ]
@@ -208,7 +207,6 @@ mod tests {
             compile_memory: 0,
             compile_time: Duration::ZERO,
             download_size: 0,
-            disk_space: 0,
             download_time: Duration::ZERO,
             image_size: 0,
             keep_previous: 0,
@@ -216,8 +214,7 @@ mod tests {
             keep_replaced_images_for: None,
             confinement_required,
             skip_unsupported_signatures: false,
-            program_proof_values: 1,
-            program_proof_steps: 1,
+            expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
         }
     }
@@ -227,10 +224,8 @@ mod tests {
     }
 
     #[test]
-    fn the_compiler_is_given_each_program_proof_bound_by_its_setting() {
+    fn the_compiler_is_given_the_program_proof_bound_by_its_setting() {
         let settings = UpdateSettings {
-            program_proof_values: 7,
-            program_proof_steps: 11,
             program_proof_database_steps: 13,
             ..settings(true)
         };
@@ -238,17 +233,7 @@ mod tests {
             .iter()
             .map(|argument| argument.to_string_lossy().into_owned())
             .collect();
-        assert_eq!(
-            given,
-            [
-                "--program-proof-values",
-                "7",
-                "--program-proof-steps",
-                "11",
-                "--program-proof-database-steps",
-                "13"
-            ]
-        );
+        assert_eq!(given, ["--program-proof-database-steps", "13"]);
     }
 
     #[test]

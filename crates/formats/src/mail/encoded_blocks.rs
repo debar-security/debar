@@ -24,6 +24,7 @@ const MARKS_OF_A_QUOTED_LINE: &[u8] = b"> |:\t";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodedBlock {
+    pub announced_at: u64,
     pub from: u64,
     pub to: u64,
     pub decoded: Decoded,
@@ -36,7 +37,7 @@ pub enum BlockEnded {
     BinhexFile,
     EncryptedText,
     QuotedTextNotDecoded,
-    Damaged,
+    Damaged { announced_at: u64 },
     Block { block: EncodedBlock, damaged: bool },
 }
 
@@ -58,6 +59,7 @@ struct UuencodedSearch {
 
 #[derive(Debug, Clone, Copy)]
 struct UuencodedBlock {
+    announced_at: u64,
     from: u64,
     decoded_a_line: bool,
     damaged: bool,
@@ -66,12 +68,14 @@ struct UuencodedBlock {
 
 #[derive(Debug, Clone, Copy)]
 struct Base64Block {
+    announced_at: u64,
     from: u64,
     irregular: Irregular,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct YencBlock {
+    announced_at: u64,
     from: Option<u64>,
     has_another_reading: bool,
 }
@@ -129,26 +133,37 @@ impl BlockSearch {
         if start.marks > 0 {
             self.quoted = Some(start);
         } else if start.kind == Kind::YEnc {
-            self.yenc = Some(YencBlock::default());
+            self.yenc = Some(YencBlock {
+                announced_at: line.start,
+                ..YencBlock::default()
+            });
         } else if start.kind == Kind::Base64 && !is_decoded_first {
             self.base64 = Some(Base64Block {
+                announced_at: line.start,
                 from: after,
                 irregular: Irregular::default(),
             });
         } else if start.kind == Kind::Uuencoded && !is_decoded_first {
-            self.uuencoded.starts(after);
+            self.uuencoded.starts(line.start, after);
         }
     }
 
-    pub const fn any_block_is_open(&self) -> bool {
-        self.uuencoded.open.is_some() || self.base64.is_some() || self.yenc.is_some()
+    pub fn any_block_is_open(&self) -> bool {
+        self.last_announced_of_those_open().is_some()
+    }
+
+    pub fn last_announced_of_those_open(&self) -> Option<u64> {
+        let uuencoded = self.uuencoded.open.map(|block| block.announced_at);
+        let base64 = self.base64.map(|block| block.announced_at);
+        let yenc = self.yenc.map(|block| block.announced_at);
+        uuencoded.max(base64).max(yenc)
     }
 
     pub const fn a_block_of_any_text_is_open(&self) -> bool {
         self.yenc.is_some()
     }
 
-    pub const fn a_blank_line_changes_nothing(&self) -> bool {
+    pub fn a_blank_line_changes_nothing(&self) -> bool {
         !self.any_block_is_open() && self.quoted.is_none()
     }
 
@@ -195,6 +210,7 @@ impl BlockSearch {
         if let Some(block) = self.base64.take() {
             self.ended.push(BlockEnded::Block {
                 block: EncodedBlock {
+                    announced_at: block.announced_at,
                     from: block.from,
                     to,
                     decoded: Decoded::Base64,
@@ -229,6 +245,7 @@ impl BlockSearch {
         if let Some(from) = block.from {
             self.ended.push(BlockEnded::Block {
                 block: EncodedBlock {
+                    announced_at: block.announced_at,
                     from,
                     to,
                     decoded: Decoded::YEnc,
@@ -238,15 +255,18 @@ impl BlockSearch {
                 damaged,
             });
         } else if damaged {
-            self.ended.push(BlockEnded::Damaged);
+            self.ended.push(BlockEnded::Damaged {
+                announced_at: block.announced_at,
+            });
         }
     }
 }
 
 impl UuencodedSearch {
-    fn starts(&mut self, from: u64) {
+    fn starts(&mut self, announced_at: u64, from: u64) {
         self.after_a_line_of_no_data = false;
         self.open = Some(UuencodedBlock {
+            announced_at,
             from,
             decoded_a_line: false,
             damaged: false,
@@ -272,11 +292,16 @@ impl UuencodedSearch {
                 self.after_a_line_of_no_data = !text.eq_ignore_ascii_case(UUENCODE_END);
                 self.ended(line.start, false, ended);
             }
-            UuencodedLine::Damaged if block.decoded_a_line => self.ended(line.start, true, ended),
+            UuencodedLine::Damaged if block.decoded_a_line => {
+                block.damaged = true;
+                self.ended(line.start, true, ended);
+            }
             UuencodedLine::Damaged if may_be_uuencoded(text) => {
                 block.damaged = true;
                 block.has_another_reading |= may_be_read_another_way(line);
-                ended.push(BlockEnded::Damaged);
+                ended.push(BlockEnded::Damaged {
+                    announced_at: block.announced_at,
+                });
             }
             UuencodedLine::Damaged if block.damaged => {
                 self.after_a_line_of_no_data = true;
@@ -297,13 +322,16 @@ impl UuencodedSearch {
         self.after_a_line_of_no_data = false;
         if uuencoded(text) == UuencodedLine::Decodes {
             self.open = Some(UuencodedBlock {
+                announced_at: line.start,
                 from: line.start,
                 decoded_a_line: true,
                 damaged: true,
                 has_another_reading: may_be_read_another_way(line) || lacks_blanks_at_its_end(text),
             });
         } else {
-            ended.push(BlockEnded::Damaged);
+            ended.push(BlockEnded::Damaged {
+                announced_at: line.start,
+            });
         }
     }
 
@@ -314,6 +342,7 @@ impl UuencodedSearch {
         if block.decoded_a_line {
             ended.push(BlockEnded::Block {
                 block: EncodedBlock {
+                    announced_at: block.announced_at,
                     from: block.from,
                     to,
                     decoded: Decoded::Uuencoded,
@@ -323,7 +352,9 @@ impl UuencodedSearch {
                 damaged: damaged || block.damaged,
             });
         } else if damaged {
-            ended.push(BlockEnded::Damaged);
+            ended.push(BlockEnded::Damaged {
+                announced_at: block.announced_at,
+            });
         }
     }
 }
@@ -503,9 +534,10 @@ mod tests {
         }
     }
 
-    fn block(from: u64, to: u64, decoded: Decoded, damaged: bool) -> BlockEnded {
+    fn block(announced_at: u64, from: u64, to: u64, decoded: Decoded, damaged: bool) -> BlockEnded {
         BlockEnded::Block {
             block: EncodedBlock {
+                announced_at,
                 from,
                 to,
                 decoded,
@@ -522,7 +554,7 @@ mod tests {
             TEXT,
             &["=ybegin a", "=ypart begin=1", "kk", "k", "=yend size=3"],
         );
-        assert_eq!(search.ended(), [block(25, 30, Decoded::YEnc, false)]);
+        assert_eq!(search.ended(), [block(0, 25, 30, Decoded::YEnc, false)]);
     }
 
     #[test]
@@ -553,7 +585,7 @@ mod tests {
     #[test]
     fn uuencoded_data_cut_short_by_other_text_is_damaged() {
         let mut search = Search::through(TEXT, &["begin 644 a", "#86)C", "words, words"]);
-        assert_eq!(search.ended(), [block(12, 18, Decoded::Uuencoded, true)]);
+        assert_eq!(search.ended(), [block(0, 12, 18, Decoded::Uuencoded, true)]);
     }
 
     #[test]
@@ -569,7 +601,10 @@ mod tests {
                 "#86)C",
             ],
         );
-        assert_eq!(search.ended(), [block(26, 32, Decoded::Uuencoded, true)]);
+        assert_eq!(
+            search.ended(),
+            [block(14, 26, 32, Decoded::Uuencoded, true)]
+        );
     }
 
     #[test]
@@ -587,7 +622,7 @@ mod tests {
         );
         assert_eq!(search.ended(), []);
         let mut search = Search::through(QUOTED_PRINTABLE, &["=ybegin a", "kk", "=yend size=2"]);
-        assert_eq!(search.ended(), [block(10, 13, Decoded::YEnc, false)]);
+        assert_eq!(search.ended(), [block(0, 10, 13, Decoded::YEnc, false)]);
     }
 
     #[test]

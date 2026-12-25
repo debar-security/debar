@@ -1,4 +1,5 @@
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
+use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -7,10 +8,10 @@ const INSTRUCTIONS_FOR_A_DEFLATE_BLOCK: u64 = 610;
 const INSTRUCTIONS_FOR_AN_LZX_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
 const INSTRUCTIONS_FOR_A_QUANTUM_BLOCK: u64 = 150;
 const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
-const INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL: u64 = 400;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
+const INSTRUCTIONS_FOR_A_RAR_COMMENT: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
 const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
@@ -25,28 +26,30 @@ const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP: u64 = 280_000;
 const INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP: u64 = 70_000;
 const INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED: u64 = 8_000;
-const INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED: u64 = 1_000;
-const INSTRUCTIONS_FOR_A_COMPILED_BYTE: u64 = 14;
 const INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED: u64 = 50;
 const INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH: u64 = 600;
+const INSTRUCTIONS_FOR_AN_XZ_STREAM: u64 = 8_000;
 const INSTRUCTIONS_FOR_AN_XZ_BLOCK: u64 = 6_200;
 const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
+const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE: u64 = 6;
 const INSTRUCTIONS_FOR_A_MESSAGE_START_LINE: u64 = 300;
-const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
-const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
-const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 14;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
 const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
+const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 24;
 const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
 const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
@@ -62,12 +65,12 @@ pub enum SetupWork {
     LzxBlock,
     QuantumBlock,
     BytePassedOverAfterAQuantumFrame,
-    QuantumSymbol,
     QuantumModelShrunk {
         symbols: usize,
         sorted: bool,
     },
     RarBlock,
+    RarComment,
     DeflateLookupTables {
         lengths: usize,
     },
@@ -94,20 +97,22 @@ pub enum SetupWork {
     ObjectTakenUp,
     ViewTakenUp,
     EmbeddedFindChecked,
-    ExpressionCompiled {
-        text: usize,
-        compiled_bytes: usize,
-    },
     DocumentWalk {
         objects_read: u64,
         bytes_examined: u64,
         searches: u64,
     },
+    XzStream,
     XzBlock,
     Lzma2Chunk,
     Lzma2Decoder,
     LzmaModel {
         literal_coders: u64,
+    },
+    Lzfse(LzfseWork),
+    PpmdModel,
+    FolderOfNothing {
+        streams: u64,
     },
     PictureFingerprint(PictureCounts),
     CipherKeyed,
@@ -118,9 +123,14 @@ pub enum SetupWork {
         bytes: u64,
         lines: u64,
     },
-    LinksRead {
+    EncodedTextRead {
+        characters: u64,
+    },
+    TextNormalised {
         bytes: u64,
-        tags: u64,
+    },
+    PageSteps {
+        instructions: u64,
     },
     TextConverted {
         ascii: usize,
@@ -157,19 +167,11 @@ impl SetupWork {
             Self::BytePassedOverAfterAQuantumFrame => {
                 INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME
             }
-            Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
-                let symbols = as_count(symbols);
-                if sorted {
-                    symbols
-                        .saturating_mul(symbols)
-                        .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
-                        >> 1
-                } else {
-                    symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
-                }
+                instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
+            Self::RarComment => INSTRUCTIONS_FOR_A_RAR_COMMENT,
             Self::DeflateLookupTables { lengths } => {
                 each(lengths, INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH)
             }
@@ -200,11 +202,6 @@ impl SetupWork {
             Self::ObjectTakenUp => INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP,
             Self::ViewTakenUp => INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP,
             Self::EmbeddedFindChecked => INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED,
-            Self::ExpressionCompiled {
-                text,
-                compiled_bytes,
-            } => each(text, INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
-                .saturating_add(each(compiled_bytes, INSTRUCTIONS_FOR_A_COMPILED_BYTE)),
             Self::DocumentWalk {
                 objects_read,
                 bytes_examined,
@@ -214,21 +211,30 @@ impl SetupWork {
                 (bytes_examined, INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED),
                 (searches, INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH),
             ]),
+            Self::XzStream => INSTRUCTIONS_FOR_AN_XZ_STREAM,
             Self::XzBlock => INSTRUCTIONS_FOR_AN_XZ_BLOCK,
             Self::Lzma2Chunk => INSTRUCTIONS_FOR_AN_LZMA2_CHUNK,
             Self::Lzma2Decoder => INSTRUCTIONS_FOR_AN_LZMA2_DECODER,
             Self::LzmaModel { literal_coders } => literal_coders
                 .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                 .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            Self::FolderOfNothing { streams } => INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING
+                .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
+            Self::PpmdModel => INSTRUCTIONS_FOR_A_PPMD_MODEL,
+            Self::Lzfse(lzfse) => lzfse.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
             Self::MessageStartRead { bytes, lines } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_BYTE)
                 .saturating_add(lines.saturating_mul(INSTRUCTIONS_FOR_A_MESSAGE_START_LINE)),
-            Self::LinksRead { bytes, tags } => bytes
-                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
-                .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
+            Self::EncodedTextRead { characters } => {
+                characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
+            }
+            Self::TextNormalised { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
+            }
+            Self::PageSteps { instructions } => instructions,
             Self::LinkRulesRead { rules } => {
                 rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
             }
@@ -245,5 +251,16 @@ impl SetupWork {
                 (1, INSTRUCTIONS_FOR_A_LINK_CHECKED),
             ]),
         }
+    }
+}
+
+const fn instructions_to_shrink_a_quantum_model(symbols: u64, sorted: bool) -> u64 {
+    if sorted {
+        symbols
+            .saturating_mul(symbols)
+            .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
+            >> 1
+    } else {
+        symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
     }
 }

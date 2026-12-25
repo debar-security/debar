@@ -61,12 +61,13 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 
 - In an object not typed as mail, a header is not enough to open anything: something is opened only where encoded content or a part is found.
 - Encoded content is a body written in the encoding its header names, a uuencoded block, and what follows a line further down that names an encoding it is written in.
-- An encoding is named by the first word of its field, without comments, quotation marks or what follows a separator, as mail readers know it: `"BASE64"; words` names base64. An unknown word names none and takes nothing from another field that names one. Of several known ones, each is decoded that the body is written in.
+- An encoding is named by the first word of its field, without comments, quotation marks or what follows a separator, as mail readers know it: `"BASE64"; words` names base64. An unknown word names none and takes nothing from another field that names one. Of several known ones, each is decoded that the body is written in. Behind a part that was found, an encoding is named as in any mail message: `base64.` names base64 there.
 - A body is written in base64 when its letters are, whatever a decoder passes over stands between or before them; in quoted-printable when it holds an escape; in yEnc from the line that begins it. A body that is not is a text, and is not handed on.
-- A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not, whatever the subtype, its place or its disposition. A boundary that is empty or only dashes states none.
+- A part is found where a line of a `multipart` body is the boundary its header states, and is then an object of its own, encoded or not, whatever the subtype, its place or its disposition. A boundary that is empty or only dashes states none. So is the body of a message attached as a part, and, where a line that is no field breaks off the header of a part, what follows the next empty line.
 - What is decoded from such an object and announces a further encoded block is read as a mail message as well, unless it is itself opened by its type or its header.
 - A message attached to such an object, and one in its text, is opened under the same rule, however deep it lies.
-- What is opened in such an object is read as mail readers read it, and nothing in it is named only because it could be read in another way. A part of it that the databases type as mail is read as any mail message, and what "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean" states holds for it.
+- What is opened in such an object is read as mail readers read it. A place that could be read in another way is named, and leaves the object `incomplete`, only where something else in the object shows it to be mail: a body written in the encoding its header names, or a part where a line is the boundary its header states. It is named then whether it stands before that or after it.
+- A part of it that the databases type as mail is read as any mail message, and what "Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean" states holds for it.
 - So a table, a list of requests or records, or a note that states a sender, a content type or an encoding, holds no part, and nesting them reaches no limit, however long it is and however often it repeats them.
 
 ## Every Part Of A Mail Message Is Scanned Or The Message Is Not Clean
@@ -80,15 +81,22 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - A part the supported signature format's scanner does not scan is scanned as extra content (`specs/extra-content.lazyspec.md`).
 - A message found as extra content whose first content header and all after it are those of a message already opened is matched on its own bytes and not opened again, since its parts are the same.
 - Lines longer than Debar reads at once decode as if read whole.
-- Where a line can be read in more than one way, and content depends on which, the message is `incomplete`, naming `damaged-structure`: a delimiter not written exactly as its boundary is stated, a mailbox separator inside encoded content of an open section, or one that no message follows, and a header block that breaks off or holds two lines that are no header.
+- Where a line can be read in more than one way, and content depends on which, the message is `incomplete`, naming `damaged-structure`: a delimiter not written exactly as its boundary is stated, a mailbox separator that no message follows, and a header block that breaks off or holds two lines that are no header.
 - Content that cannot be scanned leaves the message `incomplete`, naming why (`specs/scan-results.lazyspec.md`): a section whose boundary is missing, empty or never appears, an encoded block with a line that does not decode or that never ends, a BinHex file, yEnc, uuencoded or base64 text that is quoted, one fragment of a `message/partial`, an S/MIME message, and an encrypted part, or PGP text, quoted or not. A limit reached in any message of a mailbox is named.
-- Reading a message again for this takes time proportional to its length, charged to `limits.added-scan-time`, and what it keeps meanwhile, the boundaries its headers state included, is held within `limits.extra-size`, never within what the message's other parts need; what does not fit is named.
+- Reading a message again for this takes time proportional to its length, charged to `limits.extra-content-work`, and what it keeps meanwhile, the boundaries its headers state included, is held within `memory.extra-content`, never within what the message's other parts need; what does not fit is named.
+- Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it, and the message is `incomplete`, naming `damaged-structure`.
+- A line dropped from what a part was scanned as does not count as scanned: the part is scanned as extra content too.
+- Damage, uuencoded data and content that does not fit `memory.extra-content` are named unless another reading of the same lines answers for them: the quoted-printable decoding their headers state, when every escape in it is well formed, or, for uuencoded data, its block decoded whole. Either answers only once what it decoded to has been scanned.
+- That decoding answers for a part, and for what was made of the part, only when it holds a part read the same way from the same place to the same end, and for a block only when it holds one announced there. A part the text as written reads on past a delimiter it already knew ends at that delimiter. Base64 data is not answered when an escape changes more of it than its end.
 - What the supported signature format's scanner scans in the message is still scanned.
 
 ## An Ordinary Mail Message With Nothing Detected Is Clean
 
 - A message signed with S/MIME or PGP, one with another message attached, a calendar invitation, a bounce, a read receipt, a newsletter and a message with attachments and pictures are each `clean` with nothing detected.
 - So is a mailbox whose separators, `From ` with an address and a date, follow no blank line, and text whose first line only starts with `From `.
+- So is a mailbox holding a message whose section never closes before the next message begins.
+- So is a message holding an uuencoded file, forwarded as an attached message in quoted-printable any number of times.
+- So is a message of a text and several documents attached in base64, and one whose first header is its content type, forwarded as an attached message in quoted-printable.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

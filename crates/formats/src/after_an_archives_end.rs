@@ -1,0 +1,175 @@
+use std::collections::VecDeque;
+
+use debar_image::ObjectKind;
+use debar_matching::ByteWork;
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::accounts::Accounts;
+use crate::little_endian::read_within;
+use crate::module::ObjectWindow;
+use crate::object::Object;
+
+const PIECE: u64 = 64 * 1024;
+const BYTES_OF_A_FIRST_MARK: u64 = 6;
+const FIRST_MARKS_BEHIND_ZEROS: [(&[u8], u64); 5] = [
+    (b"\x01CD001", 32_768),
+    (b"CD001", 32_769),
+    (b"BEA01", 32_769),
+    (b"H+\0\x04", 1024),
+    (b"HX\0\x05", 1024),
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntryTheEndCuts {
+    pub header_at: u64,
+    pub data: ObjectWindow,
+}
+
+impl EntryTheEndCuts {
+    pub fn with_data_from(archive: &Object<'_>, header_at: u64, data_at: u64) -> Self {
+        Self {
+            header_at,
+            data: ObjectWindow {
+                offset: data_at,
+                length: archive.length().saturating_sub(data_at),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstHeader {
+    pub at: u64,
+    pub opened_as: Option<ObjectKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandedOnAfterTheEnd {
+    pub window: ObjectWindow,
+    pub kind: Option<ObjectKind>,
+}
+
+#[derive(Debug, Default)]
+pub struct HandedOn(VecDeque<HandedOnAfterTheEnd>);
+
+impl HandedOn {
+    pub fn only(window: ObjectWindow) -> Self {
+        let mut handed_on = Self::default();
+        handed_on.add(window);
+        handed_on
+    }
+
+    pub fn archives_in(
+        rest: ObjectWindow,
+        first_header_from: impl Fn(u64) -> Result<Option<FirstHeader>, InputError>,
+        entry_the_end_cuts: impl Fn(u64) -> Result<Option<EntryTheEndCuts>, InputError>,
+    ) -> Result<Self, InputError> {
+        let Some(first) = first_header_from(rest.offset)? else {
+            return Ok(Self::only(rest));
+        };
+        let mut handed_on = Self::default();
+        if first.at != rest.offset {
+            handed_on.add(rest);
+        }
+        let mut next = Some(first);
+        while let Some(FirstHeader { at, opened_as }) = next.take() {
+            let cut = entry_the_end_cuts(at)?;
+            let whole_entries_end = cut.map_or(rest.end(), |cut| cut.header_at);
+            handed_on.add_of_kind(
+                opened_as,
+                ObjectWindow {
+                    offset: at,
+                    length: whole_entries_end.saturating_sub(at),
+                },
+            );
+            if let Some(EntryTheEndCuts { header_at, data }) = cut {
+                next = first_header_from(data.offset)?.filter(|found| found.at > header_at);
+                handed_on.add(data.up_to(next.map_or(data.end(), |found| found.at)));
+            }
+        }
+        Ok(handed_on)
+    }
+
+    pub fn add(&mut self, window: ObjectWindow) {
+        self.add_of_kind(None, window);
+    }
+
+    fn add_of_kind(&mut self, kind: Option<ObjectKind>, window: ObjectWindow) {
+        if window.length > 0 {
+            self.0.push_back(HandedOnAfterTheEnd { window, kind });
+        }
+    }
+
+    pub fn add_all(&mut self, more: Self) {
+        self.0.extend(more.0);
+    }
+
+    pub fn next(&mut self) -> Option<HandedOnAfterTheEnd> {
+        self.0.pop_front()
+    }
+}
+
+pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
+    let mut at = from;
+    let mut piece = Vec::new();
+    while at < object.length() {
+        let taken = object.length().saturating_sub(at).min(PIECE);
+        piece.resize(usize::try_from(taken).unwrap_or(0), 0);
+        object
+            .work()
+            .charge_bytes_within_the_budget(ByteWork::Decoded, taken)?;
+        object.read_at(at, &mut piece)?;
+        if let Some(found) = piece.iter().position(|byte| *byte != 0) {
+            return Ok(Some(
+                at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX)),
+            ));
+        }
+        at = at.saturating_add(taken);
+    }
+    Ok(None)
+}
+
+pub fn start_of_the_disk_marked_at(
+    object: &Object<'_>,
+    first_not_zero: u64,
+    not_before: u64,
+) -> Result<Option<u64>, InputError> {
+    let present = object
+        .length()
+        .saturating_sub(first_not_zero)
+        .min(BYTES_OF_A_FIRST_MARK);
+    let read = read_within(object, first_not_zero, present)?.unwrap_or_default();
+    Ok(FIRST_MARKS_BEHIND_ZEROS
+        .iter()
+        .find(|(mark, _)| read.starts_with(mark))
+        .and_then(|(_, zeros)| first_not_zero.checked_sub(*zeros))
+        .filter(|start| *start >= not_before))
+}
+
+pub fn what_follows_the_end(
+    archive: &Object<'_>,
+    end: u64,
+    in_blocks_of: u64,
+    accounts: &Accounts,
+) -> Result<Option<ObjectWindow>, InputError> {
+    if end == 0 {
+        return Ok(None);
+    }
+    let found = match first_byte_not_zero(&accounts.read_apart(archive), end) {
+        Err(InputError::WorkSpent) => None,
+        found => found?,
+    };
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let into_its_block = found
+        .saturating_sub(end)
+        .checked_rem(in_blocks_of)
+        .unwrap_or(0);
+    let offset = start_of_the_disk_marked_at(archive, found, end)?
+        .unwrap_or_else(|| found.saturating_sub(into_its_block));
+    Ok(Some(ObjectWindow {
+        offset,
+        length: archive.length().saturating_sub(offset),
+    }))
+}

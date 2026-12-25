@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod certificate_dates;
 mod compiler_child;
 mod database_set;
 mod generations;
@@ -17,13 +18,15 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use debar_clamav_update_rules::TEST_OBJECT;
+use debar_clamav_update_rules::{CertificateDatesRule, TEST_OBJECT};
 use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine, first_and_how_many_more};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
     FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
     real_path_of, refuse_unless_only_this_user_may_write, sync_folder,
 };
+
+pub use debar_clamav_update_rules::{DatabaseValidityMoment, ExpiredCertificates};
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
 pub use database_set::{DatabaseRecord, SignedTime};
@@ -32,6 +35,7 @@ pub use mirror_intake::{MirrorFailure, MirrorSettings};
 pub use retry_later::MirrorWait;
 pub use update_error::UpdateError;
 
+use crate::certificate_dates::databases_allowed_out_of_date;
 use crate::database_set::{DatabaseSet, MinimumVersions, refuse_a_stale_set};
 use crate::generations::{BuildingGeneration, Generations};
 use crate::image_path_binding::ImagePathBinding;
@@ -52,15 +56,13 @@ pub struct UpdateSettings {
     pub compile_time: Duration,
     pub download_size: u64,
     pub download_time: Duration,
-    pub disk_space: u64,
     pub image_size: u64,
     pub keep_previous: u64,
     pub shared_image_folder: bool,
     pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
     pub skip_unsupported_signatures: bool,
-    pub program_proof_values: u64,
-    pub program_proof_steps: u64,
+    pub expired_database_certificates: ExpiredCertificates,
     pub program_proof_database_steps: u64,
 }
 
@@ -74,6 +76,7 @@ pub struct Publication {
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
     pub switched_off: Vec<String>,
+    pub allowed_out_of_date: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -134,6 +137,7 @@ pub enum UpdateOutcome {
     },
     NothingNew {
         databases: Vec<DatabaseRecord>,
+        allowed_out_of_date: Vec<String>,
         warnings: Vec<AfterPublishing>,
     },
     Waiting {
@@ -173,6 +177,7 @@ pub fn update_from(
     source: Source<'_>,
     unaccounted: UnaccountedImage,
     check_image_as_a_scanner_would: ImageCheck<'_>,
+    validity_moment: DatabaseValidityMoment,
 ) -> Result<UpdateOutcome, UpdateError> {
     refuse_an_image_named_like_the_publishers_own_files(settings)?;
     let image_folder = refuse_unsafe_folders(settings)?;
@@ -204,7 +209,7 @@ pub fn update_from(
         generations.remove_those_no_longer_kept(current.name(), None, settings, now)?;
     }
     refuse_an_image_no_generation_accounts_for(settings, current.as_ref(), unaccounted)?;
-    let staging = Staging::start(generations.root())?;
+    let staging = Staging::start(generations.root(), dates_rule(settings, validity_moment))?;
     let outcome = update_through(
         settings,
         &source,
@@ -262,25 +267,26 @@ fn update_through(
         MirrorIntake::Waiting(waiting) => return waiting_outcome(waiting, settings, current),
     };
     let own_databases = generations::OwnDatabases::read(settings)?;
-    let own_unchanged = match current {
-        Some(current) => current.own_databases_match(&own_databases)?,
-        None => false,
-    };
+    let own_unchanged = current.map_or(Ok(false), |current| {
+        current.own_databases_match(&own_databases)
+    })?;
     let held = match current {
         Some(current) => held_image(current, settings, check_image_as_a_scanner_would),
         None => HeldImage::ToBeCompiled,
     };
     if let HeldImage::AsTheSettingsAsk(left_out) = &held
+        && let Some(current) = current
         && !set.takes_anything()
         && own_unchanged
     {
         return Ok(UpdateOutcome::NothingNew {
             databases: set.records(),
+            allowed_out_of_date: allowed_out_of_date_in(current, staging.dates())?,
             warnings: warnings_known_so_far(passed_over, left_out),
         });
     }
     refuse_without_room_to_compile(settings, own_databases.bytes())?;
-    let building = BuildingGeneration::start(generations)?;
+    let building = BuildingGeneration::start(generations, staging.dates())?;
     let finished = building.complete(
         current,
         &set,
@@ -343,6 +349,7 @@ fn update_through(
         replaced_unreadable_image: held.why_unreadable(),
         own_files_not_read: own_databases.not_read(),
         switched_off: finished.lines_switching_off(),
+        allowed_out_of_date: finished.allowed_out_of_date().to_vec(),
     };
     Ok(if warnings.is_empty() {
         UpdateOutcome::Published(publication)
@@ -352,6 +359,26 @@ fn update_through(
             warnings,
         }
     })
+}
+
+fn allowed_out_of_date_in(
+    current: &generations::Generation,
+    dates: CertificateDatesRule,
+) -> Result<Vec<String>, UpdateError> {
+    databases_allowed_out_of_date(
+        &current.database_folders().each_ref().map(PathBuf::as_path),
+        dates,
+    )
+}
+
+const fn dates_rule(
+    settings: &UpdateSettings,
+    moment: DatabaseValidityMoment,
+) -> CertificateDatesRule {
+    CertificateDatesRule {
+        moment,
+        expired: settings.expired_database_certificates,
+    }
 }
 
 fn warnings_known_so_far(

@@ -4,15 +4,14 @@ use std::fs;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use acceptance::windows_executable::{
     IconBitmap, icon_group, icon_resources, program_resources_address, program_with_resources,
 };
 use acceptance::{
-    CompiledImage, Failure, Outcome, compile, instruction_counter, processor_model,
-    release_binaries, run, target_directory,
+    CompiledImage, Failure, Outcome, compile, ended_with_its_peak_memory, instruction_counter,
+    processor_model, release_binaries, run, target_directory,
 };
 
 const ENTRY_COUNTS: [u16; 2] = [100, 1000];
@@ -23,7 +22,6 @@ const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const ICON_SIGNATURES: &str = "Red.Square:G1:G2:10fe80404fe80804fe80408000000000004000000800ff0000ff0400ff0800ff0000ff0400ff08008c03098c09098c030303060608000013000b64000019\n";
 const LOGICAL_SIGNATURES: &str = "Cost.Icons;Engine:51-255,Target:1,IconGroup1:G1;0;4d5a\n";
 const ICON_MATCHING_OFF: &str = "PE:0xBFF7F\n";
-const PEAK_MEMORY_POLL: Duration = Duration::from_millis(5);
 
 struct Measured {
     instructions: u64,
@@ -165,7 +163,7 @@ fn scan_arguments(image: &Path, program: &Path, entries: u16) -> Outcome<Vec<Pat
         PathBuf::from("scan"),
         PathBuf::from("--image"),
         image.to_path_buf(),
-        PathBuf::from("--limits.scan-time=unbounded"),
+        PathBuf::from("--limits.scan-work=unbounded"),
         PathBuf::from(format!("--limits.icon-group-entries={entries}")),
         program.to_path_buf(),
     ])
@@ -181,17 +179,7 @@ fn peak_memory_of(command: &mut Command) -> Outcome<u64> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()?;
-    let status_file = PathBuf::from(format!("/proc/{}/status", child.id()));
-    let mut peak = None;
-    let status = loop {
-        if let Some(sampled) = sampled_high_water_mark(&status_file) {
-            peak = Some(peak.map_or(sampled, |known: u64| known.max(sampled)));
-        }
-        if let Some(status) = child.try_wait()? {
-            break status;
-        }
-        thread::sleep(PEAK_MEMORY_POLL);
-    };
+    let (status, peak) = ended_with_its_peak_memory(&mut child)?;
     let ended = if status.success() {
         ScanEnd::Succeeded
     } else {
@@ -217,15 +205,6 @@ fn peak_of_the_scan(ended: ScanEnd, sampled_peak: Option<u64>) -> Outcome<u64> {
         )),
         (ScanEnd::Succeeded, Some(peak)) => Ok(peak),
     }
-}
-
-fn sampled_high_water_mark(status_file: &Path) -> Option<u64> {
-    fs::read_to_string(status_file).ok().and_then(|status| {
-        status
-            .lines()
-            .find_map(|line| line.strip_prefix("VmHWM:"))
-            .and_then(|value| value.trim().trim_end_matches("kB").trim().parse().ok())
-    })
 }
 
 #[cfg(test)]

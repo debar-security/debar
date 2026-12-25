@@ -4,11 +4,13 @@ mod awake_programs;
 mod backtracking_search;
 mod byte_values;
 mod certificate_rules;
+mod compiled_text_search;
 mod container_entries;
 mod digests;
 mod executable_icons;
 mod executable_layout;
 mod expression_search;
+mod expression_threads;
 mod far_reaching;
 mod first_part_starts;
 mod hash_lookup;
@@ -28,10 +30,18 @@ mod scan_stop;
 mod searched_work;
 mod second_pass_search;
 mod settled_bytes;
+mod starts_around_texts;
+mod starts_before_text;
+mod starts_tried;
+mod steps_met;
+mod text_finder;
+mod text_present;
+mod texts_ahead;
 mod types_found;
 
 mod verification;
 mod wanted_bytes;
+mod ways_in_turn;
 mod whole_object;
 mod work_meter;
 
@@ -80,6 +90,7 @@ pub use second_pass_search::{DEFAULT_SECOND_PASS_PROGRAMS, largest_armed_search_
 pub use types_found::{AdmitsBeyondTheReference, TypeFindsHeld};
 pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
-    ByteWork, INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, PictureCounts, SetupWork, TOUCH_MODEL_BYTES,
-    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter,
+    ByteWork, Codec, Decoded, DecodingWork, INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, LzfseWork,
+    PageStep, PictureCounts, RarFilter, SetupWork, TOUCH_MODEL_BYTES,
+    UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter, WorkSetAside,
 };

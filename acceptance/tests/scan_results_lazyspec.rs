@@ -1,7 +1,23 @@
 #![forbid(unsafe_code)]
 
+#[path = "builders/iso_9660_image.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod iso_9660_image;
 #[path = "builders/pictures.rs"]
 mod pictures;
+#[path = "builders/udf_image.rs"]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod udf_image;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
@@ -15,20 +31,26 @@ use std::time::Duration;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::coded_streams::{ImplodeShape, imploded};
+use acceptance::hangul_document;
+use acceptance::hangul3_document::{self, Hangul3Document};
+use acceptance::help_file::HelpFile;
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
 };
+use acceptance::onenote_file::section_saved_online;
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::tnef_file;
 use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::windows_executable::{
     WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
     raw_data_resource,
 };
+use acceptance::xml_document::{DECLARATION, Language};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -56,7 +78,7 @@ const LONG_SCAN_BYTES: u64 = 1 << 32;
 const UNBOUNDED_SCAN: [&str; 3] = [
     "--limits.file-size=unbounded",
     "--limits.scan-size=unbounded",
-    "--limits.scan-time=unbounded",
+    "--limits.scan-work=unbounded",
 ];
 
 fn images(
@@ -433,6 +455,19 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
         .filter(|(limit, _)| limit == "regular-expression-object-size")
         .count();
     assert_eq!(regular_expression_skips, 2, "{REQUIREMENT}: {each_part}");
+
+    for (setting, value) in [("depth", "0"), ("objects", "1"), ("scan-work", "0ms")] {
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(format!("--limits.{setting}={value}"))
+                .arg(&two_parts),
+        )?;
+        let cut = record_for(&records, &two_parts)?;
+        assert!(
+            findings(cut)?.contains(&(setting.to_owned(), Some(format!("limits.{setting}")))),
+            "{REQUIREMENT}: {cut}"
+        );
+    }
     Ok(())
 }
 
@@ -497,12 +532,12 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
     let both = record_for(&records, &archive)?;
     assert_eq!(both["verdict"], "detected", "{REQUIREMENT}");
     assert!(
-        findings(both)?.contains(&("recursion".to_owned(), Some("limits.depth".to_owned()))),
+        findings(both)?.contains(&("depth".to_owned(), Some("limits.depth".to_owned()))),
         "{REQUIREMENT}: {both}"
     );
 
     for (option, limit, setting) in [
-        ("--limits.scan-time=0ms", "scan-time", "limits.scan-time"),
+        ("--limits.scan-work=0ms", "scan-work", "limits.scan-work"),
         ("--limits.file-size=10B", "file-size", "limits.file-size"),
     ] {
         let (_, records) = scanned(debar_scan(&compiled.image)?.arg(option).arg(&clean))?;
@@ -668,7 +703,7 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
             .status
             .code())
     };
-    let scan_time_off = OsStr::new("--limits.scan-time=0ms");
+    let scan_time_off = OsStr::new("--limits.scan-work=0ms");
     for (arguments, expected, why) in [
         (vec![clean.as_os_str()], 0, "clean"),
         (vec![clean.as_os_str(), detected.as_os_str()], 1, "detected"),
@@ -1317,20 +1352,38 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
         };
         write_file(&files.join(format!("file-{index}")), &contents)?;
     }
-    let sorted = |threads: &str| -> Checked<Vec<Value>> {
+    let sorted = |threads: &str, spill_space: &str| -> Checked<Vec<Value>> {
         let (_, mut records) = scanned(
             debar_scan(&compiled.image)?
                 .arg(format!("--threads.scans={threads}"))
+                .arg(format!("--spill.space={spill_space}"))
                 .arg("--matching.every-match=true")
                 .arg(&files),
         )?;
         records.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
         Ok(records)
     };
-    let one = sorted("1")?;
+    let one = sorted("1", "1GiB")?;
     assert_eq!(one.len(), 12, "{REQUIREMENT}");
-    assert_eq!(sorted("4")?, one, "{REQUIREMENT}");
-    assert_eq!(sorted("auto")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("4", "1GiB")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("auto", "1GiB")?, one, "{REQUIREMENT}");
+    let but_for_the_digest = |mut records: Vec<Value>| -> Checked<Vec<Value>> {
+        for record in &mut records {
+            let digest = record
+                .as_object_mut()
+                .and_then(|record| record.remove("settings"));
+            assert!(digest.is_some_and(|digest| digest.is_string()));
+        }
+        Ok(records)
+    };
+    let one = but_for_the_digest(one)?;
+    for threads in ["1", "4", "auto"] {
+        assert_eq!(
+            but_for_the_digest(sorted(threads, "auto")?)?,
+            one,
+            "{REQUIREMENT}: spill.space at auto, {threads} scans at once"
+        );
+    }
     for count in ["0", "4097", "99999999999999999999999"] {
         let refused = output_within(
             debar_scan(&compiled.image)?
@@ -1499,33 +1552,14 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 30] = [
-    ("CL_TYPE_ARJ", "arj-archive"),
-    ("CL_TYPE_LHA_LZH", "lha-archive"),
-    ("CL_TYPE_ALZ", "alz-archive"),
-    ("CL_TYPE_EGG", "egg-archive"),
-    ("CL_TYPE_XAR", "xar-archive"),
-    ("CL_TYPE_MSCHM", "chm-file"),
-    ("CL_TYPE_TNEF", "tnef-file"),
+const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
-    ("CL_TYPE_ISO9660", "iso-9660-image"),
-    ("CL_TYPE_UDF", "udf-image"),
-    ("CL_TYPE_DMG", "dmg-image"),
-    ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
-    ("CL_TYPE_AUTOIT", "autoit-script"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
-    ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
-    ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
-    ("CL_TYPE_XDP", "xdp-package"),
-    ("CL_TYPE_HWP3", "hwp-document"),
-    ("CL_TYPE_XML_HWP", "hwp-xml-document"),
-    ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
-    ("CL_TYPE_ONENOTE", "onenote-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1549,52 +1583,18 @@ const CONTAINER_TYPES: &str = "\
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum FoundInside {
-    Text,
-    AnExecutable,
-}
-
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
-    ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
-    ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
-    ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
-    (
-        "CL_TYPE_XML_WORD",
-        "word-2003-xml-document",
-        FoundInside::Text,
-    ),
-    (
-        "CL_TYPE_XML_XL",
-        "excel-2003-xml-document",
-        FoundInside::Text,
-    ),
-    ("CL_TYPE_XML_HWP", "hwp-xml-document", FoundInside::Text),
-    (
-        "CL_TYPE_NULSFT",
-        "nsis-installer",
-        FoundInside::AnExecutable,
-    ),
-    ("CL_TYPE_AUTOIT", "autoit-script", FoundInside::AnExecutable),
-    ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
-];
+const TYPES_FOUND_IN_AN_EXECUTABLE: [(&str, &str); 1] = [("CL_TYPE_NULSFT", "nsis-installer")];
 
 fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
     format!("FOUNDINSIDE{index:02}").into_bytes()
 }
 
 fn content_found_at_an_offset() -> Vec<LeftUnopened> {
-    TYPES_FOUND_AT_AN_OFFSET
+    TYPES_FOUND_IN_AN_EXECUTABLE
         .iter()
         .enumerate()
-        .map(|(index, (type_name, what, inside))| {
-            let mark = mark_found_at_an_offset(index);
-            let contents = match inside {
-                FoundInside::Text => {
-                    [b"plain text before ".as_slice(), &mark, b" and after"].concat()
-                }
-                FoundInside::AnExecutable => executable_carrying(&mark),
-            };
+        .map(|(index, (type_name, what))| {
+            let contents = executable_carrying(&mark_found_at_an_offset(index));
             left(
                 &format!("{type_name}-found-at-an-offset"),
                 contents,
@@ -1615,6 +1615,13 @@ fn tagged(index: usize) -> Vec<u8> {
     contents
 }
 
+fn tagged_as(wanted: &str) -> Vec<u8> {
+    let index = UNOPENED_TYPES
+        .iter()
+        .position(|(type_name, _)| *type_name == wanted);
+    index.map_or_default(tagged)
+}
+
 fn unopened_type_rules() -> Checked<String> {
     let mut rules = CONTAINER_TYPES.to_owned();
     for (index, (type_name, _)) in UNOPENED_TYPES.iter().enumerate() {
@@ -1624,7 +1631,7 @@ fn unopened_type_rules() -> Checked<String> {
             lowercase_hex(&tag_of(index))
         )?;
     }
-    for (index, (type_name, _, _)) in TYPES_FOUND_AT_AN_OFFSET.iter().enumerate() {
+    for (index, (type_name, _)) in TYPES_FOUND_IN_AN_EXECUTABLE.iter().enumerate() {
         writeln!(
             rules,
             "1:*:{}:Found inside:CL_TYPE_ANY:{type_name}",
@@ -1694,6 +1701,11 @@ fn macro_sheets_left_unlisted() -> Vec<LeftUnopened> {
     })
     .collect()
 }
+
+const ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE: &str =
+    "encrypted-zip-member-whose-header-gives-no-compressed-size";
+const SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE: &str =
+    "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none";
 
 struct LeftUnopened {
     name: String,
@@ -1776,15 +1788,6 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "limit",
         ),
         left(
-            "hwp-document-in-an-ole2-file",
-            ole2_document(&[Node::stream(
-                "FileHeader",
-                b"HWP Document File V5.00 \x1a\x01\x02\x03\x04\x05 and the rest of its header",
-            )]),
-            "hwp-ole2-document",
-            "not-built",
-        ),
-        left(
             "rtf-document-with-a-picture",
             rtf_document(&format!(
                 "{{\\pict\\pngblip {}}}{}",
@@ -1808,10 +1811,10 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "arj-self-extractor-in-an-executable",
+            "arj-self-extractor-whose-files-cannot-be-read-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",
-            "not-built",
+            "damage",
         ),
         left(
             "pdf-encrypted-behind-a-malformed-startxref",
@@ -1888,13 +1891,13 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "not-built",
         ),
         left(
-            "encrypted-zip-member-whose-header-gives-no-compressed-size",
+            ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE,
             sized_by_the_directory_alone,
             "encrypted-archive-member",
             "encrypted",
         ),
         left(
-            "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none",
+            SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE,
             zip_member_sized_by_a_zip64_field_of_the_directory()?,
             "zip64-member-sizes",
             "not-built",
@@ -1993,6 +1996,8 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
+        } else if *type_name == "CL_TYPE_UUENCODED" {
+            [tagged(index), format!("\n{UUENCODED_LINES}").into_bytes()].concat()
         } else {
             tagged(index)
         };
@@ -2001,12 +2006,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged(0)),
+        Member::stored("inner", &tagged_as("CL_TYPE_SIS")),
     ]);
     files.push(left(
-        "arj-archive-inside-a-zip",
+        "sis-file-inside-a-zip",
         inside,
-        "arj-archive",
+        "sis-file",
         "not-built",
     ));
     files.push(left(
@@ -2484,12 +2489,15 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged(0);
+    let mut contents = tagged_as("CL_TYPE_SIS");
     contents.extend_from_slice(b" and listed as a false positive");
     contents
 }
 
 const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
+const PARTITION_ENTRIES_AT: usize = 446;
+const ONE_PARTITION: &[u8] = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
+const ONE_FOR_A_GUID_TABLE: &[u8] = b"\0\0\x01\0\xee\0\x01\0\x01\0\0\0\x08\0\0\0";
 const MBR_MARK_OFFSET: usize = 510;
 const MBR_MARK: &[u8] = b"\x55\xaa";
 
@@ -2520,6 +2528,24 @@ fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
         signature.copy_from_slice(MBR_MARK);
     }
     sectors
+}
+
+fn arj_behind_a_cabinet_that_is_opened() -> Checked<LeftUnopened> {
+    let opened = cabinet(&[CabFolder::of(
+        Compression::Stored,
+        vec![CabFile::new("inner", ARJ_MARK_WITHOUT_A_HEADER)],
+    )])?;
+    Ok(left(
+        "arj-self-extractor-behind-a-cabinet-that-is-opened",
+        [
+            executable_carrying(ARJ_MARK_WITHOUT_A_HEADER),
+            opened,
+            arj_main_header(),
+        ]
+        .concat(),
+        "arj-archive",
+        "damage",
+    ))
 }
 
 fn repeating_arj_marks() -> Vec<u8> {
@@ -2712,7 +2738,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "arj-archive-listed-as-a-false-positive",
+            "sis-file-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -2802,8 +2828,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-arj-archive");
-    let mut contents = tagged(0);
+    let detected_with_unopened_content = files.join("detected-sis-file");
+    let mut contents = tagged_as("CL_TYPE_SIS");
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2819,7 +2845,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("arj-archive".to_owned(), "not-built".to_owned())],
+            [("sis-file".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -2847,6 +2873,23 @@ fn content_a_database_switch_leaves_unopened_names_the_switch(
             "switch": "document-pdf"
         }]),
         "{requirement}"
+    );
+    write_file(&databases.join("own.cfg"), b"ARCHIVE:0x3fffdfff\n")?;
+    let without_autoit = compile(databases, directory, "autoit-switched-off")?;
+    let both = directory.join("switched-off.lha");
+    write_file(
+        &both,
+        &disk_image(&[(0, LHA_ARCHIVE_OF_ONE_WORD), (200, AUTOIT_MARK)]),
+    )?;
+    let (_, records) = scanned(debar_scan(&without_autoit.image)?.arg(&both))?;
+    let record = record_for(&records, &both)?;
+    assert_eq!(
+        content_findings(record)?,
+        [
+            ("lha-archive".to_owned(), "not-built".to_owned()),
+            ("autoit-script".to_owned(), "database-switch".to_owned()),
+        ],
+        "{requirement}: {record}"
     );
     Ok(())
 }
@@ -2879,6 +2922,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     std::fs::create_dir(&files)?;
     let mut left_unopened = content_left_unopened()?;
     left_unopened.extend(content_found_at_an_offset());
+    left_unopened.push(arj_behind_a_cabinet_that_is_opened()?);
     let mut command = debar_scan(&compiled.image)?;
     for unopened in &left_unopened {
         let path = files.join(&unopened.name);
@@ -2902,9 +2946,17 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             [((*what).to_owned(), (*cause).to_owned())],
             "{REQUIREMENT}: {name}"
         );
+        let its_header_and_directory_disagree = [
+            ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE,
+            SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE,
+        ]
+        .contains(&name.as_str());
         assert_eq!(
             findings(record)?,
-            [],
+            its_header_and_directory_disagree
+                .then(|| ("damaged-structure".to_owned(), None))
+                .into_iter()
+                .collect::<Vec<_>>(),
             "{REQUIREMENT}: {name}: one cause gives one finding"
         );
         let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
@@ -2927,6 +2979,15 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
+    a_volume_is_named_by_its_header(REQUIREMENT)?;
+    a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(REQUIREMENT)?;
+    a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_marks(REQUIREMENT)?;
+    a_disk_is_named_whatever_format_the_file_starts_as(REQUIREMENT)?;
+    a_disc_is_opened_or_named_whatever_format_the_file_starts_as(REQUIREMENT)?;
+    a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
+    encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
+    a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
+    only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
@@ -2934,13 +2995,15 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
 }
 
 const DISK_IMAGE_LENGTH: usize = 160 * 512;
-const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
-const SECTOR: usize = 2_048;
-const DMG_TRAILER: usize = 512;
+
 const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
 
 fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
-    let mut image = vec![0u8; DISK_IMAGE_LENGTH];
+    marked(&vec![0u8; DISK_IMAGE_LENGTH], marks)
+}
+
+fn marked(file: &[u8], marks: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut image = file.to_vec();
     for (at, mark) in marks {
         for (byte, marked) in image.iter_mut().skip(*at).zip(*mark) {
             *byte = *marked;
@@ -2949,24 +3012,10 @@ fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
     image
 }
 
-fn udf_volume(descriptors: &[u8], from: usize) -> Vec<u8> {
-    let begins = [b"\0BEA01\x01".as_slice(), &[0; 8]].concat();
-    let describes = [b"\0".as_slice(), descriptors, b"\x01"].concat();
-    disk_image(&[
-        (from, &begins),
-        (from.wrapping_add(SECTOR), &describes),
-        (from.wrapping_add(2 * SECTOR), b"\0TEA01\x01"),
-    ])
-}
-
 fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disk-images")?;
-    let iso_9660 = disk_image(&[
-        (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
-        (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
-    ]);
-    let dmg = disk_image(&[(DISK_IMAGE_LENGTH - DMG_TRAILER, b"koly\0\0\0\x04\0\0\x02\0")]);
+
     let hfs_plus = |mark: &[u8]| {
         disk_image(&[
             (HFS_PLUS_VOLUME_HEADER, mark),
@@ -2977,18 +3026,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         disk_image(&[(0, b"\xeb\x76\x90"), (at, mark), (510, b"\x55\xaa")])
     };
     for (name, contents, named) in [
-        (
-            "udf-2",
-            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR),
-            Some("udf-image"),
-        ),
-        (
-            "udf-3",
-            udf_volume(b"NSR03", FIRST_VOLUME_DESCRIPTOR),
-            Some("udf-image"),
-        ),
-        ("iso-9660", iso_9660, Some("iso-9660-image")),
-        ("dmg", dmg, Some("dmg-image")),
         (
             "hfs-plus",
             hfs_plus(b"H+\0\x04\x80\0"),
@@ -3009,6 +3046,15 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         ("fat-12", boot_sector(54, b"FAT12   "), Some("fat-volume")),
         ("fat-16", boot_sector(54, b"FAT16   "), Some("fat-volume")),
         ("fat-32", boot_sector(82, b"FAT32   "), Some("fat-volume")),
+        (
+            "gpt-behind-its-protective-mbr",
+            disk_image(&[
+                (PARTITION_ENTRIES_AT, ONE_FOR_A_GUID_TABLE),
+                (MBR_MARK_OFFSET, MBR_MARK),
+                (512, b"EFI PART"),
+            ]),
+            Some("gpt-partition-table"),
+        ),
         ("zeros", disk_image(&[]), None),
         (
             "apfs-mark-without-a-block-size",
@@ -3025,35 +3071,834 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             disk_image(&[(3, b"EXFAT   ")]),
             None,
         ),
+    ] {
+        let named = named.map(|what| (what, "not-built"));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+fn only_what_is_named_is_left(
+    requirement: &str,
+    image: &Path,
+    file: &Path,
+    contents: &[u8],
+    named: Option<(&str, &str)>,
+) -> Checked<()> {
+    only_these_are_left(requirement, image, file, contents, named.as_slice())
+}
+
+fn only_these_are_left(
+    requirement: &str,
+    image: &Path,
+    file: &Path,
+    contents: &[u8],
+    named: &[(&str, &str)],
+) -> Checked<()> {
+    write_file(file, contents)?;
+    let (exit, records) = scanned(debar_scan(image)?.arg(file))?;
+    let record = records.first().ok_or("no record")?;
+    let expected: Vec<(String, String)> = named
+        .iter()
+        .map(|(what, cause)| ((*what).to_owned(), (*cause).to_owned()))
+        .collect();
+    assert_eq!(
+        content_findings(record)?,
+        expected,
+        "{requirement}: {}: {record}",
+        file.display()
+    );
+    let (verdict, code) = if named.is_empty() {
+        ("clean", 0)
+    } else {
+        ("incomplete", 2)
+    };
+    assert_eq!(
+        record["verdict"],
+        verdict,
+        "{requirement}: {}",
+        file.display()
+    );
+    assert_eq!(exit, Some(code), "{requirement}: {}", file.display());
+    Ok(())
+}
+
+const NOT_BUILT: &str = "not-built";
+const UUENCODED_LINES: &str = "begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@\n`\nend\n";
+const LINES_LIKE_UUENCODING: &str =
+    "begin 644 x\nbegin-base64 644 x\n(This file must be converted with BinHex\n#@~^\n";
+const SHORT_UUENCODED_EXAMPLE: &str = "begin 644 words.txt\n%=V]R9',`\n`\nend\n";
+const BASE64_LINES: &str = "begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
+const BINHEX_LINES: &str = "(This file must be converted with BinHex 4.0)\n\n:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\n";
+const ENCODED_SCRIPT: &str = "'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@\n";
+const WORKBOOK_ELEMENT: &str =
+    "<ss:Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"/>";
+
+fn after_a_line(contents: &str) -> Vec<u8> {
+    format!("The file you asked for:\n\n{contents}").into_bytes()
+}
+
+fn far_into_a_text(contents: &str) -> Vec<u8> {
+    format!("{}{contents}", "a line of a long text\n".repeat(20_000)).into_bytes()
+}
+
+fn in_utf_16(text: &str) -> Vec<u8> {
+    format!("\u{feff}{text}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-forms-of-a-kind")?;
+    let word = "<?xml version='1.0'?><w:wordDocument xmlns:w='http://schemas.microsoft.com/office/word/2003/wordml'/>";
+    let hangul = "<?xml version=\"1.0\" standalone=\"no\"?><HWPML Version=\"2.91\"></HWPML>";
+    let before_bytes_that_are_no_text =
+        |document: &str| [document.as_bytes(), b"MSCF\0\0\0\0abc"].concat();
+    let symbian = disk_image(&[(0, b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20")]);
+    let contents_of_a_notebook = disk_image(&[(
+        0,
+        b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
+    )]);
+    for (name, contents, what) in [
         (
-            "udf-mark-past-its-place",
-            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR + SECTOR),
+            "uu-after-text",
+            after_a_line(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        ("uu-in-base64", BASE64_LINES.into(), "uuencoded-file"),
+        (
+            "binhex-after-text",
+            after_a_line(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-after-a-comment",
+            ENCODED_SCRIPT.into(),
+            "encoded-script",
+        ),
+        (
+            "excel-any-prefix",
+            WORKBOOK_ELEMENT.into(),
+            "excel-2003-xml-document",
+        ),
+        (
+            "excel-utf-16",
+            in_utf_16(WORKBOOK_ELEMENT),
+            "excel-2003-xml-document",
+        ),
+        ("word-other-quotes", word.into(), "word-2003-xml-document"),
+        (
+            "hwpml-without-a-byte-order-mark",
+            hangul.into(),
+            "hwp-xml-document",
+        ),
+        (
+            "hwpml-before-bytes-that-are-no-text",
+            before_bytes_that_are_no_text(&format!("\u{feff}{hangul}")),
+            "hwp-xml-document",
+        ),
+        (
+            "word-before-bytes-that-are-no-text",
+            before_bytes_that_are_no_text(word),
+            "word-2003-xml-document",
+        ),
+        (
+            "excel-before-bytes-that-are-no-text",
+            before_bytes_that_are_no_text(WORKBOOK_ELEMENT),
+            "excel-2003-xml-document",
+        ),
+        ("sis-of-symbian-9", symbian.clone(), "sis-file"),
+        (
+            "onenote-contents",
+            contents_of_a_notebook,
+            "onenote-document",
+        ),
+        (
+            "lha-by-pmarc",
+            disk_image(&[(0, b"!I-pm2-\xca\xeb")]),
+            "lha-archive",
+        ),
+        (
+            "dmg-sparse",
+            disk_image(&[(0, b"sprs\0\0\0\x03")]),
+            "dmg-image",
+        ),
+        (
+            "sis-inside-a-zip",
+            zip_archive(&[Member::stored("installer", &symbian)]),
+            "sis-file",
+        ),
+    ] {
+        let named = Some((what, NOT_BUILT));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-encoded-data-in-texts")?;
+    for (name, contents, what) in [
+        (
+            "uu-far-into-a-text",
+            far_into_a_text(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-base64-far-into-a-text",
+            far_into_a_text(BASE64_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "binhex-far-into-a-text",
+            far_into_a_text(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-far-into-a-text",
+            far_into_a_text(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-after-a-byte-order-mark",
+            [b"\xef\xbb\xbf", UUENCODED_LINES.as_bytes()].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-utf-16",
+            in_utf_16(&format!("caf\u{e9}\n{UUENCODED_LINES}")),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-a-text-in-utf-8",
+            format!("caf\u{e9} \u{2014} o\u{f9}\n{UUENCODED_LINES}").into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-quoted",
+            format!("You wrote:\n> {}", UUENCODED_LINES.replace('\n', "\n> ")).into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "script-in-a-text-like-utf-16",
+            [
+                b"' caf\xe9 \xa9 2014\n".as_slice(),
+                ENCODED_SCRIPT.as_bytes(),
+            ]
+            .concat(),
+            "encoded-script",
+        ),
+        (
+            "script-in-utf-16",
+            in_utf_16(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-far-into-an-sql-script",
+            [b"begin work;\n".to_vec(), far_into_a_text(UUENCODED_LINES)].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-after-many-lines-like-it",
+            format!("{}{UUENCODED_LINES}", LINES_LIKE_UUENCODING.repeat(4_000)).into_bytes(),
+            "uuencoded-file",
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            Some((what, NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
+fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
+    requirement: &str,
+) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-uuencoded-files")?;
+    for (name, contents) in [
+        ("no-mode", UUENCODED_LINES.replace(" 644", "")),
+        ("no-name", UUENCODED_LINES.replace(" words.txt", "")),
+        ("mode-of-one-digit", UUENCODED_LINES.replace("644", "0")),
+        ("mode-of-letters", UUENCODED_LINES.replace("644", "rw-")),
+        (
+            "blank-line-first",
+            UUENCODED_LINES.replacen('\n', "\n\n", 1),
+        ),
+        (
+            "words-first",
+            UUENCODED_LINES.replacen('\n', "\nHere it is\n", 1),
+        ),
+        ("ends-of-lines-cut", UUENCODED_LINES.replace("P@\n", "P\n")),
+        (
+            "ends-of-lines-added",
+            UUENCODED_LINES.replace("P@\n", "P@    \n"),
+        ),
+        (
+            "longer-lines",
+            UUENCODED_LINES
+                .replace("\nM", "\nP")
+                .replace("P@\n", "P@96YC\n"),
+        ),
+        (
+            "xxencoded",
+            "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
+        ),
+        (
+            "in-base64-with-no-mode",
+            format!("begin words.txt\n{}", "ZW5jb2RlZCB3b3Jkcywg\n".repeat(4)),
+        ),
+        (
+            "as-html-writes-it-with-no-mode",
+            "begin words.txt\n%=V&lt;9&gt;,`\n`\nend\n".to_owned(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            contents.as_bytes(),
+            Some(("uuencoded-file", NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
+fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-like-a-kind")?;
+    let encrypted = disk_image(&[(0, b"encrcdsa\0\0\0\x02")]);
+    only_what_is_named_is_left(
+        requirement,
+        &official.image,
+        &directory.join("dmg-encrypted"),
+        &encrypted,
+        Some(("dmg-image", "encrypted")),
+    )?;
+    for (name, contents) in [
+        (
+            "sql",
+            "begin transaction;\ncreate table zones (id int);\n".into(),
+        ),
+        ("ruby", "begin work do |line|\n  line\nend\n".into()),
+        (
+            "many-lines-like-uuencoding",
+            after_a_line(&LINES_LIKE_UUENCODING.repeat(4_000)),
+        ),
+        (
+            "example-of-uuencoding",
+            after_a_line(SHORT_UUENCODED_EXAMPLE),
+        ),
+        (
+            "words-on-binhex",
+            after_a_line(
+                "(This file must be converted with BinHex 4.0) is its first line.\nThe data follows.\n",
+            ),
+        ),
+        (
+            "another-workbook",
+            b"<?xml version='1.0'?><Workbook><Sheet/></Workbook>".to_vec(),
+        ),
+        (
+            "words-on-parsley",
+            b"sprs of parsley, chopped, and a little salt\n".to_vec(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
+    const AFTER_THE_BOOT_BLOCKS: usize = 1_024;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-volumes")?;
+    let hfs = |embedded: &[u8]| {
+        disk_image(&[
+            (AFTER_THE_BOOT_BLOCKS, b"BD"),
+            (AFTER_THE_BOOT_BLOCKS + 18, b"\x1f\xf9\0\0\x02\0"),
+            (AFTER_THE_BOOT_BLOCKS + 36, b"\x05words"),
+            (AFTER_THE_BOOT_BLOCKS + 124, embedded),
+        ])
+    };
+    let ext = |mark: &[u8]| {
+        disk_image(&[
+            (AFTER_THE_BOOT_BLOCKS, b"\x10"),
+            (AFTER_THE_BOOT_BLOCKS + 32, b"\0\x20"),
+            (AFTER_THE_BOOT_BLOCKS + 56, mark),
+            (AFTER_THE_BOOT_BLOCKS + 76, b"\x01"),
+        ])
+    };
+    for (name, contents, what) in [
+        ("hfs", hfs(b""), Some("hfs-volume")),
+        ("hfs-around-hfs-plus", hfs(b"H+"), Some("hfs-volume")),
+        ("ext", ext(b"\x53\xef"), Some("ext-volume")),
+        ("ext-without-its-mark", ext(b""), None),
+        (
+            "xfs",
+            disk_image(&[(0, b"XFSB\0\0\x10\0")]),
+            Some("xfs-volume"),
+        ),
+        (
+            "xfs-without-a-block-size",
+            disk_image(&[(0, b"XFSB")]),
+            None,
+        ),
+        (
+            "btrfs",
+            disk_image(&[(65_600, b"_BHRfS_M")]),
+            Some("btrfs-volume"),
+        ),
+        (
+            "squashfs",
+            disk_image(&[(0, b"hsqs"), (28, b"\x04\0")]),
+            Some("squashfs-volume"),
+        ),
+        (
+            "squashfs-without-a-version",
+            disk_image(&[(0, b"hsqs")]),
             None,
         ),
     ] {
-        let file = directory.join(name);
-        write_file(&file, &contents)?;
-        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
-        let record = records.first().ok_or("no record")?;
-        let findings: Vec<&str> = record["findings"]
-            .as_array()
-            .ok_or("no findings")?
-            .iter()
-            .filter_map(|finding| finding["what"].as_str())
-            .collect();
-        assert_eq!(
-            findings,
-            named.into_iter().collect::<Vec<_>>(),
-            "{requirement}: {name}: {record}"
-        );
-        let (verdict, code) = match named {
-            Some(_) => ("incomplete", 2),
-            None => ("clean", 0),
-        };
-        assert_eq!(record["verdict"], verdict, "{requirement}: {name}");
-        assert_eq!(exit, Some(code), "{requirement}: {name}");
+        let named = what.map(|what| (what, NOT_BUILT));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
     }
     Ok(())
+}
+
+type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
+
+const EGG_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"EGGA\0\x01\x11\x11\x11\x11\0\0\0\0\x22\x82\xe2\x08\xe3\x90\x85\x0a\0\0\0\0\x06\0\0\0\
+    \0\0\0\0\xac\x91\x85\x0a\0\x01\0a\x22\x82\xe2\x08\x13\x0c\xb5\x02\0\0\x06\0\0\0\x06\
+    \0\0\0U\xf8\x1eQ\x22\x82\xe2\x08a word\x22\x82\xe2\x08";
+const ALZ_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"ALZ\x01\x0a\0\0\0BLZ\x01\x01\0 \0\0\0\0\x10\0\0\0U\xf8\x1eQ\x06\x06aa wordCLZ\x01\0\
+    \0\0\0\0\0\0\0CLZ\x02";
+const ARJ_ARCHIVE_OF_ONE_WORD: &[u8] = b"`\xea%\0\x1e\x0b\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0 \0\0\0a.arj\0\0\x01(G^\0\0\
+    `\xea!\0\x1e\x0b\x01\0\0\0\0\0\0\0\0\0\x05\0\0\0\x05\0\0\0\x8c\x1e}q\0\0 \0\0\0a\0\0\x88\xaepQ\0\0words`\xea\0\0";
+const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"\x17--lh0-\x05\0\0\0\x05\0\0\0\0\0\0\0 \0\x01a\x22!words\0";
+
+fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
+    requirement: &str,
+) -> Checked<()> {
+    const FREE_IN_EACH: usize = 200;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-behind-a-mark")?;
+    let hfs_plus = [(1_024, b"H+\0\x04".as_slice()), (1_064, b"\0\0\x10\0")];
+    let hfs = [
+        (1_024, b"BD".as_slice()),
+        (1_042, b"\x1f\xf9\0\0\x02\0"),
+        (1_060, b"\x05words"),
+    ];
+    let ext = [
+        (1_024, b"\x10".as_slice()),
+        (1_056, b"\0\x20"),
+        (1_080, b"\x53\xef"),
+        (1_100, b"\x01"),
+    ];
+    let behind_any: [Marked<'_>; 7] = [
+        ("hfs-plus-partition", &hfs_plus),
+        ("hfs-volume", &hfs),
+        ("ext-volume", &ext),
+        ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        ("gpt-partition-table", &[(512, b"EFI PART")]),
+        ("gpt-partition-table", &[(4_096, b"EFI PART")]),
+        (
+            "mbr-partition-table",
+            &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
+        ),
+    ];
+    let behind_the_autoit_mark: [Marked<'_>; 6] = [
+        ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
+        ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
+        ("sis-file", &[(0, b"\x7a\x1a\x20\x10")]),
+        (
+            "onenote-document",
+            &[(
+                0,
+                b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
+            )],
+        ),
+        ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
+        ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
+    ];
+    let seven_zip = seven_zip_archive(&Archive::new(
+        &[Folder::of(SevenZipMethod::Copy)],
+        vec![SevenZipEntry::file("a", b"words", 0)],
+    ))?
+    .bytes;
+    let files = behind_any
+        .iter()
+        .flat_map(|(what, marks)| {
+            [
+                (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
+                (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+                (*what, *marks, 0, EGG_ARCHIVE_OF_ONE_WORD, "egg"),
+                (*what, *marks, 0, ALZ_ARCHIVE_OF_ONE_WORD, "alz"),
+                (*what, *marks, 0, ARJ_ARCHIVE_OF_ONE_WORD, "arj"),
+                (*what, *marks, 0, &seven_zip, "7z"),
+            ]
+        })
+        .chain(
+            behind_the_autoit_mark
+                .iter()
+                .map(|(what, marks)| (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit")),
+        );
+    for (what, marks, at, opened, by) in files {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(format!("{what}-behind-{by}")),
+            &disk_image(&[marks, &[(at, opened)]].concat()),
+            Some((what, NOT_BUILT)),
+        )?;
+    }
+    for (what, marks) in behind_any {
+        for (by, contents) in documents_holding(marks)? {
+            let mut named = vec![(what, NOT_BUILT)];
+            let its_first_sector_starts_a_document =
+                what == "mbr-partition-table" && by == "ole2-behind-its-size";
+            if its_first_sector_starts_a_document {
+                named.insert(0, ("bytes-in-use", "not-accounted-for"));
+            }
+            only_these_are_left(
+                requirement,
+                &official.image,
+                &directory.join(format!("{what}-in-{by}")),
+                &contents,
+                &named,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_marks(
+    requirement: &str,
+) -> Checked<()> {
+    const HIDDEN: u8 = 1;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-two-marks")?;
+    let hidden = iso_9660_image::Node::file_with(
+        "HIDDEN.SIS;1",
+        b"\x7a\x1a\x20\x10\0\0\0\0words of an installer",
+        iso_9660_image::Fields {
+            flags: HIDDEN,
+            ..iso_9660_image::Fields::default()
+        },
+    );
+    let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+        primary: vec![hidden],
+        sectors_after_the_descriptors: 5,
+        ..iso_9660_image::Contents::default()
+    });
+    let of_two_marks = udf_image::udf_volume_put_on(
+        &iso_9660,
+        udf_image::Volume::default(),
+        18 * iso_9660_image::SECTOR_BYTES,
+        &[udf_image::UdfNode::file("listed.txt", b"words")],
+    );
+    let hfs_plus = [
+        (0, b"%PDF-1.4\n".as_slice()),
+        (HFS_PLUS_VOLUME_HEADER, b"H+\0\x04"),
+        (HFS_PLUS_VOLUME_HEADER + 40, b"\0\0\x10\0"),
+    ];
+    for (name, image) in [("iso-9660", iso_9660), ("iso-9660-and-udf", of_two_marks)] {
+        let file = directory.join(name);
+        write_file(&file, &marked(&image, &hfs_plus))?;
+        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
+        let record = records.first().ok_or("no record")?;
+        let mut named = content_findings(record)?;
+        named.sort();
+        assert_eq!(
+            named,
+            ["hfs-plus-partition", "sis-file"].map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
+            "{requirement}: {name}: {record}"
+        );
+        assert_eq!(exit, Some(2), "{requirement}: {name}");
+    }
+    Ok(())
+}
+
+const STARTS_OF_FORMATS: [(&str, &[u8]); 30] = [
+    ("zip", b"PK\x03\x04"),
+    ("gzip", b"\x1f\x8b\x08"),
+    ("bzip2", b"BZh9"),
+    ("xz", b"\xfd7zXZ\0"),
+    ("rar", b"Rar!\x1a\x07\0"),
+    ("rar5", b"Rar!\x1a\x07\x01\0"),
+    ("cab", b"MSCF\0\0\0\0"),
+    ("szdd", b"SZDD\x88\xf0'3A"),
+    ("cpio", b"070701"),
+    ("old-cpio", b"\xc7\x71"),
+    ("arj", b"\x60\xea"),
+    ("7z", b"7z\xbc\xaf\x27\x1c"),
+    ("ole2", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ("program", b"MZ"),
+    ("elf", b"\x7fELF"),
+    ("mach-o", b"\xcf\xfa\xed\xfe"),
+    ("java-class", b"\xca\xfe\xba\xbe"),
+    ("png", b"\x89PNG\r\n\x1a\n"),
+    ("gif", b"GIF89a"),
+    ("jpeg", b"\xff\xd8\xff\xe0\0\x10JFIF"),
+    ("tiff", b"II\x2a\0"),
+    ("bmp", b"BM"),
+    ("flash", b"FWS"),
+    ("pdf", b"%PDF-1.7\n"),
+    ("rtf", b"{\\rtf1 "),
+    ("page", b"<html>"),
+    ("mail", b"From: a\nSubject: b\n\n"),
+    ("text", b"plain words\n"),
+    ("font", b"\0\x01\0\0\0"),
+    ("tnef", b"\x78\x9f\x3e\x22"),
+];
+
+fn a_disk_is_named_whatever_format_the_file_starts_as(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-disk-behind-any-start")?;
+    let disks: [Marked<'_>; 7] = [
+        (
+            "hfs-plus-partition",
+            &[(1_024, b"H+\0\x04"), (1_064, b"\0\0\x10\0")],
+        ),
+        (
+            "hfs-volume",
+            &[
+                (1_024, b"BD"),
+                (1_042, b"\x1f\xf9\0\0\x02\0"),
+                (1_060, b"\x05words"),
+            ],
+        ),
+        (
+            "ext-volume",
+            &[
+                (1_024, b"\x10"),
+                (1_056, b"\0\x20"),
+                (1_080, b"\x53\xef"),
+                (1_100, b"\x01"),
+            ],
+        ),
+        ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        ("gpt-partition-table", &[(512, b"EFI PART")]),
+        ("gpt-partition-table", &[(4_096, b"EFI PART")]),
+        (
+            "mbr-partition-table",
+            &[
+                (446, b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0"),
+                (510, b"\x55\xaa"),
+            ],
+        ),
+    ];
+    for (start, first_bytes) in STARTS_OF_FORMATS {
+        let file = directory.join(start);
+        let without = names_in_a_scan(&official.image, &file, &disk_image(&[(0, first_bytes)]))?;
+        for (what, marks) in disks {
+            assert!(
+                !without.iter().any(|named| named == what),
+                "{requirement}: {start} alone names {what}"
+            );
+            let contents = disk_image(&[&[(0, first_bytes)], marks].concat());
+            let named = names_in_a_scan(&official.image, &file, &contents)?;
+            assert!(
+                named.iter().any(|named| named == what),
+                "{requirement}: {what} behind {start}: {named:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &str) -> Checked<()> {
+    const INSTALLER: &[u8] = b"\x7a\x1a\x20\x10\0\0\0\0words of an installer";
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-disc-behind-any-start")?;
+    let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+        primary: vec![iso_9660_image::Node::file("SETUP.SIS;1", INSTALLER)],
+        ..iso_9660_image::Contents::default()
+    });
+    let udf = udf_image::udf_image(
+        udf_image::Volume::default(),
+        &[udf_image::UdfNode::file("setup.sis", INSTALLER)],
+    );
+    for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
+        let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;
+        assert_eq!(alone, ["sis-file"], "{requirement}: {what}");
+        for (start, first_bytes) in STARTS_OF_FORMATS {
+            let file = directory.join(format!("{what}-behind-{start}"));
+            let named =
+                names_in_a_scan(&official.image, &file, &marked(&disc, &[(0, first_bytes)]))?;
+            assert!(
+                named
+                    .iter()
+                    .any(|named| named == what || named == "sis-file"),
+                "{requirement}: {what} behind {start}: {named:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn names_in_a_scan(image: &Path, file: &Path, contents: &[u8]) -> Checked<Vec<String>> {
+    write_file(file, contents)?;
+    let (_, records) = scanned(debar_scan(image)?.arg(file))?;
+    let record = records.first().ok_or("no record")?;
+    let named = content_findings(record)?;
+    assert!(
+        named.is_empty() || record["verdict"] != "clean",
+        "{}: {record}",
+        file.display()
+    );
+    Ok(named.into_iter().map(|(what, _)| what).collect())
+}
+
+const HWP_3_FREE_TEXT_END: usize = 1_166;
+
+fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec<u8>)>> {
+    let attached = |contents: &[u8]| {
+        tnef_file::tnef_file(&[
+            tnef_file::version(),
+            tnef_file::rendering(),
+            tnef_file::title(b"disk"),
+            tnef_file::data(contents),
+        ])
+    };
+    let around = attached(b"DATA");
+    let attached_from = around
+        .windows(4)
+        .position(|bytes| bytes == b"DATA")
+        .ok_or("no data")?;
+    let attached_length = DISK_IMAGE_LENGTH.saturating_sub(around.len().saturating_sub(4));
+    let mut hangul3 = Hangul3Document::compressed(hangul3_document::body(&[], &[])).file();
+    hangul3.resize(DISK_IMAGE_LENGTH, 0);
+    let hangul5 = ole2_document(&[
+        Node::stream("FileHeader", &hangul_document::header(0)),
+        Node::stream("DocInfo", &hangul_document::document_information(&[])),
+        Node::stream("PrvText", &[b' '; 16 * OLE2_SECTOR_BYTES]),
+    ]);
+    let disk = disk_image(marks);
+    let mut documents = vec![(
+        "tnef",
+        attached(
+            disk.get(attached_from..)
+                .and_then(|rest| rest.get(..attached_length))
+                .ok_or("a short disk")?,
+        ),
+    )];
+    let around = section_saved_online(&[&vec![b'D'; DISK_IMAGE_LENGTH]]);
+    let begins = around
+        .windows(OLE2_SECTOR_BYTES)
+        .position(|bytes| bytes == [b'D'; OLE2_SECTOR_BYTES])
+        .ok_or("no attached file")?;
+    if marks.iter().all(|(at, _)| *at >= begins) {
+        let attached = vec![0; (2 * DISK_IMAGE_LENGTH).saturating_sub(around.len())];
+        documents.push((
+            "onenote",
+            marked(&section_saved_online(&[&attached]), marks),
+        ));
+    }
+    let mut help = HelpFile::of(&[("/a.htm", b"words")])
+        .written()
+        .ok_or("no help file")?
+        .bytes;
+    help.resize(DISK_IMAGE_LENGTH, 0);
+    let is_free =
+        |at: usize, length: usize| help.iter().skip(at).take(length).all(|byte| *byte == 0);
+    if marks.iter().all(|(at, mark)| is_free(*at, mark.len())) {
+        documents.push(("chm", marked(&help, marks)));
+    }
+    if marks
+        .iter()
+        .all(|(at, _)| *at < iso_9660_image::FIRST_DESCRIPTOR_AT)
+    {
+        let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+            primary: vec![iso_9660_image::Node::file("WORDS.TXT;1", b"words")],
+            ..iso_9660_image::Contents::default()
+        });
+        let udf = udf_image::udf_image(
+            udf_image::Volume::default(),
+            &[udf_image::UdfNode::file("words.txt", b"words")],
+        );
+        let like_a_document = [&[(0, b"%PDF-1.4\n".as_slice())], marks].concat();
+        let like_a_program = [&[(0, b"MZ".as_slice())], marks].concat();
+        documents.push(("iso-9660", marked(&iso_9660, marks)));
+        documents.push((
+            "iso-9660-like-a-document",
+            marked(&iso_9660, &like_a_document),
+        ));
+        documents.push((
+            "iso-9660-like-a-program",
+            marked(&iso_9660, &like_a_program),
+        ));
+        documents.push(("udf", marked(&udf, marks)));
+        documents.push(("udf-like-a-document", marked(&udf, &like_a_document)));
+        documents.push(("udf-like-a-program", marked(&udf, &like_a_program)));
+    }
+    if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
+        documents.push(("hwp3", marked(&hangul3, marks)));
+    }
+    if marks.iter().all(|(at, _)| *at < OLE2_SECTOR_BYTES) {
+        let entries = [&[(462, [0; 48].as_slice())], marks].concat();
+        documents.push(("hwp5", marked(&hangul5, &entries)));
+        let mut behind_its_size = u32::try_from(hangul5.len())?.to_le_bytes().to_vec();
+        behind_its_size.extend_from_slice(&hangul5);
+        behind_its_size.resize(hangul5.len().saturating_add(OLE2_SECTOR_BYTES), 0);
+        documents.push(("ole2-behind-its-size", marked(&behind_its_size, &entries)));
+    }
+    documents.extend(xml_documents_holding(marks));
+    Ok(documents)
+}
+
+fn xml_documents_holding(marks: &[(usize, &[u8])]) -> Vec<(&'static str, Vec<u8>)> {
+    let are_text = marks
+        .iter()
+        .all(|(_, mark)| mark.iter().all(|byte| matches!(byte, b' '..=b'~')));
+    if !are_text {
+        return Vec::new();
+    }
+    [
+        (Language::Word, "", "word-2003-xml"),
+        (Language::Package, "", "xdp"),
+        (Language::Hangul, "\u{feff}", "hwpml"),
+    ]
+    .into_iter()
+    .map(|(language, starts, named)| {
+        let document = language.document(&format!("<!--{}-->", " ".repeat(DISK_IMAGE_LENGTH)));
+        let free = [starts.as_bytes(), DECLARATION.as_bytes(), &document].concat();
+        (named, marked(&free, marks))
+    })
+    .collect()
 }
 
 const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
@@ -3429,6 +4274,8 @@ fn text_that_compresses_to_several_sectors() -> Vec<u8> {
     text.into_bytes()
 }
 
+type StreamOf = fn(&ArchiveInAStream) -> Vec<u8>;
+
 struct ArchiveInAStream {
     before_it: Vec<u8>,
     archive: Vec<u8>,
@@ -3564,6 +4411,15 @@ impl ArchiveInAStream {
         let mut stream = [self.before_it.as_slice(), &self.archive].concat();
         stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
         stream.extend_from_slice(&self.last_sector);
+        stream
+    }
+
+    fn stream_ending_in_padding(&self) -> Vec<u8> {
+        let mut stream = self.stream();
+        let last_sector_at = stream.len().saturating_sub(self.last_sector.len());
+        if let Some(last_sector) = stream.get_mut(last_sector_at..) {
+            last_sector.fill(b' ');
+        }
         stream
     }
 
@@ -3720,20 +4576,23 @@ fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> 
             whole,
         });
     }
-    for (name, archive) in [
+    let undamaged_as: [(&str, ArchiveInAStream, StreamOf); 2] = [
         (
             "ole2-document-holding-a-cabinet-across-exchanged-sectors",
             cabinet_whose_data_starts_a_sector()?,
+            ArchiveInAStream::stream,
         ),
         (
             "ole2-document-whose-raw-bytes-give-a-zip-member-another-end",
             zip_member_with_another_end_in_the_last_sector()?,
+            ArchiveInAStream::stream_ending_in_padding,
         ),
-    ] {
+    ];
+    for (name, archive, undamaged) in undamaged_as {
         cases.push(DamagedAndWhole {
             name,
             damaged: archive.in_a_document_across_exchanged_sectors(&[])?,
-            whole: ole2_document(&[Node::stream("Data", &archive.stream())]),
+            whole: ole2_document(&[Node::stream("Data", &undamaged(&archive))]),
         });
     }
     Ok(cases)

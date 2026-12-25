@@ -18,120 +18,56 @@
       "name": "Detection: text and web pages",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Text and every web-page view a signature tests reach matching as the reference hands them over.",
-      "have": [
-        "Normalised plain text",
-        "Page without comments, page without tags",
-        "Normalised scripts",
-        "data: URIs in tag arguments"
-      ],
-      "gaps": [
-        "UTF-16 web pages"
-      ]
+      "doneWhen": "Text and every web-page view a signature tests reach matching as the reference hands them over."
     },
     {
       "id": "detect-mail",
       "name": "Detection: mail",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Mail parts reach matching as the reference hands them over.",
-      "have": [
-        "MIME parts and transfer encodings",
-        "Mailboxes",
-        "uuencoded blocks",
-        "Bounced messages",
-        "Links checked against the monitored and allowed addresses the databases list"
-      ],
-      "gaps": [
-        "Every part of every message proven to be scanned or named"
-      ]
+      "doneWhen": "Mail parts reach matching as the reference hands them over."
     },
     {
       "id": "detect-office",
       "name": "Detection: office documents",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "OOXML, OLE2 and RTF contents reach matching as in the reference.",
-      "have": [
-        "Office Open XML members",
-        "OLE2 streams and VBA project text",
-        "RTF embedded objects"
-      ],
-      "gaps": [
-        "Password-protected documents",
-        "Other document formats"
-      ]
+      "doneWhen": "OOXML, OLE2 and RTF contents reach matching as in the reference."
     },
     {
       "id": "detect-pdf",
       "name": "Detection: PDF",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Every PDF fact a signature tests matches the reference.",
-      "have": [
-        "Objects and object streams",
-        "Stream filters",
-        "Scripts and page text"
-      ],
-      "gaps": []
+      "doneWhen": "Every PDF fact a signature tests matches the reference."
     },
     {
       "id": "detect-archives",
       "name": "Detection: archives",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Members of every archive the reference opens are scanned; none silently skipped.",
-      "have": [
-        "ZIP, gzip, bzip2, xz, TAR, CPIO",
-        "7z: stored, LZMA, LZMA2, PPMd, branch filters, BCJ2",
-        "CAB: stored, MSZIP, LZX, Quantum",
-        "Files packed by COMPRESS.EXE (SZDD)",
-        "RAR 1.3 to 7: every method decoded"
-      ],
-      "gaps": [
-        "Other archive and compressed-file formats",
-        "Disk images and file systems",
-        "Installers",
-        "Password-protected ZIP, 7z, RAR content"
-      ]
+      "doneWhen": "Members of every archive the reference opens are scanned; none silently skipped."
     },
     {
       "id": "detect-executables",
       "name": "Detection: executables",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Executable facts, trust decisions and unpacked programs match the reference.",
-      "have": [
-        "PE, ELF, Mach-O header facts",
-        "Section hashes, version info, icons",
-        "Authenticode trust",
-        "Ten 32-bit packers"
-      ],
-      "gaps": []
+      "doneWhen": "Executable facts, trust decisions and unpacked programs match the reference."
     },
     {
       "id": "detect-pictures",
       "name": "Detection: pictures",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Picture fingerprints match the reference within a small memory.",
-      "have": [
-        "Fingerprints for the picture formats signatures test"
-      ],
-      "gaps": []
+      "doneWhen": "Picture fingerprints match the reference within a small memory."
     },
     {
       "id": "detect-programs",
       "name": "Detection: signature programs",
       "area": "Same detections as the reference",
       "release": true,
-      "doneWhen": "Signatures that are programs run and give the reference's detections, at no more cost per unit.",
-      "have": [
-        "68 triggered programs run, charged"
-      ],
-      "gaps": [
-        "Remaining programs"
-      ]
+      "doneWhen": "Signatures that are programs run and give the reference's detections, at no more cost per unit."
     },
     {
       "id": "parity",
@@ -155,10 +91,11 @@
       "doneWhen": "Any content not scanned leaves a record and the file is never clean; findings beside the verdict.",
       "have": [
         "Byte store with encrypted spill",
-        "Error and not-scanned records"
+        "Error and not-scanned records",
+        "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections, ISO 9660 and UDF images, HFS+ volumes, disks by their partition table, Word 2003 XML, HWPML and XDP documents, XAR"
       ],
       "gaps": [
-        "Every format proven to hand on or name each part of a file"
+        "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
       ]
     },
     {
@@ -169,6 +106,7 @@
       "doneWhen": "Every decoder's work is charged centrally within 2x of cost; no input exceeds stated time or memory.",
       "have": [
         "Shared charge point, charge-site lint",
+        "Decoding charged where it is done: cabinets, RAR, gzip, ZIP, bzip2, Apple disk images",
         "Bound ledger with a basis for every constant",
         "Fuzz target for every format module"
       ],
@@ -264,9 +202,7 @@
         "Settings descriptions",
         "debar settings --describe"
       ],
-      "gaps": [
-        "Turn on GitHub Pages (owner)"
-      ]
+      "gaps": []
     },
     {
       "id": "release-gates",

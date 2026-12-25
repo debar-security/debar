@@ -12,35 +12,41 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - A page larger than it is not matched through its page without comments or its page without tags.
 - A page of exactly it is matched through its page without comments, and through its page without tags when `limits.page-without-tags-size` also allows it.
-- `unbounded` normalises a page of any size.
+- `unbounded`, its default, normalises a page of any size.
 - A page it leaves unnormalised names the limit `normalised-page-size`, so the scan is not wholly scanned.
 
 ## limits.page-without-tags-size Bounds The Web Pages Matched Through Their Page Without Tags
 
 - A page larger than it is not matched through its page without tags, and is matched through its page without comments when `limits.normalised-page-size` allows it.
 - A page of exactly it is matched through both when `limits.normalised-page-size` allows it, and through neither when it does not.
+- `unbounded` is its default.
 - A page it leaves unmatched through its page without tags names the limit `page-without-tags-size`, so the scan is not wholly scanned.
 
 ## limits.normalised-text-size Bounds The Text Matched Through Its Normalised Text
 
 - Text larger than it is matched only through its own bytes; text of exactly it is also matched through its normalised text.
+- `unbounded` is its default.
 - Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
-## limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan
+## The Size Settings Of Web Pages And Text Do Not Bound Content Only Debar Finds
+
+- A page or text only Debar finds is matched through every normalised form it has at any value of `limits.normalised-page-size`, `limits.page-without-tags-size` and `limits.normalised-text-size`, and names none of them; `limits.extra-content-work` and `memory.extra-content` bound that work.
+
+## limits.excess-container-records Bounds The Records Read From One Scan's Containers Beyond One For Each Of Their Bytes
 
 - A scan may take this many, plus one for each byte of each object a format module reads; one handed more ends incomplete, naming the bound.
 
 ## limits.reads-per-scanned-byte Bounds The Bytes One Scan Reads From The File
 
 - A scan reads at most this many times `limits.scan-size` from the file; one that would read more ends incomplete.
-- A PDF's stream content read again reads the scanned file outside `limits.reads-per-scanned-byte`, each byte charged to `limits.scan-time`; each decoding of a stream builds its source at most once more for each of its filters.
+- A PDF's stream content read again reads the scanned file outside `limits.reads-per-scanned-byte`, each byte charged to `limits.scan-work`; each decoding of a stream builds its source at most once more for each of its filters.
 
 ## limits.section-hash-bytes-per-object-byte Bounds The Bytes Hashed For One Windows Program's Sections
 
-- Sections are hashed while the bytes hashed stay within this many times the program's size, whatever the scan time limit, switched off included; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
+- Sections are hashed while the bytes hashed stay within this many times the program's size, whatever the scan work limit, switched off included; past it the rest are not hashed, `section-hash-bytes-per-object-byte` is named among the limits reached and the scan is not complete.
 - It takes no `unbounded`.
-- Hashing that starts within the scan time limit runs on past it, hashing every section within this bound however far apart the sections lie; they keep their detections, and `scan-time` is named among the limits reached.
-- Past the scan time limit, hashing a program that is the scanned file spends at most the work of reading the program once and taking three digests of this many times its size.
+- Hashing that starts within the scan work limit runs on past it, hashing every section within this bound however far apart the sections lie; they keep their detections, and `scan-work` is named among the limits reached.
+- Past the scan work limit, hashing a program that is the scanned file spends at most the work of reading the program once and taking three digests of this many times its size.
 - A section over 1 GiB is not hashed, and `largest-hashed-section` is named among the limits reached.
 - Hashing reads the program in one forward pass, however its sections overlap.
 - Hashing a program that is the scanned file reads it outside `limits.reads-per-scanned-byte`.
@@ -50,12 +56,12 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 - The icons of a Windows program's first icon group name that holds a group are compared from at most this many of its entries; an icon named only by a later entry is not compared, and `icon-group-entries` is named among the limits reached with no limit alert.
 - An entry naming no icon still counts.
-- Measuring an entry's icons, in every language, is charged to `limits.scan-time` before it is done; a scan that reaches the limit while measuring names `scan-time` among the limits reached and spends at most one colour's measuring past it.
-- A logical signature whose named icon groups hold no icon signature has no icons measured for it and spends nothing of `limits.scan-time` on icons.
-- A logical signature that triggers a signature program has its icons measured and compared as a detection's are, and its program counts as triggered only when they are alike; when records of content not scanned are not kept, it has no icons measured for it and spends nothing of `limits.scan-time` on them.
-- A logical signature whose icons cannot be compared within `limits.scan-time` is not detected, and the other detections of the same pass are still reported.
+- Measuring an entry's icons, in every language, is charged to `limits.scan-work` before it is done; a scan that reaches the limit while measuring names `scan-work` among the limits reached and spends at most one colour's measuring past it.
+- A logical signature whose named icon groups hold no icon signature has no icons measured for it and spends nothing of `limits.scan-work` on icons.
+- A logical signature that triggers a signature program has its icons measured and compared as a detection's are, and its program counts as triggered only when they are alike; when records of content not scanned are not kept, it has no icons measured for it and spends nothing of `limits.scan-work` on them.
+- A logical signature whose icons cannot be compared within `limits.scan-work` is not detected, and the other detections of the same pass are still reported.
 - A rescan a logical signature asks for that a limit refuses names that limit, and the other detections of the same pass are still reported.
-- A likeness of icons found before `limits.scan-time` is reached still counts after it; only measuring or comparing anew is refused.
+- A likeness of icons found before `limits.scan-work` is reached still counts after it; only measuring or comparing anew is refused.
 - It takes no `unbounded` and no 0.
 
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
@@ -66,14 +72,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.produced-bytes Leaves An Xz File, A 7z Member And A CAB File Decoded Once
 
 - An xz file, a 7z member and an MSZIP CAB file, each decoding to more than 1 MiB, give the same detections and verdict at `0B` as at the default while the spill holds their content; a spill that fails gives the error record of `scan-results`.
-- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its time limit than at the default but for the pages it opens from the spill.
-- Content inside it that is produced again, such as a web page's views that do not fit, is charged to `limits.scan-time` each time it is produced, so it can spend more at `0B`.
+- At `0B` each is decoded once: the scan reads no more of the file than at the default, and spends no more of its scan work limit than at the default but for the pages it opens from the spill.
+- Content inside it that is produced again, such as a web page's views that do not fit, is charged to `limits.scan-work` each time it is produced, so it can spend more at `0B`.
 
-## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Time Limit
+## Each Page Opened From The Spill Counts Its Measured Cost Against The Scan Work Limit
 
-- Each page of produced content opened from the spill, to read it or to write into it, counts 136 units against the scan time limit, on top of the read's own share; a page the store already has open counts nothing more.
+- Each page of produced content opened from the spill, to read it or to write into it, counts 136 units against the scan work limit, on top of the read's own share; a page the store already has open counts nothing more.
 - A scan that spills nothing is charged as if there were no spill.
-- 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its time limit within twice the limit in wall-clock time.
+- 136 units take at least as long as opening a page from the spill took on the x86_64 and arm64 machines measured, so a scan made wholly of reads from the spill there reaches its scan work limit within twice the limit in wall-clock time.
 
 ## memory.read-ahead Keeps Open Every Spilled Page The Touch Model Holds
 
@@ -81,7 +87,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Its default is the touch model's 1,024 pages of 4 KiB, 4 MiB; a smaller value, a value above 1 GiB, or `unbounded`, is refused, naming the size it takes.
 - A gzip file holding a ZIP whose stored member is 3 MiB, its decompressed content spilled at `memory.produced-bytes` `0B`, opens each spilled page from the spill once, though the scan reads it as the ZIP and again as the member.
 - At a larger value that scan gives the same detections and is charged the same work.
-- A member of 6 MiB read the same way opens each spilled page twice at 4 MiB, the pages read least recently given up first, and once at 8 MiB.
+- A member of 6 MiB read the same way opens each spilled page three times at 4 MiB, as the search of the ZIP for its end records reads it too, the pages read least recently given up first, and once at 8 MiB.
 
 ## memory.produced-bytes At 0B Lets A Scan's Observer Start Or Wait For Another Scan That Spills
 
@@ -111,7 +117,9 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## limits.regular-expression-steps Bounds The Steps A Backtracking Regular Expression Takes From One Position
 
 - A regular expression matched by backtracking that takes more steps than it from one start position finds no further match in that object; the matches it found before are kept, `regular-expression-steps` is named among the limits reached and the scan is not complete.
+- A search that runs many instructions and takes few steps, such as one trying lookbehinds, stops too: from one start position it runs at most one more than the steps allowed, times one more than its program's instructions, and `regular-expression-steps` is named.
 - Allowed more steps, the same object is detected, no limit is named and the scan is complete when the steps allowed are enough for the search and no other limit stops it; allowed more that are still too few, the bound is named as before.
+- `unbounded`, the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan work limit with `scan-work` named.
 - It takes a whole number of at least 1, or `unbounded`.
 
 ## limits.regular-expression-choices Bounds The Choices A Backtracking Regular Expression Holds Open
@@ -126,24 +134,16 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - At the default the same object is detected, no limit is named and the scan is complete.
 - It takes a whole number of at least 1; `0` and `unbounded` are refused.
 
-## limits.regular-expression-instructions-per-step Bounds The Instructions Each Step Of A Backtracking Regular Expression Allows
-
-- From one start position, a regular expression matched by backtracking runs at most `(limits.regular-expression-steps + 1) × min(limits.regular-expression-instructions-per-step, its program's instructions + 1)` instructions, the product saturating at the largest count; one that needs more finds no further match in that object, the matches it found before are kept, and the scan is not complete.
-- Reaching that ceiling names `regular-expression-instructions-per-step` among the limits reached when it is at most the program's instructions, and `regular-expression-steps` when it is more or `unbounded`.
-- Its default is `unbounded`, under which the same search matches.
-- With `limits.regular-expression-steps` `unbounded` it sets no ceiling: the search ends with a match, with no match, with `regular-expression-choices` or `regular-expression-stack` named, or at the scan time limit with `scan-time` named.
-- It takes a whole number of at least 1, or `unbounded`.
-
-## memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Time
+## memory.whole-object-bytes Leaves Detections Unchanged And Counts Reading Or Producing An Object Again Against The Scan Work Limit
 
 - Regular expressions, those matched by backtracking among them, byte comparisons and regular expressions placed from the object's end give the same detections at `0B`, at `256KiB` and at the default, in scans that reach no limit.
 - At a value below an object's size, an object larger than one 128 KiB page read whose bytes are not already in memory is not held whole while it is matched; where the default holds that object whole, the scan reads more of the file again than at the default.
 - An object whose bytes are already in memory, such as a file a scan is handed in memory, is matched where it is at any value.
 - A signature candidate waiting for bytes far ahead, such as a subsignature placed anywhere in a section, is detected at `0B`, at `256KiB` and at the default; while the span it waits across is no larger than the value, its bytes are held, and past it they are read again when it is verified.
 - An object kept in the scan's byte store, such as a decompressed gzip or xz file, a ZIP member or a decoded PDF stream, is paged like a file at a value below its size: it gives the same detections, and its reads again are charged.
-- Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-time`, so a smaller setting can reach the scan time limit sooner.
-- A scan that reaches the scan time limit names `scan-time` among the limits reached; at no setting does it end with fewer detections without naming it.
-- A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan time limit with the same detections and limits named at `0B` as at the default.
+- Reading part of an object again within one search, as a backreference to bytes far before it does, and producing an object's bytes again, such as decoding them, count against `limits.scan-work`, so a smaller setting can reach the scan work limit sooner.
+- A scan that reaches the scan work limit names `scan-work` among the limits reached; at no setting does it end with fewer detections without naming it.
+- A plain file, or an object held once produced, whose searches read no part of it twice reaches the scan work limit with the same detections and limits named at `0B` as at the default.
 
 ## memory.second-pass-programs Bounds The Programs The Second Pass Holds And Leaves Detections Unchanged
 
@@ -155,7 +155,7 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - One object's matching holds at most this many finds of types acted on at an offset beyond those recorded within the count of found objects acted on; past it, further finds are not held, `type-finds` is named among the limits reached and the scan is not complete.
 - A detection found in that object, before or after the bound is reached, is still reported.
 - A file listed as a false positive that reaches the bound is trusted, like one that reaches any other limit leaving content unread.
-- Finds recorded within that count never count against it while `limits.files` is bounded, which then bounds how many of them are held; with `limits.files` unbounded, at most this many of them are held, counted apart from those past the count, and the first beyond it names `type-finds`.
+- Finds recorded within that count never count against it while `limits.objects` is bounded, which then bounds how many of them are held; with `limits.objects` unbounded, at most this many of them are held, counted apart from those past the count, and the first beyond it names `type-finds`.
 - At every bound, `0` included, the last find of each kind is held, even past the count.
 - The type an object is recognised as is the same whatever this bound holds.
 - Allowed more, the same file names no limit and the scan is complete.
@@ -181,10 +181,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 
 ## memory.produced-bytes Leaves Detections Unchanged In A PDF's Object Streams
 
-- Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan-time limit is reached.
+- Scripts in a PDF object stream give the same detections and verdict at any value of `memory.produced-bytes`, holding the whole stream, only each object, or nothing, and name no limit, unless the scan work limit is reached.
 - An object stream is decoded once and kept in the scan's byte store, its bytes past `memory.produced-bytes` sealed in the spill, however many objects and indirect lengths it holds, and none of its objects is left out.
-- At any value the scan reads no more of the file than holding the whole stream, and spends no more of its time limit but for the pages it opens from the spill.
-- Finding and reading its objects is charged to `limits.scan-time`; a scan that reaches the limit doing so names it.
+- At any value the scan reads no more of the file than holding the whole stream, and spends no more of its scan work limit but for the pages it opens from the spill.
+- Finding and reading its objects is charged to `limits.scan-work`; a scan that reaches the limit doing so names it.
 
 ## memory.decoder Bounds The History An Xz Block With More Than One Filter Is Decoded With
 
@@ -207,34 +207,42 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 ## memory.decoder Bounds The Input A Retried PDF Filter Holds To Read Again
 
 - A PDF stream filter whose first attempt fails holds the input that attempt read, to read it again from its second line, within what remains of this beside the decoder memory already held.
-- Input that does not fit is let go and the filters before it are decoded again from the stream's start, that work charged to `limits.scan-time`; nothing is left out and no limit is named.
+- Input that does not fit is let go and the filters before it are decoded again from the stream's start, that work charged to `limits.scan-work`; nothing is left out and no limit is named.
 - At any value of this, a retried filter costs the same work at every value of `memory.produced-bytes`.
 
-## limits.solid-blocks-kept Bounds The Decoded Solid Blocks A Scan Keeps Together
+## limits.decoded-solid-archive-size Bounds The Decoded Solid Blocks A Scan Keeps Together
 
 - A 7z folder is decoded to its end, and kept in the content the scan keeps to the end of the last of its files that can be scanned.
-- A folder whose declared bytes to the end of that file, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- A folder whose declared bytes to the end of that file, with those of the folders the scan keeps at that moment at every depth, would be more than this is not decoded; its files are not scanned, `decoded-solid-archive-size` is named among the limits reached, and the scan is not wholly scanned.
 - Its default is 2 GiB, whatever `limits.scan-size` is; it takes `unbounded`.
 
-## memory.regenerated-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
+## memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script
 
-- Content decoded again each time it is read instead of being kept, such as an OLE2 stream, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.regenerated-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
-- Content whose reading does not fit is not scanned, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned; the object holding it is still scanned.
+- A script that needs more memory than `memory.picture-or-script` to be normalised, what decoding or unpacking it takes included, is left out of the page's scripts; the page's other views and its other scripts are still matched.
+- Scripts of one page held at the same time share it.
+- `script` is then named among the limits reached and the scan is not wholly scanned.
+- One scan never holds memory for a picture and for a script at once, so its peak counts `memory.picture-or-script` once.
+
+## memory.container-reading Bounds The Memory Held To Read Content Decoded Again Instead Of Kept
+
+- Content decoded again each time it is read instead of being kept, such as an OLE2 stream, holds the most its reading can keep, the decoder state feeding it and what one pull of that decoder hands over at once included, within `memory.container-reading`, together with every such content it lies in, from when it is made until it is let go, or until its scan ends when it is handed to the scan.
+- Content whose reading does not fit is not scanned, `container-reading` is named among the limits reached and the scan is not wholly scanned; the object holding it is still scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
-## memory.regenerated-reading Holds What A Container Keeps To Find Its Parts
+## memory.container-reading Holds What A Container Keeps To Find Its Parts
 
-- An OLE2 document's walk, a bit for each directory entry it can reach, is held within `memory.regenerated-reading`.
-- An OLE2 document whose walk does not fit scans only the streams its walk reached before it stopped, `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
-- A ZIP archive's list of members is held within `memory.regenerated-reading` until its members are extracted.
-- A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
-- A mail message's plan of its parts is held within `memory.regenerated-reading` until its parts are scanned.
-- A multipart mail message whose plan does not fit scans the parts that fit, and `regenerated-reading` is named among the limits reached; the parts that do not fit are scanned as extra content.
-- A PDF's table of the objects it finds, and its list of object streams, are held within `memory.regenerated-reading` for as long as the document is scanned.
-- A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `regenerated-reading` is named among the limits reached and the scan is not wholly scanned.
+- An OLE2 document's walk, a bit for each directory entry it can reach, is held within `memory.container-reading`.
+- An OLE2 document whose walk does not fit scans only the streams its walk reached before it stopped, `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- A ZIP archive's list of members is held within `memory.container-reading` until its members are extracted.
+- A ZIP archive whose list does not fit lists the members that fit, and its later members are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- A mail message's plan of its parts is held within `memory.container-reading` until its parts are scanned.
+- A multipart mail message whose plan does not fit scans the parts that fit, and `container-reading` is named among the limits reached; the parts that do not fit are scanned as extra content.
+- A PDF's table of the objects it finds, and its list of object streams, are held within `memory.container-reading` for as long as the document is scanned.
+- A PDF whose table or list does not fit scans the objects found before it stopped fitting, and its later objects are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped
 
 - An image larger than this is refused before anything is made in `image.copy-directory`, naming its size and this setting's.
+- At `auto`, its default, it is the larger of 4 GiB and `update.image-size`.
 - It takes no `unbounded`, and a value over 1 TiB is refused.

@@ -1,30 +1,33 @@
 use std::rc::Rc;
 
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{ByteWork, PageStep, WorkMeter};
 use debar_platform::input::ObjectBytes;
 use memchr::memmem;
 use unicode_segmentation::{GraphemeCursor, GraphemeIncomplete};
 
 use crate::byte_store::{StoreError, StoreFault};
+use crate::html::view_work::ViewWork;
 use crate::module::ModuleError;
 
 const WINDOW_BYTES: u64 = 8192;
 const FIRST_CLUSTER_CHUNK_BYTES: usize = 64;
 
-pub struct KeptText {
-    bytes: Rc<dyn ObjectBytes>,
+pub struct KeptText<'o> {
+    bytes: Rc<dyn ObjectBytes + 'o>,
     length: u64,
     work: WorkMeter,
+    view_work: ViewWork,
     window_start: u64,
     window: String,
 }
 
-impl KeptText {
-    pub fn new(bytes: Rc<dyn ObjectBytes>, work: WorkMeter) -> Self {
+impl<'o> KeptText<'o> {
+    pub fn new(bytes: Rc<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
         let length = bytes.length();
         Self {
             bytes,
             length,
+            view_work: ViewWork::charged_to(work.clone()),
             work,
             window_start: 0,
             window: String::new(),
@@ -40,11 +43,17 @@ impl KeptText {
         self.work
             .charge_bytes_within_the_budget(ByteWork::Read, wanted)
             .map_err(ModuleError::Input)?;
+        self.pay_for(PageStep::StyleByteSearched, as_index(wanted))?;
         let mut bytes = vec![0; usize::try_from(wanted).unwrap_or(0)];
         self.bytes
             .read_at(from, &mut bytes)
             .map_err(ModuleError::Input)?;
         Ok(bytes)
+    }
+
+    pub fn pay_for(&self, step: PageStep, count: usize) -> Result<(), ModuleError> {
+        self.view_work.take(step, count);
+        self.view_work.paid().map_err(ModuleError::Input)
     }
 
     fn window_end(&self) -> u64 {
@@ -104,6 +113,7 @@ impl KeptText {
     }
 
     pub fn find(&mut self, from: u64, end: u64, needle: &str) -> Result<Option<u64>, ModuleError> {
+        self.pay_for(PageStep::StyleSearch, 1)?;
         let needle = needle.as_bytes();
         let mut at = from;
         let mut carried: Vec<u8> = Vec::new();
@@ -146,6 +156,7 @@ impl KeptText {
         end: u64,
         skipped: impl Fn(char) -> bool,
     ) -> Result<u64, ModuleError> {
+        self.pay_for(PageStep::StyleSearch, 1)?;
         let mut at = from;
         while at < end {
             let window = self.text_from(at)?;
@@ -169,6 +180,7 @@ impl KeptText {
         end: u64,
         skipped: impl Fn(char) -> bool,
     ) -> Result<u64, ModuleError> {
+        self.pay_for(PageStep::StyleSearch, 1)?;
         let mut at = end;
         while at > from {
             let window = self.text_before(at, from)?;
@@ -223,10 +235,11 @@ impl Clusters {
         }
     }
 
-    pub fn next(&mut self, text: &mut KeptText) -> Result<Option<Cluster>, ModuleError> {
+    pub fn next(&mut self, text: &mut KeptText<'_>) -> Result<Option<Cluster>, ModuleError> {
         if self.at >= self.length {
             return Ok(None);
         }
+        text.pay_for(PageStep::StyleClusterVisited, 1)?;
         if self.chunk.is_empty() {
             self.load_the_chunk_at(self.at, text)?;
             if self.chunk.is_empty() {
@@ -277,7 +290,7 @@ impl Clusters {
         self.base.saturating_add(as_length(virtual_offset))
     }
 
-    fn load_the_chunk_at(&mut self, at: usize, text: &mut KeptText) -> Result<(), ModuleError> {
+    fn load_the_chunk_at(&mut self, at: usize, text: &mut KeptText<'_>) -> Result<(), ModuleError> {
         let left = self.length.saturating_sub(at);
         let window = text.text_from(self.position(at))?;
         let mut taken = left.min(window.len()).min(self.next_chunk_bytes);

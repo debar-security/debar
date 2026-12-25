@@ -22,6 +22,7 @@ const ENCODINGS: [&str; 5] = [
     "x-yencode",
     "x-binhex",
 ];
+const A_PART: &str = "X-Id: 1\nContent-Type: multipart/x; boundary=b\n\n--b\n\nsome words\n";
 const NO_FIELD: &[u8] = b"no field\n";
 
 fn measured(image: &Path, input: &Path, into: &Path) -> (u64, u64) {
@@ -72,6 +73,16 @@ fn texts_that_state_encodings_again_and_again() -> Vec<(String, String)> {
                 format!("records {encoding}"),
                 A_TEXT,
                 format!("{field}\nsome words\n\n"),
+            ),
+            (
+                format!("records in a part {encoding}"),
+                A_PART,
+                format!("{field}\nsome words\n\n"),
+            ),
+            (
+                format!("records in parts of their own {encoding}"),
+                A_PART,
+                format!("--b\n\nwords\n{field}\nsome words\n"),
             ),
             (
                 format!("messages in a text {encoding}"),

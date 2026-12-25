@@ -21,7 +21,7 @@ use debar_formats::{
     StoreFault,
 };
 use debar_image::ObjectKind;
-use debar_matching::WorkMeter;
+use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use quantum_compression::{
     FRAME_BYTES, LONGEST_MATCH, QUANTUM_WINDOW_BITS, QuantumMatches, QuantumSettings, QuantumStep,
@@ -172,7 +172,7 @@ fn files_within(cabinet: &[u8], work: WorkMeter, bounds: Bounds) -> Result<Vec<F
         match output? {
             Some(ModuleOutput::Entry(_)) => files.push(File::default()),
             Some(ModuleOutput::Part(part)) => {
-                let PartBytes::Kept(kept) = part.bytes else {
+                let PartBytes::Decoded { kept, .. } = part.bytes else {
                     panic!("a decoded file is kept");
                 };
                 let mut read = vec![0; usize::try_from(kept.length()).unwrap()];
@@ -635,6 +635,57 @@ fn every_symbol_is_charged_before_it_is_decoded_so_a_folder_ends_within_the_work
     assert!(
         matches!(ended, Err(ModuleError::Input(InputError::WorkSpent))),
         "half the work ended in {ended:?}"
+    );
+}
+
+#[test]
+fn opening_a_folder_is_charged() {
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let price = WorkMeter::unlimited();
+    price.charge_decoding(DecodingWork::QuantumFolderOpened);
+    let frames = quantum_frames(&literals(1), 10).unwrap();
+    let spent_on = |folders: usize| {
+        let files: Vec<Listed> = (0..folders)
+            .map(|folder| Listed {
+                folder: u16::try_from(folder).unwrap(),
+                ..listed(0, 1)
+            })
+            .collect();
+        let work = WorkMeter::unlimited();
+        let cabinet = cabinet_of(10, &vec![frames.clone(); folders], &files);
+        files_within(&cabinet, work.clone(), AMPLE).unwrap();
+        work.spent()
+    };
+    let (one, eleven) = (spent_on(1), spent_on(11));
+    assert!(
+        eleven - one >= 10 * price.spent(),
+        "one folder was charged {one}, eleven {eleven}"
+    );
+}
+
+#[test]
+fn a_file_joined_from_the_bytes_of_others_is_charged_for_each_of_them() {
+    const FILES: usize = 1_000;
+    let _alone = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = [quantum_frames(&literals(FILES), 21).unwrap()];
+    let spent_on = |files: &[Listed]| {
+        let work = WorkMeter::unlimited();
+        files_within(&cabinet_of(21, &frames, files), work.clone(), AMPLE).unwrap();
+        work.spent()
+    };
+    let whole = listed(0, FILES);
+    let ones = || (0..FILES).map(|file| listed(file, 1));
+    let of_one_piece = spent_on(&[whole, whole]) - spent_on(&[whole]);
+    let of_many = spent_on(&ones().chain([whole]).collect::<Vec<_>>())
+        - spent_on(&ones().collect::<Vec<_>>());
+    let least = of_one_piece + 10 * u64::try_from(FILES).unwrap();
+    assert!(
+        of_many >= least,
+        "a file of {FILES} pieces was charged {of_many}, of one {of_one_piece}"
     );
 }
 

@@ -88,6 +88,7 @@ pub struct Lzma2Decoder {
     owed: Owed,
     held: Vec<u8>,
     window: Vec<u8>,
+    plain_bytes: u64,
 }
 
 struct Call<'i> {
@@ -118,6 +119,7 @@ impl Lzma2Decoder {
             },
             held: Vec::new(),
             window: Vec::new(),
+            plain_bytes: 0,
         })
     }
 
@@ -126,6 +128,10 @@ impl Lzma2Decoder {
             Ok(decoded) => decoded,
             Err(never) => match never {},
         }
+    }
+
+    pub(crate) const fn plain_bytes(&self) -> u64 {
+        self.plain_bytes
     }
 
     pub fn decode_reading_back<E: EarlierOutput>(
@@ -316,6 +322,7 @@ impl Lzma2Decoder {
             return self.stopped(lzma2_stop(stop));
         }
         let taken = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        self.plain_bytes = self.plain_bytes.saturating_add(u64::from(taken));
         self.expecting = Expecting::Uncompressed {
             left: left.saturating_sub(taken),
         };

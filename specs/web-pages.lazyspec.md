@@ -36,13 +36,19 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - A hash signature listing the hash and size of the page without comments, or of the page without tags, is reported on the page.
 
-## A Page Larger Than limits.normalised-page-size, 40 MiB By Default, Is Not Matched At All
+## A Page Of Any Size limits.file-size Admits Is Matched Through Every View
 
-- With the default settings, a file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold.
+- `debar scan` at its default settings detects what only the page without comments, only the page without tags or only the scripts show in a page as large as `limits.file-size`, and such a page with nothing to detect is `clean`.
+- A page with a script that needs more memory to normalise than `memory.picture-or-script` is matched through every view but that script: with nothing detected it is `incomplete`, naming `memory.picture-or-script`.
+- Raising `limits.file-size` alone does the same for the larger pages it admits.
 
-## A Page Larger Than limits.page-without-tags-size, 8 MiB By Default, Is Not Matched Through Its Page Without Tags
+## The Comparison Report Does Not Match A Page Larger Than 40 MiB
 
-- With the default settings, a file typed as HTML of more than 8 MiB is not matched through its page without tags.
+- In `debar comparison-report`, a file typed as HTML of more than 40 MiB is reported with no detection, whatever signatures its bytes hold, and `normalised-page-size` is named among its limits.
+
+## The Comparison Report Does Not Match A Page Larger Than 8 MiB Through Its Page Without Tags
+
+- In `debar comparison-report`, a file typed as HTML of more than 8 MiB is not matched through its page without tags, and `page-without-tags-size` is named among its limits; one of exactly 8 MiB is matched through it.
 
 ## Text Found To Be A Web Page Is Matched Through Its Views
 
@@ -56,7 +62,7 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 
 - After the page without tags, the page's normalised scripts are matched by signatures for web pages and signatures for any kind of file, then by signatures for text and signatures for any kind of file.
 - Signatures for text do not see the page without comments or the page without tags.
-- A page of more than 8 MiB still has its scripts matched.
+- In `debar comparison-report`, a page of more than 8 MiB still has its scripts matched.
 
 ## A Page's Scripts Are Written As The Supported Format Normalises Them
 
@@ -72,11 +78,29 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Decoded text beyond the limit is left out of the page's scripts.
 - A limit of 0 takes in all of it.
 
+## Making A Web Page's Views Never Costs More Than Twice What It Is Charged
+
+- Every byte of a page read to make its views, every byte of a script read, decoded or unpacked, every step over a script's tokens, names and functions, every byte of a view written and every step of a search through a page's style counts against the scan work limit, each time it is done.
+- Pages built to need the most work for their size take at most twice the instructions the work they are charged stands for, beyond a small clean file.
+- An ordinary page is charged at most twice the instructions its scan takes.
+- Four hundred packed functions, each called at the end of 2 MiB of ordinary code, at most double what the page is charged without them.
+
+## Scripts That Take Longer Than The Scan Work Limit Hide Nothing Else
+
+- Where a page's scripts take long to unpack, the page without comments, the page without tags and its `data:` files are matched before the unpacking goes on.
+- What matching the scripts needs is kept back from the `data:` files: where they take all the rest of `limits.scan-work`, the files not yet scanned are left out, `scan-work` is named, and the scripts are matched as far as they were unpacked.
+- The `data:` files take nothing of `limits.objects` or `limits.scan-size` from the scripts' own views, which are admitted as they would have been before them.
+- Unpacking then takes what is left of `limits.scan-work`, but for three things: reading the page once more, the most that writing the scripts' own text can take, however unpacking changes it, and matching that text at up to twice the cost a byte that the page without comments took.
+- Where that is not enough, the script unpacking stopped in and every script after it are written as they stand, the page's scripts are matched whole, `scan-work` is named and, with nothing detected, the page is `incomplete`.
+- This holds wherever the scripts stand in the page, whether they are few or many.
+- Where matching the scripts takes longer than was set aside for it, what was detected before is kept and `scan-work` is named.
+- A script cut by `limits.decoded-script-size` is named whether the scripts are unpacked at once or later.
+
 ## A Data URI In A Web Page Is Matched As An Object Of Its Own
 
 - A `data:` URI starting a tag's argument value is written as a mail message: `From html-normalise`, `Content-type: ` and the URI's media type lowercased, `Content-transfer-encoding: base64` when that media type holds `;base64`, an empty line, then the URI's data.
 - In that data, a `%` and two hex digits are written as the byte they name, and character references are left out.
-- Each message is matched as an object of its own after the page's scripts, so its base64 data is decoded and matched as the message's part.
+- Each message is matched as an object of its own after the page's scripts, or before them where the scripts take long to unpack, so its base64 data is decoded and matched as the message's part.
 - Without every match, a detection in one of the page's views leaves its `data:` URIs unmatched.
 
 ## An Image In A Web Page's Style Is Matched As An Object Of Its Own
@@ -88,4 +112,5 @@ What signatures see of a file typed as HTML, as a user of the supported signatur
 - Where the page's style holds a `data:` after data that is not decoded, the page is not wholly scanned, naming `web-page-style-after-undecodable-data`.
 - An image the scan's limits do not admit is not matched, and the limit is named.
 - Where a `</style>` is acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in, the page's normalising stops there, no image in its style is matched, and the page is not wholly scanned, naming `web-page-cut-short-at-a-style-end`.
+- In a page only Debar finds, the normalising goes on past such a `</style>`, and the images in its style and the rest of the page are matched.
 - A page whose style images are all matched is not reported not wholly scanned.

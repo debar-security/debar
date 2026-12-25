@@ -53,13 +53,13 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - An LZX folder is decoded holding its whole window, at most 2 MiB, whatever `memory.decoder` is; that window is held outside `memory.decoder` only while the folder decodes.
 - How far a match refers back is measured in the window, from the byte it writes to the byte it copies, so an offset larger than the window that copies a recent byte refers back only that far.
 
-## A CAB File's LZX Folders Are Kept Together Within limits.solid-blocks-kept
+## A CAB File's LZX Folders Are Kept Together Within limits.decoded-solid-archive-size
 
 - An LZX folder is decoded as far as each of its files needs when the walk reaches that file, so a file is scanned before anything after it in its folder is decoded.
 - What a folder decoded is kept, and its files are read from it, so each byte is decoded once while the folder's history is held between its files.
 - An LZX folder whose history does not fit `memory.decoder` between its files is decoded again from its start, as far as it had reached, when its next file needs more.
-- A folder is kept only as far as its decoded bytes, with those of the folders the scan keeps at that moment at every depth, fit within `limits.solid-blocks-kept`.
-- Its files kept whole are scanned; a file past what was kept is not, `solid-blocks-kept` is named among the limits reached, and the scan is not wholly scanned.
+- A folder is kept only as far as its decoded bytes, with those of the folders the scan keeps at that moment at every depth, fit within `limits.decoded-solid-archive-size`.
+- Its files kept whole are scanned; a file past what was kept is not, `decoded-solid-archive-size` is named among the limits reached, and the scan is not wholly scanned.
 - A file of an enclosing folder listed after a nested cabinet whose folder was refused still holds its own bytes.
 - A later file of an LZX folder cut short for another reason names that reason, such as `damaged-structure` for a file reaching past the largest file end, whatever else stops the folder.
 
@@ -91,7 +91,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 - A Quantum folder is decoded at every window size from 2^10 to 2^21 bytes, over any number of data blocks.
 - It is decoded holding its whole window, whatever `memory.decoder` is; that window counts against `memory.decoder` only while the walk is between the folder's files, and a folder whose window does not fit there is decoded again from its start, as far as it had reached, when its next file needs more.
-- What a Quantum folder decoded is kept within `limits.solid-blocks-kept`, with what LZX folders keep: a file past what was kept is not scanned, and names `solid-blocks-kept`.
+- What a Quantum folder decoded is kept within `limits.decoded-solid-archive-size`, with what LZX folders keep: a file past what was kept is not scanned, and names `decoded-solid-archive-size`.
 
 ## A CAB File Of A Quantum Folder That Fails To Decode Keeps The Whole Windows Before The Failure
 
@@ -108,3 +108,19 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 - Its entry is tested against container signatures.
 - It is not scanned, and names `damaged-structure`.
 - A compression none of stored, MSZIP, Quantum or LZX, an LZX window outside 2^15 to 2^21 bytes and a Quantum window outside 2^10 to 2^21 bytes cannot be decoded.
+
+## What Follows A CAB Is Scanned As Extra Content
+
+- A cabinet ends where the furthest of these does: the length its header declares, its tables, and the data blocks of each of its folders, whether or not a file lies in it. What follows that end, from its first byte that is not zero, is an object one level below the cabinet, scanned after the cabinet's files as extra content (`extra-content`), so a cabinet appended to another is read. An ISO 9660 or UDF image or an HFS+ volume there begins at its own start, the zeros before its first mark included.
+- A cabinet that ends the object, or that zeros alone follow, has none.
+- The comparison report neither scans nor names it.
+
+## A CAB Holding Data No File Was Read From Is Incomplete, Naming It
+
+- A cabinet with nothing detected is `incomplete`, never `clean`, when it holds data that was read into no file handed on for scanning and nothing else names it.
+- A folder that holds more than its listed files cover, or that decodes to more than its data blocks declare, names `content-found-and-not-handed-on` with the cause `not-accounted-for`.
+- A folder no file lies in, compressed data left in a folder's blocks after what its files decoded from, and bytes in none of the cabinet's tables or folders name `bytes-in-use` with the same cause.
+- Bytes in an MSZIP folder before a block's mark name `damaged-structure`.
+- So does a cabinet that states one thing twice and not alike: where its table of files is, its own length and the end of its tables and folders, or the two lengths of a stored block, one that decodes to nothing among them. So does one shorter than its own length or its folders' blocks state.
+- A cabinet whose files cover its folders whole names nothing, whatever compresses them, and neither do its reserved fields.
+- Nothing here is named in the comparison report.

@@ -760,8 +760,8 @@ fn repeated_type_mark_databases() -> Vec<(&'static str, String)> {
 }
 
 const INTERLEAVED_TYPE_MARKS: &[u8] = &[
-    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x60, 0xea, 0x7a, 0x7a,
-    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
+    0x50, 0x4b, 0x03, 0x04, 0x4d, 0x53, 0x43, 0x46, 0x00, 0x00, 0x00, 0x00, 0x7a, 0x60, 0xea, 0x7a,
+    0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x7a, 0x00, 0x02,
 ];
 const INTERLEAVED_TYPE_MARK_TYPES: &str = "\
 0:0:4d41474943:File magic keeping the default types out:CL_TYPE_ANY:CL_TYPE_BINARY_DATA
@@ -1186,11 +1186,11 @@ const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
     ("memory.second-pass-programs", "0"),
     ("limits.regular-expression-stack", "1"),
     ("memory.decoder", "0B"),
-    ("memory.regenerated-reading", "0B"),
-    ("memory.signature-trust", "0B"),
+    ("memory.container-reading", "0B"),
+    ("memory.certificate-trust", "0B"),
     ("memory.program-state", "0B"),
-    ("memory.picture", "0B"),
-    ("limits.extra-size", "0B"),
+    ("memory.picture-or-script", "0B"),
+    ("memory.extra-content", "0B"),
     ("limits.program-buffers", "0B"),
 ];
 
@@ -1200,8 +1200,8 @@ const SETTINGS_RAISED: [(&str, &str); 7] = [
     ("memory.whole-object-bytes", "64MiB"),
     ("memory.waiting-candidates", "1000000"),
     ("memory.decoder", "256MiB"),
-    ("memory.regenerated-reading", "128MiB"),
-    ("limits.extra-size", "64MiB"),
+    ("memory.container-reading", "128MiB"),
+    ("memory.extra-content", "64MiB"),
 ];
 
 struct MeasuredFile {
@@ -1320,7 +1320,7 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     for unbounded in [
         "memory.produced-bytes",
         "memory.waiting-candidates",
-        "memory.picture",
+        "memory.picture-or-script",
         "memory.matching-state",
     ] {
         let effective = debar::EffectiveSettings::from_given(&debar::GivenSettings {

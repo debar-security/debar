@@ -247,7 +247,6 @@ mod tests {
             compile_memory: 0,
             compile_time: std::time::Duration::ZERO,
             download_size: 0,
-            disk_space: 0,
             download_time: std::time::Duration::ZERO,
             image_size: 0,
             keep_previous: 0,
@@ -255,8 +254,7 @@ mod tests {
             keep_replaced_images_for: None,
             confinement_required: false,
             skip_unsupported_signatures: false,
-            program_proof_values: 1,
-            program_proof_steps: 1,
+            expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
         }
     }

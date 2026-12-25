@@ -298,19 +298,28 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveGzip
         | EngineFeature::ArchiveBzip2
         | EngineFeature::ArchiveSzdd
+        | EngineFeature::ArchiveSis
         | EngineFeature::ArchiveCab
         | EngineFeature::ArchiveOle2
         | EngineFeature::ArchiveTar
+        | EngineFeature::ArchiveAutoIt
         | EngineFeature::ArchiveCpio
         | EngineFeature::ArchiveSevenZip
         | EngineFeature::ArchiveXz
+        | EngineFeature::ArchiveLha
+        | EngineFeature::ArchiveEgg
+        | EngineFeature::ArchiveAlz
+        | EngineFeature::ArchiveArj
+        | EngineFeature::ArchiveDmg
         | EngineFeature::DocumentHtml
         | EngineFeature::DocumentRtf
         | EngineFeature::DocumentPdf
         | EngineFeature::DocumentScript
         | EngineFeature::DocumentJavaScriptNormalisation
         | EngineFeature::DocumentSwf
+        | EngineFeature::DocumentHwp
         | EngineFeature::MailMbox
+        | EngineFeature::MailTnef
         | EngineFeature::OtherJpeg
         | EngineFeature::OtherPdfNameObjects
         | EngineFeature::OtherLzw
@@ -338,27 +347,17 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ExecutableImportHashes
         | EngineFeature::ArchiveChm
         | EngineFeature::ArchiveBinhex
-        | EngineFeature::ArchiveSis
         | EngineFeature::ArchiveNsis
-        | EngineFeature::ArchiveArj
-        | EngineFeature::ArchiveAutoIt
         | EngineFeature::ArchiveInstallShield
         | EngineFeature::ArchiveIso9660
-        | EngineFeature::ArchiveDmg
         | EngineFeature::ArchiveXar
         | EngineFeature::ArchiveHfsPlus
         | EngineFeature::ArchiveEncrypted
         | EngineFeature::ArchiveMbr
         | EngineFeature::ArchiveGpt
         | EngineFeature::ArchiveApm
-        | EngineFeature::ArchiveEgg
         | EngineFeature::ArchiveUdf
-        | EngineFeature::ArchiveLha
-        | EngineFeature::ArchiveAlz
         | EngineFeature::DocumentMsXml
-        | EngineFeature::DocumentHwp
-        | EngineFeature::DocumentOneNote
-        | EngineFeature::MailTnef
         | EngineFeature::OtherUuencoded
         | EngineFeature::OtherScriptEncoder
         | EngineFeature::OtherRiff
@@ -368,6 +367,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::OtherPartitionIntersection => ThingSwitched::DebarLacks,
         EngineFeature::ElfParsing
         | EngineFeature::DocumentOoxml
+        | EngineFeature::DocumentOneNote
         | EngineFeature::OtherPrefiltering
         | EngineFeature::ProgramCompilerX86
         | EngineFeature::ProgramCompilerPpc

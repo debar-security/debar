@@ -49,6 +49,12 @@ impl Boundaries {
         self.stated.iter().any(Vec::is_empty)
     }
 
+    pub fn none_can_delimit_parts(&self) -> bool {
+        self.stated
+            .iter()
+            .all(|boundary| boundary.iter().all(|byte| *byte == b'-'))
+    }
+
     pub const fn any_did_not_fit(&self) -> bool {
         self.any_did_not_fit
     }

@@ -1,26 +1,41 @@
 mod archive_header;
+mod bytes_in_use;
 mod coder_bytes;
 mod entries;
 mod folder;
 mod folder_bytes;
 mod folder_on_demand;
+mod folders_of_nothing;
 mod four_streams;
 mod header_reader;
+mod listed;
+mod methods;
 mod opening;
+mod packed_read;
 mod ppmd_stream;
 mod walk;
 
 use debar_image::ObjectKind;
 
-use crate::accounts::AccountsForItself;
+use debar_platform::input::InputError;
+
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
-use crate::module::{FormatModule, ModuleError, PartSource, Stage};
+use crate::formats::Format;
+use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::seven_zip::entries::Entries;
 
 pub struct SevenZipArchives;
 
 pub static SEVEN_ZIP_ARCHIVES: SevenZipArchives = SevenZipArchives;
+
+pub const FORMAT: Format = Format {
+    name: "seven_zip",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::SevenZipSelfExtracting],
+    opened_by: &[&SEVEN_ZIP_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::SevenZip];
 
@@ -34,7 +49,7 @@ impl FormatModule for SevenZipArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet { listed_as: "7z" }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -43,6 +58,17 @@ impl FormatModule for SevenZipArchives {
         _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         Ok(Box::new(Entries::new(object)))
+    }
+}
+
+impl StatesBytesInUse for SevenZipArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        _accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, each)
     }
 }
 

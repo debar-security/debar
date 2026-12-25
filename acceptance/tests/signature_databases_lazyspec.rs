@@ -1664,18 +1664,12 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         .output()
         .unwrap();
     let listing = String::from_utf8(settings.stdout).unwrap();
-    for (setting, default) in [
-        ("update.program-proof-values", "65536"),
-        ("update.program-proof-steps", "256"),
-        ("update.program-proof-database-steps", "67108864"),
-    ] {
-        assert!(
-            listing
-                .lines()
-                .any(|line| line.starts_with(&format!("{setting} = {default} #"))),
-            "{REQUIREMENT}: {setting} defaults to {default}: {listing}"
-        );
-    }
+    assert!(
+        listing
+            .lines()
+            .any(|line| line.starts_with("update.program-proof-database-steps = 67108864 #")),
+        "{REQUIREMENT}: the default: {listing}"
+    );
     let directory = scratch_directory("proof-past-its-bound").unwrap();
     for (case, blocks, options, inert) in [
         ("within", 8, &[][..], true),
@@ -1683,7 +1677,7 @@ fn a_signature_program_whose_proof_of_inertness_would_pass_its_bound_is_not_prov
         (
             "past a lowered bound",
             8,
-            &["--program-proof-values", "4"][..],
+            &["--program-proof-database-steps", "4096"][..],
             false,
         ),
     ] {
@@ -1820,6 +1814,111 @@ fn a_database_whose_digital_signature_does_not_verify_is_refused() {
             "{REQUIREMENT}: {case}: {message}"
         );
     }
+}
+
+const EXPIRED: &str = "4102444800";
+const NOT_VALID_YET: &str = "1750000000";
+const WHILE_VALID: &str = "1800000000";
+const CERTIFICATE_DATES: &str =
+    "valid from 2025-07-24T16:12:00Z until 2099-01-24T18:45:23Z, while this machine's clock says ";
+
+fn compiled_at(moment: &str, databases: &std::path::Path, expired: &str) -> (bool, String) {
+    let output =
+        std::process::Command::new(&release_binaries().unwrap().compile_at_a_stated_moment)
+            .arg(moment)
+            .arg(databases)
+            .arg(expired)
+            .output()
+            .unwrap();
+    let said = if output.status.success() {
+        output.stdout
+    } else {
+        output.stderr
+    };
+    (output.status.success(), String::from_utf8(said).unwrap())
+}
+
+#[test]
+fn a_database_signed_with_an_expired_certificate_fails_the_compile_unless_the_option_is_given() {
+    const REQUIREMENT: &str = "A Database Signed With An Expired Certificate Fails The Compile Unless --allow-expired-database-certificates Is Given";
+    let pinned = pinned_databases().unwrap();
+    let directory = scratch_directory("expired-certificate").unwrap();
+    let folder = |case: &str, files: &[&str]| {
+        let databases = directory.join(case);
+        std::fs::create_dir(&databases).unwrap();
+        for file in files {
+            std::fs::copy(pinned.join(file), databases.join(file)).unwrap();
+        }
+        databases
+    };
+    let with_certificate = folder("signed", &["bytecode.cvd", "bytecode-339.cvd.sign"]);
+    let header_only = folder("header-only", &["bytecode.cvd"]);
+    let changed = folder("changed", &["bytecode-339.cvd.sign"]);
+    let mut contents = std::fs::read(pinned.join("bytecode.cvd")).unwrap();
+    *contents.last_mut().unwrap() ^= 1;
+    write_file(&changed.join("bytecode.cvd"), &contents).unwrap();
+    let (compiled, account) = compiled_at(WHILE_VALID, &with_certificate, "refuse");
+    assert!(compiled, "{REQUIREMENT}: {account}");
+    let valid: serde_json::Value = serde_json::from_str(&account).unwrap();
+    assert_eq!(
+        valid["allowed_with_an_expired_certificate"],
+        serde_json::json!([]),
+        "{REQUIREMENT}"
+    );
+
+    for (moment, because, clock) in [
+        (EXPIRED, "has expired", "2100-01-01T00:00:00Z"),
+        (NOT_VALID_YET, "is not valid yet", "2025-06-15T15:06:40Z"),
+    ] {
+        let (compiled, message) = compiled_at(moment, &with_certificate, "refuse");
+        assert!(!compiled, "{REQUIREMENT}: {message}");
+        for named in [
+            "bytecode.cvd",
+            because,
+            CERTIFICATE_DATES,
+            clock,
+            "--allow-expired-database-certificates",
+            "update.allow-expired-database-certificates",
+        ] {
+            assert!(message.contains(named), "{REQUIREMENT}: {message}");
+        }
+
+        let (compiled, account) = compiled_at(moment, &with_certificate, "allow");
+        assert!(compiled, "{REQUIREMENT}: {account}");
+        let account: serde_json::Value = serde_json::from_str(&account).unwrap();
+        let allowed = account["allowed_with_an_expired_certificate"]
+            .as_array()
+            .unwrap();
+        assert_eq!(allowed.len(), 1, "{REQUIREMENT}: {allowed:?}");
+        assert_eq!(allowed[0]["file"], "bytecode.cvd", "{REQUIREMENT}");
+        let why = allowed[0]["why"].as_str().unwrap();
+        assert!(
+            why.contains(because) && why.contains(&format!("{CERTIFICATE_DATES}{clock}")),
+            "{REQUIREMENT}: {why}"
+        );
+        assert_eq!(
+            account["image"], valid["image"],
+            "{REQUIREMENT}: the image differs from the one compiled while the certificates were valid"
+        );
+
+        let (compiled, message) = compiled_at(moment, &changed, "allow");
+        assert!(!compiled, "{REQUIREMENT}: {message}");
+
+        let (compiled, message) = compiled_at(moment, &header_only, "refuse");
+        assert!(compiled, "{REQUIREMENT}: {message}");
+    }
+
+    let output = std::process::Command::new(&release_binaries().unwrap().compiler)
+        .arg("--allow-expired-database-certificates")
+        .arg("--databases")
+        .arg(&with_certificate)
+        .arg("--image")
+        .arg(directory.join("by-the-compiler.image"))
+        .arg("--account")
+        .arg(directory.join("by-the-compiler.json"))
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{REQUIREMENT}: {output:?}");
 }
 
 #[test]

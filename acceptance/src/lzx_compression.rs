@@ -1,3 +1,5 @@
+use std::sync::LazyLock;
+
 use crate::prefix_code_lengths::{canonical_codes, code_lengths, sparse_code_lengths};
 use crate::repeated_strings::Matcher;
 
@@ -107,17 +109,150 @@ pub fn lzx_copying_from_a_loaded_offset(
     Some(encoder.out.bytes)
 }
 
+#[derive(Debug, Clone)]
+pub enum LzxToken {
+    Literal(u8),
+    Match { length: usize, offset: usize },
+    MatchAtAnOffsetUsedBefore { length: usize, which: usize },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzxCodes {
+    ByHowOftenTheyAreUsed,
+    AsLongAsTheyCanBe,
+    AsLongAsTheyCanBeForLengthsToo,
+}
+
+#[derive(Debug, Clone)]
+pub enum LzxBlock {
+    Copied(Vec<u8>),
+    Coded {
+        tokens: Vec<LzxToken>,
+        length: usize,
+        aligned: bool,
+        codes: LzxCodes,
+    },
+}
+
+#[must_use]
+pub fn lzx_of_blocks(window_bits: u32, blocks: &[LzxBlock]) -> Option<Vec<u8>> {
+    lzx_of_frames(window_bits, None, &[blocks]).map(|frames| frames.concat())
+}
+
+#[must_use]
+pub fn lzx_of_frames(
+    window_bits: u32,
+    translation_size: Option<u32>,
+    frames: &[&[LzxBlock]],
+) -> Option<Vec<Vec<u8>>> {
+    let mut encoder = Encoder::new(LzxSettings {
+        window_bits,
+        blocks: LzxBlocks::Verbatim,
+        translation_size,
+    });
+    encoder.translation_header();
+    frames
+        .iter()
+        .map(|blocks| {
+            for block in *blocks {
+                encoder.given_block(block)?;
+            }
+            encoder.out.align();
+            Some(std::mem::take(&mut encoder.out.bytes))
+        })
+        .collect()
+}
+
+fn as_given(token: &LzxToken) -> Coded {
+    match token {
+        LzxToken::Literal(byte) => Coded::Literal(*byte),
+        LzxToken::Match { length, offset } => Coded::Match {
+            length: *length,
+            offset: *offset,
+            slot: slot_of(offset.wrapping_add(2)),
+        },
+        LzxToken::MatchAtAnOffsetUsedBefore { length, which } => Coded::Match {
+            length: *length,
+            offset: 0,
+            slot: (*which).min(REPEATED_OFFSETS - 1),
+        },
+    }
+}
+
+fn as_long_as_they_can_be(lengths: &[u32]) -> Vec<u32> {
+    let used = u64::try_from(lengths.iter().filter(|length| **length > 0).count()).unwrap_or(0);
+    let room = 1u64.wrapping_shl(MAIN_LONGEST).saturating_sub(used);
+    let mut fills_the_room = (1..=MAIN_LONGEST)
+        .filter(|length| room.wrapping_shr(MAIN_LONGEST.wrapping_sub(*length)) & 1 == 1);
+    lengths
+        .iter()
+        .map(|length| {
+            if *length > 0 {
+                MAIN_LONGEST
+            } else {
+                fills_the_room.next().unwrap_or(0)
+            }
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LzxPiece {
+    Main(u16),
+    Length(u16),
+    Bits { value: u64, count: u32 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LzxCodeLengths {
+    pub main: Vec<u32>,
+    pub length: Vec<u32>,
+}
+
+#[must_use]
+pub fn lzx_frames_of_pieces(
+    settings: LzxSettings,
+    lengths: &LzxCodeLengths,
+    frames: &[Vec<LzxPiece>],
+) -> Option<Vec<Vec<u8>>> {
+    let mut encoder = Encoder::new(settings);
+    encoder.translation_header();
+    let aligned = settings.blocks == LzxBlocks::Aligned;
+    let kind = if aligned {
+        ALIGNED_BLOCK
+    } else {
+        VERBATIM_BLOCK
+    };
+    encoder.header(kind, frames.len().checked_mul(FRAME_BYTES)?);
+    if aligned {
+        for _ in 0..ALIGNED_SYMBOLS {
+            encoder
+                .out
+                .bits(u64::from(ALIGNED_LENGTH), ALIGNED_LENGTH_BITS);
+        }
+    }
+    encoder.trees(&lengths.main, &lengths.length)?;
+    let main_codes = canonical_codes(&lengths.main, MAIN_LONGEST);
+    let length_codes = canonical_codes(&lengths.length, MAIN_LONGEST);
+    let mut written = Vec::new();
+    for frame in frames {
+        for piece in frame {
+            match *piece {
+                LzxPiece::Main(symbol) => encoder.code(&main_codes, usize::from(symbol))?,
+                LzxPiece::Length(symbol) => encoder.code(&length_codes, usize::from(symbol))?,
+                LzxPiece::Bits { value, count } => encoder.out.bits(value, count),
+            }
+        }
+        encoder.out.align();
+        written.push(std::mem::take(&mut encoder.out.bytes));
+    }
+    Some(written)
+}
+
 #[must_use]
 pub fn lzx_coded(contents: &[u8], settings: LzxSettings) -> Option<LzxCoded> {
     let mut encoder = Encoder::new(settings);
-    match settings.translation_size {
-        Some(size) => {
-            encoder.out.bits(1, 1);
-            encoder.out.bits(u64::from(size >> 16), 16);
-            encoder.out.bits(u64::from(size & 0xffff), 16);
-        }
-        None => encoder.out.bits(0, 1),
-    }
+    encoder.translation_header();
     let mut frames = Vec::new();
     for (index, frame) in contents.chunks(FRAME_BYTES).enumerate() {
         let start = index.wrapping_mul(FRAME_BYTES);
@@ -169,10 +304,18 @@ fn extra_bits(slot: usize) -> u32 {
         .min(LARGEST_EXTRA_BITS)
 }
 
+static POSITION_BASES: LazyLock<Vec<usize>> = LazyLock::new(|| {
+    (0..=LARGEST_SLOT)
+        .scan(0usize, |next, slot| {
+            let base = *next;
+            *next = base.wrapping_add(1usize.wrapping_shl(extra_bits(slot)));
+            Some(base)
+        })
+        .collect()
+});
+
 fn position_base(slot: usize) -> usize {
-    (0..slot).fold(0usize, |base, earlier| {
-        base.wrapping_add(1usize.wrapping_shl(extra_bits(earlier)))
-    })
+    POSITION_BASES.get(slot).copied().unwrap_or(0)
 }
 
 #[derive(Default)]
@@ -230,6 +373,7 @@ struct Encoder {
     repeated: [usize; REPEATED_OFFSETS],
     used: LzxCodingUsed,
     settings: LzxSettings,
+    codes: LzxCodes,
 }
 
 impl Encoder {
@@ -241,6 +385,52 @@ impl Encoder {
             repeated: [1; REPEATED_OFFSETS],
             used: LzxCodingUsed::default(),
             settings,
+            codes: LzxCodes::ByHowOftenTheyAreUsed,
+        }
+    }
+
+    fn translation_header(&mut self) {
+        match self.settings.translation_size {
+            Some(size) => {
+                self.out.bits(1, 1);
+                self.out.bits(u64::from(size >> 16), 16);
+                self.out.bits(u64::from(size & 0xffff), 16);
+            }
+            None => self.out.bits(0, 1),
+        }
+    }
+
+    fn trees(&mut self, main: &[u32], length: &[u32]) -> Option<()> {
+        let previous_main = std::mem::take(&mut self.previous_main);
+        self.tree_lengths(previous_main.get(..LITERALS)?, main.get(..LITERALS)?)?;
+        self.tree_lengths(previous_main.get(LITERALS..)?, main.get(LITERALS..)?)?;
+        let previous_length = std::mem::take(&mut self.previous_length);
+        self.tree_lengths(&previous_length, length)
+    }
+
+    fn given_block(&mut self, block: &LzxBlock) -> Option<()> {
+        match block {
+            LzxBlock::Copied(raw) => {
+                self.header(UNCOMPRESSED_BLOCK, raw.len());
+                self.uncompressed(raw, [REPEATED_OFFSETS_AT_START; REPEATED_OFFSETS]);
+                Some(())
+            }
+            LzxBlock::Coded {
+                tokens,
+                length,
+                aligned,
+                codes,
+            } => {
+                let kind = if *aligned {
+                    ALIGNED_BLOCK
+                } else {
+                    VERBATIM_BLOCK
+                };
+                self.header(kind, *length);
+                self.codes = *codes;
+                let tokens: Vec<Coded> = tokens.iter().map(as_given).collect();
+                self.tokens_block(&tokens, *aligned)
+            }
         }
     }
 
@@ -306,7 +496,19 @@ impl Encoder {
         }
         let main_lengths =
             sparse_code_lengths(&main, self.previous_main.len(), MAIN_LONGEST, false);
+        let main_lengths = match self.codes {
+            LzxCodes::ByHowOftenTheyAreUsed => main_lengths,
+            LzxCodes::AsLongAsTheyCanBe | LzxCodes::AsLongAsTheyCanBeForLengthsToo => {
+                as_long_as_they_can_be(&main_lengths)
+            }
+        };
         let length_lengths = sparse_code_lengths(&lengths, LENGTH_SYMBOLS, MAIN_LONGEST, true);
+        let length_lengths =
+            if self.codes == LzxCodes::AsLongAsTheyCanBeForLengthsToo && !lengths.is_empty() {
+                as_long_as_they_can_be(&length_lengths)
+            } else {
+                length_lengths
+            };
         let aligned_codes = if aligned {
             let aligned_lengths = code_lengths(&aligned_values, ALIGNED_SYMBOLS, ALIGNED_LONGEST);
             if aligned_lengths
@@ -322,17 +524,7 @@ impl Encoder {
         } else {
             None
         };
-        let previous_main = std::mem::take(&mut self.previous_main);
-        self.tree_lengths(
-            previous_main.get(..LITERALS)?,
-            main_lengths.get(..LITERALS)?,
-        )?;
-        self.tree_lengths(
-            previous_main.get(LITERALS..)?,
-            main_lengths.get(LITERALS..)?,
-        )?;
-        let previous_length = std::mem::take(&mut self.previous_length);
-        self.tree_lengths(&previous_length, &length_lengths)?;
+        self.trees(&main_lengths, &length_lengths)?;
         let main_codes = canonical_codes(&main_lengths, MAIN_LONGEST);
         let length_codes = canonical_codes(&length_lengths, MAIN_LONGEST);
         self.write_tokens(tokens, &main_codes, &length_codes, aligned_codes.as_deref())?;
@@ -551,9 +743,14 @@ fn new_offset_bits(offset: usize, slot: usize) -> Option<(usize, u64, u32)> {
 }
 
 fn slot_of(formatted: usize) -> usize {
-    (FIRST_NEW_OFFSET_SLOT..LARGEST_SLOT)
-        .find(|slot| position_base(slot.wrapping_add(1)) > formatted)
-        .unwrap_or(FIRST_NEW_OFFSET_SLOT)
+    let slot = POSITION_BASES
+        .partition_point(|base| *base <= formatted)
+        .saturating_sub(1);
+    if (FIRST_NEW_OFFSET_SLOT..LARGEST_SLOT).contains(&slot) {
+        slot
+    } else {
+        FIRST_NEW_OFFSET_SLOT
+    }
 }
 
 fn match_symbols(length: usize, slot: usize) -> (u16, Option<u16>) {

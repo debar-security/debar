@@ -59,6 +59,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::{Value, json};
 
+use acceptance::onenote_file::{section_on_disk, section_saved_online};
 use acceptance::rtf_document::{embedding, hex, ole1_object, package};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -67,11 +68,17 @@ use acceptance::{
 };
 
 const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 28] = [
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 36] = [
+    "archive-alz",
+    "archive-arj",
+    "archive-autoit",
     "archive-bzip2",
     "archive-cab",
     "archive-cpio",
+    "archive-dmg",
+    "archive-egg",
     "archive-gzip",
+    "archive-lha",
     "archive-ole2",
     "archive-rar",
     "archive-seven-zip",
@@ -81,6 +88,7 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 28] = [
     "archive-zip",
     "document-html",
     "document-html-skip-raw",
+    "document-hwp",
     "document-javascript-normalisation",
     "document-pdf",
     "document-script",
@@ -88,6 +96,7 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 28] = [
     "executable-icons",
     "executable-section-hashes",
     "mail-mbox",
+    "mail-tnef",
     "other-lzw",
     "other-pdf-name-objects",
     "phishing-engine",
@@ -220,6 +229,19 @@ fn universal_binary_of(slice: &[u8]) -> Vec<u8> {
     file.resize(SLICE_AT, 0);
     file.extend_from_slice(slice);
     file
+}
+
+fn onenote_sections() -> Vec<Switched> {
+    let text = text();
+    vec![Switched {
+        switch: "archive-sis",
+        line: "ARCHIVE:0x3ffffbff",
+        left: json!("onenote-document"),
+        files: vec![
+            ("on a disk", section_on_disk(&[&text]).bytes),
+            ("in a package", section_saved_online(&[&text])),
+        ],
+    }]
 }
 
 fn documents() -> Vec<Switched> {
@@ -364,6 +386,7 @@ fn every_switch_a_compile_names_changes_what_a_scan_finds() {
     let rows = [
         packed_executables(),
         documents(),
+        onenote_sections(),
         pictures_left_without_fingerprint(),
     ];
     for (at, switched) in rows.into_iter().flatten().enumerate() {

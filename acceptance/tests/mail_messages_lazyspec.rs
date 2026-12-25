@@ -12,6 +12,7 @@ use std::process::Command;
 
 use acceptance::root_trusted_executable::RootTrustedExecutable;
 use acceptance::signed_executable::unsigned_executable;
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
     release_binaries, scratch_directory, write_file,
@@ -20,6 +21,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:5375626a6563743a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
@@ -571,7 +573,7 @@ fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_co
         .args([
             "scan",
             "--output.format=json-lines",
-            "--limits.extra-files=0",
+            "--limits.extra-content-objects=0",
         ])
         .arg("--image")
         .arg(&compiled.image)
@@ -580,7 +582,7 @@ fn a_message_the_databases_do_not_type_as_mail_has_its_parts_scanned_as_extra_co
         .unwrap();
     let said = String::from_utf8(output.stdout).unwrap();
     assert!(
-        said.contains("\"incomplete\"") && said.contains("extra-files"),
+        said.contains("\"incomplete\"") && said.contains("extra-content-objects"),
         "{REQUIREMENT}: {said}"
     );
 }
@@ -725,6 +727,42 @@ fn outside_mail_only_encoded_content_and_parts_that_are_found_are_opened() {
             "{REQUIREMENT}: {holding}"
         );
     }
+
+    let sections = "X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n";
+    let a_part = "--abcd\nContent-Type: a/b\n\nwords\n";
+    let another_case = "--ABCD\n\nwords\n";
+    let a_body = format!("X-Odd: 1\n{PART_IN_BASE64}");
+    let undeclared = "--efgh\nContent-Type: a/b\n\nwords\n";
+    for (holding, contents, named) in [
+        ("only the doubt", format!("{sections}{another_case}"), false),
+        (
+            "a part before the doubt",
+            format!("{sections}{a_part}{another_case}"),
+            true,
+        ),
+        (
+            "a part behind the doubt",
+            format!("{sections}{another_case}{a_part}"),
+            true,
+        ),
+        (
+            "an encoded body before the doubt",
+            format!("{a_body}\n{undeclared}"),
+            true,
+        ),
+        (
+            "a text before the doubt",
+            format!("X-Odd: 1\nContent-Transfer-Encoding: base64\n\nsome words\n{undeclared}"),
+            false,
+        ),
+    ] {
+        let found = objects(&directory, &compiled.image, contents.as_bytes());
+        assert_eq!(
+            limits(&found[0]).contains(&"damaged-structure".to_owned()),
+            named,
+            "{REQUIREMENT}: {holding}: {found:?}"
+        );
+    }
 }
 
 fn repeated(record: impl Fn(u32) -> String) -> String {
@@ -763,7 +801,7 @@ fn a_message_inside_the_part_of_another_not_typed_as_mail_is_opened_too() {
 }
 
 #[test]
-fn a_header_search_that_added_scan_time_ends_leaves_the_file_incomplete_naming_it() {
+fn a_header_search_that_extra_content_work_ends_leaves_the_file_incomplete_naming_it() {
     let (directory, compiled) = databases("mail-search-out-of-time");
     let input = directory.join("input");
     for (contents, limits) in [
@@ -771,13 +809,13 @@ fn a_header_search_that_added_scan_time_ends_leaves_the_file_incomplete_naming_i
         ("words of a text\nand no field\n".to_owned(), 0),
     ] {
         write_file(&input, contents.as_bytes()).unwrap();
-        let settings = ["--limits.added-scan-time=0ms"];
+        let settings = ["--limits.extra-content-work=0s"];
         let result = native_scan(&compiled.image, &settings, &input).unwrap();
         let named: Vec<&Value> = result["findings"]
             .as_array()
             .unwrap()
             .iter()
-            .filter(|finding| finding["limit"] == "added-scan-time")
+            .filter(|finding| finding["limit"] == "extra-content-work")
             .collect();
         assert_eq!(named.len(), limits, "{result}");
         assert_eq!(result["verdict"] == "incomplete", limits == 1, "{result}");
@@ -800,13 +838,18 @@ fn an_executable_its_signature_trusts_is_not_read_again_as_a_message() {
         .objects_scanned(trusted.executable(), &directory)
         .unwrap();
 
-    assert_eq!(of_the_changed.len(), 2, "{of_the_changed:?}");
-    let part = &of_the_changed[1]["sha256"];
+    let sizes_below = |found: &[Value]| -> Vec<u64> {
+        let below = found.iter().filter(|object| object["depth"] != 0);
+        below.filter_map(|object| object["size"].as_u64()).collect()
+    };
+    let parts = sizes_below(&of_the_changed);
+    assert!(!parts.is_empty(), "{of_the_changed:?}");
     assert_eq!(of_the_trusted[0]["verdict"], "trusted");
     assert!(
-        of_the_trusted
+        sizes_below(&of_the_trusted)
             .iter()
-            .all(|object| object["sha256"] != *part)
+            .all(|size| !parts.contains(size)),
+        "{of_the_trusted:?}"
     );
 }
 
@@ -877,6 +920,15 @@ fn messages_with_a_block_or_a_section_gone_past() -> Vec<(String, Vec<u8>)> {
     .into()
 }
 
+fn a_bounced_message_whose_content_headers_only_decoding_shows() -> String {
+    mail(&format!(
+        "Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\nReceived: from x\n{}",
+        mail(&multipart("mixed", &[HARMLESS_TEXT, ENCODED_PARTBODY]))
+            .replace('=', "=3D")
+            .replace("Content-T", "=43ontent-T")
+    ))
+}
+
 fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
     let mut messages: Vec<(String, Vec<u8>)> = [
         "html", "plain", "enriched", "richtext", "signed", "parallel",
@@ -906,6 +958,10 @@ fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
                     "mixed",
                     &[HARMLESS_TEXT, UNREADABLE_SECTION, ENCODED_PARTBODY],
                 )),
+            ),
+            (
+                "a bounced message whose content headers only decoding shows",
+                a_bounced_message_whose_content_headers_only_decoding_shows(),
             ),
             (
                 "a mailbox whose last message cannot be read",
@@ -1025,6 +1081,10 @@ fn messages_a_mail_reader_reads_otherwise() -> Vec<(String, Vec<u8>)> {
     let quoted_printable = "Content-Type: text/html\n\
 Content-Transfer-Encoding: quoted-printable\n\nPART=  \t\n=42ODY\n";
     let messages = [
+        (
+            "a line of filler dropped from base64",
+            base64_from(&format!("{}\n", "?".repeat(1_100))),
+        ),
         (
             "a delimiter and a tab",
             delimited("\n--b\t\nContent-Type: application"),
@@ -1183,7 +1243,16 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         );
     }
 
-    let not_scanned = content_that_cannot_be_scanned();
+    let not_scanned = [
+        content_that_cannot_be_scanned().as_slice(),
+        damaged_blocks_only_decoding_shows().as_slice(),
+        uuencoded_files_no_reading_decodes().as_slice(),
+        &[data_ended_by_a_delimiter_no_header_declares()],
+        &a_part_only_the_text_as_written_shows(),
+        &[data_only_the_text_as_written_goes_on_to_give()],
+        &[two_documents_attached_with_a_malformed_escape_before_them()],
+    ]
+    .concat();
     let files: Vec<(String, Vec<u8>)> = not_scanned
         .iter()
         .map(|(named, message)| ((*named).to_owned(), message.clone().into_bytes()))
@@ -1208,6 +1277,74 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     }
 }
 
+fn damaged_blocks_only_decoding_shows() -> [(&'static str, String); 2] {
+    [
+        "=62egin-base64 644 a.bin\nd29yZHMg\nzz!z\nd29yZHMK\n=3D=3D=3D=3D\n",
+        "=62egin 644 a.bin\n#86)C\nzz\n#86)C\n`\nend\n",
+    ]
+    .map(|block| {
+        (
+            "damaged-structure",
+            mail(&format!(
+                "Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\n{block}"
+            )),
+        )
+    })
+}
+
+fn uuencoded_files_no_reading_decodes() -> Vec<(&'static str, String)> {
+    const DECODED_AS_IT_STANDS: &str = "begin 644 a.txt\n,=V]R9',@/2!W;W)D\n`\nend\n";
+    let gone_past = |text: &str| {
+        mail(&multipart(
+            "html",
+            &[&format!(
+                "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{}\n",
+                Base64::encode_string(text.as_bytes())
+            )],
+        ))
+    };
+    let looks_encoded = "Content-Transfer-Encoding: quoted-printable\n\n";
+    let full_line = format!("M{}\n", "86%A".repeat(15));
+    let with_a_mode_of_four_digits = format!("begin 0644 a.bin\n{full_line}`\nend\n");
+    let quoted = format!("> begin 644 a.bin\n> {full_line}> `\n> end\n");
+    let attached = |text: &str| {
+        mail(&multipart(
+            "mixed",
+            &[&format!(
+                "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+                mail(&format!("Content-Type: text/plain\n\n{text}"))
+            )],
+        ))
+    };
+    let decoded_once_attached = DECODED_AS_IT_STANDS.replace('=', "=3D");
+    [
+        attached(&format!("words\n{decoded_once_attached}words\n{quoted}")),
+        gone_past(&format!(
+            "{looks_encoded}====\n{with_a_mode_of_four_digits}"
+        )),
+        gone_past(&format!(
+            "\u{feff}{looks_encoded}====\n{with_a_mode_of_four_digits}"
+        )),
+        gone_past(&format!(
+            "{looks_encoded}{DECODED_AS_IT_STANDS}words\n{quoted}"
+        )),
+        attached(&format!("words =zz words\n\n{quoted}")),
+    ]
+    .into_iter()
+    .map(|message| ("uuencoded-file", message))
+    .collect()
+}
+
+fn data_ended_by_a_delimiter_no_header_declares() -> (&'static str, String) {
+    (
+        "damaged-structure",
+        mail(
+            "Content-Transfer-Encoding: base64\n\nd29yZHMg\n--undeclared\n\
+Content-Type: text/plain\n\nwords\n",
+        ),
+    )
+}
+
 fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
@@ -1219,7 +1356,7 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
         ))
     };
     [
-        ("recursion", mailbox(&[nested_too_deep, text("words\n")])),
+        ("depth", mailbox(&[nested_too_deep, text("words\n")])),
         ("damaged-structure", section("")),
         ("damaged-structure", section("; boundary=another")),
         ("damaged-structure", section("; boundary=\"\"")),
@@ -1330,6 +1467,318 @@ fn ordinary_text_that_holds_a_line_like_a_separator() -> Vec<(String, Vec<u8>)> 
     .into()
 }
 
+fn ordinary_mail_longer_than_the_extra_content_held() -> [(String, Vec<u8>); 3] {
+    const LONGER_THAN_THE_EXTRA_CONTENT_HELD: usize = 4_500_000;
+    const MESSAGES: usize = 200;
+    const LINE: &str = "Words and more words, one line of a letter like any other.\n";
+    let letter = |length: usize| {
+        mail(&format!(
+            "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n{}-- \nA. Name\n",
+            LINE.repeat(length / LINE.len())
+        ))
+    };
+    let letters = vec![letter(LONGER_THAN_THE_EXTRA_CONTENT_HELD / MESSAGES); MESSAGES];
+    let encoded = Base64::encode_string(
+        LINE.repeat(LONGER_THAN_THE_EXTRA_CONTENT_HELD / LINE.len())
+            .as_bytes(),
+    );
+    let lines: String = encoded
+        .as_bytes()
+        .chunks(76)
+        .flat_map(|line| [std::str::from_utf8(line).unwrap(), "\n"])
+        .collect();
+    [
+        (
+            "a mailbox of letters with a signature line".to_owned(),
+            mailbox(&letters).into_bytes(),
+        ),
+        (
+            "a long letter with a signature line".to_owned(),
+            letter(LONGER_THAN_THE_EXTRA_CONTENT_HELD).into_bytes(),
+        ),
+        (
+            "a long base64 text with the footer of a list".to_owned(),
+            mail(&format!(
+                "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{lines}\n\
+_______________\nA list\n"
+            ))
+            .into_bytes(),
+        ),
+    ]
+}
+
+fn ordinary_mail_with_an_uuencoded_file() -> Vec<(String, Vec<u8>)> {
+    const FILE: &str = "begin 644 a.txt\n,=V]R9',@/2!W;W)D\n`\nend\n";
+    let as_quoted_printable = |text: &str| text.replace('=', "=3D");
+    let mut messages = Vec::new();
+    for blank_lines in ["\n", "\n\n", "\n\n\n\n"] {
+        let body = format!("words{blank_lines}{FILE}\nwords\n");
+        let plain = format!("Content-Type: text/plain\n\n{body}");
+        let encoded = format!(
+            "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+            as_quoted_printable(&body)
+        );
+        let attached = format!("Content-Type: message/rfc822\n\n{}", mail(&plain));
+        let attached_encoded = format!(
+            "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+            as_quoted_printable(&mail(&plain))
+        );
+        for (name, message) in [
+            ("a body", mail(&plain)),
+            ("an encoded body", mail(&encoded)),
+            (
+                "a part",
+                mail(&multipart("mixed", &[HARMLESS_TEXT, &plain])),
+            ),
+            ("an encoded part", mail(&multipart("mixed", &[&encoded]))),
+            (
+                "a part gone past",
+                mail(&multipart("html", &[&encoded, &plain])),
+            ),
+            (
+                "an attached message",
+                mail(&multipart("mixed", &[&attached])),
+            ),
+            (
+                "an attached message in quoted-printable",
+                mail(&multipart("mixed", &[&attached_encoded])),
+            ),
+            ("a mailbox", mailbox(&[mail(&encoded), mail(&plain)])),
+        ] {
+            messages.push((
+                format!("an uuencoded file in {name}, behind {blank_lines:?}"),
+                message.into_bytes(),
+            ));
+        }
+    }
+    messages
+}
+
+fn a_zip_of(contents: &[u8]) -> Vec<u8> {
+    zip_archive(&[Member::stored("a.txt", contents)])
+}
+
+fn zip_attached(archive: &[u8]) -> String {
+    format!(
+        "Content-Type: application/zip\nContent-Transfer-Encoding: base64\n\n{}\n",
+        Base64::encode_string(archive)
+    )
+}
+
+fn a_part_only_the_text_as_written_shows() -> [(&'static str, String); 2] {
+    let mut archive = a_zip_of(&b"words ".repeat(20));
+    archive.truncate(80);
+    let shown = zip_attached(&archive);
+    let hidden_by_a_soft_break = shown.replace("zip\n", "zip\nSubject: words =\n");
+    let other_data_once_decoded = shown.replace("UEsDBB", "UEsD\n=BB");
+    [hidden_by_a_soft_break, other_data_once_decoded].map(|part| {
+        let attached = format!(
+            "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+            mail(&part)
+        );
+        ("damaged-structure", mail(&multipart("mixed", &[&attached])))
+    })
+}
+
+fn two_documents_attached_with_a_malformed_escape_before_them() -> (&'static str, String) {
+    let sections = multipart(
+        "mixed",
+        &[
+            &zip_attached(&a_zip_of(b"wor")),
+            &zip_attached(&a_zip_of(b"words")),
+        ],
+    )
+    .replace('=', "=3D")
+    .replacen("--b\n", "words =zz words\n--b\n", 1);
+    (
+        "bytes-in-use",
+        mail(&format!(
+            "Content-Type: multipart/mixed; boundary=outer\n\n--outer\n{HARMLESS_TEXT}\n--outer\n\
+Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}\n\n--outer--\n",
+            mail(&sections)
+        )),
+    )
+}
+
+fn data_only_the_text_as_written_goes_on_to_give() -> (&'static str, String) {
+    const ENDS_ITS_LAST_GROUP: &str = "AAA";
+    let longer_than_the_extra_content_held = vec![0u8; 20_000_000];
+    let archive = zip_archive(&[Member::deflated(
+        "a.txt",
+        &longer_than_the_extra_content_held,
+    )]);
+    let message = mail(&format!(
+        "Content-Type: application/zip\n\
+X-A: b=0AContent-Type: multipart/mixed; boundary=3Dabcd=0A=0A--abcd=0AX-B: c\n\
+Content-Transfer-Encoding: base64\n\nd29yZHMgd29y\n--abcd\n\
+Content-Transfer-Encoding: base64\n\n{ENDS_ITS_LAST_GROUP}{}\n",
+        Base64::encode_string(&archive)
+    ));
+    let attached = format!(
+        "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{message}"
+    );
+    ("extra-content", mail(&multipart("mixed", &[&attached])))
+}
+
+fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
+    const LONG_TYPE: &str =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    const PADDED_BASE64: &str =
+        "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nd29yZHMgd29yZA==\n";
+    const LONGER_THAN_THE_EXTRA_CONTENT_HELD: usize = 5_000_000;
+    const LINE: &str = "Words and more words, one line of a letter like any other.\n";
+    let attached = |message: &str| {
+        let encoded = message.replace('=', "=3D");
+        mail(&format!(
+            "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}"
+        ))
+        .into_bytes()
+    };
+    let attached_beside_a_text = |message: &str| {
+        let encoded = message
+            .replace('=', "=3D")
+            .replace("wordprocessingml", "wordprocessing=\nml");
+        mail(&format!(
+            "Content-Type: multipart/mixed; boundary=outer\n\n--outer\n{HARMLESS_TEXT}\n--outer\n\
+Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}\n\n--outer--\n"
+        ))
+        .into_bytes()
+    };
+    let document = |stated: &str, contents: &[u8]| {
+        format!(
+            "Content-Type: {stated}\nMIME-Version: 1.0\nContent-Transfer-Encoding: base64\n\
+Content-Disposition: attachment; filename=\"a.docx\"\n\n{}\n\n",
+            Base64::encode_string(&a_zip_of(contents))
+        )
+    };
+    let parts = mail(&multipart(
+        "mixed",
+        &[
+            HARMLESS_TEXT,
+            "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\na=20b\n",
+        ],
+    ))
+    .replace("boundary=b", "boundary=\"--=_b\"")
+    .replace("--b", "----=_b");
+    let letter = |head: &str| {
+        mail(&format!(
+            "{head}\n{}",
+            LINE.repeat(LONGER_THAN_THE_EXTRA_CONTENT_HELD / LINE.len())
+        ))
+    };
+    vec![
+        ("a message of parts, attached".to_owned(), attached(&parts)),
+        (
+            "a message of two documents, attached".to_owned(),
+            attached_beside_a_text(&mail(&multipart(
+                "mixed",
+                &[
+                    &zip_attached(&a_zip_of(b"w")),
+                    &zip_attached(&a_zip_of(b"words")),
+                ],
+            ))),
+        ),
+        (
+            "a message of two documents of whole groups, attached".to_owned(),
+            attached_beside_a_text(&mail(&multipart(
+                "mixed",
+                &[
+                    &zip_attached(&a_zip_of(b"wor")),
+                    &zip_attached(&a_zip_of(b"words")),
+                ],
+            ))),
+        ),
+        (
+            "a message that states its type first, attached".to_owned(),
+            attached_beside_a_text(&format!(
+                "Content-Type: multipart/mixed; boundary=b\nFrom: a@b.c\nSubject: s\n\n\
+--b\n{PADDED_BASE64}\n--b\n{PADDED_BASE64}\n--b\n{PADDED_BASE64}\n--b--\n"
+            )),
+        ),
+        (
+            "a message of a text and three documents, attached".to_owned(),
+            attached_beside_a_text(&mail(
+                &multipart(
+                    "mixed",
+                    &[
+                        "Content-Type: text/plain; charset=\"utf-8\"\nMIME-Version: 1.0\n\
+Content-Transfer-Encoding: quoted-printable\n\nwords =C3=A9 and =\nwords\n",
+                        &document("application/pdf", b"words"),
+                        &document(LONG_TYPE, b"word"),
+                        &document(LONG_TYPE, b"words of"),
+                    ],
+                )
+                .replace("boundary=b", "boundary=\"----=_Next_Part\"")
+                .replace("--b", "------=_Next_Part"),
+            )),
+        ),
+        ("a long letter, attached".to_owned(), attached(&letter(""))),
+        (
+            "a long letter that states its type, attached".to_owned(),
+            attached(&letter("Content-Type: text/plain\n")),
+        ),
+    ]
+}
+
+fn ordinary_uuencoded_files_encoded_again_with_each_forward() -> Vec<(String, Vec<u8>)> {
+    const FILE: &str = "begin 644 a.txt\n,4$=/2D5.251/4T-6\n \nend\n";
+    let as_quoted_printable = |text: &str| text.replace('=', "=3D").replace("\n \n", "\n=20\n");
+    let mut message = mail(&multipart(
+        "mixed",
+        &[
+            HARMLESS_TEXT,
+            &format!("Content-Type: text/plain\n\nThe file:\n{FILE}"),
+        ],
+    ))
+    .replace("boundary=b", "boundary=\"b0\"")
+    .replace("--b", "--b0");
+    let mut messages = Vec::new();
+    for forwards in 1..=3 {
+        let boundary = format!("b{forwards}");
+        message = mail(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\"\n\n\
+--{boundary}\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n\
+a =3D b\n\n--{boundary}\nContent-Type: message/rfc822\n\
+Content-Transfer-Encoding: quoted-printable\n\n{}\n--{boundary}--\n",
+            as_quoted_printable(&message)
+        ));
+        for (line_ends, contents) in [
+            ("LF", message.clone()),
+            ("CR LF", message.replace('\n', "\r\n")),
+        ] {
+            messages.push((
+                format!("an uuencoded file forwarded {forwards} times, with {line_ends}"),
+                contents.into_bytes(),
+            ));
+        }
+    }
+    messages
+}
+
+fn ordinary_mailboxes(page: &str, attachment: &str) -> [(String, Vec<u8>); 2] {
+    [
+        (
+            "a mailbox with a section that never closes".to_owned(),
+            mailbox(&[
+                mail(&multipart("mixed", &[page, attachment])).replace("--b--\n", ""),
+                mail(HARMLESS_TEXT),
+            ])
+            .into_bytes(),
+        ),
+        (
+            "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
+            mailbox(&[
+                mail(
+                    "Content-Transfer-Encoding: quoted-printable\n\n\
+words=20\n--zz\nContent-Transfer-Encoding: base64\n",
+                ),
+                mail(&multipart("mixed", &[HARMLESS_TEXT, attachment])),
+            ])
+            .into_bytes(),
+        ),
+    ]
+}
+
 #[test]
 fn an_ordinary_mail_message_with_nothing_detected_is_clean() {
     const REQUIREMENT: &str = "An Ordinary Mail Message With Nothing Detected Is Clean";
@@ -1405,6 +1854,11 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     })
     .collect();
     messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
+    messages.extend(ordinary_mail_longer_than_the_extra_content_held());
+    messages.extend(ordinary_mail_with_an_uuencoded_file());
+    messages.extend(ordinary_messages_attached_in_quoted_printable());
+    messages.extend(ordinary_uuencoded_files_encoded_again_with_each_forward());
+    messages.extend(ordinary_mailboxes(HTML, ATTACHMENT));
     for ((name, _), result) in
         messages
             .iter()

@@ -4,24 +4,27 @@ use std::collections::VecDeque;
 
 use debar_platform::input::ObjectBytes;
 
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
 use crate::charged_list::ChargedItems;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::{Fact, Unsupported};
 use crate::limits::{Extent, Limit};
-use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
+use crate::module::{
+    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+    ToldByItsListing,
+};
 use crate::object::Object;
 use crate::zip::catalogue::{Catalogue, Indexed};
-use crate::zip::decoded::{Decoded, Method, decode};
-use crate::zip::decoded_before_the_damage::decoded_before_the_damage;
-use crate::zip::headers::{LocalParse, Record, local_record_at};
+use crate::zip::decoded::{Decoded, DecodedMember, Method, decode};
+use crate::zip::decoded_before_the_damage::{DecodedAhead, decoded_before_the_damage};
+use crate::zip::headers::{
+    BZIP2, DEFLATED, DEFLATED_64, DeclaredSizes, LocalParse, Record, SizesTold, local_record_at,
+};
 use crate::zip::imploded::ImplodedShape;
 use crate::zip::members_left_out::{ENCRYPTED_MEMBER, named_as_left_out};
 
 const STORED: u16 = 0;
 const IMPLODED: u16 = 6;
-const DEFLATED: u16 = 8;
-const DEFLATED_64: u16 = 9;
-const BZIP2: u16 = 12;
 const LARGE_IMPLODE_WINDOW: u16 = 0x0002;
 const IMPLODED_LITERAL_CODE: u16 = 0x0004;
 const POSITION_INSIDE_ANOTHER: u64 = 0;
@@ -33,7 +36,7 @@ pub struct Members<'o> {
 }
 
 enum Phase {
-    Indexing(Catalogue),
+    Indexing(Box<Catalogue>),
     TheOneRecordAtTheStart,
     Extracting(Extraction),
     Finished,
@@ -50,7 +53,7 @@ impl<'o> Members<'o> {
         let phase = if context.found_inside_another() {
             Phase::TheOneRecordAtTheStart
         } else {
-            Phase::Indexing(Catalogue::new(context.regenerated_reading()))
+            Phase::Indexing(Box::new(Catalogue::new(context.regenerated_reading())))
         };
         Self {
             object,
@@ -73,6 +76,9 @@ impl<'o> PartSource<'o> for Members<'o> {
                 Phase::Indexing(catalogue) => match catalogue.next(&self.object, context)? {
                     Indexed::Entry(entry) => return Ok(Some(ModuleOutput::Entry(entry))),
                     Indexed::Fact(fact) => return Ok(Some(ModuleOutput::Fact(fact))),
+                    Indexed::ListedMember(member) => {
+                        return Ok(Some(ModuleOutput::ListedMember(member)));
+                    }
                     Indexed::Records(records) => {
                         self.phase = Phase::Extracting(Extraction {
                             records,
@@ -83,7 +89,14 @@ impl<'o> PartSource<'o> for Members<'o> {
                 },
                 Phase::TheOneRecordAtTheStart => {
                     self.phase = Phase::Finished;
-                    match local_record_at(&self.object, 0, None, POSITION_INSIDE_ANOTHER)? {
+                    let told = context.told_by_its_listing();
+                    let sizes = told.map_or(SizesTold::Nowhere, |told| {
+                        SizesTold::ByTheListingItIsReadBy(DeclaredSizes {
+                            compressed: told.compressed_size,
+                            real: told.real_size,
+                        })
+                    });
+                    match local_record_at(&self.object, 0, sizes, POSITION_INSIDE_ANOTHER)? {
                         LocalParse::NoHeader => {}
                         LocalParse::HeaderCutShort => {
                             context.reached_silently(Limit::DamagedStructure);
@@ -96,7 +109,7 @@ impl<'o> PartSource<'o> for Members<'o> {
                         }
                         LocalParse::Accepted { entry, record } => {
                             self.pending.push_back(ModuleOutput::Entry(entry));
-                            self.extract(record, context)?;
+                            self.extract(record.read_as_told(told), context)?;
                         }
                     }
                 }
@@ -131,26 +144,31 @@ impl<'o> PartSource<'o> for Members<'o> {
 impl<'o> Members<'o> {
     fn extract(&mut self, record: Record, context: &mut ModuleContext) -> Result<u64, ModuleError> {
         let records_wanted = context.records_wanted() || context.facts_wanted();
-        if record.encrypted && records_wanted {
-            self.pending.push_back(ModuleOutput::Fact(ENCRYPTED_MEMBER));
+        let mut owed = Some(context.content_owed());
+        if record.encrypted
+            && records_wanted
+            && let Some(owed) = owed.take()
+        {
+            self.pending.push_back(owed.named_by(ENCRYPTED_MEMBER));
         }
-        if record.compressed_size == 0 || record.end() > self.object.length() {
-            return Ok(0);
-        }
-        let Some(data) = self
+        let data = self
             .object
             .window(record.data_offset(), record.compressed_size)
-        else {
+            .filter(|_| record.compressed_size > 0 && record.end() <= self.object.length());
+        let Some(data) = data else {
+            if let Some(owed) = owed {
+                owed.was_never_of_this_format("a ZIP entry said to hold no data");
+            }
             return Ok(0);
         };
         let method = match record.method {
             STORED if record.compressed_size >= record.real_size => {
-                self.stored(&record);
+                self.stored(&record, owed);
                 return Ok(1);
             }
             STORED => {
-                if self.decoded(Method::Deflate, &record, &data, context)? {
-                    self.stored(&record);
+                if self.decoded(Method::Deflate, &record, &data, owed, context)? {
+                    self.stored(&record, None);
                 }
                 return Ok(2);
             }
@@ -166,23 +184,28 @@ impl<'o> Members<'o> {
             },
             _ => {
                 if records_wanted {
-                    self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
-                        Unsupported::CompressionMethod,
-                    )));
+                    let unread = Fact::Unsupported(Unsupported::CompressionMethod);
+                    self.pending.push_back(match owed {
+                        Some(owed) => owed.named_by(unread),
+                        None => ModuleOutput::Fact(unread),
+                    });
                 }
                 return Ok(0);
             }
         };
-        Ok(u64::from(self.decoded(method, &record, &data, context)?))
+        Ok(u64::from(
+            self.decoded(method, &record, &data, owed, context)?,
+        ))
     }
 
-    fn stored(&mut self, record: &Record) {
+    fn stored(&mut self, record: &Record, owed: Option<ContentOwed>) {
         self.member(
             PartBytes::Window {
                 offset: record.data_offset(),
                 length: record.compressed_size,
             },
             record,
+            owed,
         );
     }
 
@@ -191,29 +214,49 @@ impl<'o> Members<'o> {
         method: Method,
         record: &Record,
         data: &Object<'o>,
+        owed: Option<ContentOwed>,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
         data.work()
             .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
         let mut production = context.produce()?;
-        let (decoded, extent) = decode(
+        let DecodedMember {
+            decoded,
+            extent,
+            read,
+        } = decode(
             method,
             data,
             context.largest_file(),
             production.as_mut(),
             context.most_written_before_admission(),
         )?;
+        let mut ended = DecodingEnd::WhereTheFormatEndsIt;
         let length = match decoded {
             Decoded::Failed { length } => {
                 drop(production);
-                name_the_damage_of(record, context);
+                if !record.encrypted
+                    && let Some(owed) = owed
+                {
+                    context
+                        .left_out_under(Limit::DamagedStructure)
+                        .settles(owed);
+                }
                 let worth_scanning = length > LARGEST_OBJECT_LEFT_UNSCANNED;
                 if worth_scanning
                     && record.says_its_data_is_compressed()
-                    && let Some(decoded) = decoded_before_the_damage(method, data, context)?
+                    && let Some(DecodedAhead { decoded, read }) =
+                        decoded_before_the_damage(method, data, context)?
                 {
-                    self.pending
-                        .push_back(child(PartBytes::Kept(decoded), FoundBy::DebarAlone));
+                    let ended = DecodingEnd::BeforeIt;
+                    self.pending.push_back(ModuleOutput::Part(child(
+                        PartBytes::Decoded {
+                            kept: decoded,
+                            from: read_from(record, read, context),
+                            ended,
+                        },
+                        FoundBy::DebarAlone,
+                    )));
                 }
                 return Ok(false);
             }
@@ -225,6 +268,7 @@ impl<'o> Members<'o> {
                     } => dropped_bytes_end_at,
                 };
                 if decoded != record.real_size {
+                    ended = DecodingEnd::BeforeIt;
                     name_the_damage_of(record, context);
                 }
                 length
@@ -234,31 +278,62 @@ impl<'o> Members<'o> {
         if matches!(extent, Extent::Cut { .. }) {
             context.reached_silently(Limit::LargestFile);
         }
-        if context.admit_a_part(length).is_ok() {
-            self.member(PartBytes::Kept(production.finished()), record);
+        match context.admit_a_part(length) {
+            Ok(()) => {
+                let from = read_from(record, read, context);
+                let kept = production.finished();
+                self.member(PartBytes::Decoded { kept, from, ended }, record, owed);
+            }
+            Err(limit) => {
+                if let Some(owed) = owed {
+                    context.left_out_under(limit).settles(owed);
+                }
+            }
         }
         Ok(true)
     }
 
-    fn member(&mut self, bytes: PartBytes<'o>, record: &Record) {
-        self.pending.push_back(child(bytes, FoundBy::TheReference));
+    fn member(&mut self, bytes: PartBytes<'o>, record: &Record, owed: Option<ContentOwed>) {
+        let part = child(bytes, FoundBy::TheReference);
+        self.pending.push_back(match owed {
+            Some(owed) => owed.handed_on_as(part),
+            None => ModuleOutput::Part(part),
+        });
         self.pending.push_back(ModuleOutput::MemberHandedOnFrom {
             starts_at: record.offset,
         });
     }
 }
 
-const fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> ModuleOutput<'_> {
-    ModuleOutput::Part(Part {
+fn read_from(record: &Record, read: u64, context: &ModuleContext) -> ReadFrom {
+    let mut lies = WhereItLies::noted_in(context.accounts());
+    lies.read_on_from(ObjectWindow {
+        offset: record.data_offset(),
+        length: read,
+    });
+    ReadFrom::TheObject(Box::new(lies))
+}
+
+const fn child(bytes: PartBytes<'_>, found_by: FoundBy) -> Part<'_> {
+    Part {
         bytes,
         role: PartRole::Child {
             kind: None,
             found_by,
         },
-    })
+    }
 }
 
 impl Record {
+    const fn read_as_told(mut self, told: Option<ToldByItsListing>) -> Self {
+        if let Some(told) = told {
+            self.compressed_size = told.compressed_size;
+            self.real_size = told.real_size;
+            self.method = told.method;
+        }
+        self
+    }
+
     const fn says_its_data_is_compressed(&self) -> bool {
         self.method != STORED && !self.encrypted
     }

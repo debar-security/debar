@@ -11,8 +11,11 @@ use crate::module::{ModuleError, ModuleOutput, PartBytes, PartSource};
 use crate::object::{Object, Regenerable};
 use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::DirectoryEntry;
+use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
 use crate::ole2::findings::Findings;
 use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
+use crate::ole2::hangul_document_information::ItemsNeverCompressed;
+use crate::ole2::hangul_documents::{HangulHeader, StreamsBeginning, number_of_a_binary_item};
 use crate::ole2::header::{Header, header_of};
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::project_text::ModuleSource;
@@ -20,12 +23,12 @@ use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{
-    AsciiInTheText, carries_the_compressed_stream_mark, child, file_of_the_package,
+    AsciiInTheText, Compressed, CompressedAs, InflatedUpTo, NotWhole, child, file_of_the_package,
     found_by_debar_alone, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::streams_left_out::{
-    LeftOutStep, NotLookedFor, ReadByTheReference, StoragesHandedOver, StreamsHandedOver,
-    StreamsLeftOut,
+    LeftOutStep, NotLookedFor, RawStreamsInflated, ReadByTheReference, StoragesHandedOver,
+    StreamsHandedOver, StreamsLeftOut,
 };
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
 
@@ -52,6 +55,8 @@ struct Pass<'o> {
     walk: Walk,
     counted: u64,
     scan_budget: u64,
+    items_never_compressed: Option<ItemsNeverCompressed>,
+    raw_streams: Option<RawStreamsInflated>,
 }
 
 struct FolderPass<'o> {
@@ -116,7 +121,10 @@ impl<'o> DocumentStreams<'o> {
                     self.phase = Phase::StreamsAsRead(pass);
                 } else {
                     self.report_encryption(pass.findings, context);
-                    let read = ReadByTheReference::with(pass.findings, StreamsHandedOver::AsRead);
+                    let read = ReadByTheReference {
+                        raw_streams: pass.raw_streams,
+                        ..ReadByTheReference::with(pass.findings, StreamsHandedOver::AsRead)
+                    };
                     self.phase = self.streams_left_out(read, context)?;
                 }
             }
@@ -169,19 +177,26 @@ impl<'o> DocumentStreams<'o> {
                 context.reached_beyond_the_reference(limit);
                 self.phase = Phase::LeftOut(left);
             }
-            Err(error) => left_out_for_want_of_work(error, context)?,
+            Err(error) => context.left_out_for_want_of_work(error)?,
         }
         Ok(())
     }
 
     fn streams_left_out(
-        &self,
+        &mut self,
         by_the_reference: ReadByTheReference,
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(sectors), Some(mut beyond)) = (&self.sectors, context.beyond_the_reference())
         else {
             return Ok(Phase::Finished);
+        };
+        let protected = Findings {
+            encrypted: by_the_reference
+                .findings
+                .hangul
+                .is_some_and(HangulHeader::says_encrypted),
+            ..Findings::default()
         };
         let left = StreamsLeftOut::of(
             sectors,
@@ -193,10 +208,11 @@ impl<'o> DocumentStreams<'o> {
             beyond.reached_silently(Limit::ExtraSize);
         }
         context.name_what_was_left_out_of(beyond);
+        self.report_encryption(protected, context);
         match left {
             Ok(Ok(left)) => return Ok(Phase::LeftOut(Box::new(left))),
             Ok(Err(NotLookedFor::PastTheDeepestStorage | NotLookedFor::WithoutMemory)) => {}
-            Err(error) => left_out_for_want_of_work(error.into(), context)?,
+            Err(error) => context.left_out_for_want_of_work(error.into())?,
         }
         Ok(Phase::Finished)
     }
@@ -274,10 +290,6 @@ impl<'o> DocumentStreams<'o> {
                     && !reported.workbook.has_macro_sheets_left_unlisted,
                 Fact::Unsupported(Unsupported::MacroSheetInABookStream),
             ),
-            (
-                records_wanted && found.is_hangul && !reported.is_hangul,
-                Fact::Unsupported(Unsupported::HangulDocument),
-            ),
         ];
         self.pending.extend(
             facts
@@ -308,6 +320,8 @@ impl<'o> Pass<'o> {
             walk,
             counted: 0,
             scan_budget,
+            items_never_compressed: None,
+            raw_streams: None,
         })
     }
 
@@ -405,7 +419,7 @@ impl<'o> Pass<'o> {
             };
             match self.admission(&entry, context) {
                 Admission::Counted => {
-                    self.stream_as_read(entry.chain, context, pending)?;
+                    self.stream_as_read(&entry, context, pending)?;
                     if !pending.is_empty() {
                         return Ok(true);
                     }
@@ -418,20 +432,82 @@ impl<'o> Pass<'o> {
     }
 
     fn stream_as_read(
-        &self,
-        chain: StreamChain,
+        &mut self,
+        entry: &DirectoryEntry,
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
         let sectors = Rc::clone(&self.sectors);
-        let Some(stream) = ChainedStream::to_hand_on(sectors, chain, context.accounts())? else {
+        let Some(stream) = ChainedStream::to_hand_on(sectors, entry.chain, context.accounts())?
+        else {
             return Ok(());
         };
-        if !self.findings.is_hangul && carries_the_compressed_stream_mark(&stream)? {
-            return inflated_stream(stream, context, pending);
+        let method = self
+            .findings
+            .compressed_to_the_reference(entry.name.as_deref(), &stream)?;
+        if let Some(method) = method {
+            let beginning = StreamsBeginning::of(&stream)?;
+            let is_raw = matches!(method, CompressedAs::RawDeflate(_));
+            let is_distributed = is_raw && starts_as_a_distributed_stream(&beginning);
+            let mut not_whole = |context: &mut ModuleContext| {
+                Ok(
+                    if is_distributed && context.beyond_the_reference().is_some()
+                        || self.is_never_compressed(entry, &beginning, context)?
+                    {
+                        NotWhole::NeverCompressed
+                    } else {
+                        NotWhole::Damaged
+                    },
+                )
+            };
+            let compressed = Compressed::from_its_start(method, &mut not_whole);
+            let up_to = inflated_stream(Box::new(stream), compressed, context, pending)?;
+            if is_raw
+                && let Some(up_to) = up_to
+                && context.beyond_the_reference().is_some()
+            {
+                let memory = context.regenerated_reading();
+                if !self
+                    .raw_streams
+                    .get_or_insert_with(|| RawStreamsInflated::within(memory))
+                    .noted(entry.chain, up_to)
+                    && up_to == InflatedUpTo::ByteTheReferenceStopsAt
+                {
+                    self.sectors.note_reading_refused();
+                }
+            }
+            return Ok(());
         }
         pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));
         Ok(())
+    }
+
+    fn is_never_compressed(
+        &mut self,
+        entry: &DirectoryEntry,
+        beginning: &StreamsBeginning,
+        context: &ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        let Some(item) = entry
+            .name
+            .as_deref()
+            .filter(|_| self.findings.hangul.is_some())
+            .and_then(number_of_a_binary_item)
+        else {
+            return Ok(false);
+        };
+        if beginning.is_that_of_a_file() {
+            return Ok(true);
+        }
+        let items = match self.items_never_compressed.take() {
+            Some(items) => Some(items),
+            None => ItemsNeverCompressed::listed_in(
+                self.findings.document_information,
+                &self.sectors,
+                context,
+            )?,
+        };
+        Ok(items.is_none_or(|items| self.items_never_compressed.insert(items).list(item)))
     }
 
     fn next_visit(&mut self, context: &ModuleContext) -> Result<Option<Visit>, InputError> {
@@ -608,15 +684,4 @@ fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<Modul
             at: u64::try_from(at.0).unwrap_or(0),
         })),
     }
-}
-
-fn left_out_for_want_of_work(
-    error: ModuleError,
-    context: &mut ModuleContext,
-) -> Result<(), ModuleError> {
-    if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || context.scan_stopped() {
-        return Err(error);
-    }
-    context.reached_beyond_the_reference(Limit::AddedScanTime);
-    Ok(())
 }

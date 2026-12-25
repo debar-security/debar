@@ -367,6 +367,7 @@ dependencies = [
 name = "debar-matching"
 version = "0.0.0"
 dependencies = [
+ "aho-corasick",
  "cap",
  "debar-image",
  "debar-platform",
@@ -403,6 +404,7 @@ dependencies = [
  "debar-image",
  "debar-matching",
  "debar-platform",
+ "memchr",
  "regex-syntax",
 ]
 

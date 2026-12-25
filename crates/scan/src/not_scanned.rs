@@ -1,5 +1,6 @@
 use debar_formats::{
-    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, Unsupported,
+    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, PartitionTable,
+    UnopenedFormat, Unsupported, XmlDocument,
 };
 use debar_image::{EngineFeature, ObjectKind};
 
@@ -51,19 +52,13 @@ pub(crate) struct KindLeftUnopened {
     what: &'static str,
     only_when_it_starts_with: &'static [&'static [u8]],
     shown_by: Option<Structure>,
-    found_inside: FoundInside,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FoundInside {
-    LeftForItsOwnType,
-    Recorded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Structure {
-    ArjMainHeader,
+    StandsUnopened(ObjectKind),
     MbrPartitionTable,
+    UuencodedLines,
 }
 
 pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
@@ -88,6 +83,7 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+const UUENCODED_FILE: &str = "uuencoded-file";
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
 pub(crate) const LONGEST_START_TESTED: u64 = 3;
@@ -97,7 +93,18 @@ const fn content(what: &'static str) -> KindLeftUnopened {
         what,
         only_when_it_starts_with: ANY_START,
         shown_by: None,
-        found_inside: FoundInside::LeftForItsOwnType,
+    }
+}
+
+const COMPRESSED_FLASH_FILE: KindLeftUnopened = KindLeftUnopened {
+    only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
+    ..content("compressed-flash-file")
+};
+
+const fn content_shown_by(what: &'static str, structure: Structure) -> KindLeftUnopened {
+    KindLeftUnopened {
+        shown_by: Some(structure),
+        ..content(what)
     }
 }
 
@@ -155,12 +162,12 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
+        ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
-        ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
-            shown_by: Some(Structure::ArjMainHeader),
-            found_inside: FoundInside::Recorded,
-            ..content("arj-archive")
-        }),
+        ObjectKind::ArjSelfExtracting => Some(content_shown_by(
+            "arj-archive",
+            Structure::StandsUnopened(kind),
+        )),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -169,7 +176,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftHelp => Some(content("chm-file")),
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
-        ObjectKind::BinHex => Some(content("binhex-file")),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
         ObjectKind::SymbianInstaller => Some(content("sis-file")),
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
@@ -178,10 +185,10 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HfsPlusPartition => Some(content("hfs-plus-partition")),
         ObjectKind::GuidPartitionTable => Some(content("gpt-partition-table")),
         ObjectKind::ApplePartitionMap => Some(content("apple-partition-map")),
-        ObjectKind::MasterBootRecord => Some(KindLeftUnopened {
-            shown_by: Some(Structure::MbrPartitionTable),
-            ..content("mbr-partition-table")
-        }),
+        ObjectKind::MasterBootRecord => Some(content_shown_by(
+            "mbr-partition-table",
+            Structure::MbrPartitionTable,
+        )),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
         ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
@@ -193,14 +200,14 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
-        ObjectKind::Uuencoded => Some(content("uuencoded-file")),
-        ObjectKind::ScriptEncoded => Some(content("encoded-script")),
+        ObjectKind::Uuencoded => Some(content_shown_by(UUENCODED_FILE, Structure::UuencodedLines)),
+        ObjectKind::UuencodedDataInAText => Some(content(UUENCODED_FILE)),
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(content("encoded-script"))
+        }
         ObjectKind::CryptFf => Some(content("cryptff-file")),
         ObjectKind::RichText => Some(content("rtf-document")),
-        ObjectKind::Flash => Some(KindLeftUnopened {
-            only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
-            ..content("compressed-flash-file")
-        }),
+        ObjectKind::Flash => Some(COMPRESSED_FLASH_FILE),
     }
 }
 
@@ -242,8 +249,8 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MicrosoftHelp => Some(EngineFeature::ArchiveChm),
         ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
         ObjectKind::Tnef => Some(EngineFeature::MailTnef),
-        ObjectKind::BinHex => Some(EngineFeature::ArchiveBinhex),
-        ObjectKind::SymbianInstaller => Some(EngineFeature::ArchiveSis),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
+        ObjectKind::SymbianInstaller | ObjectKind::OneNote => Some(EngineFeature::ArchiveSis),
         ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
         ObjectKind::Udf => Some(EngineFeature::ArchiveUdf),
         ObjectKind::AppleDiskImage => Some(EngineFeature::ArchiveDmg),
@@ -256,9 +263,12 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::InstallShieldMsi => Some(EngineFeature::ArchiveInstallShield),
         ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
         ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
-        ObjectKind::OneNote => Some(EngineFeature::DocumentOneNote),
-        ObjectKind::Uuencoded => Some(EngineFeature::OtherUuencoded),
-        ObjectKind::ScriptEncoded => Some(EngineFeature::OtherScriptEncoder),
+        ObjectKind::Uuencoded | ObjectKind::UuencodedDataInAText => {
+            Some(EngineFeature::OtherUuencoded)
+        }
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(EngineFeature::OtherScriptEncoder)
+        }
         ObjectKind::CryptFf => Some(EngineFeature::OtherCryptFf),
         ObjectKind::Untyped
         | ObjectKind::Text
@@ -266,6 +276,7 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         | ObjectKind::TextUtf16LittleEndian
         | ObjectKind::TextUtf16BigEndian
         | ObjectKind::BinaryData
+        | ObjectKind::BtrfsVolume
         | ObjectKind::Unreadable
         | ObjectKind::Elf
         | ObjectKind::MachO
@@ -298,6 +309,12 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
     LeftUnscanned {
         what: match unopened {
             LeftByASwitch::RtfDocument => "rtf-document",
+            LeftByASwitch::OneNoteSection => "onenote-document",
+            LeftByASwitch::WordXmlDocument => "word-2003-xml-document",
+            LeftByASwitch::ExcelXmlDocument => "excel-2003-xml-document",
+            LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
+            LeftByASwitch::XmlDataPackage => "xdp-package",
+            LeftByASwitch::XarArchive => "xar-archive",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",
@@ -315,6 +332,9 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::NormalisedText => "normalised-text",
             LeftByASwitch::WebPageScripts => "web-page-scripts",
             LeftByASwitch::LzwStreams => "pdf-lzw-streams",
+            LeftByASwitch::BootRecord => "mbr-partition-table",
+            LeftByASwitch::GuidPartitionTable => "gpt-partition-table",
+            LeftByASwitch::ApplePartitionMap => "apple-partition-map",
         },
         cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }
@@ -323,27 +343,48 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
 pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscanned {
     not_built(match volume {
         FileSystemVolume::HfsPlus => "hfs-plus-partition",
+        FileSystemVolume::Hfs => "hfs-volume",
         FileSystemVolume::Apfs => "apfs-volume",
         FileSystemVolume::ExFat => "exfat-volume",
         FileSystemVolume::Ntfs => "ntfs-volume",
         FileSystemVolume::Fat => "fat-volume",
+        FileSystemVolume::Ext => "ext-volume",
+        FileSystemVolume::Xfs => "xfs-volume",
+        FileSystemVolume::SquashFs => "squashfs-volume",
+    })
+}
+
+pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanned {
+    match format {
+        UnopenedFormat::SymbianInstaller => not_built("sis-file"),
+        UnopenedFormat::OneNote => not_built("onenote-document"),
+        UnopenedFormat::Lha => not_built("lha-archive"),
+        UnopenedFormat::AppleDiskImage => not_built("dmg-image"),
+        UnopenedFormat::EncryptedAppleDiskImage => LeftUnscanned {
+            what: "dmg-image",
+            cause: NotScannedCause::Encrypted,
+        },
+    }
+}
+
+pub(crate) const fn xml_document_left_unopened(document: XmlDocument) -> LeftUnscanned {
+    not_built(match document {
+        XmlDocument::Word2003 => "word-2003-xml-document",
+        XmlDocument::Excel2003 => "excel-2003-xml-document",
+        XmlDocument::Hangul => "hwp-xml-document",
     })
 }
 
 impl KindLeftUnopened {
-    pub(crate) const fn found_inside(&self) -> FoundInside {
-        self.found_inside
-    }
-
-    pub(crate) const fn shown_by(&self) -> Option<Structure> {
-        self.shown_by
-    }
-
     pub(crate) const fn left_unscanned(&self, cause: NotScannedCause) -> LeftUnscanned {
         LeftUnscanned {
             what: self.what,
             cause,
         }
+    }
+
+    pub(crate) const fn shown_by(&self) -> Option<Structure> {
+        self.shown_by
     }
 
     pub(crate) const fn depends_on_its_start(&self) -> bool {
@@ -392,9 +433,17 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
-        Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
+        Fact::UnopenedVolume(volume) => Some(volume_left_unopened(volume)),
+        Fact::MarkedPartitionTable(table) => Some(not_built(match table {
+            PartitionTable::BootRecord => "mbr-partition-table",
+            PartitionTable::Guid => "gpt-partition-table",
+            PartitionTable::Apple => "apple-partition-map",
+        })),
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
+        }
+        Fact::Unsupported(Unsupported::OneNoteSectionKeptOnADisk) => {
+            Some(not_built("onenote-document"))
         }
         Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => {
             Some(not_built("rtf-content-outside-object-data"))
@@ -408,6 +457,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageViewsAfterATrustedView) => {
             Some(not_built("web-page-views-after-a-trusted-view"))
         }
+        Fact::Unsupported(Unsupported::PartitionNoneRecognises) => Some(not_built("partition")),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
@@ -436,6 +486,172 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::Expansion { .. }
         | Fact::OverlappingParts
         | Fact::ObfuscatedNames
-        | Fact::BrokenStructure { .. } => None,
+        | Fact::BrokenStructure { .. }
+        | Fact::BrokenUnlessOpenedAs { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use debar_formats::{BUILT_IN_MODULES, FORMATS, Format};
+    use debar_platform::filesystem::{read_file, regular_files_under};
+
+    use super::*;
+    use crate::archives_ending_the_object::MARKS_NAMING_WHAT_IS_LEFT_UNOPENED;
+
+    const NAMED: &str = "- **Named**: ";
+    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
+        ObjectKind::Untyped,
+        ObjectKind::BinaryData,
+        ObjectKind::Unreadable,
+        ObjectKind::Elf,
+        ObjectKind::MachO,
+        ObjectKind::Graphics,
+        ObjectKind::Gif,
+        ObjectKind::Png,
+        ObjectKind::Jpeg,
+        ObjectKind::Tiff,
+        ObjectKind::Riff,
+        ObjectKind::JavaClass,
+        ObjectKind::ScannerMetadata,
+        ObjectKind::PostScript,
+        ObjectKind::PythonCompiled,
+        ObjectKind::AiModel,
+        ObjectKind::WindowsShortcut,
+        ObjectKind::Other,
+        ObjectKind::Ignored,
+    ];
+
+    fn is_opened(kind: ObjectKind) -> bool {
+        BUILT_IN_MODULES
+            .iter()
+            .any(|module| module.kinds().contains(&kind))
+    }
+
+    fn kinds_of(format: &Format) -> Vec<ObjectKind> {
+        [format.kinds, format.found_inside].concat()
+    }
+
+    fn names_of(format: &Format) -> BTreeSet<&'static str> {
+        kinds_of(format)
+            .into_iter()
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what)
+            .collect()
+    }
+
+    fn is_found_inside_an_opened_format(kind: ObjectKind) -> bool {
+        FORMATS
+            .iter()
+            .any(|format| !format.opened_by.is_empty() && format.found_inside.contains(&kind))
+    }
+
+    fn named_by_a_scan() -> BTreeSet<&'static str> {
+        let named_by_their_marks = MARKS_NAMING_WHAT_IS_LEFT_UNOPENED.map(|(kind, _)| kind);
+        let kinds = ObjectKind::ALL
+            .into_iter()
+            .filter(|kind| !is_opened(*kind) && !is_found_inside_an_opened_format(*kind))
+            .chain(named_by_their_marks)
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what);
+        let volumes = FileSystemVolume::ALL.into_iter().map(volume_left_unopened);
+        let formats = UnopenedFormat::ALL.into_iter().map(format_left_unopened);
+        let documents = XmlDocument::ALL.into_iter().map(xml_document_left_unopened);
+        let unsupported = Unsupported::ALL
+            .into_iter()
+            .map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)).unwrap());
+        let tables = PartitionTable::ALL
+            .into_iter()
+            .map(|table| left_unscanned_by(Fact::MarkedPartitionTable(table)).unwrap());
+        let others = volumes
+            .chain(formats)
+            .chain(documents)
+            .chain(unsupported)
+            .chain(tables);
+        kinds.chain(others.map(|left| left.what)).collect()
+    }
+
+    fn names_on_the_pages() -> BTreeMap<String, BTreeSet<String>> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/not-scanned");
+        regular_files_under(&folder)
+            .unwrap()
+            .into_iter()
+            .filter(|page| !page.ends_with("README.md"))
+            .filter(|page| page.extension().is_some_and(|extension| extension == "md"))
+            .filter_map(|page| {
+                let text = String::from_utf8(read_file(&page).unwrap()).unwrap();
+                let names = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix(NAMED))?
+                    .split(", ")
+                    .map(|name| name.trim_matches('`').to_owned())
+                    .collect();
+                let stem = page.file_stem().unwrap().to_str().unwrap();
+                Some((stem.to_owned(), names))
+            })
+            .fold(BTreeMap::new(), |mut pages, (page, names)| {
+                let before = pages.insert(page.clone(), names);
+                assert_eq!(before, None, "{page} stands in two folders");
+                pages
+            })
+    }
+
+    #[test]
+    fn each_kind_a_scan_can_name_belongs_to_a_format_and_each_kind_of_a_format_is_named_or_opened()
+    {
+        for kind in ObjectKind::ALL {
+            let has_a_format = FORMATS
+                .iter()
+                .any(|format| kinds_of(format).contains(&kind));
+            let is_named = kind_left_unopened(kind).is_some();
+
+            assert!(!is_named || has_a_format, "{kind:?} belongs to no format");
+            assert!(
+                !has_a_format || is_named || is_opened(kind),
+                "{kind:?} is neither opened nor named"
+            );
+        }
+    }
+
+    #[test]
+    fn each_kind_belongs_to_a_format_or_is_listed_as_matched_only_as_it_is() {
+        for kind in ObjectKind::ALL {
+            let has_a_format = FORMATS
+                .iter()
+                .any(|format| kinds_of(format).contains(&kind));
+
+            assert_eq!(
+                has_a_format,
+                !MATCHED_ONLY_AS_THEY_ARE.contains(&kind),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_name_a_scan_gives_to_what_debar_does_not_open_stands_on_one_page_and_no_other_does() {
+        let pages = names_on_the_pages();
+        let mut on_the_pages: Vec<&str> = pages.values().flatten().map(String::as_str).collect();
+        on_the_pages.sort_unstable();
+
+        let named: Vec<&str> = named_by_a_scan().into_iter().collect();
+
+        assert_eq!(on_the_pages, named);
+    }
+
+    #[test]
+    fn each_format_not_opened_has_its_page_and_an_opened_one_has_none() {
+        let pages = names_on_the_pages();
+        for format in FORMATS {
+            let on_its_page: Option<BTreeSet<&str>> = pages
+                .get(format.name)
+                .map(|names| names.iter().map(String::as_str).collect());
+            let expected = format.opened_by.is_empty().then(|| names_of(format));
+
+            assert_eq!(on_its_page, expected, "{}", format.name);
+        }
     }
 }

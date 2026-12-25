@@ -56,6 +56,7 @@ pub struct LineReader<'o> {
     end: u64,
     chunk: Vec<u8>,
     chunk_start: u64,
+    likely_done_at: u64,
 }
 
 impl<'o> LineReader<'o> {
@@ -67,7 +68,13 @@ impl<'o> LineReader<'o> {
             end: to.min(object.length()),
             chunk: Vec::new(),
             chunk_start: from,
+            likely_done_at: u64::MAX,
         }
+    }
+
+    pub const fn likely_done_at(mut self, position: u64) -> Self {
+        self.likely_done_at = position;
+        self
     }
 
     pub const fn position(&self) -> u64 {
@@ -203,7 +210,9 @@ impl<'o> LineReader<'o> {
     fn fill_from(&mut self, offset: u64) -> Result<(), InputError> {
         let reads_on = !self.chunk.is_empty()
             && offset == self.chunk_start.saturating_add(length_of(self.chunk.len()));
-        let chunk = if reads_on {
+        let goes_past_its_likely_end =
+            self.chunk_start < self.likely_done_at && offset >= self.likely_done_at;
+        let chunk = if reads_on && !goes_past_its_likely_end {
             self.chunk
                 .len()
                 .saturating_mul(2)
@@ -211,7 +220,12 @@ impl<'o> LineReader<'o> {
         } else {
             BYTES_OF_A_CHUNK_AT_FIRST
         };
-        let left = usize::try_from(self.end.saturating_sub(offset)).unwrap_or(usize::MAX);
+        let up_to = if offset < self.likely_done_at {
+            self.end.min(self.likely_done_at)
+        } else {
+            self.end
+        };
+        let left = usize::try_from(up_to.saturating_sub(offset)).unwrap_or(usize::MAX);
         self.chunk.resize(chunk.min(left), 0);
         match self.reading {
             Reading::First => self.object.read_at(offset, &mut self.chunk)?,

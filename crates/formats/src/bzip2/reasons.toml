@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/bzip2.rs"
+not-yet-on-the-accounts = "bzip2"

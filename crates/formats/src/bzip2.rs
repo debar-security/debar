@@ -3,15 +3,23 @@ mod written_out;
 use debar_image::ObjectKind;
 
 use crate::accounts::AccountsForItself;
-use crate::bzip2::written_out::WrittenOut;
+pub use crate::bzip2::written_out::WrittenOut;
 use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 
 pub struct Bzip2Files;
 
 pub static BZIP2_FILES: Bzip2Files = Bzip2Files;
+
+pub const FORMAT: Format = Format {
+    name: "bzip2",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&BZIP2_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Bzip2];
 

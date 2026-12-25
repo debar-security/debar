@@ -1,20 +1,33 @@
+mod after_the_end;
+mod bytes_in_use;
 mod entries;
 mod header;
 mod name;
 mod numbers;
 
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
-use crate::accounts::AccountsForItself;
+use crate::accounts::{
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
+};
 use crate::context::ModuleContext;
 use crate::cpio::entries::Entries;
 use crate::cpio::header::Layout;
-use crate::module::{FormatModule, ModuleError, ModuleOutput, PartSource, Stage};
+use crate::formats::Format;
+use crate::module::{FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 
 pub struct CpioArchives;
 
 pub static CPIO_ARCHIVES: CpioArchives = CpioArchives;
+
+pub const FORMAT: Format = Format {
+    name: "cpio",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&CPIO_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 4] = [
     ObjectKind::CpioOld,
@@ -44,7 +57,7 @@ impl FormatModule for CpioArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet { listed_as: "cpio" }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -56,6 +69,21 @@ impl FormatModule for CpioArchives {
             Some(layout) => Box::new(Entries::new(object, layout)),
             None => Box::new(NoEntries),
         })
+    }
+}
+
+impl StatesBytesInUse for CpioArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        _accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        if let Some(layout) = Layout::of_an_archive_that_starts(object)? {
+            return bytes_in_use::bytes_in_use(object, layout, each);
+        }
+        each(everything_in(object));
+        Ok(BytesInUse::Stated)
     }
 }
 

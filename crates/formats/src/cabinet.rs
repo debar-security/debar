@@ -1,14 +1,13 @@
+mod bytes_in_use;
 mod catalogue;
 mod data_blocks;
 mod decoder_input;
 mod files;
 mod folder_bytes;
-mod lzx;
-mod lzx_calls;
-mod lzx_codes;
+mod folders_accounted_for;
 mod lzx_folder;
-mod lzx_window;
 mod mszip;
+mod mszip_codes;
 mod quantum;
 mod quantum_folder;
 mod quantum_input;
@@ -16,19 +15,29 @@ mod quantum_model;
 mod quantum_window;
 
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
-use crate::accounts::AccountsForItself;
-use crate::cabinet::catalogue::{Damage, catalogue};
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
+use crate::cabinet::catalogue::{Damage, catalogue, starts_as_a_cabinet};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{
-    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, PartSource, Stage,
+    AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ModuleError,
+    ObjectWindow, PartSource, Stage,
 };
 use crate::object::Object;
 
 pub struct CabinetArchives;
 
 pub static CABINET_ARCHIVES: CabinetArchives = CabinetArchives;
+
+pub const FORMAT: Format = Format {
+    name: "cabinet",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::CabinetSelfExtracting],
+    opened_by: &[&CABINET_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MicrosoftCabinet];
 
@@ -42,9 +51,7 @@ impl FormatModule for CabinetArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet {
-            listed_as: "cabinet",
-        }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -61,11 +68,28 @@ impl FormatModule for CabinetArchives {
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
         Ok(match catalogue(from, Damage::Refused)? {
-            Some(catalogue) => HeaderCheck::Holds {
+            Some(catalogue) if catalogue.declares_room_for_its_header() => HeaderCheck::Holds {
                 length: u64::from(catalogue.declared_length),
             },
-            None => HeaderCheck::Fails,
+            Some(_) => HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage),
+            None if starts_as_a_cabinet(from)? => {
+                HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage)
+            }
+            None => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "four letters with no cabinet header after them",
+            },
         })
+    }
+}
+
+impl StatesBytesInUse for CabinetArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        _accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, each)
     }
 }
 

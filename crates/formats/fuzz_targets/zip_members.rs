@@ -13,8 +13,8 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, ObjectObserver,
-    ScanSettings, ScanTime, scan_with_modules,
+    DeepestLevel, Facts, FinishedObject, FormatModules, Limits, Matching, NotScannedRecords,
+    ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -25,6 +25,7 @@ const FILE_SIZE_STEP: u64 = 4 * 1024;
 const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 4;
 const LOCAL_HEADER: &[u8] = b"PK\x03\x04";
+const BYTES_BEFORE_AN_ARCHIVE: &[u8] = b"JM\x01\x00";
 const CODED_METHOD_COUNT: usize = 4;
 const CODED_METHODS: [(u16, u16); CODED_METHOD_COUNT] = [(9, 0), (12, 0), (6, 0x0006), (6, 0)];
 const GENERIC: SignatureGroup = SignatureGroup(0);
@@ -255,6 +256,11 @@ fn fuzzed(input: &[u8]) {
         },
         alert_on_limits: flags & 4 == 4,
         facts: Facts::Gathered,
+        not_scanned: if flags & 64 == 64 {
+            NotScannedRecords::Dropped
+        } else {
+            NotScannedRecords::Kept
+        },
         limits,
         ..ScanSettings::default()
     };
@@ -266,6 +272,13 @@ fn fuzzed(input: &[u8]) {
         let real_size = u32::from(file_steps).saturating_add(1).saturating_mul(4096);
         coded = one_coded_member(object, method, method_flags, real_size);
         coded.as_slice()
+    } else {
+        object
+    };
+    let behind_other_bytes;
+    let object = if flags & 128 == 128 {
+        behind_other_bytes = [BYTES_BEFORE_AN_ARCHIVE, object].concat();
+        behind_other_bytes.as_slice()
     } else {
         object
     };

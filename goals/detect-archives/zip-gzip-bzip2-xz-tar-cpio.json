@@ -1,0 +1,6 @@
+{
+  "have": [
+    "ZIP, gzip, bzip2, xz, TAR, CPIO"
+  ],
+  "gaps": []
+}

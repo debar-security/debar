@@ -1,5 +1,6 @@
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::mail::left_out::LeftOut;
 use crate::mail::line_decoding::Decoding;
 use crate::mail::output::Output;
 use crate::mail::stored::LinesGiven;
@@ -24,6 +25,7 @@ struct Stretch {
 pub struct HandedOn {
     stretches: ChargedList<Stretch>,
     whole: bool,
+    pub left_out: LeftOut,
 }
 
 impl HandedOn {
@@ -31,6 +33,7 @@ impl HandedOn {
         Self {
             stretches: ChargedList::within(memory),
             whole: true,
+            left_out: LeftOut::within(memory),
         }
     }
 
@@ -52,7 +55,20 @@ impl HandedOn {
         self.whole = self.whole && self.stretches.pushed(stretch);
     }
 
+    #[must_use]
+    pub fn records_left_out(&mut self, output: &Output) -> bool {
+        match output {
+            Output::Lines { lines, decoding } => {
+                self.left_out
+                    .noted(lines.from.position, Some(lines.to), reading_of(*decoding))
+            }
+            Output::Uudecoded { from } => self.left_out.noted(*from, None, Reading::Uuencoded),
+            Output::Bounce { .. } | Output::TypedBounce { .. } | Output::TextPart { .. } => false,
+        }
+    }
+
     pub fn sorted(mut self) -> Option<Self> {
+        self.left_out = self.left_out.sorted();
         self.stretches
             .sort_by_key(|stretch| stretch.reading_and_start);
         self.whole.then_some(self)

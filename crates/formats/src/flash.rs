@@ -12,12 +12,20 @@ use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::facts::LeftByASwitch;
 use crate::flash::compressed_child::CompressedChild;
+use crate::formats::Format;
 use crate::module::{FeatureSwitch, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 
 pub struct FlashFiles;
 
 pub static FLASH_FILES: FlashFiles = FlashFiles;
+
+pub const FORMAT: Format = Format {
+    name: "flash",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&FLASH_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Flash];
 const COMPRESSED_SIGNATURES: [&[u8; 3]; 2] = [b"CWS", b"ZWS"];

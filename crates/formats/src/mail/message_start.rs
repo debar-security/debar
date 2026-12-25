@@ -2,7 +2,7 @@ use debar_matching::{SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use memchr::{memchr, memchr2, memrchr2};
 
-use crate::mail::headers::{TransferEncoding, encoding_a_mail_reader_knows};
+use crate::mail::encodings_known::{KnownEncoding, encoding_a_mail_reader_knows};
 use crate::mail::stored::is_c_blank;
 use crate::object::Object;
 
@@ -237,9 +237,8 @@ impl ContentStated {
                 let stated = self.value.split(|byte| *byte == b';').next();
                 media_type_of(stated.unwrap_or_default()).map_or(self.goes_on, holds_parts)
             }
-            ContentField::TransferEncoding => {
-                encoding_a_mail_reader_knows(&self.value).is_some_and(TransferEncoding::decodes)
-            }
+            ContentField::TransferEncoding => encoding_a_mail_reader_knows(&self.value)
+                .is_some_and(KnownEncoding::changes_what_is_written),
         }
     }
 }

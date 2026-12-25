@@ -1,14 +1,18 @@
 mod biff_names;
 mod biff_records;
 mod bytes_in_use;
-mod codepages;
+pub mod codepages;
 mod compressed_container;
 mod directory;
 mod directory_in_order;
+mod distributed_stream;
 mod drawing_group_pictures;
 mod findings;
 mod folders;
 mod formula_text;
+mod hangul_document_information;
+mod hangul_documents;
+mod hangul_streams_left_out;
 mod header;
 mod listing_lines;
 mod macro_sheet_listing;
@@ -23,6 +27,7 @@ mod projects_left_out;
 mod sectors;
 mod stream_bytes;
 mod stream_decoding;
+mod stream_tail;
 mod stream_texts;
 mod streams;
 mod streams_left_out;
@@ -37,6 +42,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::ole2::streams::DocumentStreams;
@@ -44,6 +50,13 @@ use crate::ole2::streams::DocumentStreams;
 pub struct Ole2Documents;
 
 pub static OLE2_DOCUMENTS: Ole2Documents = Ole2Documents;
+
+pub const FORMAT: Format = Format {
+    name: "ole2",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&OLE2_DOCUMENTS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Ole2];
 

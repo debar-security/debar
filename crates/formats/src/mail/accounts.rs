@@ -36,7 +36,7 @@ impl AlreadyScanned {
     }
 }
 
-const fn reading_of(decoded: Decoded) -> Reading {
+pub const fn reading_of(decoded: Decoded) -> Reading {
     match decoded {
         Decoded::AsWritten => Reading::AsWritten,
         Decoded::Base64
@@ -107,7 +107,7 @@ mod tests {
 
     use super::*;
     use crate::held_bytes::BoundedMemory;
-    use crate::mail::content_left::MailInIt;
+    use crate::lines_read::ReadBecause;
     use crate::mail::line_decoding::Decoding;
     use crate::mail::output::Output;
     use crate::mail::stored::{LinesGiven, Mark, Span, Storing};
@@ -120,7 +120,7 @@ mod tests {
             to: ENDS,
             decoded,
             is_a_message: false,
-            mail_in_it: MailInIt::IsOpened,
+            because: ReadBecause::ItMayBeReadSoToo,
         }
     }
 

@@ -28,15 +28,6 @@ pub struct TextPosition {
     within: Within,
 }
 
-impl TextPosition {
-    pub const fn stored_at(self) -> Option<u64> {
-        match self.within {
-            Within::Line { mark, .. } => Some(mark.position),
-            Within::Flush { .. } => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Within {
     Line { mark: Mark, carry: Base64Carry },

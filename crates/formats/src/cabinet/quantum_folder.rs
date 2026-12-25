@@ -1,14 +1,15 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, Wanted};
-use crate::cabinet::lzx_folder::FileKept;
-use crate::cabinet::quantum::{QUANTUM_STARTING_WORK, QuantumDecoder, QuantumFailure};
+use crate::cabinet::quantum::{QuantumDecoder, QuantumFailure};
 use crate::cabinet::quantum_window::QuantumWindow;
 use crate::context::ModuleContext;
+use crate::decoded_folder::{FRAME_BYTES, Progress, Wanted};
 use crate::decoder_history::DecoderHistory;
 use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
+use crate::lzx::FileKept;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;
@@ -23,6 +24,7 @@ pub struct QuantumFolder<'o> {
     seen: Seen,
     refused_by: Option<Limit>,
     read_up_to: u64,
+    progress: Progress,
     walked: Walked,
 }
 
@@ -82,7 +84,8 @@ impl From<InputError> for Halt {
 
 impl<'o> Source<'o> {
     fn decoder(&self, read_before_up_to: u64) -> Result<Decoding<'o>, Halt> {
-        self.cabinet.charge_decoded(QUANTUM_STARTING_WORK)?;
+        self.cabinet
+            .charge_decoding(DecodingWork::QuantumFolderOpened)?;
         let blocks = DataBlocks::opened(&self.cabinet, self.layout, read_before_up_to)
             .ok_or(Halt::Refused(Limit::DamagedStructure))?;
         self.decoder_over(blocks).map_err(Halt::Refused)
@@ -120,8 +123,13 @@ impl<'o> QuantumFolder<'o> {
             seen: Seen::default(),
             refused_by: None,
             read_up_to: 0,
+            progress: Progress::default(),
             walked: Walked::To(FOLDER_START),
         })
+    }
+
+    pub const fn progress(&self) -> Progress {
+        self.progress
     }
 
     pub const fn read_up_to(&self) -> u64 {
@@ -162,7 +170,10 @@ impl<'o> QuantumFolder<'o> {
             .seen
             .unsure_from
             .is_none_or(|from| from >= offset.saturating_add(emitted));
-        match self.kept.window(offset, emitted) {
+        match self
+            .kept
+            .window(offset, emitted, &self.source.cabinet.work())
+        {
             Some(bytes) => FileKept::Kept {
                 bytes,
                 whole: sure && emitted == length.min(room),
@@ -329,6 +340,10 @@ impl<'o> QuantumFolder<'o> {
             Ok(Wanted::More)
         });
         self.read_up_to = self.read_up_to.max(decoding.read_up_to());
+        self.progress = self.progress.or_further(Progress {
+            packed_bytes_read: decoding.packed_bytes_read(),
+            decoded_up_to: decoding.decoded(),
+        });
         self.seen = Seen {
             last_step_from: decoding.step_from(),
             decoded: decoding.decoded(),

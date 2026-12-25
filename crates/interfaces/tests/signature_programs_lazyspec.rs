@@ -1360,9 +1360,9 @@ fn left_out_for_a_limit(program: &str) -> Value {
 }
 
 #[test]
-fn limits_program_time_bounds_all_the_signature_programs_of_a_scan_together_and_never_the_rest_of_the_file()
+fn limits_all_programs_work_bounds_all_the_signature_programs_of_a_scan_together_and_never_the_rest_of_the_file()
  {
-    let requirement = "limits.program-time Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File";
+    let requirement = "limits.all-programs-work Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File";
     let image = running_image();
     let image = Image::open(&image).unwrap();
     assert_eq!(
@@ -1440,7 +1440,7 @@ fn limits_program_time_bounds_all_the_signature_programs_of_a_scan_together_and_
     assert_eq!(
         limits_of(&report_under(&image, &file, &a_short_scan)),
         [Limit::ProgramWork],
-        "{requirement}: runs take nothing of limits.scan-time"
+        "{requirement}: runs take nothing of limits.scan-work"
     );
     programs_past_the_time_are_named_at_a_hook_point(requirement);
     what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirement);
@@ -1461,7 +1461,7 @@ fn what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirem
     assert_eq!(
         limits_of(&report_under(&image, &file, &enough_for_the_file_alone)),
         [],
-        "{requirement}: what programs read again and again takes nothing of limits.scan-time"
+        "{requirement}: what programs read again and again takes nothing of limits.scan-work"
     );
 
     let mut content = vec![b' '; CONTENT_LONGER_TO_SCAN_THAN_TO_WRITE];
@@ -1486,7 +1486,7 @@ fn what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirem
     let image = Image::open(&image).unwrap();
     let short_programs = ScanSettings {
         limits: Limits {
-            longest_program_time: Some(ScanTime::from_milliseconds(1)),
+            longest_program_time: Some(ScanTime::from_milliseconds(5)),
             ..Limits::default()
         },
         ..every_match()
@@ -1578,8 +1578,9 @@ fn memory_program_state_bounds_the_fixed_state_one_run_holds() {
 }
 
 #[test]
-fn signature_program_runs_count_two_units_of_limits_program_time_for_every_unit_of_program_work() {
-    let requirement = "Signature Program Runs Count Two Units Of limits.program-time For Every Unit Of Program Work";
+fn signature_program_runs_count_two_units_of_limits_all_programs_work_for_every_unit_of_program_work()
+ {
+    let requirement = "Signature Program Runs Count Two Units Of limits.all-programs-work For Every Unit Of Program Work";
     let image = running_image();
     let image = Image::open(&image).unwrap();
     assert_eq!(SCAN_TIME_FOR_A_UNIT_OF_PROGRAM_WORK, 2, "{requirement}");

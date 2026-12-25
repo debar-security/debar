@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::limits::Limit;
 use crate::mail::boundaries::is_boundary_start;
 use crate::mail::header_text::{field, without_comments_or_as_is, without_trailing_unprintables};
-use crate::mail::headers::{HeaderLine, HeaderReading, MediaType, PartHeaders, content_header};
+use crate::mail::headers::{HeaderLine, MediaType, PartHeaders, content_header};
 use crate::mail::lines::{
     LineReader, Reading, charge_work_on, up_to_the_first_nul, without_line_ends,
 };
@@ -48,12 +48,6 @@ pub struct Separator {
     pub end: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FirstLineEnds {
-    AtALineFeed,
-    AtAnyLineEnd,
-}
-
 pub fn read_a_header(
     object: &Object<'_>,
     headers: &mut PartHeaders,
@@ -88,26 +82,15 @@ fn charge_an_unfinished_header(object: &Object<'_>, length: usize) -> Result<(),
     )
 }
 
-pub fn open_message_file(
-    object: &Object<'_>,
-    first_line_ends: FirstLineEnds,
-    header_reading: HeaderReading,
-) -> Result<Opened, InputError> {
+pub fn open_message_file(object: &Object<'_>) -> Result<Opened, InputError> {
     let mut reader = LineReader::new(object, 0, object.length(), Reading::First);
-    let first = match first_line_ends {
-        FirstLineEnds::AtALineFeed => reader.next_line_up_to_a_line_feed()?,
-        FirstLineEnds::AtAnyLineEnd => reader.next_line()?,
-    };
-    let Some(first) = first else {
+    let Some(first) = reader.next_line_up_to_a_line_feed()? else {
         return Ok(Opened::Nothing);
     };
     if first.text.starts_with(MBOX_SEPARATOR) {
         return Ok(Opened::Mailbox);
     }
-    let mut first_line = match first_line_ends {
-        FirstLineEnds::AtALineFeed => FirstLine::UpToALineFeed(first.text),
-        FirstLineEnds::AtAnyLineEnd => FirstLine::Ended(first.text),
-    };
+    let mut first_line = FirstLine::UpToALineFeed(first.text);
     if first_line.raw().starts_with(COMMUNIGATE_PREFIX) {
         while let Some(next) = reader.next_line_up_to_a_line_feed()? {
             first_line = FirstLine::UpToALineFeed(next.text);
@@ -122,7 +105,7 @@ pub fn open_message_file(
         };
         first_line = FirstLine::Ended(next.text);
     }
-    let mut reading = TopHeaders::new(object.length(), header_reading);
+    let mut reading = TopHeaders::new(object.length());
     let mut line = first_line.text();
     loop {
         let start = reader.position();
@@ -204,7 +187,6 @@ enum HeaderStep {
 
 struct TopHeaders {
     end: u64,
-    header_reading: HeaderReading,
     headers: PartHeaders,
     storing: Storing,
     found_a_header: bool,
@@ -217,11 +199,10 @@ struct TopHeaders {
 }
 
 impl TopHeaders {
-    fn new(end: u64, header_reading: HeaderReading) -> Self {
+    fn new(end: u64) -> Self {
         Self {
             end,
-            header_reading,
-            headers: PartHeaders::reading(header_reading),
+            headers: PartHeaders::default(),
             storing: Storing::reading_headers(),
             found_a_header: false,
             boundary: None,
@@ -301,10 +282,6 @@ impl TopHeaders {
             && let Some(step) = self.blank_continuation(object)?
         {
             return Ok(step);
-        }
-        if !self.pending.is_empty() && self.header_reading.ends_the_field_above(line) {
-            let header = std::mem::take(&mut self.pending);
-            read_a_header(object, &mut self.headers, &header)?;
         }
         if line.is_empty() && self.pending.is_empty() {
             if !self.found_a_header {
@@ -394,7 +371,7 @@ impl TopHeaders {
     }
 
     fn take(&mut self) -> Self {
-        std::mem::replace(self, Self::new(self.end, self.header_reading))
+        std::mem::replace(self, Self::new(self.end))
     }
 }
 
@@ -432,28 +409,14 @@ pub fn is_a_header_line_in_the_body(line: &[u8]) -> bool {
     line.starts_with(b"Message-Id: ") || line.starts_with(b"Date: ")
 }
 
-fn begins_a_content_header(text: &[u8], found_a_header: &mut bool) -> bool {
-    if text.first().is_some_and(|first| is_c_blank(*first)) {
-        return false;
-    }
-    let Some(name) = field(text, 0, b":").filter(|_| text.contains(&b':')) else {
-        *found_a_header |= text.starts_with(MBOX_SEPARATOR);
-        return false;
-    };
-    let is_a_content_header = content_header(&without_comments_or_as_is(name)).is_some();
-    *found_a_header = *found_a_header || is_a_content_header || makes_a_message(name);
-    is_a_content_header
-}
-
 pub fn read_inner_message(
     object: &Object<'_>,
     body: Span,
     outer_has_markers: bool,
-    header_reading: HeaderReading,
 ) -> Result<Option<Message>, InputError> {
     let mut lines = StoredLines::new(object, body, Reading::Again);
     let mut storing = Storing::reading_headers();
-    let mut headers = PartHeaders::reading(header_reading);
+    let mut headers = PartHeaders::default();
     let mut found_a_header = false;
     let mut in_headers = true;
     let mut pending: Option<Vec<u8>> = None;
@@ -479,11 +442,6 @@ pub fn read_inner_message(
             });
             break;
         }
-        if header_reading.ends_the_field_above(text)
-            && let Some(collected) = pending.take()
-        {
-            read_a_header(object, &mut headers, &without_comments_or_as_is(&collected))?;
-        }
         if line.text.is_none() {
             if !found_a_header {
                 break;
@@ -496,9 +454,22 @@ pub fn read_inner_message(
             pending_length = pending_length.saturating_add(text.len()).saturating_add(1);
             collected.clone()
         } else {
-            if !begins_a_content_header(text, &mut found_a_header) {
+            if text.first().is_some_and(|first| is_c_blank(*first)) {
                 continue;
             }
+            let Some(name) = field(text, 0, b":").filter(|_| text.contains(&b':')) else {
+                if text.starts_with(MBOX_SEPARATOR) {
+                    found_a_header = true;
+                }
+                continue;
+            };
+            if content_header(&without_comments_or_as_is(name)).is_none() {
+                if !found_a_header {
+                    found_a_header = makes_a_message(name);
+                }
+                continue;
+            }
+            found_a_header = true;
             pending = Some(text.to_vec());
             pending_length = text.len().saturating_add(1);
             text.to_vec()
@@ -516,13 +487,9 @@ pub fn read_inner_message(
         }
         let header = without_comments_or_as_is(&collected);
         headers_read = headers_read.saturating_add(1);
-        if headers_read > MOST_HEADERS && !header_reading.goes_on_past_the_most_with(&header) {
+        if headers_read > MOST_HEADERS {
             headers.reached(Limit::EmailHeaders);
-            if header_reading == HeaderReading::WithItsQuirks {
-                break;
-            }
-            pending = None;
-            continue;
+            break;
         }
         if read_a_header(object, &mut headers, &header)? == HeaderLine::Unread {
             pending = Some(header);
@@ -533,15 +500,14 @@ pub fn read_inner_message(
     if lines.ended_at_the_line_fold_limit() {
         headers.reached(Limit::EmailLineFolds);
     }
-    let markers = if outer_has_markers {
-        Markers::AfterTheFirstLine
-    } else {
-        Markers::None
-    };
     Ok(found_a_header.then_some(Message {
         headers,
         body: inner_body,
-        markers,
+        markers: if outer_has_markers {
+            Markers::AfterTheFirstLine
+        } else {
+            Markers::None
+        },
     }))
 }
 

@@ -1,15 +1,15 @@
-use debar_platform::input::{InputError, ObjectBytes as _};
+use debar_platform::input::InputError;
 use memchr::memchr2;
 
-use crate::byte_store::Production;
+pub use crate::lines_read::Decoded;
+use crate::lines_read::{LinesRead, ReadBecause};
 use crate::mail::encoded_blocks::may_announce_a_block;
 use crate::mail::handed_on::Reading;
 use crate::mail::line_decoding::{
-    Base64Carry, base64, base64_flush, hex_digit, is_exactly_one_uuencoded_line, is_yenc_end,
-    uudecoded_line_with_its_blanks, yenc_with_both_shifts,
+    Base64Carry, base64, base64_flush, hex_digit, is_yenc_end, uudecoded_line_with_its_blanks,
+    yenc_with_both_shifts,
 };
-use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on, without_line_ends};
-use crate::module::ModuleError;
+use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::object::Object;
 
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
@@ -17,73 +17,22 @@ const WORK_OF_LOOKING_AT_A_PIECE_IN_BYTES: usize = 48;
 const BYTES_LOOKED_AT_OF_A_LINE: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decoded {
-    AsWritten,
-    Base64,
-    Base64StartedAgainAfterPadding,
-    Base64WithPaddingPassedOver,
-    QuotedPrintable,
-    Uuencoded,
-    YEnc,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentLeft {
     pub from: u64,
     pub to: u64,
     pub decoded: Decoded,
     pub is_a_message: bool,
-    pub mail_in_it: MailInIt,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MailInIt {
-    IsOpened,
-    WasOpenedAsItIsWritten,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Base64UpToItsPadding {
-    letters_of_a_group: u8,
-    padding: u8,
-    pub ended_at: Option<u64>,
+    pub because: ReadBecause,
 }
 
 impl ContentLeft {
-    pub fn the_whole_of(object: &Object<'_>) -> Self {
-        Self {
-            from: 0,
-            to: object.length(),
-            decoded: Decoded::AsWritten,
-            is_a_message: false,
-            mail_in_it: MailInIt::IsOpened,
-        }
-    }
-}
-
-impl Base64UpToItsPadding {
-    pub fn goes_on(&mut self, line: &RawLine) {
-        if self.ended_at.is_some() {
-            return;
-        }
-        for (place, byte) in line.text.iter().enumerate() {
-            if *byte == b'=' {
-                self.padding = self.padding.saturating_add(1);
-                if self.letters_of_a_group >= 2
-                    && self.letters_of_a_group.saturating_add(self.padding) >= 4
-                {
-                    let place = u64::try_from(place).unwrap_or(u64::MAX);
-                    self.ended_at = Some(if line.leaves_bytes_out() {
-                        line.ends
-                    } else {
-                        line.start.saturating_add(place).saturating_add(1)
-                    });
-                    return;
-                }
-            } else if byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/') {
-                self.padding = 0;
-                self.letters_of_a_group = self.letters_of_a_group.wrapping_add(1) % 4;
-            }
+    pub const fn lines_read(&self) -> LinesRead {
+        LinesRead {
+            from: self.from,
+            to: self.to,
+            decoded: self.decoded,
+            put_before: 0,
+            because: self.because,
         }
     }
 }
@@ -92,9 +41,17 @@ impl Base64UpToItsPadding {
 pub struct Irregular {
     not_kept_as_written: bool,
     base64: Padding,
-    quoted_printable_differs: bool,
+    escapes: Escapes,
     cut_line: bool,
     soft_break: SoftBreak,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+enum Escapes {
+    #[default]
+    Regular,
+    AllRegularBesideTrailingBlanks,
+    OneIsMalformed,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -128,8 +85,13 @@ impl Irregular {
         if text.is_empty() {
             return;
         }
-        self.quoted_printable_differs |=
-            text.last().is_some_and(u8::is_ascii_whitespace) || holds_a_malformed_escape(text);
+        self.escapes = self.escapes.max(if holds_a_malformed_escape(text) {
+            Escapes::OneIsMalformed
+        } else if text.last().is_some_and(u8::is_ascii_whitespace) {
+            Escapes::AllRegularBesideTrailingBlanks
+        } else {
+            Escapes::Regular
+        });
         for run in text.split_inclusive(|byte| *byte == b'=') {
             let more_data = run.iter().any(u8::is_ascii_alphanumeric);
             self.base64 = match self.base64 {
@@ -146,6 +108,10 @@ impl Irregular {
         }
     }
 
+    pub const fn holds_a_malformed_escape(self) -> bool {
+        matches!(self.escapes, Escapes::OneIsMalformed)
+    }
+
     pub const fn goes_on_after_padding(self) -> bool {
         matches!(self.base64, Padding::BeforeMoreData)
     }
@@ -156,7 +122,7 @@ impl Irregular {
             Reading::Base64 => self.not_kept_as_written,
             Reading::QuotedPrintable => {
                 self.not_kept_as_written
-                    || self.quoted_printable_differs
+                    || !matches!(self.escapes, Escapes::Regular)
                     || self.cut_line
                     || matches!(self.soft_break, SoftBreak::BeforeTwoLineEnds)
             }
@@ -172,41 +138,15 @@ pub fn first_line_of(object: &Object<'_>, content: &ContentLeft) -> Result<Vec<u
     Ok(piece)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlocksSearchedFor {
-    Any,
-    ThoseTheLinesAsWrittenDoNotGive,
-}
-
 pub fn announces_an_encoded_block(
     object: &Object<'_>,
     content: &ContentLeft,
-    searched_for: BlocksSearchedFor,
 ) -> Result<bool, InputError> {
     charge_work_on(object, WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES)?;
     let mut decoding = Decoding::of(object, content);
-    let mut as_written = match searched_for {
-        BlocksSearchedFor::Any => None,
-        BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive => Some(Decoding::of(
-            object,
-            &ContentLeft {
-                decoded: Decoded::AsWritten,
-                ..*content
-            },
-        )),
-    };
-    let mut written = Vec::new();
-    let mut in_a_block_as_written = false;
-    let mut written_as_it_decodes = true;
     let mut piece = Vec::new();
-    let mut line = Vec::new();
+    let mut line = LineLookedAt::default();
     while decoding.next_line(&mut piece)? {
-        written.clear();
-        if let Some(lines) = &mut as_written {
-            lines.next_line(&mut written)?;
-        }
-        written_as_it_decodes &= without_line_ends(&piece) == without_line_ends(&written);
-        let announced_as_written = !written.is_empty() && may_announce_a_block(&written);
         charge_work_on(
             object,
             piece
@@ -215,43 +155,34 @@ pub fn announces_an_encoded_block(
         )?;
         let mut rest = piece.as_slice();
         while let Some(end) = memchr2(b'\n', b'\r', rest) {
-            line.extend_from_slice(rest.get(..end).unwrap_or_default());
-            let is_uuencoded_only_once_decoded = in_a_block_as_written
-                && !written_as_it_decodes
-                && is_exactly_one_uuencoded_line(&line);
-            if is_uuencoded_only_once_decoded
-                || (may_announce_a_block(&line) && !announced_as_written)
-            {
+            line.goes_on_with(rest.get(..end).unwrap_or_default());
+            if may_announce_a_block(&line.text) {
                 return Ok(true);
             }
-            written_as_it_decodes = true;
             line.clear();
             rest = rest.get(end.saturating_add(1)..).unwrap_or_default();
         }
-        in_a_block_as_written =
-            announced_as_written || (in_a_block_as_written && !written.trim_ascii_end().is_empty());
-        let room = BYTES_LOOKED_AT_OF_A_LINE.saturating_sub(line.len());
-        line.extend_from_slice(rest.get(..room.min(rest.len())).unwrap_or_default());
+        line.goes_on_with(rest);
         piece.clear();
     }
-    Ok(may_announce_a_block(&line))
+    Ok(may_announce_a_block(&line.text))
 }
 
-pub fn decode(
-    object: &Object<'_>,
-    content: &ContentLeft,
-    production: &mut dyn Production,
-) -> Result<(), ModuleError> {
-    let mut decoding = Decoding::of(object, content);
-    let mut piece = Vec::new();
-    while decoding.next_line(&mut piece)? {
-        production.write(&piece)?;
-        if production.kept_whole().is_err() {
-            break;
-        }
-        piece.clear();
+#[derive(Debug, Default)]
+struct LineLookedAt {
+    text: Vec<u8>,
+}
+
+impl LineLookedAt {
+    fn goes_on_with(&mut self, bytes: &[u8]) {
+        let room = BYTES_LOOKED_AT_OF_A_LINE.saturating_sub(self.text.len());
+        self.text
+            .extend_from_slice(bytes.get(..room.min(bytes.len())).unwrap_or_default());
     }
-    Ok(())
+
+    fn clear(&mut self) {
+        self.text.clear();
+    }
 }
 
 #[cfg(test)]
@@ -269,6 +200,7 @@ pub fn decoded_in_memory(
 pub struct Resumed {
     pub from: u64,
     pub unfinished_escape: Box<[u8]>,
+    carry: Base64Carry,
     after_a_cut: bool,
     after_a_soft_break_ended_by_a_return: bool,
 }
@@ -301,6 +233,7 @@ impl<'o> Decoding<'o> {
     pub fn resumed_at(object: &Object<'o>, content: &ContentLeft, resumed: Resumed) -> Self {
         Self {
             unfinished_escape: resumed.unfinished_escape.into_vec(),
+            carry: resumed.carry,
             after_a_cut: resumed.after_a_cut,
             after_a_soft_break_ended_by_a_return: resumed.after_a_soft_break_ended_by_a_return,
             ..Self::of(
@@ -313,6 +246,13 @@ impl<'o> Decoding<'o> {
         }
     }
 
+    pub fn likely_done_at(self, place: u64) -> Self {
+        Self {
+            lines: self.lines.likely_done_at(place),
+            ..self
+        }
+    }
+
     pub const fn place(&self) -> u64 {
         self.lines.position()
     }
@@ -321,6 +261,7 @@ impl<'o> Decoding<'o> {
         Resumed {
             from: self.place(),
             unfinished_escape: self.unfinished_escape.as_slice().into(),
+            carry: self.carry,
             after_a_cut: self.after_a_cut,
             after_a_soft_break_ended_by_a_return: self.after_a_soft_break_ended_by_a_return,
         }

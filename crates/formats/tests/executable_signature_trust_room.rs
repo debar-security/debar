@@ -297,7 +297,12 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
         .into_iter()
         .filter_map(|reached| match reached {
             Reached::DecliningTrust(limit) => Some(limit),
-            Reached::Alerting(_) | Reached::Silently(_) | Reached::BeyondTheReference(_) => None,
+            Reached::Alerting(_)
+            | Reached::Silently(_)
+            | Reached::InTheLinesAt { .. }
+            | Reached::CuttingShort(_)
+            | Reached::BeyondTheReference(_)
+            | Reached::ByTheReferenceAlone(_) => None,
         })
         .collect();
     judged.limit_named = judged.declined_for.contains(&Limit::SignatureTrustMemory);

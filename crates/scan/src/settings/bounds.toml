@@ -1,0 +1,14 @@
+[[bound]]
+path = "crates/scan/src/settings.rs"
+name = "DEEPEST_THE_CALL_STACK_HOLDS"
+security = "a scan recurses once per level, so a setting past the depth the call stack holds would let a setting overflow the stack"
+
+[[bound]]
+path = "crates/scan/src/settings.rs"
+name = "LARGEST_VBA_MODULE"
+observed = "knowledge/format-modules-vba-xlm.md"
+
+[[bound]]
+path = "crates/scan/src/settings.rs"
+name = "MOST_EXTRA_BYTES_HELD_TAKEN"
+security = "extra content is held in memory and never spilled, so a `memory.extra-content` past this would let a setting make one scan hold memory without bound"

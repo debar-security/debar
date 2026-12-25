@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
@@ -16,6 +17,7 @@ use crate::signature_program::ExecutableFacts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     BeforeOwnBytes,
+    WhereItsMarkIsFound,
     AfterOwnBytes,
 }
 
@@ -34,9 +36,17 @@ pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitc
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
+    fn claims(&self, kind: ObjectKind) -> bool {
+        self.kinds().contains(&kind)
+    }
+
     fn stage(&self) -> Stage;
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_>;
+
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        false
+    }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
@@ -55,6 +65,21 @@ pub trait FormatModule: Sync {
     ) -> Result<HeaderCheck, ModuleError> {
         let _ = (from, entries);
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
+        None
+    }
+
+    fn archives_inside_settled(
+        &self,
+        object: &Object<'_>,
+        read: &MembersReadInside<'_>,
+        told_in_several_ways: ToldInSeveralWays,
+        not_read: &mut dyn FnMut(ListedMember),
+    ) -> Result<Settled, ModuleError> {
+        let _ = (object, read, told_in_several_ways, not_read);
+        Ok(Settled::EveryListedMemberIsAccountedFor)
     }
 
     fn extent_found_beyond_the_reference(
@@ -102,6 +127,10 @@ pub trait FormatModule: Sync {
     }
 }
 
+pub trait OpenedByAMarkAlone: FormatModule {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+}
+
 pub trait PartSource<'o> {
     fn next(
         &mut self,
@@ -120,7 +149,58 @@ pub enum HeaderCheck {
     NotNeeded,
     Holds { length: u64 },
     HoldsToTheEnd,
-    Fails,
+    HoldsNothingOfItsFormat { because: &'static str },
+    LeavesOut(LeftOutOfAFind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Settled {
+    EveryListedMemberIsAccountedFor,
+    BytesAreListedTwice { at: u64 },
+    ContradictedFromCarriedData { at: u64 },
+    ItsFirstHeaderMayBePassedOver { at: u64 },
+    Contradicted { at: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToldInSeveralWays {
+    HandedOn,
+    LeftOut,
+}
+
+pub struct MembersReadInside<'a> {
+    pub opened_at: &'a [u64],
+    pub left_out_by_name_at: &'a [u64],
+    pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+    pub part_waiting_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedMember {
+    pub starts_at: u64,
+    pub length: u64,
+    pub told: ToldByItsListing,
+}
+
+impl ListedMember {
+    #[must_use]
+    pub const fn holds_nothing(&self) -> bool {
+        self.told.real_size == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToldByItsListing {
+    pub compressed_size: u64,
+    pub real_size: u64,
+    pub method: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutOfAFind {
+    ForItsDamage,
+    NamedBy(Fact),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +235,7 @@ pub enum ModuleOutput<'o> {
     EmbeddedCertificatesUnreadable {
         at: u64,
     },
+    ListedMember(ListedMember),
     MemberHandedOnFrom {
         starts_at: u64,
     },
@@ -191,6 +272,20 @@ pub enum TrustJudged<'o> {
 pub struct Part<'o> {
     pub bytes: PartBytes<'o>,
     pub role: PartRole,
+}
+
+impl Part<'_> {
+    #[must_use]
+    pub const fn is_read_as_any_other_reading_of_its_place(&self) -> bool {
+        matches!(self.role, PartRole::Child { kind: None, .. })
+            && !matches!(
+                self.bytes,
+                PartBytes::Decoded {
+                    ended: DecodingEnd::BeforeIt,
+                    ..
+                }
+            )
+    }
 }
 
 pub enum PartBytes<'o> {
@@ -259,7 +354,7 @@ impl PartBytes<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObjectWindow {
     pub offset: u64,
     pub length: u64,
@@ -270,6 +365,14 @@ impl ObjectWindow {
     pub const fn end(&self) -> u64 {
         self.offset.saturating_add(self.length)
     }
+
+    #[must_use]
+    pub fn up_to(&self, end: u64) -> Self {
+        Self {
+            offset: self.offset,
+            length: end.min(self.end()).saturating_sub(self.offset),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +380,9 @@ pub enum PartRole {
     Child {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
+    },
+    ReadingOfOtherParts {
+        kind: Option<ObjectKind>,
     },
     NormalisedChild,
     View {

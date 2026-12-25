@@ -1,14 +1,14 @@
 use std::rc::Rc;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{Codec, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
+use crate::cabinet::mszip_codes::MszipCode;
+use crate::decoded_folder::{FRAME_BYTES, FolderFrames, Frame};
 use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
-use crate::prefix_codes::{Decoded, PrefixCode, Shape};
 
 const SYMBOL_LOOKAHEAD_BITS: u32 = 16;
 const CODE_LENGTH_LOOKAHEAD_BITS: u32 = 7;
@@ -37,6 +37,7 @@ const DISTANCE_EXTRA_BITS: [u32; DISTANCE_CODES] = [
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
     13,
 ];
+const MARK_BYTES: u64 = 2;
 const STORED_BLOCK: u32 = 0;
 const FIXED_BLOCK: u32 = 1;
 const DYNAMIC_BLOCK: u32 = 2;
@@ -59,14 +60,15 @@ impl From<InputError> for Halt {
 type Step<T> = Result<T, Halt>;
 
 struct Codes {
-    literal: PrefixCode,
-    distance: PrefixCode,
+    literal: MszipCode,
+    distance: MszipCode,
 }
 
 pub struct MszipFrames<'o> {
     input: DecoderInput<'o>,
     failed: bool,
     repaired: bool,
+    passed_over_bytes: bool,
     bit_buffer: u64,
     bits_left: u32,
     bits_after_the_input: u32,
@@ -84,6 +86,17 @@ impl FolderFrames for MszipFrames<'_> {
 
     fn repaired(&self) -> bool {
         self.repaired || self.input.data_taken_past_its_end()
+    }
+
+    fn packed_bytes_read(&self) -> u64 {
+        let buffered = self.bits_left.saturating_sub(self.bits_after_the_input) / u8::BITS;
+        self.input
+            .bytes_of_the_input_handed_out()
+            .saturating_sub(u64::from(buffered))
+    }
+
+    fn passed_over_bytes_between_frames(&self) -> bool {
+        self.passed_over_bytes
     }
 
     fn decoded(&self, length: usize) -> Option<&[u8]> {
@@ -117,11 +130,6 @@ impl FolderFrames for MszipFrames<'_> {
                 Frame::LastBeforeTheInputFailed
             }
         };
-        if let Frame::Decoded { length } = frame {
-            self.input.cabinet().charge_decoded(length)?;
-        } else {
-            self.input.cabinet().charge_decoded(FRAME_BYTES)?;
-        }
         Ok(frame)
     }
 }
@@ -131,9 +139,10 @@ impl<'o> MszipFrames<'o> {
         Self {
             work: cabinet.work(),
             fixed: None,
-            input: DecoderInput::new(cabinet, blocks),
+            input: DecoderInput::new(cabinet, blocks, Codec::Mszip),
             failed: false,
             repaired: false,
+            passed_over_bytes: false,
             bit_buffer: 0,
             bits_left: 0,
             bits_after_the_input: 0,
@@ -148,20 +157,22 @@ impl<'o> MszipFrames<'o> {
         if self.flushed == 0 && self.window_position > 0 {
             self.flushed = self.window_position;
         }
-        if let Some(lost) = self.window.bytes_mut(self.flushed..FRAME_BYTES) {
-            lost.fill(0);
-        }
+        self.window
+            .zeros_made_at(self.flushed..FRAME_BYTES, self.input.tally());
         self.flushed = FRAME_BYTES;
     }
 
     fn frame_mark(&mut self) -> Step<()> {
         self.skip(self.bits_left & 7);
         let mut after_c = false;
+        let mut searched = 0u64;
         loop {
             let byte = self.bits(8)?;
+            searched = searched.saturating_add(1);
             if byte == u32::from(b'C') {
                 after_c = true;
             } else if after_c && byte == u32::from(b'K') {
+                self.passed_over_bytes |= searched > MARK_BYTES;
                 return Ok(());
             } else {
                 after_c = false;
@@ -256,16 +267,7 @@ impl<'o> MszipFrames<'o> {
                 return Err(Halt::Malformed);
             };
             let distance = usize::try_from(base.saturating_add(self.bits(*extra)?)).unwrap_or(0);
-            let mut from = self
-                .window_position
-                .wrapping_add(FRAME_BYTES)
-                .wrapping_sub(distance)
-                % FRAME_BYTES;
-            for _ in 0..length {
-                let byte = self.window.byte(from).unwrap_or(0);
-                self.put(byte)?;
-                from = from.saturating_add(1) % FRAME_BYTES;
-            }
+            self.copy_match(usize::try_from(length).unwrap_or(0), distance)?;
         }
     }
 
@@ -319,11 +321,37 @@ impl<'o> MszipFrames<'o> {
         })
     }
 
-    fn put(&mut self, byte: u8) -> Step<()> {
-        if let Some(slot) = self.window.byte_mut(self.window_position) {
-            *slot = byte;
+    fn copy_match(&mut self, length: usize, distance: usize) -> Step<()> {
+        let mut left = length;
+        while left > 0 {
+            let run = left.min(FRAME_BYTES.saturating_sub(self.window_position));
+            if !self.window.copy_from_behind(
+                FRAME_BYTES,
+                self.window_position,
+                distance,
+                run,
+                self.input.tally(),
+            )? {
+                return Err(Halt::Malformed);
+            }
+            self.moved_on(run)?;
+            left = left.saturating_sub(run);
         }
-        self.window_position = self.window_position.saturating_add(1);
+        Ok(())
+    }
+
+    fn put(&mut self, byte: u8) -> Step<()> {
+        if !self
+            .window
+            .made_at(self.window_position, byte, self.input.tally())
+        {
+            return Err(Halt::Malformed);
+        }
+        self.moved_on(1)
+    }
+
+    fn moved_on(&mut self, count: usize) -> Step<()> {
+        self.window_position = self.window_position.saturating_add(count);
         if self.window_position == FRAME_BYTES {
             self.flush(FRAME_BYTES)?;
             self.window_position = 0;
@@ -339,22 +367,13 @@ impl<'o> MszipFrames<'o> {
         Ok(())
     }
 
-    fn symbol(&mut self, code: &PrefixCode, lookahead: u32) -> Step<u16> {
+    fn symbol(&mut self, code: &MszipCode, lookahead: u32) -> Step<u16> {
         self.ensure(lookahead)?;
-        let mut taken = 0u32;
-        let buffered = self.bit_buffer;
-        let decoded = code.decode(|| {
-            let bit = (buffered >> taken) & 1 == 1;
-            taken = taken.saturating_add(1);
-            Ok(Some(bit))
-        })?;
-        match decoded {
-            Decoded::Symbol(symbol) if taken <= self.bits_left => {
-                self.remove(taken);
-                Ok(symbol)
-            }
-            Decoded::Symbol(_) | Decoded::NoSuchCode | Decoded::InputEnded => Err(Halt::Malformed),
-        }
+        let symbol = code
+            .symbol(self.bit_buffer, self.input.tally())?
+            .ok_or(Halt::Malformed)?;
+        self.remove(symbol.bits);
+        Ok(symbol.value)
     }
 
     fn bits(&mut self, count: u32) -> Step<u32> {
@@ -417,16 +436,11 @@ impl<'o> MszipFrames<'o> {
     }
 }
 
-fn complete(lengths: &[u8], work: &WorkMeter) -> Step<PrefixCode> {
-    let code = PrefixCode::canonical(lengths, work)?;
-    if code.shape() == Shape::Complete {
-        Ok(code)
-    } else {
-        Err(Halt::Malformed)
-    }
+fn complete(lengths: &[u8], work: &WorkMeter) -> Step<MszipCode> {
+    MszipCode::complete(lengths, work)?.ok_or(Halt::Malformed)
 }
 
-fn fixed_codes(work: &WorkMeter) -> Result<Codes, InputError> {
+fn fixed_codes(work: &WorkMeter) -> Step<Codes> {
     let mut literal = [8u8; LITERAL_SYMBOLS];
     for (symbol, length) in literal.iter_mut().enumerate() {
         *length = match symbol {
@@ -436,7 +450,7 @@ fn fixed_codes(work: &WorkMeter) -> Result<Codes, InputError> {
         };
     }
     Ok(Codes {
-        literal: PrefixCode::canonical(&literal, work)?,
-        distance: PrefixCode::canonical(&[5u8; DISTANCE_SYMBOLS], work)?,
+        literal: complete(&literal, work)?,
+        distance: complete(&[5u8; DISTANCE_SYMBOLS], work)?,
     })
 }

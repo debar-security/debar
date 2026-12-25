@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::{DecodingWork, RarFilter, WorkMeter};
 
 use crate::module::ModuleError;
 use crate::rar::declared_size::DeclaredSize;
@@ -61,6 +61,7 @@ pub struct EntryOutput<'s> {
     written: u64,
     declared: DeclaredSize,
     filtered_bytes_lost: bool,
+    more_than_declared: bool,
     sink: &'s mut Emit<'s>,
 }
 
@@ -252,6 +253,7 @@ impl Releases {
         if let Some(holding) = holding
             && self.border == one_window_past_the_released
         {
+            output.charge_a_walk_over(holding)?;
             self.unchanged_by_a_release_before = self.unchanged_while_held_by(window, holding);
         }
         Ok(())
@@ -326,6 +328,7 @@ impl<'s> EntryOutput<'s> {
             written: 0,
             declared,
             filtered_bytes_lost: false,
+            more_than_declared: false,
             sink,
         }
     }
@@ -334,15 +337,19 @@ impl<'s> EntryOutput<'s> {
         self.written > self.declared.plain_bytes_written()
     }
 
+    pub const fn held_more_than_declared(&self) -> bool {
+        self.more_than_declared
+    }
+
     pub const fn filtered_bytes_lost(&self) -> bool {
         self.filtered_bytes_lost
     }
 
     fn charge_a_walk_over(&self, filters: usize) -> Result<(), ModuleError> {
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::Decoded,
-            u64::try_from(filters).unwrap_or(u64::MAX),
-        )?;
+        self.work
+            .charge_decoding_within_the_budget(DecodingWork::RarFiltersWalked {
+                filters: u64::try_from(filters).unwrap_or(u64::MAX),
+            })?;
         Ok(())
     }
 
@@ -353,6 +360,9 @@ impl<'s> EntryOutput<'s> {
         from: u64,
         to: u64,
     ) -> Result<(), ModuleError> {
+        if from >= to {
+            return Ok(());
+        }
         let start = at.position_of(from);
         let length = to.saturating_sub(from);
         let to_the_end = window.size().saturating_sub(start & window.mask());
@@ -375,6 +385,7 @@ impl<'s> EntryOutput<'s> {
         length: u64,
     ) -> Result<(), ModuleError> {
         if !self.declared.plain_bytes_counted_after(self.written) {
+            self.more_than_declared |= length > 0;
             return Ok(());
         }
         let kept = length.min(
@@ -382,6 +393,7 @@ impl<'s> EntryOutput<'s> {
                 .plain_bytes_written()
                 .saturating_sub(self.written),
         );
+        self.more_than_declared |= kept < length;
         if kept > 0 {
             window.emit(start, kept, &mut *self.sink)?;
         }
@@ -401,7 +413,15 @@ impl<'s> EntryOutput<'s> {
             FilteredBlock::Transformed(_) if !self.declared.filtered_blocks_written() => {}
             FilteredBlock::Transformed(kind) => {
                 self.work
-                    .charge_bytes_within_the_budget(ByteWork::Decoded, length)?;
+                    .charge_decoding_within_the_budget(DecodingWork::RarFiltered {
+                        by: match kind {
+                            FilterKind::Delta { .. } => RarFilter::Delta,
+                            FilterKind::X86Calls
+                            | FilterKind::X86CallsAndJumps
+                            | FilterKind::ArmCalls => RarFilter::Code,
+                        },
+                        bytes: length,
+                    })?;
                 let first = at.position_of(start);
                 let source =
                     |offset_in_the_block: u64| window.byte(first.wrapping_add(offset_in_the_block));
@@ -422,16 +442,20 @@ impl<'s> EntryOutput<'s> {
 mod tests {
     use std::cell::RefCell;
 
+    use debar_matching::{Codec, WorkMeter};
+
     use super::*;
     use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld};
+    use crate::decoding_tally::DecodingTally;
     use crate::rar::rar_window::SMALLEST_WINDOW;
 
     fn window_holding(bytes: &[u8]) -> RarWindow {
         let held = DecoderHistoryHeld::default();
         let history = DecoderHistory::within(&held, SMALLEST_WINDOW, 0x4_0000).unwrap();
         let mut window = RarWindow::of(history);
+        let mut tally = DecodingTally::new(WorkMeter::unlimited(), Codec::Rar);
         for (at, byte) in bytes.iter().enumerate() {
-            window.set(u64::try_from(at).unwrap(), *byte);
+            window.set(u64::try_from(at).unwrap(), *byte, &mut tally);
         }
         window
     }
@@ -469,6 +493,75 @@ mod tests {
         let lost = output.filtered_bytes_lost();
         drop(output);
         (emitted.into_inner(), lost)
+    }
+
+    fn work_of(charges: impl IntoIterator<Item = DecodingWork>) -> u64 {
+        let work = WorkMeter::unlimited();
+        for charge in charges {
+            work.charge_decoding(charge);
+        }
+        work.spent()
+    }
+
+    #[test]
+    fn each_release_is_charged_for_the_filters_it_walks_and_the_bytes_it_filters() {
+        const BLOCK: u32 = 30_000;
+        const WAITING: u32 = 2_000;
+        let window = window_holding(&vec![1; 40_000]);
+        let walked = |filters: u32| DecodingWork::RarFiltersWalked {
+            filters: u64::from(filters),
+        };
+        let filtered = |by| DecodingWork::RarFiltered {
+            by,
+            bytes: u64::from(BLOCK),
+        };
+        let delta = FilteredBlock::Transformed(FilterKind::Delta { channels: 1 });
+        let calls = FilteredBlock::Transformed(FilterKind::X86Calls);
+        let due_later = vec![((100_000, 1), delta); usize::try_from(WAITING).unwrap()];
+        let due_at_once = std::iter::repeat_n(((0, 0), delta), due_later.len())
+            .chain(std::iter::once(((0, 200_000), delta)))
+            .collect();
+        for (name, filters, decoded, charges) in [
+            (
+                "waiting filters are walked at every release",
+                due_later,
+                vec![10, 20, 30],
+                vec![walked(WAITING), walked(WAITING), walked(WAITING)],
+            ),
+            (
+                "filters before a block not yet whole are walked again for the next release",
+                due_at_once,
+                vec![40_000],
+                vec![walked(WAITING + 1), walked(WAITING)],
+            ),
+            (
+                "a delta filter",
+                vec![((0, BLOCK), delta)],
+                vec![40_000],
+                vec![walked(1), filtered(RarFilter::Delta)],
+            ),
+            (
+                "a filter of calls",
+                vec![((0, BLOCK), calls)],
+                vec![40_000],
+                vec![walked(1), filtered(RarFilter::Code)],
+            ),
+        ] {
+            let mut sink = |_: &[u8]| Ok(());
+            let work = WorkMeter::unlimited();
+            let mut output = EntryOutput::new(DeclaredSize::Unknown, work.clone(), &mut sink);
+            let mut releases = Releases::new();
+            releases.start_a_stream(&window);
+            for (start_and_length, block) in filters {
+                releases
+                    .add_filter(&window, at(0), start_and_length, block, &mut output)
+                    .unwrap();
+            }
+            for decoded in decoded {
+                releases.release(&window, at(decoded), &mut output).unwrap();
+            }
+            assert_eq!(work.spent(), work_of(charges), "{name}");
+        }
     }
 
     #[test]

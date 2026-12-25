@@ -78,6 +78,10 @@ impl Delimiter {
             ..self
         }
     }
+
+    pub const fn is_of_one_of_the_first(self, sections: usize) -> bool {
+        self.section < sections
+    }
 }
 
 impl OpenSections {
@@ -140,6 +144,10 @@ impl OpenSections {
         closed
     }
 
+    pub const fn how_many_are_open(&self) -> usize {
+        self.sections.len()
+    }
+
     pub fn innermost(&self) -> Option<&OpenSection> {
         self.sections.last()
     }
@@ -159,10 +167,6 @@ impl OpenSections {
         {
             section.progress = Progress::TextBeforeAnyDelimiter;
         }
-    }
-
-    pub fn any_part_may_follow(&self) -> bool {
-        self.sections.iter().any(OpenSection::is_open)
     }
 
     pub fn delimiter(

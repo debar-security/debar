@@ -1,34 +1,32 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::ModuleContext;
+use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::little_endian::{Fields, read_within};
-use crate::module::ContainerEntry;
+use crate::module::{ContainerEntry, ListedMember, Settled, ToldInSeveralWays};
+use crate::object::Object;
+use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
 use crate::zip::headers::{
-    CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, central_record_at,
-    local_record_at,
+    CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, SizesTold,
+    central_record_at, local_record_at,
 };
+use crate::zip::marks::SearchedForAMark;
 use crate::zip::members_left_out::named_as_left_out;
+use crate::zip::settlement::{HowRead, MembersRead, settled};
 
-const END_RECORD_MAGIC: [u8; 4] = *b"PK\x05\x06";
-const END_RECORD_LENGTH: u64 = 22;
-const END_RECORD_READ: u64 = 20;
-const COMMENT_LENGTH_BYTES: usize = 2;
-const CENTRAL_DIRECTORY_OFFSET_AT: usize = 16;
-const SHORTEST_CENTRAL_RECORD: u64 = 46;
 const OVERLAP_ALLOWANCE: u64 = 2;
 const MOST_OVERLAPS_TOLERATED: u64 = 5;
-const SEARCH_CHUNK: u64 = 64 * 1024;
 const LARGEST_RECORD_END: u64 = 1 << 32;
 
 pub enum Indexed {
     Entry(ContainerEntry),
     Fact(Fact),
+    ListedMember(ListedMember),
     Records(ChargedItems<Record>),
 }
 
@@ -40,7 +38,9 @@ pub struct Catalogue {
     memory: BoundedMemory,
     listed: usize,
     central_records_cut: bool,
+    cut_by_a_limit: bool,
     beside_the_members: BesideTheMembers,
+    left_out_by_name_at: ChargedList<u64>,
     retained: Option<Retained>,
 }
 
@@ -80,10 +80,12 @@ enum Phase {
     OrderingTheCentralRecords,
     SearchingGaps(Gaps),
     MergingFoundRecords,
+    HoldingWhatWasReadAgainstTheDirectories,
     Finished,
 }
 
 struct Gaps {
+    marks: SearchedForAMark,
     current: usize,
     at: Option<u64>,
 }
@@ -105,14 +107,16 @@ impl Catalogue {
             memory: memory.clone(),
             listed: 0,
             central_records_cut: false,
+            cut_by_a_limit: false,
             beside_the_members: BesideTheMembers::default(),
+            left_out_by_name_at: ChargedList::within(memory),
             retained: None,
         }
     }
 
     pub fn next(
         &mut self,
-        object: &dyn ObjectBytes,
+        object: &Object<'_>,
         context: &mut ModuleContext,
     ) -> Result<Indexed, InputError> {
         loop {
@@ -121,16 +125,20 @@ impl Catalogue {
             }
             match &mut self.phase {
                 Phase::FindingTheEndRecord => {
-                    self.phase = match end_record(object)? {
+                    self.phase = match the_end_record_the_reference_reads(object)? {
                         Some(end_record) => {
-                            let at = end_record.central_directory_offset;
+                            let at = u64::from(end_record.directory_said_to_start_at);
+                            let comment_at = end_record.at.saturating_add(END_RECORD_LENGTH);
                             self.beside_the_members = BesideTheMembers {
                                 central_records: Span { start: at, end: at },
-                                end_record_comment: end_record.comment,
+                                end_record_comment: Span {
+                                    start: comment_at,
+                                    end: comment_at.saturating_add(end_record.comment_length),
+                                },
                             };
                             Phase::WalkingTheCentralDirectory { at }
                         }
-                        None => Phase::SearchingGaps(Gaps::FIRST),
+                        None => Phase::SearchingGaps(Gaps::from_the_first()),
                     };
                 }
                 Phase::WalkingTheCentralDirectory { at } => {
@@ -140,6 +148,10 @@ impl Catalogue {
                 Phase::OrderingTheCentralRecords => self.order_the_central_records(),
                 Phase::SearchingGaps(_) => self.search_gaps(object, context)?,
                 Phase::MergingFoundRecords => self.merge_found_records(context),
+                Phase::HoldingWhatWasReadAgainstTheDirectories => {
+                    self.hold_what_was_read_against_the_directories(object, context)?;
+                    self.phase = Phase::Finished;
+                }
                 Phase::Finished => {
                     let records =
                         std::mem::replace(&mut self.records, ChargedList::within(&self.memory));
@@ -156,7 +168,7 @@ impl Catalogue {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let position = self.counted.saturating_add(1);
-        let (entry, local_header_offset, sizes, length) =
+        let (entry, local_header_offset, sizes, sizes_wherever_told, length) =
             match central_record_at(object, at, position)? {
                 CentralParse::EndOfDirectory => {
                     self.phase = Phase::OrderingTheCentralRecords;
@@ -171,24 +183,37 @@ impl Catalogue {
                     entry,
                     local_header_offset,
                     sizes,
+                    sizes_wherever_told,
                     length,
-                } => (entry, local_header_offset, sizes, length),
+                } => (
+                    entry,
+                    local_header_offset,
+                    sizes,
+                    sizes_wherever_told,
+                    length,
+                ),
             };
         self.beside_the_members.central_records.end = at.saturating_add(length);
         self.pending.push_back(Indexed::Entry(entry));
-        let record = match local_record_at(object, local_header_offset, Some(sizes), position)? {
+        let record = match local_record_at(
+            object,
+            local_header_offset,
+            SizesTold::BesideIt(sizes),
+            position,
+        )? {
             LocalParse::NoHeader | LocalParse::HeaderCutShort => Record::UNREAD,
             LocalParse::Rejected { entry, because } => {
                 self.pending.push_back(Indexed::Entry(entry));
                 self.pending
                     .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                note_as_named(&mut self.left_out_by_name_at, local_header_offset, context);
                 Record::UNREAD
             }
             LocalParse::Accepted { entry, record } => {
                 self.pending.push_back(Indexed::Entry(entry));
                 self.pending.extend(
                     record
-                        .leaves_out_what_is_past_it(sizes)
+                        .leaves_out_what_is_past_it(sizes_wherever_told)
                         .and_then(|because| named_as_left_out(because, context))
                         .map(Indexed::Fact),
                 );
@@ -198,6 +223,7 @@ impl Catalogue {
         if !self.records.pushed(record) {
             context.reached_silently(Limit::RegeneratedReadingMemory);
             self.central_records_cut = true;
+            self.cut_by_a_limit = true;
             self.phase = Phase::OrderingTheCentralRecords;
             return Ok(());
         }
@@ -212,12 +238,13 @@ impl Catalogue {
         Ok(())
     }
 
-    fn reached_most_files(&self, context: &mut ModuleContext) -> bool {
+    fn reached_most_files(&mut self, context: &mut ModuleContext) -> bool {
         let reached = context
             .most_files()
             .is_some_and(|most| self.counted >= most);
         if reached {
             context.reached(Limit::MostFiles);
+            self.cut_by_a_limit = true;
         }
         reached
     }
@@ -234,7 +261,7 @@ impl Catalogue {
         match ordered {
             Ordered::Kept => {
                 self.listed = self.records.len();
-                self.phase = Phase::SearchingGaps(Gaps::FIRST);
+                self.phase = Phase::SearchingGaps(Gaps::from_the_first());
                 return;
             }
             Ordered::TooManyOverlaps => {
@@ -249,7 +276,7 @@ impl Catalogue {
                 });
                 self.listed = 0;
                 self.counted = 0;
-                self.phase = Phase::SearchingGaps(Gaps::FIRST);
+                self.phase = Phase::SearchingGaps(Gaps::from_the_first());
                 return;
             }
             Ordered::Unordered => {}
@@ -257,7 +284,7 @@ impl Catalogue {
         self.records.clear();
         self.listed = 0;
         self.counted = 0;
-        self.phase = Phase::SearchingGaps(Gaps::FIRST);
+        self.phase = Phase::SearchingGaps(Gaps::from_the_first());
     }
 
     fn search_gaps(
@@ -287,6 +314,7 @@ impl Catalogue {
                     .is_some_and(|most| self.counted >= most)
             {
                 context.reached(Limit::MostFiles);
+                self.cut_by_a_limit = true;
                 self.phase = Phase::MergingFoundRecords;
                 return Ok(());
             }
@@ -297,7 +325,7 @@ impl Catalogue {
             }
             start
         };
-        let Some(candidate) = next_local_magic(object, at, end)? else {
+        let Some(candidate) = gaps.marks.next_between(object, at..end, &mut |_| Ok(()))? else {
             gaps.current = gaps.current.saturating_add(1);
             gaps.at = None;
             return Ok(());
@@ -305,7 +333,12 @@ impl Catalogue {
         let position = self.counted.saturating_add(1);
         let lent = sizes_lent_at(&mut self.retained, &self.records, candidate);
         let a_mark_in_names_and_comments = self.beside_the_members.hold(candidate);
-        let resume_at = match local_record_at(object, candidate, lent, position)? {
+        let resume_at = match local_record_at(
+            object,
+            candidate,
+            lent.map_or(SizesTold::Nowhere, SizesTold::BesideIt),
+            position,
+        )? {
             LocalParse::NoHeader => candidate.saturating_add(1),
             LocalParse::HeaderCutShort => {
                 if !a_mark_in_names_and_comments {
@@ -318,6 +351,7 @@ impl Catalogue {
                 if !a_mark_in_names_and_comments {
                     self.pending
                         .extend(named_as_left_out(because, context).map(Indexed::Fact));
+                    note_as_named(&mut self.left_out_by_name_at, candidate, context);
                 }
                 candidate.saturating_add(1)
             }
@@ -330,6 +364,7 @@ impl Catalogue {
                     lent.is_some(),
                 ) {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
+                    self.cut_by_a_limit = true;
                     self.phase = Phase::MergingFoundRecords;
                     return Ok(());
                 }
@@ -343,6 +378,7 @@ impl Catalogue {
             .is_some_and(|most| self.counted >= most)
         {
             context.reached(Limit::MostFiles);
+            self.cut_by_a_limit = true;
             self.phase = Phase::MergingFoundRecords;
         }
         Ok(())
@@ -367,16 +403,167 @@ impl Catalogue {
             self.pending
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
             self.leave_every_member_out(context);
+            self.phase = Phase::Finished;
+            return;
         }
-        self.phase = Phase::Finished;
+        self.phase = Phase::HoldingWhatWasReadAgainstTheDirectories;
+    }
+
+    fn hold_what_was_read_against_the_directories(
+        &mut self,
+        object: &Object<'_>,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let unread_is_scanned = context.content_the_reference_passes_over_is_scanned();
+        let told_in_several_ways = match context.unproved_extra_content() {
+            UnprovedExtraContent::Scanned => ToldInSeveralWays::HandedOn,
+            UnprovedExtraContent::LeftOut => ToldInSeveralWays::LeftOut,
+        };
+        if self.cut_by_a_limit
+            || (!context.records_wanted() && told_in_several_ways == ToldInSeveralWays::LeftOut)
+        {
+            return Ok(());
+        }
+        self.left_out_by_name_at.sort_by_key(|at| *at);
+        let read =
+            MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice());
+        let most_files = context.most_files().unwrap_or(u64::MAX);
+        let mut not_read = 0u64;
+        let pending_before = self.pending.len();
+        let settled = settled(object, &read, told_in_several_ways, &mut |member| {
+            if !member.holds_nothing() {
+                not_read = not_read.saturating_add(1);
+                if unread_is_scanned && not_read <= most_files {
+                    self.pending.push_back(Indexed::ListedMember(member));
+                }
+            }
+        })?;
+        let is_contradicted = matches!(settled, Settled::Contradicted { .. });
+        if is_contradicted && told_in_several_ways == ToldInSeveralWays::LeftOut {
+            self.pending.truncate(pending_before);
+            not_read = 0;
+        }
+        if unread_is_scanned && not_read > most_files {
+            context.reached_beyond_the_reference(Limit::ExtraFiles);
+        }
+        if !unread_is_scanned && not_read > 0 {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        match settled {
+            Settled::Contradicted { .. }
+            | Settled::BytesAreListedTwice { .. }
+            | Settled::ContradictedFromCarriedData { .. }
+            | Settled::ItsFirstHeaderMayBePassedOver { .. }
+                if context.records_wanted() =>
+            {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            Settled::Contradicted { .. }
+            | Settled::BytesAreListedTwice { .. }
+            | Settled::ContradictedFromCarriedData { .. }
+            | Settled::ItsFirstHeaderMayBePassedOver { .. }
+            | Settled::EveryListedMemberIsAccountedFor => {}
+        }
+        Ok(())
+    }
+}
+
+struct MembersOfTheCatalogue<'a> {
+    at_the_start: Option<&'a Record>,
+    past_the_start: &'a [Record],
+    left_out_by_name_at: &'a [u64],
+}
+
+impl<'a> MembersOfTheCatalogue<'a> {
+    fn of(records: &'a [Record], left_out_by_name_at: &'a [u64]) -> Self {
+        let (at_the_start, past_the_start) =
+            records.split_at(records.partition_point(|record| record.offset == 0));
+        Self {
+            at_the_start: at_the_start.iter().find(|record| record.header_length > 0),
+            past_the_start,
+            left_out_by_name_at,
+        }
+    }
+
+    fn record_from(&self, at: u64) -> Option<&'a Record> {
+        let next = self
+            .past_the_start
+            .partition_point(|record| record.offset < at);
+        self.at_the_start
+            .filter(|_| at == 0)
+            .or_else(|| self.past_the_start.get(next))
+    }
+
+    fn record_up_to(&self, at: u64) -> Option<&'a Record> {
+        let after = self
+            .past_the_start
+            .partition_point(|record| record.offset <= at);
+        match after.checked_sub(1) {
+            Some(index) => self.past_the_start.get(index),
+            None => self.at_the_start,
+        }
+    }
+}
+
+impl MembersRead for MembersOfTheCatalogue<'_> {
+    fn first_from(&self, at: u64) -> Option<(u64, HowRead)> {
+        let left_out = self.left_out_by_name_at.partition_point(|left| *left < at);
+        self.record_from(at)
+            .map(how_a_record_was_read)
+            .into_iter()
+            .chain(
+                self.left_out_by_name_at
+                    .get(left_out)
+                    .map(|left| (*left, HowRead::NamedAsLeftOut)),
+            )
+            .min_by_key(|(at, _)| *at)
+    }
+
+    fn last_up_to(&self, at: u64) -> Option<(u64, HowRead)> {
+        self.record_up_to(at).map(how_a_record_was_read)
+    }
+
+    fn is_the_archives_own_module(&self) -> bool {
+        true
+    }
+
+    fn scanned_apart_around(&self, _at: u64) -> Option<Range<u64>> {
+        None
+    }
+
+    fn part_waiting_around(&self, _at: u64) -> Option<Range<u64>> {
+        None
+    }
+}
+
+const fn how_a_record_was_read(record: &Record) -> (u64, HowRead) {
+    let sizes = DeclaredSizes {
+        compressed: record.compressed_size,
+        real: record.real_size,
+    };
+    (
+        record.offset,
+        HowRead::As {
+            sizes,
+            method: record.method,
+        },
+    )
+}
+
+fn note_as_named(named_at: &mut ChargedList<u64>, at: u64, context: &mut ModuleContext) {
+    if !named_at.pushed(at) {
+        context.reached_silently(Limit::RegeneratedReadingMemory);
     }
 }
 
 impl Gaps {
-    const FIRST: Self = Self {
-        current: 0,
-        at: None,
-    };
+    const fn from_the_first() -> Self {
+        Self {
+            marks: SearchedForAMark::new(&LOCAL_HEADER_MAGIC),
+            current: 0,
+            at: None,
+        }
+    }
 }
 
 fn gap_bounds(listed: &[Record], gap: usize, length: u64) -> Option<(u64, u64)> {
@@ -409,105 +596,6 @@ fn ordering_of(records: &[Record]) -> Ordered {
         }
     }
     Ordered::Kept
-}
-
-pub fn central_directory_offset(object: &dyn ObjectBytes) -> Result<Option<u64>, InputError> {
-    Ok(end_record(object)?.map(|end_record| end_record.central_directory_offset))
-}
-
-struct EndRecord {
-    central_directory_offset: u64,
-    comment: Span,
-}
-
-fn end_record(object: &dyn ObjectBytes) -> Result<Option<EndRecord>, InputError> {
-    let length = object.length();
-    let Some(last_start) = length.checked_sub(END_RECORD_LENGTH) else {
-        return Ok(None);
-    };
-    let mut chunk_end = last_start.saturating_add(END_RECORD_READ);
-    while chunk_end > 1 {
-        let chunk_start = chunk_end.saturating_sub(SEARCH_CHUNK).max(1);
-        let Some(chunk) = read_within(object, chunk_start, chunk_end.saturating_sub(chunk_start))?
-        else {
-            return Ok(None);
-        };
-        let mut candidates = chunk
-            .windows(END_RECORD_MAGIC.len())
-            .enumerate()
-            .filter(|(_, window)| *window == END_RECORD_MAGIC)
-            .map(|(index, _)| chunk_start.saturating_add(u64::try_from(index).unwrap_or(0)))
-            .filter(|start| *start <= last_start)
-            .collect::<Vec<u64>>();
-        candidates.reverse();
-        for start in candidates {
-            let Some(fixed) = read_within(object, start, END_RECORD_READ)? else {
-                continue;
-            };
-            let offset = u64::from(Fields::of(&fixed).u32_at(CENTRAL_DIRECTORY_OFFSET_AT));
-            if offset.saturating_add(SHORTEST_CENTRAL_RECORD) <= length {
-                return Ok(Some(EndRecord {
-                    central_directory_offset: offset,
-                    comment: comment_after(start, chunk_start, &chunk),
-                }));
-            }
-        }
-        let overlap = u64::try_from(END_RECORD_MAGIC.len())
-            .unwrap_or(0)
-            .saturating_sub(1);
-        chunk_end = chunk_start.saturating_add(overlap);
-        if chunk_start <= 1 {
-            break;
-        }
-    }
-    Ok(None)
-}
-
-fn comment_after(end_record: u64, chunk_start: u64, chunk: &[u8]) -> Span {
-    let start = end_record.saturating_add(END_RECORD_LENGTH);
-    let length = usize::try_from(
-        end_record
-            .saturating_add(END_RECORD_READ)
-            .saturating_sub(chunk_start),
-    )
-    .ok()
-    .and_then(|at| chunk.get(at..at.checked_add(COMMENT_LENGTH_BYTES)?))
-    .map_or(0, |field| Fields::of(field).u16_at(0));
-    Span {
-        start,
-        end: start.saturating_add(u64::from(length)),
-    }
-}
-
-fn next_local_magic(
-    object: &dyn ObjectBytes,
-    from: u64,
-    gap_end: u64,
-) -> Result<Option<u64>, InputError> {
-    let magic_length = u64::try_from(LOCAL_HEADER_MAGIC.len()).unwrap_or(0);
-    let Some(last_start) = object.length().checked_sub(magic_length) else {
-        return Ok(None);
-    };
-    let search_end = gap_end.min(last_start.saturating_add(1));
-    let mut at = from;
-    while at < search_end {
-        let chunk_end = at
-            .saturating_add(SEARCH_CHUNK)
-            .min(search_end)
-            .saturating_add(magic_length.saturating_sub(1));
-        let Some(chunk) = read_within(object, at, chunk_end.saturating_sub(at))? else {
-            return Ok(None);
-        };
-        if let Some(index) = chunk
-            .windows(LOCAL_HEADER_MAGIC.len())
-            .position(|window| window == LOCAL_HEADER_MAGIC)
-        {
-            let found = at.saturating_add(u64::try_from(index).unwrap_or(u64::MAX));
-            return Ok((found < search_end).then_some(found));
-        }
-        at = chunk_end.saturating_sub(magic_length.saturating_sub(1));
-    }
-    Ok(None)
 }
 
 fn sizes_lent_at(

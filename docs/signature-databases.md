@@ -39,6 +39,20 @@ Every scan result then says so in `signatures_left_out`, whatever its verdict: h
 
 A signature the publisher signed never refuses a compile, since you cannot remove it and refusing would stop every later update. If one is ever not supported, the update warns, naming it, and exits 2, as does each later update that finds nothing new, and every scan result counts it. None is today.
 
+## A database signed with an expired certificate
+
+The publisher signs its databases, and with each may come a `.sign` file holding the certificates that vouch for the signature, each valid from one date until another. `debar-compiler` and `debar update` refuse a database when any of those certificates, up to the publisher's root, has expired or is not valid yet, and the image in use stays. The message names the file, the certificate, its dates and the time this machine's clock gives:
+
+```
+bytecode.cvd: it is signed with a certificate that has expired: that of CN=..., valid from 2025-07-24T16:12:00Z until 2099-01-24T18:45:23Z, while this machine's clock says 2100-01-01T00:00:00Z; if that clock is wrong, set it right and try again; ...
+```
+
+**Look at the clock first.** The publisher's certificates of today are valid from 2025-07-24 until 2099, so a machine whose clock is wrong is the likeliest reason.
+
+To use such a database all the same, set `update.allow-expired-database-certificates = true` for `debar update`, or give `debar-compiler` `--allow-expired-database-certificates`. Both then name each such database every time they use it, `debar update` also when it finds nothing new, and the account lists them in `allowed_with_an_expired_certificate`. The exit status stays that of a success. The signature itself must verify either way.
+
+A database that comes without its `.sign` file is held by the older signature in its own header, which has no certificate and so no dates to judge. The same holds beside a `.sign` file of another form, empty or damaged before its first signature, or whose signatures are all for other functionality levels: Debar takes it as left out, without a message. A signature for its own level that Debar should be able to read and cannot, or a `.sign` file longer than 64 KiB, refuses the database, whatever the setting. Certificates are judged only then, never by a scan or when an image is opened, so an image in use goes on working after its databases' certificates expire.
+
 ## Switches
 
 A line of a `.cfg` file turns parts of a scan on or off, for every database in the folder. Debar does with each switch what the scanner the format was written for does, wherever it has the thing switched. The publisher's own file holds 21 such lines; none applies at Debar's functionality level, so with the publisher's databases alone every switch stands at its default.
@@ -47,7 +61,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 
 | Switches turned off | What a scan does | What the result says |
 | --- | --- | --- |
-| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `document-pdf`, `document-rtf`, `document-swf`, `mail-mbox`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
+| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `archive-autoit`, `archive-lha`, `archive-arj`, `archive-egg`, `archive-alz`, `archive-dmg`, `document-pdf`, `document-hwp`, `document-rtf`, `document-swf`, `mail-mbox`, `mail-tnef`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
 | `document-html` | matches a page as its own bytes, and makes none of its views; the scanner the format was written for matches nothing of it | names `web-page` |
 | `document-script`, `document-javascript-normalisation` | does not match normalised text, or a page's normalised scripts | names `normalised-text` or `web-page-scripts` |
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
@@ -58,7 +72,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
 
-Turning off something Debar does not do changes nothing, and [`not-scanned.md`](not-scanned.md) lists what that is.
+Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
 
 ## Lines that load but never detect
 

@@ -1,13 +1,11 @@
 use debar_platform::input::InputError;
 
-use crate::mail::headers::TransferEncoding;
-use crate::mail::lines::Reading;
-use crate::mail::marker_lines::{is_a_binhex_notice, starts_yenc_data};
+use crate::mail::content_left::{ContentLeft, Decoded};
+use crate::mail::generous_headers::Encodings;
+use crate::mail::lines::{LineReader, RawLine, Reading, charge_work_on};
 use crate::mail::message_start::field_of;
-use crate::mail::stored::{Span, StoredLines};
 use crate::object::Object;
 
-const YENC_BEGIN_OF_ANY_FORM: &[u8] = b"=ybegin ";
 const LETTERS_LOOKED_AT_TOGETHER: u32 = 16;
 const FEWEST_PIECES_OF_BASE64_AMONG_THEM: u32 = 8;
 const FEWEST_CHANGES_OF_KIND_IN_A_WORD_OF_BASE64: usize = 3;
@@ -18,87 +16,122 @@ const LETTERS_OF_A_GROUP: usize = 4;
 const FEWEST_BYTES_OF_A_LONG_BODY: u64 = 257;
 const FEWEST_CHANGES_OF_KIND_IN_A_SHORT_BODY: usize = 2;
 const FEWEST_LETTERS_OF_A_SHORT_BODY: u32 = 4;
+const BYTES_OF_AN_ESCAPE: usize = 3;
+const WORK_OF_JUDGING_A_LINE_IN_BYTES: usize = 16;
 
 #[derive(Debug, Default)]
-pub struct NotWrittenFromHereOn(Vec<TransferEncoding>);
+pub struct WrittenEncodings {
+    letters: LettersOfBase64,
+    end_of_the_piece_before: Vec<u8>,
+    body_starts: u64,
+    any_text_yet: bool,
+    last_line_showing_base64: Option<u64>,
+    last_line_showing_an_escape: Option<u64>,
+}
 
-impl NotWrittenFromHereOn {
-    pub fn is_written_in(
+impl WrittenEncodings {
+    pub fn a_body_starts_at(&mut self, body_starts: u64) {
+        self.letters = LettersOfBase64::default();
+        self.body_starts = body_starts;
+        self.any_text_yet = false;
+    }
+
+    pub fn read(
         &mut self,
+        line: &RawLine,
+        goes_on: bool,
+        sought: Encodings,
         object: &Object<'_>,
-        body: Span,
-        encoding: TransferEncoding,
+    ) -> Result<(), InputError> {
+        let looks_for_base64 =
+            sought.base64 && !shown_from(self.last_line_showing_base64, self.body_starts);
+        let looks_for_an_escape = sought.quoted_printable
+            && !shown_from(self.last_line_showing_an_escape, self.body_starts);
+        if !looks_for_base64 && !looks_for_an_escape || line.start < self.body_starts {
+            return Ok(());
+        }
+        charge_work_on(
+            object,
+            line.text
+                .len()
+                .saturating_add(WORK_OF_JUDGING_A_LINE_IN_BYTES),
+        )?;
+        if looks_for_base64 && self.shows_base64(line, goes_on) {
+            self.last_line_showing_base64 = Some(line.start);
+        }
+        if looks_for_an_escape && self.shows_an_escape(line, goes_on) {
+            self.last_line_showing_an_escape = Some(line.start);
+        }
+        Ok(())
+    }
+
+    pub fn is_written_in(
+        &self,
+        object: &Object<'_>,
+        body: &ContentLeft,
     ) -> Result<bool, InputError> {
-        if is_short(body) {
-            return is_written_in(object, body, encoding);
+        match body.decoded {
+            Decoded::QuotedPrintable => Ok(shown_from(self.last_line_showing_an_escape, body.from)),
+            Decoded::Base64
+            | Decoded::Base64StartedAgainAfterPadding
+            | Decoded::Base64WithPaddingPassedOver => {
+                Ok(shown_from(self.last_line_showing_base64, body.from)
+                    || is_a_short_body_in_base64(object, body)?)
+            }
+            Decoded::AsWritten | Decoded::Uuencoded | Decoded::YEnc => Ok(true),
         }
-        if self.0.contains(&encoding) {
-            return Ok(
-                encoding == TransferEncoding::Base64 && begins_with_a_line_of_base64(object, body)?
-            );
-        }
-        let is_written = is_written_in(object, body, encoding)?;
-        if !is_written {
-            self.0.push(encoding);
-        }
-        Ok(is_written)
     }
-}
 
-pub fn is_written_in(
-    object: &Object<'_>,
-    body: Span,
-    encoding: TransferEncoding,
-) -> Result<bool, InputError> {
-    let mut lines = StoredLines::new(object, body, Reading::Again);
-    let mut letters = LettersOfBase64::default();
-    let mut letters_outside_fields = LettersOfBase64::default();
-    let mut any_text_yet = false;
-    while let Some(line) = lines.next_line()? {
-        let text = line.text().trim_ascii();
+    fn shows_base64(&mut self, line: &RawLine, goes_on: bool) -> bool {
+        let text = line.text.trim_ascii();
         if text.is_empty() {
-            continue;
+            return false;
         }
-        let is_the_first = !std::mem::replace(&mut any_text_yet, true);
-        if is_short(body) && field_of(text).is_none() {
-            letters_outside_fields.show_base64_in(text);
-        }
-        let is_found = match encoding {
-            TransferEncoding::Base64 => {
-                is_the_first && is_a_line_of_base64(text) || letters.show_base64_in(text)
-            }
-            TransferEncoding::QuotedPrintable => holds_an_escape(text),
-            TransferEncoding::Yencode => {
-                starts_yenc_data(line.text()) || line.text().starts_with(YENC_BEGIN_OF_ANY_FORM)
-            }
-            TransferEncoding::Binhex => is_a_binhex_notice(object, text)?,
-            TransferEncoding::AsWritten
-            | TransferEncoding::EightBit
-            | TransferEncoding::Binary
-            | TransferEncoding::Uuencode => return Ok(false),
-        };
-        if is_found {
-            return Ok(true);
-        }
+        let is_the_first = !std::mem::replace(&mut self.any_text_yet, true);
+        is_the_first && is_a_line_of_base64(text)
+            || self.letters.show_base64_in(text, goes_on)
+            || !line.cut && ends_in_the_padding_of_a_group(text)
     }
-    Ok(encoding == TransferEncoding::Base64
-        && is_short(body)
-        && letters_outside_fields.are_those_of_a_short_body_in_base64())
+
+    fn shows_an_escape(&mut self, line: &RawLine, goes_on: bool) -> bool {
+        let mut across = std::mem::take(&mut self.end_of_the_piece_before);
+        if !goes_on {
+            across.clear();
+        }
+        let text = line.text.as_slice();
+        across.extend_from_slice(
+            text.get(..BYTES_OF_AN_ESCAPE.min(text.len()))
+                .unwrap_or_default(),
+        );
+        if line.cut {
+            let kept = text
+                .len()
+                .saturating_sub(BYTES_OF_AN_ESCAPE.saturating_sub(1));
+            self.end_of_the_piece_before
+                .extend_from_slice(text.get(kept..).unwrap_or_default());
+        }
+        !line.cut && text.trim_ascii_end().ends_with(b"=")
+            || holds_an_escape(&across)
+            || holds_an_escape(text)
+    }
 }
 
-const fn is_short(body: Span) -> bool {
-    body.to.saturating_sub(body.from.position) < FEWEST_BYTES_OF_A_LONG_BODY
+fn shown_from(last_line: Option<u64>, body_starts: u64) -> bool {
+    last_line.is_some_and(|line| line >= body_starts)
 }
 
-fn begins_with_a_line_of_base64(object: &Object<'_>, body: Span) -> Result<bool, InputError> {
-    let mut lines = StoredLines::new(object, body, Reading::Again);
+fn is_a_short_body_in_base64(object: &Object<'_>, body: &ContentLeft) -> Result<bool, InputError> {
+    if body.to.saturating_sub(body.from) >= FEWEST_BYTES_OF_A_LONG_BODY {
+        return Ok(false);
+    }
+    let mut lines = LineReader::new(object, body.from, body.to, Reading::Again);
+    let mut letters_outside_fields = LettersOfBase64::default();
     while let Some(line) = lines.next_line()? {
-        let text = line.text().trim_ascii();
-        if !text.is_empty() {
-            return Ok(is_a_line_of_base64(text));
+        if field_of(&line.text).is_none() {
+            letters_outside_fields.show_base64_in(line.text.trim_ascii(), false);
         }
     }
-    Ok(false)
+    Ok(letters_outside_fields.are_those_of_a_short_body_in_base64())
 }
 
 fn is_a_line_of_base64(text: &[u8]) -> bool {
@@ -107,12 +140,11 @@ fn is_a_line_of_base64(text: &[u8]) -> bool {
 }
 
 fn holds_an_escape(text: &[u8]) -> bool {
-    text.ends_with(b"=")
-        || text.windows(3).any(|escape| {
-            escape
-                .strip_prefix(b"=")
-                .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
-        })
+    text.windows(BYTES_OF_AN_ESCAPE).any(|escape| {
+        escape
+            .strip_prefix(b"=")
+            .is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -143,6 +175,8 @@ struct LettersOfBase64 {
     pieces: u32,
     letters: u32,
     changes_of_kind: usize,
+    word: Word,
+    before: LetterKind,
 }
 
 #[derive(Debug, Default)]
@@ -153,26 +187,18 @@ struct Word {
 }
 
 impl LettersOfBase64 {
-    fn show_base64_in(&mut self, text: &[u8]) -> bool {
-        let mut word = Word::default();
-        let mut before = LetterKind::Outside;
-        for byte in text {
-            let kind = LetterKind::of(*byte);
-            if self.letter_shows_base64(*byte, kind, before, &mut word) {
-                return true;
-            }
-            before = kind;
+    fn show_base64_in(&mut self, text: &[u8], goes_on: bool) -> bool {
+        if !goes_on {
+            self.word = Word::default();
+            self.before = LetterKind::Outside;
         }
-        ends_in_the_padding_of_a_group(text)
+        text.iter().any(|byte| self.letter_shows_base64(*byte))
     }
 
-    fn letter_shows_base64(
-        &mut self,
-        byte: u8,
-        kind: LetterKind,
-        before: LetterKind,
-        word: &mut Word,
-    ) -> bool {
+    fn letter_shows_base64(&mut self, byte: u8) -> bool {
+        let kind = LetterKind::of(byte);
+        let before = std::mem::replace(&mut self.before, kind);
+        let word = &mut self.word;
         let starts_a_piece = match (before, kind) {
             (LetterKind::Upper, LetterKind::Lower) => word.capitals_at_its_end > 1,
             (LetterKind::Lower | LetterKind::Upper, LetterKind::Digit)
@@ -240,18 +266,61 @@ mod tests {
     use debar_platform::input::ObjectBytes;
 
     use super::*;
-    use crate::mail::stored::{Mark, Storing};
+    use crate::lines_read::ReadBecause;
 
     const IN_BASE64: &str = "TUFSS0VEIHdvcmRzIG9mIGEgdGV4dCB0aGF0IGdvZXMgb24K";
 
-    fn written_in(body: &str, encoding: TransferEncoding) -> bool {
-        let object = Object::held(body.as_bytes().to_vec(), WorkMeter::unlimited());
-        let from = Mark {
-            position: 0,
-            storing: Storing::reading_headers(),
-        };
-        let to = object.length();
-        is_written_in(&object, Span { from, to }, encoding).is_ok_and(|written| written)
+    const BASE64: Encodings = Encodings {
+        as_written: false,
+        base64: true,
+        quoted_printable: false,
+    };
+    const QUOTED_PRINTABLE: Encodings = Encodings {
+        as_written: false,
+        base64: false,
+        quoted_printable: true,
+    };
+
+    fn bodies_written_in(text: &str, bodies_start: &[usize], encoding: Encodings) -> Vec<bool> {
+        let object = Object::held(text.as_bytes().to_vec(), WorkMeter::unlimited());
+        let mut starts = bodies_start
+            .iter()
+            .map(|start| u64::try_from(*start).unwrap_or(u64::MAX))
+            .peekable();
+        let mut written = WrittenEncodings::default();
+        let mut lines = LineReader::new(&object, 0, object.length(), Reading::Again);
+        let mut goes_on = false;
+        while let Ok(Some(line)) = lines.next_line() {
+            if let Some(start) = starts.next_if_eq(&line.start) {
+                written.a_body_starts_at(start);
+            }
+            let cut = line.cut;
+            assert!(written.read(&line, goes_on, encoding, &object).is_ok());
+            goes_on = cut;
+        }
+        bodies_start
+            .iter()
+            .map(|start| {
+                let body = ContentLeft {
+                    from: u64::try_from(*start).unwrap_or(u64::MAX),
+                    to: object.length(),
+                    decoded: if encoding.base64 {
+                        Decoded::Base64
+                    } else {
+                        Decoded::QuotedPrintable
+                    },
+                    is_a_message: false,
+                    because: ReadBecause::ItMayBeReadSoToo,
+                };
+                written
+                    .is_written_in(&object, &body)
+                    .is_ok_and(|written| written)
+            })
+            .collect()
+    }
+
+    fn written_in(body: &str, encoding: Encodings) -> bool {
+        bodies_written_in(body, &[0], encoding) == [true]
     }
 
     #[test]
@@ -269,7 +338,7 @@ mod tests {
                     body.clone(),
                     format!("{body}\n{}", "words of a text\n".repeat(30)),
                 ] {
-                    assert!(written_in(&body, TransferEncoding::Base64), "{body:?}");
+                    assert!(written_in(&body, BASE64), "{body:?}");
                 }
             }
         }
@@ -283,31 +352,43 @@ mod tests {
             "words aBcDeFgh and".to_owned(),
         ] {
             let body = format!("{words}{line}\n{words}");
-            assert!(written_in(&body, TransferEncoding::Base64), "{line:?}");
+            assert!(written_in(&body, BASE64), "{line:?}");
         }
     }
 
     #[test]
-    fn a_body_of_words_does_not_hide_the_base64_that_starts_one_within_it() {
+    fn a_body_is_judged_by_its_own_lines_and_those_below_it() {
         let words = "words of a text that goes on\n".repeat(30);
         let text = format!("{words}aaaa\n{words}");
-        let object = Object::held(text.clone().into_bytes(), WorkMeter::unlimited());
-        let body = |position: usize| Span {
-            from: Mark {
-                position: u64::try_from(position).unwrap_or(u64::MAX),
-                storing: Storing::reading_headers(),
-            },
-            to: object.length(),
-        };
-        let mut not_written = NotWrittenFromHereOn::default();
-        let mut judged = |position| {
-            not_written
-                .is_written_in(&object, body(position), TransferEncoding::Base64)
-                .is_ok_and(|written| written)
-        };
-        assert!(!judged(0));
-        assert!(judged(words.len()));
-        assert!(!judged(words.len().saturating_add(5)));
+        let (second, third) = (words.len(), words.len() + 5);
+        assert_eq!(
+            bodies_written_in(&text, &[0, second, third], BASE64),
+            [true, true, false]
+        );
+        assert_eq!(bodies_written_in(&text, &[0], BASE64), [false]);
+        let text = format!("{words}caf=E9\n{words}");
+        assert_eq!(
+            bodies_written_in(&text, &[0, second, third], QUOTED_PRINTABLE),
+            [true, true, false]
+        );
+    }
+
+    #[test]
+    fn an_escape_and_a_word_of_base64_are_seen_across_the_end_of_a_piece_of_a_long_line() {
+        for before in 994..=1000 {
+            let body = format!("{}=41 words\n", "w ".repeat(500).split_at(before).0);
+            assert!(written_in(&body, QUOTED_PRINTABLE), "{before}");
+            let body = format!(
+                "{}{}\n",
+                "w ".repeat(500).split_at(before).0,
+                "a".repeat(60)
+            );
+            assert!(written_in(&body, BASE64), "{before}");
+        }
+        assert!(!written_in(
+            &format!("{}= 4\n", "w".repeat(998)),
+            QUOTED_PRINTABLE
+        ));
     }
 
     #[test]
@@ -319,7 +400,7 @@ mod tests {
             "- TUFSS0VE\n",
             "- T U F S S 0 V E\n",
         ] {
-            assert!(written_in(body, TransferEncoding::Base64), "{body:?}");
+            assert!(written_in(body, BASE64), "{body:?}");
         }
     }
 
@@ -333,37 +414,26 @@ mod tests {
             "<a href=\"http://a.test/\">Gr\u{fc}\u{df}e</a> width=80\n",
         ] {
             let body = text.repeat(40);
-            assert!(!written_in(&body, TransferEncoding::Base64), "{text:?}");
+            assert!(!written_in(&body, BASE64), "{text:?}");
         }
         for text in [
             "some words\n",
             "Content-Transfer-Encoding: base64\nX-Id: 1\n\nsome words\n",
         ] {
-            assert!(!written_in(text, TransferEncoding::Base64), "{text:?}");
+            assert!(!written_in(text, BASE64), "{text:?}");
         }
     }
 
     #[test]
-    fn quoted_printable_is_seen_by_an_escape_and_yenc_by_the_line_that_begins_it() {
-        let quoted = TransferEncoding::QuotedPrintable;
+    fn quoted_printable_is_seen_by_an_escape() {
         for (body, is_written) in [
             ("a=41b\n", true),
             ("words\nthat go=\non\n", true),
+            ("words\nthat go= \non\n", true),
             ("a=4 b=g1\n", false),
             ("a = b\n", false),
         ] {
-            assert_eq!(written_in(body, quoted), is_written, "{body:?}");
-        }
-        for (body, is_written) in [
-            ("words\n=ybegin line=128 size=1 name=a\n", true),
-            ("=ybegin part=1 line=128 size=1 name=a\n", true),
-            ("the =ybegin line=128\n", false),
-        ] {
-            assert_eq!(
-                written_in(body, TransferEncoding::Yencode),
-                is_written,
-                "{body:?}"
-            );
+            assert_eq!(written_in(body, QUOTED_PRINTABLE), is_written, "{body:?}");
         }
     }
 }

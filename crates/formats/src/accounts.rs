@@ -9,9 +9,11 @@ use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::left_beside_structures::LeftBesideStructures;
 use crate::limits::Limit;
 use crate::module::{ModuleOutput, ObjectWindow, Part};
 use crate::object::Object;
+use crate::places_handed_on::PlaceOfAPart;
 
 const UNITS_FOR_A_WINDOW: u64 = 4;
 const UNITS_FOR_A_RUN: u64 = 128;
@@ -25,25 +27,131 @@ struct AccountOfOneObject {
     content_left_unsaid: Cell<bool>,
     debts_and_runs_open: Cell<u64>,
     a_run_was_not_checked: Cell<bool>,
-    scanned: RefCell<Covered>,
+    all_its_bytes_are_in_use: Cell<bool>,
+    scanned: Rc<RefCell<Covered>>,
+    judged_whole: Rc<Cell<Option<JudgedWhole>>>,
+    left_beside_structures: Rc<RefCell<LeftBesideStructures>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JudgedWhole {
+    pub from: u64,
+    pub end: u64,
+    pub sectors: Option<RawSectors>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RawSectors {
+    pub data_starts_at: u64,
+    pub data_bytes: u64,
+    pub sector_bytes: u64,
+}
+
+impl RawSectors {
+    pub const OF_AN_IMAGE_OF_DATA_ALONE: Self = Self {
+        data_starts_at: 0,
+        data_bytes: 2048,
+        sector_bytes: 2048,
+    };
+
+    #[must_use]
+    pub fn data_at_or_after(&self, at: u64) -> Option<ObjectWindow> {
+        let ahead_of_the_first = self.data_starts_at.checked_rem(self.sector_bytes)?;
+        let into_the_sector = at
+            .checked_add(self.sector_bytes)?
+            .checked_sub(ahead_of_the_first)?
+            .checked_rem(self.sector_bytes)?;
+        Some(if into_the_sector < self.data_bytes {
+            ObjectWindow {
+                offset: at,
+                length: self.data_bytes.saturating_sub(into_the_sector),
+            }
+        } else {
+            ObjectWindow {
+                offset: at.checked_add(self.sector_bytes.checked_sub(into_the_sector)?)?,
+                length: self.data_bytes,
+            }
+        })
+    }
+}
+
+impl JudgedWhole {
+    fn joined_with(self, other: Self) -> Self {
+        Self {
+            from: self.from.min(other.from),
+            end: self.end.max(other.end),
+            sectors: self.sectors.filter(|own| other.sectors == Some(*own)),
+        }
+    }
 }
 
 impl Accounts {
     #[must_use]
     pub fn kept_apart(memory: BoundedMemory, work: WorkMeter) -> Self {
         Self(Rc::new(AccountOfOneObject {
-            scanned: RefCell::new(Covered::within(&memory)),
+            scanned: Rc::new(RefCell::new(Covered::within(&memory))),
+            judged_whole: Rc::new(Cell::new(None)),
+            left_beside_structures: Rc::new(RefCell::new(LeftBesideStructures::within(&memory))),
             memory,
             work,
             content_left_unsaid: Cell::new(false),
             debts_and_runs_open: Cell::new(0),
             a_run_was_not_checked: Cell::new(false),
+            all_its_bytes_are_in_use: Cell::new(false),
         }))
     }
 
     #[must_use]
     pub fn of_one_more_object(&self) -> Self {
         Self::kept_apart(self.0.memory.clone(), self.0.work.clone())
+    }
+
+    #[must_use]
+    pub fn of_one_more_run_on_the_object(&self) -> Self {
+        let Self(of_the_runs_before) = self;
+        Self(Rc::new(AccountOfOneObject {
+            memory: of_the_runs_before.memory.clone(),
+            work: of_the_runs_before.work.clone(),
+            content_left_unsaid: Cell::new(false),
+            debts_and_runs_open: Cell::new(0),
+            a_run_was_not_checked: Cell::new(false),
+            all_its_bytes_are_in_use: Cell::new(false),
+            scanned: Rc::clone(&of_the_runs_before.scanned),
+            judged_whole: Rc::clone(&of_the_runs_before.judged_whole),
+            left_beside_structures: Rc::clone(&of_the_runs_before.left_beside_structures),
+        }))
+    }
+
+    pub fn is_to_be_judged_whole(&self, judged: JudgedWhole) {
+        let whole = &self.0.judged_whole;
+        whole.set(Some(
+            whole
+                .get()
+                .map_or(judged, |before| before.joined_with(judged)),
+        ));
+    }
+
+    #[must_use]
+    pub fn judged_whole(&self) -> Option<JudgedWhole> {
+        self.0.judged_whole.get()
+    }
+
+    pub(crate) fn left_beside_structures(&self) -> Rc<RefCell<LeftBesideStructures>> {
+        Rc::clone(&self.0.left_beside_structures)
+    }
+
+    pub fn structures_left_content_across_two_layouts(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        self.0
+            .left_beside_structures
+            .borrow_mut()
+            .content_lies_across_two_layouts(object)
+    }
+
+    pub fn read_as_structure(&self, window: ObjectWindow) {
+        self.scanned_window(window);
     }
 
     #[must_use]
@@ -72,6 +180,19 @@ impl Accounts {
         self.0.content_left_unsaid.set(true);
     }
 
+    pub fn all_its_bytes_are_in_use(&self) {
+        self.0.all_its_bytes_are_in_use.set(true);
+    }
+
+    #[must_use]
+    pub fn are_all_its_bytes_in_use(&self) -> bool {
+        self.0.all_its_bytes_are_in_use.get()
+    }
+
+    pub fn content_was_left_out(&self) {
+        self.0.content_left_unsaid.set(true);
+    }
+
     fn one_more_is_open(&self) {
         let open = &self.0.debts_and_runs_open;
         open.set(open.get().saturating_add(1));
@@ -84,7 +205,7 @@ impl Accounts {
 
     fn content_owed(&self) -> ContentOwed {
         self.one_more_is_open();
-        ContentOwed(Some(self.clone()))
+        ContentOwed::to(Some(self.clone()))
     }
 
     fn decoded_run(&self, length: u64) -> DecodedRun {
@@ -122,6 +243,11 @@ impl Accounts {
     }
 
     #[must_use]
+    pub fn scanned_around(&self, offset: u64) -> Option<ObjectWindow> {
+        self.0.scanned.borrow_mut().around(offset, &self.0.work)
+    }
+
+    #[must_use]
     pub fn everything_scanned_was_kept(&self) -> bool {
         self.0.scanned.borrow().kept_whole
     }
@@ -130,7 +256,7 @@ impl Accounts {
 impl ModuleContext<'_> {
     pub fn content_owed(&self) -> ContentOwed {
         self.accounts()
-            .map_or(ContentOwed(None), Accounts::content_owed)
+            .map_or(ContentOwed::to(None), Accounts::content_owed)
     }
 
     #[must_use]
@@ -161,9 +287,24 @@ impl Named {
 }
 
 #[must_use]
-pub struct ContentOwed(Option<Accounts>);
+pub struct ContentOwed {
+    accounts: Option<Accounts>,
+    lies_at: Option<Box<PlaceOfAPart>>,
+}
 
 impl ContentOwed {
+    const fn to(accounts: Option<Accounts>) -> Self {
+        Self {
+            accounts,
+            lies_at: None,
+        }
+    }
+
+    pub fn lying_at(mut self, place: PlaceOfAPart) -> Self {
+        self.lies_at = Some(Box::new(place));
+        self
+    }
+
     #[must_use]
     pub fn handed_on_as(self, part: Part<'_>) -> ModuleOutput<'_> {
         self.settled_with(Settlement::Part(part))
@@ -175,7 +316,7 @@ impl ContentOwed {
     }
 
     fn settled_with(self, settlement: Settlement<'_>) -> ModuleOutput<'_> {
-        if self.0.is_some() {
+        if self.accounts.is_some() || self.lies_at.is_some() {
             ModuleOutput::Settling {
                 owed: self,
                 settlement,
@@ -190,7 +331,17 @@ impl ContentOwed {
     }
 
     pub fn settled_by_the_scan(mut self) {
-        if let Some(accounts) = self.0.take() {
+        self.no_longer_open();
+    }
+
+    #[must_use]
+    pub fn settled_by_a_part_the_scan_took(mut self) -> Option<PlaceOfAPart> {
+        self.no_longer_open();
+        self.lies_at.take().map(|place| *place)
+    }
+
+    fn no_longer_open(&mut self) {
+        if let Some(accounts) = self.accounts.take() {
             accounts.one_fewer_is_open();
         }
     }
@@ -198,7 +349,7 @@ impl ContentOwed {
 
 impl Drop for ContentOwed {
     fn drop(&mut self) {
-        if let Some(accounts) = &self.0 {
+        if let Some(accounts) = &self.accounts {
             accounts.0.content_left_unsaid.set(true);
             accounts.one_fewer_is_open();
         }
@@ -360,6 +511,15 @@ impl Covered {
         Ok(())
     }
 
+    fn around(&mut self, offset: u64, work: &WorkMeter) -> Option<ObjectWindow> {
+        self.put_in_order(work).ok()?;
+        work.charge_within_the_budget(UNITS_FOR_A_WINDOW).ok()?;
+        let kept = self.windows.as_slice();
+        kept.get(kept.partition_point(|window| window.end() <= offset))
+            .copied()
+            .filter(|window| window.offset <= offset)
+    }
+
     fn each_gap_in(
         &mut self,
         used: ObjectWindow,
@@ -443,6 +603,13 @@ impl WhereItLies {
     }
 
     #[must_use]
+    pub fn in_the_order_read(&self) -> &[ObjectWindow] {
+        self.in_the_order_read
+            .as_ref()
+            .map_or(&[], ChargedList::as_slice)
+    }
+
+    #[must_use]
     pub const fn holds(&self) -> Holds {
         self.holds
     }
@@ -481,6 +648,7 @@ pub enum AccountsForItself<'m> {
     NotYet { listed_as: &'static str },
     ByItsParts,
     ByItsPartsAndItsBytesInUse(&'m dyn StatesBytesInUse),
+    ByItsPartsAndAllThatLiesBesideThem,
 }
 
 pub trait StatesBytesInUse {
@@ -526,6 +694,68 @@ mod tests {
 
     fn unbounded() -> Accounts {
         accounts_of(None, WorkMeter::unlimited())
+    }
+
+    #[test]
+    fn the_runs_on_one_object_share_what_was_scanned_and_nothing_that_is_owed() {
+        let first = unbounded();
+        let second = first.of_one_more_run_on_the_object();
+
+        first.read_as_structure(window(0, 10));
+        second.scanned_window(window(20, 10));
+        first.a_decoding_ended_early();
+
+        assert_eq!(gaps_in(&second, window(0, 40)), [(10, 10), (30, 10)]);
+        assert!(!second.content_is_owed_or_was_left_unsaid());
+        assert!(Rc::ptr_eq(
+            &first.left_beside_structures(),
+            &second.left_beside_structures()
+        ));
+    }
+
+    #[test]
+    fn what_two_runs_judge_whole_is_judged_from_the_first_byte_of_either_to_the_last() {
+        let raw = RawSectors {
+            data_starts_at: 16,
+            data_bytes: 2048,
+            sector_bytes: 2352,
+        };
+        let judged = |from, end, sectors| JudgedWhole { from, end, sectors };
+        let first = unbounded();
+        let second = first.of_one_more_run_on_the_object();
+        assert_eq!(first.judged_whole(), None);
+
+        first.is_to_be_judged_whole(judged(10, 20, Some(raw)));
+        second.is_to_be_judged_whole(judged(15, 40, Some(raw)));
+        assert_eq!(first.judged_whole(), Some(judged(10, 40, Some(raw))));
+
+        let of_data_alone = Some(RawSectors::OF_AN_IMAGE_OF_DATA_ALONE);
+        second.is_to_be_judged_whole(judged(5, 6, of_data_alone));
+        assert_eq!(first.judged_whole(), Some(judged(5, 40, None)));
+    }
+
+    #[test]
+    fn the_data_of_raw_sectors_is_found_from_any_place() {
+        let raw = RawSectors {
+            data_starts_at: 16 + 3 * 2352,
+            data_bytes: 2048,
+            sector_bytes: 2352,
+        };
+        for (at, found) in [
+            (0, window(16, 2048)),
+            (16, window(16, 2048)),
+            (2063, window(2063, 1)),
+            (2064, window(2368, 2048)),
+            (2352, window(2368, 2048)),
+        ] {
+            assert_eq!(raw.data_at_or_after(at), Some(found), "{at}");
+        }
+        let nothing = RawSectors {
+            sector_bytes: 0,
+            ..raw
+        };
+        assert_eq!(nothing.data_at_or_after(0), None);
+        assert_eq!(raw.data_at_or_after(u64::MAX), None);
     }
 
     fn gaps_in(accounts: &Accounts, used: ObjectWindow) -> Vec<(u64, u64)> {

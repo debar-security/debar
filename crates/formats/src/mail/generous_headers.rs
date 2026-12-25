@@ -1,6 +1,7 @@
 use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
+use crate::mail::encodings_known::{KnownEncoding, encoding_a_mail_reader_knows};
 use crate::mail::header_text::{
     starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
 };
@@ -43,6 +44,12 @@ pub struct Encodings {
     pub quoted_printable: bool,
 }
 
+pub const AS_WRITTEN: Encodings = Encodings {
+    as_written: true,
+    base64: false,
+    quoted_printable: false,
+};
+
 impl Encodings {
     pub const fn is_encoded(self) -> bool {
         self.base64 || self.quoted_printable
@@ -67,8 +74,15 @@ pub struct Stated {
     pub limits: Vec<Limit>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EncodingNames {
+    WhereverTheyStand,
+    OnlyAsMailReadersKnowThem,
+}
+
 pub struct HeadersRead {
     stated: Stated,
+    names: EncodingNames,
     pending: Vec<u8>,
     pending_cut: bool,
     content_headers: usize,
@@ -77,8 +91,9 @@ pub struct HeadersRead {
 }
 
 impl HeadersRead {
-    pub fn within(memory: &BoundedMemory) -> Self {
+    pub fn within(memory: &BoundedMemory, names: EncodingNames) -> Self {
         Self {
+            names,
             stated: Stated {
                 types: Vec::new(),
                 encodings: None,
@@ -116,6 +131,10 @@ impl HeadersRead {
         }
     }
 
+    pub fn is_left_open(&self) -> bool {
+        self.pending.trim_ascii_end().ends_with(b";")
+    }
+
     pub const fn boundaries(&self) -> &Boundaries {
         &self.stated.boundaries
     }
@@ -129,6 +148,13 @@ impl HeadersRead {
         self.finish_the_header();
         let readings = self.stated.readings();
         readings.base64 || readings.quoted_printable
+    }
+
+    pub fn pass_over_the_limits_reached(&mut self) {
+        self.finish_the_header();
+        self.stated
+            .limits
+            .retain(|limit| *limit == Limit::DamagedStructure);
     }
 
     pub fn finished(mut self) -> Stated {
@@ -181,7 +207,12 @@ impl HeadersRead {
                 self.reached(Limit::ExtraSize);
             }
         } else {
-            self.stated.read_encoding(&cleaned);
+            match self.names {
+                EncodingNames::WhereverTheyStand => self.stated.read_encoding(&cleaned),
+                EncodingNames::OnlyAsMailReadersKnowThem => {
+                    self.stated.read_known_encoding(value);
+                }
+            }
         }
     }
 }
@@ -242,6 +273,20 @@ impl Stated {
         encodings.base64 |= base64 || unknown;
         encodings.quoted_printable |= quoted_printable;
         encodings.as_written |= plain || binhex || unknown;
+    }
+
+    fn read_known_encoding(&mut self, value: &[u8]) {
+        let Some(known) = encoding_a_mail_reader_knows(value) else {
+            return;
+        };
+        let encodings = self.encodings.get_or_insert_default();
+        match known {
+            KnownEncoding::Base64 => encodings.base64 = true,
+            KnownEncoding::QuotedPrintable => encodings.quoted_printable = true,
+            KnownEncoding::ChangesNothing | KnownEncoding::BegunByAMark => {
+                encodings.as_written = true;
+            }
+        }
     }
 
     fn is(&mut self, stated: StatedType) {
@@ -355,6 +400,14 @@ pub fn is_a_header(line: &[u8]) -> bool {
         || name_and_value(line).is_some()
 }
 
+pub fn is_a_parameter(line: &[u8]) -> bool {
+    line.first().is_some_and(u8::is_ascii_alphabetic)
+        && line
+            .iter()
+            .position(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'*' | b'_'))
+            .is_some_and(|name_ends| line.get(name_ends) == Some(&b'='))
+}
+
 fn names_a_header_of_mail(line: &[u8]) -> bool {
     name_and_value(line).is_some_and(|(name, _)| {
         HEADERS_OF_MAIL
@@ -372,12 +425,21 @@ pub fn changes_how_what_follows_is_read(line: &[u8], memory: &BoundedMemory) -> 
     if !is_a_content_header(line) {
         return false;
     }
-    let mut read = HeadersRead::within(memory);
+    let mut read = HeadersRead::within(memory, EncodingNames::WhereverTheyStand);
     read.starts(line);
     let stated = read.finished();
     let folds_before_its_type =
         starts_with_ignoring_case(line, CONTENT_TYPE) && stated.says_no_type();
     stated.holds_other_parts() || stated.readings().is_encoded() || folds_before_its_type
+}
+
+pub fn states_a_type_or_an_encoding(line: &[u8]) -> bool {
+    [CONTENT_TYPE, CONTENT_ENCODING]
+        .into_iter()
+        .any(|name| starts_with_ignoring_case(line, name))
+        && name_and_value(line).is_some_and(|(name, _)| {
+            name.eq_ignore_ascii_case(CONTENT_TYPE) || name.eq_ignore_ascii_case(CONTENT_ENCODING)
+        })
 }
 
 pub fn states_an_encoding(line: &[u8]) -> bool {
@@ -529,6 +591,7 @@ fn without_percent_signs(text: &[u8]) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    use super::EncodingNames;
     use super::{HeadersRead, Stated, StatedType, add_boundaries_in};
     use crate::held_bytes::BoundedMemory;
     use crate::mail::stated_boundaries::Boundaries;
@@ -544,7 +607,10 @@ mod tests {
     }
 
     fn stated(lines: &[&str]) -> Stated {
-        let mut read = HeadersRead::within(&BoundedMemory::bounded_by(None));
+        let mut read = HeadersRead::within(
+            &BoundedMemory::bounded_by(None),
+            EncodingNames::WhereverTheyStand,
+        );
         for line in lines {
             read.starts(line.as_bytes());
         }
@@ -588,7 +654,7 @@ mod tests {
     #[test]
     fn boundaries_are_held_within_the_memory_given_and_the_limit_is_named_when_they_do_not_fit() {
         let memory = BoundedMemory::bounded_by(Some(1000));
-        let mut read = HeadersRead::within(&memory);
+        let mut read = HeadersRead::within(&memory, EncodingNames::WhereverTheyStand);
         read.starts(
             format!(
                 "Content-Type: x{}",

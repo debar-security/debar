@@ -4,19 +4,30 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, ChargedRoom, GrowingRoom};
-use crate::mail::content_left::{ContentLeft, Decoding, MailInIt, Resumed};
+use crate::lines_read::LinesRead;
+use crate::mail::content_left::{ContentLeft, Decoding, Resumed};
 use crate::object::{Object, Regenerable};
 
-const BYTES_BETWEEN_PLACES: u64 = 64 * 1024;
+const BYTES_BETWEEN_PLACES: u64 = 32 * 1024;
+const READERS_GOING_ON_IN_TURN: usize = 2;
+const TEXTS_READ_WHOLE_TAKE_ONE_PART_IN: u64 = 4;
 
 struct Place {
     resumed: Resumed,
     decoded_before_it: u64,
 }
 
-struct PieceRead {
-    place: usize,
+pub struct DecodedLast {
+    memory: BoundedMemory,
+    latest_first: RefCell<Vec<Stretch>>,
+    _room_of_the_pieces: ChargedRoom,
+}
+
+struct Stretch {
+    content: ContentLeft,
+    starts: u64,
     bytes: Vec<u8>,
+    room_of_a_whole_text: Option<ChargedRoom>,
 }
 
 #[derive(Clone)]
@@ -24,26 +35,114 @@ pub struct DecodedText<'o> {
     object: Object<'o>,
     content: ContentLeft,
     length: u64,
-    known: Rc<Known>,
+    places: Rc<Places>,
+    last: Rc<DecodedLast>,
 }
 
-struct Known {
-    places: Vec<Place>,
-    piece_read_last: RefCell<Option<PieceRead>>,
-    _room_of_the_places: GrowingRoom,
-    _room_of_a_piece: ChargedRoom,
+struct Places {
+    noted: Vec<Place>,
+    _room: GrowingRoom,
+}
+
+impl DecodedLast {
+    pub fn within(memory: &BoundedMemory) -> Option<Rc<Self>> {
+        let readers = u64::try_from(READERS_GOING_ON_IN_TURN).unwrap_or(u64::MAX);
+        let room = memory.room_for(
+            BYTES_BETWEEN_PLACES
+                .saturating_mul(readers)
+                .saturating_mul(2),
+        )?;
+        Some(Rc::new(Self {
+            memory: memory.clone(),
+            latest_first: RefCell::default(),
+            _room_of_the_pieces: room,
+        }))
+    }
+
+    fn room_for_the_whole_of(&self, length: u64) -> Option<ChargedRoom> {
+        let share = self
+            .memory
+            .most()
+            .map_or(u64::MAX, |most| most / TEXTS_READ_WHOLE_TAKE_ONE_PART_IN);
+        let no_other_is_whole = !self
+            .latest_first
+            .borrow()
+            .iter()
+            .any(|stretch| stretch.room_of_a_whole_text.is_some());
+        (length <= share && no_other_is_whole)
+            .then(|| self.memory.room_for(length))
+            .flatten()
+    }
+
+    fn make_room_for_one_that_starts_at(&self, offset: u64, content: &ContentLeft) {
+        let mut held = self.latest_first.borrow_mut();
+        if held.len() < READERS_GOING_ON_IN_TURN {
+            return;
+        }
+        let its_reader_goes_on = held
+            .iter()
+            .position(|stretch| stretch.ends_at(offset, content));
+        if let Some(at) = its_reader_goes_on.or_else(|| held.len().checked_sub(1)) {
+            held.remove(at);
+        }
+    }
+
+    fn copied_from(
+        &self,
+        text: &DecodedText<'_>,
+        offset: u64,
+        into: &mut [u8],
+    ) -> Result<usize, InputError> {
+        let held = self
+            .latest_first
+            .borrow()
+            .iter()
+            .position(|stretch| stretch.holds(&text.content, offset));
+        let stretch = if let Some(held) = held {
+            self.latest_first.borrow_mut().remove(held)
+        } else {
+            self.make_room_for_one_that_starts_at(offset, &text.content);
+            text.stretch_at(offset)?
+        };
+        let copied = stretch.copied_to(offset, into);
+        self.latest_first.borrow_mut().insert(0, stretch);
+        Ok(copied)
+    }
+}
+
+impl Stretch {
+    fn ends_at(&self, offset: u64, content: &ContentLeft) -> bool {
+        let ends = self
+            .starts
+            .saturating_add(ObjectBytes::length(self.bytes.as_slice()));
+        self.content == *content && ends == offset
+    }
+
+    fn holds(&self, content: &ContentLeft, offset: u64) -> bool {
+        self.content == *content
+            && offset
+                .checked_sub(self.starts)
+                .is_some_and(|ahead| ahead < ObjectBytes::length(self.bytes.as_slice()))
+    }
+
+    fn copied_to(&self, offset: u64, into: &mut [u8]) -> usize {
+        let skipped = usize::try_from(offset.saturating_sub(self.starts)).unwrap_or(usize::MAX);
+        let ahead = self.bytes.get(skipped..).unwrap_or_default();
+        let copied = ahead.len().min(into.len());
+        if let (Some(to), Some(from)) = (into.get_mut(..copied), ahead.get(..copied)) {
+            to.copy_from_slice(from);
+        }
+        copied
+    }
 }
 
 impl<'o> DecodedText<'o> {
     pub fn of(
         object: &Object<'o>,
         content: ContentLeft,
-        memory: &BoundedMemory,
+        last: &Rc<DecodedLast>,
     ) -> Result<Option<Self>, InputError> {
-        let mut room = memory.growing_room();
-        let Some(room_of_a_piece) = memory.room_for(BYTES_BETWEEN_PLACES.saturating_mul(2)) else {
-            return Ok(None);
-        };
+        let mut room = last.memory.growing_room();
         let mut places: Vec<Place> = Vec::new();
         let mut length = 0u64;
         let mut decoding = Decoding::of(object, &content);
@@ -74,50 +173,52 @@ impl<'o> DecodedText<'o> {
             object: object.clone(),
             content,
             length,
-            known: Rc::new(Known {
-                places,
-                piece_read_last: RefCell::default(),
-                _room_of_the_places: room,
-                _room_of_a_piece: room_of_a_piece,
+            places: Rc::new(Places {
+                noted: places,
+                _room: room,
             }),
+            last: Rc::clone(last),
         }))
     }
-}
 
-impl Known {
-    fn with_the_piece_at<T>(
-        &self,
-        text: &DecodedText<'_>,
-        place: usize,
-        read: impl FnOnce(&[u8]) -> T,
-    ) -> Result<T, InputError> {
-        let mut last = self.piece_read_last.borrow_mut();
-        let mut piece = last.take().unwrap_or_else(|| PieceRead {
-            place: usize::MAX,
-            bytes: Vec::new(),
-        });
-        if piece.place != place {
-            piece.place = place;
-            piece.bytes.clear();
-            if let Some(here) = self.places.get(place) {
-                let next = place
-                    .checked_add(1)
-                    .and_then(|next| self.places.get(next))
-                    .map(|next| next.resumed.from);
-                let mut decoding =
-                    Decoding::resumed_at(&text.object, &text.content, here.resumed.clone());
-                while next.is_none_or(|next| decoding.place() < next)
-                    && decoding.next_line(&mut piece.bytes)?
-                {}
-            }
+    fn stretch_at(&self, offset: u64) -> Result<Stretch, InputError> {
+        if let Some(room) = self.last.room_for_the_whole_of(self.length) {
+            let whole = usize::try_from(self.length).unwrap_or(usize::MAX);
+            let mut bytes = Vec::with_capacity(whole);
+            let mut decoding = Decoding::of(&self.object, &self.content);
+            while decoding.next_line(&mut bytes)? {}
+            return Ok(Stretch {
+                content: self.content,
+                starts: 0,
+                bytes,
+                room_of_a_whole_text: Some(room),
+            });
         }
-        Ok(read(&last.insert(piece).bytes))
-    }
-
-    fn place_of(&self, offset: u64) -> usize {
-        self.places
-            .partition_point(|place| place.decoded_before_it <= offset)
-            .saturating_sub(1)
+        let after = self
+            .places
+            .noted
+            .partition_point(|place| place.decoded_before_it <= offset);
+        let next = self.places.noted.get(after).map(|next| next.resumed.from);
+        let mut bytes = Vec::new();
+        let mut starts = 0;
+        if let Some(here) = after
+            .checked_sub(1)
+            .and_then(|place| self.places.noted.get(place))
+        {
+            starts = here.decoded_before_it;
+            let mut decoding =
+                Decoding::resumed_at(&self.object, &self.content, here.resumed.clone())
+                    .likely_done_at(next.unwrap_or(self.content.to));
+            while next.is_none_or(|next| decoding.place() < next)
+                && decoding.next_line(&mut bytes)?
+            {}
+        }
+        Ok(Stretch {
+            content: self.content,
+            starts,
+            bytes,
+            room_of_a_whole_text: None,
+        })
     }
 }
 
@@ -140,31 +241,25 @@ impl ObjectBytes for DecodedText<'_> {
         }
         let mut rest = into;
         let mut offset = offset;
-        let mut place = self.known.place_of(offset);
         while !rest.is_empty() {
-            let Some(here) = self.known.places.get(place) else {
+            let copied = self.last.copied_from(self, offset, rest)?;
+            if copied == 0 {
                 return Err(beyond);
-            };
-            let skipped = usize::try_from(offset.saturating_sub(here.decoded_before_it))
-                .unwrap_or(usize::MAX);
-            let copied = self.known.with_the_piece_at(self, place, |bytes| {
-                let ahead = bytes.get(skipped..).unwrap_or_default();
-                let copied = ahead.len().min(rest.len());
-                if let (Some(to), Some(from)) = (rest.get_mut(..copied), ahead.get(..copied)) {
-                    to.copy_from_slice(from);
-                }
-                copied
-            })?;
+            }
             rest = rest.get_mut(copied..).unwrap_or_default();
             offset = offset.saturating_add(u64::try_from(copied).unwrap_or(u64::MAX));
-            place = place.saturating_add(1);
         }
         Ok(())
     }
 }
 
 impl Regenerable for DecodedText<'_> {
-    fn release_reading_state(&self) {}
+    fn release_reading_state(&self) {
+        self.last
+            .latest_first
+            .borrow_mut()
+            .retain(|stretch| stretch.content != self.content);
+    }
 
     fn most_reading_state_bytes(&self) -> u64 {
         0
@@ -174,8 +269,8 @@ impl Regenerable for DecodedText<'_> {
         true
     }
 
-    fn mail_in_it_was_opened(&self) -> bool {
-        self.content.mail_in_it == MailInIt::WasOpenedAsItIsWritten
+    fn lines_read(&self) -> Option<LinesRead> {
+        Some(self.content.lines_read())
     }
 }
 
@@ -187,19 +282,30 @@ mod tests {
 
     use super::*;
     use crate::mail::content_left::{Decoded, decoded_in_memory};
+    use crate::object::ReadingCharged;
 
-    fn content_of(text: &[u8]) -> ContentLeft {
+    const EVERY_DECODING: [Decoded; 6] = [
+        Decoded::QuotedPrintable,
+        Decoded::Base64,
+        Decoded::Base64StartedAgainAfterPadding,
+        Decoded::Base64WithPaddingPassedOver,
+        Decoded::Uuencoded,
+        Decoded::YEnc,
+    ];
+
+    fn content_of(text: &[u8], decoded: Decoded) -> ContentLeft {
         ContentLeft {
             from: 0,
             to: ObjectBytes::length(text),
-            decoded: Decoded::QuotedPrintable,
+            decoded,
             is_a_message: false,
-            mail_in_it: MailInIt::IsOpened,
+            because: crate::lines_read::ReadBecause::ItMayBeReadSoToo,
         }
     }
 
     #[test]
     fn a_text_read_from_any_place_gives_what_decoding_it_whole_gives() {
+        const ROOM_FOR_PIECES_ALONE: u64 = 400 * 1024;
         let long_lines_whose_cut_leaves_an_escape_open =
             format!("{}=4", "w".repeat(997)).repeat(200) + "1";
         let blanks_behind_every_escape = format!("{}=  \t", "w".repeat(995)).repeat(200);
@@ -210,30 +316,41 @@ mod tests {
             "w=\r".repeat(100_000),
             "w=\r\r\n".repeat(60_000),
             "=41".repeat(80_000),
+            "QUJDR\nEVGRw==QUI=".repeat(20_000),
+            "#0V%T\n".repeat(50_000),
+            format!("{}\n", "a=j".repeat(700)).repeat(150),
             long_lines_whose_cut_leaves_an_escape_open,
             blanks_behind_every_escape,
         ] {
-            let object = Object::held(text.clone().into_bytes(), WorkMeter::unlimited());
-            let content = content_of(text.as_bytes());
-            let whole = decoded_in_memory(&object, &content).unwrap();
-            let read = DecodedText::of(&object, content, &BoundedMemory::bounded_by(None))
-                .unwrap()
-                .unwrap();
-            assert_eq!(read.length(), ObjectBytes::length(whole.as_slice()));
-            for wanted in [1, 4096, 200_000] {
-                let mut end = whole.len();
-                while end > 0 {
-                    let start = end.saturating_sub(wanted);
-                    let mut bytes = vec![0; end - start];
-                    read.read_at(u64::try_from(start).unwrap(), &mut bytes)
-                        .unwrap();
-                    assert!(bytes == whole[start..end], "{start}..{end}");
-                    end = start.min(end.saturating_sub(whole.len() / 50));
+            for decoded in EVERY_DECODING {
+                for most in [None, Some(ROOM_FOR_PIECES_ALONE)] {
+                    assert_read_as_decoded_whole(&text, decoded, most);
                 }
             }
-            let mut beyond = vec![0; whole.len() + 1];
-            assert!(read.read_at(0, &mut beyond).is_err());
         }
+    }
+
+    fn assert_read_as_decoded_whole(text: &str, decoded: Decoded, most: Option<u64>) {
+        let object = Object::held(text.as_bytes().to_vec(), WorkMeter::unlimited());
+        let content = content_of(text.as_bytes(), decoded);
+        let whole = decoded_in_memory(&object, &content).unwrap();
+        let memory = BoundedMemory::bounded_by(most);
+        let last = DecodedLast::within(&memory).unwrap();
+        let read = DecodedText::of(&object, content, &last).unwrap().unwrap();
+        assert_eq!(read.length(), ObjectBytes::length(whole.as_slice()));
+        for wanted in [1, 4096, 200_000] {
+            let mut end = whole.len();
+            while end > 0 {
+                let start = end.saturating_sub(wanted);
+                let mut bytes = vec![0; end.saturating_sub(start)];
+                read.read_at(u64::try_from(start).unwrap(), &mut bytes)
+                    .unwrap();
+                assert!(bytes == whole[start..end], "{decoded:?}, {start}..{end}");
+                end = start.min(end.saturating_sub(whole.len() / 50));
+            }
+        }
+        let mut beyond = vec![0; whole.len().saturating_add(1)];
+        assert!(read.read_at(0, &mut beyond).is_err());
     }
 
     #[test]
@@ -242,7 +359,9 @@ mod tests {
         let object = Object::held(text.clone().into_bytes(), WorkMeter::unlimited());
         let read_within = |most| {
             let memory = BoundedMemory::bounded_by(Some(most));
-            let read = DecodedText::of(&object, content_of(text.as_bytes()), &memory).unwrap();
+            let content = content_of(text.as_bytes(), Decoded::QuotedPrintable);
+            let read = DecodedLast::within(&memory)
+                .and_then(|last| DecodedText::of(&object, content, &last).unwrap());
             let held = memory.held();
             drop(read);
             (held, memory.held())
@@ -253,5 +372,89 @@ mod tests {
         assert_eq!(read_within(held), (held, 0));
         assert_eq!(read_within(held - 1), (0, 0));
         assert_eq!(read_within(0), (0, 0));
+    }
+
+    #[test]
+    fn texts_share_the_room_of_the_ones_read_last() {
+        const TEXTS: u64 = 1_000;
+        let text = "words\n".repeat(10_000);
+        let object = Object::held(text.repeat(2).into_bytes(), WorkMeter::unlimited());
+        let memory = BoundedMemory::bounded_by(Some(4 * 1024 * 1024));
+        let last = DecodedLast::within(&memory).unwrap();
+        let before = memory.held();
+        let texts: Vec<_> = (0..TEXTS)
+            .map(|from| {
+                let content = ContentLeft {
+                    from,
+                    ..content_of(text.as_bytes(), Decoded::QuotedPrintable)
+                };
+                DecodedText::of(&object, content, &last).unwrap().unwrap()
+            })
+            .collect();
+        let waiting = memory.held() - before;
+        assert!(waiting < TEXTS * 1024, "{waiting}");
+        for text in &texts {
+            text.read_at(0, &mut [0; 16]).unwrap();
+            assert!(memory.held() <= before + waiting + texts[0].length());
+        }
+        for text in &texts {
+            text.release_reading_state();
+        }
+        assert_eq!(memory.held(), before + waiting);
+    }
+
+    #[test]
+    fn two_readers_taking_turns_decode_no_more_than_each_alone() {
+        const ROOM_FOR_PIECES_ALONE: u64 = 400 * 1024;
+        const READ_AT_ONCE: usize = 100;
+        const APART: u64 = 5 * BYTES_BETWEEN_PLACES;
+        let text = "words\n".repeat(200_000);
+        let work_of_reading_from = |starts: &[u64]| {
+            let object = Object::held(text.clone().into_bytes(), WorkMeter::unlimited());
+            let memory = BoundedMemory::bounded_by(Some(ROOM_FOR_PIECES_ALONE));
+            let last = DecodedLast::within(&memory).unwrap();
+            let content = content_of(text.as_bytes(), Decoded::QuotedPrintable);
+            let read = DecodedText::of(&object, content, &last).unwrap().unwrap();
+            let before = object.work().spent();
+            for read_up_to in (0..APART).step_by(READ_AT_ONCE) {
+                for start in starts {
+                    read.read_at(start + read_up_to, &mut [0; READ_AT_ONCE])
+                        .unwrap();
+                }
+            }
+            object.work().spent() - before
+        };
+        let alone = work_of_reading_from(&[0]) + work_of_reading_from(&[APART]);
+        let in_turn = work_of_reading_from(&[0, APART]);
+        assert!(alone > 0);
+        assert!(in_turn <= alone, "{in_turn} {alone}");
+    }
+
+    #[test]
+    fn a_text_decoded_within_texts_costs_no_more_at_a_deeper_level_than_at_the_one_above() {
+        const ROOM_FOR_PIECES_ALONE: u64 = 400 * 1024;
+        const LEVELS: usize = 8;
+        let text = "words\n".repeat(100_000);
+        let length = ObjectBytes::length(text.as_bytes());
+        let work = WorkMeter::unlimited();
+        let mut object = Object::held(text.clone().into_bytes(), work.clone());
+        let mut spent = Vec::new();
+        for _ in 0..LEVELS {
+            let memory = BoundedMemory::bounded_by(Some(ROOM_FOR_PIECES_ALONE));
+            let last = DecodedLast::within(&memory).unwrap();
+            let content = content_of(text.as_bytes(), Decoded::QuotedPrintable);
+            let read = DecodedText::of(&object, content, &last).unwrap().unwrap();
+            assert_eq!(read.length(), length);
+            let charged = ReadingCharged::within(&memory, 0).unwrap();
+            object = Object::regenerable(Box::new(read), work.clone(), charged);
+            let before = work.spent();
+            let mut bytes = [0; 4096];
+            for offset in (0..length - 4096).step_by(4096) {
+                object.read_again_at(offset, &mut bytes).unwrap();
+            }
+            spent.push(work.spent() - before);
+        }
+        let more: Vec<u64> = spent.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(more[LEVELS - 2] < more[0] * 3 / 2, "{spent:?}");
     }
 }

@@ -1,13 +1,14 @@
 use std::ops::Range;
 
-use debar_matching::LinkFoundIn;
+use debar_matching::{LinkFoundIn, PageStep};
 
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, ContentBeingScanned};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
+use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
@@ -27,6 +28,8 @@ const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
 ];
+const LANGUAGE: &[u8] = b"language";
+const ARGUMENTS_READ_AGAIN: [&[u8]; 5] = [b"href", b"src", b"dynsrc", b"title", b"action"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -115,7 +118,7 @@ enum Step {
     Again,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct HighByteGroup(Vec<u8>);
 
 impl HighByteGroup {
@@ -128,6 +131,13 @@ impl HighByteGroup {
     }
 }
 
+fn decoded_language(language: &[u8]) -> Option<&'static [u8]> {
+    ENCODED_SCRIPT_LANGUAGES
+        .iter()
+        .find(|(encoded, _)| language.eq_ignore_ascii_case(encoded))
+        .map(|(_, decoded)| *decoded)
+}
+
 pub fn is_a_full_stop(group: &[u8]) -> bool {
     FULL_STOPS.iter().any(|stop| stop.as_slice() == group)
 }
@@ -136,16 +146,27 @@ pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
     BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&after_its_lead)
 }
 
+#[derive(Clone)]
 struct Argument {
     name: Vec<u8>,
     value: Vec<u8>,
     has_a_value: bool,
 }
 
-#[derive(Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LanguageOfAScript {
+    #[default]
+    NotRead,
+    Encoded,
+    Plain,
+}
+
+#[derive(Clone, Default)]
 struct Tag {
     name: Vec<u8>,
     arguments: Vec<Argument>,
+    argument_bytes: usize,
+    language: LanguageOfAScript,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
@@ -157,8 +178,9 @@ struct Tag {
 impl Tag {
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            self.arguments.push(Argument {
-                name: std::mem::take(&mut self.argument_name),
+            let name = std::mem::take(&mut self.argument_name);
+            self.keep_if_it_is_read_again(Argument {
+                name,
                 value: Vec::new(),
                 has_a_value: false,
             });
@@ -175,8 +197,9 @@ impl Tag {
             value.remove(0);
             value.pop();
         }
-        self.arguments.push(Argument {
-            name: std::mem::take(&mut self.argument_name),
+        let name = std::mem::take(&mut self.argument_name);
+        self.keep_if_it_is_read_again(Argument {
+            name,
             value,
             has_a_value: true,
         });
@@ -184,6 +207,58 @@ impl Tag {
         self.quote = None;
         self.quoting_ended = false;
         self.skipping_whitespace_in_value = false;
+    }
+
+    fn keep_if_it_is_read_again(&mut self, argument: Argument) {
+        let kept = if self.name == b"script" {
+            self.may_be_written_again_after(&argument)
+        } else {
+            ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
+                && self.argument(&argument.name).is_none()
+        };
+        if kept {
+            self.argument_bytes = self
+                .argument_bytes
+                .saturating_add(argument.name.capacity())
+                .saturating_add(argument.value.capacity());
+            self.arguments.push(argument);
+        }
+    }
+
+    fn may_be_written_again_after(&mut self, argument: &Argument) -> bool {
+        if self.language == LanguageOfAScript::NotRead && argument.name == LANGUAGE {
+            if decoded_language(&argument.value).is_some() {
+                self.language = LanguageOfAScript::Encoded;
+            } else {
+                self.language = LanguageOfAScript::Plain;
+                self.arguments = Vec::new();
+                self.argument_bytes = 0;
+            }
+        }
+        self.language != LanguageOfAScript::Plain
+    }
+
+    const fn bytes_held(&self) -> usize {
+        self.name
+            .capacity()
+            .saturating_add(
+                self.arguments
+                    .capacity()
+                    .saturating_mul(size_of::<Argument>())
+                    .saturating_mul(2),
+            )
+            .saturating_add(self.argument_bytes)
+            .saturating_add(self.argument_name.capacity())
+            .saturating_add(self.value.capacity())
+    }
+
+    const fn bytes_a_place_holds(&self) -> usize {
+        self.name
+            .len()
+            .saturating_add(self.arguments.len().saturating_mul(size_of::<Argument>()))
+            .saturating_add(self.argument_bytes)
+            .saturating_add(self.argument_name.len())
+            .saturating_add(self.value.len())
     }
 
     fn argument(&self, name: &[u8]) -> Option<&Argument> {
@@ -255,8 +330,10 @@ impl Tag {
     }
 }
 
+#[derive(Clone)]
 pub struct PageNormaliser {
     references: CharacterReferences,
+    content: ContentBeingScanned,
     state: State,
     element: Element,
     space_written: bool,
@@ -276,6 +353,7 @@ pub struct PageNormaliser {
     style: StyleText,
     byte_in_hand_at: usize,
     stopped_at_a_style_end: bool,
+    work: ViewWork,
     link_events: Option<Vec<LinkEvent>>,
 }
 
@@ -293,12 +371,13 @@ enum PlaceInTheChunk {
 
 impl PageNormaliser {
     pub fn new(
-        without_comments: Output,
-        without_tags: Output,
         references: CharacterReferences,
+        content: ContentBeingScanned,
+        work: &ViewWork,
     ) -> Self {
         Self {
             references,
+            content,
             state: State::Text,
             element: Element::None,
             space_written: false,
@@ -309,16 +388,63 @@ impl PageNormaliser {
             entity_value: 0,
             script_text_awaited: false,
             script_edges: ScriptEdges::default(),
-            without_comments,
-            without_tags,
+            without_comments: Output::new(work.clone()),
+            without_tags: Output::new(work.clone()),
             media_type: Vec::new(),
-            data_uri_files: DataUriFiles::default(),
+            data_uri_files: DataUriFiles::new(work.clone()),
             next_data_uri_quote: DataUriQuote::EndsTheData,
             place_in_the_chunk: PlaceInTheChunk::Within,
             style: StyleText::default(),
             byte_in_hand_at: 0,
             stopped_at_a_style_end: false,
+            work: work.clone(),
             link_events: None,
+        }
+    }
+
+    pub fn charged_to(&self, work: &ViewWork) -> Self {
+        Self {
+            without_comments: self.without_comments.charged_to(work),
+            without_tags: self.without_tags.charged_to(work),
+            data_uri_files: self.data_uri_files.charged_to(work),
+            work: work.clone(),
+            ..self.clone()
+        }
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        self.text_group
+            .0
+            .capacity()
+            .saturating_add(self.value_group.0.capacity())
+            .saturating_add(self.tag.bytes_held())
+            .saturating_add(self.entity_name.capacity())
+            .saturating_add(self.without_comments.bytes_held())
+            .saturating_add(self.without_tags.bytes_held())
+            .saturating_add(self.media_type.capacity())
+            .saturating_add(self.data_uri_files.bytes_held())
+            .saturating_add(self.style.bytes_held())
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.text_group
+            .0
+            .len()
+            .saturating_add(self.value_group.0.len())
+            .saturating_add(self.tag.bytes_a_place_holds())
+            .saturating_add(self.entity_name.len())
+            .saturating_add(self.without_comments.bytes_a_place_holds())
+            .saturating_add(self.without_tags.bytes_a_place_holds())
+            .saturating_add(self.media_type.len())
+            .saturating_add(self.data_uri_files.bytes_a_place_holds())
+            .saturating_add(self.style.bytes_a_place_holds())
+    }
+
+    pub const fn made_before(&self, view: View) -> Option<u64> {
+        match view {
+            View::WithoutComments => Some(self.without_comments.let_go()),
+            View::WithoutTags => Some(self.without_tags.let_go()),
+            View::Scripts => None,
         }
     }
 
@@ -341,6 +467,10 @@ impl PageNormaliser {
 
     pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
         &mut self.data_uri_files
+    }
+
+    pub const fn data_uris_opened(&self) -> u64 {
+        self.data_uri_files.opened()
     }
 
     pub fn style_spans(&self) -> &[Range<usize>] {
@@ -471,7 +601,7 @@ impl PageNormaliser {
             _ => None,
         };
         if let Some(from) = entered_from {
-            match named_entity_value(&self.entity_name) {
+            match self.value_of_the_named_entity() {
                 Some(value) => self.write_entity_value(from, value),
                 None => self.write_undecoded_entity(from),
             }
@@ -692,7 +822,7 @@ impl PageNormaliser {
         match byte {
             _ if is_whitespace(byte) => {}
             b'>' => {
-                self.tag.store_argument_without_value();
+                self.store_an_argument_without_value();
                 self.without_comments.write(b'>');
                 self.state = State::ClosedInItsArguments;
             }
@@ -702,7 +832,7 @@ impl PageNormaliser {
             }
             _ => {
                 if self.tag.argument_name_ended {
-                    self.tag.store_argument_without_value();
+                    self.store_an_argument_without_value();
                 }
                 if self.tag.argument_name.is_empty() {
                     self.without_comments.write(b' ');
@@ -721,7 +851,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b'>' {
-            self.tag.store_argument_without_value();
+            self.store_an_argument_without_value();
             self.without_comments.write(b'>');
             self.state = State::ClosedInItsArguments;
             return Step::Consumed;
@@ -766,7 +896,7 @@ impl PageNormaliser {
         if self.tag.quote == Some(byte) {
             self.without_comments.write(b'"');
             self.tag.push_value_byte(b'"');
-            self.tag.store_argument_with_its_value();
+            self.store_an_argument_with_its_value();
             self.state = State::Arguments;
             return Step::Consumed;
         }
@@ -784,7 +914,7 @@ impl PageNormaliser {
                 self.tag.skipping_whitespace_in_value = true;
                 return Step::Consumed;
             }
-            self.tag.store_argument_with_its_value();
+            self.store_an_argument_with_its_value();
             self.state = State::Arguments;
             return Step::Again;
         }
@@ -849,13 +979,31 @@ impl PageNormaliser {
         Step::Again
     }
 
+    fn store_an_argument_without_value(&mut self) {
+        self.work.take(PageStep::ArgumentStored, 1);
+        self.tag.store_argument_without_value();
+    }
+
+    fn store_an_argument_with_its_value(&mut self) {
+        self.work.take(PageStep::ArgumentStored, 1);
+        self.tag.store_argument_with_its_value();
+    }
+
+    fn value_of_the_named_entity(&self) -> Option<u64> {
+        self.work.take(PageStep::ReferenceWritten, 1);
+        named_entity_value(&self.entity_name)
+    }
+
     fn act_on_the_tag(&mut self) {
         let acted_at = self.byte_in_hand_at;
+        self.work.take(PageStep::TagActedOn, 1);
         self.note(|tag| tag.link_event(acted_at));
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
-                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart {
+                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart
+                    && self.content == ContentBeingScanned::Required
+                {
                     self.stopped_at_a_style_end = true;
                 }
                 self.element = Element::None;
@@ -902,14 +1050,11 @@ impl PageNormaliser {
             .tag
             .arguments
             .iter_mut()
-            .find(|argument| argument.name == b"language")
+            .find(|argument| argument.name == LANGUAGE)
         else {
             return;
         };
-        let Some((_, decoded)) = ENCODED_SCRIPT_LANGUAGES
-            .iter()
-            .find(|(encoded, _)| language.value.eq_ignore_ascii_case(encoded))
-        else {
+        let Some(decoded) = decoded_language(&language.value) else {
             return;
         };
         language.value = decoded.to_vec();
@@ -952,7 +1097,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b';' {
-            if let Some(value) = named_entity_value(&self.entity_name) {
+            if let Some(value) = self.value_of_the_named_entity() {
                 self.write_entity_value(from, value);
             } else {
                 self.write_undecoded_entity(from);
@@ -1022,6 +1167,7 @@ impl PageNormaliser {
                 let lowercased = low_byte(value).to_ascii_lowercase();
                 self.write_numeric_byte(from, lowercased);
             } else {
+                self.work.take(PageStep::ReferenceWritten, 1);
                 match self.references {
                     CharacterReferences::NamedAndNumeric => self
                         .without_comments
@@ -1074,6 +1220,7 @@ impl PageNormaliser {
             return Step::Consumed;
         }
         if byte == b',' {
+            self.work.take(PageStep::DataUriOpened, 1);
             self.data_uri_files.open(&self.media_type);
             self.next_data_uri_quote = DataUriQuote::EndsTheData;
             self.state = State::DataUriData;

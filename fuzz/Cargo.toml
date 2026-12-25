@@ -246,6 +246,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hangul_documents"
+path = "../crates/formats/fuzz_targets/hangul_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hangul_3_documents"
+path = "../crates/formats/fuzz_targets/hangul_3_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "html_pages"
 path = "../crates/formats/fuzz_targets/html_pages.rs"
 test = false
@@ -311,6 +325,13 @@ bench = false
 [[bin]]
 name = "lzma2_decoder"
 path = "../crates/formats/fuzz_targets/lzma2_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lzfse_stream"
+path = "../crates/formats/fuzz_targets/lzfse_stream.rs"
 test = false
 doc = false
 bench = false
@@ -428,6 +449,55 @@ doc = false
 bench = false
 
 [[bin]]
+name = "apple_disk_images"
+path = "../crates/formats/fuzz_targets/apple_disk_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "arj_archives"
+path = "../crates/formats/fuzz_targets/arj_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "help_files"
+path = "../crates/formats/fuzz_targets/help_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "iso_9660_images"
+path = "../crates/formats/fuzz_targets/iso_9660_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "udf_images"
+path = "../crates/formats/fuzz_targets/udf_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hfs_plus_volumes"
+path = "../crates/formats/fuzz_targets/hfs_plus_volumes.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "partition_tables"
+path = "../crates/formats/fuzz_targets/partition_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cabinet_quantum"
 path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
 test = false
@@ -435,8 +505,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "autoit_scripts"
+path = "../crates/formats/fuzz_targets/autoit_scripts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lha_archives"
+path = "../crates/formats/fuzz_targets/lha_archives.rs"
 test = false
 doc = false
 bench = false
@@ -451,6 +535,20 @@ bench = false
 [[bin]]
 name = "signature_program_runs"
 path = "../crates/formats/fuzz_targets/signature_program_runs.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "alz_archives"
+path = "../crates/formats/fuzz_targets/alz_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "egg_archives"
+path = "../crates/formats/fuzz_targets/egg_archives.rs"
 test = false
 doc = false
 bench = false
@@ -554,8 +652,36 @@ doc = false
 bench = false
 
 [[bin]]
+name = "onenote_sections"
+path = "../crates/formats/fuzz_targets/onenote_sections.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xar_archives"
+path = "../crates/formats/fuzz_targets/xar_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "xml_documents"
+path = "../crates/formats/fuzz_targets/xml_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "szdd_files"
 path = "../crates/formats/fuzz_targets/szdd_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tnef_files"
+path = "../crates/formats/fuzz_targets/tnef_files.rs"
 test = false
 doc = false
 bench = false

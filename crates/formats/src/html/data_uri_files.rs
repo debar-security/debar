@@ -1,13 +1,18 @@
+use debar_matching::PageStep;
+
+use crate::html::view_work::ViewWork;
+
 const FILE_START: &[u8] = b"From html-normalise\nContent-type: ";
 const BASE64_MARK: &[u8] = b";base64";
 const BASE64_ENCODING_LINE: &[u8] = b"Content-transfer-encoding: base64\n";
 
-#[derive(Default)]
+#[derive(Clone)]
 pub struct DataUriFiles {
     bytes: Vec<u8>,
     ends: Vec<usize>,
     open: bool,
     opened: u64,
+    work: ViewWork,
 }
 
 pub enum FileBytes<'b> {
@@ -16,6 +21,23 @@ pub enum FileBytes<'b> {
 }
 
 impl DataUriFiles {
+    pub const fn new(work: ViewWork) -> Self {
+        Self {
+            bytes: Vec::new(),
+            ends: Vec::new(),
+            open: false,
+            opened: 0,
+            work,
+        }
+    }
+
+    pub fn charged_to(&self, work: &ViewWork) -> Self {
+        Self {
+            work: work.clone(),
+            ..self.clone()
+        }
+    }
+
     pub fn open(&mut self, media_type: &[u8]) {
         self.close();
         self.bytes.extend_from_slice(FILE_START);
@@ -44,6 +66,18 @@ impl DataUriFiles {
         }
     }
 
+    pub const fn bytes_held(&self) -> usize {
+        self.bytes
+            .capacity()
+            .saturating_add(self.ends.capacity().saturating_mul(size_of::<usize>()))
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.bytes
+            .len()
+            .saturating_add(self.ends.len().saturating_mul(size_of::<usize>()))
+    }
+
     pub const fn opened(&self) -> u64 {
         self.opened
     }
@@ -63,6 +97,7 @@ impl DataUriFiles {
     }
 
     pub fn let_go(&mut self) {
+        self.work.take(PageStep::ViewByteWritten, self.bytes.len());
         self.bytes.clear();
         self.ends.clear();
     }
@@ -70,7 +105,14 @@ impl DataUriFiles {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::{DataUriFiles, FileBytes};
+    use crate::html::view_work::ViewWork;
+
+    fn no_files() -> DataUriFiles {
+        DataUriFiles::new(ViewWork::charged_to(WorkMeter::unlimited()))
+    }
 
     fn written(files: &DataUriFiles) -> Vec<(bool, Vec<u8>)> {
         files
@@ -84,7 +126,7 @@ mod tests {
 
     #[test]
     fn a_file_starts_with_the_mail_header_naming_its_media_type() {
-        let mut files = DataUriFiles::default();
+        let mut files = no_files();
 
         files.open(b"text/plain;base64");
         files.write(b'Q');
@@ -109,7 +151,7 @@ Content-transfer-encoding: base64\n\nQ"
 
     #[test]
     fn bytes_let_go_of_leave_the_open_file_open() {
-        let mut files = DataUriFiles::default();
+        let mut files = no_files();
         files.open(b"");
         files.let_go();
 

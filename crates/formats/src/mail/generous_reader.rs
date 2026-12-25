@@ -1,41 +1,46 @@
+use std::cell::OnceCell;
 use std::collections::VecDeque;
+use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::byte_store::StoreError;
-use crate::context::ModuleContext;
+use crate::context::{ModuleContext, OpenedAs};
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
+use crate::lines_read::ReadBecause;
+use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted, reading_of};
 use crate::mail::content_left::{
-    Base64UpToItsPadding, BlocksSearchedFor, ContentLeft, Decoded, Irregular, MailInIt,
-    announces_an_encoded_block, decode, first_line_of,
+    ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
 };
-use crate::mail::decoded_text::DecodedText;
+use crate::mail::decoded_text::{DecodedLast, DecodedText};
 use crate::mail::encoded_blocks::{
     BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
 };
 use crate::mail::generous_headers::{
-    BINHEX_FILE, ENCRYPTED_PART, Encodings, HeadersRead, Stated, StatedType,
-    changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
-    is_a_header, states_an_encoding,
+    AS_WRITTEN, BINHEX_FILE, ENCRYPTED_PART, EncodingNames, Encodings, HeadersRead, Stated,
+    StatedType, changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
+    is_a_header, is_a_parameter, states_a_type_or_an_encoding, states_an_encoding,
 };
 use crate::mail::handed_on::{HandedOn, Reading};
 use crate::mail::line_work::{charge_a_header_line, charge_a_part};
 use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::mail::mailbox_separator::{MAILBOX_SEPARATOR, is_dated_as_a_mailbox_separator};
 use crate::mail::marker_lines::is_a_binhex_notice;
+use crate::mail::message_start::message_an_ordinary_reader_opens;
 use crate::mail::open_sections::{
     Closed, Delimiter, DelimiterKind, OpenSections, ReadBy, SectionStated, starts_a_part_of,
 };
 use crate::mail::typed_bounces::LineTyping;
+use crate::mail::written_encodings::WrittenEncodings;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
 
-const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 8;
+const BYTES_OF_CR_LF: u64 = 2;
+const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 12;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
@@ -45,6 +50,7 @@ pub struct GenerousReader<'o> {
     lines: LineReader<'o>,
     handed_on: HandedOn,
     memory: BoundedMemory,
+    decoded_last: OnceCell<Rc<DecodedLast>>,
     deepest_level: u32,
     accounts: Accounts,
     sections: OpenSections,
@@ -63,9 +69,24 @@ pub struct GenerousReader<'o> {
     uncertain: Option<(Delimiter, u64)>,
     headers_broken_off: BrokenOff,
     possible_message: Option<PossibleMessage>,
-    read_as: ReadAs,
-    first_separator: Option<u64>,
+    opened_for: OpenedFor,
+    manner: Manner,
+    written: WrittenEncodings,
+    around: Option<ContentAround>,
+    is_mail: IsMail,
+    may_be_read_otherwise: bool,
     undeclared: Option<UndeclaredDelimiter>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Manner {
+    EveryMailMessage,
+    OnlyWhatIsFound,
+}
+
+struct ContentAround {
+    content: Content,
+    sections_open: usize,
 }
 
 struct UndeclaredDelimiter {
@@ -76,9 +97,9 @@ struct UndeclaredDelimiter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ReadAs {
-    AMailbox { some_text_goes_on: bool },
-    OneMessage,
+enum OpenedFor {
+    WhatItStates,
+    TheBlocksOfAText,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -137,11 +158,6 @@ enum After {
     AnUncertainDelimiter,
 }
 
-const AS_WRITTEN: Encodings = Encodings {
-    as_written: true,
-    base64: false,
-    quoted_printable: false,
-};
 const OUTSIDE_EVERY_PART: At = At::OutsideEveryPart {
     after: After::Text,
     encoded: None,
@@ -174,8 +190,21 @@ struct Content {
     irregular: Irregular,
     holds: Holds,
     after_an_encoding_it_states: bool,
-    past_a_separator: Option<u64>,
-    base64: Base64UpToItsPadding,
+    stands: Stands,
+    facts: Vec<Fact>,
+    only_one_decoding_is_stated: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IsMail {
+    Shown,
+    NotShownYet,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stands {
+    BehindADelimiter,
+    InTheTextOfTheObject,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,11 +228,24 @@ impl<'o> GenerousReader<'o> {
             Some(work) => object.clone().read_again_and_metered_by(work),
             None => object.clone(),
         };
+        let opened_for = if object
+            .lines_read()
+            .is_some_and(|read| read.because == ReadBecause::ItsBlocksAreSought)
+        {
+            OpenedFor::TheBlocksOfAText
+        } else {
+            OpenedFor::WhatItStates
+        };
+        let manner = match context.opened_as() {
+            OpenedAs::TheKindItIsTypedAs => Manner::EveryMailMessage,
+            OpenedAs::AKindItsBeginningShows => Manner::OnlyWhatIsFound,
+        };
         Self {
             lines: LineReader::new(&object, 0, object.length(), Pass::Again),
             object,
             handed_on,
             memory,
+            decoded_last: OnceCell::new(),
             deepest_level,
             accounts: Accounts::default(),
             sections: OpenSections::default(),
@@ -222,10 +264,15 @@ impl<'o> GenerousReader<'o> {
             uncertain: None,
             headers_broken_off: BrokenOff::No,
             possible_message: None,
-            read_as: ReadAs::AMailbox {
-                some_text_goes_on: false,
+            opened_for,
+            manner,
+            written: WrittenEncodings::default(),
+            around: None,
+            is_mail: match manner {
+                Manner::EveryMailMessage => IsMail::Shown,
+                Manner::OnlyWhatIsFound => IsMail::NotShownYet,
             },
-            first_separator: None,
+            may_be_read_otherwise: false,
             undeclared: None,
         }
     }
@@ -239,8 +286,12 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
+            if self.may_be_read_otherwise && self.is_mail == IsMail::Shown {
+                self.may_be_read_otherwise = false;
+                context.reached_silently(Limit::DamagedStructure);
+            }
             if self.accounts.any_was_forgotten() {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
             }
             if let Some(fact) = self.facts.next() {
                 return Ok(Some(ModuleOutput::Fact(fact)));
@@ -297,17 +348,12 @@ impl<'o> GenerousReader<'o> {
         } else {
             None
         };
-        let bytes = if left.decoded == Decoded::AsWritten {
-            PartBytes::Window {
+        let bytes = match left.decoded {
+            Decoded::AsWritten => PartBytes::Window {
                 offset: left.from,
                 length: left.to.saturating_sub(left.from),
-            }
-        } else if left.mail_in_it == MailInIt::WasOpenedAsItIsWritten {
-            self.decoded_as_it_is_read(*left)?
-        } else {
-            let mut production = context.produce_beyond_the_reference()?;
-            decode(&self.object, left, production.as_mut())?;
-            PartBytes::Kept(production.finished())
+            },
+            _ => PartBytes::Regenerable(Box::new(self.decoded_as_it_is_read(*left)?)),
         };
         Ok(Part {
             bytes,
@@ -318,10 +364,15 @@ impl<'o> GenerousReader<'o> {
         })
     }
 
-    fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<PartBytes<'o>, ModuleError> {
-        let text = DecodedText::of(&self.object, left, &self.memory)?
-            .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))?;
-        Ok(PartBytes::Regenerable(Box::new(text)))
+    fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<DecodedText<'o>, ModuleError> {
+        let refused = || ModuleError::Store(StoreError::Refused(Limit::ExtraSize));
+        let last = if let Some(last) = self.decoded_last.get() {
+            last
+        } else {
+            let last = DecodedLast::within(&self.memory).ok_or_else(refused)?;
+            self.decoded_last.get_or_init(|| last)
+        };
+        DecodedText::of(&self.object, left, last)?.ok_or_else(refused)
     }
 
     fn typed_as_mail(
@@ -331,6 +382,27 @@ impl<'o> GenerousReader<'o> {
     ) -> Result<bool, InputError> {
         let first_line = first_line_of(&self.object, left)?;
         self.line_typed_as_mail(&first_line, context)
+    }
+
+    fn is_opened_as_mail(
+        &self,
+        left: &ContentLeft,
+        context: &ModuleContext,
+    ) -> Result<bool, InputError> {
+        if self.typed_as_mail(left, context)? {
+            return Ok(true);
+        }
+        if self.manner == Manner::EveryMailMessage {
+            return Ok(false);
+        }
+        match self.decoded_as_it_is_read(*left) {
+            Ok(decoded) => {
+                let decoded = Object::kept(Rc::new(decoded), self.object.work());
+                Ok(message_an_ordinary_reader_opens(&decoded)?.is_some())
+            }
+            Err(ModuleError::Input(error)) => Err(error),
+            Err(ModuleError::Store(_) | ModuleError::Damaged { .. }) => Ok(false),
+        }
     }
 
     fn line_typed_as_mail(&self, line: &[u8], context: &ModuleContext) -> Result<bool, InputError> {
@@ -344,16 +416,13 @@ impl<'o> GenerousReader<'o> {
         let Some(line) = self.lines.next_line()? else {
             let end = self.object.length();
             self.end_what_is_open(end, end, context)?;
+            self.content_around_ended(end, context)?;
             let closed = self.sections.close_every_one();
-            self.name_the_sections_never_read(&closed, context);
-            self.at = At::TheEnd;
-            if self.read_as
-                == (ReadAs::AMailbox {
-                    some_text_goes_on: true,
-                })
-            {
-                self.read_as_one_message();
+            self.name_the_sections_never_read(&closed);
+            if self.handed_on.left_out.any_was_never_read() {
+                context.reached_beyond_the_reference(Limit::ExtraSize);
             }
+            self.at = At::TheEnd;
             return Ok(());
         };
         self.read_up_to = self.lines.position();
@@ -380,11 +449,11 @@ impl<'o> GenerousReader<'o> {
         let goes_on = std::mem::replace(&mut self.after_a_cut, line.cut);
         if goes_on {
             self.goes_on(&line);
+            self.judge(&line, goes_on)?;
         } else {
             self.a_line(&line, context)?;
-            if self.read_as != ReadAs::OneMessage {
-                self.look_for_blocks(&line, context)?;
-            }
+            self.judge(&line, goes_on)?;
+            self.look_for_blocks(&line, context)?;
             self.after_a_blank_line = line.text.trim_ascii().is_empty();
         }
         self.previous_ends = line.ends;
@@ -392,17 +461,14 @@ impl<'o> GenerousReader<'o> {
     }
 
     fn goes_on(&mut self, line: &RawLine) {
-        if self.read_as != ReadAs::OneMessage {
-            self.blocks.goes_on(line);
-        }
-        let read_as = self.read_as;
+        self.blocks.goes_on(line);
         match &mut self.at {
             At::Headers(headers) => headers.read.goes_on(&line.text),
             At::Content(content)
             | At::OutsideEveryPart {
                 encoded: Some(content),
                 ..
-            } => content.note(line, read_as),
+            } => content.irregular.note(line),
             At::OutsideEveryPart { encoded: None, .. }
             | At::Start
             | At::Preface
@@ -428,12 +494,12 @@ impl<'o> GenerousReader<'o> {
             }
         };
         if goes_on_after_all {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
         if let Some(possible) = self.possible_message {
             if is_a_content_header(&line.text) {
                 self.possible_message = None;
-                self.reached(Limit::DamagedStructure, context);
+                self.may_be_read_in_another_way();
                 self.another_message(possible, context)?;
             } else if !is_a_header(&line.text) && !matches!(line.text.first(), Some(b' ' | b'\t')) {
                 self.possible_message = None;
@@ -441,7 +507,7 @@ impl<'o> GenerousReader<'o> {
         }
         if let Some((delimiter, before)) = self.uncertain.take() {
             if is_a_header(&line.text) {
-                self.reached(Limit::DamagedStructure, context);
+                self.may_be_read_in_another_way();
                 self.delimiter_reached(delimiter.starting_a_part(), before, line.start, context)?;
             } else if delimiter.kind == DelimiterKind::Closes {
                 self.delimiter_reached(delimiter, before, line.start, context)?;
@@ -449,15 +515,19 @@ impl<'o> GenerousReader<'o> {
                     *after = After::AnUncertainDelimiter;
                 }
             } else {
-                self.reached(Limit::DamagedStructure, context);
+                self.may_be_read_in_another_way();
             }
         }
         if line.text.is_empty() {
-            return self.within_what_is_open(line, context);
+            self.within_what_is_open(line, context)?;
+            if broken_off != BrokenOff::No {
+                self.what_a_header_broken_off_holds_starts();
+            }
+            return Ok(());
         }
         if let Some(delimiter) = self.sections.delimiter(line, &self.object)? {
             if self.sections.read_by(delimiter) == ReadBy::SomeReaders && delimiter.certain {
-                self.reached(Limit::DamagedStructure, context);
+                self.may_be_read_in_another_way();
             }
             if delimiter.certain {
                 return self.delimiter_reached(delimiter, line.start, self.read_up_to, context);
@@ -466,14 +536,11 @@ impl<'o> GenerousReader<'o> {
         }
         if self.goes_on_as_data_past_any_text()
             && is_a_content_header(&line.text)
+            && self.is_mail_up_to(line.start)?
             && let Some(delimiter) = self
                 .undeclared
                 .take_if(|delimiter| delimiter.ends == line.start)
         {
-            if self.read_as == ReadAs::OneMessage && self.first_separator.is_some() {
-                self.base64_ended_past_a_separator(&delimiter, context)?;
-                return self.within_what_is_open(line, context);
-            }
             return self.part_behind(delimiter, line, context);
         }
         if let Some(delimiter) = UndeclaredDelimiter::on(line, self.previous_ends) {
@@ -486,11 +553,7 @@ impl<'o> GenerousReader<'o> {
                 content_before_it_ends: self.previous_ends,
             };
             let begins_a_message = self.after_a_blank_line || !in_headers;
-            if self.read_as == ReadAs::OneMessage {
-                if begins_a_message {
-                    self.goes_past_a_separator(line.start, context)?;
-                }
-            } else if is_dated_as_a_mailbox_separator(&line.text) {
+            if is_dated_as_a_mailbox_separator(&line.text) {
                 if begins_a_message {
                     self.another_message(here, context)?;
                 }
@@ -501,25 +564,29 @@ impl<'o> GenerousReader<'o> {
         self.within_what_is_open(line, context)
     }
 
-    fn base64_ended_past_a_separator(
-        &mut self,
-        delimiter: &UndeclaredDelimiter,
-        context: &mut ModuleContext,
-    ) -> Result<(), InputError> {
-        let read_on = match &self.at {
-            At::Content(part) if part.encodings.quoted_printable => {
-                let mut read_on = part.clone();
-                read_on.encodings.base64 = false;
-                Some(read_on)
-            }
-            _ => None,
+    fn what_a_header_broken_off_holds_starts(&mut self) {
+        let At::Content(content) = &self.at else {
+            return;
         };
-        if let At::Content(part) = &mut self.at {
-            part.encodings.quoted_printable = false;
+        if self.manner == Manner::EveryMailMessage
+            || self.around.is_some()
+            || content.stands != Stands::BehindADelimiter
+            || content.first_text.is_none()
+        {
+            return;
         }
-        self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
-        self.at = read_on.map_or(At::LeftUntilTheNextDelimiter, At::Content);
-        Ok(())
+        let from = self.read_up_to;
+        let holds = Content {
+            from,
+            first_text: None,
+            ..content.clone()
+        };
+        self.around = Some(ContentAround {
+            content: content.clone(),
+            sections_open: self.sections.how_many_are_open(),
+        });
+        self.at = At::Content(holds);
+        self.written.a_body_starts_at(from);
     }
 
     const fn goes_on_as_data_past_any_text(&self) -> bool {
@@ -537,13 +604,30 @@ impl<'o> GenerousReader<'o> {
         }
     }
 
+    fn is_mail_up_to(&self, to: u64) -> Result<bool, InputError> {
+        if self.is_mail == IsMail::Shown {
+            return Ok(true);
+        }
+        let At::Content(content) = &self.at else {
+            return Ok(false);
+        };
+        let body = ContentLeft {
+            from: content.from,
+            to,
+            decoded: Decoded::Base64,
+            is_a_message: false,
+            because: ReadBecause::ItMayBeReadSoToo,
+        };
+        Ok(content.encodings.base64 && self.written.is_written_in(&self.object, &body)?)
+    }
+
     fn part_behind(
         &mut self,
         delimiter: UndeclaredDelimiter,
         header: &RawLine,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        self.reached(Limit::DamagedStructure, context);
+        self.may_be_read_in_another_way();
         self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
         let level = self
             .sections
@@ -553,81 +637,15 @@ impl<'o> GenerousReader<'o> {
         self.within_what_is_open(header, context)
     }
 
-    fn goes_past_a_separator(
-        &mut self,
-        separator: u64,
-        context: &mut ModuleContext,
-    ) -> Result<(), InputError> {
-        self.first_separator.get_or_insert(separator);
-        if let At::Content(content)
-        | At::OutsideEveryPart {
-            encoded: Some(content),
-            ..
-        } = &mut self.at
-        {
-            content.past_a_separator.get_or_insert(separator);
-        }
-        if !self.some_text_may_go_on() {
-            self.end_what_is_open(separator, separator, context)?;
-            self.at = At::TheEnd;
-        }
-        Ok(())
-    }
-
-    fn some_text_may_go_on(&self) -> bool {
-        self.sections.any_part_may_follow()
-            || matches!(self.at, At::Headers(_))
-            || matches!(&self.at, At::Content(body)
-                if body.encodings.quoted_printable
-                    || (body.encodings.base64 && body.base64.ended_at.is_none()))
-    }
-
-    fn read_as_one_message(&mut self) {
-        self.lines = LineReader::new(&self.object, 0, self.object.length(), Pass::Again);
-        self.sections = OpenSections::default();
-        self.at = At::Start;
-        self.blocks = BlockSearch::default();
-        self.read_up_to = 0;
-        self.previous_ends = 0;
-        self.previous_ended_by = b"";
-        self.line_end = LineEnd::LikeTheOneBefore;
-        self.after_a_cut = false;
-        self.after_a_blank_line = true;
-        self.first_line = FirstLine::OfAMessage;
-        self.uncertain = None;
-        self.headers_broken_off = BrokenOff::No;
-        self.possible_message = None;
-        self.undeclared = None;
-        self.read_as = ReadAs::OneMessage;
-    }
-
-    fn reached(&self, limit: Limit, context: &mut ModuleContext) {
-        let was_named_before = self.read_as == ReadAs::OneMessage && self.first_separator.is_none();
-        if !was_named_before {
-            context.reached_silently(limit);
-        }
-    }
-
-    fn name_the_sections_never_read(&self, closed: &[Closed], context: &mut ModuleContext) {
-        if closed.contains(&Closed::WithItsDelimiterNeverSeen) {
-            self.reached(Limit::DamagedStructure, context);
-        }
-    }
-
     fn another_message(
         &mut self,
         message: PossibleMessage,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        if self.first_separator.is_none() {
-            self.first_separator = Some(message.starts);
-            self.read_as = ReadAs::AMailbox {
-                some_text_goes_on: self.some_text_may_go_on(),
-            };
-        }
         self.end_what_is_open(message.starts, message.content_before_it_ends, context)?;
+        self.content_around_ended(message.content_before_it_ends, context)?;
         let closed = self.sections.another_message();
-        self.name_the_sections_never_read(&closed, context);
+        self.name_the_sections_never_read(&closed);
         self.at = At::Headers(self.headers(HeadersOf::TheFile, 0, message.starts));
         Ok(())
     }
@@ -676,12 +694,15 @@ impl<'o> GenerousReader<'o> {
             }
             At::Headers(headers) => self.within_headers(headers, line, context),
             At::Content(mut part) => {
-                part.note(line, self.read_as);
+                if let Some(headers) = self.headers_in_the_text_of(&part, line, context)? {
+                    return self.within_headers(headers, line, context);
+                }
+                part.irregular.note(line);
                 if part.holds == Holds::AReport && !blank {
                     let goes_on =
                         is_a_header(&line.text) || matches!(line.text.first(), Some(b' ' | b'\t'));
                     if part.after_an_encoding_it_states && !goes_on {
-                        self.reached(Limit::DamagedStructure, context);
+                        self.may_be_read_in_another_way();
                     }
                     part.after_an_encoding_it_states = states_an_encoding(&line.text)
                         || (part.after_an_encoding_it_states && goes_on);
@@ -700,7 +721,7 @@ impl<'o> GenerousReader<'o> {
             }
             At::ScannedAsAnObject { up_to } => {
                 if !blank && (line.ends > up_to || line.is_not_kept_as_written()) {
-                    self.reached(Limit::DamagedStructure, context);
+                    self.may_be_read_in_another_way();
                 }
                 self.at = At::ScannedAsAnObject { up_to };
                 Ok(())
@@ -720,7 +741,8 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let blank = line.text.trim_ascii().is_empty();
-        if after != After::Text && is_a_content_header(&line.text) {
+        if after != After::Text && is_a_content_header(&line.text) && self.is_mail == IsMail::Shown
+        {
             if after == After::AnUndeclaredDelimiter
                 && let Some(delimiter) = self.undeclared.take()
             {
@@ -739,12 +761,12 @@ impl<'o> GenerousReader<'o> {
         }
         if !blank {
             if after == After::AnUncertainDelimiter {
-                self.reached(Limit::DamagedStructure, context);
+                self.may_be_read_in_another_way();
             }
             self.sections.text_before_a_delimiter();
         }
         if let Some(text) = &mut encoded {
-            text.note(line, self.read_as);
+            text.irregular.note(line);
             if !blank {
                 text.first_text.get_or_insert(line.start);
             }
@@ -776,7 +798,9 @@ impl<'o> GenerousReader<'o> {
             self.headers_ended(headers, first.start, context)?;
             self.a_line(&first, context)?;
             self.a_line(line, context)?;
-            if !text.trim_ascii().is_empty() {
+            if text.trim_ascii().is_empty() {
+                self.what_a_header_broken_off_holds_starts();
+            } else {
                 self.headers_broken_off = BrokenOff::BeforeTheNextBlankLine;
             }
             return Ok(());
@@ -793,6 +817,9 @@ impl<'o> GenerousReader<'o> {
                 )
                 && self.line_typed_as_mail(text, context)?
             {
+                self.handed_on
+                    .left_out
+                    .is_read_in_the_object_handed_on(headers.from, up_to);
                 self.at = At::ScannedAsAnObject { up_to };
                 return Ok(());
             }
@@ -816,9 +843,10 @@ impl<'o> GenerousReader<'o> {
             return Ok(());
         }
         if line.leaves_bytes_out() {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
-        let continues = matches!(text.first(), Some(b' ' | b'\t'));
+        let continues = matches!(text.first(), Some(b' ' | b'\t'))
+            || headers.read.is_left_open() && is_a_parameter(text);
         let ended_at = headers.ended_by_blanks_at.take();
         let may_be_a_delimiter =
             continues && headers.read.any_line() && text.trim_ascii_start().starts_with(b"--");
@@ -830,7 +858,7 @@ impl<'o> GenerousReader<'o> {
             && !(may_be_a_delimiter && starts_a_part_of(line, headers.read.boundaries()));
         charge_work_on(&self.object, headers.read.boundaries().take_work_in_bytes())?;
         if !goes_on && has_blanks_before_its_colon(text) && headers.read.states_an_encoding() {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
         if goes_on {
             headers.read.goes_on(text);
@@ -839,14 +867,14 @@ impl<'o> GenerousReader<'o> {
         } else {
             if ended_at.is_none() && headers.read.states_nothing_yet() && !starts_a_block(text) {
                 if self.first_line == FirstLine::ASeparator && headers.of == HeadersOf::TheFile {
-                    self.reached(Limit::DamagedStructure, context);
+                    self.may_be_read_in_another_way();
                 }
                 headers.line_that_is_no_header = Some(line.clone());
                 self.at = At::Headers(headers);
                 return Ok(());
             }
             if ended_at.is_none() && headers.read.states_an_encoding() {
-                self.reached(Limit::DamagedStructure, context);
+                self.may_be_read_in_another_way();
             }
             self.headers_ended(headers, ended_at.unwrap_or(line.start), context)?;
             self.a_line(line, context)?;
@@ -877,50 +905,77 @@ impl<'o> GenerousReader<'o> {
             && of == HeadersOf::TheFile
             && !read.any_header_of_mail()
         {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
         let stated = read.finished();
-        for fact in &stated.facts {
-            self.facts.note(*fact);
+        if self.manner == Manner::EveryMailMessage {
+            for fact in &stated.facts {
+                self.facts.note(*fact);
+            }
         }
         for limit in &stated.limits {
-            self.reached(*limit, context);
+            if *limit == Limit::DamagedStructure {
+                self.may_be_read_in_another_way();
+            } else {
+                context.reached_silently(*limit);
+            }
         }
+        self.written.a_body_starts_at(from);
+        let stands = match of {
+            HeadersOf::AnAttachedMessage
+                if self.around.is_none() && self.sections.how_many_are_open() > 0 =>
+            {
+                Stands::BehindADelimiter
+            }
+            HeadersOf::TheFile | HeadersOf::AnAttachedMessage => Stands::InTheTextOfTheObject,
+            HeadersOf::APart | HeadersOf::APartThatIsAMessage => Stands::BehindADelimiter,
+        };
         let is_a_message = stated.says_it_is(StatedType::Message)
             || (of == HeadersOf::APartThatIsAMessage && stated.says_no_type());
         let states_a_section = stated.says_it_is(StatedType::Multipart)
             || stated.says_it_is(StatedType::MultipartOfMessages);
-        self.at = if stated.boundaries.is_empty() {
-            if is_a_message {
-                if states_a_section {
-                    self.reached(Limit::DamagedStructure, context);
+        let opens_a_section = !stated.boundaries.is_empty()
+            && match self.manner {
+                Manner::EveryMailMessage => true,
+                Manner::OnlyWhatIsFound => {
+                    states_a_section && !stated.boundaries.none_can_delimit_parts()
                 }
-                self.attached_message(stated.readings_within(within), level, from, context)
-            } else {
-                let holds = if states_a_section {
-                    Holds::ASectionWithoutABoundary
-                } else if stated.says_it_is(StatedType::Report) {
-                    Holds::AReport
-                } else if of == HeadersOf::TheFile && stated.says_nothing() {
-                    Holds::TextOfTheFileItself
-                } else {
-                    Holds::AFile
-                };
-                At::Content(Content::starting(
-                    from,
-                    stated.readings_within(within),
-                    holds,
-                ))
-            }
-        } else {
+            };
+        self.at = if opens_a_section {
             self.section(stated, within, level, from, is_a_message, context)
+        } else if is_a_message {
+            if states_a_section {
+                self.may_be_read_in_another_way();
+            }
+            self.attached_message(stated.readings_within(within), level, from, context)
+        } else {
+            let holds = if states_a_section {
+                Holds::ASectionWithoutABoundary
+            } else if stated.says_it_is(StatedType::Report) {
+                Holds::AReport
+            } else if of == HeadersOf::TheFile && stated.says_nothing() {
+                Holds::TextOfTheFileItself
+            } else {
+                Holds::AFile
+            };
+            At::Content(Content {
+                stands,
+                ..Content::starting(from, stated.readings_within(within), holds)
+                    .stated_with(stated.facts)
+            })
         };
         Ok(())
     }
 
     fn headers(&self, of: HeadersOf, level: u32, from: u64) -> Box<Headers> {
         Box::new(Headers {
-            read: HeadersRead::within(&self.memory),
+            read: HeadersRead::within(
+                &self.memory,
+                match self.is_mail {
+                    IsMail::Shown => EncodingNames::WhereverTheyStand,
+                    IsMail::NotShownYet => EncodingNames::OnlyAsMailReadersKnowThem,
+                },
+            ),
             of,
             level,
             from,
@@ -935,6 +990,96 @@ impl<'o> GenerousReader<'o> {
         })
     }
 
+    fn headers_in_the_text_of(
+        &mut self,
+        open: &Content,
+        line: &RawLine,
+        context: &mut ModuleContext,
+    ) -> Result<Option<Box<Headers>>, InputError> {
+        let is_a_part = open.stands == Stands::BehindADelimiter;
+        if self.manner == Manner::EveryMailMessage || is_a_part && self.around.is_some() {
+            return Ok(None);
+        }
+        let is_the_message_as_written =
+            open.holds == Holds::AMessage && open.first_text.is_none() && is_a_header(&line.text);
+        if !is_the_message_as_written && !states_a_type_or_an_encoding(&line.text) {
+            return Ok(None);
+        }
+        if (open.encodings.is_encoded() || is_a_part) && self.around.is_none() {
+            let mut around = open.clone();
+            around.first_text.get_or_insert(line.start);
+            self.around = Some(ContentAround {
+                content: around,
+                sections_open: self.sections.how_many_are_open(),
+            });
+        } else {
+            self.content_ended(open, line.start.min(self.previous_ends), context)?;
+        }
+        let level = self.sections.innermost().map_or(0, |section| section.level);
+        Ok(Some(self.headers(
+            HeadersOf::AnAttachedMessage,
+            level,
+            line.start,
+        )))
+    }
+
+    fn content_around_ended(
+        &mut self,
+        to: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        match self.around.take() {
+            Some(around) => self.content_ended(&around.content, to, context),
+            None => Ok(()),
+        }
+    }
+
+    const fn is_decoded_around(&self) -> bool {
+        match &self.around {
+            Some(around) => around.content.encodings.quoted_printable,
+            None => false,
+        }
+    }
+
+    fn judge(&mut self, line: &RawLine, goes_on: bool) -> Result<(), InputError> {
+        if self.manner == Manner::EveryMailMessage {
+            return Ok(());
+        }
+        let open = match &self.at {
+            At::Content(content)
+            | At::OutsideEveryPart {
+                encoded: Some(content),
+                ..
+            } => Some(content),
+            At::OutsideEveryPart { encoded: None, .. }
+            | At::Start
+            | At::Preface
+            | At::Headers(_)
+            | At::ScannedAsAnObject { .. }
+            | At::LeftUntilTheNextDelimiter
+            | At::TheEnd => None,
+        };
+        let mut sought = Encodings::default();
+        for content in open
+            .into_iter()
+            .chain(self.around.as_ref().map(|around| &around.content))
+        {
+            sought.base64 |= content.encodings.base64;
+            sought.quoted_printable |= content.encodings.quoted_printable;
+        }
+        self.written.read(line, goes_on, sought, &self.object)
+    }
+
+    const fn may_be_read_in_another_way(&mut self) {
+        self.may_be_read_otherwise = true;
+    }
+
+    fn name_the_sections_never_read(&mut self, closed: &[Closed]) {
+        if closed.contains(&Closed::WithItsDelimiterNeverSeen) {
+            self.may_be_read_in_another_way();
+        }
+    }
+
     fn attached_message(
         &self,
         encodings: Encodings,
@@ -945,9 +1090,12 @@ impl<'o> GenerousReader<'o> {
         if encodings.is_encoded() {
             return At::Content(Content::starting(from, encodings, Holds::AMessage));
         }
-        let level = level.saturating_add(1);
+        let level = match self.manner {
+            Manner::EveryMailMessage => level.saturating_add(1),
+            Manner::OnlyWhatIsFound => level,
+        };
         if level > self.deepest_level {
-            self.reached(Limit::DeepestLevel, context);
+            context.reached_silently(Limit::DeepestLevel);
             return At::LeftUntilTheNextDelimiter;
         }
         At::Headers(self.headers(HeadersOf::AnAttachedMessage, level, from))
@@ -963,7 +1111,7 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> At {
         if level > self.deepest_level {
-            self.reached(Limit::DeepestLevel, context);
+            context.reached_silently(Limit::DeepestLevel);
             return At::LeftUntilTheNextDelimiter;
         }
         let readings = stated.readings();
@@ -976,7 +1124,7 @@ impl<'o> GenerousReader<'o> {
             SectionStated::OnlyABoundary
         };
         if !only_a_section && readings.is_encoded() {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
         let encodings = stated.readings_within(within);
         self.sections
@@ -1004,11 +1152,28 @@ impl<'o> GenerousReader<'o> {
             && matches!(&self.at, At::Content(part)
                 if part.encodings.base64 || part.encodings.quoted_printable);
         if ends_text_of_a_later_message {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
-        self.end_what_is_open(starts, starts.min(self.previous_ends), context)?;
+        let content_ends = starts.min(self.previous_ends);
+        let every_reader_ends_it_here = delimiter.certain
+            && !ends_text_of_a_later_message
+            && self.sections.read_by(delimiter) != ReadBy::SomeReaders;
+        if every_reader_ends_it_here && let At::Content(part) = &self.at {
+            context.a_part_ends_at_its_delimiter(part.from, content_ends);
+        }
+        self.end_what_is_open(starts, content_ends, context)?;
+        if self
+            .around
+            .as_ref()
+            .is_some_and(|around| delimiter.is_of_one_of_the_first(around.sections_open))
+        {
+            self.content_around_ended(content_ends, context)?;
+        }
         let closed = self.sections.reached(delimiter);
-        self.name_the_sections_never_read(&closed, context);
+        self.name_the_sections_never_read(&closed);
+        if every_reader_ends_it_here && delimiter.kind == DelimiterKind::StartsAPart {
+            self.is_mail = IsMail::Shown;
+        }
         self.at = match delimiter.kind {
             DelimiterKind::Closes => At::OutsideEveryPart {
                 after: After::AClosingDelimiter,
@@ -1045,7 +1210,10 @@ impl<'o> GenerousReader<'o> {
         self.blocks.end(at);
         self.blocks_ended(context)?;
         match std::mem::replace(&mut self.at, OUTSIDE_EVERY_PART) {
-            At::Headers(headers) => {
+            At::Headers(mut headers) => {
+                if self.manner == Manner::OnlyWhatIsFound {
+                    headers.read.pass_over_the_limits_reached();
+                }
                 self.headers_ended(headers, at, context)?;
             }
             At::Content(part)
@@ -1072,28 +1240,23 @@ impl<'o> GenerousReader<'o> {
         let Some(first_text) = part.first_text.filter(|first| *first < to) else {
             return Ok(());
         };
-        if self.read_as == ReadAs::OneMessage {
-            if self.first_separator.is_none_or(|separator| to <= separator) {
-                return Ok(());
-            }
-            if let Some(separator) = part.past_a_separator {
-                return self.text_past_a_separator(part, separator, to, context);
-            }
+        if self.manner == Manner::OnlyWhatIsFound {
+            return self.hand_on_what_is_found_in(part, to, context);
         }
         if part.holds == Holds::ASectionWithoutABoundary {
-            self.reached(Limit::DamagedStructure, context);
+            self.may_be_read_in_another_way();
         }
         for (stated, reading, decoded) in [
-            (
-                part.encodings.as_written,
-                Reading::AsWritten,
-                Decoded::AsWritten,
-            ),
             (part.encodings.base64, Reading::Base64, Decoded::Base64),
             (
                 part.encodings.quoted_printable,
                 Reading::QuotedPrintable,
                 Decoded::QuotedPrintable,
+            ),
+            (
+                part.encodings.as_written,
+                Reading::AsWritten,
+                Decoded::AsWritten,
             ),
         ] {
             if !stated {
@@ -1104,8 +1267,16 @@ impl<'o> GenerousReader<'o> {
                 to,
                 decoded,
                 is_a_message: part.holds == Holds::AMessage,
-                mail_in_it: MailInIt::IsOpened,
+                because: self.why_read(part, reading),
             };
+            let lies_in_the_text_of_the_object =
+                part.holds == Holds::TextOfTheFileItself && decoded == Decoded::AsWritten;
+            let last_start = if lies_in_the_text_of_the_object {
+                to
+            } else {
+                first_text
+            };
+            self.note_what_was_left_out_is_read_in(&found, last_start);
             let scanned = match part.holds {
                 Holds::TextOfTheFileItself => {
                     AlreadyScanned::as_the_text_of_the_object(&self.object, &found)
@@ -1133,62 +1304,87 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
-    fn text_past_a_separator(
+    fn hand_on_what_is_found_in(
         &mut self,
         part: &Content,
-        separator: u64,
         to: u64,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        let is_a_message = part.holds == Holds::AMessage;
-        let base64_ends = part.base64.ended_at.unwrap_or(to).min(to);
-        if part.encodings.base64 && separator < base64_ends {
-            self.account_for(
-                ContentLeft {
-                    from: part.from,
-                    to: base64_ends,
-                    decoded: Decoded::Base64WithPaddingPassedOver,
-                    is_a_message,
-                    mail_in_it: MailInIt::IsOpened,
-                },
-                None,
-                context,
-            )?;
-        }
-        if !part.encodings.quoted_printable || separator >= to {
-            return Ok(());
-        }
-        let whole = ContentLeft {
+        let read_as = |decoded| ContentLeft {
             from: part.from,
             to,
-            decoded: Decoded::QuotedPrintable,
-            is_a_message,
-            mail_in_it: MailInIt::IsOpened,
+            decoded,
+            is_a_message: false,
+            because: ReadBecause::ItMayBeReadSoToo,
         };
-        if is_a_message {
-            return self.account_for(whole, None, context);
+        let mut is_encoded = false;
+        for (stated, decoded) in [
+            (part.encodings.base64, Decoded::Base64),
+            (part.encodings.quoted_printable, Decoded::QuotedPrintable),
+        ] {
+            let found = read_as(decoded);
+            if !stated || !self.written.is_written_in(&self.object, &found)? {
+                continue;
+            }
+            is_encoded = true;
+            self.is_mail = IsMail::Shown;
+            self.account_for(found, None, context)?;
+            if part.irregular.goes_on_after_padding() {
+                self.account_for_what_goes_on_after_padding(found, context)?;
+            }
         }
-        let announces_a_block = announces_an_encoded_block(
-            &self.object,
-            &whole,
-            BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive,
-        )?;
-        let is_typed_as_mail = self.typed_as_mail(&whole, context)?;
-        if announces_a_block && !is_typed_as_mail {
+        let is_a_part = part.stands == Stands::BehindADelimiter;
+        if is_encoded || is_a_part {
+            for fact in &part.facts {
+                self.facts.note(*fact);
+            }
+        }
+        if is_encoded {
+            return Ok(());
+        }
+        let as_written = read_as(Decoded::AsWritten);
+        if is_a_part {
+            self.account_for(as_written, None, context)?;
+        }
+        let its_blocks_were_passed_over =
+            part.encodings.quoted_printable && !part.encodings.as_written;
+        if its_blocks_were_passed_over && announces_an_encoded_block(&self.object, &as_written)? {
             self.left.push_back(self.accounts.found(ContentLeft {
                 is_a_message: true,
-                ..whole
+                because: ReadBecause::ItsBlocksAreSought,
+                ..as_written
             }));
         }
-        self.left.push_back(self.accounts.found(ContentLeft {
-            mail_in_it: if is_typed_as_mail || announces_a_block {
-                MailInIt::IsOpened
-            } else {
-                MailInIt::WasOpenedAsItIsWritten
-            },
-            ..whole
-        }));
         Ok(())
+    }
+
+    fn note_what_was_left_out_is_read_in(&mut self, found: &ContentLeft, last_start: u64) {
+        let left_out = &mut self.handed_on.left_out;
+        if found.is_a_message && found.decoded == Decoded::AsWritten {
+            left_out.is_read_in_the_object_handed_on(found.from, found.to);
+        }
+        let nothing_lies_before_the_line_that_ends_it =
+            found.to.saturating_add(BYTES_OF_CR_LF) >= self.previous_ends;
+        let up_to = if nothing_lies_before_the_line_that_ends_it {
+            self.read_up_to.max(found.to)
+        } else {
+            found.to
+        };
+        left_out.is_read_from_between(found.from, last_start, up_to, reading_of(found.decoded));
+    }
+
+    fn why_read(&self, part: &Content, reading: Reading) -> ReadBecause {
+        let is_stated = self.opened_for == OpenedFor::WhatItStates
+            && part.only_one_decoding_is_stated
+            && part.holds == Holds::AMessage
+            && reading != Reading::AsWritten;
+        let has_a_fault =
+            reading != Reading::QuotedPrintable || part.irregular.holds_a_malformed_escape();
+        if is_stated && !has_a_fault {
+            ReadBecause::TheHeadersStateOnlyThis
+        } else {
+            ReadBecause::ItMayBeReadSoToo
+        }
     }
 
     fn look_for_blocks(
@@ -1215,8 +1411,11 @@ impl<'o> GenerousReader<'o> {
             .next(line, line.after(), encodings, is_a_binhex_notice);
         let read_in_more_than_one_way =
             self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
-        if read_in_more_than_one_way && self.blocks.any_block_is_open() {
-            self.reached(Limit::DamagedStructure, context);
+        if read_in_more_than_one_way
+            && self.manner == Manner::EveryMailMessage
+            && let Some(announced_at) = self.blocks.last_announced_of_those_open()
+        {
+            context.damaged_in_the_lines_at(announced_at);
         }
         self.blocks_ended(context)
     }
@@ -1231,14 +1430,19 @@ impl<'o> GenerousReader<'o> {
     fn account_for_what_goes_on_after_padding(
         &mut self,
         found: ContentLeft,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         if found.decoded == Decoded::Base64 {
             for decoded in [
                 Decoded::Base64StartedAgainAfterPadding,
                 Decoded::Base64WithPaddingPassedOver,
             ] {
-                self.account_for(ContentLeft { decoded, ..found }, None, context)?;
+                let another = ContentLeft {
+                    decoded,
+                    because: ReadBecause::ItMayBeReadSoToo,
+                    ..found
+                };
+                self.account_for(another, None, context)?;
             }
         }
         Ok(())
@@ -1248,28 +1452,30 @@ impl<'o> GenerousReader<'o> {
         &mut self,
         found: ContentLeft,
         scanned: Option<AlreadyScanned>,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        let left = self.accounts.found(found);
         let is_an_object_of_its_own = scanned.is_none();
+        let its_blocks_are_read_apart = found.decoded != Decoded::AsWritten
+            && !found.is_a_message
+            && announces_an_encoded_block(&self.object, &found)?
+            && !(is_an_object_of_its_own && self.is_opened_as_mail(&found, context)?);
+        let as_a_message = its_blocks_are_read_apart.then_some(ContentLeft {
+            is_a_message: true,
+            because: ReadBecause::ItsBlocksAreSought,
+            ..found
+        });
+        let left = self.accounts.found(found);
         match scanned {
-            Some(scanned) => left.already_scanned(scanned),
+            Some(scanned) => {
+                left.already_scanned(scanned);
+                if found.because != ReadBecause::ItMayBeReadSoToo {
+                    context.lines_were_scanned_in_a_part(found.lines_read());
+                }
+            }
             None => self.left.push_back(left),
         }
-        let its_lines_are_searched_here = found.decoded == Decoded::AsWritten;
-        if its_lines_are_searched_here
-            || found.is_a_message
-            || !announces_an_encoded_block(&self.object, &found, BlocksSearchedFor::Any)?
-        {
-            return Ok(());
-        }
-        let opened_as_the_mail_it_is_typed_as =
-            is_an_object_of_its_own && self.typed_as_mail(&found, context)?;
-        if !opened_as_the_mail_it_is_typed_as {
-            self.left.push_back(self.accounts.found(ContentLeft {
-                is_a_message: true,
-                ..found
-            }));
+        if let Some(as_a_message) = as_a_message {
+            self.left.push_back(self.accounts.found(as_a_message));
         }
         Ok(())
     }
@@ -1285,25 +1491,41 @@ impl<'o> GenerousReader<'o> {
             BlockEnded::QuotedTextNotDecoded => self
                 .facts
                 .note(Fact::Unsupported(Unsupported::UuencodedText)),
-            BlockEnded::Damaged => self.reached(Limit::DamagedStructure, context),
-            BlockEnded::Block { block, damaged } => {
-                if damaged {
-                    self.reached(Limit::DamagedStructure, context);
+            BlockEnded::Damaged { announced_at } => {
+                if self.manner == Manner::EveryMailMessage {
+                    context.damaged_in_the_lines_at(announced_at);
                 }
-                return self.block(block, context);
+            }
+            BlockEnded::Block { block, damaged } => {
+                if self.manner == Manner::OnlyWhatIsFound && block.to <= block.from {
+                    return Ok(());
+                }
+                if damaged && !self.is_decoded_around() {
+                    context.damaged_in_the_lines_at(block.announced_at);
+                }
+                return self.block(block, !damaged, context);
             }
         }
         Ok(())
     }
 
-    fn block(&mut self, block: EncodedBlock, context: &ModuleContext) -> Result<(), InputError> {
+    fn block(
+        &mut self,
+        block: EncodedBlock,
+        whole: bool,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
         let found = ContentLeft {
             from: block.from,
             to: block.to,
             decoded: block.decoded,
             is_a_message: false,
-            mail_in_it: MailInIt::IsOpened,
+            because: ReadBecause::ABlockIsAnnounced {
+                at: block.announced_at,
+                whole,
+            },
         };
+        self.note_what_was_left_out_is_read_in(&found, block.from);
         let taken_out = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from);
         let left_in_the_object_around_it =
             taken_out.is_none() && matches!(self.at, At::ScannedAsAnObject { .. });
@@ -1343,6 +1565,10 @@ impl Content {
             .then(|| Self::starting(from, decoded, Holds::AFile))
     }
 
+    fn stated_with(self, facts: Vec<Fact>) -> Self {
+        Self { facts, ..self }
+    }
+
     fn starting(from: u64, encodings: Encodings, holds: Holds) -> Self {
         Self {
             from,
@@ -1351,16 +1577,11 @@ impl Content {
             irregular: Irregular::default(),
             holds,
             after_an_encoding_it_states: false,
-            past_a_separator: None,
-            base64: Base64UpToItsPadding::default(),
+            stands: Stands::InTheTextOfTheObject,
+            facts: Vec::new(),
+            only_one_decoding_is_stated: encodings.base64 != encodings.quoted_printable
+                && !encodings.as_written,
         }
-    }
-
-    fn note(&mut self, line: &RawLine, read_as: ReadAs) {
-        if read_as == ReadAs::OneMessage && self.encodings.base64 {
-            self.base64.goes_on(line);
-        }
-        self.irregular.note(line);
     }
 }
 

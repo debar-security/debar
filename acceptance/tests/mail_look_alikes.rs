@@ -14,6 +14,7 @@ const DEEPEST: usize = 3;
 const PAST_THE_DEEPEST_LEVEL_OPENED: usize = 60;
 const MORE_THAN_THE_DEEPEST_LEVEL_IN_A_ROW: usize = 70;
 const LINES_OF_A_HEADER_TOO_LONG: usize = 30_000;
+const MORE_FIELDS_THAN_ARE_READ: usize = 2_000;
 const FIELDS_IN_A_LONG_TEXT: usize = 20_000;
 const ATTACHING: &str = "X-Id: 1\nContent-Type: message/rfc822\n\n";
 
@@ -333,7 +334,7 @@ fn past_the_deepest_level_opened(texts: Vec<(String, String)>) -> BTreeMap<Strin
         .collect()
 }
 
-fn texts_whose_encoded_content_a_limit_hides() -> [(String, String); 2] {
+fn texts_holding_what_is_encoded_past_a_limit_of_the_supported_format() -> [(String, String); 2] {
     let words = "X-Id: 1\nFROM: a\nTO: b\n\nwords\n";
     let harmless =
         "Content-Transfer-Encoding: base64\n\nd29yZHMgb2YgYSB0ZXh0IHRoYXQgZ29lcyBvbgo=\n\n"
@@ -351,6 +352,15 @@ fn texts_whose_encoded_content_a_limit_hides() -> [(String, String); 2] {
             ),
         ),
     ]
+}
+
+fn texts_whose_encoded_content_a_limit_hides() -> BTreeMap<String, String> {
+    let fields = "Content-Type: a/b\n".repeat(MORE_FIELDS_THAN_ARE_READ);
+    let body = format!("Content-Transfer-Encoding: base64\n\n{IN_BASE64}\n");
+    BTreeMap::from([(
+        "behind-more-fields-than-are-read".to_owned(),
+        format!("X-Id: 1\n{fields}{body}"),
+    )])
 }
 
 fn is_parts_inside_a_text(name: &str) -> bool {
@@ -410,16 +420,17 @@ fn something_is_opened_in_a_text_only_where_it_is_found_at_every_depth() {
     let mut holding = at_every_depth(texts_holding_what_is_encoded());
     holding.extend(at_every_depth(texts_holding_what_is_carelessly_encoded()));
     holding.retain(|name, _| !is_parts_inside_a_text(name));
-    let mut holding_too_deep = past_the_deepest_level_opened(texts_holding_what_is_encoded());
-    holding_too_deep
+    let mut past_the_deepest = past_the_deepest_level_opened(texts_holding_what_is_encoded());
+    past_the_deepest
         .retain(|name, _| !name.starts_with("uuencoded") && !is_parts_inside_a_text(name));
-    holding_too_deep.extend(texts_whose_encoded_content_a_limit_hides());
+    holding.extend(past_the_deepest);
+    holding.extend(texts_holding_what_is_encoded_past_a_limit_of_the_supported_format());
     assert!(holding_nothing.len() > 2_000 && holding.len() > 120);
 
     for (texts, expected) in [
         (holding_nothing, "clean"),
         (holding, "detected"),
-        (holding_too_deep, "incomplete"),
+        (texts_whose_encoded_content_a_limit_hides(), "incomplete"),
     ] {
         let folder = directory.join(expected);
         std::fs::create_dir(&folder).unwrap();

@@ -5,6 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
 use crate::held_bytes::{BoundedMemory, ChargedRoom};
+use crate::lines_read::{Decoded, LinesRead, ReadBecause};
 use crate::mail::headers::TransferEncoding;
 use crate::mail::line_decoding::{
     Base64Carry, Decoding, as_written, base64, base64_flush, is_yenc_end, quoted_printable, yenc,
@@ -18,6 +19,7 @@ use crate::module::ModuleError;
 use crate::object::Object;
 
 pub const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
+const BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS: u8 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YencStart {
@@ -132,6 +134,39 @@ pub enum Output {
     Uudecoded {
         from: u64,
     },
+}
+
+impl Output {
+    pub fn lines_read(&self) -> Option<LinesRead> {
+        let (from, to, decoded, put_before) = match self {
+            Self::Lines { lines, decoding } => (
+                lines.from.position,
+                lines.to,
+                match decoding {
+                    Decoding::AsWritten => Decoded::AsWritten,
+                    Decoding::QuotedPrintable => Decoded::QuotedPrintable,
+                    Decoding::Base64 => Decoded::Base64,
+                    Decoding::YEnc => Decoded::YEnc,
+                },
+                0,
+            ),
+            Self::Bounce { lines } => (
+                lines.from.position,
+                lines.to,
+                Decoded::AsWritten,
+                BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS,
+            ),
+            Self::Uudecoded { from } => (*from, *from, Decoded::Uuencoded, 0),
+            Self::TypedBounce { .. } | Self::TextPart { .. } => return None,
+        };
+        Some(LinesRead {
+            from,
+            to,
+            decoded,
+            put_before,
+            because: ReadBecause::ItMayBeReadSoToo,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -426,6 +461,18 @@ mod tests {
     const UUENCODED_45_BYTES: &[u8] =
         b"M86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A86%A\n";
     const LINES: usize = 100;
+
+    #[test]
+    fn the_places_in_a_bounce_are_counted_after_its_header() {
+        let bytes = BOUNCE_HEADER
+            .iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count();
+        assert_eq!(
+            usize::from(BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS),
+            bytes
+        );
+    }
 
     #[test]
     fn a_part_past_the_room_is_measured_whole_and_written_only_up_to_it() {
