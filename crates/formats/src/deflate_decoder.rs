@@ -5,6 +5,7 @@ use std::sync::LazyLock;
 
 use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 
+pub use crate::deflate_decoder::history::WindowLeft;
 use crate::deflate_decoder::history::{
     BeforeTheStart, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
 };
@@ -69,19 +70,26 @@ static FIXED_CODES: LazyLock<Option<Codes>> = LazyLock::new(|| {
 enum Inflation {
     AsZlib,
     Lenient,
+    InAnInstaller,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredLengths {
+    WithTheirComplements,
+    Alone,
 }
 
 impl Inflation {
     const fn lone_code(self) -> LoneCode {
         match self {
-            Self::AsZlib => LoneCode::MustBeOneBitLong,
+            Self::AsZlib | Self::InAnInstaller => LoneCode::MustBeOneBitLong,
             Self::Lenient => LoneCode::MayBeAnyLength,
         }
     }
 
     const fn bits_that_show_no_such_code(self) -> u32 {
         match self {
-            Self::AsZlib => LONGEST_CODE_BITS,
+            Self::AsZlib | Self::InAnInstaller => LONGEST_CODE_BITS,
             Self::Lenient => 1,
         }
     }
@@ -157,6 +165,15 @@ impl Bits<'_> {
         let byte = self.byte(self.at / 8)?;
         self.at = self.at.checked_add(8)?;
         Some(byte)
+    }
+
+    fn may_hold_next(&self, value: u16) -> bool {
+        let at = self.at / 8;
+        let [low, high] = value.to_le_bytes();
+        self.byte(at).is_none_or(|byte| byte == low)
+            && self
+                .byte(at.saturating_add(1))
+                .is_none_or(|byte| byte == high)
     }
 
     fn touched(&self) -> usize {
@@ -348,6 +365,9 @@ enum Wrapping {
 pub struct DeflateDecoder {
     wrapping: Wrapping,
     inflation: Inflation,
+    stored_lengths: StoredLengths,
+    first_complement_at: Option<u64>,
+    last_coded_block_ended_at: u64,
     held: Vec<u8>,
     bit_at: usize,
     state: State,
@@ -382,6 +402,9 @@ impl DeflateDecoder {
         Self {
             wrapping,
             inflation: Inflation::AsZlib,
+            stored_lengths: StoredLengths::WithTheirComplements,
+            first_complement_at: None,
+            last_coded_block_ended_at: 0,
             held: Vec::new(),
             bit_at: 0,
             state,
@@ -404,6 +427,44 @@ impl DeflateDecoder {
         };
         decoder.history.start();
         decoder
+    }
+
+    #[must_use]
+    pub fn in_an_installer(
+        stored_lengths: StoredLengths,
+        window: &WindowLeft,
+        work: WorkMeter,
+    ) -> Self {
+        Self {
+            inflation: Inflation::InAnInstaller,
+            stored_lengths,
+            ..Self::wrapped(
+                Wrapping::Raw,
+                State::BlockHeader,
+                History::following(window),
+                work,
+            )
+        }
+    }
+
+    #[must_use]
+    pub fn window_left(self) -> WindowLeft {
+        self.history.left()
+    }
+
+    #[must_use]
+    pub const fn first_complement_at(&self) -> Option<u64> {
+        self.first_complement_at
+    }
+
+    #[must_use]
+    pub const fn last_coded_block_ended_at(&self) -> u64 {
+        self.last_coded_block_ended_at
+    }
+
+    #[must_use]
+    pub const fn stands_in_a_stored_block(&self) -> bool {
+        matches!(self.state, State::StoredData { .. })
     }
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
@@ -475,7 +536,7 @@ impl DeflateDecoder {
         output: &[u8],
     ) -> DeflateStop {
         match self.inflation {
-            Inflation::AsZlib => self.look_ahead(input, used, output),
+            Inflation::AsZlib | Inflation::InAnInstaller => self.look_ahead(input, used, output),
             Inflation::Lenient => DeflateStop::OutputFull,
         }
     }
@@ -522,6 +583,7 @@ impl DeflateDecoder {
                 None
             }
             Unit::EndOfBlock => {
+                self.last_coded_block_ended_at = self.history.produced;
                 self.state = self.after_the_block();
                 None
             }
@@ -610,6 +672,9 @@ impl DeflateDecoder {
         }
         self.history.produced =
             produced_before.saturating_add(as_count(room_at_the_start.wrapping_sub(room)));
+        if !matches!(self.state, State::Fixed | State::Dynamic(_)) {
+            self.last_coded_block_ended_at = self.history.produced;
+        }
         self.history.hand_out(output);
         self.units_taken_from(&reader, input, used);
         self.symbols_refused(symbols)
@@ -715,11 +780,16 @@ impl DeflateDecoder {
             input: unread,
             at: self.bit_at,
         };
+        let mut complement_follows = false;
         let unit = match &self.state {
             State::ZlibHeader => Self::zlib_header(&mut bits),
-            State::BlockHeader => {
-                Self::block_header(&mut bits, &mut self.last_block, self.inflation)
-            }
+            State::BlockHeader => Self::block_header(
+                &mut bits,
+                &mut self.last_block,
+                self.inflation,
+                self.stored_lengths,
+                &mut complement_follows,
+            ),
             State::Fixed => match FIXED_CODES.as_ref() {
                 Some(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
                 None => Some(Unit::Corrupt),
@@ -740,6 +810,10 @@ impl DeflateDecoder {
             self.hold_all(unread, used);
             return None;
         };
+        if complement_follows {
+            self.first_complement_at
+                .get_or_insert(self.history.produced);
+        }
         let from_input = touched.saturating_sub(self.held.len()).min(unread.len());
         self.held
             .extend_from_slice(unread.get(..from_input).unwrap_or_default());
@@ -788,6 +862,8 @@ impl DeflateDecoder {
         bits: &mut Bits<'_>,
         last_block: &mut bool,
         inflation: Inflation,
+        stored_lengths: StoredLengths,
+        complement_follows: &mut bool,
     ) -> Option<Unit> {
         let last = bits.bits(1)? == 1;
         let kind = bits.bits(2)?;
@@ -796,12 +872,13 @@ impl DeflateDecoder {
                 bits.skip_to_a_byte_boundary();
                 let low = u16::from(bits.whole_byte()?);
                 let high = u16::from(bits.whole_byte()?);
-                let complement_low = u16::from(bits.whole_byte()?);
-                let complement_high = u16::from(bits.whole_byte()?);
                 let length = low | (high << 8);
-                let complement = complement_low | (complement_high << 8);
-                if length != !complement {
-                    return Some(Unit::Corrupt);
+                *complement_follows = bits.may_hold_next(!length);
+                if stored_lengths == StoredLengths::WithTheirComplements {
+                    let _complement = (bits.whole_byte()?, bits.whole_byte()?);
+                    if !*complement_follows {
+                        return Some(Unit::Corrupt);
+                    }
                 }
                 State::StoredData { left: length }
             }
@@ -1012,6 +1089,9 @@ fn stored_data_left(left: usize) -> State {
         left: u16::try_from(left).unwrap_or(u16::MAX),
     }
 }
+
+#[cfg(test)]
+mod streams_of_an_installer;
 
 #[cfg(test)]
 mod tests {
