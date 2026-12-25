@@ -7,7 +7,7 @@ use debar_image::{
 use debar_scan::Verdict;
 
 use crate::hfs_plus_volume::{
-    File, HfsPlusVolume, Packed, chunks_between_offsets, hfs_plus_volume,
+    File, HfsPlusVolume, Packed, Value, chunks_between_offsets, hfs_plus_volume,
 };
 use crate::iso_9660_image::{OrderOnTheDisc, a_disc_of};
 use crate::lzfse_stream::{BlockKind, lzfse_stream};
@@ -160,6 +160,14 @@ fn volume_of(files: usize, last: &[u8]) -> Vec<u8> {
         })
         .collect();
     let mut volume = HfsPlusVolume::of(files);
+    volume.boot_blocks = vec![VOLUME_MARK[0]; 1024];
+    hfs_plus_volume(&volume).bytes
+}
+
+fn volume_with_an_attribute(last: &[u8]) -> Vec<u8> {
+    let file =
+        File::holding("noted", last).with_an_attribute("note", Value::InTheRecord(PLAIN.to_vec()));
+    let mut volume = HfsPlusVolume::of(vec![file]);
     volume.boot_blocks = vec![VOLUME_MARK[0]; 1024];
     hfs_plus_volume(&volume).bytes
 }
@@ -322,7 +330,7 @@ struct Container {
     last_content: LastContent,
 }
 
-const CONTAINERS: [Container; 9] = [
+const CONTAINERS: [Container; 10] = [
     Container {
         name: "an XML document of a tag with contents in its attributes",
         little_reading: "64KiB",
@@ -345,6 +353,12 @@ const CONTAINERS: [Container; 9] = [
         name: "an HFS+ volume whose node does not fit",
         little_reading: "2KiB",
         holding: |last| volume_of(20, last),
+        last_content: LastContent::IsFoundInAnotherWay,
+    },
+    Container {
+        name: "an HFS+ volume whose node of attributes does not fit",
+        little_reading: "2KiB",
+        holding: volume_with_an_attribute,
         last_content: LastContent::IsFoundInAnotherWay,
     },
     Container {

@@ -433,3 +433,66 @@ fn a_document_whose_text_does_not_fit_the_memory_for_container_reading_names_it(
     assert_eq!(reading.held(), 0);
     Ok(())
 }
+
+#[test]
+fn an_object_there_is_no_room_to_keep_is_named() -> Result<(), ModuleError> {
+    for most in (0..16_384).step_by(8) {
+        let found = pulled_within(
+            &BoundedMemory::bounded_by(Some(most)),
+            prose_then_a_child(0),
+            &unbounded_room(),
+            DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            &mut |_, _, _| {},
+        )?;
+        assert!(
+            found.children == [12]
+                || found
+                    .reached
+                    .contains(&Reached::Silently(Limit::RegeneratedReadingMemory)),
+            "within {most}: {:?}",
+            found.reached
+        );
+    }
+    Ok(())
+}
+
+fn an_object_interrupted_by_others(times: usize, bytes_between: usize) -> String {
+    let mut compound = vec![0xd0, 0xcf];
+    compound.resize(times * bytes_between, 0x41);
+    let mut header = ole1_object(b"Word\0", &compound);
+    header.truncate(header.len() - compound.len());
+    let other = hex(&ole1_object(b"Word\0", &[0xd0, 0xcf, 1, 2, 3]));
+    let mut data = hex(&header);
+    for between in compound.chunks(bytes_between) {
+        write!(data, "{}{{\\objdata {other}}}", hex(between)).unwrap();
+    }
+    format!("{{\\rtf1{{\\object{{\\*\\objdata {data}}}}}}}")
+}
+
+#[test]
+fn each_piece_an_interrupted_object_is_kept_in_is_charged_beside_its_place_in_the_list()
+-> Result<(), ModuleError> {
+    const PIECES: usize = 1_000;
+    const HELD_BY_A_STORE_FOR_A_PIECE: u64 = 128;
+    let reading = BoundedMemory::default();
+    let mut held_while_the_object_is_out = None;
+
+    pulled_within(
+        &reading,
+        an_object_interrupted_by_others(PIECES, 4),
+        &unbounded_room(),
+        DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+        &mut |length, _, _| {
+            if length == as_length(PIECES * 4) {
+                held_while_the_object_is_out = Some(reading.held());
+            }
+        },
+    )?;
+
+    let held = held_while_the_object_is_out.unwrap();
+    assert!(
+        held >= as_length(PIECES) * HELD_BY_A_STORE_FOR_A_PIECE,
+        "{held}"
+    );
+    Ok(())
+}
