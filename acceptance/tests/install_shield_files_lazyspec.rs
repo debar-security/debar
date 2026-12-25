@@ -93,6 +93,19 @@ impl Scanner {
             .collect()
     }
 
+    fn compares_each_file_once(&self, contents: &[u8], files: &[&[u8]], case: &str) {
+        let objects = self.objects(contents, &[UNPROVED]);
+        assert_eq!(objects[0]["limits"], serde_json::json!([]), "{case}");
+        for file in files {
+            let digest = sha256(file);
+            let times = objects
+                .iter()
+                .filter(|object| object["sha256"] == digest.as_str())
+                .count();
+            assert_eq!(times, 1, "{case}: {objects:?}");
+        }
+    }
+
     fn native(&self, contents: &[u8], settings: &[&str]) -> Native {
         let mut all = vec!["--matching.every-match=true"];
         all.extend_from_slice(settings);
@@ -691,6 +704,11 @@ fn the_files_of_an_installshield_cabinet_are_scanned_in_native_mode_as_its_forma
                         );
                     }
                 }
+                scanner.compares_each_file_once(
+                    &alone,
+                    &[&first, &member],
+                    &format!("{REQUIREMENT}: {case}"),
+                );
                 let clean = [file("a.exe", &first), file("b.dll", &first[..9_000])];
                 let native = scanner.native(&CabinetSet::in_one_cabinet(edition, &clean), &[]);
                 assert_eq!(
