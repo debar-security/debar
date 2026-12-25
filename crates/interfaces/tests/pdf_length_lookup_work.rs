@@ -306,7 +306,8 @@ impl ObjectObserver for ObjectsBelowTheDocument {
 }
 
 #[test]
-fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says() -> Outcome {
+fn a_length_pointing_at_a_document_object_ends_one_reading_of_the_stream_where_that_object_says()
+-> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
     let declared = STREAM_BYTES.len().saturating_sub(CUT_BYTES);
@@ -329,7 +330,11 @@ fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says
     let expected = STREAM_BYTES
         .get(..declared)
         .ok_or("declared past the stream")?;
-    assert_eq!(extracted.0, vec![expected.to_vec()]);
+    assert_eq!(
+        extracted.0,
+        [expected, STREAM_BYTES],
+        "as the length says, then to the end found, since readers differ"
+    );
     Ok(())
 }
 
