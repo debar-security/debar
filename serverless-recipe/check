@@ -44,6 +44,7 @@ build() {
         --image "$context/debar.image" --account "$context/account"
     cp target/release/debar serverless-recipe/handler "$context/"
     settings_of_the_page linux > "$context/debar.toml"
+    chmod go-w "$context/debar.toml"
     docker build --quiet --tag "$image:linux" --file serverless-recipe/Dockerfile "$context"
     settings_of_the_page gvisor >> "$context/debar.toml"
     docker build --quiet --tag "$image:gvisor" --file serverless-recipe/Dockerfile "$context"

@@ -58,6 +58,20 @@ How each setting is named and set, and what `debar settings` shows.
 
 - The refusal names the file, and `debar settings` exits 4 printing no settings.
 
+## A Settings File Another User Could Change Is Refused
+
+- A file owned by neither the user Debar runs as nor the administrator is refused, naming the file, its owner and `chown`.
+- A file its group or others may write is refused, naming the file, all its permission bits and `chmod go-w`.
+- The administrator's own file, such as one a container platform mounts, is taken whoever Debar runs as.
+- The file opened is the one judged and read, whatever takes its name after.
+- A link is followed, and what it reaches is judged, not the link; the folder holding the file is not judged, as an image's on a local filesystem is not.
+- The refusal exits 4, from `debar scan` and `debar settings` alike, and nothing is scanned or listed.
+
+## A Settings File That Is Not A Regular File Is Refused At Once
+
+- A pipe nobody writes to, a directory or a device, a terminal included, is refused, naming it and saying to write the settings to a file, and `debar settings` exits 4 printing no settings.
+- A terminal named as the settings file does not become the one that controls Debar.
+
 ## debar settings Names What Is Wrong With An Option It Cannot Read
 
 - `--limits.objects 7` is refused suggesting `--limits.objects=7`.

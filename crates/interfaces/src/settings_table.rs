@@ -1233,7 +1233,7 @@ pub fn settings_table() -> [Setting; 86] {
             scope: Scope::Walk,
             setting: "exclude",
             kind: Kind::ExcludedPaths,
-            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. An empty one is refused: `none` leaves out nothing. A path named on the command line is walked whatever it matches. When it leaves the whole run no file to scan, `debar scan` says so and exits 2, not 0; when it leaves none under one of several paths, `debar scan` names that path.",
             bound: Bound::Ceiling {
                 bounds: "the paths a walk reaches",
                 sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",

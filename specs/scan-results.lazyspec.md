@@ -96,8 +96,8 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 - 1 when any file is detected, whatever the others are, a record with both a detection and an error that is not retryable included, and even when the results cannot all be written.
 - Otherwise 5 when the results cannot be written, such as to a pipe its reader has closed; the scan stops there.
-- Otherwise 3 when any file gets an error record, otherwise 2 when any is incomplete, otherwise 0.
-- A skipped record leaves the exit code as it is.
+- Otherwise 3 when any file gets an error record, otherwise 2 when any is incomplete or `walk.exclude` left the run no file to scan, otherwise 0.
+- A skipped record by itself leaves the exit code as it is.
 - 4, writing no result, for an option it cannot read, a setting refused, no path given, or an image it cannot use.
 
 ## A Name In A Result Cannot End It, Forge Another Or Reach A Terminal
@@ -129,7 +129,16 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - An entry inside a directory whose path the regular expression `walk.exclude` matches anywhere is neither opened nor entered, and gets a `skipped` record with the `reason` `excluded`.
 - A path named on the command line is walked whatever `walk.exclude` matches.
 - A `walk.exclude` that is not a regular expression is refused, and `debar scan` exits 4.
+- An empty `walk.exclude` is refused, naming it and `none`, and `debar scan` exits 4. No other expression is refused for what it matches: what it leaves out is judged by the walk.
 - `walk.exclude` is none by default, and excludes nothing.
+
+## A Walk That walk.exclude Leaves No File To Scan Never Ends As Nothing Found
+
+- When `walk.exclude` left an entry out and the whole run, over every path named, reached no file, `debar scan` exits 2, or 3 when a path got an error record, and says on standard error that no file was scanned, naming `walk.exclude`. It does so in every output format, and the `skipped` records stay as they are.
+- An empty directory is not a file, nor is an entry skipped for another reason, such as a link: a directory of links beside one excluded entry ends so too.
+- When `walk.exclude` left an entry out under one path named and the walk reached no file there, but reached one under another path, `debar scan` names that path and `walk.exclude` on standard error, and exits as the other files' results say: `debar scan /home /proc` with `^/proc(/|$)` is an ordinary scan of `/home`.
+- A file named on the command line is always scanned, so it counts as one reached.
+- A run in which `walk.exclude` left nothing out, such as that of an empty directory or one holding only links, ends as it does without `walk.exclude`.
 
 ## walk.entries Bounds How Many Entries A Walk Lists
 

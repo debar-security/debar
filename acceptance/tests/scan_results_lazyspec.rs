@@ -1146,12 +1146,210 @@ fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
         "{REQUIREMENT}"
     );
 
+    let (code, records) = scanned(
+        debar_scan(&compiled.image)?
+            .arg(format!(
+                "--walk.exclude=^/proc(/|$)|^{}(/|$)",
+                tree.join("kept-out").display()
+            ))
+            .arg(&tree),
+    )?;
+    assert_eq!(code, Some(1), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        record_for(&records, &tree.join("kept-out"))?["skipped"]["reason"],
+        "excluded",
+        "{REQUIREMENT}: {records:?}"
+    );
+
     let refused = output_within(
         debar_scan(&compiled.image)?
             .arg("--walk.exclude=(unclosed")
             .arg(&tree),
     )?;
     assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}");
+
+    for by_environment in [false, true] {
+        let mut command = debar_scan(&compiled.image)?;
+        if by_environment {
+            command.env("DEBAR_WALK__EXCLUDE", "");
+        } else {
+            command.arg("--walk.exclude=");
+        }
+        let refused = output_within(command.arg(&tree))?;
+        assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}: {refused:?}");
+        assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+        let error = String::from_utf8_lossy(&refused.stderr);
+        assert!(
+            error.contains("walk.exclude") && error.contains("write none"),
+            "{REQUIREMENT}: {error}"
+        );
+    }
+    Ok(())
+}
+
+const NO_FILE_LEFT: &str =
+    "A Walk That walk.exclude Leaves No File To Scan Never Ends As Nothing Found";
+
+fn walk_excluding(
+    image: &Path,
+    exclude: &str,
+    options: &[&str],
+    paths: &[&Path],
+) -> Checked<(Option<i32>, String, String)> {
+    let output = output_within(
+        debar_scan(image)?
+            .arg(format!("--walk.exclude={exclude}"))
+            .args(options)
+            .args(paths),
+    )?;
+    Ok((
+        output.status.code(),
+        String::from_utf8(output.stdout)?,
+        String::from_utf8(output.stderr)?,
+    ))
+}
+
+#[test]
+fn a_walk_that_walk_exclude_leaves_no_file_to_scan_never_ends_as_nothing_found() -> Checked<()> {
+    let (scratch, compiled) = images("scan-results-no-file-left", None)?;
+    let files = scratch.join("files");
+    let tree = files.join("tree");
+    std::fs::create_dir_all(tree.join("inner"))?;
+    write_file(&tree.join("detected"), &detected_contents())?;
+    write_file(&tree.join("inner").join("detected"), &detected_contents())?;
+    std::os::unix::fs::symlink("detected", tree.join("link"))?;
+
+    for every_path in [
+        ".*", "x*", "^", "$", ".", "/", "/.", "..", "[^/]", ".+/.+", "^/proc/|", "/[a-z]+$",
+    ] {
+        for format in ["json-lines", "text"] {
+            let format = format!("--output.format={format}");
+            let (code, written, said) =
+                walk_excluding(&compiled.image, every_path, &[&format], &[&tree])?;
+            assert_eq!(code, Some(2), "{NO_FILE_LEFT}: {every_path}: {said}");
+            assert!(
+                said.contains("no file was scanned") && said.contains("walk.exclude"),
+                "{NO_FILE_LEFT}: {every_path}: {said}"
+            );
+            assert_eq!(
+                written.matches("excluded").count(),
+                3,
+                "{NO_FILE_LEFT}: {every_path}: {written}"
+            );
+        }
+    }
+
+    let (code, written, said) = walk_excluding(&compiled.image, "/detected$", &[], &[&tree])?;
+    assert_eq!(code, Some(2), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        written.contains(r#""reason":"link""#) && said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: a link is no file scanned: {written}{said}"
+    );
+
+    let missing = files.join("missing");
+    let (code, _, said) = walk_excluding(&compiled.image, ".", &[], &[&tree, &missing])?;
+    assert_eq!(code, Some(3), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        said.contains("no file was scanned") && said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: beside a path that does not exist: {said}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_walk_that_walk_exclude_leaves_no_file_under_one_path_says_so_and_keeps_its_exit_code()
+-> Checked<()> {
+    let (scratch, compiled) = images("scan-results-no-file-left-under-one", None)?;
+    let files = scratch.join("files");
+    let [left_out, kept, empty, links] =
+        ["left-out", "kept", "empty", "links"].map(|name| files.join(name));
+    for directory in [&left_out, &kept, &empty, &links] {
+        std::fs::create_dir(directory)?;
+    }
+    write_file(&left_out.join("detected"), &detected_contents())?;
+    write_file(&kept.join("clean"), &clean_contents())?;
+    std::os::unix::fs::symlink("nowhere", links.join("link"))?;
+    let under = format!("^{}(/|$)", left_out.display());
+    let under_left_out = |said: &str| {
+        said.contains(&format!("no file under {} was scanned", left_out.display()))
+            && said.contains("walk.exclude")
+    };
+
+    for paths in [
+        [left_out.as_path(), kept.as_path()],
+        [kept.as_path(), left_out.as_path()],
+        [left_out.as_path(), &kept.join("clean")],
+    ] {
+        let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &paths)?;
+        assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+        assert!(under_left_out(&said), "{NO_FILE_LEFT}: {said}");
+        assert_eq!(
+            said.matches("walk.exclude").count(),
+            1,
+            "{NO_FILE_LEFT}: {said}"
+        );
+    }
+
+    write_file(
+        &kept.join("left-out-beside-a-file-scanned"),
+        &clean_contents(),
+    )?;
+    let (code, written, said) =
+        walk_excluding(&compiled.image, "beside-a-file-scanned", &[], &[&kept])?;
+    assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        written.contains("excluded") && !said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: a path with a file scanned is not named: {said}"
+    );
+
+    let named = left_out.join("detected");
+    for (paths, expected) in [
+        ([left_out.as_path(), named.as_path()], 1),
+        ([left_out.as_path(), kept.as_path()], 0),
+        ([left_out.as_path(), left_out.as_path()], 2),
+    ] {
+        let (without_a_reader, writer) = std::io::pipe()?;
+        drop(without_a_reader);
+        let output = debar_scan(&compiled.image)?
+            .arg(format!("--walk.exclude={under}"))
+            .args(paths)
+            .stderr(writer)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{NO_FILE_LEFT}: a message standard error does not take changes no exit code: {output:?}"
+        );
+    }
+
+    let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &[&left_out, &named])?;
+    assert_eq!(code, Some(1), "{NO_FILE_LEFT}: {said}");
+    assert!(under_left_out(&said), "{NO_FILE_LEFT}: {said}");
+
+    for nothing_left_out in [&empty, &links] {
+        let (code, _, said) = walk_excluding(&compiled.image, ".", &[], &[nothing_left_out])?;
+        let excluded = nothing_left_out == &links;
+        assert_eq!(
+            code,
+            Some(if excluded { 2 } else { 0 }),
+            "{NO_FILE_LEFT}: {said}"
+        );
+        assert_eq!(
+            said.contains("walk.exclude"),
+            excluded,
+            "{NO_FILE_LEFT}: {said}"
+        );
+
+        let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &[nothing_left_out])?;
+        assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+        assert!(!said.contains("walk.exclude"), "{NO_FILE_LEFT}: {said}");
+    }
+    let (code, _, _) = walk_excluding(&compiled.image, &under, &[], &[&empty, &left_out])?;
+    assert_eq!(
+        code,
+        Some(2),
+        "{NO_FILE_LEFT}: an empty directory is no file scanned"
+    );
     Ok(())
 }
 

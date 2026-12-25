@@ -20,8 +20,9 @@ use debar::update::{
 };
 use debar::{
     Continue, EffectiveSettings, FileResult, GivenSettings, Image, Listing, Outcome, OutputFormat,
-    PathsScanError, PerScanSettings, Provenance, Scanner, StandardInput, StandardInputAtStart,
-    json_line, settings_listing, standard_input_at_start, terminal_safe, text_line,
+    PathsScanError, PathsScanned, PerScanSettings, Provenance, Scanner, StandardInput,
+    StandardInputAtStart, json_line, settings_listing, standard_input_at_start, terminal_safe,
+    text_line,
 };
 use scan_exit_codes::{ScanEnd, scan_exit_code};
 
@@ -39,7 +40,8 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
   given as debar settings takes them. A link or an entry that is not a file met inside a\n\
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
-  could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
+  could not be scanned; otherwise 2 when any is incomplete or walk.exclude left no file to\n\
+  scan; otherwise 0. Exits 4 when the\n\
   options, the settings or the image are refused, when spill.check-at-start is on and this\n\
   machine has less memory or spill space than one scan needs, or when this system cannot confine\n\
   the scan while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
@@ -382,18 +384,36 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         return ExitCode::from(SETTINGS_REFUSED);
     }
     let walk_ended = scanned(&per_scan, what, written, |result| fold(result));
-    let end = match (walk_ended, unwritable) {
-        (_, Some(error)) => {
-            say(&format!("cannot write the results: {error}"));
-            ScanEnd::ResultsUnwritable
-        }
-        (Err(error), None) => {
-            say(&error.to_string());
-            ScanEnd::ScanFailed
-        }
-        (Ok(()), None) => ScanEnd::Finished,
-    };
+    let end = said_how_the_scan_ended(walk_ended, unwritable.as_ref());
     ExitCode::from(scan_exit_code(worst.get(), end))
+}
+
+fn said_how_the_scan_ended(
+    walk_ended: Result<PathsScanned, PathsScanError>,
+    unwritable: Option<&std::io::Error>,
+) -> ScanEnd {
+    if let Some(error) = unwritable {
+        say(&format!("cannot write the results: {error}"));
+        return ScanEnd::ResultsUnwritable;
+    }
+    match walk_ended {
+        Ok(what_was_scanned) => {
+            for path in &what_was_scanned.walk_exclude_left_no_file_under {
+                say(&format!(
+                    "no file under {} was scanned: walk.exclude left entries out there and the walk reached no file; the exit code is that of the other paths",
+                    path.display()
+                ));
+            }
+            ScanEnd::Finished
+        }
+        Err(error) => {
+            say(&error.to_string());
+            match error {
+                PathsScanError::WalkExcludeLeftNoFile => ScanEnd::NoFileLeftToScan,
+                _ => ScanEnd::ScanFailed,
+            }
+        }
+    }
 }
 
 fn scanned(
@@ -401,7 +421,7 @@ fn scanned(
     what: WhatIsScanned<StandardInput>,
     mut written: impl FnMut(&FileResult, &Provenance) -> Continue,
     fold: impl Fn(&FileResult),
-) -> Result<(), PathsScanError> {
+) -> Result<PathsScanned, PathsScanError> {
     match what {
         WhatIsScanned::Paths(paths) => {
             per_scan.scan_paths(paths, written, |result, _| fold(result))
@@ -412,7 +432,7 @@ fn scanned(
         } => {
             let (result, provenance) = per_scan.scan_standard_input(input, announced_length);
             let _: Continue = written(&result, &provenance);
-            Ok(())
+            Ok(PathsScanned::default())
         }
     }
 }
@@ -468,7 +488,7 @@ fn confine_the_scan(
 }
 
 fn say(message: &str) {
-    eprintln!("debar: {}", terminal_safe(message));
+    writeln!(std::io::stderr(), "debar: {}", terminal_safe(message)).unwrap_or_default();
 }
 
 fn missing_filters(missing: &[MissingFilter]) -> String {
