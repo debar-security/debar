@@ -278,6 +278,7 @@ fn scan_stopped_by(
         alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass::default(),
         detections_made: 0,
         limits: Vec::new(),
+        limits_told: BTreeSet::new(),
         limit_alerted: false,
         facts: Vec::new(),
         not_scanned: Vec::new(),
@@ -697,6 +698,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass,
     detections_made: usize,
     limits: Vec<LimitEvent>,
+    limits_told: BTreeSet<LimitEvent>,
     limit_alerted: bool,
     facts: Vec<ObjectFact>,
     not_scanned: Vec<ContentNotScanned>,
@@ -5290,7 +5292,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limit_event_pushed(&mut self, reached: LimitEvent) {
-        if !self.limits.contains(&reached) {
+        if self.limits_told.insert(reached) {
             self.limits.push(reached);
         }
     }

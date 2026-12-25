@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use acceptance::symbian_hostile::hostile_files;
+use acceptance::symbian_hostile::{hostile_files, package_that_names_itself};
 use acceptance::{
-    instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
+    compile, instruction_counter, instructions_to_measure_scan, native_scan, release_binaries, run,
+    scratch_directory, target_directory, workspace_root, write_file,
 };
 
 const FEWER: usize = 256;
@@ -142,4 +143,44 @@ fn reading_a_symbian_package_is_charged_what_it_costs() {
         })
         .collect();
     assert!(mischarged.is_empty(), "{mischarged:#?}");
+}
+
+#[test]
+fn scanning_a_symbian_package_that_names_itself_is_charged_what_it_costs() {
+    const RECORDS: usize = 30;
+    const REFUSED_FILES: usize = 5_000;
+    let directory = scratch_directory("symbian-names-itself").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(
+        &databases.join("local.ndb"),
+        b"Test.First:0:*:46495253544d41524b\n",
+    )
+    .unwrap();
+    let image = compile(&databases, &directory, "names-itself")
+        .unwrap()
+        .image;
+    let input = directory.join("input");
+    write_file(&input, &package_that_names_itself(RECORDS)).unwrap();
+
+    let told = native_scan(&image, &[], &input).unwrap();
+    let told = told["findings"].as_array().unwrap().len();
+    assert!(told > REFUSED_FILES, "{told} findings");
+
+    let output = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(&image)
+        .arg(&input))
+    .unwrap();
+    let measured: serde_json::Value = serde_json::from_slice(&output).unwrap();
+    let units = measured["work_units"].as_u64().unwrap();
+    let instructions = instructions_to_measure_scan(&image, &[input], &directory).unwrap();
+    let per_unit = instructions / units;
+    println!("{per_unit} instructions a unit of work, {units} units, {told} findings");
+    assert!(
+        (LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK..=MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK)
+            .contains(&per_unit),
+        "{per_unit} instructions a unit of work"
+    );
 }

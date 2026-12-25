@@ -1,4 +1,4 @@
-#![allow(clippy::arithmetic_side_effects)]
+#![allow(clippy::arithmetic_side_effects, clippy::indexing_slicing)]
 
 use crate::symbian::{
     CONTROLLER_CHECK_FIELD, DATA_FIELD, OldRecord, OldSymbianPackage, PACKED_FIELD, Packing,
@@ -39,6 +39,22 @@ fn old(records: Vec<OldRecord>, packing: Packing, languages: u16) -> Vec<u8> {
 
 fn records_of(count: usize, record: &OldRecord) -> Vec<OldRecord> {
     vec![record.clone(); count.min(MOST_RECORDS)]
+}
+
+#[must_use]
+pub fn package_that_names_itself(records: usize) -> Vec<u8> {
+    let empty = OldRecord::file(b"");
+    let mut file = old(records_of(records, &empty), Packing::Stored, 1);
+    file[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let length = u32::try_from(file.len()).unwrap_or(u32::MAX).to_le_bytes();
+    let first = OldSymbianPackage::holding(&[]).records_at();
+    for record in 0..records.min(MOST_RECORDS) {
+        let at = first + record * BYTES_OF_A_FILE_RECORD;
+        for (field, value) in [(28, length), (32, [0; 4]), (36, length)] {
+            file[at + field..at + field + 4].copy_from_slice(&value);
+        }
+    }
+    file
 }
 
 fn pointing_at_the_same_data(records: usize, contents: &[u8], packing: Packing) -> Vec<u8> {
