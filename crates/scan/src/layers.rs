@@ -1,9 +1,7 @@
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_formats::{
-    ChargedRoom, EverythingInTheObject, ExecutableFacts, Object, Regenerable, ReleasedLater,
-};
+use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
 use debar_image::ObjectKind;
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
@@ -12,6 +10,7 @@ use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::reading_of_the_bytes::ReadingOfTheBytes;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
 
@@ -71,7 +70,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
-    pub(crate) everything_in_it: EverythingInTheObject,
+    pub(crate) everything_in_it: ReadingOfTheBytes,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -117,7 +116,7 @@ pub(crate) struct FoundChild<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
-    pub(crate) everything_in_it: EverythingInTheObject,
+    pub(crate) everything_in_it: ReadingOfTheBytes,
 }
 
 impl<'o> Layer<'o> {
@@ -130,7 +129,7 @@ impl<'o> Layer<'o> {
             kind: None,
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
-            everything_in_it: EverythingInTheObject::IsNotReadYet,
+            everything_in_it: ReadingOfTheBytes::of_other_bytes(),
             bytes,
             evidence: Evidence::default(),
             trusted: false,

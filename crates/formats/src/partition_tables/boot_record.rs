@@ -11,6 +11,8 @@ const ENTRIES: usize = 4;
 const MARK_AT: usize = ENTRY_BYTES * ENTRIES;
 pub const MARK: &[u8] = &[0x55, 0xaa];
 pub const MARK_IN_THE_FIRST_SECTOR: u64 = 510;
+const MARK_OF_A_LINUX_KERNEL_AT: u64 = 0x202;
+const MARK_OF_A_LINUX_KERNEL: &[u8] = b"HdrS";
 const NOT_BOOTED: u8 = 0x00;
 const BOOTED: u8 = 0x80;
 const HOLDS_AT: usize = 4;
@@ -128,6 +130,18 @@ impl BootRecord {
         Ok(sector.is_some_and(|sector| sector.iter().all(|byte| *byte == 0)))
     }
 
+    pub fn is_code_of_a_linux_kernel_on(&self, disk: &Object<'_>) -> Result<bool, InputError> {
+        if self.entries.iter().all(Entry::has_a_known_status) {
+            return Ok(false);
+        }
+        let mark = read_within(
+            disk,
+            MARK_OF_A_LINUX_KERNEL_AT,
+            MARK_OF_A_LINUX_KERNEL.length(),
+        )?;
+        Ok(mark.as_deref() == Some(MARK_OF_A_LINUX_KERNEL))
+    }
+
     pub fn has_known_statuses_where_partitions_are_listed(&self) -> bool {
         self.entries
             .iter()
@@ -146,12 +160,7 @@ impl BootRecord {
         self.is_marked
             && disk_length >= SHORTEST_DISK
             && self.entries.iter().any(|entry| {
-                let has_a_reason_to_be_believed = if entry.has_a_known_status() {
-                    entry.starts_on(disk_length)
-                } else {
-                    entry.lies_on(disk_length, SECTOR_BYTES)
-                };
-                !entry.says_nothing() && has_a_reason_to_be_believed
+                !entry.says_nothing() && entry.starts_on(disk_length)
                     || every_status_is_known && entry.lists_a_partition()
             })
     }

@@ -5,6 +5,8 @@ use crate::hfs_plus::Volume;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
+const VOLUME_OF_A_DISC_AT: u64 = 0x8001;
+const MARKS_OF_A_DISC: [&[u8]; 2] = [b"CD001", b"BEA01"];
 const BOOT_SECTOR_BYTES: usize = 512;
 const BOOT_SIGNATURE_AT: usize = 510;
 const BOOT_SIGNATURE: &[u8] = &[0x55, 0xaa];
@@ -41,6 +43,15 @@ const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [
     (54, b"FAT     ", FileSystemVolume::Fat),
     (82, b"FAT32   ", FileSystemVolume::Fat),
 ];
+
+pub fn is_a_disc(object: &Object<'_>) -> Result<bool, InputError> {
+    let mut mark = [0u8; 5];
+    if object.length() < VOLUME_OF_A_DISC_AT.saturating_add(mark.length()) {
+        return Ok(false);
+    }
+    object.read_at(VOLUME_OF_A_DISC_AT, &mut mark)?;
+    Ok(MARKS_OF_A_DISC.contains(&mark.as_slice()))
+}
 
 pub fn file_system_volume(object: &Object<'_>) -> Result<Option<FileSystemVolume>, InputError> {
     let mut start = [0u8; BOOT_SECTOR_BYTES];

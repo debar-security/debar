@@ -1,14 +1,14 @@
 use debar_formats::{
     Accounts, AfterTheEntry, AuxiliaryContentKept, BoundedMemory, ByteStore, ChargedRoom,
-    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld,
-    EverythingInTheObject, ExecutableFacts, ExtentFound, Fact, FormatModule, HeaderCheck, Limit,
-    LinksInMail, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, Part, PartBytes,
-    PartOutcome, PartRole, PartSource, PictureFingerprint, ProducedBytesHeld, ProgramBounds,
-    ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure,
-    ScanTimeCharge, ScannedFor, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
-    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported,
-    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    links_in, program_executable_facts, recognised_picture, run_program_charged,
+    ContainerEntry, ContentBeingScanned, ContextOfTheObject, DecoderHistoryHeld, ExecutableFacts,
+    ExtentFound, Fact, FormatModule, HeaderCheck, Limit, LinksInMail, ModuleContext, ModuleError,
+    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    PictureFingerprint, ProducedBytesHeld, ProgramBounds, ProgramHost, ProgramLimit, Reached,
+    ReadApart, ReadingCharged, Regenerable, RunEnd, RunFailure, ScanTimeCharge, ScannedFor,
+    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TrustJudged, TrustJudgement,
+    Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, Unsupported, WhyNoFingerprint,
+    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, links_in,
+    program_executable_facts, recognised_picture, run_program_charged,
     starts_with_an_arj_main_header,
 };
 use debar_image::{
@@ -61,6 +61,7 @@ use crate::not_scanned::{
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadThroughAWindow, RunAllowance, TriggerFactsHeld, run_allowance};
+use crate::reading_of_the_bytes::ReadingOfTheBytes;
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
@@ -632,7 +633,7 @@ struct WaitingObject<'o> {
     kind: Option<ObjectKind>,
     bytes: Object<'o>,
     room: Option<ChargedRoom>,
-    everything_in_it: EverythingInTheObject,
+    everything_in_it: ReadingOfTheBytes,
     place: Rc<PlaceInTheTree>,
 }
 
@@ -825,7 +826,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
-        everything_in_it: EverythingInTheObject,
+        everything_in_it: ReadingOfTheBytes,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
@@ -866,12 +867,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Abort => Child::Aborted,
             });
         }
-        self.scanned_once_admitted(
-            Arrival::Retyped,
-            Some(kind),
-            bytes,
-            EverythingInTheObject::IsNotReadYet,
-        )
+        let of_the_same_bytes = self.current().everything_in_it.clone();
+        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes, of_the_same_bytes)
     }
 
     fn scanned_once_admitted(
@@ -879,7 +876,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
-        everything_in_it: EverythingInTheObject,
+        everything_in_it: ReadingOfTheBytes,
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
         self.current_mut().everything_in_it = everything_in_it;
@@ -1004,7 +1001,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
-        everything_in_it: EverythingInTheObject,
+        everything_in_it: ReadingOfTheBytes,
     ) -> Result<(), ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(());
@@ -1970,7 +1967,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .typing_by(self.image.type_magic()?)
             .unpacking_with(self.unpackers_switched_on()?)
             .keeping_accounts(self.accounts_of_the_current())
-            .where_everything_in_the_object(self.current().everything_in_it);
+            .where_everything_in_the_object(self.current().everything_in_it.so_far());
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
         }
@@ -2063,7 +2060,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(fault) = self.store().take_fault() {
             return Err(ScanFailure::Store(fault));
         }
-        self.current_mut().everything_in_it = context.everything_in_the_object();
+        self.current()
+            .everything_in_it
+            .has_come_to(context.everything_in_the_object());
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
             if !matches!(reached, Reached::DecliningTrust(_)) {
@@ -2277,13 +2276,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn read_for_a_part_of(&self, bytes: &PartBytes<'o>) -> EverythingInTheObject {
+    fn read_for_a_part_of(&self, bytes: &PartBytes<'o>) -> ReadingOfTheBytes {
+        let current = self.current();
         match bytes {
-            PartBytes::Window { offset: 0, length } if *length < self.current().bytes.length() => {
-                EverythingInTheObject::IsReadAtItsStart
+            PartBytes::Window { offset: 0, length } if *length < current.bytes.length() => {
+                current.everything_in_it.of_a_part_from_the_start()
             }
-            PartBytes::Window { offset: 0, .. } => EverythingInTheObject::IsRead,
-            _ => EverythingInTheObject::IsNotReadYet,
+            PartBytes::Window { offset: 0, .. } => {
+                current.everything_in_it.left_to_the_whole_handed_on()
+            }
+            _ => ReadingOfTheBytes::of_other_bytes(),
         }
     }
 
@@ -3499,7 +3501,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind: Some(kind),
             bytes,
             held: None,
-            everything_in_it: EverythingInTheObject::IsNotReadYet,
+            everything_in_it: ReadingOfTheBytes::of_other_bytes(),
         };
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER

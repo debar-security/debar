@@ -46,7 +46,7 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - `damaged-structure` is named when a partition does not lie wholly in the image, when a chain of logical partitions leads to no record or back to one it has passed, and when neither header of a GPT is whole.
 - `fat-volume`, `ntfs-volume` or `exfat-volume` is named when the first sector is also that of such a volume, whatever kind the image is.
 - An image that is whole, with nothing detected, is `clean`.
-- A file with the mark of an MBR and no partition listed in it is `clean`, and so is one whose only entry has an unknown status and does not lie in the image, such as a Linux kernel.
+- A file with the mark of an MBR and no partition listed in it is `clean`, and so is a Linux kernel whose code stands where the partitions of an MBR would be listed.
 
 ## A Disk Image That Starts As Another Kind Of File Is Opened Too
 

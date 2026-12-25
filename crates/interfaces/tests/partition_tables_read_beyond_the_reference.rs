@@ -408,21 +408,71 @@ fn a_comparison_report_names_no_partition_it_left_as_the_reference_does() {
 }
 
 #[test]
-fn an_unknown_status_is_passed_over_only_where_the_partition_lies_on_the_disk() {
+fn a_partition_of_an_unknown_status_is_read_as_far_as_it_lies_on_the_disk() {
+    const MARK_OF_A_KERNEL_AT: usize = 0x202;
     let odd = |first, sectors| Slot {
         status: 3,
         ..slot(0x83, first, sectors)
     };
-    for (case, slots, listed) in [
-        ("on the disk", odd(40, 2), &[40..42, 1..40, 42..64][..]),
-        ("beyond its end", odd(14, 65_535), &[]),
+    for (case, slots, mark, listed, named) in [
+        (
+            "on the disk",
+            odd(40, 2),
+            &b""[..],
+            &[40..42, 1..40, 42..64][..],
+            &[][..],
+        ),
+        ("cut", odd(14, 65_535), b"", &[14..64, 1..14], &[DAMAGED]),
+        ("a kernel", odd(14, 65_535), b"HdrS", &[14..64, 1..14], &[]),
+        (
+            "a kernel's mark alone",
+            slot(0x83, 14, 65_535),
+            b"HdrS",
+            &[14..64, 1..14],
+            &[DAMAGED],
+        ),
     ] {
-        let disk = record_on_a_disk(&[NOTHING, NOTHING, NOTHING, slots], &[]);
+        let mut disk = record_on_a_disk(&[NOTHING, NOTHING, NOTHING, slots], &[]);
+        write_at(&mut disk, MARK_OF_A_KERNEL_AT, mark);
         let seen = BOOT_RECORDS.scanned(&disk);
         assert_each_is_an_object(&seen, &disk, listed, case);
-        assert_eq!(seen.objects.is_empty(), listed.is_empty(), "{case}");
-        assert_eq!(seen.named(), NOBODY, "{case}");
+        assert_eq!(seen.named(), named, "{case}");
     }
+}
+
+#[test]
+fn a_gap_within_a_partition_that_starts_with_the_disk_is_scanned() {
+    for sectors in [50, 64] {
+        let disk = record_on_a_disk(
+            &[
+                slot(0x83, 0, sectors),
+                slot(0x83, 40, 2),
+                REFUSING_THE_BOOT_RECORD,
+            ],
+            &[],
+        );
+        let seen = BOOT_RECORDS.scanned(&disk);
+        assert_each_is_an_object(&seen, &disk, &[40..42, 1..40, 42..64], "gaps");
+        let mut optical = numbered(80, &[(0, &disk[..SECTOR])]);
+        write_at(&mut optical, 0x8001, b"CD001");
+        let seen = BOOT_RECORDS.scanned(&optical);
+        assert_eq!(seen.times_holding(&sectors_of(&optical, 1..40)), 0);
+    }
+}
+
+#[test]
+fn a_disk_that_is_the_whole_of_a_partition_is_read_as_its_own_kind_reads_it() {
+    let finished_with = |slots: &[Slot]| {
+        let mut inner = record_on_a_disk(slots, &[]);
+        inner[..one_format_scans::MARK.len()].copy_from_slice(&one_format_scans::MARK);
+        write_at(&mut inner, 54, b"FAT16   ");
+        let sectors = u32::try_from(inner.len() / SECTOR).unwrap();
+        let mut disk = record_on_a_disk(&[slot(0x83, 8, sectors)], &[]);
+        disk.truncate(8 * SECTOR);
+        disk.extend(inner);
+        BOOT_RECORDS.scanned(&disk).finished
+    };
+    assert!(finished_with(&[slot(0x83, 20, 2)]) > finished_with(&[NOTHING]));
 }
 
 #[test]

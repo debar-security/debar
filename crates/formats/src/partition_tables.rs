@@ -94,7 +94,11 @@ impl Disks {
         context: &ModuleContext,
     ) -> Result<bool, InputError> {
         Ok(match self {
-            Self::OfAnyKind => is_still_to_be_read_in_full(context),
+            Self::OfAnyKind => {
+                is_still_to_be_read_in_full(context)
+                    && context.everything_in_the_object()
+                        != EverythingInTheObject::IsLeftToTheWholeHandedOn
+            }
             Self::WithAGuidTableOfSmallSectors => is_marked_at(disk, SECTOR_BYTES)?,
             Self::WithAGuidTableOfLargerSectors => !is_marked_at(disk, SECTOR_BYTES)?,
             Self::StartingWithABootRecord | Self::WithAnAppleMap => true,
@@ -162,7 +166,8 @@ impl FormatModule for DisksWithPartitionTables {
         let walk = self.disks.walk_as_the_reference_reads(&disk)?;
         let is_read_in_full = context.content_the_reference_passes_over_is_scanned()
             && is_still_to_be_read_in_full(context);
-        let tables = if context.everything_in_the_object() == EverythingInTheObject::IsNotReadYet {
+        let tables = if context.everything_in_the_object() < EverythingInTheObject::IsReadAtItsStart
+        {
             TablesToRead::OnTheWholeDisk
         } else {
             TablesToRead::AtItsEnd

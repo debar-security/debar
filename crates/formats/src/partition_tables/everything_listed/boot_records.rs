@@ -48,7 +48,7 @@ pub fn boot_records_read(
                 || read.leads_to_a_chained_record
                     && record.lists_only_what_lies_on(disk.length(), sector_size));
     }
-    listed.is_damaged |= !one_is_whole;
+    listed.is_damaged |= !one_is_whole && !record.is_code_of_a_linux_kernel_on(disk)?;
     Ok(())
 }
 

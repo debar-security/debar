@@ -5,7 +5,7 @@ use crate::byte_store::StoreError;
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
 use crate::facts::{Fact, Unsupported};
-use crate::file_system_volume::FileSystemVolume;
+use crate::file_system_volume::{FileSystemVolume, is_a_disc};
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -186,12 +186,24 @@ impl<'o> DiskOpened<'o> {
                 .saturating_mul(UNITS_FOR_A_WINDOW),
         )?;
         let mut scanned = ChargedList::within(memory);
-        for window in listed
-            .partitions
-            .as_slice()
-            .iter()
-            .chain(self.handed_on.as_slice())
-        {
+        let listed_or_handed_on = || {
+            listed
+                .partitions
+                .as_slice()
+                .iter()
+                .chain(self.handed_on.as_slice())
+        };
+        let first_behind_the_start = listed_or_handed_on()
+            .map(|window| window.offset)
+            .filter(|offset| *offset > 0)
+            .min();
+        let starts_with_a_disc = is_a_disc(&self.disk)?;
+        let holds_others = |window: &ObjectWindow| {
+            window.offset == 0
+                && !starts_with_a_disc
+                && first_behind_the_start.is_some_and(|first| first < window.end())
+        };
+        for window in listed_or_handed_on().filter(|window| !holds_others(window)) {
             if !scanned.pushed(*window) {
                 return Err(no_room_for_the_list());
             }
