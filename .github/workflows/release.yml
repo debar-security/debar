@@ -26,7 +26,7 @@ jobs:
         run: |
           git fetch --no-tags origin main
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
-      - name: The tag names the version of the debar program and library
+      - name: The tag names the version of the programs and the library
         run: |
           tagged_version="${GITHUB_REF_NAME#v}"
           ./in-toolchain cargo metadata --no-deps --format-version 1 --locked > metadata.json
@@ -39,6 +39,7 @@ jobs:
             fi
           }
           require_tagged_version debar-command-line crates/command-line/Cargo.toml "the debar program"
+          require_tagged_version debar-compiler crates/compiler/Cargo.toml "the debar-compiler program"
           require_tagged_version debar crates/interfaces/Cargo.toml "the debar library"
           exit "$mismatched"
       - run: ./in-toolchain cargo xtask release-check
@@ -148,7 +149,7 @@ jobs:
             --verify-tag \
             --draft \
             --title "Debar $GITHUB_REF_NAME" \
-            --notes "Debar $GITHUB_REF_NAME for Linux on amd64 and arm64: each archive holds debar and the debar-compiler that debar update runs beside it. Check a download against SHA256SUMS, and its build provenance with \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY\`. To build it again and compare: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/checking-a-release.md" \
+            --notes "Debar $GITHUB_REF_NAME for Linux on amd64 and arm64: each archive holds debar and the debar-compiler that debar update runs beside it. Check a download against SHA256SUMS, and that this repository's release workflow built it for this version with \`gh attestation verify <archive> --repo $GITHUB_REPOSITORY --signer-workflow $GITHUB_REPOSITORY/.github/workflows/release.yml --source-ref $GITHUB_REF\`. To build it again and compare: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME/docs/checking-a-release.md" \
             dist/*.tar.gz dist/SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}

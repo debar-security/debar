@@ -6,6 +6,7 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+use xtask::linked_notices::{NoticeError, notices_of_what_is_linked};
 use xtask::release_archive::{ArchiveError, archive_name, path_remappings};
 
 const VERSION: &str = "1.2.3";
@@ -14,6 +15,7 @@ const PROGRAMS: [(&str, &str, &str); 2] = [
     ("compiler", "debar-compiler", "debar-compiler"),
 ];
 const DEPENDENCY: &str = "weezl = \"=0.1.10\"";
+const DEPENDENCY_WITH_ONE_OF_ITS_OWN: &str = "crc32fast = \"=1.5.5\"";
 const DEPENDENCY_WITHOUT_A_LICENCE_TEXT: &str = "fax = \"=0.2.6\"";
 const TEXTS_THEIR_CRATES_LACK: &str = "licence-texts.toml";
 const SYSTEMS_IT_RUNS_ON: &str = "docs/checking-a-release.md";
@@ -103,15 +105,24 @@ impl Checkout {
         )
     }
 
-    fn links_a_crate_without_a_licence_text(&self) {
-        let manifest = self.root.join("crates/compiler/Cargo.toml");
-        let text = String::from_utf8_lossy(&read(&manifest)).into_owned();
-        write(
-            &manifest,
-            &format!("{text}{DEPENDENCY_WITHOUT_A_LICENCE_TEXT}\n"),
-        );
+    fn links(&self, folders: &[&str], dependency: &str) {
+        for folder in folders {
+            let manifest = self.root.join("crates").join(folder).join("Cargo.toml");
+            let text = String::from_utf8_lossy(&read(&manifest)).into_owned();
+            write(&manifest, &format!("{text}{dependency}\n"));
+        }
         run(&self.root, "cargo", &["generate-lockfile", "--offline"]);
         self.commit();
+    }
+
+    fn links_its_compiler_with(&self, argument: &str) {
+        self.commits(
+            "crates/compiler/build.rs",
+            &WRITES_ITS_OWN_PATH.replace(
+                "fn main() {",
+                &format!("fn main() {{\n    println!(\"cargo::rustc-link-arg-bins={argument}\");"),
+            ),
+        );
     }
 
     fn commit(&self) {
@@ -311,7 +322,7 @@ fn an_archive_holds_the_notices_of_what_is_linked_into_its_programs() {
 fn a_linked_crate_without_a_licence_text_is_refused_unless_it_is_listed() {
     let folder = new_directory("without-a-licence-text");
     let checkout = Checkout::new(&folder.join("checkout"));
-    checkout.links_a_crate_without_a_licence_text();
+    checkout.links(&["compiler"], DEPENDENCY_WITHOUT_A_LICENCE_TEXT);
     let said = checkout.refusal(&[]);
     assert!(
         said.contains("fax 0.2.6") && said.contains(TEXTS_THEIR_CRATES_LACK),
@@ -370,6 +381,137 @@ fn a_program_that_names_a_newer_glibc_than_the_documented_one_is_refused() {
     checkout.commits(SYSTEMS_IT_RUNS_ON, "It needs glibc.\n");
     let said = checkout.refusal(&[]);
     assert!(said.contains(SYSTEMS_IT_RUNS_ON), "{said}");
+}
+
+#[test]
+fn a_program_that_names_a_glibc_by_no_number_is_refused() {
+    let folder = new_directory("glibc-by-no-number");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    checkout.links_its_compiler_with("-Wl,-z,pack-relative-relocs");
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("debar-compiler names GLIBC_ABI_DT_RELR"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_program_another_linker_made_is_refused() {
+    let folder = new_directory("another-linker");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    checkout.links_its_compiler_with("-fuse-ld=bfd");
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("debar-compiler was not linked by LLD") && said.contains("pidfd_spawnp"),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_crate_linked_twice_is_named_once() {
+    let folder = new_directory("linked-twice");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    checkout.links(
+        &["command-line", "compiler"],
+        DEPENDENCY_WITH_ONE_OF_ITS_OWN,
+    );
+    succeeded(&checkout.release_archive("022", &[]));
+    let notices = checkout.unpacked_file(&folder, "THIRD-PARTY-NOTICES");
+    assert_eq!(notices.matches("crc32fast 1.5.5: ").count(), 1, "{notices}");
+}
+
+struct Published {
+    folder: TemporaryFolder,
+}
+
+impl Published {
+    fn holding(name: &str, files: &[(&str, &str)]) -> Self {
+        let folder = new_directory(name);
+        for (file, text) in files {
+            write(&folder.join(file), text);
+        }
+        Self { folder }
+    }
+
+    fn notices(&self, list: &str) -> Result<String, NoticeError> {
+        let metadata = format!(
+            r#"{{"packages": [{{"name": "linked", "version": "1.0.0", "license": "MIT",
+                "source": "registry", "manifest_path": "{}/Cargo.toml"}}]}}"#,
+            self.folder.display()
+        );
+        notices_of_what_is_linked("linked v1.0.0\n", &metadata, list)
+    }
+}
+
+#[test]
+fn the_notices_hold_the_texts_in_the_inner_folders_that_are_built_and_no_others() {
+    let published = Published::holding(
+        "inner-folders",
+        &[
+            ("LICENSE", "of the crate"),
+            ("third_party/fiat/LICENSE", "of what it took over"),
+            ("tests/COPYRIGHT", "of a file only its tests read"),
+        ],
+    );
+    let notices = published
+        .notices("")
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        notices.contains("linked 1.0.0 (third_party/fiat/LICENSE)")
+            && notices.contains("of what it took over"),
+        "{notices}"
+    );
+    assert!(!notices.contains("only its tests read"), "{notices}");
+}
+
+#[test]
+fn a_notice_alone_is_no_licence_text_and_an_entry_is_for_one_version() {
+    let published = Published::holding("a-notice-alone", &[("NOTICE", "a notice")]);
+    assert_eq!(
+        published.notices(""),
+        Err(NoticeError::NoLicenceText("linked 1.0.0".to_owned()))
+    );
+    let entry = |version: &str| {
+        format!(
+            "[[crate]]\nname = \"linked\"\nversion = \"{version}\"\nreason = \"left out\"\ntext = \"its text\"\n"
+        )
+    };
+    assert_eq!(
+        published.notices(&entry("0.9.0")),
+        Err(NoticeError::EntryOfNoCrateWithoutText(
+            "linked 0.9.0".to_owned()
+        ))
+    );
+    let notices = published
+        .notices(&entry("1.0.0"))
+        .unwrap_or_else(|error| panic!("{error}"));
+    assert!(
+        notices.contains("a notice") && notices.contains("its text"),
+        "{notices}"
+    );
+}
+
+#[test]
+fn the_notes_of_a_release_give_the_documented_check_of_who_built_it() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let text = |file: &str| String::from_utf8_lossy(&read(&root.join(file))).into_owned();
+    let page = text(SYSTEMS_IT_RUNS_ON);
+    let documented: Vec<&str> = page
+        .lines()
+        .skip_while(|line| !line.starts_with("gh attestation verify "))
+        .take_while(|line| *line != "```")
+        .flat_map(str::split_whitespace)
+        .filter(|word| word.starts_with("--"))
+        .collect();
+    assert_eq!(documented, ["--repo", "--signer-workflow", "--source-ref"]);
+    let workflow = text(".github/workflows/release.yml");
+    let notes = workflow
+        .lines()
+        .find(|line| line.contains("gh attestation verify "))
+        .unwrap_or_else(|| panic!("the notes give no check"));
+    for option in documented {
+        assert!(notes.contains(option), "{option} is not in {notes}");
+    }
 }
 
 #[test]

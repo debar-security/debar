@@ -26,6 +26,8 @@ const BEFORE_A_NEEDED_GLIBC: &str = "Name: GLIBC_";
 const CHECKOUT_IN_THE_PROGRAMS: &str = "/debar";
 const DEPENDENCIES_IN_THE_PROGRAMS: &str = "/dependencies";
 const UNUSED_SYMBOLS_NEWER_THAN_THE_DOCUMENTED_GLIBC: [&str; 2] = ["pidfd_spawnp", "pidfd_getpid"];
+const LINKER_THAT_LEAVES_THEM_MISSING: &str = "LLD";
+const BEFORE_THE_LINKER_S_NAME: &str = "Linker: ";
 const BETWEEN_ENCODED_FLAGS: &str = "\u{1f}";
 const ENVIRONMENT_THAT_FINDS_THE_TOOLCHAIN: [&str; 4] =
     ["PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME"];
@@ -61,6 +63,11 @@ pub enum ArchiveError {
     VersionsDiffer,
     NoGlibcDocumented,
     NoGlibcRead(String),
+    GlibcNotUnderstood {
+        program: String,
+        name: String,
+    },
+    AnotherLinker(String),
     NewerGlibc {
         program: String,
         needed: GlibcVersion,
@@ -77,6 +84,13 @@ pub struct GlibcVersion {
 }
 
 impl GlibcVersion {
+    fn named(name: &str) -> Option<Self> {
+        name.bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b'.')
+            .then(|| Self::at_the_start_of(name))
+            .flatten()
+    }
+
     fn at_the_start_of(text: &str) -> Option<Self> {
         let end = text
             .find(|character: char| !character.is_ascii_digit() && character != '.')
@@ -137,6 +151,15 @@ impl fmt::Display for ArchiveError {
             Self::NoGlibcRead(program) => {
                 write!(formatter, "readelf names no glibc that {program} needs")
             }
+            Self::GlibcNotUnderstood { program, name } => write!(
+                formatter,
+                "{program} names GLIBC_{name}, which is no version by its number: find out which glibc first has it, and whether {SYSTEMS_IT_RUNS_ON} still says the truth"
+            ),
+            Self::AnotherLinker(program) => write!(
+                formatter,
+                "{program} was not linked by {LINKER_THAT_LEAVES_THEM_MISSING}: another linker can make {} read as present where they are given 0, and the standard library may then call them; try both architectures on the oldest system {SYSTEMS_IT_RUNS_ON} names before naming another linker here",
+                UNUSED_SYMBOLS_NEWER_THAN_THE_DOCUMENTED_GLIBC.join(" and ")
+            ),
             Self::NewerGlibc {
                 program,
                 needed,
@@ -190,6 +213,7 @@ pub fn build_release_archive(
     for program in PROGRAMS {
         let from = built.join("release").join(program);
         refuse_a_folder_of_this_machine(program, &from, &folders)?;
+        refuse_another_linker(program, &from)?;
         refuse_a_newer_glibc(program, &from, documented)?;
         copy(&from, &contents.join(program), FOR_EVERYBODY_TO_RUN)?;
     }
@@ -337,18 +361,19 @@ fn refuse_a_newer_glibc(
     path: &Path,
     documented: GlibcVersion,
 ) -> Result<(), ArchiveError> {
-    let mut readelf = Command::new("readelf");
-    only_what_finds_the_toolchain(&mut readelf);
-    let versions = output_of(
-        readelf
-            .env("LC_ALL", "C")
-            .args(["--version-info", "--wide"])
-            .arg(path),
-    )?;
+    let versions = readelf("--version-info", path)?;
     let needed = versions
         .split(BEFORE_A_NEEDED_GLIBC)
         .skip(1)
-        .filter_map(GlibcVersion::at_the_start_of)
+        .filter_map(|rest| rest.split_whitespace().next())
+        .map(|name| {
+            GlibcVersion::named(name).ok_or_else(|| ArchiveError::GlibcNotUnderstood {
+                program: program.to_owned(),
+                name: name.to_owned(),
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
         .max()
         .ok_or_else(|| ArchiveError::NoGlibcRead(program.to_owned()))?;
     if needed > documented {
@@ -359,6 +384,21 @@ fn refuse_a_newer_glibc(
         });
     }
     Ok(())
+}
+
+fn refuse_another_linker(program: &str, path: &Path) -> Result<(), ArchiveError> {
+    readelf("--string-dump=.comment", path)?
+        .split(BEFORE_THE_LINKER_S_NAME)
+        .skip(1)
+        .any(|name| name.starts_with(LINKER_THAT_LEAVES_THEM_MISSING))
+        .then_some(())
+        .ok_or_else(|| ArchiveError::AnotherLinker(program.to_owned()))
+}
+
+fn readelf(shown: &str, path: &Path) -> Result<String, ArchiveError> {
+    let mut readelf = Command::new("readelf");
+    only_what_finds_the_toolchain(&mut readelf);
+    output_of(readelf.env("LC_ALL", "C").args([shown, "--wide"]).arg(path))
 }
 
 fn refuse_uncommitted_work(root: &Path) -> Result<(), ArchiveError> {
