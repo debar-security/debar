@@ -129,7 +129,7 @@ pub fn made_again_from_places<'o>(
                 space_written: stream.normaliser.space_written,
                 made_before_it: length,
             };
-            if !places.fits(stream.read, place, 0) {
+            if !places.the_first_fits(stream.read, place, 0) {
                 return Ok(None);
             }
         }
@@ -382,8 +382,10 @@ mod tests {
         };
         let (held, held_after) = within(u64::MAX);
         assert_eq!(held_after, 0);
-        assert_eq!(within(held), (held, 0));
-        assert_eq!(within(held - 1), (0, 0));
+        let (held_within_less, held_after) = within(held);
+        assert!(held_within_less > 0 && held_within_less <= held);
+        assert_eq!(held_after, 0);
+        assert_eq!(within(10), (0, 0));
     }
 
     #[test]

@@ -39,6 +39,7 @@ pub struct ChunkPlace {
     next_chunk_at: u64,
     normaliser: PageNormaliser,
     scripts: Output,
+    awaits_the_end_of_a_script: bool,
 }
 
 impl ChunkPlace {
@@ -49,7 +50,12 @@ impl ChunkPlace {
         }
     }
 
+    pub const fn awaits_the_end_of_a_script(&self) -> bool {
+        self.awaits_the_end_of_a_script
+    }
+
     pub fn goes_on_behind_the_open_script(&mut self, scripts: &Output) {
+        self.awaits_the_end_of_a_script = false;
         self.scripts = scripts.clone();
     }
 }
@@ -128,10 +134,11 @@ impl<'o> PageInChunks<'o> {
             next_chunk_at: self.next_chunk_at,
             normaliser: self.normaliser.clone(),
             scripts: self.scripts.clone(),
+            awaits_the_end_of_a_script: self.open_script.is_some(),
         }
     }
 
-    pub const fn places_await_the_end_of_a_script(&self) -> bool {
+    const fn places_await_the_end_of_a_script(&self) -> bool {
         matches!(self.places_in_a_script, PlacesInAScript::AwaitItsEnd)
     }
 

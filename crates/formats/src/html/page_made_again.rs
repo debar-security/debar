@@ -82,7 +82,6 @@ impl<'o> PageMadeAgain<'o> {
             work: page.work(),
         };
         let mut places = Places::within(memory);
-        let mut first_awaiting = 0;
         let mut measured = [MeasuredForm::default(); 4];
         let mut style = Vec::new();
         while !making.chunks.is_finished() {
@@ -95,18 +94,18 @@ impl<'o> PageMadeAgain<'o> {
                     style: making.style.clone(),
                     style_made_before: style_measured.length,
                 };
-                if !places.fits(at, place, bytes_held) {
+                if !places.the_first_fits(at, place, bytes_held) {
                     return Ok(None);
                 }
             }
             making.normalise_a_chunk()?;
             if let Some(scripts) = making.chunks.scripts_behind_the_awaited_script() {
-                for place in places.noted_from(first_awaiting) {
+                for place in places
+                    .latest_first()
+                    .take_while(|place| place.chunk.awaits_the_end_of_a_script())
+                {
                     place.chunk.goes_on_behind_the_open_script(&scripts);
                 }
-            }
-            if !making.chunks.places_await_the_end_of_a_script() {
-                first_awaiting = places.count();
             }
             style.clear();
             making.write_what_is_ready_of_the_style(&mut style);
@@ -368,6 +367,16 @@ mod tests {
     }
 
     fn assert_made_again_as_in_one_pass(name: &str, page: &[u8]) {
+        const ROOM_FOR_FEW_PLACES: u64 = 64 * 1024;
+        for memory in [
+            unbounded(),
+            BoundedMemory::bounded_by(Some(ROOM_FOR_FEW_PLACES)),
+        ] {
+            assert_made_again_within(&memory, name, page);
+        }
+    }
+
+    fn assert_made_again_within(memory: &BoundedMemory, name: &str, page: &[u8]) {
         let page = Object::held(page.to_vec(), WorkMeter::unlimited());
         let mut chunks = PageInChunks::over(page.clone(), reading());
         let mut characters = StyleCharacters::default();
@@ -377,7 +386,7 @@ mod tests {
         }
         characters.end(&mut style);
         let made_again = Rc::new(
-            PageMadeAgain::of(&page, reading(), &unbounded(), |_| {})
+            PageMadeAgain::of(&page, reading(), memory, |_| {})
                 .unwrap()
                 .unwrap(),
         );
@@ -465,8 +474,10 @@ mod tests {
         let (held, held_after) = within(u64::MAX);
         assert!(held > 0);
         assert_eq!(held_after, 0);
-        assert_eq!(within(held), (held, 0));
-        assert_eq!(within(held - 1), (0, 0));
+        let (held_within_less, held_after) = within(held);
+        assert!(held_within_less > 0 && held_within_less <= held / 4);
+        assert_eq!(held_after, 0);
+        assert_eq!(within(100), (0, 0));
     }
 
     #[test]
