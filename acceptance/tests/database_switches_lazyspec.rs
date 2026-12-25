@@ -494,7 +494,10 @@ fn zip_archive_whose_member_only_its_directory_tells_of() -> Vec<u8> {
         .position(|bytes| bytes == b"PK\x01\x02")
         .unwrap();
     for version_and_flags_at in [4, directory_at + 6] {
-        archive[version_and_flags_at..][..4].copy_from_slice(&[0xff, 0xff, 0x00, 0x80]);
+        archive.splice(
+            version_and_flags_at..version_and_flags_at + 4,
+            [0xff, 0xff, 0x00, 0x80],
+        );
     }
     archive
 }
