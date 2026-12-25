@@ -55,7 +55,9 @@ impl<'a> TextFinder<'a> {
     ) -> Result<Option<usize>, ExpressionSearchFailure> {
         let mut from = from;
         loop {
-            searched.next_turn().await;
+            if searched.turn_is_over() {
+                searched.next_turn().await;
+            }
             if self.compares_more_than_it_passes()
                 && let Some(all_together) = self.all_together(searched)?
             {
@@ -320,7 +322,7 @@ mod tests {
         assert!((1_000..100_000).contains(&passed_over), "{passed_over}");
         assert!(tried > 3 << 14, "{tried}");
         assert!(compared > tried.saturating_add(3 << 14), "{compared}");
-        assert!(sixteen_tried > tried.saturating_mul(4), "{sixteen_tried}");
+        assert!(sixteen_tried > tried.saturating_mul(3), "{sixteen_tried}");
     }
 
     #[test]

@@ -183,10 +183,7 @@ impl MeasuredCache {
         self.stepped(1);
         if state.is_tagged() {
             let class = usize::from(automaton.byte_classes().get(byte));
-            return self
-                .after_a_tagged_state
-                .is_met(state, class)
-                .then(|| automaton.next_state(self.cache.as_mut()?, state, byte).ok())?;
+            return self.after_a_tagged_state.after(state, class);
         }
         let next = automaton.next_state_untagged(self.cache.as_ref()?, state, byte);
         (!next.is_unknown()).then_some(next)
@@ -213,9 +210,9 @@ impl MeasuredCache {
         state: LazyStateID,
     ) -> Option<StateReached> {
         let class = automaton.byte_classes().eoi().as_usize();
-        if self.after_a_tagged_state.is_met(state, class) {
+        if let Some(known) = self.after_a_tagged_state.after(state, class) {
             return Some(StateReached {
-                state: automaton.next_eoi_state(self.cache.as_mut()?, state).ok()?,
+                state: known,
                 made: None,
             });
         }
@@ -280,7 +277,7 @@ impl MeasuredCache {
         if !grown.cleared
             && (from.is_tagged() || class == automaton.byte_classes().eoi().as_usize())
         {
-            self.after_a_tagged_state.meet(from, class);
+            self.after_a_tagged_state.meet(from, class, state);
         }
         let held_by_both_ends = left.saturating_add(self.states_held_in(state));
         let new_state = StateMade {
