@@ -9,6 +9,7 @@ mod container_signatures;
 mod engine_alerts;
 mod engine_features;
 mod expression_automata;
+mod expression_survey;
 mod expression_text;
 mod expression_tree;
 mod fuse_filter;

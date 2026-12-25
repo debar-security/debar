@@ -1,0 +1,146 @@
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::expression_tree::ExpressionTree;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MatchLengths {
+    pub shortest: u32,
+    pub longest: Option<u32>,
+}
+
+impl MatchLengths {
+    const NONE: Self = Self {
+        shortest: 0,
+        longest: Some(0),
+    };
+
+    const UNKNOWN: Self = Self {
+        shortest: 0,
+        longest: None,
+    };
+
+    fn then(self, next: Self) -> Self {
+        Self {
+            shortest: self.shortest.saturating_add(next.shortest),
+            longest: self
+                .longest
+                .zip(next.longest)
+                .and_then(|(first, second)| first.checked_add(second)),
+        }
+    }
+
+    fn or(self, other: Self) -> Self {
+        Self {
+            shortest: self.shortest.min(other.shortest),
+            longest: self
+                .longest
+                .zip(other.longest)
+                .map(|(first, second)| first.max(second)),
+        }
+    }
+
+    fn repeated(self, min: u32, max: Option<u32>) -> Self {
+        Self {
+            shortest: self.shortest.saturating_mul(min),
+            longest: match (self.longest, max) {
+                (Some(0), _) => Some(0),
+                (Some(longest), Some(max)) => longest.checked_mul(max),
+                _ => None,
+            },
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct ExpressionSurvey<'t> {
+    pub highest_group: u32,
+    groups: BTreeMap<u32, &'t ExpressionTree>,
+    referred_to_from_within: BTreeSet<u32>,
+    lengths_of_groups: BTreeMap<u32, MatchLengths>,
+}
+
+impl<'t> ExpressionSurvey<'t> {
+    #[must_use]
+    pub fn of(tree: &'t ExpressionTree) -> Self {
+        let mut survey = Self::default();
+        survey.visit(tree, &mut Vec::new());
+        survey
+    }
+
+    #[must_use]
+    pub fn is_referred_to_from_within(&self, group: u32) -> bool {
+        self.referred_to_from_within.contains(&group)
+    }
+
+    fn refer(&mut self, group: u32, open: &[u32]) {
+        self.highest_group = self.highest_group.max(group);
+        if open.contains(&group) {
+            self.referred_to_from_within.insert(group);
+        }
+    }
+
+    fn visit(&mut self, tree: &'t ExpressionTree, open: &mut Vec<u32>) {
+        match tree {
+            ExpressionTree::Empty | ExpressionTree::Byte(_) | ExpressionTree::Assertion(_) => {}
+            ExpressionTree::Concat(items) | ExpressionTree::Alternation(items) => {
+                for item in items {
+                    self.visit(item, open);
+                }
+            }
+            ExpressionTree::Repetition(repetition) => self.visit(&repetition.item, open),
+            ExpressionTree::Capture { group, item } => {
+                self.highest_group = self.highest_group.max(*group);
+                self.groups.entry(*group).or_insert(item);
+                open.push(*group);
+                self.visit(item, open);
+                open.pop();
+            }
+            ExpressionTree::Backreference { group, .. } => self.refer(*group, open),
+            ExpressionTree::Lookaround { item, .. } | ExpressionTree::Atomic(item) => {
+                self.visit(item, open);
+            }
+        }
+    }
+
+    pub fn lengths(&mut self, tree: &'t ExpressionTree) -> MatchLengths {
+        match tree {
+            ExpressionTree::Empty
+            | ExpressionTree::Assertion(_)
+            | ExpressionTree::Lookaround { .. } => MatchLengths::NONE,
+            ExpressionTree::Byte(_) => MatchLengths {
+                shortest: 1,
+                longest: Some(1),
+            },
+            ExpressionTree::Concat(items) => {
+                items.iter().fold(MatchLengths::NONE, |total, item| {
+                    total.then(self.lengths(item))
+                })
+            }
+            ExpressionTree::Alternation(branches) => branches
+                .iter()
+                .map(|branch| self.lengths(branch))
+                .reduce(MatchLengths::or)
+                .unwrap_or(MatchLengths::NONE),
+            ExpressionTree::Repetition(repetition) => self
+                .lengths(&repetition.item)
+                .repeated(repetition.min, repetition.max),
+            ExpressionTree::Capture { item, .. } | ExpressionTree::Atomic(item) => {
+                self.lengths(item)
+            }
+            ExpressionTree::Backreference { group, .. } => self.lengths_of_group(*group),
+        }
+    }
+
+    fn lengths_of_group(&mut self, group: u32) -> MatchLengths {
+        if let Some(known) = self.lengths_of_groups.get(&group) {
+            return *known;
+        }
+        let Some(tree) = self.groups.get(&group).copied() else {
+            return MatchLengths::NONE;
+        };
+        self.lengths_of_groups.insert(group, MatchLengths::UNKNOWN);
+        let lengths = self.lengths(tree);
+        self.lengths_of_groups.insert(group, lengths);
+        lengths
+    }
+}

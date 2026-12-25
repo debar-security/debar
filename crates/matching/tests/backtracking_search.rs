@@ -8,8 +8,8 @@
 )]
 
 use debar_image::{
-    Assertion, BacktrackingProgram, ByteSet, ExpressionTree, Greed, LookDirection, TreeRepetition,
-    compile_backtracking,
+    Assertion, BacktrackingProgram, ByteSet, ExpressionMatches, ExpressionTree, Greed,
+    LookDirection, TreeRepetition, compile_backtracking,
 };
 use debar_matching::{
     BacktrackingBound, BacktrackingBounds, BacktrackingSearch, backtracking_search,
@@ -294,6 +294,99 @@ fn a_repeated_group_that_can_match_nothing_stops_repeating() {
 }
 
 #[test]
+fn a_backreference_in_its_own_group_matches_what_the_group_captured_the_time_before() {
+    let tree = concat(vec![
+        repeat(
+            capture(
+                1,
+                alternation(vec![set(b"ab"), concat(vec![bytes(b"-"), reference(1)])]),
+            ),
+            1,
+            None,
+            Greed::Greedy,
+        ),
+        bytes(b"z"),
+    ]);
+    assert_eq!(found(&tree, b"ab-bz"), Some((0, 5)));
+    assert_eq!(found(&tree, b"ab-az"), Some((3, 5)));
+    assert_eq!(found(&tree, b"-az"), Some((1, 3)));
+}
+
+#[test]
+fn a_backreference_to_a_group_the_expression_does_not_hold_fails() {
+    assert_eq!(
+        found(
+            &alternation(vec![concat(vec![bytes(b"a"), reference(9)]), bytes(b"b")]),
+            b"ab"
+        ),
+        Some((1, 2))
+    );
+}
+
+#[test]
+fn a_lookbehind_of_varying_length_tries_its_longest_first_and_each_branch_in_turn() {
+    let behind = |item| {
+        concat(vec![
+            look(LookDirection::Behind, false, item),
+            bytes(b"="),
+            reference(1),
+            bytes(b";"),
+        ])
+    };
+    let up_to_two = capture(1, repeat(set(b"ab"), 1, Some(2), Greed::Greedy));
+    let of_one_branch = behind(concat(vec![up_to_two]));
+    assert_eq!(found(&of_one_branch, b"ab=ab;"), Some((2, 6)));
+    assert_eq!(found(&of_one_branch, b"ab=b;"), None);
+    let of_two_branches = behind(alternation(vec![
+        capture(1, bytes(b"b")),
+        capture(1, bytes(b"ab")),
+    ]));
+    assert_eq!(found(&of_two_branches, b"ab=b;"), Some((2, 5)));
+    assert_eq!(found(&of_two_branches, b"ab=ab;"), None);
+}
+
+#[test]
+fn a_lookbehind_may_refer_to_a_group_of_a_bounded_length() {
+    let tree = concat(vec![
+        capture(1, repeat(set(b"ab"), 1, Some(3), Greed::Greedy)),
+        bytes(b"-"),
+        repeat(any(), 0, None, Greed::Greedy),
+        look(
+            LookDirection::Behind,
+            false,
+            concat(vec![bytes(b"<"), reference(1)]),
+        ),
+        bytes(b"z"),
+    ]);
+    assert_eq!(found(&tree, b"aba-  <abaz"), Some((0, 11)));
+    assert_eq!(found(&tree, b"aba-  <bbbz"), None);
+}
+
+#[test]
+fn a_group_that_must_match_and_can_match_nothing_still_repeats_what_takes_bytes() {
+    let tree = concat(vec![
+        repeat(
+            capture(1, alternation(vec![bytes(b""), bytes(b"a")])),
+            2,
+            None,
+            Greed::Greedy,
+        ),
+        bytes(b"z"),
+    ]);
+    assert_eq!(found(&tree, b"aaaz"), Some((0, 4)));
+    assert_eq!(found(&tree, b"z"), Some((0, 1)));
+}
+
+#[test]
+fn copies_of_what_says_nothing_take_no_room_in_a_program() {
+    let mut tree = ExpressionTree::Concat(Vec::new());
+    for _ in 0..200 {
+        tree = repeat(tree, 65_535, Some(65_535), Greed::Greedy);
+    }
+    assert_eq!(found(&concat(vec![tree, bytes(b"a")]), b"ba"), Some((1, 2)));
+}
+
+#[test]
 fn an_anchored_search_tries_only_its_starting_position() {
     let program = compile_backtracking(&bytes(b"b")).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
@@ -363,11 +456,13 @@ fn random_tree(random: &mut Random, depth: u32, groups: &mut u32) -> ExpressionT
                 ExpressionTree::Byte(ByteSet::of(members))
             }
         }
-        2 => ExpressionTree::Assertion(match random.below(5) {
+        2 => ExpressionTree::Assertion(match random.below(7) {
             0 => Assertion::SubjectStart,
             1 => Assertion::SubjectEnd,
             2 => Assertion::WordBoundary,
             3 => Assertion::NotWordBoundary,
+            4 => Assertion::LineStartNotAtSubjectEnd,
+            5 => Assertion::SubjectEndOrBeforeFinalNewline,
             _ => Assertion::LineEnd,
         }),
         3 | 4 => ExpressionTree::Concat(
@@ -392,9 +487,6 @@ fn random_tree(random: &mut Random, depth: u32, groups: &mut u32) -> ExpressionT
                 Greed::Lazy
             };
             let item = random_tree(random, depth - 1, groups);
-            if item.shortest_match() == 0 {
-                return item;
-            }
             repeat(item, min, max, greed)
         }
         _ => {
@@ -417,7 +509,9 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
     for _ in 0..4_000 {
         let mut groups = 0;
         let tree = random_tree(&mut random, 4, &mut groups);
-        let hir = tree.linear_form().unwrap();
+        let Ok(hir) = tree.linear_form(ExpressionMatches::EveryOneNotOverlapping) else {
+            continue;
+        };
         let Ok(linear) = meta::Builder::new()
             .configure(
                 meta::Config::new()
@@ -448,10 +542,12 @@ fn the_backtracking_engine_agrees_with_the_linear_engine_where_both_can_match() 
                 BacktrackingSearch::NotFound => None,
                 BacktrackingSearch::GaveUp(_) | BacktrackingSearch::OutOfWork => continue,
             };
-            assert_eq!(
-                actual,
-                expected,
-                "pattern {hir} on {:?}",
+            let takes_the_final_newline = subject.ends_with(b"\n")
+                && actual.map(|(start, end)| (start, end + 1)) == expected
+                && expected.map(|(_, end)| end) == Some(subject.len());
+            assert!(
+                actual == expected || takes_the_final_newline,
+                "pattern {hir} on {:?}: {actual:?}, not {expected:?}",
                 String::from_utf8_lossy(&subject)
             );
             compared += 1;
@@ -510,7 +606,7 @@ fn repeats_in_a_row_match_what_the_linear_engine_matches_over_runs_longer_than_a
     let mut matched = 0;
     for _ in 0..3_000 {
         let tree = random_run_of_repeats(&mut random);
-        let hir = tree.linear_form().unwrap();
+        let hir = tree.linear_form(ExpressionMatches::First).unwrap();
         let linear = meta::Builder::new()
             .configure(
                 meta::Config::new()

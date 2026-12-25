@@ -161,6 +161,11 @@ enum Entry {
         remaining: Option<u32>,
         set: u32,
     },
+    StepForward {
+        pc: u32,
+        at: usize,
+        last: usize,
+    },
     Restore {
         slot: usize,
         value: usize,
@@ -761,7 +766,62 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     Flow::Next(loop_head, at)
                 }
             }
+            BacktrackingInstruction::StepBack { shortest, longest } => {
+                self.step_back(next, at, shortest, longest)?
+            }
+            BacktrackingInstruction::CaptureFrom { group, register } => {
+                let started = *self
+                    .slots
+                    .get(self.register_slot(register)?)
+                    .ok_or(BacktrackingProgramMalformed)?;
+                let (start_slot, end_slot) = self.slots_of(group)?;
+                self.set_slot(start_slot, started)?;
+                self.set_slot(end_slot, at)?;
+                Flow::Next(next, at)
+            }
         })
+    }
+
+    fn step_back(&mut self, pc: u32, at: usize, shortest: u32, longest: u32) -> Result<Flow, Halt> {
+        let shortest = usize::try_from(shortest).map_err(|_| BacktrackingProgramMalformed)?;
+        let longest = usize::try_from(longest).map_err(|_| BacktrackingProgramMalformed)?;
+        let Some(last) = at.checked_sub(shortest) else {
+            return Ok(Flow::Fail);
+        };
+        let first = at.saturating_sub(longest);
+        if first < last {
+            self.push_choice(Entry::StepForward {
+                pc,
+                at: first,
+                last,
+            })?;
+        }
+        Ok(Flow::Next(pc, first))
+    }
+
+    fn slots_of(&self, group: u32) -> Result<(usize, usize), BacktrackingProgramMalformed> {
+        let start = usize::try_from(group)
+            .ok()
+            .and_then(|group| group.checked_mul(2))
+            .ok_or(BacktrackingProgramMalformed)?;
+        let end = start.saturating_add(1);
+        if end >= self.capture_slots {
+            return Err(BacktrackingProgramMalformed);
+        }
+        Ok((start, end))
+    }
+
+    fn captured(&self, group: u32) -> Result<Option<(usize, usize)>, BacktrackingProgramMalformed> {
+        let (start_slot, end_slot) = self.slots_of(group)?;
+        let start = *self
+            .slots
+            .get(start_slot)
+            .ok_or(BacktrackingProgramMalformed)?;
+        let end = *self
+            .slots
+            .get(end_slot)
+            .ok_or(BacktrackingProgramMalformed)?;
+        Ok((start != UNSET && end != UNSET && start <= end).then_some((start, end)))
     }
 
     fn register_slot(&self, register: u32) -> Result<usize, BacktrackingProgramMalformed> {
@@ -794,33 +854,16 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         let LookInstruction {
             direction,
             negated,
-            shortest,
-            longest,
             continuation,
         } = look;
         self.charge_a_nested_search(work)?;
         let before = self.slots.clone();
         let base = self.stack.len();
-        let run = match direction {
-            LookDirection::Ahead => self.run(work, body, at, None)?,
-            LookDirection::Behind => {
-                let mut outcome = Run::Failed;
-                for length in shortest..=longest {
-                    Self::charge(work, PARTS_OF_A_UNIT)?;
-                    let Some(start) = usize::try_from(length)
-                        .ok()
-                        .and_then(|length| at.checked_sub(length))
-                    else {
-                        break;
-                    };
-                    outcome = self.run(work, body, start, Some(at))?;
-                    if !matches!(outcome, Run::Failed) {
-                        break;
-                    }
-                }
-                outcome
-            }
+        let required_end = match direction {
+            LookDirection::Ahead => None,
+            LookDirection::Behind => Some(at),
         };
+        let run = self.run(work, body, at, required_end)?;
         let matched = match run {
             Run::Matched(_) => true,
             Run::Failed => false,
@@ -905,6 +948,21 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
                     self.choices = self.choices.saturating_sub(1);
                     return Ok(Backtrack::Resume(pc, at));
                 }
+                Entry::StepForward { pc, at, last } => {
+                    Self::charge(work, PARTS_FOR_ANOTHER_TRY)?;
+                    self.step()?;
+                    let nearer = at.saturating_add(1);
+                    if nearer < last {
+                        self.push_within_the_stack_bound(Entry::StepForward {
+                            pc,
+                            at: nearer,
+                            last,
+                        })?;
+                    } else {
+                        self.choices = self.choices.saturating_sub(1);
+                    }
+                    return Ok(Backtrack::Resume(pc, nearer));
+                }
                 Entry::Greedy { pc, lowest, at } => {
                     Self::charge(work, PARTS_FOR_ANOTHER_TRY)?;
                     let Some(shorter) = self.shorter_that_goes_on(work, pc, lowest, at)? else {
@@ -983,21 +1041,9 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         caseless: bool,
         at: usize,
     ) -> Result<Option<usize>, Halt> {
-        let start_slot = usize::try_from(group)
-            .ok()
-            .and_then(|group| group.checked_mul(2))
-            .ok_or(BacktrackingProgramMalformed)?;
-        let start = *self
-            .slots
-            .get(start_slot)
-            .ok_or(BacktrackingProgramMalformed)?;
-        let end = *self
-            .slots
-            .get(start_slot.saturating_add(1))
-            .ok_or(BacktrackingProgramMalformed)?;
-        if start == UNSET || end == UNSET || end < start {
+        let Some((start, end)) = self.captured(group)? else {
             return Ok(None);
-        }
+        };
         let captured_length = end.saturating_sub(start);
         if at.saturating_add(captured_length) > self.subject.length() {
             return Ok(None);

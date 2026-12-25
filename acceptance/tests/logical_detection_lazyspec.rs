@@ -420,3 +420,108 @@ fn a_logical_signature_whose_regular_expression_holds_a_backreference_or_lookaro
     assert!(found(b"MARK aaab", "Test.Exhausting"), "{REQUIREMENT}");
     assert!(!found(&exhausting, "Test.Exhausting"), "{REQUIREMENT}");
 }
+
+const FORMS_OF_REGULAR_EXPRESSIONS: &[(&str, &str, &[u8], &[u8])] = &[
+    (r"q\Qa.\E+z", "", b"qa..z", b"qa.a.z"),
+    (r"q\Qa\E\Q\E{2}z", "", b"qaaz", b"qaz"),
+    (r"q a (?# seen ) + z", "x", b"qaaz", b"qz"),
+    (r"qa{,2}z", "", b"qaaz", b"qaaaz"),
+    (r"qa{ 1, 2 }z", "", b"qaz", b"qz"),
+    (r"qa{,}z", "", b"qa{,}z", b"qaz"),
+    (r"q[\Qa-c\E]z", "", b"q-z", b"qbz"),
+    (r"q[[:^lower:]]z", "i", b"q1z", b"qAz"),
+    (r"q[\w-]z", "", b"q-z", b"q z"),
+    (r"q(?[ [a-f] - [c] + \d ])z", "", b"q7z", b"qcz"),
+    (r"q(a|b\1)+z", "", b"qabaz", b"qabbz"),
+    (r"q(?|(a)|(b))\1z", "", b"qbbz", b"qabz"),
+    (r"q(?xx:[a c])z", "", b"qcz", b"q z"),
+    (r"q\n^", "m", b"q\nz", b"q\n"),
+    (r"q(?<=(a|xb)q)z", "", b"xbqz", b"bbqz"),
+    (r"[[:<:]]qz[[:>:]]", "", b"-qz-", b"aqz"),
+    (r"(?<=(a|ba)b)c\1z", "", b"babcbaz", b"babcaz"),
+    (r"q(a|ab)(?<=\1)z", "", b"qabz", b"qbz"),
+    (r"q(?|(a)|(b)(c))(d)\3z", "", b"qaddz", b"qadaz"),
+    (r"q\x{ 7a }", "", b"qz", b"qx"),
+];
+
+#[test]
+fn a_regular_expression_is_read_as_the_signature_format_reads_it() {
+    const REQUIREMENT: &str = "A Regular Expression Is Read As The Signature Format Reads It";
+    let signatures = FORMS_OF_REGULAR_EXPRESSIONS
+        .iter()
+        .enumerate()
+        .map(|(number, (expression, flags, _, _))| {
+            format!("Test.Form{number};Target:0;0&1;4d41524b;0/{expression}/{flags}")
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (directory, compiled) = loose_databases("expression-forms", &[("local.ldb", &signatures)]);
+    let found = |number: usize, text: &[u8]| {
+        scanned(
+            &directory,
+            &compiled.image,
+            &[],
+            &[b"MARK ".as_slice(), text].concat(),
+        )
+        .contains(&format!("Test.Form{number}.UNOFFICIAL"))
+    };
+
+    for (number, (expression, flags, matching, other)) in
+        FORMS_OF_REGULAR_EXPRESSIONS.iter().enumerate()
+    {
+        assert!(
+            found(number, matching),
+            "{REQUIREMENT}: /{expression}/{flags} misses {:?}",
+            matching.escape_ascii().to_string()
+        );
+        assert!(
+            !found(number, other),
+            "{REQUIREMENT}: /{expression}/{flags} matches {:?}",
+            other.escape_ascii().to_string()
+        );
+    }
+}
+
+#[test]
+fn a_call_of_a_group_is_not_read_as_a_backreference() {
+    const REQUIREMENT: &str = "A Call Of A Group Is Not Read As A Backreference";
+    let directory = scratch_directory("calls-of-groups").unwrap();
+    for (case, call) in [r"\g<1>", r"\g'1'", r"\g<-1>", r"\g<n>"].iter().enumerate() {
+        let databases = directory.join(format!("databases-{case}"));
+        std::fs::create_dir(&databases).unwrap();
+        let signature = format!("Test.Call;Target:0;0&1;4d41524b;0/(?<n>a|b){call}/\n");
+        write_file(&databases.join("local.ldb"), signature.as_bytes()).unwrap();
+
+        let refused = compile(&databases, &directory, "calls").err().unwrap().0;
+
+        assert!(
+            refused.contains("local.ldb (logical signatures, 1 line)"),
+            "{REQUIREMENT}: {call}: {refused}"
+        );
+    }
+}
+
+const EXPRESSIONS_PASSED_OVER: &str = "\
+Test.Possessive;Target:0;0&1;4d41524b;0/(.*?)++(e)/
+Test.Never.Taken;Target:0;0&1;4d41524b;0/(|(^)){0}d/
+";
+
+#[test]
+fn a_regular_expression_is_matched_where_the_reference_scanner_passes_a_match_over() {
+    const REQUIREMENT: &str =
+        "A Regular Expression Is Matched Where The Reference Scanner Passes A Match Over";
+    let (directory, compiled) = loose_databases(
+        "expressions-passed-over",
+        &[("local.ldb", EXPRESSIONS_PASSED_OVER)],
+    );
+    for (contents, name) in [
+        (b"x MARK e".as_slice(), "Test.Possessive"),
+        (b"MARK d", "Test.Never.Taken"),
+    ] {
+        assert!(
+            scanned(&directory, &compiled.image, &[], contents)
+                .contains(&format!("{name}.UNOFFICIAL")),
+            "{REQUIREMENT}: {name}"
+        );
+    }
+}
