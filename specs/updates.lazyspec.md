@@ -96,6 +96,13 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - With the setting turned off again and nothing else changed, the next update is refused, naming the database, and once it is gone the update publishes.
 - The refusal is told in the compiler's words on one line, without the unfinished files the update has already removed.
 
+## An Update Refuses A Database Signed With An Expired Certificate Unless update.allow-expired-database-certificates Is On
+
+- A database whose certificate, or any above it, has expired or is not valid yet at the moment of the update is refused, naming the file, the dates, the time the clock gave and the setting, and `image.path` is left as it was: the same file, or none.
+- An update that finds nothing new judges the databases of the current generation, and those of `update.own-databases`, in the same way.
+- With `update.allow-expired-database-certificates` on, the update publishes, and names each such database, as does each later update that finds nothing new.
+- With the setting on, a database whose signature does not verify is refused all the same.
+
 ## An Own File Named Almost Like A Database Refuses The Update, And Any Other Left Unread Is Named
 
 - A file in `update.own-databases` whose name holds a database's extension but does not end with it refuses the update, naming it, and `image.path` keeps the image it had.

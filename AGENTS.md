@@ -76,7 +76,7 @@ Use these words in code, specifications and documents, and no second word for th
 - **Compile**: turning the databases into the image, on install or update.
 - **Load**: mapping the image when the scanner starts or reloads.
 - **Scan time**: the moment a scan runs.
-- **Validity moment**: the moment a signature's certificates are judged at, by default the scan time.
+- **Validity moment**: the moment a signature's certificates are judged at: by default the scan time for a scanned file's, and always the time of the compile or update for a signature database's.
 
 ## How work proceeds
 
