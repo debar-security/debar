@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T05:52:00Z",
+ "generatedAt": "2026-12-25T05:55:41Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -442,7 +442,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 26,
+    "open": 27,
     "closed14d": 6,
     "active": 7,
     "waiting": 4
@@ -740,6 +740,16 @@
      "number": 992,
      "title": "A container signature for members of 0 bytes matches members of any size",
      "url": "https://github.com/debar-security/debar/issues/992",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 994,
+     "title": "A whole xz, 7z, cabinet or DMG file holding a ZIP is not named as damaged",
+     "url": "https://github.com/debar-security/debar/issues/994",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1453,7 +1463,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 40,
+    "open": 41,
     "closed14d": 22,
     "active": 11,
     "waiting": 5
@@ -1943,6 +1953,16 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 993,
+     "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
+     "url": "https://github.com/debar-security/debar/issues/993",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 92,
@@ -2566,9 +2586,9 @@
       "title": "Rule signatures' regular expressions out together, and charge their search for what it costs",
       "url": "https://github.com/debar-security/debar/pull/860",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
