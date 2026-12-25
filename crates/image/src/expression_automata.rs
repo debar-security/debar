@@ -236,7 +236,82 @@ pub fn build_name_search(hir: &Hir) -> Result<BuiltNameSearch, ExpressionNotComp
 mod tests {
     use regex_automata::meta;
 
-    use super::{REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON, with_repeats_unbounded};
+    use regex_automata::nfa::thompson::pikevm::PikeVM;
+    use regex_automata::util::syntax;
+
+    use super::{REPEATS_REQUIRED_BY_A_WIDER_AUTOMATON, compile_text, with_repeats_unbounded};
+
+    const PARTS: [&str; 10] = [
+        "a", "b", "[ab]", "[^a]", "[^a]*", "[^b]+", "[^a]*?", "[ab]?", "(?:ab|b)", "[^a]{2}",
+    ];
+    const LETTERS: [u8; 3] = *b"abx";
+    const PARTS_IN_AN_EXPRESSION: usize = 4;
+    const LONGEST_SUBJECT: u32 = 5;
+
+    fn every_expression() -> Vec<String> {
+        let mut expressions = vec![String::new()];
+        for _ in 0..PARTS_IN_AN_EXPRESSION {
+            expressions = expressions
+                .iter()
+                .flat_map(|expression| PARTS.map(|part| format!("{expression}{part}")))
+                .collect();
+        }
+        expressions
+            .into_iter()
+            .map(|expression| format!("(?s-u:{expression})"))
+            .collect()
+    }
+
+    fn every_subject() -> Vec<Vec<u8>> {
+        let mut subjects = vec![Vec::new()];
+        let mut longest = subjects.clone();
+        for _ in 0..LONGEST_SUBJECT {
+            longest = longest
+                .iter()
+                .flat_map(|subject| LETTERS.map(|letter| [subject.as_slice(), &[letter]].concat()))
+                .collect();
+            subjects.extend_from_slice(&longest);
+        }
+        subjects
+    }
+
+    #[test]
+    fn an_expression_compiled_from_text_finds_what_a_thread_for_each_choice_finds() {
+        let subjects = every_subject();
+        for expression in every_expression() {
+            let compiled = compile_text(&expression).unwrap();
+            let threads = PikeVM::builder()
+                .syntax(syntax::Config::new().unicode(false).utf8(false))
+                .build(&expression)
+                .unwrap();
+            let mut cache = threads.create_cache();
+            for subject in &subjects {
+                assert_eq!(
+                    compiled.find(subject),
+                    threads.find_iter(&mut cache, subject).next(),
+                    "{expression} on {subject:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn choices_that_start_alike_are_still_tried_in_their_order() {
+        for (expression, subject, end) in [
+            ("(?-u:ab*b|ab*c)", "abbc", 3),
+            ("(?-u:a*?b|a*?a)", "aab", 3),
+            ("(?-u:(?:a|ab)c?x|(?:a|ab)c?)", "abx", 3),
+        ] {
+            assert_eq!(
+                compile_text(expression)
+                    .unwrap()
+                    .find(subject)
+                    .map(|found| found.end()),
+                Some(end),
+                "{expression} on {subject}"
+            );
+        }
+    }
 
     #[test]
     fn a_wider_automaton_matches_whatever_the_expression_matches() {
