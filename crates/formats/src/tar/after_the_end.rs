@@ -9,7 +9,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tar::header::{
     BLOCK_BYTES, BLOCK_LENGTH, Block, a_reader_finds_its_checksum, blocks_for, checksum_holds,
-    size_of_the_data_after,
+    has_posix_magic, size_of_the_data_after,
 };
 use crate::tar::known_entries::KnownEntries;
 
@@ -68,11 +68,14 @@ pub fn entry_the_end_cuts(
     mut each_header: impl FnMut(u64, &Block) -> Result<(), InputError>,
 ) -> Result<Option<EntryTheEndCuts>, InputError> {
     let mut at = from;
+    let mut left_unread: Option<EntryTheEndCuts> = None;
     while at < archive.length() {
         archive.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
         let header_end = at.saturating_add(BLOCK_LENGTH);
         if header_end > archive.length() {
-            return Ok(Some(EntryTheEndCuts::with_data_from(archive, at, at)));
+            return Ok(Some(left_unread.unwrap_or_else(|| {
+                EntryTheEndCuts::with_data_from(archive, at, at)
+            })));
         }
         let mut block: Block = [0; BLOCK_BYTES];
         archive.read_at(at, &mut block)?;
@@ -80,9 +83,15 @@ pub fn entry_the_end_cuts(
             if at == from || block.first() == Some(&0) {
                 return Ok(None);
             }
+            if has_posix_magic(&block) {
+                left_unread = Some(EntryTheEndCuts::with_data_from(archive, at, header_end));
+            } else {
+                left_unread.get_or_insert_with(|| EntryTheEndCuts::with_data_from(archive, at, at));
+            }
             at = header_end;
             continue;
         }
+        left_unread = None;
         each_header(at, &block)?;
         let size = size_of_the_data_after(&block);
         if header_end.saturating_add(size) > archive.length() {

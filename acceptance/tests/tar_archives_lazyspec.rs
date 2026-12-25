@@ -433,6 +433,15 @@ fn what_follows_a_tar_without_its_end_or_a_damaged_header_is_scanned() {
     for (what, behind) in [
         ("bytes", long.clone()),
         ("a ZIP", zip_archive(&[Member::stored("one", &long)])),
+        (
+            "a ZIP behind an archive in the same state",
+            [
+                vec![0; 2 * BLOCK],
+                first.clone(),
+                zip_archive(&[Member::stored("one", &long)]),
+            ]
+            .concat(),
+        ),
     ] {
         let native = native_scan(
             &directory,
@@ -447,17 +456,24 @@ fn what_follows_a_tar_without_its_end_or_a_damaged_header_is_scanned() {
         );
     }
     let two_zips = [
-        archive.as_slice(),
-        &zip_written_to_a_pipe("one", &marked("ONESTART")),
-        &zip_written_to_a_pipe("two", &marked("TWOSTART")),
+        zip_written_to_a_pipe("one", &marked("ONESTART")),
+        zip_written_to_a_pipe("two", &marked("TWOSTART")),
     ]
     .concat();
-    let native = native_scan(&directory, &compiled.image, &two_zips).unwrap();
-    assert_eq!(
-        native.found,
-        ["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
-        "{REQUIREMENT}: two ZIPs whose sizes follow their data"
-    );
+    for (what, contents) in [
+        ("a tar", [archive.as_slice(), &two_zips].concat()),
+        (
+            "a tar behind a tar",
+            [archive.as_slice(), &archive, &two_zips].concat(),
+        ),
+    ] {
+        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        assert_eq!(
+            native.found,
+            ["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+            "{REQUIREMENT}: two ZIPs whose sizes follow their data behind {what}"
+        );
+    }
     let zip_with_zeros = zip_archive(&[
         Member::stored("one", &marked("ONESTART")),
         Member::stored("zeros", &[0; 3 * BLOCK]),

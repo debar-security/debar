@@ -313,7 +313,7 @@ impl Settling<'_, '_> {
             next = self.next_end_record(at.saturating_add(1))?;
             let after = next.as_ref().map(|next| next.at);
             let beside = [before.replace(at), after];
-            if self.is_read_apart(at, beside)? {
+            if self.is_read_apart(at, beside) {
                 continue;
             }
             let statement = Statement::of(self.archive, end_record)?;
@@ -370,23 +370,14 @@ impl Settling<'_, '_> {
         })
     }
 
-    fn is_read_apart(
-        &self,
-        at: u64,
-        end_records_beside_it: [Option<u64>; 2],
-    ) -> Result<bool, InputError> {
+    fn is_read_apart(&self, at: u64, end_records_beside_it: [Option<u64>; 2]) -> bool {
         let Some(part) = self.read.part_waiting_with(at) else {
-            return Ok(self.read.scanned_apart(at));
+            return self.read.scanned_apart(at);
         };
-        let is_the_only_one = !end_records_beside_it
+        !end_records_beside_it
             .into_iter()
             .flatten()
-            .any(|beside| part.offset <= beside && beside < part.end());
-        if is_the_only_one {
-            return Ok(true);
-        }
-        let start = read_within(self.archive, part.offset, LOCAL_HEADER_MAGIC.length())?;
-        Ok(start.as_deref() != Some(LOCAL_HEADER_MAGIC))
+            .any(|beside| part.offset <= beside && beside < part.end())
     }
 
     fn next_end_record(&mut self, from: u64) -> Result<Option<EndRecord>, InputError> {
