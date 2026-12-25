@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T01:58:33Z",
+ "generatedAt": "2026-12-25T02:29:27Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -261,7 +261,7 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -838,7 +838,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1649,7 +1649,7 @@
       "conflicts": true,
       "gates": {
        "ci": "none",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1863,7 +1863,7 @@
     },
     {
      "number": 975,
-     "title": "A help file whose pages lie in several intervals in turn, with calls translated, can use up the scan time",
+     "title": "A help file whose pages lie in several intervals in turn can use up the scan time",
      "url": "https://github.com/debar-security/debar/issues/975",
      "state": "open",
      "closedAt": null,
@@ -2114,7 +2114,7 @@
      "title": "Account for all a CAB archive holds",
      "url": "https://github.com/debar-security/debar/pull/925",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pass",
       "review": "pending",
@@ -2152,8 +2152,8 @@
    "counts": {
     "open": 49,
     "closed14d": 12,
-    "active": 10,
-    "waiting": 3
+    "active": 8,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -2435,12 +2435,20 @@
      "url": "https://github.com/debar-security/debar/issues/812",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "feat/801-scripts-normalised-in-pieces",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 829,
+      "title": "Name settings for what they bound, and the limits in results after them",
+      "url": "https://github.com/debar-security/debar/pull/829",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 815,
@@ -2448,12 +2456,20 @@
      "url": "https://github.com/debar-security/debar/issues/815",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/815-page-views-charged",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 829,
+      "title": "Name settings for what they bound, and the limits in results after them",
+      "url": "https://github.com/debar-security/debar/pull/829",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 836,
@@ -3184,10 +3200,10 @@
    "label": "goal: debar scan and the library",
    "state": "active",
    "counts": {
-    "open": 6,
+    "open": 5,
     "closed14d": 1,
-    "active": 3,
-    "waiting": 0
+    "active": 1,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -3227,12 +3243,20 @@
      "url": "https://github.com/debar-security/debar/issues/803",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "feat/803-settings-that-each-decide-something",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 829,
+      "title": "Name settings for what they bound, and the limits in results after them",
+      "url": "https://github.com/debar-security/debar/pull/829",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 533,
@@ -3254,18 +3278,6 @@
      "conflicts": false,
      "gates": {
       "ci": "pass",
-      "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 829,
-     "title": "Name settings for what they bound, and the limits in results after them",
-     "url": "https://github.com/debar-security/debar/pull/829",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -3329,8 +3341,8 @@
    "counts": {
     "open": 10,
     "closed14d": 3,
-    "active": 4,
-    "waiting": 0
+    "active": 2,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -3411,12 +3423,20 @@
      "url": "https://github.com/debar-security/debar/issues/801",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "feat/801-scripts-normalised-in-pieces",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 829,
+      "title": "Name settings for what they bound, and the limits in results after them",
+      "url": "https://github.com/debar-security/debar/pull/829",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 805,
@@ -3424,12 +3444,20 @@
      "url": "https://github.com/debar-security/debar/issues/805",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "feat/803-settings-that-each-decide-something",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 829,
+      "title": "Name settings for what they bound, and the limits in results after them",
+      "url": "https://github.com/debar-security/debar/pull/829",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 875,
