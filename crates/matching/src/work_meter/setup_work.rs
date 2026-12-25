@@ -1,4 +1,5 @@
 use super::instructions::{all_of, as_count, each, parts_for_instructions};
+use super::lzfse_work::LzfseWork;
 use super::picture_work::PictureCounts;
 
 const INSTRUCTIONS_FOR_AN_INFLATED_BLOCK: u64 = 20_000;
@@ -34,8 +35,12 @@ const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
 const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
+const INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING: u64 = 2_000;
+const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
+const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
 const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
@@ -105,10 +110,18 @@ pub enum SetupWork {
     LzmaModel {
         literal_coders: u64,
     },
+    Lzfse(LzfseWork),
+    PpmdModel,
+    FolderOfNothing {
+        streams: u64,
+    },
     PictureFingerprint(PictureCounts),
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    EncodedTextRead {
+        characters: u64,
     },
     LinksRead {
         bytes: u64,
@@ -150,15 +163,7 @@ impl SetupWork {
                 INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME
             }
             Self::QuantumModelShrunk { symbols, sorted } => {
-                let symbols = as_count(symbols);
-                if sorted {
-                    symbols
-                        .saturating_mul(symbols)
-                        .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
-                        >> 1
-                } else {
-                    symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
-                }
+                instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
             Self::DeflateLookupTables { lengths } => {
@@ -211,9 +216,16 @@ impl SetupWork {
             Self::LzmaModel { literal_coders } => literal_coders
                 .saturating_mul(INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER)
                 .saturating_add(INSTRUCTIONS_FOR_AN_LZMA_MODEL),
+            Self::FolderOfNothing { streams } => INSTRUCTIONS_FOR_A_FOLDER_OF_NOTHING
+                .saturating_add(streams.saturating_mul(INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING)),
+            Self::PpmdModel => INSTRUCTIONS_FOR_A_PPMD_MODEL,
+            Self::Lzfse(lzfse) => lzfse.instructions(),
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
+            Self::EncodedTextRead { characters } => {
+                characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
+            }
             Self::LinksRead { bytes, tags } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
                 .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
@@ -233,5 +245,16 @@ impl SetupWork {
                 (1, INSTRUCTIONS_FOR_A_LINK_CHECKED),
             ]),
         }
+    }
+}
+
+const fn instructions_to_shrink_a_quantum_model(symbols: u64, sorted: bool) -> u64 {
+    if sorted {
+        symbols
+            .saturating_mul(symbols)
+            .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
+            >> 1
+    } else {
+        symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
     }
 }

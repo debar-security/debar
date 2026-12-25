@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::accounts::DecodingEnd;
 use crate::decoder_history::DecoderMemory;
 use crate::lzma_history::OutputSoFar;
 use crate::object::Object;
@@ -7,6 +8,7 @@ use crate::pulled::{Pull, Reading};
 use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
 use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, MainCoder};
 use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
+use crate::seven_zip::packed_read::PackedRead;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
@@ -153,6 +155,18 @@ impl FolderSource {
 }
 
 impl<'o> FolderBytes<'o> {
+    #[must_use]
+    pub fn accounting_for_its_end_through(self, read_apart: Option<Object<'o>>) -> Self {
+        match self {
+            Self::OneCoder(bytes) => {
+                Self::OneCoder(Box::new(bytes.accounting_for_its_end_through(read_apart)))
+            }
+            Self::FourStreams(bytes) => {
+                Self::FourStreams(Box::new(bytes.accounting_for_its_end_through(read_apart)))
+            }
+        }
+    }
+
     pub fn new(
         archive: Object<'o>,
         source: FolderSource,
@@ -180,6 +194,22 @@ impl<'o> FolderBytes<'o> {
             Self::OneCoder(bytes) => bytes.ending(),
             Self::FourStreams(bytes) => bytes.ending(),
         }
+    }
+
+    pub fn packed_read(&self) -> PackedRead {
+        let (windows, used_up) = match self {
+            Self::OneCoder(bytes) => (vec![bytes.packed_read()], true),
+            Self::FourStreams(bytes) => (bytes.packed_read(), bytes.used_its_streams_up()),
+        };
+        let whole = self.ending() == Ending::Whole && !self.ended_short() && used_up;
+        PackedRead::new(
+            windows,
+            if whole {
+                DecodingEnd::WhereTheFormatEndsIt
+            } else {
+                DecodingEnd::BeforeIt
+            },
+        )
     }
 
     pub fn ended_short(&self) -> bool {

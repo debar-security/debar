@@ -1,9 +1,23 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
 
+#[path = "builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
+#[path = "builders/autoit_script.rs"]
+#[allow(dead_code)]
+mod autoit_script;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/lha_archive.rs"]
+#[allow(dead_code)]
+mod lha_archive;
 #[path = "builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
@@ -17,12 +31,17 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
+};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
+use acceptance::hangul3_document::{self, Hangul3Document, picture};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::szdd_file::{NO_LETTER, compressed};
 use acceptance::tar_archive::{self, tar_archive};
+use acceptance::tnef_file::{data, title, tnef_file};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{self, zip_archive};
 
@@ -525,11 +544,54 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
             "rar-archive",
             "archive-rar",
         ),
+        (
+            arj_archive::arj_archive(&[arj_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x3fffefff",
+            "arj-archive",
+            "archive-arj",
+        ),
     ] {
         files.push(unopened(after_other_bytes(&archive), line, what, switch));
         files.push(unopened(archive, line, what, switch));
     }
     files
+}
+
+fn disk_image_of(contents: &[u8]) -> Vec<u8> {
+    let mut sector = contents.to_vec();
+    sector.resize(SECTOR, 0);
+    let partition = Partition::named("a")
+        .followed_by(Holding::Adc, 1, adc_run(&sector))
+        .terminated();
+    apple_disk_image(&DiskImage::of(vec![partition])).bytes
+}
+
+fn compiled_autoit_script(version: autoit_script::Version) -> Vec<u8> {
+    let script = autoit_script::Member::stored(autoit_script::PLAIN_SCRIPT, MARK);
+    autoit_script::autoit_archive(version, &[script]).bytes
+}
+
+fn images_documents_and_mail_parts() -> [Unopened; 3] {
+    [
+        unopened(
+            disk_image_of(MARK),
+            "ARCHIVE:0x3ffbffff",
+            "dmg-image",
+            "archive-dmg",
+        ),
+        unopened(
+            Hangul3Document::compressed(hangul3_document::body(&[], &[picture(MARK)])).file(),
+            "DOCUMENT:0x5ff",
+            "hwp-document",
+            "document-hwp",
+        ),
+        unopened(
+            tnef_file(&[title(b"a"), data(MARK)]),
+            "MAIL:0x1",
+            "tnef-file",
+            "mail-tnef",
+        ),
+    ]
 }
 
 fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
@@ -592,6 +654,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "szdd-file",
             "archive-szdd",
         ),
+        unopened(
+            lha_archive::lha_archive(&[lha_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x2fffffff",
+            "lha-archive",
+            "archive-lha",
+        ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];
     for variant in cpio_archive::Variant::ALL {
@@ -610,6 +678,15 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             ));
         }
     }
+    files.extend(autoit_script::Version::ALL.map(|version| {
+        unopened(
+            compiled_autoit_script(version),
+            "ARCHIVE:0x3fffdfff",
+            "autoit-script",
+            "archive-autoit",
+        )
+    }));
+    files.extend(images_documents_and_mail_parts());
     files.extend(archives_found_alone_and_after_other_bytes());
     files
 }
@@ -661,6 +738,16 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         }
     }
 
+    let native = databases.native(
+        &databases.image("off-autoit", &[("own.cfg", "ARCHIVE:0x3fffdfff")]),
+        &after_other_bytes(&compiled_autoit_script(autoit_script::Version::Ea05)),
+    );
+    assert_eq!(
+        native["findings"],
+        json!([finding("autoit-script", "archive-autoit")]),
+        "{REQUIREMENT}: a compiled script after other bytes"
+    );
+
     let text_read_as_mail = [
         &b"plain lines ahead of the message\n".repeat(80)[..],
         b"From: a@b.test\nTo: c@d.test\nSubject: PLAIN   WORDS\nMIME-Version: 1.0\n\nbody\n",
@@ -676,15 +763,15 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
-    let never_opened = databases.image("arj-off", &[("own.cfg", "ARCHIVE:0x3fffefff")]);
-    let arj = [&[0x60, 0xea][..], &[0; 40]].concat();
+    let never_opened = databases.image("xar-off", &[("own.cfg", "ARCHIVE:0x3ff7ffff")]);
+    let xar = [&b"xar!"[..], &[0; 40]].concat();
     assert_eq!(
-        databases.native(&never_opened, &arj)["findings"],
-        databases.native(&every_one, &arj)["findings"],
+        databases.native(&never_opened, &xar)["findings"],
+        databases.native(&every_one, &xar)["findings"],
         "{REQUIREMENT}: content Debar never opens"
     );
     assert_eq!(
-        databases.native(&never_opened, &arj)["findings"][0]["cause"],
+        databases.native(&never_opened, &xar)["findings"][0]["cause"],
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );
@@ -939,7 +1026,7 @@ fn a_compile_says_which_switches_change_what_debar_finds_one_line_each() {
             ("daily.cfg", "DOCUMENT:0x0:1:51\nMAIL:0x0\nPCRE:0x1"),
             (
                 "own.cfg",
-                "#ARCHIVE:0x0\nMAIL:0x3\nARCHIVE:0x3ffffffd\nARCHIVE:0x3fffeffe\nDOCUMENT:0x7ef\n\
+                "#ARCHIVE:0x0\nMAIL:0x3\nARCHIVE:0x3ffffffd\nARCHIVE:0x3ff7fffe\nDOCUMENT:0x7ef\n\
                  OTHER:0x7bbf\nPHISHING:0x1\nBYTECODE:0x0",
             ),
         ],

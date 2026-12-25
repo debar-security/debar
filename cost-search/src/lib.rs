@@ -1,5 +1,13 @@
 #![forbid(unsafe_code)]
 
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::unwrap_used,
+    reason = "a builder the tests share; a file it cannot write is one try left out"
+)]
+#[path = "../../acceptance/tests/builders/arj_archive.rs"]
+pub mod arj_archive;
 pub mod assembling;
 pub mod choice_by_number;
 #[allow(
@@ -18,6 +26,15 @@ pub mod help_file_of_chunks;
 pub mod help_file_of_intervals;
 pub mod help_file_of_pages;
 pub mod help_files_together;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a builder the tests share; a file it cannot write is one try left out"
+)]
+#[path = "../../acceptance/tests/builders/lha_archive.rs"]
+pub mod lha_archive;
 pub mod lzx_interval;
 pub mod lzx_steps;
 pub mod moves;

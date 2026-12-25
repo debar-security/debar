@@ -47,7 +47,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 
 | Switches turned off | What a scan does | What the result says |
 | --- | --- | --- |
-| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `document-pdf`, `document-rtf`, `document-swf`, `mail-mbox`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
+| `archive-rar`, `archive-zip`, `archive-gzip`, `archive-bzip2`, `archive-cab`, `archive-ole2`, `archive-tar`, `archive-cpio`, `archive-seven-zip`, `archive-xz`, `archive-szdd`, `archive-autoit`, `archive-lha`, `archive-arj`, `archive-dmg`, `document-pdf`, `document-hwp`, `document-rtf`, `document-swf`, `mail-mbox`, `mail-tnef`, `mach-o-parsing` | matches such a file as its own bytes, and opens nothing in it | names the kind of file, such as `rar-archive` |
 | `document-html` | matches a page as its own bytes, and makes none of its views; the scanner the format was written for matches nothing of it | names `web-page` |
 | `document-script`, `document-javascript-normalisation` | does not match normalised text, or a page's normalised scripts | names `normalised-text` or `web-page-scripts` |
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
