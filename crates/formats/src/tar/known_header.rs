@@ -5,9 +5,12 @@ use crate::tar::header::{Block, Recognised, recognised_header};
 const AFTER_THE_DEVICES_BYTES: usize = 167;
 const AFTER_THE_LINK_BYTES: usize = 255;
 const DIGEST_IN_THE_LINK_OF_APK_TOOLS: &[u8; 11] = b"\0\0\0APK2@\0\x14\0";
+const NO_OWNER: &[u8] = b"       \0";
 const SPACE: u8 = b' ';
-const START_OF_A_NUMBER_IN_BASE_256: u8 = 0x80;
-const START_OF_A_NEGATIVE_NUMBER: u8 = 0xff;
+const START_IN_BASE_256_BYTES: usize = 4;
+const START_OF_A_NUMBER_IN_BASE_256: &[u8] = &[0x80, 0, 0, 0];
+const START_OF_A_NEGATIVE_NUMBER: &[u8] = &[0xff; START_IN_BASE_256_BYTES];
+const TIME_IN_BASE_256_BYTES: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownHeader {
@@ -315,8 +318,9 @@ impl Octal {
         let value = digits.iter().fold(0u64, |value, digit| {
             value.wrapping_shl(3) | u64::from(digit.wrapping_sub(b'0'))
         });
-        Some(Self {
-            value: (!digits.is_empty()).then_some(value),
+        let is_empty = digits.is_empty();
+        (!is_empty || blanks == 0).then_some(Self {
+            value: (!is_empty).then_some(value),
         })
     }
 }
@@ -325,13 +329,14 @@ struct Number;
 
 impl Number {
     fn known(field: &[u8]) -> Option<Self> {
-        let is_in_base_256 = matches!(
-            field.first(),
-            Some(&(START_OF_A_NUMBER_IN_BASE_256 | START_OF_A_NEGATIVE_NUMBER))
-        );
-        if !is_in_base_256 {
-            Octal::known(field)?;
-        }
-        Some(Self)
+        let (start, number) = field.split_at_checked(START_IN_BASE_256_BYTES)?;
+        let is_below_zero = number.first().is_some_and(|byte| *byte >= 0x80);
+        let is_a_time = number.len() == TIME_IN_BASE_256_BYTES;
+        let is_known = match start {
+            START_OF_A_NUMBER_IN_BASE_256 => !(is_a_time && is_below_zero),
+            START_OF_A_NEGATIVE_NUMBER => is_below_zero,
+            _ => Octal::known(field).is_some() || (!is_a_time && field == NO_OWNER),
+        };
+        is_known.then_some(Self)
     }
 }

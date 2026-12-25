@@ -324,15 +324,36 @@ fn a_size_is_known_as_digits_between_blanks_and_zeros() {
 }
 
 #[test]
-fn numbers_no_reader_is_led_by_are_known_in_base_256() {
-    for at in [USER_AT, 116, TIME_AT] {
-        for first in [0x80, 0xff] {
-            let length = if at == TIME_AT { 12 } else { 8 };
-            let mut number = vec![7; length];
-            number[0] = first;
-            let header = Header::new(Mark::Gnu, b'0').with(at, &number);
-            assert!(!is_named_beside_two_files(&header.before(b"")), "{at}");
-        }
+fn owners_and_times_are_known_in_base_256_and_as_nothing_but_not_as_blanks() {
+    for (at, number, is_known) in [
+        (USER_AT, &[0x80, 0, 0, 0, 0xff, 0xff, 0xff, 0xfe][..], true),
+        (
+            USER_AT,
+            &[0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xfe],
+            true,
+        ),
+        (USER_AT, &[0x80, 0, 0, 1, 0, 0, 0, 0], false),
+        (USER_AT, &[0x81, 0, 0, 0, 0, 0, 0, 1], false),
+        (USER_AT, &[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 1], false),
+        (TIME_AT, &[0x80, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0], true),
+        (TIME_AT, &[0xff; 12], true),
+        (TIME_AT, &[0x80, 0, 0, 0, 0x80, 0, 0, 0, 0, 0, 0, 0], false),
+        (TIME_AT, &[0x80, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0], false),
+        (
+            TIME_AT,
+            &[0xff, 0xff, 0xff, 0xff, 0, 0, 0, 0, 0, 0, 0, 0],
+            false,
+        ),
+        (USER_AT, b"       \0", true),
+        (USER_AT, b"        ", false),
+        (TIME_AT, b"           \0", false),
+        (329, b"       \0", false),
+        (USER_AT, b"     \0\0\0", false),
+        (USER_AT, &[0; 8], true),
+    ] {
+        let header = Header::new(Mark::Gnu, b'0').with(at, number);
+        let is_named = is_named_beside_two_files(&header.before(b""));
+        assert_eq!(is_named, !is_known, "{at}: {number:?}");
     }
     let size = [&[0x80][..], &[0; 9], &[2, 0]].concat();
     let header = Header::new(Mark::Gnu, b'0').with(SIZE_AT, &size);
