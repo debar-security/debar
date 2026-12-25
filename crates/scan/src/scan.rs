@@ -11,8 +11,9 @@ use debar_formats::{
     Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TakenByTheScan, TriggerFacts,
     TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
     WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    holds_a_btrfs_volume, holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in,
+    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
+    run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -2981,13 +2982,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     return Ok(());
                 }
             } else if opened_by_a_mark {
-                self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
+                self.note_a_disk_behind_the_mark()?;
             }
         }
         if self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none() {
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
+    }
+
+    fn note_a_disk_behind_the_mark(&mut self) -> Result<(), ScanFailure> {
+        self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
+        if holds_a_guid_partition_table(&self.current().bytes)? {
+            self.note_an_unopened_kind(ObjectKind::GuidPartitionTable)?;
+        }
+        if holds_a_btrfs_volume(&self.current().bytes)? {
+            self.note_an_unopened_kind(ObjectKind::BtrfsVolume)?;
+        }
+        Ok(())
     }
 
     fn note_an_unopened_kind(&mut self, kind: ObjectKind) -> Result<(), ScanFailure> {

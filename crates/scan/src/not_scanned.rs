@@ -343,7 +343,6 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
         FileSystemVolume::Ext => "ext-volume",
         FileSystemVolume::Xfs => "xfs-volume",
         FileSystemVolume::SquashFs => "squashfs-volume",
-        FileSystemVolume::Btrfs => "btrfs-volume",
     })
 }
 

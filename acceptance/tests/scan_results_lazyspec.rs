@@ -3439,11 +3439,13 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         (1_080, b"\x53\xef"),
         (1_100, b"\x01"),
     ];
-    let behind_any: [Marked<'_>; 5] = [
+    let behind_any: [Marked<'_>; 7] = [
         ("hfs-plus-partition", &hfs_plus),
         ("hfs-volume", &hfs),
         ("ext-volume", &ext),
         ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        ("gpt-partition-table", &[(512, b"EFI PART")]),
+        ("gpt-partition-table", &[(4_096, b"EFI PART")]),
         (
             "mbr-partition-table",
             &[(446, one_partition), (510, b"\x55\xaa")],

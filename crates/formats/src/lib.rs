@@ -90,6 +90,7 @@ mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
+mod volume_behind_another_mark;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -150,6 +151,7 @@ pub use picture_fingerprint::{
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
+pub use volume_behind_another_mark::{holds_a_btrfs_volume, holds_a_guid_partition_table};
 
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
