@@ -6,13 +6,17 @@ use debar_platform::input::InputError;
 use crate::scan_stop::{ScanStop, StopReason};
 
 mod byte_work;
+mod decoding_work;
 mod instructions;
+mod lzfse_work;
 mod matching_work;
 mod picture_work;
 mod setup_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
+pub use decoding_work::{Codec, Decoded, DecodingWork, RarFilter};
 pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
+pub use lzfse_work::LzfseWork;
 pub use picture_work::PictureCounts;
 pub use setup_work::SetupWork;
 
@@ -268,6 +272,17 @@ impl WorkMeter {
 
     pub fn charge_within_the_budget(&self, units: u64) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(units.saturating_mul(PARTS_OF_A_UNIT))
+    }
+
+    pub fn charge_decoding(&self, decoding: DecodingWork) {
+        self.charge_parts(decoding.parts());
+    }
+
+    pub fn charge_decoding_within_the_budget(
+        &self,
+        decoding: DecodingWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(decoding.parts())
     }
 
     pub fn charge_setup(&self, setup: SetupWork) {

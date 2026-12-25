@@ -1,4 +1,4 @@
-use debar_image::EngineFeature;
+use debar_image::{EngineFeature, ObjectKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
@@ -19,6 +19,10 @@ pub enum Fact {
     OverlappingParts,
     ObfuscatedNames,
     BrokenStructure {
+        at: u64,
+    },
+    BrokenUnlessOpenedAs {
+        kind: ObjectKind,
         at: u64,
     },
     Unsupported(Unsupported),
@@ -101,7 +105,6 @@ impl LeftByASwitch {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unsupported {
     CompressionMethod,
-    HangulDocument,
     MacroSheetInABookStream,
     OneNoteSectionKeptOnADisk,
     RtfContentOutsideObjectData,

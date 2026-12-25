@@ -9,6 +9,7 @@ mod lzx_codes;
 mod lzx_folder;
 mod lzx_window;
 mod mszip;
+mod mszip_codes;
 mod quantum;
 mod quantum_folder;
 mod quantum_input;

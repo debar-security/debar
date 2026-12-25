@@ -1,3 +1,5 @@
+use crate::seven_zip::listed::{Listed, NotTaken};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
     Damaged,
@@ -8,18 +10,33 @@ const LARGEST_COUNT: u64 = 0x8000_0000;
 const NUMBER_BYTES: u32 = 8;
 const CHECK_HELD_BYTES: u64 = 8;
 
+const DUMMY: u64 = 0x19;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum BesideTheList {
+    Padding,
+    Content,
+}
+
 pub struct HeaderReader<'h> {
     bytes: &'h [u8],
     allowance: u64,
     left_to_hold: u64,
+    padding: Option<u8>,
+    beside_the_list: BesideTheList,
+    not_taken: NotTaken,
 }
 
 impl<'h> HeaderReader<'h> {
-    pub const fn new(bytes: &'h [u8], allowance: u64) -> Self {
+    pub fn new(bytes: &'h [u8], allowance: u64) -> Self {
         Self {
             bytes,
             allowance,
             left_to_hold: allowance,
+            padding: None,
+            beside_the_list: BesideTheList::Padding,
+            not_taken: NotTaken::default(),
         }
     }
 
@@ -52,10 +69,6 @@ impl<'h> HeaderReader<'h> {
         Ok(taken)
     }
 
-    pub fn skip(&mut self, count: u64) -> Result<(), Unread> {
-        self.bytes(count).map(|_| ())
-    }
-
     pub fn number(&mut self) -> Result<u64, Unread> {
         let first = self.byte()?;
         let mut value = 0u64;
@@ -85,17 +98,65 @@ impl<'h> HeaderReader<'h> {
         Ok(u32::from_le_bytes(word))
     }
 
-    pub fn sized_data_skipped(&mut self) -> Result<(), Unread> {
-        let size = self.number()?;
-        self.skip(size)
+    pub const fn holds_content_beside_the_list(&mut self) {
+        self.beside_the_list = BesideTheList::Content;
     }
 
-    pub fn sized_data_skipped_if_present(&mut self) -> Result<(), Unread> {
+    pub fn holds_beside_the_list(&mut self, data: &[u8]) {
+        let Some(first) = data.first() else {
+            return;
+        };
+        let padding = *self.padding.get_or_insert(*first);
+        if data.iter().any(|byte| *byte != padding) {
+            self.holds_content_beside_the_list();
+        }
+    }
+
+    pub fn property_beside_the_list(&mut self, property: u64) -> Result<(), Unread> {
         let size = self.number()?;
-        if size <= self.left() {
-            self.skip(size)?;
+        self.sized_property_beside_the_list(property, size)
+    }
+
+    pub fn sized_property_beside_the_list(
+        &mut self,
+        property: u64,
+        size: u64,
+    ) -> Result<(), Unread> {
+        let data = self.bytes(size)?;
+        if property == DUMMY {
+            self.holds_beside_the_list(data);
+        } else {
+            self.holds_content_beside_the_list();
         }
         Ok(())
+    }
+
+    pub fn property_of_the_archive(&mut self, property: u64) -> Result<(), Unread> {
+        let size = self.number()?;
+        if size <= self.left() {
+            return self.sized_property_beside_the_list(property, size);
+        }
+        self.holds_content_beside_the_list();
+        Ok(())
+    }
+
+    pub fn taken_if_next(&mut self, property: u64) {
+        let from_here = self.bytes;
+        if self.number() != Ok(property) {
+            self.bytes = from_here;
+        }
+    }
+
+    pub fn ended(mut self) -> BesideTheList {
+        self.holds_beside_the_list(self.bytes);
+        if !self.not_taken.is_nothing() {
+            self.holds_content_beside_the_list();
+        }
+        self.beside_the_list
+    }
+
+    pub fn listed<T>(&self, entries: Vec<T>) -> Listed<T> {
+        self.not_taken.listed(entries)
     }
 
     pub fn internal(&mut self) -> Result<(), Unread> {
@@ -142,6 +203,49 @@ impl Length for [u8] {
     fn length(&self) -> u64 {
         u64::try_from(self.len()).unwrap_or(u64::MAX)
     }
+}
+
+pub fn beyond_the_flags(data: &[u8], count: u32) -> Result<&[u8], Unread> {
+    let mut flags = HeaderReader::new(data, 0);
+    flags.bytes(u64::from(count).div_ceil(8))?;
+    Ok(flags.bytes)
+}
+
+pub fn beyond_the_values_of_each_file(
+    data: &[u8],
+    files: u32,
+    value_bytes: u64,
+) -> Result<&[u8], Unread> {
+    let mut values = HeaderReader::new(data, data.length());
+    values.values_of_each_file(files, value_bytes)?;
+    Ok(values.bytes)
+}
+
+impl HeaderReader<'_> {
+    pub fn values_of_each_file(&mut self, files: u32, value_bytes: u64) -> Result<(), Unread> {
+        let defined = if self.byte()? == 0 {
+            let flags = self.bytes(u64::from(files).div_ceil(8))?;
+            set_among(flags, files)
+        } else {
+            files
+        };
+        self.internal()?;
+        self.bytes(u64::from(defined).saturating_mul(value_bytes))?;
+        Ok(())
+    }
+}
+
+fn set_among(flags: &[u8], count: u32) -> u32 {
+    let beyond_the_count = (count.next_multiple_of(8)).wrapping_sub(count);
+    let within_the_last = u8::MAX.checked_shl(beyond_the_count).unwrap_or(0);
+    let Some((last, whole)) = flags.split_last() else {
+        return 0;
+    };
+    whole
+        .iter()
+        .chain(&[last & within_the_last])
+        .map(|flags| flags.count_ones())
+        .fold(0u32, u32::saturating_add)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
