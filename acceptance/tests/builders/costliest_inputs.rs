@@ -50,6 +50,7 @@ pub struct CostlyInput {
 }
 
 pub const FILE_TYPES: &str = "\
+0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
 0:0:435753:SWF (zlib compressed):CL_TYPE_ANY:CL_TYPE_SWF:71
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ

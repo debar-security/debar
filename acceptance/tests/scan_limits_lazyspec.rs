@@ -8,6 +8,9 @@ mod costs_by_size;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects)]
 mod cpio_archive;
+#[path = "builders/egg_archive.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod egg_archive;
 #[path = "builders/fsg_packed.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects)]
 mod fsg_packed;

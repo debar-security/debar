@@ -18,6 +18,7 @@ use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions, LzmaWriter};
 use std::io::Write as _;
 
 use super::costliest_inputs::costly_decoding;
+use super::egg_archive::{self, Block, egg_archive};
 use super::lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, LzmaSymbols};
 use super::mew_packed::{self, Mew, Variant};
 use super::upx_packed::{Decompressor, UpxPacked, lzma_compressed};
@@ -40,6 +41,7 @@ const PPMD_MEMORY: u32 = 16 << 20;
 const HIGHEST_PPMD_ORDER: u8 = 64;
 const USUAL_PPMD_ORDER: u8 = 6;
 const SMALL_FILES: usize = 100;
+const EGG_LZMA: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -362,13 +364,43 @@ fn tiny_chunks(length: usize) -> Vec<u8> {
     xz_of(chunks.finish())
 }
 
-fn flash(contents: &[u8]) -> Vec<u8> {
+struct LzmaStream {
+    properties: u8,
+    data: Vec<u8>,
+}
+
+fn lzma_stream(contents: &[u8]) -> LzmaStream {
     let mut options = LzmaOptions::with_preset(6);
     options.dict_size = LARGE_DICTIONARY;
     let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, false).unwrap();
     let properties = writer.props();
     writer.write_all(contents).unwrap();
     let data = writer.finish().unwrap();
+    LzmaStream { properties, data }
+}
+
+fn egg_block(contents: &[u8]) -> Block {
+    let LzmaStream { properties, data } = lzma_stream(contents);
+    let packed = [
+        [4, 0x41, 5, 0, properties].as_slice(),
+        &LARGE_DICTIONARY.to_le_bytes(),
+        &data,
+    ]
+    .concat();
+    Block::packed_as(EGG_LZMA, contents, packed)
+}
+
+fn egg(contents: &[u8]) -> Vec<u8> {
+    egg_archive(&[egg_archive::Entry::of("a", vec![egg_block(contents)])])
+}
+
+fn egg_of_small_blocks(blocks: usize) -> Vec<u8> {
+    let blocks = (0..blocks).map(|_| egg_block(b"a")).collect();
+    egg_archive(&[egg_archive::Entry::of("a", blocks)])
+}
+
+fn flash(contents: &[u8]) -> Vec<u8> {
+    let LzmaStream { properties, data } = lzma_stream(contents);
     [
         b"ZWS\x0a".as_slice(),
         &u32::try_from(contents.len() + 8).unwrap().to_le_bytes(),
@@ -556,6 +588,13 @@ pub const LZMA_KEPT: &[Shape] = &[
     hostile("xz of chunks of a few packed bytes", |n| tiny_chunks(4 * n)),
     ordinary("Flash of LZMA text", |n| flash(&text(16 * n))),
     hostile("Flash of LZMA noise", |n| flash(&noise(n))),
+    ordinary("EGG of LZMA text", |n| egg(&text(16 * n))),
+    ordinary("EGG of an LZMA program", |n| egg(&program(4 * n))),
+    hostile("EGG of LZMA noise", |n| egg(&noise(n))),
+    hostile("EGG of LZMA of one letter", |n| egg(&vec![b'a'; 16 * n])),
+    hostile("EGG of LZMA blocks of one byte", |n| {
+        egg_of_small_blocks(n / 64)
+    }),
     hostile(
         "xz of the longest repeats behind three delta filters",
         |n| {
