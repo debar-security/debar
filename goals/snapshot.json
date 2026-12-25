@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T20:21:48Z",
+ "generatedAt": "2026-12-25T20:25:42Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -980,7 +980,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 5,
     "closed14d": 12,
     "active": 1,
     "waiting": 0
@@ -1032,6 +1032,16 @@
      "number": 1069,
      "title": "Debar and the reference agree on 50,000 real files",
      "url": "https://github.com/debar-security/debar/issues/1069",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1080,
+     "title": "An address rule's regular expression can miss a match",
+     "url": "https://github.com/debar-security/debar/issues/1080",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
