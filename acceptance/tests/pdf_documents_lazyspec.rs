@@ -1971,23 +1971,27 @@ fn shorter_data_of_a_stream_nothing_attaches_is_scanned(requirement: &str) {
     let piece = &["Test.Piece.UNOFFICIAL"][..];
     let cut = &["Test.Cut.UNOFFICIAL"][..];
     let cut_and_whole = &["Test.Cut.UNOFFICIAL", "Test.Whole.UNOFFICIAL"][..];
-    for (keys, found) in [
-        ("<< /Length 20 >>", piece),
-        ("<< /Length 20 /Type /Other >>", piece),
-        ("<< /Length 206 >>", cut),
-        ("<< /Length 206 /Type /Other >>", cut),
-        ("<< /Length 206>>", cut_and_whole),
-        ("<< /Type /Other /Length 206>>", cut_and_whole),
+    let blanks = "      \nendstream\nendobj\n";
+    let whole = &["Test.Whole.UNOFFICIAL"][..];
+    for (keys, after, found) in [
+        ("<< /Length 20 >>", CLOSED, piece),
+        ("<< /Length 20 /Type /Other >>", CLOSED, piece),
+        ("<< /Length 206 >>", CLOSED, cut),
+        ("<< /Length 206 /Type /Other >>", CLOSED, cut),
+        ("<< /Length 206>>", CLOSED, cut_and_whole),
+        ("<< /Type /Other /Length 206>>", CLOSED, cut_and_whole),
+        ("<< /Length 207 >>", blanks, whole),
+        ("<< /Type /Other /Length 207 >>", blanks, whole),
     ] {
         let stream = [
             format!("@5 0 obj\n{keys}stream\n").as_bytes(),
             &file,
-            b"\nendstream\nendobj\n",
+            after.as_bytes(),
         ]
         .concat();
         let document = attaching_nothing(&attached_and_beside(&stream, &[]));
         write_file(&input, &document).unwrap();
-        let case = format!("{requirement}: {keys}");
+        let case = format!("{requirement}: {keys} {after:?}");
         finds_and_names(&compiled.image, &input, found, false, &case);
     }
 }
@@ -2013,6 +2017,14 @@ fn an_attached_file_is_found_by_its_own_bytes_whatever_else_it_is(requirement: &
         let case = format!("{requirement}: {keys} {after:?} beside {}", beside.len());
         finds_and_names(&compiled.image, &input, whole, false, &case);
     }
+    let after_blanks = [
+        format!("@5 0 obj\n<< /Type /Other {length}>>stream  \n").as_bytes(),
+        &file,
+        b"endstream\nendobj\n",
+    ]
+    .concat();
+    write_file(&input, &attached_and_beside(&after_blanks, &[])).unwrap();
+    finds_and_names(&compiled.image, &input, whole, false, requirement);
 }
 
 fn data_is_read_from_every_place_it_may_start(requirement: &str) {
@@ -2055,7 +2067,41 @@ fn data_is_read_from_every_place_it_may_start(requirement: &str) {
             documents.push((attached_and_beside(&coded, &[]), Expected::Found, "codes"));
         }
     }
+    documents.push((
+        enciphered_to_begin_with_white_space(&body),
+        Expected::Found,
+        "enciphered data that begins as white space does",
+    ));
     each_is_as_expected(requirement, documents);
+}
+
+fn enciphered_to_begin_with_white_space(contents: &[u8]) -> Vec<u8> {
+    let keyword = b">>\nstream\n";
+    let hexed = hex(contents);
+    (0..200)
+        .find_map(|objects_before| {
+            let mut parts = vec![Part::Plain(b"<< /Type /Catalog >>")];
+            parts.extend((0..objects_before).map(|_| Part::Plain(b"null")));
+            parts.push(Part::Stream {
+                dictionary: "/Type /EmbeddedFile /Desc (a stream) /Filter /AHx",
+                data: &hexed,
+            });
+            let mut document = encrypted_pdf(Handler::Rc4OfRevision3, b"", &parts);
+            let start = document
+                .windows(keyword.len())
+                .position(|window| window == keyword)?
+                + keyword.len();
+            let digits = hexed.len().to_string();
+            let length_at = start - keyword.len() - 1 - digits.len();
+            let is_white_space = |byte: u8| matches!(byte, 0 | b'\t' | b'\n' | 12 | b'\r' | b' ');
+            let last = document[start + hexed.len() - 1];
+            (is_white_space(document[start]) && !is_white_space(last)).then(|| {
+                let shorter = (hexed.len() - 1).to_string();
+                document[length_at..length_at + digits.len()].copy_from_slice(shorter.as_bytes());
+                document
+            })
+        })
+        .unwrap()
 }
 
 fn an_object_stream_is_read_only_with_its_doubts(requirement: &str) {
@@ -2087,6 +2133,28 @@ fn an_object_stream_is_read_only_with_its_doubts(requirement: &str) {
             documents.push((document, expected, "a file an object stream attaches"));
         }
     }
+    let specification = numbered(4, FILE_SPECIFICATION.as_bytes());
+    let decoy = numbered(5, b"null");
+    let rows_cut_short = numbered(
+        9,
+        &attachment(
+            "/Type /XRef /W [1 2 1] /Index [5 1] /Filter /RunLengthDecode",
+            "",
+            ON_ITS_OWN_LINE,
+            &[3, 1, 0, 200, 0, 5, 1],
+        ),
+    );
+    documents.push((
+        with_a_table(&[
+            (1, &catalog),
+            (4, &specification),
+            (5, &decoy),
+            (7, &image("/FlateDecode", &zlib(b"a picture"))),
+            (9, &rows_cut_short),
+        ]),
+        Expected::Named,
+        "rows that may place the file attached are cut short",
+    ));
     each_is_as_expected(requirement, documents);
 }
 
@@ -2126,6 +2194,21 @@ fn data_without_its_mark_or_past_it_is_named(requirement: &str) {
             finds_and_names(&compiled.image, &input, found, is_named, &case);
         }
     }
+    let without_a_length = [
+        &b"@5 0 obj\n<< /Filter /AHx >>stream\n"[..],
+        &hexed,
+        b"\nmore",
+        CLOSED.as_bytes(),
+    ]
+    .concat();
+    each_is_as_expected(
+        requirement,
+        vec![(
+            attached_and_beside(&without_a_length, &[]),
+            Expected::Named,
+            "more after the mark of data no length ends",
+        )],
+    );
 }
 
 fn bytes_the_reference_gives_otherwise_are_read_again(requirement: &str) {
