@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:26:22Z",
+ "generatedAt": "2026-12-25T11:28:37Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2562,8 +2562,8 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 8,
-    "closed14d": 2,
+    "open": 7,
+    "closed14d": 3,
     "active": 0,
     "waiting": 0
    },
@@ -2583,16 +2583,6 @@
      "number": 391,
      "title": "Take sha2 0.11.3 so SHA-512 needs both aarch64 capability bits",
      "url": "https://github.com/debar-security/debar/issues/391",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 1007,
-     "title": "Debar's own RSA check agrees with an established library and passes a security review",
-     "url": "https://github.com/debar-security/debar/issues/1007",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2665,6 +2655,16 @@
      "url": "https://github.com/debar-security/debar/issues/872",
      "state": "closed",
      "closedAt": "2026-12-23T23:53:04Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1007,
+     "title": "Debar's own RSA check agrees with an established library and passes a security review",
+     "url": "https://github.com/debar-security/debar/issues/1007",
+     "state": "closed",
+     "closedAt": "2026-12-25T11:28:01Z",
      "progress": "Done",
      "claim": null,
      "pr": null
