@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T00:26:54Z",
+ "generatedAt": "2026-12-25T00:31:02Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -108,7 +108,7 @@
       "title": "Open TNEF files (winmail.dat) and scan everything they hold",
       "url": "https://github.com/debar-security/debar/pull/946",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -230,7 +230,7 @@
       "title": "Scan the streams of HWP 5 documents inflated",
       "url": "https://github.com/debar-security/debar/pull/943",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "stale",
@@ -261,7 +261,7 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -282,7 +282,7 @@
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -615,7 +615,7 @@
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -667,7 +667,7 @@
       "title": "Open HFS+ volumes in disk images",
       "url": "https://github.com/debar-security/debar/pull/926",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -688,7 +688,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -719,7 +719,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1443,7 +1443,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 34,
+    "open": 36,
     "closed14d": 20,
     "active": 12,
     "waiting": 3
@@ -1636,7 +1636,7 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1657,7 +1657,7 @@
       "title": "Name what a 7z archive holds and no scanned file was read from",
       "url": "https://github.com/debar-security/debar/pull/886",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1803,7 +1803,7 @@
       "title": "Name what a 7z archive holds and no scanned file was read from",
       "url": "https://github.com/debar-security/debar/pull/886",
       "draft": false,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1825,6 +1825,26 @@
      "number": 968,
      "title": "A ZIP archive whose directory programs read differently can be clean with a member unscanned",
      "url": "https://github.com/debar-security/debar/issues/968",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 969,
+     "title": "What a disk image keeps for the program that wrote it is counted as read, not scanned",
+     "url": "https://github.com/debar-security/debar/issues/969",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 970,
+     "title": "Two kinds of ordinary disk image are called damaged",
+     "url": "https://github.com/debar-security/debar/issues/970",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
