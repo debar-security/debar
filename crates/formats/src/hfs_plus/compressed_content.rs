@@ -66,7 +66,6 @@ pub struct CompressedContent<'o> {
     a_mark_of_a_stored_chunk: MarkOfAStoredChunk,
     held: Object<'o>,
     method: Method,
-    held_in: HeldIn,
     chunks: ChargedList<ObjectWindow>,
     chunk_bytes: u64,
     declared: u64,
@@ -157,7 +156,6 @@ pub fn compressed_content<'o>(
         a_mark_of_a_stored_chunk,
         held,
         method,
-        held_in,
         chunks,
         chunk_bytes,
         declared: header.size,
@@ -176,6 +174,24 @@ pub fn compressed_content<'o>(
             read,
         }
     })
+}
+
+pub fn chunks_listed_as_unpacked(
+    header: Option<CompressionHeader>,
+    fork: &Object<'_>,
+    beyond: &ModuleContext,
+) -> Result<WasRead, InputError> {
+    let listed_in_the_fork = header.and_then(|header| {
+        METHODS.iter().find_map(|(number, method, held_in)| {
+            (*number == header.method && *held_in == HeldIn::TheResourceFork)
+                .then_some((header.size, *method))
+        })
+    });
+    let Some((size, method)) = listed_in_the_fork else {
+        return Ok(WasRead::ToTheEnd);
+    };
+    let mut chunks = ChargedList::within(beyond.regenerated_reading());
+    listed_chunks(fork, method, size.div_ceil(CHUNK_BYTES), &mut chunks)
 }
 
 const fn room_for(is_held: bool) -> WasRead {
@@ -223,6 +239,10 @@ fn chunks_in_the_resource(
         return Ok(WasRead::Damaged);
     };
     let mut every_one_lies_within = u64::from(count) == wanted && is_the_only_one;
+    let mut listed_up_to = table
+        .offset
+        .saturating_add(4)
+        .saturating_add(u64::from(count).saturating_mul(8));
     for index in 0..u64::from(count).min(wanted) {
         fork.work().charge_within_the_budget(UNITS_FOR_A_CHUNK)?;
         let entry_at = table
@@ -237,11 +257,19 @@ fn chunks_in_the_resource(
             length: u64::from(length),
         };
         every_one_lies_within &= lies.end() <= fork.length();
+        listed_up_to = listed_up_to.max(lies.end());
         if !chunks.pushed(lies) {
             return Ok(WasRead::NoRoom);
         }
     }
-    Ok(all_or_damaged(every_one_lies_within))
+    let lists_every_byte = !holds_more_than_one_byte_value(
+        fork,
+        ObjectWindow {
+            offset: listed_up_to,
+            length: table.end().min(fork.length()).saturating_sub(listed_up_to),
+        },
+    )?;
+    Ok(all_or_damaged(every_one_lies_within && lists_every_byte))
 }
 
 fn next_table_of_blocks(resources: &mut ResourceFork<'_>) -> Result<NextResource, InputError> {
@@ -410,8 +438,7 @@ impl<'o> CompressedContent<'o> {
                 }
             };
             every_chunk_is_whole &= measured == declared
-                && !(self.held_in == HeldIn::TheAttribute
-                    && self.goes_on_behind(chunk, &decoder)?)
+                && !self.goes_on_behind(chunk, &decoder)?
                 && beyond_it.written == 0
                 && beyond_it.decoding != Decoding::Failed;
             if measured > 0 {

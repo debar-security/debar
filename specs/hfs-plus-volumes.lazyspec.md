@@ -29,7 +29,7 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 - The part of a fork beyond its first eight pieces.
 - Each extended attribute of a file, and the text of a symbolic link.
 - Bytes that lie behind the end of a file in its last block, before or after the volume's header, or behind the volume, unless they are one byte repeated.
-- A volume whose version is not its mark's, and one whose header is damaged but whose spare header is whole, also where that one lies at the end of a partition longer than the volume.
+- A volume of a disk image that bears the mark of HFS+ or HFSX where one has its header, whatever version, size of a block or number of blocks that header states; and one whose header is damaged or leads to none of its files but whose spare header is whole, also where that one lies at the end of a partition longer than the volume.
 - Bytes of the volume's own files that hold nothing of the volume: free nodes and free space in the nodes of its trees, its bitmap behind the last block, its startup file, and what stands in place of its spare header, unless they are one byte repeated. Such bytes that follow zeros, and those before or after the volume's header or behind the volume that do, are scanned from where they start too.
 - What a compressed file's attribute holds beside its header where the content lies in the resource fork, unless it is one byte repeated.
 - Stored content of one byte more than its file declares, both with its first byte and without it.
@@ -38,7 +38,8 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 ## What An HFS+ Volume Holds That Debar Cannot Read Is Named
 
 - `undecoded-compression` is named for a file compressed by a method Debar does not know, and `damaged-structure` for a volume, a file or an attribute that is damaged or not all there.
-- `damaged-structure` is named too where a volume contradicts itself: its two headers name different files, its catalog's index leads to a leaf that the row of leaves passes by, its map of further pieces names one place twice, its resource fork holds a list of compressed blocks before the one it names, a compressed file declared empty is not, or bytes follow the end of a compressed attribute.
+- `damaged-structure` is named too where a volume contradicts itself: its two headers name different files, its catalog's index leads to a leaf that the row of leaves passes by, its map of further pieces names one place twice, a resource fork holds a list of compressed blocks beside the one it names, whichever of them the reference scanner reads, a list of compressed blocks passes over content its resource holds behind them, a compressed file declared empty is not, or bytes follow the end of what a compressed attribute or block unpacks to.
+- A partition that also bears the mark of another volume, such as APFS, XFS, SquashFS or ISO 9660, is scanned as that too, which names or opens it.
 - `mbr-partition-table` is named where an MBR lists partitions beside the volume.
 - `not-built` is named for a volume whose journal holds changes not yet made to it.
 - `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.

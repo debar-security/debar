@@ -83,6 +83,20 @@ fn a_volume_a_wrapper_holds_is_handed_on_as_far_as_the_wrapper_reaches() {
 }
 
 #[test]
+fn a_volume_a_wrapper_holds_is_handed_on_whatever_mark_stands_before_it() {
+    let volume = volume();
+    for (case, said, mark) in [
+        ("apfs", volume.len() / WRAPPED_BLOCK, b"NXSB\0\x10\0\0"),
+        ("a wrapped volume of no blocks", 0, &[0; 8]),
+    ] {
+        let mut wrapper = in_a_wrapper(&volume, b"H+", 3, said);
+        wrapper[32..40].copy_from_slice(mark);
+        let seen = VOLUMES.scanned_typed_as(ObjectKind::AnyPartition, &wrapper);
+        assert_eq!(seen.objects, [wrapper, volume.clone()], "{case}");
+    }
+}
+
+#[test]
 fn a_partition_read_only_as_the_reference_reads_it_names_nothing() {
     const PARTITIONS: OneFormat = OneFormat {
         modules: &[&PARTITIONS_OF_ANY_KIND],
