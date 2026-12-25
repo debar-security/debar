@@ -50,7 +50,7 @@ use pictures::{
 use serde_json::{Value, json};
 use tiffs::{
     DEFLATE_TABLE_THE_INFLATER_REFUSES, STUDY_TIFF, STUDY_TIFF_FINGERPRINT, TIFF_REFERENCE,
-    tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
+    VALUE_LIST_AT_THE_BOUND, tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
 };
 
 const FILE_TYPES: &str = "\
@@ -234,9 +234,9 @@ fn a_pictures_fingerprint_is_matched_by_the_signatures_that_test_it() {
 }
 
 #[test]
-fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_settings() {
-    const REQUIREMENT: &str =
-        "Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings";
+fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_settings_or_names_memory_picture_or_script()
+ {
+    const REQUIREMENT: &str = "Every Picture The Reference Fingerprints Is Fingerprinted At The Default Settings, Or Names memory.picture-or-script";
     let (directory, compiled) = databases("picture-fingerprint-every-reference-case");
     let files = study_fixtures();
     assert_eq!(files.len(), REFERENCE.len(), "{REQUIREMENT}");
@@ -294,7 +294,12 @@ fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_sett
                 ),
                 Expected::NoFingerprint(cause) => {
                     assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {name}");
-                    let record = native(&compiled.image, &directory, file, &[]);
+                    let options: &[&str] = if *name == VALUE_LIST_AT_THE_BOUND {
+                        &["--memory.picture-or-script=1GiB"]
+                    } else {
+                        &[]
+                    };
+                    let record = native(&compiled.image, &directory, file, options);
                     assert_eq!(
                         not_scanned(&record),
                         [picture_finding(cause)],
@@ -303,6 +308,64 @@ fn every_picture_the_reference_fingerprints_is_fingerprinted_at_the_default_sett
                 }
             }
         }
+    }
+    a_picture_past_the_default_memory_names_it_until_it_is_raised(
+        REQUIREMENT,
+        &tiffs[VALUE_LIST_AT_THE_BOUND],
+    );
+}
+
+fn a_picture_past_the_default_memory_names_it_until_it_is_raised(
+    requirement: &str,
+    long_list: &[u8],
+) {
+    const A4_AT_1200_DPI: (u16, u16) = (9_921, 14_031);
+    const ONE_GIBIBYTE: &str = "--memory.picture-or-script=1GiB";
+    let (width, height) = A4_AT_1200_DPI;
+    let (directory, compiled) = databases("picture-fingerprint-past-the-default-memory");
+    let page = |luma_sampling: (u8, u8)| {
+        colour(width, height, luma_sampling)
+            .progressive(0)
+            .headers_only()
+    };
+    let separate_scans = colour(8_300, 8_300, (2, 2))
+        .scan_per_component()
+        .headers_only();
+    for (name, picture, options, refused) in [
+        ("an A4 page at 4:2:0", page((2, 2)), &[][..], false),
+        ("an A4 page at 4:4:4", page((1, 1)), &[][..], true),
+        (
+            "an A4 page at 4:4:4 with 1 GiB",
+            page((1, 1)),
+            &[ONE_GIBIBYTE][..],
+            false,
+        ),
+        (
+            "a TIFF of 8,388,608 values in one entry",
+            long_list.to_vec(),
+            &[][..],
+            true,
+        ),
+        ("separate scans", separate_scans.clone(), &[][..], true),
+        (
+            "separate scans with 1 GiB",
+            separate_scans,
+            &[ONE_GIBIBYTE][..],
+            false,
+        ),
+    ] {
+        let record = native(&compiled.image, &directory, &picture, options);
+        let names_the_setting = not_scanned(&record).contains(
+            &json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"}),
+        );
+        assert_eq!(
+            names_the_setting, refused,
+            "{requirement}: {name}: {record}"
+        );
+        assert!(
+            !refused || record["verdict"] == "incomplete",
+            "{requirement}: {name}: {record}"
+        );
     }
 }
 
