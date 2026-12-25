@@ -26,7 +26,8 @@ What a scan finds in a BinHex 4.0 file, as a user of the supported signature for
 
 ## Damage In A BinHex File Is Named
 
-- `damaged-structure` is named where a check fails, a stream is cut short or a header does not hold.
+- `damaged-structure` is named where a check fails, a stream is cut short, a header does not hold or other bytes than zeros follow the forks.
+- It is named where text that reads like a stream opens with a colon and holds no header, wherever that colon lies.
 - A file with one byte changed or cut anywhere is never reported clean unless both forks were scanned.
 
 ## A BinHex Fork Declared Longer Than The Largest File Names That Limit

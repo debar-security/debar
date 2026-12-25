@@ -46,26 +46,35 @@ struct Stream<'o> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenedBy {
     WhatANoticeAnnounces,
-    AnotherCharacterBehindANotice,
+    AnotherCharacterWhereOneMayOpen,
     AColonBehindABlank,
     TheColonThatClosedAStream,
     AColonBehindAnything,
 }
 
 impl OpenedBy {
-    fn starts_a_damaged_stream(self, stream: &Stream<'_>) -> bool {
-        let decoded = stream.block.len();
-        match self {
+    fn starts_a_damaged_stream(
+        self,
+        text: &mut HeldText<'_>,
+        opened_at: u64,
+        decoded: usize,
+        stopped: Stop,
+    ) -> Result<bool, InputError> {
+        let shows_it_decoded = match self {
             Self::WhatANoticeAnnounces => true,
-            Self::AnotherCharacterBehindANotice | Self::TheColonThatClosedAStream => {
+            Self::AnotherCharacterWhereOneMayOpen | Self::TheColonThatClosedAStream => {
                 decoded >= HEADER_BYTES_BESIDE_THE_NAME
             }
             Self::AColonBehindABlank => {
-                decoded >= HEADER_BYTES_BESIDE_THE_NAME
-                    || decoded > 0 && stream.stopped == Stop::AtTheEnd
+                decoded >= HEADER_BYTES_BESIDE_THE_NAME || decoded > 0 && stopped == Stop::AtTheEnd
             }
             Self::AColonBehindAnything => false,
-        }
+        };
+        Ok(shows_it_decoded
+            || self != Self::AnotherCharacterWhereOneMayOpen
+                && is_no_colon_before_another(text, opened_at)?
+                && looks_like_a_stream(text, opened_at.saturating_add(1), Colons::AreRare)?
+                    == LooksLike::AStream)
     }
 }
 
@@ -78,7 +87,7 @@ struct Opening {
 impl Opening {
     const fn where_to_look_next(self) -> u64 {
         match self.is {
-            OpenedBy::AnotherCharacterBehindANotice => self.at,
+            OpenedBy::AnotherCharacterWhereOneMayOpen => self.at,
             _ => self.at.saturating_add(1),
         }
     }
@@ -96,7 +105,7 @@ pub struct StreamsAsTheFormatDefines<'o> {
     known: Option<KnownStream>,
     text_from: u64,
     looked_from: u64,
-    a_notice_came_before: bool,
+    a_stream_may_open_here: bool,
     a_stream_closed_at: Option<u64>,
     step: Step<'o>,
 }
@@ -209,13 +218,33 @@ enum LooksLike {
     OtherText,
 }
 
-fn looks_like_a_stream(text: &mut HeldText<'_>, from: u64) -> Result<LooksLike, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Colons {
+    AreRare,
+    MayFollow,
+}
+
+fn is_no_colon_before_another(text: &mut HeldText<'_>, opened_at: u64) -> Result<bool, InputError> {
+    let mut is_a_colon = false;
+    text.position_from(opened_at.saturating_add(1), |byte| {
+        is_a_colon = byte == b':';
+        !byte.is_ascii_whitespace()
+    })?;
+    Ok(!is_a_colon)
+}
+
+fn looks_like_a_stream(
+    text: &mut HeldText<'_>,
+    from: u64,
+    colons: Colons,
+) -> Result<LooksLike, InputError> {
     let mut looked_at = 0u32;
     let mut others = 0u32;
     text.position_from(from, |byte| {
         if !byte.is_ascii_whitespace() {
             looked_at = looked_at.saturating_add(1);
-            others = others.saturating_add(u32::from(!is_a_character(byte) && byte != b':'));
+            let belongs = is_a_character(byte) || byte == b':' && colons == Colons::MayFollow;
+            others = others.saturating_add(u32::from(!belongs));
         }
         looked_at >= CHARACTERS_LOOKED_AT
     })?;
@@ -257,7 +286,7 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
             known: None,
             text_from,
             looked_from: text_from,
-            a_notice_came_before: true,
+            a_stream_may_open_here: true,
             a_stream_closed_at: None,
             step: Step::Between,
         })
@@ -265,7 +294,7 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
 
     fn next_opening(&mut self, text: &mut HeldText<'o>) -> Result<Option<Opening>, InputError> {
         loop {
-            if std::mem::take(&mut self.a_notice_came_before) {
+            if std::mem::take(&mut self.a_stream_may_open_here) {
                 let mut is_a_colon = false;
                 let at = text.position_from(self.looked_from, |byte| {
                     is_a_colon = byte == b':';
@@ -274,11 +303,11 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
                 let Some(at) = at else {
                     return Ok(None);
                 };
-                let is = match looks_like_a_stream(text, at.saturating_add(1))? {
+                let is = match looks_like_a_stream(text, at.saturating_add(1), Colons::MayFollow)? {
                     LooksLike::AStream => OpenedBy::WhatANoticeAnnounces,
                     LooksLike::TheStartOfOne if is_a_colon => OpenedBy::WhatANoticeAnnounces,
                     _ if is_a_colon => OpenedBy::AColonBehindABlank,
-                    _ => OpenedBy::AnotherCharacterBehindANotice,
+                    _ => OpenedBy::AnotherCharacterWhereOneMayOpen,
                 };
                 return Ok(Some(Opening { at, is }));
             }
@@ -309,7 +338,7 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
                 }));
             }
             self.looked_from = at.saturating_add(1);
-            self.a_notice_came_before = true;
+            self.a_stream_may_open_here = true;
         }
     }
 
@@ -348,10 +377,17 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
             stream.stopped = Stop::EnoughDecoded;
             stream.decode_until(HEADER_BYTES_BESIDE_THE_NAME)?;
         }
-        if header.is_none() && !opening.is.starts_a_damaged_stream(&stream) {
-            self.looked_from = opening.where_to_look_next();
-            self.text = Some(stream.characters.into_text());
-            return Ok(None);
+        if header.is_none() {
+            let (decoded, stopped) = (stream.block.len(), stream.stopped);
+            let text = stream.characters.text();
+            if !opening
+                .is
+                .starts_a_damaged_stream(text, starts_at, decoded, stopped)?
+            {
+                self.looked_from = opening.where_to_look_next();
+                self.text = Some(stream.characters.into_text());
+                return Ok(None);
+            }
         }
         let mut stream = Box::new(stream);
         self.step = match header {
@@ -498,9 +534,10 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
         }
         let is_short = taken.production.length() <= LARGEST_OBJECT_LEFT_UNSCANNED;
         self.stream_ended(&stream, DecodingEnd::WhereTheFormatEndsIt, context);
-        if is_short && !holds_only_zeros {
+        if !holds_only_zeros {
             context.reached_silently(Limit::DamagedStructure);
         }
+        self.a_stream_may_open_here = stream.stopped == Stop::AtNoCharacter;
         self.go_on_after(*stream);
         if holds_only_zeros || is_short {
             taken

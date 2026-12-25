@@ -488,6 +488,110 @@ fn streams_behind_their_own_notices_are_not_lost(
     );
 }
 
+fn streams_without_a_notice_are_not_lost(library: &Library, file: &BinHexFile, requirement: &str) {
+    let first = BinHexFile::holding(b"clean data fork", b"").bytes();
+    let first = first.trim_ascii_end();
+    for between in [b"\n".as_slice(), b"", b"\0", b"\nHere is the other file:\n"] {
+        let before_it = [first, between].concat();
+        let whole = [before_it.as_slice(), &file.stream(), b"\n"].concat();
+        assert!(
+            !is_lost_silently(library, &whole),
+            "{requirement}: {between:?}"
+        );
+        for at in before_it.len()..before_it.len() + 40 {
+            for changed in [b'!', b'"', b'r', b'~', b' ', b':', 0] {
+                let mut damaged = whole.clone();
+                damaged[at] = changed;
+                let mut longer = whole.clone();
+                longer.insert(at, changed);
+                for (how, damaged) in [("set", damaged), ("put in", longer)] {
+                    assert!(
+                        !is_lost_silently(library, &damaged),
+                        "{requirement}: a second stream behind {between:?}, {changed} {how} at {at}"
+                    );
+                }
+            }
+        }
+        let mut three_changed = whole.clone();
+        three_changed[before_it.len() + 8..][..3].copy_from_slice(b"~~~");
+        assert!(
+            !is_lost_silently(library, &three_changed),
+            "{requirement}: a second stream behind {between:?}, three characters changed"
+        );
+    }
+}
+
+fn a_colon_two_streams_share_is_not_missed(
+    library: &Library,
+    file: &BinHexFile,
+    requirement: &str,
+) {
+    let first = BinHexFile::holding(b"clean data fork", b"").bytes();
+    let first = first.trim_ascii_end();
+    let whole = [&first[..first.len() - 1], &file.stream(), b"\n"].concat();
+    let shared_at = first.len() - 1;
+    for changed in 0..=u8::MAX {
+        let mut damaged = whole.clone();
+        damaged[shared_at] = changed;
+        assert!(
+            !is_lost_silently(library, &damaged),
+            "{requirement}: the colon two streams share is {changed}"
+        );
+    }
+    let mut without = whole.clone();
+    without.remove(shared_at);
+    assert!(
+        !is_lost_silently(library, &without),
+        "{requirement}: the colon two streams share is missing"
+    );
+}
+
+fn headers_that_say_little_are_named(scanner: &Scanner, file: &BinHexFile, requirement: &str) {
+    let clean = BinHexFile::holding(b"clean data fork", b"").bytes();
+    let mut nameless_of_nothing = BinHexFile::holding(b"", b"");
+    nameless_of_nothing.name = Vec::new();
+    let mut header_check_fails = file.stream_bytes();
+    header_check_fails[file.header().len() - 1] ^= 1;
+    for (case, damaged) in [
+        (
+            "a second stream cut within its header",
+            [clean.as_slice(), b"\n", &file.stream()[..12]].concat(),
+        ),
+        (
+            "a second header of no name and no forks",
+            [
+                clean.as_slice(),
+                b"\n",
+                &nameless_of_nothing.stream(),
+                b"\n",
+            ]
+            .concat(),
+        ),
+        (
+            "a header whose check fails",
+            [
+                notice_line(file.line_end),
+                stream_of(&header_check_fails, file.runs, file.line_end),
+            ]
+            .concat(),
+        ),
+    ] {
+        let native = scanner.native(&damaged, &[]);
+        assert_eq!(native.named, [DAMAGED], "{requirement}: {case}: {native:?}");
+    }
+    let mut only_a_resource_fork = BinHexFile::holding(b"", &marked(2, 200, RESOURCE_MARK));
+    only_a_resource_fork.name = Vec::new();
+    let native = scanner.native(
+        &[clean.as_slice(), b"\n", &only_a_resource_fork.stream()].concat(),
+        &[],
+    );
+    assert_eq!(
+        (native.detections.as_slice(), native.named.len()),
+        ([RESOURCE.to_owned()].as_slice(), 0),
+        "{requirement}: no name and only a resource fork: {native:?}"
+    );
+}
+
 #[test]
 fn damage_in_a_binhex_file_is_named() {
     const REQUIREMENT: &str = "Damage In A BinHex File Is Named";
@@ -541,6 +645,9 @@ fn damage_in_a_binhex_file_is_named() {
 
     let (_image, library) = library(&scanner);
     streams_behind_their_own_notices_are_not_lost(&library, &file, REQUIREMENT);
+    streams_without_a_notice_are_not_lost(&library, &file, REQUIREMENT);
+    a_colon_two_streams_share_is_not_missed(&library, &file, REQUIREMENT);
+    headers_that_say_little_are_named(&scanner, &file, REQUIREMENT);
     assert!(!is_lost_silently(&library, &bytes), "{REQUIREMENT}");
     let changed_silently: Vec<(usize, u8)> = (stream_starts_at..bytes.len())
         .flat_map(|at| {

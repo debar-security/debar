@@ -167,6 +167,10 @@ impl<'o> Characters<'o> {
         };
     }
 
+    pub const fn text(&mut self) -> &mut HeldText<'o> {
+        &mut self.text
+    }
+
     pub fn into_text(self) -> HeldText<'o> {
         self.text
     }
