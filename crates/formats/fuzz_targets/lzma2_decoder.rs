@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
+use debar_matching::WorkMeter;
 use std::alloc::System;
 use std::io::{Read, Write};
 use std::num::NonZeroU64;
@@ -48,9 +49,14 @@ struct Chunked {
     consumed: usize,
 }
 
+#[expect(clippy::unwrap_used)]
 fn chunks_decoded(dictionary: u32, stream: &[u8], feeding: Feeding) -> Option<Chunked> {
-    let mut decoder =
-        Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(LARGEST_HISTORY)).ok()?;
+    let mut decoder = Lzma2Decoder::new(
+        dictionary,
+        DecoderMemory::of_its_own(LARGEST_HISTORY),
+        WorkMeter::unlimited(),
+    )
+    .ok()?;
     let mut output = Vec::new();
     let mut consumed = 0usize;
     loop {
@@ -60,7 +66,7 @@ fn chunks_decoded(dictionary: u32, stream: &[u8], feeding: Feeding) -> Option<Ch
             .saturating_sub(output.len())
             .min(feeding.room);
         let before = output.len();
-        let step = decoder.decode(piece, &mut output, room);
+        let step = decoder.decode(piece, &mut output, room).unwrap();
         assert!(
             output.len().saturating_sub(before) <= room,
             "the decoder wrote past the room it was given"
@@ -194,6 +200,7 @@ fn encoded_chunks_round_trip(encoding: Encoding, body: &[u8], feeding: Feeding) 
     );
 }
 
+#[expect(clippy::unwrap_used)]
 fn lzma_decoded(
     properties: LzmaProperties,
     stream: &[u8],
@@ -204,7 +211,7 @@ fn lzma_decoded(
         most_output: u64::try_from(length).unwrap_or(u64::MAX),
         history: DecoderMemory::of_its_own(LARGEST_HISTORY),
     };
-    let mut decoder = LzmaDecoder::new(properties, bounds).ok()?;
+    let mut decoder = LzmaDecoder::new(properties, bounds, WorkMeter::unlimited()).ok()?;
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0usize;
@@ -213,7 +220,7 @@ fn lzma_decoded(
         held.extend_from_slice(stream.get(fed..end).unwrap_or_default());
         fed = end;
         let room = length.saturating_sub(output.len()).min(feeding.room);
-        let step = decoder.decode(&held, &mut output, room);
+        let step = decoder.decode(&held, &mut output, room).unwrap();
         held.drain(..step.consumed.min(held.len()));
         match step.stop {
             LzmaStop::InputShort if fed < stream.len() => {}

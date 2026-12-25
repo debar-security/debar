@@ -7,7 +7,7 @@
 #[path = "costly_archives.rs"]
 mod costly_archives;
 #[path = "costly_decoding.rs"]
-mod costly_decoding;
+pub mod costly_decoding;
 #[path = "rar15_compression.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
 mod rar15_compression;
@@ -50,6 +50,7 @@ pub struct CostlyInput {
 }
 
 pub const FILE_TYPES: &str = "\
+0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
 0:0:435753:SWF (zlib compressed):CL_TYPE_ANY:CL_TYPE_SWF:71
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
@@ -59,6 +60,9 @@ pub const FILE_TYPES: &str = "\
 0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
 0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
+0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE
+0:0:5a5753:SWF (LZMA compressed):CL_TYPE_ANY:CL_TYPE_SWF:81
+1:EOF-512:6b6f6c79:DMG container:CL_TYPE_ANY:CL_TYPE_DMG:73
 ";
 
 const BODY_BYTES: usize = 256 * 1024;
@@ -483,37 +487,37 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
     CostlyInput {
         format: "cabinet",
         input: "MSZIP literals of the shortest codes",
-        build: costly_decoding::mszip_literals_of_the_shortest_codes,
+        build: || costly_decoding::mszip_literals_of_the_shortest_codes(8),
     },
     CostlyInput {
         format: "cabinet",
         input: "MSZIP literals of the longest codes",
-        build: costly_decoding::mszip_literals_of_the_longest_codes,
+        build: || costly_decoding::mszip_literals_of_the_longest_codes(3),
     },
     CostlyInput {
         format: "cabinet",
         input: "MSZIP repeats of three bytes",
-        build: costly_decoding::mszip_repeats_of_three_bytes,
+        build: || costly_decoding::mszip_repeats_of_three_bytes(8),
     },
     CostlyInput {
         format: "cabinet",
         input: "MSZIP repeats of eight bytes",
-        build: costly_decoding::mszip_repeats_of_eight_bytes,
+        build: || costly_decoding::mszip_repeats_of_eight_bytes(16),
     },
     CostlyInput {
         format: "cabinet",
         input: "MSZIP repeats of the longest codes",
-        build: costly_decoding::mszip_repeats_of_the_longest_codes,
+        build: || costly_decoding::mszip_repeats_of_the_longest_codes(4),
     },
     CostlyInput {
         format: "cabinet",
         input: "MSZIP near matches of the longest codes",
-        build: costly_decoding::mszip_near_matches_of_the_longest_codes,
+        build: || costly_decoding::mszip_near_matches_of_the_longest_codes(4),
     },
     CostlyInput {
         format: "cabinet",
         input: "MSZIP far matches of the longest codes",
-        build: costly_decoding::mszip_far_matches_of_the_longest_codes,
+        build: || costly_decoding::mszip_far_matches_of_the_longest_codes(4),
     },
     CostlyInput {
         format: "RAR",

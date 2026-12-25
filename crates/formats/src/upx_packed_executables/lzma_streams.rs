@@ -1,3 +1,6 @@
+use debar_matching::{ByteWork, WorkMeter};
+use debar_platform::input::InputError;
+
 use crate::decoder_history::DecoderMemory;
 use crate::lzma_decoder::{LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::packed_executables::working_image::WorkingImage;
@@ -158,15 +161,17 @@ pub fn lzma_decoded(
     let Ok(_decoding_charged) = decoder_memory.charged(decoding_holds) else {
         return LzmaDecoding::PastTheDecoderBound;
     };
-    image.lent(
-        |bytes, charge| match LzmaDecoder::writing_into(properties, bytes, output_length) {
-            Ok(mut decoder) => {
-                let decoding = decoded_through(&mut decoder, input, output_length, charge);
-                (decoder.into_buffer(), decoding)
+    image
+        .lent(|bytes, work| {
+            match LzmaDecoder::writing_into(properties, bytes, output_length, work.clone()) {
+                Ok(mut decoder) => {
+                    let decoding = decoded_through(&mut decoder, input, output_length, &work);
+                    (decoder.into_buffer(), decoding)
+                }
+                Err(bytes) => (bytes, Ok(LzmaDecoding::PastTheDecoderBound)),
             }
-            Err(bytes) => (bytes, LzmaDecoding::PastTheDecoderBound),
-        },
-    )
+        })
+        .unwrap_or(LzmaDecoding::WorkRanOut)
 }
 
 fn properties_of(stub: &LzmaStub) -> Option<LzmaProperties> {
@@ -194,12 +199,12 @@ fn decoded_through(
     decoder: &mut LzmaDecoder,
     input: &[u8],
     output_length: usize,
-    charge: &mut dyn FnMut(u64) -> Option<()>,
-) -> LzmaDecoding {
+    work: &WorkMeter,
+) -> Result<LzmaDecoding, InputError> {
     let mut consumed = 0usize;
     let mut written = Vec::new();
     if written.try_reserve_exact(DECODED_BETWEEN_CHARGES).is_err() {
-        return LzmaDecoding::PastTheDecoderBound;
+        return Ok(LzmaDecoding::PastTheDecoderBound);
     }
     loop {
         written.clear();
@@ -207,25 +212,27 @@ fn decoded_through(
             input.get(consumed..).unwrap_or_default(),
             &mut written,
             DECODED_BETWEEN_CHARGES,
-        );
+        )?;
         consumed = consumed.saturating_add(step.consumed);
-        if charge(u64::try_from(written.len()).unwrap_or(u64::MAX)).is_none() {
-            return LzmaDecoding::WorkRanOut;
-        }
+        work.charge_bytes_within_the_budget(
+            ByteWork::Decoded,
+            u64::try_from(written.len()).unwrap_or(u64::MAX),
+        )?;
         match step.stop {
             LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch if !written.is_empty() => {}
             LzmaStop::OutputFull
             | LzmaStop::OutputFullInsideAMatch
             | LzmaStop::InputShort
             | LzmaStop::EndMarker => {
-                return if decoder.produced() == u64::try_from(output_length).unwrap_or(u64::MAX) {
+                let whole = u64::try_from(output_length).unwrap_or(u64::MAX);
+                return Ok(if decoder.produced() == whole {
                     LzmaDecoding::Decoded
                 } else {
                     LzmaDecoding::DecodedShort
-                };
+                });
             }
             LzmaStop::EndMarkerUnfinished | LzmaStop::Corrupt | LzmaStop::HistoryOutgrown => {
-                return LzmaDecoding::Failed;
+                return Ok(LzmaDecoding::Failed);
             }
         }
     }

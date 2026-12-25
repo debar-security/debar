@@ -50,9 +50,9 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
-    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>>;
+    fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>>;
 
-    fn part_waiting_around(&self, at: u64) -> Option<Range<u64>>;
+    fn part_waiting_around(&self, record: &Range<u64>) -> Option<Range<u64>>;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -77,12 +77,12 @@ impl MembersRead for MembersReadInside<'_> {
         false
     }
 
-    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>> {
-        (self.scanned_apart_around)(at)
+    fn scanned_apart_around(&self, record: &Range<u64>) -> Option<Range<u64>> {
+        (self.scanned_apart_around)(record)
     }
 
-    fn part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
-        (self.part_waiting_around)(at)
+    fn part_waiting_around(&self, record: &Range<u64>) -> Option<Range<u64>> {
+        (self.part_waiting_around)(record)
     }
 }
 
@@ -452,8 +452,9 @@ impl Settling<'_, '_> {
         at: u64,
         end_records_beside_it: [Option<u64>; 2],
     ) -> Option<Range<u64>> {
-        let Some(part) = self.read.part_waiting_around(at) else {
-            return self.read.scanned_apart_around(at);
+        let record = at..at.saturating_add(END_RECORD_LENGTH);
+        let Some(part) = self.read.part_waiting_around(&record) else {
+            return self.read.scanned_apart_around(&record);
         };
         let holds_several = end_records_beside_it
             .iter()
