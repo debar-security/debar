@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T03:00:57Z",
+ "generatedAt": "2026-12-25T03:14:45Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -586,7 +586,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -607,7 +607,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -849,7 +849,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
