@@ -18,7 +18,9 @@ use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::filters::pending_input::PendingInput;
 pub use crate::pdf::filters::predictor::Prediction;
 use crate::pdf::objects::Filter;
-use crate::pdf::tokens::{is_c_space, is_structure_space};
+use crate::pdf::tokens::{
+    END_OF_A_STREAM, FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT, is_c_space, is_structure_space,
+};
 use crate::pulled::{Pull, Reading};
 
 pub const DECODED_IN_STEPS_OF: u64 = 256 * 1024;
@@ -58,6 +60,7 @@ pub struct PastTheMark {
     ends: EndOfTheData,
     outcome: StageOutcome,
     is_finished: bool,
+    first_word: KeywordCutShort,
 }
 
 impl PastTheMark {
@@ -66,15 +69,22 @@ impl PastTheMark {
             ends: EndOfTheData::Marked,
             outcome,
             is_finished: false,
+            first_word: KeywordCutShort::NotBegun,
         }
     }
 
     pub fn reads(&mut self, rest: &[u8], last: bool) {
-        let is_white_space_alone = rest.iter().copied().all(is_structure_space);
-        if !is_white_space_alone {
+        for byte in rest.iter().copied() {
+            self.first_word = self.first_word.followed_by(byte);
+            if self.first_word == KeywordCutShort::AnotherWord {
+                break;
+            }
+        }
+        let holds_no_data = self.first_word.holds_no_data(last);
+        if !holds_no_data {
             self.ends = EndOfTheData::BeforeDataLeftUndecoded;
         }
-        self.is_finished |= last || !is_white_space_alone;
+        self.is_finished |= last || !holds_no_data;
     }
 
     pub fn finished(self) -> Option<StageOutcome> {
@@ -83,6 +93,45 @@ impl PastTheMark {
 
     pub const fn ends(self) -> EndOfTheData {
         self.ends
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeywordCutShort {
+    NotBegun,
+    Letters(usize),
+    Ended,
+    AnotherWord,
+}
+
+impl KeywordCutShort {
+    fn followed_by(self, byte: u8) -> Self {
+        let is_white_space = is_structure_space(byte);
+        let letters = match self {
+            Self::NotBegun | Self::Ended if is_white_space => return self,
+            Self::NotBegun => 0,
+            Self::Letters(letters)
+                if is_white_space && letters >= FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT =>
+            {
+                return Self::Ended;
+            }
+            Self::Letters(letters) => letters,
+            Self::Ended | Self::AnotherWord => return Self::AnotherWord,
+        };
+        let next = letters.saturating_add(1);
+        if next < END_OF_A_STREAM.len() && END_OF_A_STREAM.get(letters) == Some(&byte) {
+            Self::Letters(next)
+        } else {
+            Self::AnotherWord
+        }
+    }
+
+    const fn holds_no_data(self, last: bool) -> bool {
+        match self {
+            Self::NotBegun | Self::Ended => true,
+            Self::Letters(letters) => !last || letters >= FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT,
+            Self::AnotherWord => false,
+        }
     }
 }
 
