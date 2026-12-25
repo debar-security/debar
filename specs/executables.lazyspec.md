@@ -70,6 +70,17 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Once started, hashing runs on to that bound even past the scan work limit, and then names `scan-work` among the limits reached.
 - Sections hashed before hashing stopped are still looked up.
 
+## A 32-Bit Windows Program Whose Import Table Is Listed By Its Hash Is Detected
+
+- What a program imports is one text: for each function, in the table's order, the library's name, a dot and the function's name, joined by commas, in lower case. A program is detected when a line of a `.imp` file lists that text's MD5, SHA-1 or SHA-256 hash with the text's length, or with any length.
+- A library's name loses what follows its first dot when that starts with `dll`, `ocx` or `sys`, in any case.
+- A function imported by its number is written by its name for `ws2_32.dll`, `wsock32.dll` and `oleaut32.dll`, where the name is known, and otherwise as `ord` and the number.
+- The first 1,024 libraries are read, each to the first entry of zero in its list of functions. A name is read to its first zero byte, or for 256 bytes.
+- A table that cannot be read whole gives no hash: one that lies outside the file, a library whose name or functions do, or a function with a character in its name other than a letter, a digit, `_` or `.`. The scan of the program goes on, so what is packed in it is still unpacked and scanned.
+- A table that lists no library has the hash of an empty text, which only a line for any length lists.
+- A 64-bit program is never detected by its import table, as the signature format defines it.
+- A program is not read for its imports unless a signature of a `.imp` file is loaded, and none is with a switch line turning `executable-import-hashes` off.
+
 ## A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected
 
 - A logical signature naming `IconGroup1`, `IconGroup2` or both is detected only when an icon of the executable is like an icon signature whose groups it names, as the reference scanner judges likeness on amd64 or on arm64.

@@ -23,6 +23,7 @@ const FILE_ALIGNMENT_AT: usize = 36;
 const HEADERS_BYTES_AT: usize = 60;
 const CHECKSUM_OFFSET: u64 = 64;
 const DATA_DIRECTORY_BYTES: u64 = 8;
+const IMPORT_DIRECTORY_INDEX: u32 = 1;
 const RESOURCE_DIRECTORY_INDEX: u32 = 2;
 const CERTIFICATE_TABLE_INDEX: u32 = 4;
 const DEBUG_DIRECTORY_INDEX: u32 = 6;
@@ -59,6 +60,7 @@ struct Headers {
     file_alignment: u32,
     header_bytes: u32,
     is_library: bool,
+    import_directory: Option<(u32, u32)>,
     resource_directory: Option<ResourceDirectory>,
     certificate_table: CertificateTableEntry,
     data_directories: u32,
@@ -251,6 +253,34 @@ pub fn certificate_table_entry(
 ) -> Result<Option<CertificateTableEntry>, InputError> {
     Ok(parsed(object, SectionsBeyondTheEnd::KeptEmpty)?
         .map(|parsed| parsed.headers.certificate_table))
+}
+
+pub struct ImportTable {
+    pub at: u64,
+    pub bytes: u64,
+    pub addresses: AddressIndex,
+}
+
+pub fn import_table(object: &dyn ObjectBytes) -> Result<Option<ImportTable>, InputError> {
+    let Some(parsed) = parsed(object, SectionsBeyondTheEnd::Removed)? else {
+        return Ok(None);
+    };
+    if parsed.headers.is_wide {
+        return Ok(None);
+    }
+    Ok(parsed
+        .headers
+        .import_directory
+        .filter(|(address, bytes)| *address != 0 && *bytes != 0)
+        .and_then(|(address, bytes)| {
+            let at = u64::from(parsed.addresses.file_offset(address)?);
+            let bytes = u64::from(bytes);
+            (at.checked_add(bytes)? <= object.length()).then_some(ImportTable {
+                at,
+                bytes,
+                addresses: parsed.addresses,
+            })
+        }))
 }
 
 pub struct ProgramResources {
@@ -577,6 +607,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
     let data_directories_at = optional_header_at.saturating_add(shape.fixed_bytes);
     let directory_numbered =
         |index| data_directory_numbered(object, data_directories_at, data_directories, index);
+    let (_, import_directory) = directory_numbered(IMPORT_DIRECTORY_INDEX)?;
     let (_, resource_directory) = directory_numbered(RESOURCE_DIRECTORY_INDEX)?;
     let (_, debug_directory) = directory_numbered(DEBUG_DIRECTORY_INDEX)?;
     let (certificate_table_entry_at, entry) = directory_numbered(CERTIFICATE_TABLE_INDEX)?;
@@ -606,6 +637,7 @@ fn headers(object: &dyn ObjectBytes) -> Result<Option<Headers>, InputError> {
         file_alignment: optional.file_alignment,
         header_bytes: optional.header_bytes,
         is_library,
+        import_directory,
         resource_directory: resource_directory
             .map(|(address, size)| ResourceDirectory { address, size }),
         certificate_table,

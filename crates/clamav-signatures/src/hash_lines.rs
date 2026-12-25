@@ -104,7 +104,7 @@ pub fn read_line<'a>(
     else {
         return Err(MalformedLine::TooFewFields);
     };
-    let size = read_size(size_field, lowest_level)?;
+    let size = read_size(size_field, lowest_level, file.purpose)?;
     if ignored.ignores(name_field, line_without_ending) {
         return Ok(ReadLine::Ignored);
     }
@@ -116,7 +116,9 @@ pub fn read_line<'a>(
         (NameText::Whole(name), _) | (NameText::Until(name), HashPurpose::WholeObjectTrust) => name,
         (
             NameText::Until(_),
-            HashPurpose::WholeObjectDetection | HashPurpose::ExecutableSectionDetection,
+            HashPurpose::WholeObjectDetection
+            | HashPurpose::ExecutableSectionDetection
+            | HashPurpose::ExecutableImportDetection,
         ) => return Ok(ReadLine::NameNotText),
     };
     Ok(ReadLine::Signature(LineSignature {
@@ -145,9 +147,24 @@ fn text_of_name(name: &[u8]) -> NameText<'_> {
     }
 }
 
-fn read_size(field: &[u8], lowest_level: Option<u32>) -> Result<HashedSize, MalformedLine> {
+const fn takes_any_size_at_every_level(purpose: HashPurpose) -> bool {
+    match purpose {
+        HashPurpose::ExecutableImportDetection => true,
+        HashPurpose::WholeObjectDetection
+        | HashPurpose::ExecutableSectionDetection
+        | HashPurpose::WholeObjectTrust => false,
+    }
+}
+
+fn read_size(
+    field: &[u8],
+    lowest_level: Option<u32>,
+    purpose: HashPurpose,
+) -> Result<HashedSize, MalformedLine> {
     if field == ANY_SIZE {
-        return if lowest_level.is_some_and(|lowest| lowest >= LOWEST_LEVEL_FOR_ANY_SIZE) {
+        return if takes_any_size_at_every_level(purpose)
+            || lowest_level.is_some_and(|lowest| lowest >= LOWEST_LEVEL_FOR_ANY_SIZE)
+        {
             Ok(HashedSize::Any)
         } else {
             Err(MalformedLine::AnySizeWithoutLevelSeventyThree)

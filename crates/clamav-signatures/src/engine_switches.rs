@@ -280,6 +280,7 @@ enum ThingSwitched {
 const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
     match feature {
         EngineFeature::ExecutableSectionHashes
+        | EngineFeature::ExecutableImportHashes
         | EngineFeature::UnpackUpx
         | EngineFeature::UnpackFsg
         | EngineFeature::UnpackPetite
@@ -344,7 +345,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ExecutablePoliposCheck
         | EngineFeature::ExecutableSwizzorCheck
         | EngineFeature::ExecutableCatalogs
-        | EngineFeature::ExecutableImportHashes
         | EngineFeature::ArchiveChm
         | EngineFeature::ArchiveBinhex
         | EngineFeature::ArchiveNsis

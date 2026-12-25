@@ -7,6 +7,7 @@ mod program_resources;
 mod version_information;
 mod windows_executable;
 mod windows_executable_icons;
+mod windows_executable_imports;
 
 pub(crate) use installer_marks::installer_carrying_its_files;
 pub(crate) use windows_executable::{
@@ -15,6 +16,10 @@ pub(crate) use windows_executable::{
     headers_held, hook_point_facts, narrow_packing_layout, wide_packing_layout,
 };
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
+pub use windows_executable_imports::{
+    DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableImports, ImportsDigested, ImportsWanted,
+    executable_imports,
+};
 
 use debar_image::ObjectKind;
 use debar_matching::{ByteWork, ExecutableLayout, VersionInformationNeed, WorkMeter};

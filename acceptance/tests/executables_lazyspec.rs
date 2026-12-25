@@ -5,6 +5,10 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "builders/upx_packed.rs"]
+#[allow(dead_code)]
+mod upx_packed;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,8 +19,9 @@ use sha1::Sha1;
 use sha2::{Digest as _, Sha256};
 
 use acceptance::windows_executable::{
-    IconBitmap, VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource, WindowsExecutable,
-    WindowsSection, icon_group, icon_resources, icon_resources_after_a_named_group_and_id_entries,
+    IconBitmap, Imported, VERSION_LANGUAGES_AT, VERSION_NAMES_AT, VersionResource,
+    WindowsExecutable, WindowsSection, icon_group, icon_resources,
+    icon_resources_after_a_named_group_and_id_entries, program_importing,
     program_resources_address, program_with_resources, utf16, version_resources,
     version_string_from_its_key, with_resource_directory,
 };
@@ -1609,6 +1614,169 @@ fn a_windows_executable_whose_icon_is_like_an_icon_signature_in_the_named_groups
     let (directory, compiled) = icon_databases("executable-icons-off", Some(ICON_MATCHING_OFF));
     assert!(
         detected(&directory, &compiled.image, &red).is_empty(),
+        "{REQUIREMENT}"
+    );
+}
+
+fn import_hash_databases(
+    test: &str,
+    lines: &str,
+    switches: Option<&str>,
+) -> (acceptance::ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("own.imp"), lines.as_bytes()).unwrap();
+    write_file(
+        &databases.join("other.ndb"),
+        b"Own.Elsewhere:0:*:6e6f7768657265\n",
+    )
+    .unwrap();
+    if let Some(switches) = switches {
+        write_file(&databases.join("own.cfg"), switches.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+fn md5_line(text: &str, name: &str) -> String {
+    format!(
+        "{}:{}:{name}\n",
+        lowercase_hex(&Md5::digest(text)),
+        text.len()
+    )
+}
+
+const PROGRAM_IMPORTS_TEXT: &str =
+    "kernel32.exitprocess,user32.messageboxa,ws2_32.accept,mfc42.ord1176";
+
+fn program_with_four_imports() -> Vec<u8> {
+    program_importing(&[
+        ("KERNEL32.dll", &[Imported::Named("ExitProcess")]),
+        ("USER32.DLL", &[Imported::Named("MessageBoxA")]),
+        ("WS2_32.dll", &[Imported::Numbered(1)]),
+        ("MFC42.ocx", &[Imported::Numbered(1176)]),
+    ])
+}
+
+fn what_is_packed_beside_a_broken_import_table_is_still_scanned(requirement: &str) {
+    const TABLE_WHOSE_LIBRARY_NAME_IS_THE_IMAGE_BASE: u32 = 0x98 + 28 - 12;
+    const IMPORT_DIRECTORY_AT: usize = 0x98 + 96 + 8;
+    let packed_text = b"a text found nowhere else, ".repeat(24);
+    let mut packed = upx_packed::UpxPacked {
+        packed: upx_packed::nrv_compressed(upx_packed::NrvStream::TwoB, &packed_text),
+        decompressor: upx_packed::Decompressor::Named(upx_packed::NrvStream::TwoB),
+        room_in_memory: 0x3000,
+        packed_room_in_memory: None,
+        wide: false,
+        bytes_after_the_entry_point: None,
+        skew: 0,
+        import_pointer: None,
+        packed_address: None,
+        file_alignment: None,
+        packed_bytes_in_the_file: None,
+        entry_point_address: None,
+        image_base: None,
+    }
+    .bytes();
+    for (at, value) in [(0, TABLE_WHOSE_LIBRARY_NAME_IS_THE_IMAGE_BASE), (4, 40)] {
+        let at = IMPORT_DIRECTORY_AT + at;
+        packed[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    let nothing = format!("{}:*:Own.Nothing\n", lowercase_hex(&Md5::digest("")));
+    let (directory, compiled) =
+        import_hash_databases("executable-packed-broken-imports", &nothing, None);
+    assert_eq!(
+        detected(&directory, &compiled.image, &packed),
+        ["Own.Elsewhere.UNOFFICIAL"],
+        "{requirement}"
+    );
+}
+
+#[test]
+fn a_32_bit_windows_program_whose_import_table_is_listed_by_its_hash_is_detected() {
+    const OPTIONAL_HEADER_AT: usize = 0x98;
+    const FIRST_LIBRARYS_NAME_AT: usize = 0x400 + 12;
+    const REQUIREMENT: &str =
+        "A 32-Bit Windows Program Whose Import Table Is Listed By Its Hash Is Detected";
+    let program = program_with_four_imports();
+    let text = PROGRAM_IMPORTS_TEXT;
+    let many = |count: usize| vec!["a.f"; count].join(",");
+    let long = "n".repeat(256);
+    let lines = [
+        md5_line(text, "Own.Md5"),
+        format!(
+            "{}:{}:Own.Sha1\n",
+            lowercase_hex(&Sha1::digest(text)),
+            text.len()
+        ),
+        format!(
+            "{}:*:Own.Sha256AnyLength\n",
+            lowercase_hex(&Sha256::digest(text))
+        ),
+        format!(
+            "{}:{}:Own.AnotherLength\n",
+            lowercase_hex(&Sha256::digest(text)),
+            text.len() + 1
+        ),
+        format!("{}:*:Own.Nothing\n", lowercase_hex(&Md5::digest(""))),
+        md5_line(&many(1024), "Own.Most"),
+        md5_line(&format!("a.b.dll.{long},{long}.ord7"), "Own.Long"),
+    ]
+    .concat();
+    let (directory, compiled) = import_hash_databases("executable-import-hashes", &lines, None);
+    let names = |program: &[u8]| detected(&directory, &compiled.image, program);
+
+    assert_eq!(
+        names(&program),
+        [
+            "Own.Md5.UNOFFICIAL",
+            "Own.Sha1.UNOFFICIAL",
+            "Own.Sha256AnyLength.UNOFFICIAL"
+        ],
+        "{REQUIREMENT}"
+    );
+    let longer = "n".repeat(300);
+    assert_eq!(
+        names(&program_importing(&[
+            ("A.b.dll", &[Imported::Named(&longer)]),
+            (&longer, &[Imported::Numbered(7)]),
+        ])),
+        ["Own.Long.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        names(&program_importing(&[])),
+        ["Own.Nothing.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    let library: (&str, &[Imported<'_>]) = ("a.dll", &[Imported::Named("f")]);
+    assert_eq!(
+        names(&program_importing(&vec![library; 1025])),
+        ["Own.Most.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+
+    let mut wide = program.clone();
+    wide[OPTIONAL_HEADER_AT..OPTIONAL_HEADER_AT + 2].copy_from_slice(&0x20bu16.to_le_bytes());
+    let mut nameless = program.clone();
+    nameless[FIRST_LIBRARYS_NAME_AT..FIRST_LIBRARYS_NAME_AT + 4]
+        .copy_from_slice(&0x7fff_0000u32.to_le_bytes());
+    let decorated = program_importing(&[("a.dll", &[Imported::Named("?f@@YAXXZ")])]);
+    for broken in [&wide, &nameless, &decorated] {
+        assert!(names(broken).is_empty(), "{REQUIREMENT}");
+    }
+    what_is_packed_beside_a_broken_import_table_is_still_scanned(REQUIREMENT);
+
+    let (directory, compiled) =
+        import_hash_databases("executable-import-hashes-off", &lines, Some("PE:0x7ff7f\n"));
+    assert!(
+        detected(&directory, &compiled.image, &program).is_empty(),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        compiled.account["switched_off"][0]["switch"], "executable-import-hashes",
         "{REQUIREMENT}"
     );
 }

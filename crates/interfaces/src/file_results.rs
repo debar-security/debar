@@ -683,6 +683,7 @@ const fn id_of_the_setting_bounding(limit: Limit) -> Option<SettingId> {
         Limit::LargestSolidBlocks => SettingId::DecodedSolidArchiveSize,
         Limit::SectionHashBytesPerObjectByte => SettingId::SectionHashBytesPerObjectByte,
         Limit::IconGroupEntries => SettingId::IconGroupEntries,
+        Limit::ExecutableImports => SettingId::ExecutableImports,
         Limit::RtfObjectDataDepth => SettingId::RtfObjectDataDepth,
         Limit::LargestRegularExpressionObject => SettingId::RegularExpressionObjectSize,
         Limit::RegularExpressionSteps => SettingId::RegularExpressionSteps,

@@ -57,13 +57,15 @@ impl Digest {
 pub enum HashPurpose {
     WholeObjectDetection,
     ExecutableSectionDetection,
+    ExecutableImportDetection,
     WholeObjectTrust,
 }
 
 impl HashPurpose {
-    pub const ALL: [Self; 3] = [
+    pub const ALL: [Self; 4] = [
         Self::WholeObjectDetection,
         Self::ExecutableSectionDetection,
+        Self::ExecutableImportDetection,
         Self::WholeObjectTrust,
     ];
 }

@@ -52,6 +52,9 @@ const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
 const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
 const INSTRUCTIONS_FOR_A_SOURCE_BYTE_NORMALISED: u64 = 30;
+const INSTRUCTIONS_FOR_AN_EXECUTABLE_IMPORT: u64 = 600;
+const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE: u64 = 10;
+const INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_DIGESTED: u64 = 25;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupWork {
@@ -122,6 +125,11 @@ pub enum SetupWork {
     },
     TextNormalised {
         bytes: u64,
+    },
+    ExecutableImport,
+    ImportText {
+        bytes: usize,
+        digests: u64,
     },
     PageSteps {
         instructions: u64,
@@ -225,6 +233,12 @@ impl SetupWork {
             Self::TextNormalised { bytes } => {
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
             }
+            Self::ExecutableImport => INSTRUCTIONS_FOR_AN_EXECUTABLE_IMPORT,
+            Self::ImportText { bytes, digests } => as_count(bytes).saturating_mul(
+                digests
+                    .saturating_mul(INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE_DIGESTED)
+                    .saturating_add(INSTRUCTIONS_FOR_AN_IMPORT_TEXT_BYTE),
+            ),
             Self::PageSteps { instructions } => instructions,
             Self::LinkRulesRead { rules } => {
                 rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)

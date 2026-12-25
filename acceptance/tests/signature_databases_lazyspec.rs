@@ -1579,6 +1579,69 @@ fn a_malformed_basic_or_archive_entry_signature_line_fails_the_compile() {
     }
 }
 
+#[test]
+fn a_line_of_an_import_table_hash_file_holds_a_hash_a_length_and_a_name() {
+    const REQUIREMENT: &str =
+        "A Line Of An Import Table Hash File Holds A Hash, A Length And A Name";
+    const MD5: &str = "00112233445566778899aabbccddeeff";
+    let directory = scratch_directory("import-table-hash-lines").unwrap();
+    let good = format!("{MD5}:*:Own.Good");
+    let lines = format!(
+        "# hashes of import tables\n{good}\n{MD5}:4294967294:Own.Longest\n{}:1:Own.Sha1:81\n{}:*:Own.Sha256:1:300\n{MD5}:5:Own.Later:255\n",
+        lowercase_hex(&[7; 20]),
+        lowercase_hex(&[7; 32]),
+    );
+    let databases = folder_of(&directory, "good", &[("own.imp", lines.as_bytes())]);
+    let compiled = compile(&databases, &directory, "good").unwrap();
+    assert_eq!(
+        compiled.account["files"][0]["kind"], "import table hashes",
+        "{REQUIREMENT}"
+    );
+    for (outcome, lines) in [
+        ("comment", 1),
+        ("compiled", 4),
+        ("outside_functionality_level", 1),
+    ] {
+        assert_eq!(
+            compiled.account["line_totals"][outcome], lines,
+            "{REQUIREMENT}: {outcome}"
+        );
+    }
+
+    for (case, line) in [
+        ("few", format!("{MD5}:5")),
+        ("many", format!("{MD5}:5:Own.Line:1:255:1")),
+        (
+            "short",
+            format!("{}:5:Own.Line", MD5.trim_start_matches("00")),
+        ),
+        (
+            "not-hexadecimal",
+            format!("{}zz:5:Own.Line", MD5.trim_start_matches("00")),
+        ),
+        ("nothing-long", format!("{MD5}:0:Own.Line")),
+        ("too-long", format!("{MD5}:4294967295:Own.Line")),
+        ("no-length", format!("{MD5}::Own.Line")),
+        ("nameless", format!("{MD5}:5:")),
+    ] {
+        let contents = format!("{good}\n{line}\n");
+        let databases = folder_of(&directory, case, &[("own.imp", contents.as_bytes())]);
+        let refused = compile(&databases, &directory, case).err().unwrap().0;
+        assert!(
+            refused.contains("own.imp line 2"),
+            "{REQUIREMENT}: {case}: {refused}"
+        );
+        assert!(
+            !directory.join(format!("{case}.image")).exists(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let marker = ("good.ndb", OWN_MARKER_SIGNATURE.as_bytes());
+    let databases = folder_of(&directory, "empty", &[marker, ("own.imp", b"")]);
+    let refused = compile(&databases, &directory, "empty").err().unwrap().0;
+    assert!(refused.contains("own.imp"), "{REQUIREMENT}: {refused}");
+}
+
 fn files_of_kind<'a>(account: &'a Value, kind: &str) -> Vec<&'a Value> {
     account["files"]
         .as_array()

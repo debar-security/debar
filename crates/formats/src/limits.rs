@@ -31,6 +31,7 @@ pub enum Limit {
     SectionHashBytesPerObjectByte,
     LargestHashedSection,
     IconGroupEntries,
+    ExecutableImports,
     RtfObjectDataDepth,
     EmailLineFolds,
     EmailHeaderBytes,
@@ -100,6 +101,7 @@ impl Limit {
             | Self::SectionHashBytesPerObjectByte
             | Self::LargestHashedSection
             | Self::IconGroupEntries
+            | Self::ExecutableImports
             | Self::EmailLineFolds
             | Self::EmailHeaderBytes
             | Self::EmailHeaders

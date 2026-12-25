@@ -1168,6 +1168,12 @@ fn the_signatures_a_switch_line_keeps_from_detecting_are_counted_in_every_result
             "PHISHING:0x2",
         ),
         ("certificates", "own.crb", CERTIFICATE_RULE, "PE:0xDFF7F"),
+        (
+            "imports",
+            "own.imp",
+            "44d88612fea8a8f36de82e1278abb02f:*:Own.Imports\n",
+            "PE:0x7FF7F",
+        ),
         ("programs", "own.cbc", "a program\n", "BYTECODE:0x0"),
         (
             "sections",
