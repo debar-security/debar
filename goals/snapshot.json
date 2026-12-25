@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T06:49:51Z",
+ "generatedAt": "2026-12-25T06:59:34Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -144,8 +144,8 @@
    "counts": {
     "open": 8,
     "closed14d": 3,
-    "active": 2,
-    "waiting": 1
+    "active": 1,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -218,17 +218,17 @@
      "url": "https://github.com/debar-security/debar/issues/937",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 957,
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -362,9 +362,9 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -720,7 +720,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "none",
        "harness": "pending"
       }
@@ -847,7 +847,7 @@
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1828,7 +1828,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "none",
        "harness": "pending"
       }
@@ -1849,7 +1849,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "none",
        "harness": "pending"
       }
@@ -1870,7 +1870,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "none"
       }
@@ -2187,7 +2187,7 @@
      "title": "Make a normalised page or text again from any place when it does not fit",
      "url": "https://github.com/debar-security/debar/pull/973",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -2214,8 +2214,8 @@
    "counts": {
     "open": 42,
     "closed14d": 17,
-    "active": 7,
-    "waiting": 1
+    "active": 6,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -2497,17 +2497,17 @@
      "url": "https://github.com/debar-security/debar/issues/836",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 860,
       "title": "Rule signatures' regular expressions out together, and charge their search for what it costs",
       "url": "https://github.com/debar-security/debar/pull/860",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -3288,9 +3288,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "a2e87aef171d80e2a3ac8b92d87f86bdd5355652",
-     "committedAt": "2026-12-25T05:57:16Z",
-     "commitsBehindMain": 0,
+     "sha": "8e34c6aa6c576184cbafcd9b2d1522bdcd5b7d29",
+     "committedAt": "2026-12-25T04:59:24Z",
+     "commitsBehindMain": 1,
      "mainHead": "a2e87aef171d80e2a3ac8b92d87f86bdd5355652"
     },
     "checks": {
