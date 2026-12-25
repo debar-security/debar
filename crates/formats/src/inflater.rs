@@ -1,7 +1,7 @@
 mod end_of_block_check;
 mod since_the_last_block;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 use miniz_oxide::inflate::TINFLStatus;
 use miniz_oxide::inflate::core::{
     DecompressorOxide, TINFL_LZ_DICT_SIZE, decompress, inflate_flags,
@@ -199,6 +199,17 @@ impl Inflater {
             taken = taken.saturating_add(taken_now);
             self.taken_since_the_last_block(unread.get(..taken_now).unwrap_or_default());
             self.window_held = self.window_held.saturating_add(made);
+            let inflated = DecodingWork::Inflated {
+                from_bytes: as_count(taken_now),
+                bytes: as_count(made),
+            };
+            self.refused = self
+                .work
+                .charge_decoding_within_the_budget(inflated)
+                .is_err();
+            if self.refused {
+                return None;
+            }
             if status != TINFLStatus::BlockBoundary {
                 return Some((status, taken));
             }
