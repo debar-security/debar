@@ -97,7 +97,10 @@ pub fn marks_checked(file: Vec<u8>, work: &WorkMeter) -> Result<usize, ModuleErr
             &from,
             &mut |_| AfterTheEntry::Stop,
         )?;
-        held = held.saturating_add(usize::from(check != HeaderCheck::Fails));
+        held = held.saturating_add(usize::from(!matches!(
+            check,
+            HeaderCheck::HoldsNothingOfItsFormat { .. }
+        )));
         at = at.saturating_add(MARKS_LIE_APART);
     }
     Ok(held)

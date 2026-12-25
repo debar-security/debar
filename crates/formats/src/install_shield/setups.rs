@@ -203,7 +203,9 @@ pub fn check_of_a_mark(from: &Object<'_>) -> Result<HeaderCheck, InputError> {
             file.is_named_plausibly() && file.is_encoded_in_a_known_way && file.is_whole_in(from)
         });
     if !starts_with_a_file {
-        return Ok(HeaderCheck::Fails);
+        return Ok(HeaderCheck::HoldsNothingOfItsFormat {
+            because: "a mark of a setup with no file behind it",
+        });
     }
     Ok(
         where_whole_setups_end(from, 0, form)?.map_or(HeaderCheck::HoldsToTheEnd, |length| {

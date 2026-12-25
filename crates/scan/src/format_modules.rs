@@ -1,6 +1,6 @@
 use debar_formats::{
     AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
-    ModuleError, Object, Stage,
+    ListedMember, MembersReadInside, ModuleError, Object, Settled, Stage, ToldInSeveralWays,
 };
 use debar_image::ObjectKind;
 
@@ -62,6 +62,29 @@ impl<'r> FormatModules<'r> {
             }
         }
         Ok(HeaderCheck::NotNeeded)
+    }
+
+    pub(crate) fn mark_ending_archives(self) -> Option<[u8; 4]> {
+        self.modules
+            .iter()
+            .find_map(|module| module.mark_ending_its_archives())
+    }
+
+    pub(crate) fn archives_inside_settled(
+        self,
+        object: &Object<'_>,
+        read: &MembersReadInside<'_>,
+        told_in_several_ways: ToldInSeveralWays,
+        not_read: &mut dyn FnMut(ListedMember),
+    ) -> Result<Settled, ModuleError> {
+        for module in self.modules {
+            let settled =
+                module.archives_inside_settled(object, read, told_in_several_ways, not_read)?;
+            if settled != Settled::EveryListedMemberIsAccountedFor {
+                return Ok(settled);
+            }
+        }
+        Ok(Settled::EveryListedMemberIsAccountedFor)
     }
 
     pub(crate) fn extent_found_beyond_the_reference(

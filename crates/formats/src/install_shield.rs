@@ -23,6 +23,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::formats::Format;
 use crate::install_shield::cabinet_sets::CabinetSet;
 use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
 use crate::install_shield::packages::{PACKAGE_MARK, Package, SETUP_STREAM_MARK};
@@ -40,6 +41,13 @@ pub use programs::{INSTALL_SHIELD_PROGRAMS, InstallShieldPrograms};
 pub struct InstallShieldPackages;
 
 pub static INSTALL_SHIELD_PACKAGES: InstallShieldPackages = InstallShieldPackages;
+
+pub const FORMAT: Format = Format {
+    name: "install_shield",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::InstallShieldSetupInAProgram],
+    opened_by: &[&INSTALL_SHIELD_PACKAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [
     ObjectKind::InstallShieldMsi,
@@ -68,7 +76,9 @@ impl FormatModule for InstallShieldPackages {
         Ok(if is_a_cabinet(from)? {
             HeaderCheck::NotNeeded
         } else {
-            HeaderCheck::Fails
+            HeaderCheck::HoldsNothingOfItsFormat {
+                because: "a mark with no cabinet header that holds behind it",
+            }
         })
     }
 

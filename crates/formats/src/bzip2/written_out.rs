@@ -94,6 +94,10 @@ impl<'o> DecodedStream<'o> for WrittenOut<'o> {
     fn damaged_at(&self) -> Option<u64> {
         self.damaged_at
     }
+
+    fn read_to(&self) -> u64 {
+        self.taken()
+    }
 }
 
 impl WrittenOut<'_> {

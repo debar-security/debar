@@ -450,9 +450,6 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
             Some(not_built("inno-setup-installer"))
         }
-        Fact::Unsupported(Unsupported::InstallShieldInstaller) => {
-            Some(not_built("installshield-installer"))
-        }
         Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
@@ -465,5 +462,163 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::BrokenStructure { .. }
         | Fact::ReadInItsPlace { .. }
         | Fact::BrokenUnlessOpenedAs { .. } => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::path::Path;
+
+    use debar_formats::{BUILT_IN_MODULES, FORMATS, Format};
+    use debar_platform::filesystem::{read_file, regular_files_under};
+
+    use super::*;
+    use crate::archives_ending_the_object::MARKS_NAMING_WHAT_IS_LEFT_UNOPENED;
+
+    const NAMED: &str = "- **Named**: ";
+    const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
+        ObjectKind::Untyped,
+        ObjectKind::BinaryData,
+        ObjectKind::Unreadable,
+        ObjectKind::Elf,
+        ObjectKind::MachO,
+        ObjectKind::Graphics,
+        ObjectKind::Gif,
+        ObjectKind::Png,
+        ObjectKind::Jpeg,
+        ObjectKind::Tiff,
+        ObjectKind::Riff,
+        ObjectKind::JavaClass,
+        ObjectKind::ScannerMetadata,
+        ObjectKind::PostScript,
+        ObjectKind::PythonCompiled,
+        ObjectKind::AiModel,
+        ObjectKind::WindowsShortcut,
+        ObjectKind::Other,
+        ObjectKind::Ignored,
+    ];
+
+    fn is_opened(kind: ObjectKind) -> bool {
+        BUILT_IN_MODULES
+            .iter()
+            .any(|module| module.kinds().contains(&kind))
+    }
+
+    fn kinds_of(format: &Format) -> Vec<ObjectKind> {
+        [format.kinds, format.found_inside].concat()
+    }
+
+    fn names_of(format: &Format) -> BTreeSet<&'static str> {
+        kinds_of(format)
+            .into_iter()
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what)
+            .collect()
+    }
+
+    fn is_found_inside_an_opened_format(kind: ObjectKind) -> bool {
+        FORMATS
+            .iter()
+            .any(|format| !format.opened_by.is_empty() && format.found_inside.contains(&kind))
+    }
+
+    fn named_by_a_scan() -> BTreeSet<&'static str> {
+        let named_by_their_marks = MARKS_NAMING_WHAT_IS_LEFT_UNOPENED.map(|(kind, _)| kind);
+        let kinds = ObjectKind::ALL
+            .into_iter()
+            .filter(|kind| !is_opened(*kind) && !is_found_inside_an_opened_format(*kind))
+            .chain(named_by_their_marks)
+            .filter_map(kind_left_unopened)
+            .map(|unopened| unopened.what);
+        let volumes = FileSystemVolume::ALL.into_iter().map(volume_left_unopened);
+        let formats = UnopenedFormat::ALL.into_iter().map(format_left_unopened);
+        let documents = XmlDocument::ALL.into_iter().map(xml_document_left_unopened);
+        let unsupported = Unsupported::ALL
+            .into_iter()
+            .map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)).unwrap());
+        let others = volumes.chain(formats).chain(documents).chain(unsupported);
+        kinds.chain(others.map(|left| left.what)).collect()
+    }
+
+    fn names_on_the_pages() -> BTreeMap<String, BTreeSet<String>> {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/not-scanned");
+        regular_files_under(&folder)
+            .unwrap()
+            .into_iter()
+            .filter(|page| !page.ends_with("README.md"))
+            .filter(|page| page.extension().is_some_and(|extension| extension == "md"))
+            .filter_map(|page| {
+                let text = String::from_utf8(read_file(&page).unwrap()).unwrap();
+                let names = text
+                    .lines()
+                    .find_map(|line| line.strip_prefix(NAMED))?
+                    .split(", ")
+                    .map(|name| name.trim_matches('`').to_owned())
+                    .collect();
+                let stem = page.file_stem().unwrap().to_str().unwrap();
+                Some((stem.to_owned(), names))
+            })
+            .fold(BTreeMap::new(), |mut pages, (page, names)| {
+                let before = pages.insert(page.clone(), names);
+                assert_eq!(before, None, "{page} stands in two folders");
+                pages
+            })
+    }
+
+    #[test]
+    fn each_kind_a_scan_can_name_belongs_to_a_format_and_each_kind_of_a_format_is_named_or_opened()
+    {
+        for kind in ObjectKind::ALL {
+            let has_a_format = FORMATS
+                .iter()
+                .any(|format| kinds_of(format).contains(&kind));
+            let is_named = kind_left_unopened(kind).is_some();
+
+            assert!(!is_named || has_a_format, "{kind:?} belongs to no format");
+            assert!(
+                !has_a_format || is_named || is_opened(kind),
+                "{kind:?} is neither opened nor named"
+            );
+        }
+    }
+
+    #[test]
+    fn each_kind_belongs_to_a_format_or_is_listed_as_matched_only_as_it_is() {
+        for kind in ObjectKind::ALL {
+            let has_a_format = FORMATS
+                .iter()
+                .any(|format| kinds_of(format).contains(&kind));
+
+            assert_eq!(
+                has_a_format,
+                !MATCHED_ONLY_AS_THEY_ARE.contains(&kind),
+                "{kind:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn each_name_a_scan_gives_to_what_debar_does_not_open_stands_on_one_page_and_no_other_does() {
+        let pages = names_on_the_pages();
+        let mut on_the_pages: Vec<&str> = pages.values().flatten().map(String::as_str).collect();
+        on_the_pages.sort_unstable();
+
+        let named: Vec<&str> = named_by_a_scan().into_iter().collect();
+
+        assert_eq!(on_the_pages, named);
+    }
+
+    #[test]
+    fn each_format_not_opened_has_its_page_and_an_opened_one_has_none() {
+        let pages = names_on_the_pages();
+        for format in FORMATS {
+            let on_its_page: Option<BTreeSet<&str>> = pages
+                .get(format.name)
+                .map(|names| names.iter().map(String::as_str).collect());
+            let expected = format.opened_by.is_empty().then(|| names_of(format));
+
+            assert_eq!(on_its_page, expected, "{}", format.name);
+        }
     }
 }

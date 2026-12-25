@@ -13,9 +13,9 @@ pub(crate) use installer_marks::{
     where_certificates_at_the_end_start, where_whole_certificates_end,
 };
 pub(crate) use windows_executable::{
-    CertificateTableEntry, PackingLayout, PackingSection, WidePackingLayout, aligned_down,
-    aligned_up_without_wrapping, certificate_table_entry, hashed_sections, holds_its_headers,
-    hook_point_facts, narrow_packing_layout, wide_packing_layout,
+    CertificateTableEntry, HeadersHeld, PackingLayout, PackingSection, WidePackingLayout,
+    aligned_down, aligned_up_without_wrapping, certificate_table_entry, hashed_sections,
+    headers_held, hook_point_facts, narrow_packing_layout, wide_packing_layout,
 };
 pub use windows_executable_icons::{ExecutableIcons, executable_icons};
 
