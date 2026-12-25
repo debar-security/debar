@@ -731,6 +731,12 @@ fn an_encryption_other_programs_may_not_find_is_told(
             true,
         ),
         (
+            "where it is said to start at the line end before it",
+            "\nxref\n",
+            "\n\nxref\n",
+            false,
+        ),
+        (
             "beside another object of its number",
             "startxref",
             "3 0 obj\n<< >>\nendobj\nstartxref",
