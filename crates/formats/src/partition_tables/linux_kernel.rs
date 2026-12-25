@@ -69,8 +69,10 @@ mod tests {
     use debar_matching::WorkMeter;
     use debar_platform::input::ObjectBytes as _;
 
+    use crate::facts::PartitionTable;
     use crate::object::Object;
     use crate::partition_tables::boot_record::BootRecord;
+    use crate::partition_tables::tables_marked_and_not_left_by_a_switch;
 
     const ENTRIES_AT: usize = 446;
     const ENTRY_BYTES: usize = 16;
@@ -108,6 +110,33 @@ mod tests {
     #[test]
     fn a_linux_kernels_header_is_no_partition_table() {
         assert!(is_taken_for_a_kernel(kernel(&[])));
+    }
+
+    #[test]
+    fn a_kernels_header_is_no_partition_table_when_the_sections_before_it_read_as_entries_of_no_sectors()
+     {
+        const SECTIONS_OF_A_KERNEL_THAT_STARTS_AS_A_PROGRAM: &[u8] =
+            b"\0\x38\0\0\x80\xd9\x6c\0\0\x38\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x20\0\x50\x60\0\0\0\0";
+        let sections = SECTIONS_OF_A_KERNEL_THAT_STARTS_AS_A_PROGRAM;
+        assert!(is_taken_for_a_kernel(kernel(&[(ENTRIES_AT, sections)])));
+    }
+
+    fn is_named_as_a_boot_record(bytes: Vec<u8>) -> bool {
+        let disk = Object::held(bytes, WorkMeter::unlimited());
+        let named = tables_marked_and_not_left_by_a_switch(&disk, &[]).unwrap();
+        named.contains(&PartitionTable::BootRecord)
+    }
+
+    #[test]
+    fn a_kernel_is_named_as_a_boot_record_only_when_its_header_would_not_state_an_entry() {
+        assert!(!is_named_as_a_boot_record(kernel(&[])));
+        for at in (0..4).map(|entry| ENTRIES_AT + entry * ENTRY_BYTES) {
+            for status in [0u8, 1, 0x80] {
+                let partition = [&[status], &EIGHT_SECTORS_FROM_THE_SECOND[1..]].concat();
+                let bytes = kernel(&[(at, &partition)]);
+                assert!(is_named_as_a_boot_record(bytes), "{at} {status}");
+            }
+        }
     }
 
     #[test]

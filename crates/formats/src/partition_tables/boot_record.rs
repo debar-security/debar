@@ -85,6 +85,10 @@ impl Entry {
         self.holds == NOTHING && (self.first == 0 || self.sectors == 0)
     }
 
+    const fn lists_no_sector(&self) -> bool {
+        self.says_nothing() || self.sectors == 0
+    }
+
     pub const fn says_something(&self) -> bool {
         !self.says_nothing() && !self.stands_for_a_guid_table()
     }
@@ -138,11 +142,19 @@ impl BootRecord {
     }
 
     pub fn is_code_of_a_linux_kernel_on(&self, disk: &Object<'_>) -> Result<bool, InputError> {
-        if !self.entries.iter().all(Entry::has_a_known_status) {
-            return linux_kernel::is_marked_in(disk);
+        if self.entries.iter().all(Entry::has_a_known_status) {
+            self.is_the_header_of_a_linux_kernel_on(disk)
+        } else {
+            linux_kernel::is_marked_in(disk)
         }
+    }
+
+    pub fn is_the_header_of_a_linux_kernel_on(
+        &self,
+        disk: &Object<'_>,
+    ) -> Result<bool, InputError> {
         let [others @ .., last] = &self.entries;
-        if !others.iter().all(Entry::says_nothing) {
+        if !others.iter().all(Entry::lists_no_sector) {
             return Ok(false);
         }
         linux_kernel::states_its_header_where_the_last_entry_is(disk, last)
