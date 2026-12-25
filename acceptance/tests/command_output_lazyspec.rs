@@ -154,12 +154,36 @@ fn debar_s_programs_print_their_version() {
             "{REQUIREMENT}: {help}"
         );
     }
+    let help = text(&debar(&["--help"]).output().unwrap().stdout);
+    for also_help in ["-h", "help"] {
+        let said = debar(&[also_help]).output().unwrap();
+        assert_eq!(
+            (said.status.code(), text(&said.stdout)),
+            (Some(0), help.clone()),
+            "{REQUIREMENT}: {also_help}"
+        );
+    }
     let without_a_command = debar(&[]).output().unwrap();
     assert_eq!(
-        (without_a_command.status.code(), without_a_command.stderr),
-        (Some(2), debar(&["--help"]).output().unwrap().stdout),
+        (
+            without_a_command.status.code(),
+            text(&without_a_command.stderr)
+        ),
+        (Some(2), help.clone()),
         "{REQUIREMENT}"
     );
+    for unknown in ["scna", "-V"] {
+        let said = debar(&[unknown, "a-file"]).output().unwrap();
+        assert_eq!(
+            (said.status.code(), said.stdout.len(), text(&said.stderr)),
+            (
+                Some(2),
+                0,
+                format!("debar: no command is called {unknown}\n{help}")
+            ),
+            "{REQUIREMENT}"
+        );
+    }
 }
 
 #[test]

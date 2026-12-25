@@ -30,6 +30,8 @@ use scan_exit_codes::{ScanEnd, scan_exit_code};
 
 const VERSION: &str = concat!("debar ", env!("CARGO_PKG_VERSION"), "\n");
 const WITHOUT_A_COMMAND: u8 = 2;
+const HELP: [&str; 3] = ["--help", "-h", "help"];
+const MEASURING_TOOLS: [&str; 3] = ["comparison-report", "measure-scan", "matched-content"];
 const USAGE: &str = "usage: debar scan [OPTION]... PATH...\n\
        debar update [OPTION]...\n\
        debar settings [OPTION]...\n\
@@ -100,30 +102,25 @@ fn main() -> ExitCode {
     match arguments.as_slice() {
         [] => {
             write_message(USAGE);
-            return ExitCode::from(WITHOUT_A_COMMAND);
+            ExitCode::from(WITHOUT_A_COMMAND)
         }
-        [option] if option == "--version" => {
-            return ended_with_results(VERSION, ExitCode::SUCCESS);
+        [option] if option == "--version" => ended_with_results(VERSION, ExitCode::SUCCESS),
+        [option] if HELP.iter().any(|help| option == help) => usage_asked_for(USAGE),
+        [command, options @ ..] if command == "settings" => print_settings(options),
+        [command, options @ ..] if command == "scan" => scan_command(options),
+        [command, options @ ..] if command == "update" => update_command(options),
+        [command, ..] if MEASURING_TOOLS.iter().any(|tool| command == tool) => {
+            run_measuring_tool(&arguments)
         }
-        [option] if option == "--help" => return usage_asked_for(USAGE),
-        _ => {}
+        [unknown, ..] => {
+            say(&format!(
+                "no command is called {}",
+                unknown.to_string_lossy()
+            ));
+            write_message(USAGE);
+            ExitCode::from(WITHOUT_A_COMMAND)
+        }
     }
-    if let Some((command, options)) = arguments.split_first()
-        && command == "settings"
-    {
-        return print_settings(options);
-    }
-    if let Some((command, options)) = arguments.split_first()
-        && command == "scan"
-    {
-        return scan_command(options);
-    }
-    if let Some((command, options)) = arguments.split_first()
-        && command == "update"
-    {
-        return update_command(options);
-    }
-    run_measuring_tool(&arguments)
 }
 
 fn print_settings(options: &[OsString]) -> ExitCode {

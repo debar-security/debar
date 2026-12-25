@@ -11,8 +11,9 @@ What Debar's programs say of themselves, and what they do when their messages, t
 ## Debar's Programs Print Their Version
 
 - `debar --version` and `debar-compiler --version` print one line on standard output, the program's name and its version, and exit 0.
-- `debar --help` and `debar-compiler --help` print what the program takes, `--version` among it, on standard output, and exit 0.
+- `debar --help` and `debar-compiler --help` print what the program takes, `--version` among it, on standard output, and exit 0. `debar -h` and `debar help` print the same as `debar --help`.
 - `debar` without a command says the same on standard error, and exits 2.
+- So does `debar` with a command it does not have, after a line that names it.
 
 ## A Message That Cannot Be Written Changes No Result And No Exit Code
 
