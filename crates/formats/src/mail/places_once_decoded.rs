@@ -107,6 +107,28 @@ const fn is_blank(byte: u8) -> bool {
     matches!(byte, 0 | b' ' | b'\t' | b'\r' | b'\n')
 }
 
+pub fn without_blanks_at_the_end(
+    object: &Object<'_>,
+    from: u64,
+    to: u64,
+) -> Result<u64, InputError> {
+    const MOST_LOOKED_AT: u64 = 64;
+    let to = to.min(object.length());
+    let start = from.max(to.saturating_sub(MOST_LOOKED_AT)).min(to);
+    let mut end = start;
+    let mut at = start;
+    in_pieces(object, start, to, |piece| {
+        for byte in piece {
+            at = at.saturating_add(1);
+            if !is_blank(*byte) {
+                end = at;
+            }
+        }
+        true
+    })?;
+    Ok(end)
+}
+
 fn in_pieces(
     object: &Object<'_>,
     from: u64,

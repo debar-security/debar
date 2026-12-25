@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
     Accounts, BytesBefore, Decoded, LinesRead, Object, OpenedMessage, PlacesOnceDecoded,
-    ReadBecause, base64_is_the_same_once_decoded,
+    ReadBecause, base64_is_the_same_once_decoded, without_blanks_at_the_end,
 };
 
 use crate::room_for_names::RoomForNames;
@@ -211,6 +211,10 @@ impl TextsRead {
         {
             self.blocks_announced.insert((container, after.as_it_is));
         }
+        let lines = LinesRead {
+            to: without_blanks_at_the_end(object, lines.from, lines.to).ok()?,
+            ..lines
+        };
         let stretch = Stretch {
             container,
             from: lines.from,
@@ -445,11 +449,10 @@ impl TextsWeighed<'_> {
         if !is_read_as_stated && self.a_decoding_stated_read_it_too(name) {
             return true;
         }
-        place.is_some_and(|place| match against {
-            HeldAgainst::ADecodingStated => {
-                self.a_decoding_stated_of_its_lines_has_the_block(text, place)
-            }
-            HeldAgainst::ABlockDecoded => self.texts.was_decoded(text, place.at),
+        place.is_some_and(|place| {
+            let was_decoded =
+                against == HeldAgainst::ABlockDecoded && self.texts.was_decoded(text, place.at);
+            was_decoded || self.a_decoding_stated_of_its_lines_has_the_block(text, place)
         })
     }
 
@@ -569,10 +572,27 @@ impl TextsWeighed<'_> {
 
     fn announces_a_block(&self, text: TextId, after: u64) -> bool {
         let announced = &self.texts.blocks_announced;
-        announced.contains(&(text, after))
-            || self
-                .in_the_message_opened_before(text, after)
-                .is_some_and(|before| announced.contains(&before))
+        let mut at = Some((text, after));
+        while let Some((text, after)) = at {
+            let is_announced = announced.contains(&(text, after))
+                || self
+                    .in_the_message_opened_before(text, after)
+                    .is_some_and(|before| announced.contains(&before));
+            if is_announced {
+                return true;
+            }
+            at = self.in_the_container_as_written(text, after);
+        }
+        false
+    }
+
+    fn in_the_container_as_written(&self, text: TextId, after: u64) -> Option<(TextId, u64)> {
+        let text = self.texts.texts.get(text.0)?;
+        let lines = text.lines?;
+        let after = after.checked_sub(lines.put_before)?;
+        let start = text.starts?.after.as_it_is;
+        (lines.decoded == Decoded::AsWritten)
+            .then_some((text.container?, start.saturating_add(after)))
     }
 
     fn in_the_message_opened_before(&self, text: TextId, after: u64) -> Option<(TextId, u64)> {
