@@ -6,6 +6,13 @@ use crate::object::Object;
 
 pub const UNITS_FOR_A_PIECE: u64 = 64;
 pub const BYTES_READ_AT_ONCE: usize = 4096;
+pub const FEWEST_BYTES_OF_PADDING: u64 = 16;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BytesKept {
+    pub whole: ObjectWindow,
+    pub behind_its_zeros: Option<ObjectWindow>,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct BytesSetAside {
@@ -51,11 +58,12 @@ impl BytesSetAside {
         })
     }
 
-    pub fn next(&mut self, object: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
+    pub fn next(&mut self, object: &Object<'_>) -> Result<Option<BytesKept>, InputError> {
         while let Some(window) = self.left.get(self.next).copied() {
             self.next = self.next.saturating_add(1);
-            if holds_more_than_one_byte_value(object, window)? {
-                return Ok(Some(window));
+            let kept = bytes_kept_in(object, window)?;
+            if kept.is_some() {
+                return Ok(kept);
             }
         }
         Ok(None)
@@ -106,22 +114,22 @@ impl BytesLookedAt {
         Self { of_one_value: None }
     }
 
-    pub fn hold_more_than_one_value(
+    pub fn kept_in(
         &mut self,
         object: &Object<'_>,
         window: ObjectWindow,
-    ) -> Result<bool, InputError> {
+    ) -> Result<Option<BytesKept>, InputError> {
         let is_known = self
             .of_one_value
             .is_some_and(|known| known.offset <= window.offset && window.end() <= known.end());
         if is_known || window.length == 0 {
-            return Ok(false);
+            return Ok(None);
         }
-        let holds_more = holds_more_than_one_byte_value(object, window)?;
-        if !holds_more {
+        let kept = bytes_kept_in(object, window)?;
+        if kept.is_none() {
             self.of_one_value = Some(window);
         }
-        Ok(holds_more)
+        Ok(kept)
     }
 }
 
@@ -135,6 +143,13 @@ pub fn holds_more_than_one_byte_value(
     object: &Object<'_>,
     window: ObjectWindow,
 ) -> Result<bool, InputError> {
+    Ok(bytes_kept_in(object, window)?.is_some())
+}
+
+fn bytes_kept_in(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<Option<BytesKept>, InputError> {
     let mut piece = vec![0u8; BYTES_READ_AT_ONCE];
     let mut at = window.offset;
     let mut value = None;
@@ -147,9 +162,19 @@ pub fn holds_more_than_one_byte_value(
         object.read_at(at, piece)?;
         let first = *value.get_or_insert(piece.first().copied().unwrap_or(0));
         if piece.first() != Some(&first) || !is_of_one_value(piece) {
-            return Ok(true);
+            let differs = piece.iter().position(|byte| *byte != first).unwrap_or(0);
+            let other_at = at.saturating_add(u64::try_from(differs).unwrap_or(u64::MAX));
+            let is_behind_zeros =
+                first == 0 && other_at.saturating_sub(window.offset) >= FEWEST_BYTES_OF_PADDING;
+            return Ok(Some(BytesKept {
+                whole: window,
+                behind_its_zeros: is_behind_zeros.then(|| ObjectWindow {
+                    offset: other_at,
+                    length: window.end().saturating_sub(other_at),
+                }),
+            }));
         }
         at = at.saturating_add(piece.length());
     }
-    Ok(false)
+    Ok(None)
 }

@@ -16,6 +16,7 @@ const INDEX_NODE: u8 = 0;
 const DEPTH_AT: usize = 14;
 const ROOT_AT: usize = 16;
 const MAP_OF_THE_HEADER: usize = 2;
+pub const OFFSETS_OF_A_HEADER_BYTES: usize = 8;
 const LEAF_NODE: u8 = 0xff;
 const RECORDS_OF_ALL_LEAVES_AT: usize = 20;
 const FIRST_LEAF_AT: usize = 24;
@@ -122,10 +123,9 @@ impl Node {
     }
 
     pub fn map_of_a_header(&self) -> (usize, usize) {
+        let nowhere = self.bytes.len().saturating_sub(OFFSETS_OF_A_HEADER_BYTES);
         self.record(MAP_OF_THE_HEADER)
-            .map_or((self.bytes.len(), self.bytes.len()), |place| {
-                (place.at, place.ends_at)
-            })
+            .map_or((nowhere, nowhere), |place| (place.at, place.ends_at))
     }
 
     fn offset_of(&self, index: usize) -> usize {

@@ -275,3 +275,29 @@ fn a_volume_that_contradicts_itself_is_read_both_ways_or_named() {
     }
     assert_eq!(silent, Vec::<String>::new());
 }
+
+#[test]
+fn each_contradiction_alone_is_named_for_what_it_is() {
+    const READ_WHOLE: [&str; 9] = [
+        "a startup file",
+        "free space in a leaf behind zeros",
+        "free space in a leaf of the attributes",
+        "free space in a leaf of the catalog",
+        "something else in place of the spare header",
+        "the bitmap behind its last bit",
+        "the map of the nodes behind its last",
+        "the record of a header kept for nobody",
+        "the version of the other mark",
+    ];
+    for (name, change) in CHANGES {
+        let mut volume = Disk::new();
+        volume.bytes[BLOCK..3 * BLOCK].fill(0);
+        change(&mut volume);
+        let expected: &[&str] = match *name {
+            "a journal that waits to be replayed" => &["NotBuilt"],
+            name if READ_WHOLE.contains(&name) => &[],
+            _ => &["DamagedStructure"],
+        };
+        assert_eq!(volume.scanned().named(), expected, "{name}");
+    }
+}

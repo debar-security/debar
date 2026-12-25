@@ -31,6 +31,7 @@ const UNITS_FOR_A_CHUNK: u64 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Method {
     Stored,
+    StoredPerhapsBehindAMark,
     Zlib,
     Lzvn,
     Lzfse,
@@ -48,13 +49,24 @@ const METHODS: [(u32, Method, HeldIn); 9] = [
     (4, Method::Zlib, HeldIn::TheResourceFork),
     (7, Method::Lzvn, HeldIn::TheAttribute),
     (8, Method::Lzvn, HeldIn::TheResourceFork),
-    (9, Method::Stored, HeldIn::TheAttribute),
-    (10, Method::Stored, HeldIn::TheResourceFork),
+    (9, Method::StoredPerhapsBehindAMark, HeldIn::TheAttribute),
+    (
+        10,
+        Method::StoredPerhapsBehindAMark,
+        HeldIn::TheResourceFork,
+    ),
     (11, Method::Lzfse, HeldIn::TheAttribute),
     (12, Method::Lzfse, HeldIn::TheResourceFork),
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MarkOfAStoredChunk {
+    IsAMark,
+    IsContent,
+}
+
 pub struct CompressedContent<'o> {
+    a_mark_of_a_stored_chunk: MarkOfAStoredChunk,
     held: Object<'o>,
     method: Method,
     held_in: HeldIn,
@@ -89,10 +101,18 @@ pub enum ContentRead<'o> {
     LeftOut(Limit),
 }
 
+pub fn is_unpacked_from_the_attribute(header: &CompressionHeader) -> bool {
+    header.size > 0
+        && METHODS.iter().any(|(number, _, held_in)| {
+            *number == header.method && *held_in == HeldIn::TheAttribute
+        })
+}
+
 pub fn compressed_content<'o>(
     header: &CompressionHeader,
     attribute: Option<Object<'o>>,
     fork: Object<'o>,
+    a_mark_of_a_stored_chunk: MarkOfAStoredChunk,
     accounts: Option<&Accounts>,
     beyond: &mut ModuleContext,
 ) -> Result<ContentRead<'o>, InputError> {
@@ -106,10 +126,21 @@ pub fn compressed_content<'o>(
     if let Err(limit) = beyond.admit_a_declared_size(Some(header.size)) {
         return Ok(ContentRead::LeftOut(limit));
     }
-    if header.size == 0 {
-        return Ok(ContentRead::Empty);
-    }
     let mut chunks = ChargedList::within(beyond.regenerated_reading());
+    if header.size == 0 {
+        let holds_something = match held_in {
+            HeldIn::TheAttribute => attribute.is_some_and(|packed| packed.length() > 1),
+            HeldIn::TheResourceFork => {
+                fork.length() > 0
+                    && listed_chunks(&fork, method, 0, &mut chunks)? != WasRead::ToTheEnd
+            }
+        };
+        return Ok(if holds_something {
+            ContentRead::Damaged(WasRead::Damaged)
+        } else {
+            ContentRead::Empty
+        });
+    }
     let (held, chunk_bytes, listed) = match held_in {
         HeldIn::TheAttribute => {
             let Some(attribute) = attribute else {
@@ -124,15 +155,12 @@ pub fn compressed_content<'o>(
         }
         HeldIn::TheResourceFork => {
             let wanted = header.size.div_ceil(CHUNK_BYTES);
-            let listed = if method == Method::Zlib {
-                chunks_in_the_resource(&fork, wanted, &mut chunks)?
-            } else {
-                chunks_between_offsets(&fork, wanted, &mut chunks)?
-            };
+            let listed = listed_chunks(&fork, method, wanted, &mut chunks)?;
             (fork, CHUNK_BYTES, listed)
         }
     };
     let mut content = CompressedContent {
+        a_mark_of_a_stored_chunk,
         held,
         method,
         held_in,
@@ -170,25 +198,34 @@ const fn all_or_damaged(is_whole: bool) -> WasRead {
     }
 }
 
+fn listed_chunks(
+    fork: &Object<'_>,
+    method: Method,
+    wanted: u64,
+    chunks: &mut ChargedList<ObjectWindow>,
+) -> Result<WasRead, InputError> {
+    if method == Method::Zlib {
+        chunks_in_the_resource(fork, wanted, chunks)
+    } else {
+        chunks_between_offsets(fork, wanted, chunks)
+    }
+}
+
 fn chunks_in_the_resource(
     fork: &Object<'_>,
     wanted: u64,
     chunks: &mut ChargedList<ObjectWindow>,
 ) -> Result<WasRead, InputError> {
     let mut resources = ResourceFork::of(fork.clone())?;
-    let table = loop {
-        match resources.next()? {
-            NextResource::Found(resource) if resource.kind == TABLE_OF_THE_ZLIB_BLOCKS => {
-                break resource.data;
-            }
-            NextResource::Found(_) => {}
-            NextResource::Damaged | NextResource::NoMore => return Ok(WasRead::Damaged),
-        }
+    let Some(table) = next_table_of_blocks(&mut resources)? else {
+        return Ok(WasRead::Damaged);
     };
+    let is_the_only_one = table.offset == resources.first_in_its_data_at()
+        && next_table_of_blocks(&mut resources)?.is_none();
     let Some([count]) = words_at::<1>(fork, table.offset)? else {
         return Ok(WasRead::Damaged);
     };
-    let mut every_one_lies_within = u64::from(count) == wanted;
+    let mut every_one_lies_within = u64::from(count) == wanted && is_the_only_one;
     for index in 0..u64::from(count).min(wanted) {
         fork.work().charge_within_the_budget(UNITS_FOR_A_CHUNK)?;
         let entry_at = table
@@ -208,6 +245,20 @@ fn chunks_in_the_resource(
         }
     }
     Ok(all_or_damaged(every_one_lies_within))
+}
+
+fn next_table_of_blocks(
+    resources: &mut ResourceFork<'_>,
+) -> Result<Option<ObjectWindow>, InputError> {
+    loop {
+        match resources.next()? {
+            NextResource::Found(resource) if resource.kind == TABLE_OF_THE_ZLIB_BLOCKS => {
+                return Ok(Some(resource.data));
+            }
+            NextResource::Found(_) => {}
+            NextResource::Damaged | NextResource::NoMore => return Ok(None),
+        }
+    }
 }
 
 fn chunks_between_offsets(
@@ -256,6 +307,18 @@ fn words_at<const WORDS: usize>(
 }
 
 impl<'o> CompressedContent<'o> {
+    pub fn is_stored_behind_marks(&self) -> bool {
+        self.method == Method::StoredPerhapsBehindAMark
+            && (0..self.chunks.len()).any(|chunk| self.has_one_byte_more_than_declared(chunk))
+    }
+
+    fn has_one_byte_more_than_declared(&self, chunk: usize) -> bool {
+        self.chunks
+            .as_slice()
+            .get(chunk)
+            .is_some_and(|lies| lies.length == self.declared_of(chunk).saturating_add(1))
+    }
+
     fn starts_at(&self, chunk: usize) -> u64 {
         u64::try_from(chunk)
             .unwrap_or(u64::MAX)
@@ -282,7 +345,11 @@ impl<'o> CompressedContent<'o> {
         packed.read_at(0, &mut first)?;
         let [first] = first;
         let is_stored_behind_a_mark = match self.method {
-            Method::Stored => packed.length() == self.declared_of(chunk).saturating_add(1),
+            Method::Stored => false,
+            Method::StoredPerhapsBehindAMark => {
+                self.a_mark_of_a_stored_chunk == MarkOfAStoredChunk::IsAMark
+                    && self.has_one_byte_more_than_declared(chunk)
+            }
             Method::Zlib => first & STORED_BEHIND_A_MARK_IN_ZLIB == STORED_BEHIND_A_MARK_IN_ZLIB,
             Method::Lzvn => first == STORED_BEHIND_A_MARK_IN_LZVN,
             Method::Lzfse => first != FIRST_OF_AN_LZFSE_BLOCK,
@@ -294,7 +361,7 @@ impl<'o> CompressedContent<'o> {
         }
         let memory = DecoderMemory::of_its_own(self.most_reading_state_bytes());
         Ok(match self.method {
-            Method::Stored => Some(ChunkDecoder::Stored {
+            Method::Stored | Method::StoredPerhapsBehindAMark => Some(ChunkDecoder::Stored {
                 stored: packed,
                 at: 0,
             }),
@@ -497,7 +564,7 @@ impl Regenerable for CompressedContent<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         match self.method {
-            Method::Stored | Method::Zlib => 0,
+            Method::Stored | Method::StoredPerhapsBehindAMark | Method::Zlib => 0,
             Method::Lzvn => LZVN_STATE_BYTES,
             Method::Lzfse => LZFSE_STATE_BYTES,
         }

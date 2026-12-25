@@ -15,6 +15,8 @@ const HFS_PLUS_HEADER_AT: u64 = 1024;
 const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
+const HFS_NAME_AT: usize = 36;
+const LENGTHS_OF_AN_HFS_NAME: std::ops::RangeInclusive<u8> = 1..=27;
 const HFS_BLOCK_SIZE_AT: usize = 20;
 const HFS_FIRST_BLOCK_AT: usize = 28;
 const HFS_SECTOR_BYTES: u64 = 512;
@@ -125,10 +127,13 @@ fn marked_as_hfs_plus(header: &[u8]) -> Option<FileSystemVolume> {
 
 fn marked_as_hfs(header: &[u8]) -> Option<FileSystemVolume> {
     let block_size = word_at(header, HFS_BLOCK_SIZE_AT).map(u32::from_be_bytes)?;
+    let has_whole_sectors = block_size > 0 && block_size.is_multiple_of(SMALLEST_HFS_PLUS_BLOCK);
+    let is_laid_out_as_a_volume = holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START)
+        || LENGTHS_OF_AN_HFS_NAME.contains(header.get(HFS_NAME_AT)?)
+            && (1..big_endian_u16(header, HFS_FIRST_BLOCK_AT))
+                .contains(&big_endian_u16(header, HFS_BITMAP_STARTS_AT));
     let marked = holds(header, 0, b"BD")
-        && (holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START) || wraps_a_volume(header))
-        && block_size > 0
-        && block_size.is_multiple_of(SMALLEST_HFS_PLUS_BLOCK);
+        && (wraps_a_volume(header) || has_whole_sectors && is_laid_out_as_a_volume);
     marked.then_some(FileSystemVolume::Hfs)
 }
 
@@ -227,6 +232,47 @@ mod tests {
                 (1044, &block_size.to_be_bytes()),
             ];
             assert_eq!(volume_marked(&parts), volume, "{bitmap:?} {block_size}");
+        }
+    }
+
+    #[test]
+    fn an_hfs_volume_with_its_bitmap_elsewhere_has_a_name_and_its_blocks_behind_the_bitmap() {
+        for (bitmap, first_block, name, volume) in [
+            (4u16, 9u16, 5u8, Some(FileSystemVolume::Hfs)),
+            (4, 9, 27, Some(FileSystemVolume::Hfs)),
+            (4, 9, 0, None),
+            (4, 9, 28, None),
+            (9, 9, 5, None),
+            (0, 9, 5, None),
+        ] {
+            let parts: [(usize, &[u8]); 5] = [
+                (1024, b"BD"),
+                (1038, &bitmap.to_be_bytes()),
+                (1044, &512u32.to_be_bytes()),
+                (1052, &first_block.to_be_bytes()),
+                (1060, &[name]),
+            ];
+            assert_eq!(
+                volume_marked(&parts),
+                volume,
+                "{bitmap} {first_block} {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrapper_is_one_whatever_size_its_blocks_have() {
+        for block_size in [0u32, 513, 512] {
+            let parts: [(usize, &[u8]); 3] = [
+                (1024, b"BD"),
+                (1044, &block_size.to_be_bytes()),
+                (1148, b"H+"),
+            ];
+            assert_eq!(
+                volume_marked(&parts),
+                Some(FileSystemVolume::Hfs),
+                "{block_size}"
+            );
         }
     }
 

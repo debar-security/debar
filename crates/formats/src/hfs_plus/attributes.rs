@@ -5,9 +5,11 @@ use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::hfs_plus::bytes_of_a_tree::{BytesOfARecord, key_and_body};
-use crate::hfs_plus::compression_header::ATTRIBUTE_NAME;
+use crate::hfs_plus::compressed_content::is_unpacked_from_the_attribute;
+use crate::hfs_plus::compression_header::{ATTRIBUTE_NAME, CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::forks::{Forks, KindOfFork};
 use crate::hfs_plus::own_files::THE_ATTRIBUTES_FILE;
+use crate::hfs_plus::set_aside::is_of_one_value;
 use crate::hfs_plus::tree::{Leaves, Tree, WasRead};
 use crate::hfs_plus::volume::{Fork, Volume, extents_at};
 use crate::module::ObjectWindow;
@@ -121,12 +123,14 @@ impl<'o> Attributes<'o> {
                 break;
             }
         }
-        forks.every_further_extent_was_read();
+        let has_one_for_each_place = forks.every_further_extent_was_read();
         attributes.compressions.sort_by_key(|found| found.number);
         attributes.file = Some(file);
         attributes.every_compression_is_held &= has_room;
         let read = if has_room {
-            of_the_fork.or(leaves.were_read())
+            of_the_fork
+                .or(leaves.were_read())
+                .or(has_one_for_each_place)
         } else {
             WasRead::NoRoom
         };
@@ -185,6 +189,17 @@ pub fn next_attribute(
                     leaves.window_of(place.at.saturating_add(at), length),
                 )));
             }
+            Held::Within {
+                at,
+                length,
+                is_a_compression: true,
+            } if keeps_bytes_nothing_unpacks(bytes.get(at..).unwrap_or_default(), length) => {
+                let behind_the_header = place.at.saturating_add(at).saturating_add(HEADER_BYTES);
+                return Ok(Some(Attribute::InTheRecord(leaves.window_of(
+                    behind_the_header,
+                    length.saturating_sub(HEADER_BYTES),
+                ))));
+            }
             Held::InAFork { fork, name } => {
                 return Ok(Some(Attribute::InAFork {
                     number: big_endian_u32(bytes, NUMBER_AT),
@@ -196,6 +211,13 @@ pub fn next_attribute(
         }
     }
     Ok(None)
+}
+
+fn keeps_bytes_nothing_unpacks(value: &[u8], length: usize) -> bool {
+    let value = value.get(..length).unwrap_or_default();
+    let behind_the_header = value.get(HEADER_BYTES..).unwrap_or_default();
+    CompressionHeader::of(value).is_some_and(|header| !is_unpacked_from_the_attribute(&header))
+        && !is_of_one_value(behind_the_header)
 }
 
 pub fn bytes_of_an_attribute(record: &[u8]) -> BytesOfARecord {

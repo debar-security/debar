@@ -3,11 +3,11 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
-use crate::hfs_plus::tree::{NODE_HEADER_BYTES, Node, Tree, WasRead};
+use crate::hfs_plus::tree::{NODE_HEADER_BYTES, Node, OFFSETS_OF_A_HEADER_BYTES, Tree, WasRead};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
-const USER_RECORD_AT: usize = 120;
+const RESERVED_IN_THE_HEADER_AT: usize = 56;
 const USER_RECORD_ENDS_AT: usize = 248;
 const NODES_IN_A_WORD: u32 = 64;
 const UNITS_FOR_A_NODE_LOOKED_UP: u64 = 2;
@@ -143,7 +143,7 @@ impl Survey<'_, '_> {
 
     fn leaves(&mut self, bytes_of: fn(&[u8]) -> BytesOfARecord) -> Result<(), InputError> {
         self.used.is_new(0);
-        self.unused_in(0, USER_RECORD_AT, USER_RECORD_ENDS_AT);
+        self.unused_in(0, RESERVED_IN_THE_HEADER_AT, USER_RECORD_ENDS_AT);
         let mut next = self.tree.first_leaf();
         while next != 0 && next < self.tree.nodes() && !self.used.holds(next) {
             let node = self.tree.node(next)?;
@@ -216,7 +216,11 @@ impl Survey<'_, '_> {
         let mut pieces = ChargedList::within(memory);
         let header = self.tree.node(0)?;
         let mut next = header.next();
-        self.has_room &= pieces.pushed((0, header.map_of_a_header()));
+        let (map_at, map_ends_at) = header.map_of_a_header();
+        let offsets_at = header.bytes.len().saturating_sub(OFFSETS_OF_A_HEADER_BYTES);
+        self.unused_in(0, USER_RECORD_ENDS_AT, map_at);
+        self.unused_in(0, map_ends_at.max(USER_RECORD_ENDS_AT), offsets_at);
+        self.has_room &= pieces.pushed((0, (map_at, map_ends_at)));
         while next != 0 && next < self.tree.nodes() && !self.used.holds(next) {
             let node = self.tree.node(next)?;
             if !node.is_a_map() {
