@@ -3,7 +3,7 @@
 
 use debar_formats::{
     AccountsForItself, AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleContext,
-    ModuleError, ModuleOutput, Object, PartSource, Stage,
+    ModuleError, ModuleOutput, Object, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use debar_image::{
     ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
@@ -16,6 +16,8 @@ use debar_scan::{FinishedObject, FormatModules, ObjectObserver, ScanSettings, sc
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MARK: &[u8] = b"SETMARK\x01";
+const CARRIER: ObjectKind = ObjectKind::Ole2;
+const CARRIER_MARK: &[u8] = b"CARRIES:";
 const DAMAGED: u8 = b'!';
 const OPENED_AS: ObjectKind = ObjectKind::SymbianInstaller;
 const FOUND_WHERE_AN_OBJECT_STARTS: ObjectKind = ObjectKind::SymbianPackageFoundByDebarAlone;
@@ -69,6 +71,44 @@ impl FormatModule for Sets {
     }
 }
 
+struct Carrying(PartRole);
+
+struct OnePart<'o>(Option<Part<'o>>);
+
+impl<'o> PartSource<'o> for OnePart<'o> {
+    fn next(&mut self, _: &mut ModuleContext) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        Ok(self.0.take().map(ModuleOutput::Part))
+    }
+}
+
+impl FormatModule for Carrying {
+    fn kinds(&self) -> &[ObjectKind] {
+        &[CARRIER]
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::ByItsParts
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(OnePart(Some(Part {
+            bytes: PartBytes::Window {
+                offset: CARRIER_MARK.length(),
+                length: object.length().saturating_sub(CARRIER_MARK.length()),
+            },
+            role: self.0,
+        }))))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Scanned {
     kind: Option<ObjectKind>,
@@ -111,6 +151,7 @@ fn image(found: ObjectKind, typed_by_the_mark: TypedByTheMark) -> Vec<u8> {
     if typed_by_the_mark == TypedByTheMark::AsItIsOpened {
         builder.add_type_magic(MagicTable::Files, 0, MARK, OPENED_AS);
     }
+    builder.add_type_magic(MagicTable::Files, 0, CARRIER_MARK, CARRIER);
     let embedded = FoundAtAnOffset::Embedded {
         object: EmbeddedObject {
             scanned_as: OPENED_AS,
@@ -123,6 +164,7 @@ fn image(found: ObjectKind, typed_by_the_mark: TypedByTheMark) -> Vec<u8> {
     for (kind, found_at_an_offset, found_by) in [
         (ObjectKind::BinaryData, None, FoundBy::TheReference),
         (OPENED_AS, None, FoundBy::TheReference),
+        (CARRIER, None, FoundBy::TheReference),
         (found, Some(embedded), FoundBy::DebarAlone),
     ] {
         builder.describe_object_kind(
@@ -172,6 +214,16 @@ fn image(found: ObjectKind, typed_by_the_mark: TypedByTheMark) -> Vec<u8> {
 fn scanned(found: ObjectKind, typed_by_the_mark: TypedByTheMark, file: &[u8]) -> Vec<Scanned> {
     let image = image(found, typed_by_the_mark);
     scanned_by(&[&Sets], &image, file)
+}
+
+fn below_a_carrier(role: PartRole, carried: &[u8]) -> Vec<Scanned> {
+    let image = image(FOUND_WHERE_AN_OBJECT_STARTS, TypedByTheMark::Not);
+    let file = [CARRIER_MARK, carried].concat();
+    let mut objects = scanned_by(&[&Sets, &Carrying(role)], &image, &file);
+    objects.retain(|object| {
+        object.depth > 1 || object.depth == 1 && object.found_by == FoundBy::TheReference
+    });
+    objects
 }
 
 fn scanned_by(modules: &[&dyn FormatModule], image: &[u8], file: &[u8]) -> Vec<Scanned> {
@@ -270,4 +322,42 @@ fn a_mark_whose_header_the_format_refuses_opens_nothing_where_the_object_starts(
     let objects = scanned(FOUND_WHERE_AN_OBJECT_STARTS, TypedByTheMark::Not, &file);
 
     assert_eq!(objects, [the_file(ObjectKind::BinaryData, &file)]);
+}
+
+#[test]
+fn a_part_another_part_opens_is_scanned_and_only_that_format_is_not_opened_where_it_starts() {
+    let inside = set_of(20);
+    let carried = [set_of(100), inside.clone()].concat();
+    let part = Scanned {
+        depth: 1,
+        ..the_file(ObjectKind::BinaryData, &carried)
+    };
+    let set = |bytes: &[u8]| Scanned {
+        depth: 2,
+        ..a_set_only_debar_opens(bytes.length())
+    };
+
+    let ordinary = PartRole::Child {
+        kind: None,
+        found_by: FoundBy::TheReference,
+    };
+    let opened_by_another = |format| PartRole::ChildAnotherPartOpensAs { format };
+
+    for (role, expected) in [
+        (ordinary, vec![set(&carried), set(&inside), part]),
+        (opened_by_another(OPENED_AS), vec![set(&inside), part]),
+        (
+            opened_by_another(ObjectKind::Rar),
+            vec![set(&carried), set(&inside), part],
+        ),
+    ] {
+        let mut objects = below_a_carrier(role, &carried);
+        objects.sort_by_key(|object| {
+            (
+                object.found_by == FoundBy::TheReference,
+                u64::MAX - object.length,
+            )
+        });
+        assert_eq!(objects, expected, "{role:?}");
+    }
 }

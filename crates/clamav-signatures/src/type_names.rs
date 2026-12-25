@@ -294,7 +294,7 @@ pub enum FoundIn {
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
 const BTRFS_MARK_AT: u32 = 65_600;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 9] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
@@ -396,6 +396,21 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
         priority: 1_008,
         once_found: OnceFound::ScannedAs {
             kind: ObjectKind::SymbianInstaller,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
+    },
+    KindFoundBeyondTheReference {
+        format_name: "INSTALLSHIELD-CABINET",
+        kind: ObjectKind::InstallShieldCabinet,
+        marks: &[Mark::of(b"ISc(")],
+        characters: Characters::OneByte,
+        mark_at: Placement::FromStart {
+            distance: 0,
+            shift: 0,
+        },
+        priority: 1_007,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::InstallShieldMsi,
             found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
         },
     },

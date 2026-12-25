@@ -363,6 +363,9 @@ pub enum PartRole {
         found_by: FoundBy,
     },
     OwnBytesOnlyBeyondTheReference,
+    ChildAnotherPartOpensAs {
+        format: ObjectKind,
+    },
     ReadingOfOtherParts {
         kind: Option<ObjectKind>,
     },

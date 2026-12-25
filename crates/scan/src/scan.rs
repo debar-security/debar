@@ -1059,8 +1059,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             LastPopped::NotScanned
         };
         self.last_part_scanned = popped.and_then(|popped| {
-            let search = (popped.arrival == Arrival::Part
-                && popped.own_bytes_pass == OwnBytesPass::Finished)
+            let search = (matches!(
+                popped.arrival,
+                Arrival::Part | Arrival::PartAnotherOpensAs(_)
+            ) && popped.own_bytes_pass == OwnBytesPass::Finished)
                 .then_some(popped.own_bytes_search)
                 .flatten()?;
             Some(LastPart {
@@ -1830,6 +1832,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             part.role,
             PartRole::Child { .. }
                 | PartRole::OwnBytesOnlyBeyondTheReference
+                | PartRole::ChildAnotherPartOpensAs { .. }
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
         ) && self.nested_in_a_certificate_table()
@@ -2236,6 +2239,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 part.role,
                 PartRole::Child { .. }
                     | PartRole::OwnBytesOnlyBeyondTheReference
+                    | PartRole::ChildAnotherPartOpensAs { .. }
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
             )
@@ -2534,9 +2538,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Child, ScanFailure> {
         let its_own_windows = windows_a_part_names(&part.bytes);
         let carried = match part.role {
-            PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
-                its_own_windows.as_slice()
-            }
+            PartRole::Child { .. }
+            | PartRole::ChildAnotherPartOpensAs { .. }
+            | PartRole::ReadingOfOtherParts { .. } => its_own_windows.as_slice(),
             PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::NormalisedChild
             | PartRole::View { .. } => &[],
@@ -2600,7 +2604,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => its_own_windows,
         };
         match part.role {
-            PartRole::Child { .. } => {
+            PartRole::Child { .. } | PartRole::ChildAnotherPartOpensAs { .. } => {
                 places.read_from = PlaceInAContainer::read_from(container, windows);
             }
             PartRole::ReadingOfOtherParts { .. } => {
@@ -2805,6 +2809,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 found_by: FoundBy::TheReference,
                 ..
             }
+            | PartRole::ChildAnotherPartOpensAs { .. }
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild
             | PartRole::View { .. } => None,
@@ -2864,6 +2869,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     reading_of_other_parts: None,
                 },
             ),
+            PartRole::ChildAnotherPartOpensAs { format } => self.found_child(
+                FoundBy::TheReference,
+                FoundChild {
+                    arrival: Arrival::PartAnotherOpensAs(format),
+                    kind: None,
+                    bytes,
+                    held,
+                    tables_read,
+                    reading_of_other_parts: None,
+                },
+            ),
             PartRole::NormalisedChild => self.found_child(
                 FoundBy::TheReference,
                 FoundChild {
@@ -2892,6 +2908,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         match role {
             PartRole::Child { .. }
             | PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::ChildAnotherPartOpensAs { .. }
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
@@ -4455,6 +4472,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && find.starts_at == starts_before_the_match
             && find.found_kind.may_start_the_object_it_is_found_in()
             && self.current_kind() != find.scanned_as
+            && self.current().arrival != Arrival::PartAnotherOpensAs(find.scanned_as)
             && self
                 .scanned_for
                 .content_the_reference_passes_over_is_scanned()
@@ -6160,6 +6178,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
         | ObjectKind::SymbianPackageFoundByDebarAlone
+        | ObjectKind::InstallShieldCabinet
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText

@@ -93,6 +93,10 @@ use acceptance::hfs_plus_volume::{
     File as HfsPlusFile, HfsPlusVolume, Packed, Value, chunks_between_offsets,
     chunks_in_a_resource, hfs_plus_volume,
 };
+use acceptance::install_shield::{EncodedFile, encoded_package, records, setup_stream};
+use acceptance::install_shield_cabinets::{
+    CabinetFile, CabinetSet, Edition, Packed as InstallShieldPacked,
+};
 use acceptance::lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
 use acceptance::ole2_document::{Node, ole2_document};
@@ -114,7 +118,7 @@ use acceptance::tnef_file::{
 use acceptance::vba_project::{
     Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
 };
-use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_with_resources};
 use acceptance::xz_files::{Check, compressed_xz_file, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 
@@ -978,6 +982,52 @@ fn executables_from_builders() {
     );
 }
 
+fn install_shield() {
+    let program = program_with_resources(&[]);
+    let texts: [(&str, &[u8]); 3] = [
+        ("notes.txt", TEXT),
+        ("data.csv", CSV),
+        ("src/main.c", C_SOURCE),
+    ];
+    let encoded: Vec<EncodedFile> = texts
+        .iter()
+        .map(|(name, contents)| EncodedFile::holding(name, contents))
+        .collect();
+    out(
+        "install_shield",
+        "package.exe",
+        &[program.as_slice(), &encoded_package(&encoded)].concat(),
+    );
+    out(
+        "install_shield",
+        "setup_stream.exe",
+        &[program.as_slice(), &setup_stream(&texts)].concat(),
+    );
+    for (edition, version) in [(Edition::FilesPointedAt, 5), (Edition::FilesInRecords, 6)] {
+        for (packed, how) in [
+            (InstallShieldPacked::InChunks, "in_chunks"),
+            (InstallShieldPacked::AsOneStream, "as_one_stream"),
+            (InstallShieldPacked::NotAtAll, "stored"),
+        ] {
+            let files: Vec<CabinetFile> = texts
+                .iter()
+                .map(|(name, contents)| CabinetFile::holding(name, contents, packed))
+                .collect();
+            out(
+                "install_shield",
+                &format!("version_{version}_{how}.cab"),
+                &CabinetSet::in_one_cabinet(edition, &files),
+            );
+            let set = CabinetSet::of(edition, &files, 150);
+            out(
+                "install_shield",
+                &format!("version_{version}_{how}.exe"),
+                &[program.as_slice(), &records(&set.named())].concat(),
+            );
+        }
+    }
+}
+
 fn mail_attachments() {
     let embedded = tnef_file(&[version(), message_text(BODY, TEXT)]);
     let object = [EMBEDDED_MESSAGE.as_slice(), &embedded].concat();
@@ -1056,6 +1106,7 @@ fn main() {
     binhex();
     symbian();
     mail_attachments();
+    install_shield();
     archives();
     help_files();
     disk_images();

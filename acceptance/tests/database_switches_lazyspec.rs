@@ -44,6 +44,7 @@ use acceptance::binhex::BinHexFile;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::hangul3_document::{self, Hangul3Document, picture};
+use acceptance::install_shield::{EncodedFile, encoded_package};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::symbian::OldSymbianPackage;
@@ -724,6 +725,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "ARCHIVE:0x3fffffef",
             "szdd-file",
             "archive-szdd",
+        ),
+        unopened(
+            encoded_package(&[EncodedFile::holding("a.exe", MARK)]),
+            "ARCHIVE:0x3fff7fff",
+            "installshield-installer",
+            "archive-installshield",
         ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];

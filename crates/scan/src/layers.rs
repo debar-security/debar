@@ -33,6 +33,7 @@ pub(crate) enum Arrival {
     TopLevel,
     Part,
     OwnBytesOnly,
+    PartAnotherOpensAs(ObjectKind),
     NormalisedPart,
     View,
     Embedded(Embedding),
@@ -46,6 +47,7 @@ impl Arrival {
             Self::TopLevel
             | Self::Part
             | Self::OwnBytesOnly
+            | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::Embedded(_)
             | Self::Retyped => SetupWork::ObjectTakenUp,
@@ -54,7 +56,11 @@ impl Arrival {
 
     const fn gives_the_layer_bytes_of_its_own(self) -> bool {
         match self {
-            Self::Part | Self::OwnBytesOnly | Self::NormalisedPart | Self::View => true,
+            Self::Part
+            | Self::PartAnotherOpensAs(_)
+            | Self::OwnBytesOnly
+            | Self::NormalisedPart
+            | Self::View => true,
             Self::TopLevel | Self::Embedded(_) | Self::Retyped => false,
         }
     }
@@ -65,7 +71,7 @@ impl Arrival {
 
     pub(crate) const fn brings_bytes_no_other_layer_searches(self) -> bool {
         match self {
-            Self::TopLevel | Self::Part | Self::Retyped => true,
+            Self::TopLevel | Self::Part | Self::PartAnotherOpensAs(_) | Self::Retyped => true,
             Self::Embedded(_) | Self::OwnBytesOnly | Self::View | Self::NormalisedPart => false,
         }
     }
@@ -76,6 +82,7 @@ impl Arrival {
             Self::TopLevel
             | Self::Part
             | Self::OwnBytesOnly
+            | Self::PartAnotherOpensAs(_)
             | Self::NormalisedPart
             | Self::View
             | Self::Embedded(_)
