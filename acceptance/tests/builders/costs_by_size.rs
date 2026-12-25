@@ -18,7 +18,7 @@ use lzma_rust2::{Lzma2Options, Lzma2Writer, LzmaOptions, LzmaWriter};
 use std::io::Write as _;
 
 use super::costliest_inputs::costly_decoding;
-use super::egg_archive::{self, Block, egg_archive};
+use super::egg_archive::{self, Block, egg_archive, solid_egg_archive};
 use super::lzma_symbols::{LARGEST_LZMA2_CHUNK, Lzma2Chunks, LzmaSymbols};
 use super::mew_packed::{self, Mew, Variant};
 use super::upx_packed::{Decompressor, UpxPacked, lzma_compressed};
@@ -394,6 +394,12 @@ fn egg(contents: &[u8]) -> Vec<u8> {
     egg_archive(&[egg_archive::Entry::of("a", vec![egg_block(contents)])])
 }
 
+fn egg_not_handed_on(contents: &[u8]) -> Vec<u8> {
+    let (first, second) = contents.split_at(contents.len() / 2);
+    let block = egg_block(contents).with_the_check_of_other_bytes();
+    solid_egg_archive(&[("a", first), ("b", second)], &[block])
+}
+
 fn egg_of_small_blocks(blocks: usize) -> Vec<u8> {
     let blocks = (0..blocks).map(|_| egg_block(b"a")).collect();
     egg_archive(&[egg_archive::Entry::of("a", blocks)])
@@ -592,6 +598,13 @@ pub const LZMA_KEPT: &[Shape] = &[
     ordinary("EGG of an LZMA program", |n| egg(&program(4 * n))),
     hostile("EGG of LZMA noise", |n| egg(&noise(n))),
     hostile("EGG of LZMA of one letter", |n| egg(&vec![b'a'; 16 * n])),
+    hostile("solid EGG of LZMA text that fails its check", |n| {
+        egg_not_handed_on(&text(16 * n))
+    }),
+    hostile(
+        "solid EGG of LZMA of one letter that fails its check",
+        |n| egg_not_handed_on(&vec![b'a'; 64 * n]),
+    ),
     hostile("EGG of LZMA blocks of one byte", |n| {
         egg_of_small_blocks(n / 64)
     }),
