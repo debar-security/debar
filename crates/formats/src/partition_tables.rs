@@ -19,6 +19,7 @@ use crate::accounts::{
 };
 use crate::context::ModuleContext;
 use crate::file_system_volume::volume_told_by_its_boot_sector;
+use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FeatureSwitch, FormatModule, HeaderCheck, ModuleError,
     ModuleOutput, ObjectWindow, OpenedByAMarkAlone, PartSource, Stage, nothing_left_unopened,
@@ -89,6 +90,22 @@ pub static DISKS_OF_ANY_KIND: DisksWithPartitionTables = DisksWithPartitionTable
     stage: Stage::AfterOwnBytes,
     feature: EngineFeature::ArchiveMbr,
     disks: Disks::OfAnyKind,
+};
+
+pub const FORMAT: Format = Format {
+    name: "partition_tables",
+    kinds: &[
+        ObjectKind::GuidPartitionTable,
+        ObjectKind::ApplePartitionMap,
+        ObjectKind::MasterBootRecord,
+    ],
+    found_inside: &[],
+    opened_by: &[
+        &MASTER_BOOT_RECORDS,
+        &GUID_PARTITION_TABLES,
+        &GUID_PARTITION_TABLES_OF_LARGER_SECTORS,
+        &APPLE_PARTITION_MAPS,
+    ],
 };
 
 impl Disks {

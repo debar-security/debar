@@ -28,6 +28,8 @@ pub enum Fact {
         at: u64,
     },
     Unsupported(Unsupported),
+    UnopenedVolume(FileSystemVolume),
+    MarkedPartitionTable(PartitionTable),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,26 +110,28 @@ impl LeftByASwitch {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum PartitionTable {
-    BootRecord,
-    Guid,
-    Apple,
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PartitionTable {
+        BootRecord,
+        Guid,
+        Apple,
+    }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Unsupported {
-    Volume(FileSystemVolume),
-    PartitionTable(PartitionTable),
-    CompressionMethod,
-    MacroSheetInABookStream,
-    RtfContentOutsideObjectData,
-    WebPageCutShortAtAStyleEnd,
-    WebPageStyleAfterUndecodableData,
-    WebPageViewsAfterATrustedView,
-    Zip64MemberSizes,
-    VbaProjectWithoutUnicodeModuleNames,
-    VbaProjectCodePage,
-    InnoSetupInstaller,
-    InstallShieldInstaller,
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Unsupported {
+        CompressionMethod,
+        MacroSheetInABookStream,
+        RtfContentOutsideObjectData,
+        WebPageCutShortAtAStyleEnd,
+        WebPageStyleAfterUndecodableData,
+        WebPageViewsAfterATrustedView,
+        Zip64MemberSizes,
+        VbaProjectWithoutUnicodeModuleNames,
+        VbaProjectCodePage,
+        InnoSetupInstaller,
+        InstallShieldInstaller,
+    }
 }

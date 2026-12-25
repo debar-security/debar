@@ -5,7 +5,7 @@ use crate::apple_disk_image::trailer::Trailer;
 use crate::byte_store::StoreError;
 use crate::charged_list::{ChargedItems, ChargedList};
 use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome, PartitionTablesOpened};
-use crate::facts::{Fact, LeftByASwitch, PartitionTable, Unsupported};
+use crate::facts::{Fact, LeftByASwitch, PartitionTable};
 use crate::file_system_volume::{FileSystemVolume, is_a_disc};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
@@ -77,16 +77,16 @@ impl<'o> DiskOpened<'o> {
         tables: Vec<PartitionTable>,
         left_by_a_switch: Vec<LeftByASwitch>,
     ) -> Self {
-        let unsupported = volume
-            .map(Unsupported::Volume)
+        let named = volume
+            .map(Fact::UnopenedVolume)
             .into_iter()
-            .chain(tables.into_iter().map(Unsupported::PartitionTable))
-            .map(|left| ModuleOutput::Fact(Fact::Unsupported(left)));
+            .chain(tables.into_iter().map(Fact::MarkedPartitionTable))
+            .map(ModuleOutput::Fact);
         Self {
             left_unopened: left_by_a_switch
                 .into_iter()
                 .map(ModuleOutput::SwitchedOff)
-                .chain(unsupported)
+                .chain(named)
                 .collect(),
             ..self
         }

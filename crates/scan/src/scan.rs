@@ -11,8 +11,8 @@ use debar_formats::{
     SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
     SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
     ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn,
-    UnprovedExtraContent, Unsupported, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_a_btrfs_volume, holds_a_guid_partition_table,
+    UnprovedExtraContent, WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume,
+    fingerprint_picture, holds_a_btrfs_volume, holds_a_guid_partition_table,
     holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
     recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
@@ -3274,8 +3274,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
-            let names_what_is_scanned_all_the_same =
-                matches!(fact, Fact::Unsupported(Unsupported::PartitionTable(_)));
+            let names_what_is_scanned_all_the_same = matches!(fact, Fact::MarkedPartitionTable(_));
             if !names_what_is_scanned_all_the_same {
                 self.the_module_named_what_it_left_out();
             }
@@ -5790,7 +5789,9 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::Expansion { .. }
         | Fact::BrokenStructure { .. }
         | Fact::BrokenUnlessOpenedAs { .. }
-        | Fact::Unsupported(_) => None,
+        | Fact::Unsupported(_)
+        | Fact::UnopenedVolume(_)
+        | Fact::MarkedPartitionTable(_) => None,
     }
 }
 
