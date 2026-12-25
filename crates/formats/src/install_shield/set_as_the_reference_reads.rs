@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::install_shield::cabinet_tables::NAME_AT_IN_A_RECORD;
 use crate::install_shield::kept_cabinets::KeptCabinets;
 use crate::install_shield::read_ahead::ReadAhead;
 use crate::little_endian::Fields;
@@ -42,6 +43,7 @@ pub struct Items<'o> {
     next_at: u32,
     left: u32,
     version: u32,
+    last_name_at: u32,
 }
 
 impl<'o> Items<'o> {
@@ -75,7 +77,12 @@ impl<'o> Items<'o> {
             next_at,
             left,
             version,
+            last_name_at: 0,
         }))
+    }
+
+    pub const fn last_name_at(&self) -> u32 {
+        self.last_name_at
     }
 
     pub const fn version(&self) -> u32 {
@@ -92,7 +99,9 @@ impl<'o> Items<'o> {
             self.pass_over_those_beyond_the_end();
             return Ok(Some(Item::BeyondTheEnd));
         };
+        let name_at = Fields::of(item).u32_at(NAME_AT_IN_A_RECORD);
         let item = item_of(item, cabinets);
+        self.last_name_at = self.last_name_at.max(name_at);
         self.left = left;
         self.next_at = self.next_at.wrapping_add(ITEM_BYTES);
         Ok(Some(item))

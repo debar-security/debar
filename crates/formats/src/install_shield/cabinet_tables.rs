@@ -19,6 +19,9 @@ const DIRECTORY_COUNT_AT: usize = 0x1c;
 const FILE_COUNT_AT: usize = 0x28;
 const FILE_RECORDS_AT: usize = 0x2c;
 const OLDEST_VERSION_WITH_RECORDS: u32 = 6;
+const OLDEST_VERSION_WITH_WIDE_NAMES: u32 = 17;
+const LONGEST_NAME_BYTES: u64 = 522;
+pub const NAME_AT_IN_A_RECORD: usize = 58;
 const POINTER_BYTES: u64 = 4;
 const POINTED_AT_BYTES: u64 = 0x3a;
 const RECORD_BYTES: u64 = 0x57;
@@ -54,13 +57,22 @@ impl Generation {
 }
 
 const HIGHEST_FAMILY_OF_VERSIONS: u32 = 15;
+const HIGHEST_MAJOR_VERSION_IN_USE: u32 = 99;
+
+fn is_in_use(version: u32) -> bool {
+    matches!(version >> 16, 0x100 | 0x200 | 0x400)
+        && major_version(version) <= HIGHEST_MAJOR_VERSION_IN_USE
+        && (version >> 24 == 1 || major_version(version) > 0)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommonHeader {
     pub generation: Generation,
     pub tables: Option<u64>,
     pub tables_length: u64,
+    pub names_are_wide: bool,
     pub is_of_a_known_version: bool,
+    pub is_of_a_version_in_use: bool,
 }
 
 impl CommonHeader {
@@ -94,7 +106,9 @@ pub fn common_header(bytes: &[u8]) -> Option<CommonHeader> {
         tables: (tables_at >= COMMON_HEADER_BYTES && fields.u32_at(TABLES_LENGTH_AT) != 0)
             .then_some(tables_at),
         tables_length: u64::from(fields.u32_at(TABLES_LENGTH_AT)),
+        names_are_wide: major_version(fields.u32_at(VERSION_AT)) >= OLDEST_VERSION_WITH_WIDE_NAMES,
         is_of_a_known_version: fields.u32_at(VERSION_AT) >> 24 <= HIGHEST_FAMILY_OF_VERSIONS,
+        is_of_a_version_in_use: is_in_use(fields.u32_at(VERSION_AT)),
     })
 }
 
@@ -175,9 +189,51 @@ pub struct CabinetTables<'o> {
     pointed_from: u64,
     first_at: u64,
     pub count: u32,
+    read_up_to: u64,
+    last_name_at: u32,
+    names_are_wide: bool,
 }
 
 impl<'o> CabinetTables<'o> {
+    pub fn were_read_with_the_records(&mut self, last_name_at: u32) {
+        self.read_up_to = self
+            .read_up_to
+            .max(place_of_the_record(self.first_at, self.count));
+        self.last_name_at = self.last_name_at.max(last_name_at);
+    }
+
+    pub fn read_up_to_with_the_last_name(&mut self) -> Result<u64, InputError> {
+        let name_at = self
+            .pointed_from
+            .saturating_add(u64::from(self.last_name_at));
+        let length = LONGEST_NAME_BYTES.min(self.header.length.saturating_sub(name_at));
+        if self.last_name_at == 0 || length == 0 {
+            return Ok(self.read_up_to);
+        }
+        self.records.charge(UNITS_FOR_A_FILE)?;
+        let name =
+            in_the_header(&mut self.records, self.header, name_at, length)?.unwrap_or_default();
+        let ends_after = if self.names_are_wide {
+            name.as_chunks::<2>()
+                .0
+                .iter()
+                .position(|unit| *unit == [0, 0])
+                .map(|units| units.saturating_add(1).saturating_mul(2))
+        } else {
+            name.iter()
+                .position(|byte| *byte == 0)
+                .map(|bytes| bytes.saturating_add(1))
+        };
+        Ok(ends_after.map_or(self.read_up_to, |bytes| {
+            let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+            self.read_up_to.max(name_at.saturating_add(bytes))
+        }))
+    }
+
+    fn were_read_up_to(&mut self, at: u64, length: u64) {
+        self.read_up_to = self.read_up_to.max(at.saturating_add(length));
+    }
+
     pub fn listed_in(
         object: &Object<'o>,
         header: ObjectWindow,
@@ -191,6 +247,7 @@ impl<'o> CabinetTables<'o> {
             .and_then(common_header);
         let Some(CommonHeader {
             generation,
+            names_are_wide,
             tables: Some(tables_at),
             ..
         }) = common
@@ -225,6 +282,9 @@ impl<'o> CabinetTables<'o> {
             pointed_from: file_table_at,
             first_at,
             count,
+            read_up_to: tables_at.saturating_add(TABLES_BYTES),
+            last_name_at: 0,
+            names_are_wide,
         }))
     }
 
@@ -253,7 +313,7 @@ impl<'o> CabinetTables<'o> {
             return Ok(Listed::BeyondTheTables);
         };
         let fields = Fields::of(bytes);
-        Ok(with_data_of_its_own(file_of(
+        let listed = with_data_of_its_own(file_of(
             index,
             fields.u16_at(8),
             [
@@ -262,7 +322,12 @@ impl<'o> CabinetTables<'o> {
                 u64::from(fields.u32_at(0x26)),
             ],
             None,
-        )))
+        ));
+        let name_at = fields.u32_at(0);
+        self.last_name_at = self.last_name_at.max(name_at);
+        self.were_read_up_to(pointer_at, POINTER_BYTES);
+        self.were_read_up_to(at, POINTED_AT_BYTES);
+        Ok(listed)
     }
 
     fn file_in_the_records(&mut self, index: u32) -> Result<Listed, InputError> {
@@ -276,6 +341,9 @@ impl<'o> CabinetTables<'o> {
             return Ok(Listed::BeyondTheTables);
         };
         let file = file_of_the_record(index, bytes);
+        let name_at = Fields::of(bytes).u32_at(NAME_AT_IN_A_RECORD);
+        self.last_name_at = self.last_name_at.max(name_at);
+        self.were_read_up_to(place_of_the_record(self.first_at, index), RECORD_BYTES);
         if let Some(earlier) = file.linked_to {
             self.linked.charge(UNITS_FOR_A_FILE)?;
             let same = in_the_header(

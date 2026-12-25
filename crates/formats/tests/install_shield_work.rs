@@ -22,8 +22,8 @@ use cap::Cap;
 use debar_formats::{Accounts, BoundedMemory, ContentBeingScanned, ModuleError};
 use debar_matching::WorkMeter;
 use debar_platform::input::InputError;
-use install_shield_hostile::hostile_files;
-use opened_as_install_shield::{opened, opened_keeping};
+use install_shield_hostile::{hostile_files, hostile_marks};
+use opened_as_install_shield::{marks_checked, opened, opened_keeping};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -82,6 +82,32 @@ fn reading_an_installshield_file_costs_work_in_step_with_its_length_and_memory_t
             }
             units_before = Some(units.into_iter().map(|(_, units)| units).collect());
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn checking_marks_of_an_installshield_setup_costs_work_in_step_with_their_number()
+-> Result<(), Box<dyn Error>> {
+    let _alone = measured_alone();
+    for (fewer, more) in hostile_marks(FEWEST)
+        .into_iter()
+        .zip(hostile_marks(FEWEST * 2))
+    {
+        let units_of = |bytes: Vec<u8>| -> Result<u64, ModuleError> {
+            let work = WorkMeter::unlimited();
+            marks_checked(bytes, &work)?;
+            Ok(work.spent())
+        };
+        let shape = more.shape;
+        let units = [units_of(fewer.bytes), units_of(more.bytes)];
+        let [Ok(before), Ok(now)] = units else {
+            return Err(format!("{shape}: {units:?}").into());
+        };
+        assert!(
+            now.saturating_mul(2) <= before.saturating_mul(MOST_UNITS_FOR_TWICE_AS_MANY),
+            "{shape}: {before} units, then {now} for twice as many"
+        );
     }
     Ok(())
 }

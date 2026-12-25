@@ -2,20 +2,16 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::where_whole_certificates_end;
-use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
-use crate::install_shield::encoded_files::LONGEST_NAME_BYTES;
+use crate::install_shield::encoded_files::{EncodedFile, NamesLie, PackageHeader, package_header};
 use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
-use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
-use crate::install_shield::records::{
-    EvidenceOfAnInstaller, LastRecord, NamedAs, Records, STRING_LOOKED_FOR_WITHIN,
-};
+use crate::install_shield::marked_cabinets::check_of_a_cabinet;
+use crate::install_shield::packages::{FIRST_FILE_AT, PACKAGE_MARK, SETUP_STREAM_MARK};
+use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::little_endian::read_within;
-use crate::module::{ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
+use crate::module::{HeaderCheck, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
-const HEADER_LOOKED_AT_BEHIND_A_MARK: u64 = 64;
-const FIRST_NAME_LENGTH_AT: usize = 32;
-const LOOKED_AT_FOR_A_UNIT: u64 = 8;
+const UNITS_FOR_A_MARK: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupForm {
@@ -53,36 +49,62 @@ fn nothing_but_padding_and_certificates(
 pub enum UnmarkedFiles {
     CountWhereTheyLeadToAMark,
     CountInAnInstaller,
+    InAnInstallerWhoseRecordsLead(RecordsLead),
 }
 
-fn records_lead_to_a_mark(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordsLead {
+    ToAMarkAt(u64),
+    NowhereUpTo(u64),
+}
+
+fn where_records_lead(object: &Object<'_>, at: u64) -> Result<RecordsLead, InputError> {
     let mut starts_at = at;
     loop {
         let mut records =
             Records::starting_at(object.clone(), starts_at, LastRecord::MayEndTheObject);
         while let Some(record) = records.next()? {
             if record.holds_a_marked_cabinet(object)? {
-                return Ok(true);
+                return Ok(RecordsLead::ToAMarkAt(record.data.offset));
             }
         }
         let end = records.next_at();
         if end == at {
-            return Ok(false);
+            return Ok(RecordsLead::NowhereUpTo(end));
         }
         if form_marked_at(object, end)?.is_some() {
-            return Ok(true);
+            return Ok(RecordsLead::ToAMarkAt(end));
         }
         let after_them = what_follows(end, object.length());
         match where_whole_certificates_end(object, after_them)? {
             Some(certificates_end_at) if form_marked_at(object, certificates_end_at)?.is_some() => {
-                return Ok(true);
+                return Ok(RecordsLead::ToAMarkAt(certificates_end_at));
             }
             Some(certificates_end_at) if certificates_end_at > end => {
                 starts_at = certificates_end_at;
             }
-            _ => return Ok(false),
+            _ => return Ok(RecordsLead::NowhereUpTo(end)),
         }
     }
+}
+
+fn unmarked_files_count_at(
+    object: &Object<'_>,
+    at: u64,
+    unmarked: UnmarkedFiles,
+) -> Result<bool, InputError> {
+    let known = match unmarked {
+        UnmarkedFiles::InAnInstallerWhoseRecordsLead(lead) => Some(lead),
+        _ => None,
+    };
+    Ok(match known {
+        Some(RecordsLead::ToAMarkAt(mark)) if at < mark => true,
+        Some(RecordsLead::NowhereUpTo(end)) if at < end => starts_with_files(object, at)?,
+        _ => {
+            unmarked != UnmarkedFiles::CountWhereTheyLeadToAMark && starts_with_files(object, at)?
+                || matches!(where_records_lead(object, at)?, RecordsLead::ToAMarkAt(_))
+        }
+    })
 }
 
 pub fn setup_starting_at(
@@ -93,72 +115,101 @@ pub fn setup_starting_at(
     if let Some(form) = form_marked_at(object, at)? {
         return Ok(Some(form));
     }
-    if unmarked == UnmarkedFiles::CountInAnInstaller && starts_with_files(object, at)?
-        || records_lead_to_a_mark(object, at)?
-    {
-        return Ok(Some(SetupForm::Records));
-    }
-    Ok(None)
+    Ok(unmarked_files_count_at(object, at, unmarked)?.then_some(SetupForm::Records))
 }
 
-pub fn a_mark_lies_in_the_start_of(
+pub fn where_whole_setups_end(
     object: &Object<'_>,
-    window: ObjectWindow,
-) -> Result<bool, InputError> {
-    let length = window
-        .length
-        .min(as_count(STRING_LOOKED_FOR_WITHIN).saturating_add(HEADER_LOOKED_AT_BEHIND_A_MARK));
-    object
-        .work()
-        .charge_within_the_budget(length.div_ceil(LOOKED_AT_FOR_A_UNIT))?;
-    let start = read_within(object, window.offset, length)?.unwrap_or_default();
-    Ok((0..start.len()).any(|at| {
-        let from_there = start.get(at..).unwrap_or_default();
-        starts_like_a_setup_stream(from_there)
-            || (from_there.starts_with(CABINET_MARK)
-                && as_count(from_there.len()) >= COMMON_HEADER_BYTES
-                && common_header(from_there).is_some_and(|header| header.is_of_a_known_version))
-    }))
-}
-
-pub fn a_mark_lies_where_files_end(
-    object: &Object<'_>,
-    files_start_at: u64,
-) -> Result<bool, InputError> {
-    let mut at = files_start_at;
+    starts_at: u64,
+    form: SetupForm,
+) -> Result<Option<u64>, InputError> {
+    let (mut at, mut form) = (starts_at, form);
+    let mut lead = RecordsLead::NowhereUpTo(0);
     loop {
-        if a_mark_lies_in_the_start_of(object, what_follows(at, object.length()))? {
-            return Ok(true);
+        let ends_at = match form {
+            SetupForm::Package => {
+                where_a_whole_package_ends(object, at, NamesLie::InFieldsOfOneLength)?
+            }
+            SetupForm::Stream => {
+                where_a_whole_package_ends(object, at, NamesLie::BehindTheirOwnLength)?
+            }
+            SetupForm::Records => where_records_end(object, at)?,
+        };
+        let Some(ends_at) = ends_at else {
+            return Ok(None);
+        };
+        let after_it = what_follows(ends_at, object.length());
+        let unmarked = UnmarkedFiles::InAnInstallerWhoseRecordsLead(lead);
+        let FollowedBy::ASetup { itself, .. } =
+            what_a_setup_is_followed_by(object, after_it, unmarked)?
+        else {
+            return Ok(Some(ends_at));
+        };
+        at = itself.offset;
+        form = form_marked_at(object, at)?.unwrap_or(SetupForm::Records);
+        let (RecordsLead::ToAMarkAt(known_up_to) | RecordsLead::NowhereUpTo(known_up_to)) = lead;
+        if form == SetupForm::Records && at >= known_up_to {
+            lead = where_records_lead(object, at)?;
         }
-        let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
-        while records.next()?.is_some() {}
-        let files_end_at = records.next_at();
-        let after_them = what_follows(files_end_at, object.length());
-        let goes_on_at = where_whole_certificates_end(object, after_them)?.unwrap_or(files_end_at);
-        if goes_on_at <= at {
-            return Ok(false);
-        }
-        at = goes_on_at;
     }
 }
 
-fn starts_like_a_setup_stream(bytes: &[u8]) -> bool {
-    bytes.strip_prefix(SETUP_STREAM_MARK).is_some_and(|header| {
-        let counts_a_file = header
-            .first_chunk()
-            .is_some_and(|count| u16::from_le_bytes(*count) > 0);
-        counts_a_file
-            && header
-                .get(FIRST_NAME_LENGTH_AT..)
-                .and_then(|file| file.first_chunk())
-                .is_some_and(|length| {
-                    (1..=LONGEST_NAME_BYTES).contains(&u64::from(u32::from_le_bytes(*length)))
-                })
-    })
+fn where_records_end(object: &Object<'_>, at: u64) -> Result<Option<u64>, InputError> {
+    let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
+    while records.next()?.is_some() {}
+    Ok(Some(records.next_at()).filter(|end| *end > at))
 }
 
-fn as_count(length: usize) -> u64 {
-    u64::try_from(length).unwrap_or(u64::MAX)
+fn where_a_whole_package_ends(
+    object: &Object<'_>,
+    at: u64,
+    names_lie: NamesLie,
+) -> Result<Option<u64>, InputError> {
+    let (PackageHeader::Counts(count) | PackageHeader::WithFieldsTheReferenceRefuses { count }) =
+        package_header(object, at, names_lie)?
+    else {
+        return Ok(None);
+    };
+    let mut next_at = at.saturating_add(FIRST_FILE_AT);
+    for _ in 0..count {
+        let Some(file) = EncodedFile::next_at(object, next_at, names_lie)? else {
+            return Ok(None);
+        };
+        if !file.holds_nothing() && !file.is_whole_in(object) {
+            return Ok(None);
+        }
+        next_at = file.data.end();
+    }
+    let goes_on = EncodedFile::next_at(object, next_at, names_lie)?
+        .is_some_and(|file| file.is_whole_in(object));
+    Ok((!goes_on).then_some(next_at))
+}
+
+pub fn check_of_a_mark(from: &Object<'_>) -> Result<HeaderCheck, InputError> {
+    from.work().charge_within_the_budget(UNITS_FOR_A_MARK)?;
+    let (form, names_lie) = match form_marked_at(from, 0)? {
+        Some(form @ SetupForm::Package) => (form, NamesLie::InFieldsOfOneLength),
+        Some(form) => (form, NamesLie::BehindTheirOwnLength),
+        None => return check_of_a_cabinet(from),
+    };
+    let counts_files = match package_header(from, 0, names_lie)? {
+        PackageHeader::Counts(count) | PackageHeader::WithFieldsTheReferenceRefuses { count } => {
+            count > 0
+        }
+        PackageHeader::CutShort => false,
+    };
+    let starts_with_a_file = counts_files
+        && EncodedFile::next_at(from, FIRST_FILE_AT, names_lie)?.is_some_and(|file| {
+            file.is_named_plausibly() && file.is_encoded_in_a_known_way && file.is_whole_in(from)
+        });
+    if !starts_with_a_file {
+        return Ok(HeaderCheck::Fails);
+    }
+    Ok(
+        where_whole_setups_end(from, 0, form)?.map_or(HeaderCheck::HoldsToTheEnd, |length| {
+            HeaderCheck::Holds { length }
+        }),
+    )
 }
 
 pub fn records_lead_to_the_end(

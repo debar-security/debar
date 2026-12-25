@@ -22,6 +22,7 @@ const NAMED_DATA_LENGTH_AT: usize = 10;
 pub const LONGEST_NAME_BYTES: u64 = 520;
 const MARK_GOES_ON_AT: u64 = 14 + 292;
 const MARK_GOES_ON_FOR: u64 = 21;
+const HIGHEST_KNOWN_FLAGS: u32 = 7;
 const PIECE_BYTES: usize = 8192;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 32;
 const UNITS_FOR_A_FILE: u64 = 192;
@@ -41,9 +42,11 @@ pub enum PackageHeader {
 
 pub fn package_header(
     object: &Object<'_>,
+    marked_at: u64,
     names_lie: NamesLie,
 ) -> Result<PackageHeader, InputError> {
-    let Some(header) = read_within(object, MARK_BYTES, PACKAGE_HEADER_BYTES)? else {
+    let header_at = marked_at.saturating_add(MARK_BYTES);
+    let Some(header) = read_within(object, header_at, PACKAGE_HEADER_BYTES)? else {
         return Ok(PackageHeader::CutShort);
     };
     let count = match names_lie {
@@ -74,6 +77,7 @@ pub struct EncodedFile {
     pub fields_read: [ObjectWindow; 3],
     pub data: ObjectWindow,
     pub is_stored: bool,
+    pub is_encoded_in_a_known_way: bool,
     name: Vec<u8>,
 }
 
@@ -98,6 +102,7 @@ impl EncodedFile {
                 field(at, DATA_LENGTH_AT, 8),
             ],
             is_stored: fields.u32_at(FLAGS_AT) == 0,
+            is_encoded_in_a_known_way: fields.u32_at(FLAGS_AT) <= HIGHEST_KNOWN_FLAGS,
             data: ObjectWindow {
                 offset: at.saturating_add(FILE_HEADER_BYTES),
                 length: low | (high << 32),
@@ -140,8 +145,28 @@ impl EncodedFile {
                 length: u64::from(fields.u32_at(NAMED_DATA_LENGTH_AT)),
             },
             is_stored: fields.u32_at(NAMED_FLAGS_AT) == 0,
+            is_encoded_in_a_known_way: fields.u32_at(NAMED_FLAGS_AT) <= HIGHEST_KNOWN_FLAGS,
             name,
         }))
+    }
+
+    pub fn next_at(
+        object: &Object<'_>,
+        at: u64,
+        names_lie: NamesLie,
+    ) -> Result<Option<Self>, InputError> {
+        match names_lie {
+            NamesLie::InFieldsOfOneLength => Self::header_at(object, at),
+            NamesLie::BehindTheirOwnLength => Self::behind_its_length_at(object, at),
+        }
+    }
+
+    pub fn holds_nothing(&self) -> bool {
+        self.data.length == 0 && self.is_named_plausibly()
+    }
+
+    pub fn is_whole_in(&self, object: &Object<'_>) -> bool {
+        self.is_named() && self.data.length > 0 && self.lies_within(object)
     }
 
     pub fn is_named(&self) -> bool {

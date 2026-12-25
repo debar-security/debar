@@ -12,6 +12,7 @@ use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::OpenedInPlace;
 use crate::program_runs::BlocksRead;
+use crate::read_in_their_place::ReadInTheirPlace;
 use crate::readings_of_other_parts::ReadingId;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
@@ -98,6 +99,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) own_bytes_search: Option<OwnBytesSearch>,
     pub(crate) bytes_its_parts_carry: BytesPartsCarry,
     pub(crate) objects_its_search_found: Vec<EmbeddedObjectFound>,
+    pub(crate) read_in_their_place: ReadInTheirPlace,
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
@@ -183,6 +185,7 @@ impl<'o> Layer<'o> {
             own_bytes_search: None,
             bytes_its_parts_carry: BytesPartsCarry::default(),
             objects_its_search_found: Vec::new(),
+            read_in_their_place: ReadInTheirPlace::default(),
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,

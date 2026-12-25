@@ -49,6 +49,7 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - Each of several files no table lists is scanned by itself.
 - Where the volume says that its data starts past data no table lists, that data is found all the same, and `damaged-structure` is named.
 - So is data behind the start of a cabinet whose header says that its tables lie there: tables count as tables only where the set's files were read from them, or as a copy of those.
+- A compressed file right behind the tables that were read, or behind the padding after them, is found and `damaged-structure` is named, whatever length of the tables or start of the data the header states.
 - Tables that a cabinet's header says run past its end are `damaged-structure`.
 
 ## The Files Of An InstallShield Setup Stream Are Scanned In Native Mode
@@ -56,6 +57,7 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - This holds for a setup stream, and for a package whose files are stored without compression.
 - It holds wherever the installer keeps them: after the program, after its certificate table or its debug data, or where the sizes of its headers and sections add up to, which lies within its last section when its sections leave a gap.
 - This holds where the certificates are longer than the certificate table says.
+- A cabinet, a package or a setup stream behind other bytes, anywhere in a Windows program, is found by its mark and scanned, where its header is one an InstallShield setup has and its first file lies whole in the program.
 - Each file is extra content, and a comparison report leaves it out unless given `--unproved-extra-content`.
 
 ## What Debar Cannot Read Of An InstallShield Installer Is Named
@@ -66,9 +68,10 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - A record after a program whose name or path holds a control character or more than 260 bytes is `damaged-structure`.
 - So are a stored file whose two sizes differ, and bytes after the records of a setup that form no record.
 - Damage among plain records is named only where a cabinet, a package or a setup stream, or files already read, show that they are an InstallShield installer's. One file whose name has an extension and whose version is empty or in digits shows it, and so do two files in a row.
-- Behind a program in which no InstallShield file is read, the mark and header of a cabinet, or of a setup stream that counts a file and names its first, within 2,048 bytes of a place where one would start, or where the files or certificates from there end, is `damaged-structure`; so is one within 2,048 bytes behind a package or setup stream: a first record cut short or damaged, or other bytes, hide it. A damaged first record without such a mark behind it names nothing (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
+- A damaged first record behind a program names nothing where no cabinet, package or setup stream lies behind it (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
 - A limit that leaves a file out is named.
 
 ## A File That Only Starts Like An InstallShield Cabinet Names Nothing
 
 - This holds for text or data that starts with `ISc(` without a known version after it, for a program followed by bytes that form no record, for a program followed by text that reads like one, and for a program followed by its symbol table.
+- It holds for a program that holds a mark and no setup behind it: text that names the marks, a cabinet of a version no InstallShield has, and a package or setup stream that counts no file, or whose first file has an unprintable name, an unknown encoding or an end behind the program's.

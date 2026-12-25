@@ -269,8 +269,17 @@ impl KindFoundBeyondTheReference {
 
     pub fn groups_searching_for_it(&self) -> &'static [SignatureGroup] {
         match self.once_found {
-            OnceFound::ScannedAs { .. } => &[TYPE_RECOGNITION_GROUP, GENERIC_GROUP],
-            OnceFound::NamedAsLeftUnopened => &[TYPE_RECOGNITION_GROUP],
+            OnceFound::ScannedAs {
+                found_in:
+                    FoundIn::AnyKindButTheOneItIsScannedAs
+                    | FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
+                ..
+            } => &[TYPE_RECOGNITION_GROUP, GENERIC_GROUP],
+            OnceFound::ScannedAs {
+                found_in: FoundIn::WindowsExecutables,
+                ..
+            }
+            | OnceFound::NamedAsLeftUnopened => &[TYPE_RECOGNITION_GROUP],
         }
     }
 }
@@ -279,12 +288,13 @@ impl KindFoundBeyondTheReference {
 pub enum FoundIn {
     AnyKindButTheOneItIsScannedAs,
     KindsWhoseBytesAreNotSearchedForTypes,
+    WindowsExecutables,
 }
 
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
 const BTRFS_MARK_AT: u32 = 65_600;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 9] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
@@ -383,6 +393,22 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
         once_found: OnceFound::ScannedAs {
             kind: ObjectKind::InstallShieldMsi,
             found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
+    },
+    KindFoundBeyondTheReference {
+        format_name: "INSTALLSHIELD-IN-PROGRAM",
+        kind: ObjectKind::InstallShieldSetupInAProgram,
+        marks: &[
+            Mark::of(b"ISc("),
+            Mark::of(b"InstallShield\0"),
+            Mark::of(b"ISSetupStream\0"),
+        ],
+        characters: Characters::OneByte,
+        mark_at: Placement::Anywhere,
+        priority: 1_008,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::InstallShieldMsi,
+            found_in: FoundIn::WindowsExecutables,
         },
     },
 ];
@@ -642,6 +668,9 @@ fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription 
                     FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![kind]),
                     FoundIn::KindsWhoseBytesAreNotSearchedForTypes => {
                         Hosts::OnlyIn(NOT_RECOGNISING_TYPES_IN_FULL_SCAN.to_vec())
+                    }
+                    FoundIn::WindowsExecutables => {
+                        Hosts::OnlyIn(vec![ObjectKind::WindowsExecutable])
                     }
                 },
             }),

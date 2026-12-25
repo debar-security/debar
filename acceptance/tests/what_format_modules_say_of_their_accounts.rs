@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 9] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 10] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -24,6 +24,10 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 9] = [
         "a resource of an image's property list that is empty",
     ),
     ("arj/members.rs", "a member of no bytes"),
+    (
+        "install_shield/cabinet_sets.rs",
+        "what lies behind the tables of a cabinet is no file",
+    ),
     (
         "install_shield/cabinet_sets.rs",
         "what lies between the headers of a cabinet is no file",

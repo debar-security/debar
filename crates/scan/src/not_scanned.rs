@@ -109,6 +109,11 @@ const fn content_shown_by(what: &'static str, structure: Structure) -> KindLeftU
     }
 }
 
+const ARJ_ARCHIVE_IN_A_PROGRAM: KindLeftUnopened = content_shown_by(
+    "arj-archive",
+    Structure::StandsUnopened(ObjectKind::ArjSelfExtracting),
+);
+
 pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnopened> {
     match kind {
         ObjectKind::Untyped
@@ -165,10 +170,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
         ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
-        ObjectKind::ArjSelfExtracting => Some(content_shown_by(
-            "arj-archive",
-            Structure::StandsUnopened(kind),
-        )),
+        ObjectKind::ArjSelfExtracting => Some(ARJ_ARCHIVE_IN_A_PROGRAM),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -192,7 +194,9 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         )),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
-        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => INSTALL_SHIELD,
+        ObjectKind::InstallShieldMsi
+        | ObjectKind::InstallShieldCabinet
+        | ObjectKind::InstallShieldSetupInAProgram => INSTALL_SHIELD,
         ObjectKind::XmlWord => Some(content("word-2003-xml-document")),
         ObjectKind::XmlSpreadsheet => Some(content("excel-2003-xml-document")),
         ObjectKind::XmlDataPackage => Some(content("xdp-package")),
@@ -261,9 +265,9 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MasterBootRecord => Some(EngineFeature::ArchiveMbr),
         ObjectKind::NullsoftInstaller => Some(EngineFeature::ArchiveNsis),
         ObjectKind::AutoIt => Some(EngineFeature::ArchiveAutoIt),
-        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => {
-            Some(EngineFeature::ArchiveInstallShield)
-        }
+        ObjectKind::InstallShieldMsi
+        | ObjectKind::InstallShieldCabinet
+        | ObjectKind::InstallShieldSetupInAProgram => Some(EngineFeature::ArchiveInstallShield),
         ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
         ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
         ObjectKind::OneNote => Some(EngineFeature::DocumentOneNote),
@@ -459,6 +463,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::OverlappingParts
         | Fact::ObfuscatedNames
         | Fact::BrokenStructure { .. }
+        | Fact::ReadInItsPlace { .. }
         | Fact::BrokenUnlessOpenedAs { .. } => None,
     }
 }

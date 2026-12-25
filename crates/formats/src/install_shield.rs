@@ -7,6 +7,7 @@ mod encoded_files;
 mod gaps;
 mod inflated_bytes;
 mod kept_cabinets;
+mod marked_cabinets;
 mod packages;
 mod programs;
 mod read_ahead;
@@ -26,6 +27,7 @@ use crate::install_shield::cabinet_sets::CabinetSet;
 use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
 use crate::install_shield::packages::{PACKAGE_MARK, Package, SETUP_STREAM_MARK};
 use crate::install_shield::records::{LastRecord, Records};
+use crate::install_shield::setups::check_of_a_mark;
 use crate::little_endian::read_within;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
@@ -68,6 +70,19 @@ impl FormatModule for InstallShieldPackages {
         } else {
             HeaderCheck::Fails
         })
+    }
+
+    fn header_check_where_only_debar_finds_it(
+        &self,
+        found: ObjectKind,
+        from: &Object<'_>,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        if found == ObjectKind::InstallShieldSetupInAProgram {
+            Ok(check_of_a_mark(from)?)
+        } else {
+            self.header_check(from, entries)
+        }
     }
 
     fn ends_with_an_archive_found_beyond_the_reference(

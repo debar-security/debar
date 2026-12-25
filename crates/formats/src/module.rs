@@ -62,6 +62,16 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn header_check_where_only_debar_finds_it(
+        &self,
+        found: ObjectKind,
+        from: &Object<'_>,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        let _ = found;
+        self.header_check(from, entries)
+    }
+
     fn extent_found_beyond_the_reference(
         &self,
         from: &Object<'_>,

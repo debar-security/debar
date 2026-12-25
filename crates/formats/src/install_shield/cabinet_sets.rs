@@ -23,6 +23,7 @@ use crate::module::{
 use crate::object::Object;
 
 const ONLY_CABINET: u32 = 1;
+const SHORTEST_STREAM_TOLD_FROM_NAMES: u64 = 64;
 
 enum Step<'o> {
     Records(Records<'o>),
@@ -52,6 +53,7 @@ enum UnlistedIn {
     ACabinetWithoutTables,
     TheHeadersOfTheCabinetBefore(usize),
     AGapOfTheCabinetBefore(usize),
+    BehindTheTablesOfTheCabinetBefore(usize),
 }
 
 pub struct CabinetSet<'o> {
@@ -65,6 +67,7 @@ pub struct CabinetSet<'o> {
     strings_hold_more_than_paths: bool,
     tables_read: Option<TablesRead>,
     gaps_in_the_data: Gaps,
+    behind_the_tables: Vec<ObjectWindow>,
     step: Step<'o>,
 }
 
@@ -97,6 +100,7 @@ impl<'o> CabinetSet<'o> {
                 offset: 0,
                 length: 0,
             }),
+            behind_the_tables: Vec::new(),
             object,
             stands_alone: false,
             evidence: EvidenceOfAnInstaller::none_yet(),
@@ -216,6 +220,9 @@ impl<'o> CabinetSet<'o> {
         let listed = if index < tables.count {
             tables.file(index)?
         } else {
+            if let Some(read) = &mut self.tables_read {
+                read.were_read_up_to(tables.read_up_to_with_the_last_name()?);
+            }
             self.step = Step::CabinetsWithNoFileRead { next: 0 };
             return Ok(None);
         };
@@ -223,6 +230,9 @@ impl<'o> CabinetSet<'o> {
             Listed::File(file) => self.file_handed_on(file, context),
             Listed::WithoutDataOfItsOwn => Ok(None),
             Listed::BeyondTheTables => {
+                if let Some(read) = &mut self.tables_read {
+                    read.were_read_up_to(tables.read_up_to_with_the_last_name()?);
+                }
                 context.reached_silently(Limit::DamagedStructure);
                 self.step = Step::CabinetsWithNoFileRead { next: 0 };
                 Ok(None)
@@ -338,6 +348,14 @@ impl<'o> CabinetSet<'o> {
                     context.accounts(),
                 )?;
                 self.gaps_in_the_data = Gaps::however_small_in(data.beside_the_tables);
+                self.behind_the_tables = match &self.tables_read {
+                    Some(read) => volume.where_a_file_may_hide_behind_its_tables(
+                        &self.object,
+                        read,
+                        context.accounts(),
+                    )?,
+                    None => Vec::new(),
+                };
                 if holds_unlike_bytes(&self.object, data.behind_the_header)? {
                     Step::Unlisted {
                         window: data.behind_the_header,
@@ -357,6 +375,13 @@ impl<'o> CabinetSet<'o> {
         next: usize,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
+        if let Some(window) = self.behind_the_tables.pop() {
+            self.step = Step::Unlisted {
+                window,
+                lies_in: UnlistedIn::BehindTheTablesOfTheCabinetBefore(next),
+            };
+            return Ok(());
+        }
         self.step = if let Some(window) = self.gaps_in_the_data.next(context)? {
             if !holds_unlike_bytes(&self.object, window)? {
                 counts_as_read(window, context);
@@ -388,12 +413,31 @@ impl<'o> CabinetSet<'o> {
                 next: self.cabinets.count(),
             },
             UnlistedIn::TheHeadersOfTheCabinetBefore(next)
-            | UnlistedIn::AGapOfTheCabinetBefore(next) => Step::GapsInItsData { next },
+            | UnlistedIn::AGapOfTheCabinetBefore(next)
+            | UnlistedIn::BehindTheTablesOfTheCabinetBefore(next) => Step::GapsInItsData { next },
         };
         if window.length == 0 {
             return Ok(None);
         }
         let mut data = FileData::lying_in(self.object.clone(), window, context.accounts());
+        if matches!(lies_in, UnlistedIn::BehindTheTablesOfTheCabinetBefore(_)) {
+            let owed = context.content_owed();
+            let Some((read, production)) = file_hidden_in(
+                &mut data,
+                &mut self.reader,
+                &mut self.volumes,
+                &mut self.cabinets,
+                context,
+            )?
+            else {
+                owed.was_never_of_this_format(
+                    "what lies behind the tables of a cabinet is no file",
+                );
+                return Ok(None);
+            };
+            context.reached_silently(Limit::DamagedStructure);
+            return Ok(decoded_handed_on(data, read, production, owed, context));
+        }
         self.reader.write_at_most(most_written(context));
         let mut production = context.produce()?;
         let owed = context.content_owed();
@@ -439,6 +483,69 @@ impl<'o> CabinetSet<'o> {
         }
         Ok(decoded_handed_on(data, read, production, owed, context))
     }
+}
+
+type HiddenFile = (FileRead, Box<dyn Production>);
+
+fn file_hidden_in<'o>(
+    data: &mut FileData<'o>,
+    reader: &mut FileReader<'o>,
+    volumes: &mut Volumes<'o>,
+    cabinets: &mut KeptCabinets,
+    context: &mut ModuleContext,
+) -> Result<Option<HiddenFile>, ModuleError> {
+    let length = data.left();
+    reader.write_at_most(most_written(context));
+    let mut production = context.produce()?;
+    let in_chunks = reader.in_chunks(
+        data,
+        volumes,
+        cabinets,
+        production.as_mut(),
+        Extent::UpToAShortChunk,
+    )?;
+    if let Some(read) = in_chunks
+        && read.data_used > 0
+        && production.length() > LARGEST_OBJECT_LEFT_UNSCANNED
+    {
+        return Ok(Some((read, production)));
+    }
+    released_unfinished(production);
+    let mut production = context.produce()?;
+    data.read_again_from_the_start(context.accounts());
+    let read = reader.as_one_stream(data, volumes, cabinets, production.as_mut())?;
+    let is_a_file = read.end == FileEnd::PastTheMostWritten
+        || read.end == FileEnd::AsItsTablesSay
+            && read.data_used == length
+            && length >= SHORTEST_STREAM_TOLD_FROM_NAMES;
+    if is_a_file && production.length() > LARGEST_OBJECT_LEFT_UNSCANNED {
+        return Ok(Some((read, production)));
+    }
+    released_unfinished(production);
+    Ok(None)
+}
+
+pub fn a_file_hides_behind_the_tables(
+    object: &Object<'_>,
+    volume: &Volume,
+    tables: &TablesRead,
+    context: &mut ModuleContext,
+) -> Result<bool, ModuleError> {
+    let mut reader = FileReader::of(object.clone());
+    let mut volumes = Volumes::of(object.clone());
+    let mut cabinets =
+        KeptCabinets::none_yet(context.regenerated_reading(), SecondOfANumber::IsKept);
+    for window in
+        volume.where_a_file_may_hide_behind_its_tables(object, tables, context.accounts())?
+    {
+        let mut data = FileData::lying_in(object.clone(), window, None);
+        let hidden = file_hidden_in(&mut data, &mut reader, &mut volumes, &mut cabinets, context)?;
+        if let Some((_, production)) = hidden {
+            released_unfinished(production);
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 impl<'o> PartSource<'o> for CabinetSet<'o> {

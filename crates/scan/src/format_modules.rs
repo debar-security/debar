@@ -48,6 +48,22 @@ impl<'r> FormatModules<'r> {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    pub(crate) fn header_check_where_only_debar_finds(
+        self,
+        found: ObjectKind,
+        kind: ObjectKind,
+        from: &Object<'_>,
+        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
+    ) -> Result<HeaderCheck, ModuleError> {
+        for module in self.claiming(kind) {
+            let check = module.header_check_where_only_debar_finds_it(found, from, entries)?;
+            if check != HeaderCheck::NotNeeded {
+                return Ok(check);
+            }
+        }
+        Ok(HeaderCheck::NotNeeded)
+    }
+
     pub(crate) fn extent_found_beyond_the_reference(
         self,
         kind: ObjectKind,

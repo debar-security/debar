@@ -10,8 +10,7 @@ use crate::install_shield::encoded_files::{
 };
 use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone, what_follows};
 use crate::install_shield::setups::{
-    FollowedBy, UnmarkedFiles, a_mark_lies_in_the_start_of, setup_read_by_the_format,
-    what_a_setup_is_followed_by,
+    FollowedBy, UnmarkedFiles, setup_read_by_the_format, what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -21,7 +20,7 @@ use crate::object::Object;
 
 pub const PACKAGE_MARK: &[u8] = b"InstallShield\0";
 pub const SETUP_STREAM_MARK: &[u8] = b"ISSetupStream\0";
-const FIRST_FILE_AT: u64 = MARK_BYTES + PACKAGE_HEADER_BYTES;
+pub const FIRST_FILE_AT: u64 = MARK_BYTES + PACKAGE_HEADER_BYTES;
 const MARK_LOOKED_FOR_WITHIN: u64 = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,7 +119,7 @@ impl<'o> Package<'o> {
             self.step = Step::FromItsMark { starts_at };
             return Ok(());
         }
-        let header = package_header(&self.object, self.names_lie)?;
+        let header = package_header(&self.object, 0, self.names_lie)?;
         match (header, self.read_as) {
             (PackageHeader::Counts(count), _) => {
                 self.files_left = count;
@@ -269,17 +268,10 @@ impl<'o> Package<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<EncodedFile>, ModuleError> {
-        let file = match self.names_lie {
-            NamesLie::InFieldsOfOneLength => {
-                EncodedFile::header_at(&self.object, self.next_file_at)?
-            }
-            NamesLie::BehindTheirOwnLength => {
-                EncodedFile::behind_its_length_at(&self.object, self.next_file_at)?
-            }
-        };
-        let whole = file.as_ref().is_some_and(|file| {
-            file.is_named() && file.data.length > 0 && file.lies_within(&self.object)
-        });
+        let file = EncodedFile::next_at(&self.object, self.next_file_at, self.names_lie)?;
+        let whole = file
+            .as_ref()
+            .is_some_and(|file| file.is_whole_in(&self.object));
         if self.files_left == 0 {
             let goes_on =
                 whole && (self.went_past_its_count || !self.a_setup_or_nothing_follows()?);
@@ -293,9 +285,7 @@ impl<'o> Package<'o> {
         if whole {
             return Ok(file);
         }
-        let holds_nothing = file
-            .as_ref()
-            .is_some_and(|file| file.data.length == 0 && file.is_named_plausibly());
+        let holds_nothing = file.as_ref().is_some_and(EncodedFile::holds_nothing);
         if self.read_as == ReadAs::TheReferenceReads {
             self.left_unread_under(Limit::DamagedStructure, context);
             return Ok(None);
@@ -424,9 +414,7 @@ impl<'o> Package<'o> {
             }
             FollowedBy::NothingButPaddingAndCertificates => {}
             FollowedBy::SomethingElse
-                if self.ended == Ended::WithAWholeStream
-                    && !self.went_past_its_count
-                    && !a_mark_lies_in_the_start_of(&self.object, gap)? => {}
+                if self.ended == Ended::WithAWholeStream && !self.went_past_its_count => {}
             FollowedBy::ASetup { .. } | FollowedBy::SomethingElse => {
                 context.reached_silently(Limit::DamagedStructure);
             }

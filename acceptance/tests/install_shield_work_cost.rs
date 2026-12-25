@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use acceptance::install_shield_hostile::hostile_files;
+use acceptance::install_shield_hostile::{HostileFile, hostile_files, hostile_marks};
 use acceptance::{
     instruction_counter, run, scratch_directory, target_directory, workspace_root, write_file,
 };
@@ -18,6 +18,7 @@ const FEWEST_UNITS_THAT_TELL_A_COST: u64 = 4_000;
 const MEASURED_AT_ONCE: usize = 4;
 
 const CONTENTS: [&str; 2] = ["required", "extra"];
+const MARKS: [&str; 1] = ["marks"];
 
 struct Counted {
     instructions: u64,
@@ -80,11 +81,24 @@ fn counted(example: &Path, content: &str, input: &Path) -> Counted {
 
 #[test]
 fn reading_an_installshield_file_is_charged_what_it_costs() {
-    let directory = scratch_directory("installshield-work-cost").unwrap();
+    each_is_charged_what_it_costs("installshield-work-cost", hostile_files, &CONTENTS);
+}
+
+#[test]
+fn a_mark_of_an_installshield_setup_is_checked_for_what_it_costs() {
+    each_is_charged_what_it_costs("installshield-mark-cost", hostile_marks, &MARKS);
+}
+
+fn each_is_charged_what_it_costs(
+    test: &str,
+    files_of: fn(usize) -> Vec<HostileFile>,
+    contents: &[&str],
+) {
+    let directory = scratch_directory(test).unwrap();
     let example = cost_example();
-    let pairs: Vec<_> = hostile_files(FEWER)
+    let pairs: Vec<_> = files_of(FEWER)
         .into_iter()
-        .zip(hostile_files(MORE))
+        .zip(files_of(MORE))
         .enumerate()
         .collect();
     let measured: Vec<Measured> = thread::scope(|scope| {
@@ -97,7 +111,7 @@ fn reading_an_installshield_file_is_charged_what_it_costs() {
                         .skip(worker)
                         .step_by(MEASURED_AT_ONCE)
                         .flat_map(|(place, (fewer, more))| {
-                            CONTENTS.map(|content| {
+                            contents.iter().map(move |content| {
                                 let [from, to] = [fewer, more].map(|file| {
                                     let input = directory
                                         .join(format!("{place}-{content}-{}", file.bytes.len()));

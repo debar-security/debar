@@ -1,11 +1,11 @@
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
-    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, INSTALL_SHIELD_PACKAGES,
-    INSTALL_SHIELD_PROGRAMS, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow,
-    PartBytes, ProducedBytesHeld, Production, ReadFrom, Room, Settlement, StoreError, StoreFault,
-    WorkBeyondTheReference,
+    Accounts, AfterTheEntry, BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
+    DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, HeaderCheck,
+    INSTALL_SHIELD_PACKAGES, INSTALL_SHIELD_PROGRAMS, ModuleContext, ModuleError, ModuleOutput,
+    Object, ObjectWindow, PartBytes, ProducedBytesHeld, Production, ReadFrom, Room, Settlement,
+    StoreError, StoreFault, WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -81,6 +81,26 @@ pub fn opened(
         return Err(InputError::WorkSpent.into());
     }
     Ok(handed_on)
+}
+
+const MARKS_LIE_APART: u64 = 512;
+
+pub fn marks_checked(file: Vec<u8>, work: &WorkMeter) -> Result<usize, ModuleError> {
+    let object = Object::held(file, work.clone());
+    let mut held = 0usize;
+    let mut at = 0u64;
+    while let Some(from) = object.window(at, object.length().saturating_sub(at))
+        && from.length() > 0
+    {
+        let check = INSTALL_SHIELD_PACKAGES.header_check_where_only_debar_finds_it(
+            ObjectKind::InstallShieldSetupInAProgram,
+            &from,
+            &mut |_| AfterTheEntry::Stop,
+        )?;
+        held = held.saturating_add(usize::from(check != HeaderCheck::Fails));
+        at = at.saturating_add(MARKS_LIE_APART);
+    }
+    Ok(held)
 }
 
 pub fn opened_keeping(

@@ -97,10 +97,11 @@ pub enum ObjectKind {
     BinHexDataInAText,
     EncodedScriptInAText,
     BtrfsVolume,
+    InstallShieldSetupInAProgram,
 }
 
 impl ObjectKind {
-    pub const ALL: [Self; 97] = [
+    pub const ALL: [Self; 98] = [
         Self::Untyped,
         Self::Text,
         Self::TextUtf8,
@@ -198,6 +199,7 @@ impl ObjectKind {
         Self::BinHexDataInAText,
         Self::EncodedScriptInAText,
         Self::BtrfsVolume,
+        Self::InstallShieldSetupInAProgram,
     ];
 
     #[must_use]
@@ -209,6 +211,11 @@ impl ObjectKind {
     #[must_use]
     pub const fn may_start_the_object_it_is_found_in(self) -> bool {
         matches!(self, Self::InstallShieldCabinet)
+    }
+
+    #[must_use]
+    pub const fn is_read_in_its_place(self) -> bool {
+        matches!(self, Self::InstallShieldSetupInAProgram)
     }
 
     pub fn all_that_may_start_the_object_they_are_found_in() -> impl Iterator<Item = Self> {

@@ -1020,6 +1020,64 @@ fn hidden_behind_what_a_header_says(scanner: &Scanner, requirement: &str, editio
         scanner.names(&holder, "damaged-structure", &case);
         scanner.scans_each_of(&holder, &[&first, &member], &case);
     }
+    whose_header_moves_its_data_past_a_file(scanner, requirement, edition);
+}
+
+fn whose_header_moves_its_data_past_a_file(scanner: &Scanner, requirement: &str, edition: Edition) {
+    const TABLES_LENGTH_AT: usize = 16;
+    let first = unlike_anything(1, 600);
+    let member = holding_the_member(2, 700);
+    for packed in [Packed::InChunks, Packed::AsOneStream] {
+        let hidden = CabinetFile::holding("b.dll", &member, packed);
+        let listed = CabinetFile::holding("a.exe", &first, Packed::InChunks);
+        let mut honest = CabinetSet::in_one_cabinet(edition, &[hidden.clone(), listed.clone()]);
+        let data_at = honest.len() - hidden.data.len() - listed.data.len();
+        let moved_to = data_at + hidden.data.len();
+        let mut alone = CabinetSet::in_one_cabinet(edition, std::slice::from_ref(&listed));
+        let tables_end_at = alone.len() - listed.data.len();
+        alone.truncate(tables_end_at);
+        alone.resize(data_at, 0);
+        alone.extend_from_slice(&honest[data_at..]);
+        place_in_the_cabinet(&mut alone, edition, 1, 0, moved_to);
+        let alone = with_data_starting_at(alone, moved_to);
+        let mut longer = alone.clone();
+        let length = u32::from_le_bytes(longer[TABLES_LENGTH_AT..][..4].try_into().unwrap());
+        let longer_by = u32::try_from(hidden.data.len()).unwrap();
+        longer[TABLES_LENGTH_AT..][..4].copy_from_slice(&(length + longer_by).to_le_bytes());
+        honest[COUNT_AT] = 1;
+        for (case, cabinet) in [
+            ("counted out", honest),
+            ("its data said to start behind it", alone),
+            ("its tables said to hold it", longer),
+        ] {
+            for (place, holder) in [
+                ("by itself", cabinet.clone()),
+                (
+                    "in records",
+                    behind_a_program(&[record("data1.cab", &cabinet), vec![0]].concat()),
+                ),
+            ] {
+                let case =
+                    format!("{requirement}: {edition:?}, {packed:?}, {place}: a file, {case}");
+                scanner.names(&holder, "damaged-structure", &case);
+                scanner.scans_each_of(&holder, &[&member], &case);
+            }
+        }
+    }
+    let files = [
+        CabinetFile::holding("a.exe", &first, Packed::InChunks),
+        CabinetFile::holding("b.exe", &first, Packed::InChunks),
+    ];
+    let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+    let hidden = CabinetFile::holding("b.dll", &member, Packed::InChunks).data;
+    let length = u32::from_le_bytes(set.header[TABLES_LENGTH_AT..][..4].try_into().unwrap());
+    let longer_by = u32::try_from(hidden.len()).unwrap();
+    set.header[TABLES_LENGTH_AT..][..4].copy_from_slice(&(length + longer_by).to_le_bytes());
+    set.header.extend_from_slice(&hidden);
+    let holder = behind_a_program_as_records(&set);
+    let case = format!("{requirement}: {edition:?}: a file behind the tables of a header");
+    scanner.names(&holder, "damaged-structure", &case);
+    scanner.scans_each_of(&holder, &[&first, &member], &case);
 }
 
 fn files_linked_to_the_same_data(scanner: &Scanner, requirement: &str, edition: Edition) {
@@ -1320,6 +1378,7 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     );
     after_certificates_longer_than_the_table_says(&scanner, REQUIREMENT);
     every_place_that_holds_a_setup(&scanner, REQUIREMENT);
+    setups_behind_bytes_of_no_file(&scanner, REQUIREMENT);
     places_within_records_already_read(&scanner, REQUIREMENT);
     files_without_a_mark(&scanner, REQUIREMENT);
     records_only_debar_looks_for(&scanner, REQUIREMENT);
@@ -1344,6 +1403,49 @@ fn program_of_64_bits() -> Vec<u8> {
     );
     program.splice(wider_at..wider_at, [0; WIDER_BY]);
     program
+}
+
+fn setups_with_a_mark(files: &[(&str, &[u8])]) -> [(&'static str, Vec<u8>); 4] {
+    let encoded: Vec<EncodedFile> = files
+        .iter()
+        .map(|(name, contents)| EncodedFile::holding(name, contents))
+        .collect();
+    let listed: Vec<CabinetFile> = files
+        .iter()
+        .map(|(name, contents)| CabinetFile::holding(name, contents, Packed::InChunks))
+        .collect();
+    [
+        ("a stream", setup_stream(files)),
+        ("a package of stored files", stored_package(files)),
+        ("a package", encoded_package(&encoded)),
+        (
+            "a cabinet",
+            CabinetSet::in_one_cabinet(Edition::FilesInRecords, &listed),
+        ),
+    ]
+}
+
+fn setups_behind_bytes_of_no_file(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    for program in [program_with_resources(&[]), program_of_64_bits()] {
+        for (form, setup) in setups_with_a_mark(&[("b.exe", &second)]) {
+            for stray in [1, 4, 9, 5_000] {
+                let stray_bytes = vec![7; stray];
+                let first_alone = setup_stream(&[("a.exe", &first)]);
+                for (place, before_it) in [
+                    ("the program", stray_bytes.clone()),
+                    ("a stream", [first_alone, stray_bytes].concat()),
+                ] {
+                    let installer =
+                        [program.as_slice(), before_it.as_slice(), setup.as_slice()].concat();
+                    let case = format!("{requirement}: {form} {stray} bytes behind {place}");
+                    scanner.finds_the_member_and_names_nothing(&installer, &case);
+                    scanner.scans_each_of(&installer, &[&second], &case);
+                }
+            }
+        }
+    }
 }
 
 fn every_place_that_holds_a_setup(scanner: &Scanner, requirement: &str) {
@@ -1479,6 +1581,28 @@ fn installers_within_another_program(scanner: &Scanner, requirement: &str) {
                 EncodedFile::holding("a.exe", &first),
                 EncodedFile::holding("b.exe", &second),
             ]),
+        ),
+        (
+            "a package of stored files",
+            stored_package(&[("a.exe", &first), ("b.exe", &second)]),
+        ),
+        (
+            "a stream, a certificate and a package of stored files",
+            [
+                setup_stream(&[("a.exe", &first)]),
+                certificate_of(37),
+                stored_package(&[("b.exe", &second)]),
+            ]
+            .concat(),
+        ),
+        (
+            "a stream, a certificate and records",
+            [
+                setup_stream(&[("a.exe", &first)]),
+                certificate_of(37),
+                record("b.exe", &second),
+            ]
+            .concat(),
         ),
     ] {
         let mut resource = behind_a_program(&carried);
@@ -1661,38 +1785,29 @@ fn records_that_are_not_well_formed(scanner: &Scanner, requirement: &str) {
         let case = format!("{requirement}: a record with {case}");
         scanner.names(&behind_a_program(&carried), "damaged-structure", &case);
     }
+    let hidden = [
+        record_at("a", "", &[7; 60]),
+        vec![1, 2, 3, 4],
+        setup_stream(&[("a.msi", &second)]),
+    ]
+    .concat();
+    for program in [program_with_resources(&[]), program_of_64_bits()] {
+        let installer = [program, hidden.clone()].concat();
+        let case = format!("{requirement}: bytes before a setup stream");
+        scanner.finds_the_member_and_names_nothing(&installer, &case);
+    }
     for edition in EDITIONS {
         let set = CabinetSet::of(edition, &two_files(&first, &second), usize::MAX / 2);
         let cabinet_first = record("data1.cab", &set.volumes[0]);
         let cut_short = &cabinet_first[..cabinet_first.len() - 100];
         let mut damaged = records(&set.named());
         damaged["data1.hdr".len()] = b'x';
-        let hidden = [
-            record_at("a", "", &[7; 60]),
-            vec![1, 2, 3, 4],
-            setup_stream(&[("a.msi", &second)]),
-        ]
-        .concat();
-        let behind_a_stream = [
-            setup_stream(&[("b.msi", &first)]),
-            vec![1, 2, 3, 4],
-            setup_stream(&[("a.msi", &second)]),
-        ]
-        .concat();
         for (case, carried) in [
-            (
-                "bytes between two setup streams",
-                behind_a_stream.as_slice(),
-            ),
             ("a cabinet longer than the file", cut_short),
             ("a damaged first record", &damaged),
-            ("bytes before a setup stream", &hidden),
         ] {
-            for program in [program_with_resources(&[]), program_of_64_bits()] {
-                let installer = [program.as_slice(), carried].concat();
-                let case = format!("{requirement}: {edition:?}: {case}");
-                scanner.names(&installer, "damaged-structure", &case);
-            }
+            let case = format!("{requirement}: {edition:?}: {case}");
+            scanner.names(&behind_a_program(carried), "missing-volume", &case);
         }
     }
 }
@@ -1709,7 +1824,14 @@ fn bytes_and_sizes_that_do_not_fit(scanner: &Scanner, requirement: &str) {
             ..files[0].clone()
         };
         let whole = CabinetSet::in_one_cabinet(edition, &files);
+        let mut last_is_longer = setup_stream(&[("a.exe", &first), ("b.exe", &second)]);
+        let length_at = last_is_longer.len() - second.len() - 2 * "b.exe".len() - 14;
+        last_is_longer[length_at] += 1;
         for (case, holder) in [
+            (
+                "a stream whose last file is a byte longer than what is left",
+                behind_a_program(&last_is_longer),
+            ),
             (
                 "a stored file whose two sizes differ",
                 CabinetSet::in_one_cabinet(edition, &[longer_than_its_data, files[1].clone()]),
@@ -1855,6 +1977,44 @@ fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
         in_utf_16("abc2dabc2dabc2d, and more text\n"),
     ] {
         scanner.finds_nothing_to_name(&behind_a_program(&text), REQUIREMENT);
+    }
+    let of_an_unknown_version = of_the_version(
+        CabinetSet::in_one_cabinet(
+            Edition::FilesInRecords,
+            &[CabinetFile::holding("a.exe", &noise, Packed::InChunks)],
+        ),
+        0x0777_7777,
+    );
+    let mut counting_no_file = setup_stream(&[("a.exe", &noise)]);
+    counting_no_file[14] = 0;
+    let mut encoded_in_no_known_way = setup_stream(&[("a.exe", &noise)]);
+    encoded_in_no_known_way[50] = 8;
+    let unprintable = setup_stream(&[("a\u{1}.exe", &noise)]);
+    let longer_than_the_file = setup_stream(&[("a.exe", &noise)]);
+    let longer_than_the_file = &longer_than_the_file[..longer_than_the_file.len() - 1];
+    for text in [
+        b"import struct\nMARKS = [b'ISc(\x01', b'InstallShield\0', b'ISSetupStream\0']\n".repeat(9),
+        b"char mark[] = {\"ISc(\"};\r\n".to_vec(),
+        [
+            b"ISc(\0\0\0\0data1.cab\0".as_slice(),
+            &b"usage: tool file\0".repeat(20),
+        ]
+        .concat(),
+        of_an_unknown_version,
+        encoded_in_no_known_way,
+        unprintable,
+    ] {
+        for before_it in [b"".as_slice(), b"a line before it\n"] {
+            for program in [program_with_resources(&[]), program_of_64_bits()] {
+                let holder = [program.as_slice(), before_it, &text].concat();
+                scanner.finds_nothing_to_name(&holder, REQUIREMENT);
+            }
+        }
+    }
+    for damaged in [counting_no_file.as_slice(), longer_than_the_file] {
+        let behind_other_bytes = [b"a line before it\n", damaged].concat();
+        scanner.finds_nothing_to_name(&behind_a_program(&behind_other_bytes), REQUIREMENT);
+        scanner.names(&behind_a_program(damaged), "damaged-structure", REQUIREMENT);
     }
     for lookalike in [
         b"ISc(".to_vec(),

@@ -768,6 +768,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/install_shield/cabinet_tables.rs",
+        name: "LONGEST_NAME_BYTES",
+        basis: Basis::Format {
+            fact: "a cabinet names a file in at most UTF-16 with a zero behind it, and a Windows path is at most 260 units of two bytes",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/install_shield/encoded_files.rs",
         name: "LONGEST_NAME_BYTES",
         basis: Basis::Format {

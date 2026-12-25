@@ -17,9 +17,10 @@ const VOLUME_HEADER_BYTES: u64 = 64;
 const USUAL_END_OF_THE_HEADERS: u64 = 512;
 const NO_PLACE: u64 = 0x7fff_ffff;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 4;
-const UNITS_FOR_A_VOLUME: u64 = 8;
+const UNITS_FOR_A_VOLUME: u64 = 16;
 const READ_FOR_A_UNIT: u64 = 32;
 const COMPARED_AT_ONCE: u64 = 8192;
+const LOOKED_AT_FOR_A_UNIT: u64 = 8;
 const COMPARED_FOR_A_UNIT: u64 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,6 +42,7 @@ pub struct Volume {
     last_index: u32,
     first: Segment,
     last: Segment,
+    is_of_a_version_in_use: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,9 +51,14 @@ pub struct TablesRead {
     tables: ObjectWindow,
     pub run_past_the_cabinet: bool,
     first_data_at: Option<u64>,
+    read_up_to: u64,
 }
 
 impl TablesRead {
+    pub const fn were_read_up_to(&mut self, in_the_cabinet: u64) {
+        self.read_up_to = in_the_cabinet;
+    }
+
     pub fn list_data_at(&mut self, at: u64) {
         let lies_behind_them = at > self.tables.offset && at < self.cabinet.end();
         if lies_behind_them && self.first_data_at.is_none_or(|first| at < first) {
@@ -111,6 +118,7 @@ impl Volume {
                 last_index: fields.u32_at(12),
                 first: segment(short(16), short(20), short(24)),
                 last: segment(short(28), short(32), short(36)),
+                is_of_a_version_in_use: header.is_of_a_version_in_use,
             },
             Generation::InRecords => Self {
                 number,
@@ -123,8 +131,30 @@ impl Volume {
                 last_index: fields.u32_at(12),
                 first: segment(long(16), long(24), long(32)),
                 last: segment(long(40), long(48), long(56)),
+                is_of_a_version_in_use: header.is_of_a_version_in_use,
             },
         }))
+    }
+
+    pub const fn states_no_tables(&self) -> bool {
+        self.tables.length == 0
+    }
+
+    pub fn is_headed_as_written(&self) -> bool {
+        self.is_of_a_version_in_use
+            && self.tables.offset >= self.header_ends_at()
+            && self.data_at >= self.header_ends_at()
+            && self.data_at <= self.window.length
+            && self.first_index <= self.last_index.saturating_add(1)
+    }
+
+    pub fn where_its_tables_end(&self) -> u64 {
+        self.tables_stated.end()
+    }
+
+    pub fn where_its_piece_ends(&self, file: &ListedFile) -> u64 {
+        let piece = self.piece_of(file);
+        piece.at.saturating_add(piece.length_stated)
     }
 
     pub fn data_of_whole_files(&self) -> ObjectWindow {
@@ -219,7 +249,58 @@ impl Volume {
             ),
             run_past_the_cabinet: self.tables_stated.end() > self.window.length,
             first_data_at: None,
+            read_up_to: self.tables.end(),
         }
+    }
+
+    pub fn where_a_file_may_hide_behind_its_tables(
+        &self,
+        object: &Object<'_>,
+        read: &TablesRead,
+        accounts: Option<&Accounts>,
+    ) -> Result<Vec<ObjectWindow>, InputError> {
+        if self.window != read.cabinet || self.tables.length == 0 {
+            return Ok(Vec::new());
+        }
+        let behind_what_was_read =
+            self.placed(read.read_up_to.min(self.window.length), self.window.length);
+        let padding_ends_at =
+            where_zeros_end(object, behind_what_was_read)?.saturating_sub(self.window.offset);
+        let mut places = [
+            read.read_up_to,
+            padding_ends_at.saturating_sub(1).max(read.read_up_to),
+            padding_ends_at,
+            self.tables_stated.end(),
+            self.tables.end(),
+            self.data_at,
+        ];
+        places.sort_unstable();
+        let mut windows: Vec<ObjectWindow> = Vec::with_capacity(places.len());
+        for place in places {
+            let behind_it = self.placed(place.min(self.window.length), self.window.length);
+            let lies_behind_the_tables = place > self.tables.offset;
+            if !lies_behind_the_tables
+                || windows
+                    .last()
+                    .is_some_and(|last| last.offset == behind_it.offset)
+            {
+                continue;
+            }
+            let mut unread = behind_it;
+            if let Some(accounts) = accounts {
+                unread.length = 0;
+                accounts.each_gap_in(behind_it, &mut |gap| {
+                    if gap.offset == behind_it.offset {
+                        unread = gap;
+                    }
+                    AfterTheWindow::Stop
+                })?;
+            }
+            if unread.length > 0 {
+                windows.push(unread);
+            }
+        }
+        Ok(windows)
     }
 
     pub fn where_data_may_lie(
@@ -308,6 +389,8 @@ impl Volume {
                 PieceLies::PastItsEnd
             },
             is_cut,
+            at,
+            length_stated: length,
             window: ObjectWindow {
                 offset: self
                     .window
@@ -317,6 +400,22 @@ impl Volume {
             },
         }
     }
+}
+
+fn where_zeros_end(object: &Object<'_>, window: ObjectWindow) -> Result<u64, InputError> {
+    let mut ahead = ReadAhead::of(object.clone(), COMPARED_AT_ONCE);
+    let mut at = window.offset;
+    while at < window.end() {
+        ahead.refill(at)?;
+        let held = ahead.as_much_as_is_held(at);
+        ahead.charge(COMPARED_AT_ONCE.div_ceil(LOOKED_AT_FOR_A_UNIT))?;
+        if let Some(zeros) = held.iter().position(|byte| *byte != 0) {
+            let zeros = u64::try_from(zeros).unwrap_or(u64::MAX);
+            return Ok(at.saturating_add(zeros).min(window.end()));
+        }
+        at = at.saturating_add(COMPARED_AT_ONCE);
+    }
+    Ok(window.end())
 }
 
 const fn volume_header_bytes(generation: Generation) -> u64 {
@@ -340,6 +439,8 @@ enum PieceLies {
 struct Piece {
     place: PieceLies,
     is_cut: bool,
+    at: u64,
+    length_stated: u64,
     window: ObjectWindow,
 }
 

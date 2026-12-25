@@ -70,6 +70,7 @@ use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
+use crate::read_in_their_place::ReadInTheirPlace;
 use crate::readings_of_other_parts::{PlaceInAContainer, ReadingId, ReadingsOfOtherParts};
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
@@ -301,6 +302,7 @@ fn scan_stopped_by(
         last_part_scanned: None,
         state_held_by_waiting_programs: 0,
         last_popped: LastPopped::NotScanned,
+        read_in_the_place_of_the_last_child: ReadInTheirPlace::default(),
         container_signature_tests: ContainerSignatureTests::default(),
     };
     let ended = scan.scan_top_level();
@@ -456,6 +458,7 @@ struct EmbeddedFind {
     found_in: ObjectKind,
     scanned_as: ObjectKind,
     starts_at: u64,
+    next_starts_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -719,6 +722,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     last_part_scanned: Option<LastPart<'o>>,
     state_held_by_waiting_programs: u64,
     last_popped: LastPopped,
+    read_in_the_place_of_the_last_child: ReadInTheirPlace,
     container_signature_tests: ContainerSignatureTests<'m>,
 }
 
@@ -1006,6 +1010,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.alerts_held_until_the_next_pass.release(popped.id);
         }
         let trusted = popped.as_ref().is_some_and(|popped| popped.trusted);
+        let mut popped = popped;
+        self.read_in_the_place_of_the_last_child = popped
+            .as_mut()
+            .map_or_else(ReadInTheirPlace::default, |popped| {
+                std::mem::take(&mut popped.read_in_their_place)
+            });
         self.last_popped = if popped
             .as_ref()
             .is_some_and(|popped| popped.trusted || popped.own_bytes_pass.is_over())
@@ -2953,6 +2963,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             self.current_mut().broken_unless_opened_as = Some(BrokenUnlessOpenedAs { kind, at });
             return Ok(Flow::Continue);
         }
+        if let Fact::ReadInItsPlace { offset, length } = fact {
+            self.current_mut()
+                .read_in_their_place
+                .add(ObjectWindow { offset, length });
+            return Ok(Flow::Continue);
+        }
         self.record_fact(fact);
         if matches!(fact, Fact::BrokenStructure { .. }) {
             if self.ledger.charges_signature_trust() {
@@ -3636,6 +3652,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 found_in,
                 scanned_as,
                 starts_at: 0,
+                next_starts_at: None,
             };
             let sought = TypesSought::BeyondTheReferenceEndingTheObject;
             if self.embedded_find_checked(
@@ -3795,6 +3812,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         opened: &mut OpenedStretches,
     ) -> Result<Flow, ScanFailure> {
         let mut last_taken = 0u64;
+        let marked: Vec<u64> = types_found
+            .iter()
+            .filter(|found| found.kind.is_read_in_its_place())
+            .map(|found| found.offset)
+            .collect();
         for found in types_found {
             let description = self.description(found.kind)?;
             let Some(action) = description.offset_action else {
@@ -3855,7 +3877,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         found_in: passed_as,
                         scanned_as: embedded.scanned_as,
                         starts_at: found.offset,
+                        next_starts_at: marked
+                            .get(marked.partition_point(|at| *at <= found.offset))
+                            .copied(),
                     };
+                    if self.is_read_in_its_place(&find) {
+                        continue;
+                    }
                     let checked = self.embedded_find_checked(
                         find,
                         u64::from(embedded.starts_before_the_match),
@@ -3904,13 +3932,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let host_kind = self.current_kind();
         let modules = self.modules;
         let mut tested = Ok(Flow::Continue);
-        let check = modules.header_check(find.scanned_as, &from, &mut |entry| {
-            self.entry_tested_while(host_kind, &entry, &mut tested)
-        });
+        let mut each_entry =
+            |entry: ContainerEntry| self.entry_tested_while(host_kind, &entry, &mut tested);
+        let check = if beyond_the_reference {
+            modules.header_check_where_only_debar_finds(
+                find.found_kind,
+                find.scanned_as,
+                &from,
+                &mut each_entry,
+            )
+        } else {
+            modules.header_check(find.scanned_as, &from, &mut each_entry)
+        };
         if tested? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         let (bytes, its_end) = match check {
+            Ok(HeaderCheck::HoldsToTheEnd) if find.found_kind.is_read_in_its_place() => {
+                up_to_the_next(from, &find)
+            }
             Ok(HeaderCheck::NotNeeded | HeaderCheck::HoldsToTheEnd) => (from, ItsEnd::NotStated),
             Ok(HeaderCheck::Fails) | Err(ModuleError::Damaged { .. }) => return Ok(Flow::Continue),
             Err(ModuleError::Input(error)) => return Err(error.into()),
@@ -3937,6 +3977,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(self.limit_reached_silently(Limit::LargestEmbeddedExecutable));
         }
         let find = EmbeddedFind { starts_at, ..find };
+        if find.found_kind.is_read_in_its_place()
+            && self.notes_that_it_is_read_in_its_place(&find, bytes.length())
+        {
+            return Ok(Flow::Continue);
+        }
         Ok(
             match self.embedded_find_scanned(find, sought, (bytes, its_end), opened)? {
                 Child::Aborted => Flow::Abort,
@@ -3948,6 +3993,28 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 | Child::FailedOnItsOwn => Flow::Continue,
             },
         )
+    }
+
+    fn is_read_in_its_place(&self, find: &EmbeddedFind) -> bool {
+        find.found_kind.is_read_in_its_place()
+            && (!self
+                .scanned_for
+                .content_the_reference_passes_over_is_scanned()
+                || self.current().read_in_their_place.holds(find.starts_at))
+    }
+
+    fn notes_that_it_is_read_in_its_place(&mut self, find: &EmbeddedFind, length: u64) -> bool {
+        let layer = self.current_mut();
+        layer.read_in_their_place.add(ObjectWindow {
+            offset: find.starts_at,
+            length,
+        });
+        layer
+            .objects_its_search_found
+            .contains(&EmbeddedObjectFound {
+                starts_at: find.starts_at,
+                scanned_as: find.scanned_as,
+            })
     }
 
     fn is_opened_where_the_object_starts(
@@ -4000,7 +4067,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let opened_in_place = opened.opened(find.starts_at, bytes, its_end);
         let child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
+        self.read_in_the_place_of_the_last_child = ReadInTheirPlace::default();
         let outcome = self.found_child(found_by, child)?;
+        let read_in_the_child = std::mem::take(&mut self.read_in_the_place_of_the_last_child);
+        self.current_mut()
+            .read_in_their_place
+            .add_those_of_a_child_at(find.starts_at, read_in_the_child);
         if kind == FOUND_AS_ONE_MEMBER && outcome.is_scanned_or_answered_for_by_the_queue() {
             self.note_a_member_scanned_where_it_starts(find.starts_at);
         }
@@ -5392,6 +5464,13 @@ fn end_of_checked_header(offset: u64, length: u64) -> u64 {
     }
 }
 
+fn up_to_the_next<'o>(from: Object<'o>, find: &EmbeddedFind) -> (Object<'o>, ItsEnd) {
+    let length = find.next_starts_at.map_or(from.length(), |next| {
+        next.saturating_sub(find.starts_at).min(from.length())
+    });
+    (from.window(0, length).unwrap_or(from), ItsEnd::NotStated)
+}
+
 fn checked_extent(from: Object<'_>, length: u64) -> (Object<'_>, ItsEnd) {
     if length == 0 {
         return (from, ItsEnd::NotStated);
@@ -5431,6 +5510,7 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::KindDisagreesWithName
         | Fact::Expansion { .. }
         | Fact::BrokenStructure { .. }
+        | Fact::ReadInItsPlace { .. }
         | Fact::BrokenUnlessOpenedAs { .. }
         | Fact::Unsupported(_) => None,
     }
@@ -5538,6 +5618,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
         | ObjectKind::InstallShieldCabinet
+        | ObjectKind::InstallShieldSetupInAProgram
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText
@@ -5637,6 +5718,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
         | ObjectKind::InstallShieldCabinet
+        | ObjectKind::InstallShieldSetupInAProgram
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText
