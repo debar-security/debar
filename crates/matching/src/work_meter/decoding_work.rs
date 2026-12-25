@@ -21,6 +21,8 @@ const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
 const INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE: u64 = 170;
 const INSTRUCTIONS_FOR_A_BYTE_SEARCHED_FOR_CALLS: u64 = 6;
 const INSTRUCTIONS_FOR_A_CALL_TRANSLATED: u64 = 30;
+const INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL: u64 = 120;
+const INSTRUCTIONS_FOR_A_RAR_PPMD_STEP: u64 = 3;
 const INSTRUCTIONS_FOR_A_RAR_FILTER_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ: u64 = 120;
 const INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED: u64 = 20;
@@ -163,6 +165,7 @@ pub enum DecodingWork {
     KeptStretchesJoined { stretches: u64 },
     KeptStretchesRead { stretches: u64 },
     Decoded { by: Codec, decoded: Decoded },
+    RarPpmd { symbols: u64, steps: u64 },
     RarFilterRead { bytes: u64 },
     RarFiltersWalked { filters: u64 },
     RarFiltered { by: RarFilter, bytes: u64 },
@@ -200,6 +203,10 @@ impl DecodingWork {
                 stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ)
             }
             Self::Decoded { by, decoded } => decoded.instructions(by),
+            Self::RarPpmd { symbols, steps } => all_of(&[
+                (symbols, INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL),
+                (steps, INSTRUCTIONS_FOR_A_RAR_PPMD_STEP),
+            ]),
             Self::RarFilterRead { bytes } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ)
                 .saturating_add(INSTRUCTIONS_FOR_A_RAR_FILTER_READ),
