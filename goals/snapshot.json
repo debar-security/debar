@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T22:21:48Z",
+ "generatedAt": "2026-12-25T22:25:26Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -359,7 +359,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1116,7 +1116,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 15,
+    "open": 16,
     "closed14d": 36,
     "active": 5,
     "waiting": 0
@@ -1304,6 +1304,16 @@
      "number": 1063,
      "title": "An ISO 9660 image of raw sectors that starts as another format can be clean unread",
      "url": "https://github.com/debar-security/debar/issues/1063",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1089,
+     "title": "Name PDFs whose damaged cross-reference lets other programs open them with another encryption",
+     "url": "https://github.com/debar-security/debar/issues/1089",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
