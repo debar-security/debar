@@ -177,6 +177,7 @@ pub enum SettingId {
     UpdateDirectory,
     OwnDatabases,
     MinimumVersions,
+    OptionalDatabases,
     MaxAge,
     CompileMemory,
     CompileTime,
@@ -421,7 +422,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 86] {
+pub fn settings_table() -> [Setting; 87] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1331,6 +1332,19 @@ pub fn settings_table() -> [Setting; 86] {
             bound: Bound::Ceiling {
                 bounds: "how far back a source may take a database",
                 sizing: "it costs nothing; it only refuses",
+            },
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::OptionalDatabases,
+            scope: Scope::Update,
+            setting: "optional-databases",
+            kind: Kind::DatabaseNames,
+            does: "The publisher's databases `debar update` may publish an image without. It refuses a set lacking any other, naming it: one that neither the folder or mirror it takes from offers nor the current generation holds, since every file only that database detects would scan clean. A database named here is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the current generation holds is kept.",
+            bound: Bound::Ceiling {
+                bounds: "how many of the publisher's databases an image may lack",
+                sizing: "it costs nothing; an image without a database is smaller and detects less",
             },
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,
