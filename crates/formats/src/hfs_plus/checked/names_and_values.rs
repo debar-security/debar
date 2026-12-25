@@ -64,6 +64,10 @@ impl RecordsOfATree for Reading<'_, '_, '_> {
         longest == LONGEST_KEY
     }
 
+    fn has_keys_of_any_length_in_every_index(&self) -> bool {
+        true
+    }
+
     fn is_a_key(&self, key: &[u8]) -> bool {
         let units = usize::from(big_endian_u16(key, UNITS_AT));
         UNITS_OF_A_NAME.contains(&units)

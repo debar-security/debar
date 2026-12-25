@@ -34,6 +34,8 @@ const PARENT_IN_A_THREAD_AT: usize = 4;
 const NAME_IN_A_THREAD_AT: usize = 8;
 const HAS_A_THREAD: u16 = 0x02;
 const FLAGS_OF_A_FILE_ALONE: u16 = 0x03;
+const WHAT_THE_FINDER_KEEPS_AT: usize = 56;
+const NAME_IS_LOCKED: u16 = 0x1000;
 const HAS_ATTRIBUTES: u16 = 0x04;
 const HAS_A_LIST_OF_ACCESS: u16 = 0x08;
 const HAS_ITS_FOLDERS_COUNTED: u16 = 0x10;
@@ -296,6 +298,9 @@ impl RecordsOfATree for Reading<'_, '_, '_> {
                 .links
                 .folder(&entry_named(&entry, name), record.body)?;
             agreed(flags & FLAGS_OF_A_FILE_ALONE == 0)?;
+            let is_the_root = big_endian_u32(record.body, NUMBER_AT) == THE_ROOT;
+            let says_the_finder = big_endian_u16(record.body, WHAT_THE_FINDER_KEEPS_AT);
+            agreed(!is_the_root || says_the_finder & NAME_IS_LOCKED == 0)?;
         } else {
             agreed(flags & HAS_A_THREAD != 0)?;
             let file = FileRecord::at(record.body, 0);

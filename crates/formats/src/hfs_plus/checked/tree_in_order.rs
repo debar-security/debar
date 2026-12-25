@@ -14,7 +14,7 @@ const LAST_LEAF_AT: usize = 28;
 const LONGEST_KEY_AT: usize = 34;
 const FREE_NODES_AT: usize = 40;
 const TYPE_AT: usize = 50;
-const TYPE_OF_A_VOLUMES_OWN_TREE: u8 = 0;
+const TYPES_OF_A_VOLUMES_OWN_TREES: [u8; 2] = [0, 0xff];
 const COMPARISON_AT: usize = 51;
 const ATTRIBUTES_AT: usize = 52;
 const HAS_LONG_KEYS: u32 = 2;
@@ -37,6 +37,9 @@ pub struct Record<'n> {
 
 pub trait RecordsOfATree {
     fn takes_keys_up_to(&mut self, longest: u16, compared_as: u8) -> bool;
+    fn has_keys_of_any_length_in_every_index(&self) -> bool {
+        false
+    }
     fn is_a_key(&self, key: &[u8]) -> bool;
     fn compared(&self, one: &[u8], other: &[u8]) -> Ordering;
     fn next(&mut self, record: Record<'_>) -> Checked<()>;
@@ -111,7 +114,10 @@ fn header_of(tree: &Tree<'_>, first: &Node, records: &mut dyn RecordsOfATree) ->
                 ]
             && first.is_a_header()
             && big_endian_u32(&first.bytes, BACK_AT) == 0
-            && first.bytes.get(TYPE_AT) == Some(&TYPE_OF_A_VOLUMES_OWN_TREE)
+            && first
+                .bytes
+                .get(TYPE_AT)
+                .is_some_and(|own| TYPES_OF_A_VOLUMES_OWN_TREES.contains(own))
             && attributes & HAS_LONG_KEYS != 0
             && DEPTHS.contains(&tree.depth())
             && records.takes_keys_up_to(longest_key, compared_as),
@@ -120,7 +126,8 @@ fn header_of(tree: &Tree<'_>, first: &Node, records: &mut dyn RecordsOfATree) ->
         last_leaf: big_endian_u32(&first.bytes, LAST_LEAF_AT),
         longest_key,
         free_nodes: big_endian_u32(&first.bytes, FREE_NODES_AT),
-        has_keys_of_any_length_in_its_index: attributes & HAS_KEYS_OF_ANY_LENGTH_IN_ITS_INDEX != 0,
+        has_keys_of_any_length_in_its_index: records.has_keys_of_any_length_in_every_index()
+            || attributes & HAS_KEYS_OF_ANY_LENGTH_IN_ITS_INDEX != 0,
     })
 }
 
