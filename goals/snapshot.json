@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T22:18:29Z",
+ "generatedAt": "2026-12-25T22:20:08Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -305,10 +305,10 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 7,
-    "closed14d": 1,
-    "active": 4,
-    "waiting": 1
+    "open": 3,
+    "closed14d": 2,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -323,38 +323,25 @@
      "pr": null
     },
     {
-     "number": 826,
-     "title": "Some PDF attachments are not decoded",
-     "url": "https://github.com/debar-security/debar/issues/826",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 842,
      "title": "Page text and objects in some PDF streams are not read",
      "url": "https://github.com/debar-security/debar/issues/842",
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "fix/842-page-text-and-objects-read-by-the-format",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 867,
+      "title": "Scan the page text and objects held in PDF streams the reference misreads",
+      "url": "https://github.com/debar-security/debar/pull/867",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "fail",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1070,
@@ -362,9 +349,20 @@
      "url": "https://github.com/debar-security/debar/issues/1070",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1075,
+      "title": "Decrypt encrypted PDFs saved for fast web view",
+      "url": "https://github.com/debar-security/debar/pull/1075",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 749,
@@ -375,46 +373,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 826,
+     "title": "Some PDF attachments are not decoded",
+     "url": "https://github.com/debar-security/debar/issues/826",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:45Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 843,
-     "title": "Scan PDF streams the reference reads from the wrong place",
-     "url": "https://github.com/debar-security/debar/pull/843",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 867,
-     "title": "Scan the page text and objects held in PDF streams the reference misreads",
-     "url": "https://github.com/debar-security/debar/pull/867",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "fail",
-      "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1075,
-     "title": "Decrypt encrypted PDFs saved for fast web view",
-     "url": "https://github.com/debar-security/debar/pull/1075",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-archives",
@@ -427,15 +398,18 @@
     "ALZ: every method decoded",
     "Apple disk images (DMG): every block method, each partition as an object",
     "ARJ, self-extracting ones too: every method decoded",
+    "BinHex 4.0 files",
     "CAB: stored, MSZIP, LZX, Quantum",
     "Compiled AutoIt scripts: EA05, EA06",
     "Disk images with an MBR, GPT or Apple partition map: every partition",
     "EGG, solid ones too: every method decoded but AZO",
     "Files packed by COMPRESS.EXE (SZDD)",
     "HFS+ volumes in disk images: forks, extended attributes, every method of a compressed file but LZBITMAP",
+    "InstallShield installers and cabinets",
     "ISO 9660 images, with Joliet and El Torito",
     "LHA and LZH: every publicly described method decoded",
     "RAR 1.3 to 7: every method decoded",
+    "Symbian packages of both forms",
     "UDF images",
     "Windows help files (CHM)",
     "XAR: files stored or compressed with zlib or LZMA",
@@ -443,22 +417,22 @@
    ],
    "gaps": [
     "7z: Deflate, BZip2 and the other methods and filters",
-    "BinHex, SIS, KWAJ and QuickBASIC SZ files",
     "Encoded scripts and CryptFF files",
     "Encrypted and sparse Apple disk images",
     "File systems: APFS, FAT, exFAT, NTFS, ext and others",
     "Installers: NSIS, InstallShield, Inno Setup",
+    "KWAJ and QuickBASIC SZ files",
     "Password-protected ZIP, 7z, RAR and ARJ content",
     "xz: the ARM64 and RISC-V branch filters and the other filters",
     "ZIP: LZMA, PPMd, Shrink, Reduce and the other methods"
    ],
    "label": "goal: Detection: archives",
-   "state": "active",
+   "state": "not-started",
    "counts": {
-    "open": 13,
-    "closed14d": 12,
-    "active": 3,
-    "waiting": 3
+    "open": 7,
+    "closed14d": 15,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -504,69 +478,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 933,
-     "title": "The files an InstallShield installer or cabinet carries are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/933",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 934,
-     "title": "The file encoded in a BinHex file is not scanned",
-     "url": "https://github.com/debar-security/debar/issues/934",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 935,
-     "title": "The files in a Symbian installation package (SIS) are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/935",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 991,
@@ -699,6 +610,36 @@
      "pr": null
     },
     {
+     "number": 933,
+     "title": "The files an InstallShield installer or cabinet carries are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/933",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:46Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 934,
+     "title": "The file encoded in a BinHex file is not scanned",
+     "url": "https://github.com/debar-security/debar/issues/934",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:46Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 935,
+     "title": "The files in a Symbian installation package (SIS) are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/935",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:47Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 938,
      "title": "The files in a XAR archive are not scanned",
      "url": "https://github.com/debar-security/debar/issues/938",
@@ -719,44 +660,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 959,
-     "title": "Scan the files InstallShield installers and cabinets carry",
-     "url": "https://github.com/debar-security/debar/pull/959",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "none",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 964,
-     "title": "Scan the forks a BinHex file carries",
-     "url": "https://github.com/debar-security/debar/pull/964",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 965,
-     "title": "Scan the files a Symbian installation package holds",
-     "url": "https://github.com/debar-security/debar/pull/965",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-executables",
@@ -868,7 +772,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1000,7 +904,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1798,10 +1702,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 10,
-    "closed14d": 19,
-    "active": 6,
-    "waiting": 1
+    "open": 8,
+    "closed14d": 20,
+    "active": 5,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1840,27 +1744,6 @@
       "stale": false
      },
      "pr": null
-    },
-    {
-     "number": 729,
-     "title": "LZMA-family content is charged only at the shared codec input and its events, within twice its cost",
-     "url": "https://github.com/debar-security/debar/issues/729",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 846,
@@ -1963,6 +1846,16 @@
      "url": "https://github.com/debar-security/debar/issues/688",
      "state": "closed",
      "closedAt": "2026-12-23T23:53:03Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 729,
+     "title": "LZMA-family content is charged only at the shared codec input and its events, within twice its cost",
+     "url": "https://github.com/debar-security/debar/issues/729",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:45Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -2128,20 +2021,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 999,
-     "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
-     "url": "https://github.com/debar-security/debar/pull/999",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "confinement",
@@ -2287,7 +2167,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -2439,10 +2319,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "80d8faa21e539aecfd7743c696ae5d939ad872d0",
-     "committedAt": "2026-12-25T16:50:49Z",
+     "sha": "a97949b67e0d93823efb78ee85131c23a533a41b",
+     "committedAt": "2026-12-25T21:13:52Z",
      "commitsBehindMain": 1,
-     "mainHead": "444f9d0997bc5b6aaa15b008234763b25ecc17ff"
+     "mainHead": "d7b880254b1fd662a0c9766d95816c5240f37c1d"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2497,7 +2377,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2697,7 +2577,7 @@
       "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
       "url": "https://github.com/debar-security/debar/pull/740",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -2749,7 +2629,7 @@
    "name": "Release gates",
    "area": "Release",
    "release": true,
-   "doneWhen": "release-check passes, no open security issue, deep security review and full audit done.",
+   "doneWhen": "release-check passes, no open security issue, deep security review done, and full audit but for ring 0.17.14's C and assembly.",
    "have": [
     "Release workflow with attestation",
     "cargo xtask release-check",
@@ -2758,15 +2638,15 @@
    ],
    "gaps": [
     "Deep security review of every piece",
-    "Full audit incl. ring's C/assembly"
+    "Full audit, but for ring 0.17.14's C and assembly, accepted unread"
    ],
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 13,
-    "closed14d": 3,
-    "active": 7,
-    "waiting": 2
+    "open": 7,
+    "closed14d": 5,
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -2801,27 +2681,6 @@
      "pr": null
     },
     {
-     "number": 1025,
-     "title": "A settings file another user may write is obeyed, and an empty walk.exclude leaves everything unscanned",
-     "url": "https://github.com/debar-security/debar/issues/1025",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 1026,
      "title": "A file that holds more than its stated size is reported clean, and a message that cannot be written changes the exit code",
      "url": "https://github.com/debar-security/debar/issues/1026",
@@ -2853,27 +2712,6 @@
      "pr": null
     },
     {
-     "number": 1032,
-     "title": "A first update publishes an image from part of the publisher's databases and says nothing",
-     "url": "https://github.com/debar-security/debar/issues/1032",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1078,
-      "title": "Scan BinHex, Symbian and InstallShield files and every PDF stream, and charge LZMA and PPMd for what they cost",
-      "url": "https://github.com/debar-security/debar/pull/1078",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 871,
      "title": "A release cannot be built again and compared, byte for byte",
      "url": "https://github.com/debar-security/debar/issues/871",
@@ -2902,57 +2740,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1025,
+     "title": "A settings file another user may write is obeyed, and an empty walk.exclude leaves everything unscanned",
+     "url": "https://github.com/debar-security/debar/issues/1025",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:46Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1032,
+     "title": "A first update publishes an image from part of the publisher's databases and says nothing",
+     "url": "https://github.com/debar-security/debar/issues/1032",
+     "state": "closed",
+     "closedAt": "2026-12-25T22:19:46Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 1047,
-     "title": "Refuse a settings file another user could change, and never call a run walk.exclude left empty clean",
-     "url": "https://github.com/debar-security/debar/pull/1047",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1048,
-     "title": "Refuse an update that would publish without one of the publisher's databases",
-     "url": "https://github.com/debar-security/debar/pull/1048",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1049,
-     "title": "Record that ring 0.17.14 is accepted for the first release with its C and assembly unread",
-     "url": "https://github.com/debar-security/debar/pull/1049",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1065,
-     "title": "State where the HFS+ volumes of the tests come from",
-     "url": "https://github.com/debar-security/debar/pull/1065",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
     {
      "number": 1074,
      "title": "Use an image shown as Debar's own only when the kernel confirms its owner",
@@ -2988,11 +2798,11 @@
    "have": [],
    "gaps": [],
    "label": "goal: Tooling and process",
-   "state": "active",
+   "state": "waiting",
    "counts": {
-    "open": 13,
+    "open": 12,
     "closed14d": 13,
-    "active": 1,
+    "active": 0,
     "waiting": 1
    },
    "measurement": null,
@@ -3251,18 +3061,6 @@
      "gates": {
       "ci": "pass",
       "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1056,
-     "title": "A small addition may merge while main already stands above a speed record",
-     "url": "https://github.com/debar-security/debar/pull/1056",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
       "harness": "none"
      }
     }
