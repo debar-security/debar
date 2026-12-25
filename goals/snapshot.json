@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T17:50:28Z",
+ "generatedAt": "2026-12-25T18:19:44Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -468,7 +468,7 @@
       "conflicts": true,
       "gates": {
        "ci": "none",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1649,9 +1649,9 @@
      "title": "Scan what any program extracts from a ZIP archive, whichever directory it reads",
      "url": "https://github.com/debar-security/debar/pull/1057",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "none",
+      "ci": "pending",
       "review": "none",
       "harness": "pending"
      }
@@ -2280,9 +2280,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "80d8faa21e539aecfd7743c696ae5d939ad872d0",
-     "committedAt": "2026-12-25T16:50:49Z",
-     "commitsBehindMain": 1,
+     "sha": "444f9d0997bc5b6aaa15b008234763b25ecc17ff",
+     "committedAt": "2026-12-25T17:40:24Z",
+     "commitsBehindMain": 0,
      "mainHead": "444f9d0997bc5b6aaa15b008234763b25ecc17ff"
     },
     "checks": {
@@ -3063,7 +3063,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 133,
+    "open": 134,
     "closed14d": 0,
     "active": 1,
     "waiting": 0
@@ -4405,6 +4405,16 @@
      "number": 1067,
      "title": "Tell a Linux kernel's header from a partition table in two rare cases",
      "url": "https://github.com/debar-security/debar/issues/1067",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1071,
+     "title": "Follow a ZIP archive that stands behind another file's end to its own end",
+     "url": "https://github.com/debar-security/debar/issues/1071",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
