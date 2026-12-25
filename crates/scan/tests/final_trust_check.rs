@@ -114,7 +114,7 @@ fn a_file_whose_content_is_left_unopened_is_trusted_when_listed_and_never_cachea
 }
 
 #[test]
-fn the_trust_check_before_the_verdict_is_charged_to_the_scan_time_limit() {
+fn the_trust_check_before_the_verdict_is_charged_to_the_scan_work_limit() {
     let file = unopened_file();
     let work_before_the_trust_check = scanned(&file, false, None).work_spent;
     let work_with_the_trust_check = scanned(&file, true, None).work_spent;

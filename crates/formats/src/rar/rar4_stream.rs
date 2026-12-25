@@ -56,6 +56,12 @@ impl Rar4Stream {
         self.position = self.position.wrapping_add(1) & self.window.mask();
     }
 
+    pub fn written(&mut self, bytes: &[u8], bits: &mut PackedBits<'_>) {
+        self.window.write(self.position, bytes, bits.tally());
+        let length = u64::try_from(bytes.len()).unwrap_or(0);
+        self.position = self.position.wrapping_add(length) & self.window.mask();
+    }
+
     pub fn copied(
         &mut self,
         length: u32,

@@ -165,7 +165,7 @@ fn scan_arguments(image: &Path, program: &Path, entries: u16) -> Outcome<Vec<Pat
         PathBuf::from("scan"),
         PathBuf::from("--image"),
         image.to_path_buf(),
-        PathBuf::from("--limits.scan-time=unbounded"),
+        PathBuf::from("--limits.scan-work=unbounded"),
         PathBuf::from(format!("--limits.icon-group-entries={entries}")),
         program.to_path_buf(),
     ])

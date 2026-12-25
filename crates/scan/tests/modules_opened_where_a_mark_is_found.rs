@@ -468,7 +468,8 @@ fn a_header_that_is_not_needed_or_holds_lets_the_mark_retype_the_object() {
 #[test]
 fn a_mark_whose_header_fails_is_passed_over_and_the_finds_behind_it_are_not() {
     let modules = [
-        Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY").whose_header(HeaderCheck::Fails),
+        Opened::of(DISK, Stage::WhereItsMarkIsFound, "WHEREBODY")
+            .whose_header(HeaderCheck::HoldsNothingOfItsFormat { because: "a test" }),
         Opened::of(DISK, Stage::BeforeOwnBytes, "BEFOREBODY"),
         Opened::of(ObjectKind::Rar, Stage::BeforeOwnBytes, "ARCHIVEBODY"),
         Opened::of(ObjectKind::BinaryData, Stage::AfterOwnBytes, "DATABODY"),

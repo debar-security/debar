@@ -38,9 +38,6 @@ use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::hangul3_document::{self, Hangul3Document, picture};
 use acceptance::ole2_document::{Node, ole2_document};
-use acceptance::partition_tables::{
-    AppleRange, GuidDisk, apple_disk, boot_record, disk_holding, slot,
-};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::szdd_file::{NO_LETTER, compressed};
 use acceptance::tar_archive::{self, tar_archive};
@@ -48,6 +45,9 @@ use acceptance::tnef_file::{data, title, tnef_file};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{self, zip_archive};
 
+use acceptance::partition_tables::{
+    AppleRange, GuidDisk, apple_disk, boot_record, disk_holding, slot,
+};
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
     release_binaries, scratch_directory, write_file,
@@ -509,6 +509,21 @@ fn unopened(
     }
 }
 
+fn zip_archive_whose_member_only_its_directory_tells_of() -> Vec<u8> {
+    let mut archive = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
+    let directory_at = archive
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    for version_and_flags_at in [4, directory_at + 6] {
+        archive.splice(
+            version_and_flags_at..version_and_flags_at + 4,
+            [0xff, 0xff, 0x00, 0x80],
+        );
+    }
+    archive
+}
+
 fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     let zip = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
     let seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
@@ -525,7 +540,12 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     )])
     .unwrap();
     let rar = |format| rar_archive::rar_archive(format, &[rar_archive::Entry::file("a", MARK)]);
-    let mut files = Vec::new();
+    let mut files = vec![unopened(
+        after_other_bytes(&zip_archive_whose_member_only_its_directory_tells_of()),
+        "ARCHIVE:0x3ffffffd",
+        "zip-archive",
+        "archive-zip",
+    )];
     for (archive, line, what, switch) in [
         (zip, "ARCHIVE:0x3ffffffd", "zip-archive", "archive-zip"),
         (
@@ -694,50 +714,6 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
     files
 }
 
-fn disks_a_switch_leaves_unopened() -> Vec<Unopened> {
-    let body = [MARK, &[0; 512][MARK.len()..]].concat();
-    let record = boot_record(b"", &[slot(0x83, 8, 2)]);
-    let apple = |block_size| {
-        let range = AppleRange {
-            name: b"one",
-            holds: b"Apple_HFS",
-            first: 8,
-            blocks: 2,
-        };
-        apple_disk(block_size, 24, &[range], &[(8, &body)])
-    };
-    let mut files = vec![unopened(
-        disk_holding(24, &[(0, &record), (8, &body)]),
-        "ARCHIVE:0xFF7FFFFF:0:255",
-        "mbr-partition-table",
-        "archive-mbr",
-    )];
-    for block_size in [512, 2048] {
-        files.push(unopened(
-            apple(block_size),
-            "ARCHIVE:0xFDFFFFFF:0:255",
-            "apple-partition-map",
-            "archive-apm",
-        ));
-    }
-    for sector_size in [512, 4096] {
-        let mut without_a_boot_record = GuidDisk::of(sector_size, 80, &[(40, 41)]);
-        without_a_boot_record.boot_record = vec![0; 512];
-        for disk in [
-            GuidDisk::of(sector_size, 80, &[(40, 41)]),
-            without_a_boot_record,
-        ] {
-            files.push(unopened(
-                disk.written(&[(40, &body)]),
-                "ARCHIVE:0xFEFFFFFF:0:255",
-                "gpt-partition-table",
-                "archive-gpt",
-            ));
-        }
-    }
-    files
-}
-
 #[test]
 fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause() {
     const REQUIREMENT: &str =
@@ -824,6 +800,50 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
     );
 }
 
+fn disks_a_switch_leaves_unopened() -> Vec<Unopened> {
+    let body = [MARK, &[0; 512][MARK.len()..]].concat();
+    let record = boot_record(b"", &[slot(0x83, 8, 2)]);
+    let apple = |block_size| {
+        let range = AppleRange {
+            name: b"one",
+            holds: b"Apple_HFS",
+            first: 8,
+            blocks: 2,
+        };
+        apple_disk(block_size, 24, &[range], &[(8, &body)])
+    };
+    let mut files = vec![unopened(
+        disk_holding(24, &[(0, &record), (8, &body)]),
+        "ARCHIVE:0xFF7FFFFF:0:255",
+        "mbr-partition-table",
+        "archive-mbr",
+    )];
+    for block_size in [512, 2048] {
+        files.push(unopened(
+            apple(block_size),
+            "ARCHIVE:0xFDFFFFFF:0:255",
+            "apple-partition-map",
+            "archive-apm",
+        ));
+    }
+    for sector_size in [512, 4096] {
+        let mut without_a_boot_record = GuidDisk::of(sector_size, 80, &[(40, 41)]);
+        without_a_boot_record.boot_record = vec![0; 512];
+        for disk in [
+            GuidDisk::of(sector_size, 80, &[(40, 41)]),
+            without_a_boot_record,
+        ] {
+            files.push(unopened(
+                disk.written(&[(40, &body)]),
+                "ARCHIVE:0xFEFFFFFF:0:255",
+                "gpt-partition-table",
+                "archive-gpt",
+            ));
+        }
+    }
+    files
+}
+
 #[test]
 fn a_disk_a_switch_line_leaves_unopened_is_named_whatever_else_it_starts_as() {
     const REQUIREMENT: &str =
@@ -880,6 +900,66 @@ fn a_partition_only_a_table_left_unopened_lists_is_not_scanned_through_another_t
             .contains(&finding("mbr-partition-table", "archive-mbr")),
         "{REQUIREMENT}: {off}"
     );
+}
+
+#[test]
+fn a_member_that_cannot_be_opened_behind_other_bytes_is_named_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    const FLAGS_AT: usize = 6;
+    const SIZES: std::ops::Range<usize> = 18..26;
+    let databases = Databases::recognising_every_type(
+        "switched-off-refused-zip",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+    let record = zip_archive::Member::stored("a", MARK).local_record();
+    let mut masked = record.clone();
+    masked[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&[1, 0x20]);
+    let mut streamed = record.clone();
+    streamed[FLAGS_AT] = 8;
+    streamed[SIZES].fill(0);
+
+    for (shape, member) in [
+        ("a masked header", &masked[..]),
+        ("data cut short", &record[..record.len() - 8]),
+        ("sizes after the data", &streamed[..]),
+    ] {
+        let result = databases.native(&image, &after_other_bytes(member));
+
+        assert_eq!(result["verdict"], "incomplete", "{REQUIREMENT}: {shape}");
+        assert_eq!(
+            result["findings"],
+            json!([finding("zip-archive", "archive-zip")]),
+            "{REQUIREMENT}: {shape}"
+        );
+    }
+}
+
+#[test]
+fn a_zip_mark_with_no_header_after_it_names_nothing_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-zip-mark",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+
+    for mark in [
+        &b"PK\x03\x04 is what a ZIP starts with, and more words follow it here"[..],
+        b"PK\x03\x04",
+    ] {
+        let result = databases.native(&image, &after_other_bytes(mark));
+
+        assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
+    }
 }
 
 #[test]

@@ -1392,9 +1392,9 @@ impl Loader<'_> {
         let database_steps = self
             .proof_steps
             .entry(source.file_name())
-            .or_insert_with(|| DatabaseProofSteps::for_one_database(&self.proof_bounds));
+            .or_insert_with(|| DatabaseProofSteps::for_one_database(self.proof_bounds));
         let proven_inert =
-            program_inertness::proven_inert(parsed, &self.proof_bounds, database_steps);
+            program_inertness::proven_inert(parsed, self.proof_bounds, database_steps);
         let (body, readiness) = if proven_inert {
             (None, ProgramReadiness::Inert)
         } else {

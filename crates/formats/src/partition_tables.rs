@@ -212,7 +212,9 @@ impl FormatModule for DisksWithPartitionTables {
             FirstSector::ListsPartitions(_) | FirstSector::StandsForAGuidTable => {
                 HeaderCheck::HoldsToTheEnd
             }
-            FirstSector::IsNoTable => HeaderCheck::Fails,
+            FirstSector::IsNoTable => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "the mark of an MBR whose partitions do not check out",
+            },
         })
     }
 
