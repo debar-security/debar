@@ -39,27 +39,23 @@ impl<'o> ModulesAsWritten<'o> {
         let Some(cache) = ChainedStream::measured(Rc::clone(sectors), project)? else {
             return Ok(None);
         };
-        let owed = context.content_owed();
         let read = modules_named_in(
             &mut FieldsInOrder::of(cache, context.work()),
             &|name| scan.a_stream_is_named(name),
             sectors.memory(),
         )?;
         match read {
-            PerformanceCache::Names(named) => {
-                owed.settled_by_the_scan();
-                Ok(Some(Self {
-                    sectors: Rc::clone(sectors),
-                    folder,
-                    named,
-                    streams_of_a_module: Vec::new(),
-                    offset: 0,
-                }))
-            }
+            PerformanceCache::Names(named) => Ok(Some(Self {
+                sectors: Rc::clone(sectors),
+                folder,
+                named,
+                streams_of_a_module: Vec::new(),
+                offset: 0,
+            })),
             PerformanceCache::WithoutMemory => {
                 context
                     .left_out_under(Limit::RegeneratedReadingMemory)
-                    .settles(owed);
+                    .settles(context.content_owed());
                 Ok(None)
             }
             PerformanceCache::Unreadable
@@ -69,11 +65,11 @@ impl<'o> ModulesAsWritten<'o> {
             {
                 context
                     .left_out_under(Limit::DamagedStructure)
-                    .settles(owed);
+                    .settles(context.content_owed());
                 Ok(None)
             }
             PerformanceCache::Unreadable | PerformanceCache::HoldsNoModule => {
-                owed.was_never_of_this_format(
+                context.content_owed().was_never_of_this_format(
                     "a cache of compiled modules that names none, whose sources its project's directory names",
                 );
                 Ok(None)

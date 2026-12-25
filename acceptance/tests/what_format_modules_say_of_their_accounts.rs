@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 16] = [
     ("alz/members.rs", "a file of no bytes"),
     (
         "apple_disk_image.rs",
@@ -29,12 +29,20 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
     ("egg/files.rs", "a file of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
+        "ole2/modules_as_written.rs",
+        "a cache of compiled modules that names none, whose sources its project's directory names",
+    ),
+    (
         "ole2/stream_decoding.rs",
         "a Hangul stream that was never compressed",
     ),
     (
         "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",
+    ),
+    (
+        "ole2/word_basic_macros.rs",
+        "a Word document without a table of macros",
     ),
     ("rar/entries.rs", "a directory or a link"),
     ("rar/entries.rs", "a file of no bytes"),

@@ -84,10 +84,8 @@ impl<'o> WordBasicMacros<'o> {
         };
         let mut fields = FieldsInOrder::of(along, context.work());
         let is_of_a_version_with_such_macros = is_older_than_word_97(&mut fields)?;
-        let owed = context.content_owed();
         let left_out_under = match macro_table_in(&mut fields, context.regenerated_reading())? {
             MacroTable::Lists(macros) => {
-                owed.settled_by_the_scan();
                 return Ok(Some(Self {
                     document,
                     macros,
@@ -97,11 +95,15 @@ impl<'o> WordBasicMacros<'o> {
             MacroTable::WithoutMemory => Limit::RegeneratedReadingMemory,
             MacroTable::Unreadable if is_of_a_version_with_such_macros => Limit::DamagedStructure,
             MacroTable::IsAbsent | MacroTable::Unreadable => {
-                owed.was_never_of_this_format("a Word document without a table of macros");
+                context
+                    .content_owed()
+                    .was_never_of_this_format("a Word document without a table of macros");
                 return Ok(None);
             }
         };
-        context.left_out_under(left_out_under).settles(owed);
+        context
+            .left_out_under(left_out_under)
+            .settles(context.content_owed());
         Ok(None)
     }
 
