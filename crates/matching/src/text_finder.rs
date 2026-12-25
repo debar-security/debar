@@ -151,6 +151,10 @@ impl<'a> TextFinder<'a> {
             let to = next.saturating_add(self.longest).min(object.len());
             let met = all_together.find(aho_corasick::Input::new(object).span(from..to));
             let searched_to = met.map_or(to, |met| met.end());
+            searched.expression_worked(ExpressionWork::TextLookedFor {
+                units_passing_over: 0,
+                places_tried: 1,
+            })?;
             searched.expression_worked(ExpressionWork::TextsCompared {
                 texts: 1,
                 bytes: searched_to.saturating_sub(from),

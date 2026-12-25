@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use debar_image::{InnerText, LazyExpression};
 
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatch, HeldSubject, OneStartCache, end_of_the_match_starting_at,
+    ExpressionSearchFailure, FirstMatch, HeldInTurn, OneStartCache, end_of_the_match_starting_at,
     start_furthest_back_from,
 };
 use crate::expression_threads::StepsShared;
@@ -72,7 +72,7 @@ impl<'a> StartsBeforeText<'a> {
             let end = end_of_the_match_starting_at(
                 expression,
                 &mut self.from_a_start,
-                &mut HeldSubject(self.object),
+                &mut HeldInTurn(self.object),
                 start,
                 searched,
             )
@@ -180,7 +180,7 @@ impl<'a> StartsBeforeText<'a> {
         start_furthest_back_from(
             &self.inner.before,
             &mut self.cache,
-            &mut HeldSubject(self.object),
+            &mut HeldInTurn(self.object),
             (from, at),
             searched,
         )

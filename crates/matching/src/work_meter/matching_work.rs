@@ -17,6 +17,7 @@ const INSTRUCTIONS_FOR_A_CONTAINER_SIGNATURE_TESTED: u64 = 20;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_OPENED: u64 = 17_000;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED: u64 = 250;
 const INSTRUCTIONS_FOR_A_LAZY_SEARCH_STARTED: u64 = 450;
+const INSTRUCTIONS_FOR_TURNS_BEGUN: u64 = 400;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_STEP: u64 = 12;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_LEAP: u64 = 60;
 const INSTRUCTIONS_FOR_AN_AUTOMATON_STOP: u64 = 40;
@@ -167,6 +168,7 @@ pub(crate) enum ExpressionWork {
     },
     SearchStarted,
     LazySearchStarted,
+    TurnsBegun,
     BacktrackingProgramOpened,
     Walked(Walked),
     StateMade(StateMade),
@@ -244,6 +246,7 @@ impl ExpressionWork {
             }
             Self::SearchStarted => INSTRUCTIONS_FOR_AN_EXPRESSION_SEARCH_STARTED,
             Self::LazySearchStarted => INSTRUCTIONS_FOR_A_LAZY_SEARCH_STARTED,
+            Self::TurnsBegun => INSTRUCTIONS_FOR_TURNS_BEGUN,
             Self::BacktrackingProgramOpened => INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED,
             Self::Walked(Walked::InPlace(StepsWalked {
                 stepped,

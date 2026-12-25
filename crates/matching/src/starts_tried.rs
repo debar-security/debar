@@ -1,7 +1,7 @@
 use debar_image::LazyExpression;
 
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatch, HeldSubject, OneStartCache, end_of_the_match_starting_at,
+    ExpressionSearchFailure, FirstMatch, HeldInTurn, OneStartCache, end_of_the_match_starting_at,
 };
 use crate::expression_threads::{StepsShared, bytes_a_match_may_start_with};
 use crate::searched_work::SearchedWork;
@@ -46,7 +46,7 @@ impl<'a> StartsTried<'a> {
             let end = end_of_the_match_starting_at(
                 expression,
                 &mut self.cache,
-                &mut HeldSubject(self.object),
+                &mut HeldInTurn(self.object),
                 start,
                 searched,
             )

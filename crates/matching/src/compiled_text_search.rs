@@ -4,7 +4,7 @@ use debar_image::{ExpressionTexts, LazyExpression};
 use regex_automata::Anchored;
 
 use crate::expression_search::{
-    ExpressionSearchFailure, HeldSubject, LazyExpressionCache, SearchedBytes, WholeSearch,
+    ExpressionSearchFailure, HeldInTurn, LazyExpressionCache, SearchedBytes, WholeSearch,
     ends_only_at_the_end, without_turns,
 };
 use crate::expression_threads::StepsShared;
@@ -13,6 +13,7 @@ use crate::starts_around_texts::StartsAroundTexts;
 use crate::starts_tried::StartsTried;
 use crate::texts_ahead::TextsAhead;
 use crate::ways_in_turn::{Search, WAYS, WaysInTurn};
+use crate::work_meter::ExpressionWork;
 
 pub(crate) struct CompiledTextSearch<'a> {
     expression: &'a LazyExpression,
@@ -84,6 +85,7 @@ impl<'a> CompiledTextSearch<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<(usize, usize)>, ExpressionSearchFailure> {
+        searched.expression_worked(ExpressionWork::TurnsBegun)?;
         let (expression, anchored) = (self.expression, self.anchored);
         let cache = self
             .cache
@@ -110,7 +112,7 @@ impl<'a> CompiledTextSearch<'a> {
             ),
             around_texts: StartsAroundTexts::of(held.texts, held.object, self.steps.clone()),
         });
-        let mut object = HeldSubject(held.object);
+        let mut object = HeldInTurn(held.object);
         let at_each_start: Search<'_> = pin!(
             others
                 .at_each_start

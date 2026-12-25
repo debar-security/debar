@@ -17,7 +17,7 @@ use crate::expression_threads::{StepsShared, ThreadSearch};
 use crate::measured_cache::{MeasuredCache, StateReached};
 use crate::searched_work::SearchedWork;
 use crate::ways_in_turn::{Search, WaysInTurn};
-use crate::whole_object::{ObjectPages, PagedSubject};
+use crate::whole_object::{ObjectPages, PAGE_LENGTH, PagedSubject};
 use crate::work_meter::{ExpressionWork, StepsWalked, Walked, WorkMeter};
 
 #[derive(Debug)]
@@ -90,17 +90,41 @@ impl SearchedBytes for PagedSubject<'_, '_> {
     }
 }
 
-const HELD_BYTES_BETWEEN_CHARGES: usize = 32 * 1024;
+const HELD_BYTES_BETWEEN_TURNS: usize = 32 * 1024;
 
 pub(crate) struct HeldSubject<'h>(pub &'h [u8]);
 
-impl SearchedBytes for HeldSubject<'_> {
+pub(crate) struct HeldInTurn<'h>(pub &'h [u8]);
+
+trait HeldBytes {
+    const BETWEEN_CHARGES: usize;
+
+    fn held(&self) -> &[u8];
+}
+
+impl HeldBytes for HeldSubject<'_> {
+    const BETWEEN_CHARGES: usize = PAGE_LENGTH;
+
+    fn held(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl HeldBytes for HeldInTurn<'_> {
+    const BETWEEN_CHARGES: usize = HELD_BYTES_BETWEEN_TURNS;
+
+    fn held(&self) -> &[u8] {
+        self.0
+    }
+}
+
+impl<H: HeldBytes> SearchedBytes for H {
     fn length(&self) -> usize {
-        self.0.len()
+        self.held().len()
     }
 
     fn byte(&mut self, at: usize) -> Result<Option<u8>, InputError> {
-        Ok(self.0.get(at).copied())
+        Ok(self.held().get(at).copied())
     }
 
     fn visit_forward(
@@ -109,10 +133,10 @@ impl SearchedBytes for HeldSubject<'_> {
         mut visit: impl FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<(), InputError> {
         for bytes in self
-            .0
+            .held()
             .get(from..)
             .unwrap_or_default()
-            .chunks(HELD_BYTES_BETWEEN_CHARGES)
+            .chunks(H::BETWEEN_CHARGES)
         {
             if visit(bytes).is_break() {
                 break;
@@ -128,10 +152,10 @@ impl SearchedBytes for HeldSubject<'_> {
         mut visit: impl FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<(), InputError> {
         for bytes in self
-            .0
-            .get(from..to.min(self.0.len()))
+            .held()
+            .get(from..to.min(self.held().len()))
             .unwrap_or_default()
-            .rchunks(HELD_BYTES_BETWEEN_CHARGES)
+            .rchunks(H::BETWEEN_CHARGES)
         {
             if visit(bytes).is_break() {
                 break;
@@ -1193,8 +1217,8 @@ mod tests {
     use super::{
         ExpressionSearchFailure, FirstMatchEnd, HeldSubject, LazyExpressionCache, SearchedBytes,
         SearchedFor, SharedSearch, WholeSearch, first_end_in_place,
-        first_match_ends_sharing_one_read, start_furthest_back_from, start_of_the_match_ending_at,
-        starts_where_it_is_searched_from, without_turns,
+        first_match_ends_sharing_one_read, matches_lazily, start_furthest_back_from,
+        start_of_the_match_ending_at, starts_where_it_is_searched_from, without_turns,
     };
     use crate::backtracking_search::{BacktrackingBounds, backtracking_search, search_subject};
     use crate::expression_threads::{StepsShared, ThreadSearch};
@@ -1528,12 +1552,16 @@ mod tests {
 
     fn cleared_every_few_states(expression: &str) -> debar_image::LazyExpression {
         const ROOM_FOR_A_FEW_STATES: usize = 1_500;
+        holding(ROOM_FOR_A_FEW_STATES, expression)
+    }
+
+    fn holding(cache_capacity: usize, expression: &str) -> debar_image::LazyExpression {
         hybrid::regex::Builder::new()
             .syntax(syntax::Config::new().unicode(false).utf8(false))
             .thompson(thompson::Config::new().utf8(false))
             .dfa(
                 hybrid::dfa::Config::new()
-                    .cache_capacity(ROOM_FOR_A_FEW_STATES)
+                    .cache_capacity(cache_capacity)
                     .skip_cache_capacity_check(true),
             )
             .build(expression)
@@ -1564,6 +1592,30 @@ mod tests {
                 cache.forward.times_cleared(),
                 cache.reverse.times_cleared()
             );
+        }
+    }
+
+    #[test]
+    fn threads_answer_at_once_where_an_automaton_has_no_room_for_its_states() {
+        for expression in ["[ab]*a[ab]{3}c", "b[ab]c$"] {
+            let lazy = holding(0, expression);
+            let mut cache = LazyExpressionCache::of(&lazy, &StepsShared::default());
+            assert!(cache.forward.gave_up() && cache.reverse.gave_up());
+            for object in [&b"xxabbaabbcbbc"[..], b"no match"] {
+                let work = WorkMeter::unlimited();
+                let expected = found_by_the_compiled_text(expression, object);
+                assert_eq!(
+                    found_one_after_another(&lazy, &mut cache, object),
+                    expected,
+                    "{expression}"
+                );
+                let matches = matches_lazily(
+                    lazy.forward(),
+                    &mut HeldSubject(object),
+                    &SearchedWork::charging(&work),
+                );
+                assert_eq!(matches.unwrap(), !expected.is_empty(), "{expression}");
+            }
         }
     }
 

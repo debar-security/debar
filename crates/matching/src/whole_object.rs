@@ -7,7 +7,7 @@ use crate::backtracking_search::SubjectBytes;
 use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{ByteWork, WorkMeter};
 
-const PAGE_LENGTH: usize = 128 * 1024;
+pub(crate) const PAGE_LENGTH: usize = 128 * 1024;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub trait ChargedObjectBytes: ObjectBytes {
