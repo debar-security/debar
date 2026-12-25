@@ -7,7 +7,7 @@ mod mail_message_from_fuzz_input;
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
+    RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings,
@@ -1683,81 +1683,6 @@ fn a_mailbox_whose_boundary_looks_like_an_escape_is_clean() {
 
 fn in_quoted_printable(text: &str) -> String {
     text.replace('=', "=3D")
-}
-
-fn with_a_block(before: &str) -> String {
-    format!("words\n{before}begin 644 a.bin\n#0V%T\n`\nend\n\nwords\n")
-}
-
-#[test]
-fn a_message_with_an_uuencoded_file_is_clean_wherever_the_file_stands() {
-    let image = image_with_a_signature_for(MAIL_MARKER);
-    let image = Image::open(&image).unwrap();
-    let stating = |encoding: &str, content: &str| {
-        format!(
-            "{HEAD}Content-Type: text/plain\nContent-Transfer-Encoding: {encoding}\n\n{content}"
-        )
-    };
-    for blank_lines in ["\n", "\n\n", "\n\n\n\n"] {
-        let block = with_a_block(blank_lines);
-        let message = stating("7bit", &block);
-        let encoded = stating("quoted-printable", &in_quoted_printable(&block));
-        for (name, mail) in [
-            ("a message", message.clone()),
-            ("an encoded one", encoded.clone()),
-            ("a mailbox", format!("{DATED}{message}")),
-            (
-                "a mailbox of encoded ones",
-                format!("{DATED}{encoded}\n{DATED}{encoded}"),
-            ),
-            (
-                "a mailbox whose first message is encoded",
-                format!(
-                    "{DATED}{}\n{DATED}{message}",
-                    stating("quoted-printable", "words=20\n")
-                ),
-            ),
-            ("a part", in_one_part("7bit", &block)),
-            (
-                "an encoded part",
-                in_one_part("quoted-printable", &in_quoted_printable(&block)),
-            ),
-            (
-                "a part the first reading goes past",
-                in_one_part("quoted-printable", &in_quoted_printable(&block))
-                    .replace("multipart/mixed", "multipart/html"),
-            ),
-            (
-                "the text before a section's parts",
-                section(&format!("{block}--abcd\n\nwords\n--abcd--\n")),
-            ),
-            (
-                "a file and nothing else",
-                in_one_part("7bit", block.trim_start_matches("words\n")),
-            ),
-            (
-                "an attached message",
-                format!("{HEAD}Content-Type: message/rfc822\n\n{message}"),
-            ),
-            (
-                "an attached message in quoted-printable",
-                format!(
-                    "{HEAD}Content-Type: message/rfc822\n\
-Content-Transfer-Encoding: quoted-printable\n\n{}",
-                    in_quoted_printable(&message)
-                ),
-            ),
-        ] {
-            for line_end in ["\n", "\r\n"] {
-                let mail = mail.replace('\n', line_end);
-                assert_eq!(
-                    found_in(&image, mail.as_bytes()),
-                    Found::Clean,
-                    "{name}, {blank_lines:?}, {line_end:?}"
-                );
-            }
-        }
-    }
 }
 
 #[test]

@@ -559,15 +559,12 @@ fn messages_with_a_block_or_a_section_gone_past() -> Vec<(String, Vec<u8>)> {
 }
 
 fn a_bounced_message_whose_content_headers_only_decoding_shows() -> String {
-    mailbox(&[
-        mail("Content-Transfer-Encoding: quoted-printable\n\nwords=20\n"),
-        mail(&format!(
-            "\nwords\n\nReceived: from x\n{}",
-            mail(&multipart("mixed", &[HARMLESS_TEXT, ENCODED_PARTBODY]))
-                .replace('=', "=3D")
-                .replace("Content-T", "=43ontent-T")
-        )),
-    ])
+    mail(&format!(
+        "Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\nReceived: from x\n{}",
+        mail(&multipart("mixed", &[HARMLESS_TEXT, ENCODED_PARTBODY]))
+            .replace('=', "=3D")
+            .replace("Content-T", "=43ontent-T")
+    ))
 }
 
 fn messages_with_an_encoded_partbody_gone_past() -> Vec<(String, Vec<u8>)> {
@@ -915,11 +912,12 @@ fn damaged_blocks_only_decoding_shows() -> [(&'static str, String); 2] {
         "=62egin 644 a.bin\n#86)C\nzz\n#86)C\n`\nend\n",
     ]
     .map(|block| {
-        let messages = [
-            mail("Content-Transfer-Encoding: quoted-printable\n\nwords=20\n"),
-            mail(&format!("\n{block}")),
-        ];
-        ("damaged-structure", mailbox(&messages))
+        (
+            "damaged-structure",
+            mail(&format!(
+                "Content-Transfer-Encoding: quoted-printable\n\nwords=20\n\n{block}"
+            )),
+        )
     })
 }
 
@@ -1149,7 +1147,7 @@ fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
             "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\na=20b\n",
         ],
     ))
-    .replace("boundary=\"b\"", "boundary=\"--=_b\"")
+    .replace("boundary=b", "boundary=\"--=_b\"")
     .replace("--b", "----=_b");
     let letter = |head: &str| {
         mail(&format!(
