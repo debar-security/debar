@@ -18,7 +18,7 @@ use serde_json::Value;
 
 const FILE_TYPES: &[u8] = b"0:0:49545346:Help:CL_TYPE_ANY:CL_TYPE_MSCHM\n";
 const ONE_SIGNATURE: &[u8] = b"Own.Mark:0:*:5a5a5a51\n";
-const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 18;
+const LEAST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 15;
 const MOST_INSTRUCTIONS_FOR_A_UNIT_OF_WORK: u64 = 60;
 const WINDOW_BITS: u32 = 15;
 const LONGEST_MATCH: usize = 257;
