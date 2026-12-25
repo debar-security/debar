@@ -79,7 +79,7 @@ Turning off something Debar does not do changes nothing, and [`not-scanned/`](no
 
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits). The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with an encryption flag above 2. Debar also never reports an archive entry signature with a size above 2147483647. A flag or a size is read by its low 32 bits. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 

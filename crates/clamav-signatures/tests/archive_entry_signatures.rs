@@ -126,3 +126,13 @@ fn a_line_is_ignored_by_its_name_and_by_the_digest_of_its_name_alone() {
         }
     }
 }
+
+#[test]
+fn a_line_of_more_than_8190_characters_is_refused() {
+    let line = |length: usize| {
+        let rest = ":*:*:*:*:*:*:*:*";
+        format!("{}{rest}", "n".repeat(length - rest.len()))
+    };
+    assert_eq!(outcome(&line(8190)), LineOutcome::Compiled);
+    assert_eq!(malformed(&line(8191)), MalformedArchiveEntryLine::TooLong);
+}
