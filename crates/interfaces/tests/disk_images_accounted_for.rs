@@ -60,7 +60,7 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
     let file = written(&DiskImage::of(every));
 
     let nothing_forgotten = scanned(&file);
-    assert_eq!(nothing_forgotten.report.verdict, Verdict::NothingFound);
+    assert!(nothing_forgotten.is_silent());
     assert_eq!(nothing_forgotten.report.not_scanned, []);
     for the_part in 0..parts {
         let report = scanned_forgetting(&file, the_part).report;

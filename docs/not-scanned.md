@@ -279,6 +279,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
+## HFS+ volumes other readers read in another way
+
+- **What**: What another reader finds in a damaged HFS+ volume and Debar does not, such as the content behind an empty piece in the middle of a fork, or in one of two further pieces that overlap.
+- **What Debar does instead**: The volume is opened and its files are scanned as Debar reads them. Debar does not yet check a volume as the format's own checker does, so it cannot tell a whole volume from one that hides content this way: every HFS+ volume is named `hfs-plus-partition`, with the cause `not-built`, and with nothing detected the file is `incomplete`, never `clean` (`specs/hfs-plus-volumes.lazyspec.md`, "What An HFS+ Volume Holds That Debar Cannot Read Is Named").
+- **Why**: Not built yet.
+- **Status**: Not yet. The name goes once a volume is checked as a whole.
+
 ## Changes an HFS+ volume's journal still holds
 
 - **What**: The changes in the journal of an HFS+ volume that was not closed cleanly, which macOS makes to the volume before it opens it.

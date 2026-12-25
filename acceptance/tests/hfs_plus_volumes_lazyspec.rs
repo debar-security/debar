@@ -35,6 +35,11 @@ const FOUND_FIRST: &str = "Test.First.UNOFFICIAL";
 const FOUND_LARGE: &str = "Test.Large.UNOFFICIAL";
 const FOUND_SECOND: &str = "Test.Second.UNOFFICIAL";
 const VOLUME: &str = "CL_TYPE_PART_HFSPLUS";
+const EVERY_VOLUME_IS_NAMED: &str = "hfs-plus-partition";
+const VOLUMES_READERS_DISAGREE_ON: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/hfs_plus_volumes_readers_disagree_on"
+);
 const DATA_EXTENTS_IN_A_FILE_RECORD: usize = 88 + 16;
 
 struct Bench {
@@ -464,7 +469,21 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
     nothing_in_its_blocks.blocks_of_nothing = vec![vec![0; BLOCK]];
     for bytes in [whole.bytes, hfs_plus_volume(&nothing_in_its_blocks).bytes] {
         let seen = bench.scanned(&bytes);
-        assert_eq!(seen.verdict, "clean", "{REQUIREMENT}: {seen:?}");
-        assert!(seen.named.is_empty(), "{REQUIREMENT}: {seen:?}");
+        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {seen:?}");
+        assert_eq!(seen.named, [EVERY_VOLUME_IS_NAMED], "{REQUIREMENT}");
     }
+    let volumes = std::fs::read_dir(VOLUMES_READERS_DISAGREE_ON).unwrap();
+    let mut tried = 0;
+    for volume in volumes {
+        let path = volume.unwrap().path();
+        let image = std::fs::read(&path).unwrap();
+        let seen = native_scan(&bench.directory, &bench.compiled.image, &image, &[]).unwrap();
+        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {path:?}");
+        assert!(
+            seen.named.contains(&EVERY_VOLUME_IS_NAMED.to_owned()),
+            "{REQUIREMENT}: {path:?}: {seen:?}"
+        );
+        tried += 1;
+    }
+    assert_eq!(tried, 14, "{REQUIREMENT}");
 }

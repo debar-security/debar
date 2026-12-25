@@ -2989,7 +2989,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.note_a_disk_behind_the_mark()?;
             }
         }
-        if self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none() {
+        if self.modules.claim(kind)
+            && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
+            && self.switch_leaving_unopened(kind)?.is_none()
+        {
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
@@ -5359,6 +5362,7 @@ pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
         || volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named
 }
 
+const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 1] = [ObjectKind::HfsPlusPartition];
 pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::Text,
     ObjectKind::TextUtf8,
