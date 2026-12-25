@@ -10,9 +10,9 @@ use debar_formats::{
     ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom,
     ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
     ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
+    StoreError, TablesRead, TakenByTheScan, TriggerFacts, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
     recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
@@ -1382,11 +1382,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.may_hold_archives_to_settle() || self.ledger.charges_signature_trust() {
             return Ok(());
         }
-        let told_in_several_ways = match self.scanned_for.unproved_extra_content() {
-            UnprovedExtraContent::Scanned => ToldInSeveralWays::HandedOn,
-            UnprovedExtraContent::LeftOut => ToldInSeveralWays::LeftOut,
-        };
-        if !named && told_in_several_ways == ToldInSeveralWays::LeftOut {
+        if !named && self.scanned_for.unproved_extra_content() == UnprovedExtraContent::LeftOut {
             return Ok(());
         }
         let opened_at = self
@@ -1407,14 +1403,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
                 scanned_apart_around: &|record| {
-                    scan.borrow_mut()
-                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, record)
-                },
-                part_waiting_around: &|record| {
-                    scan.borrow().current().the_part_waiting_around(record)
+                    let mut scan = scan.borrow_mut();
+                    scan.current()
+                        .the_part_waiting_around(record)
+                        .or_else(|| scan.the_part_searched_around(FOUND_AS_ONE_MEMBER, record))
                 },
             },
-            told_in_several_ways,
             &mut |member| {
                 if not_read.len() < most_files {
                     not_read.push(member);
@@ -1423,23 +1417,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             },
         );
-        let is_settled = matches!(
-            settled,
-            Ok(Settled::EveryListedMemberIsAccountedFor
-                | Settled::BytesAreListedTwice { .. }
-                | Settled::ContradictedFromCarriedData { .. }
-                | Settled::ItsFirstHeaderMayBePassedOver { .. })
-        );
-        if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
-            not_read.clear();
-            more_were_not_read = false;
-        }
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
             Ok(
                 Settled::Contradicted { .. }
                 | Settled::BytesAreListedTwice { .. }
-                | Settled::ContradictedFromCarriedData { .. }
+                | Settled::SomeReadingIsLeftOut { .. }
                 | Settled::ItsFirstHeaderMayBePassedOver { .. },
             )
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
@@ -2677,6 +2660,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current().naming == Naming::SomethingLeftOut
             || self.current().trusted_by_its_signature
             || self.layers.current_is_a_fragment()
+            || self.current().arrival.brings_data_alone()
     }
 
     fn name_what_lies_beside_every_run(&mut self) -> Result<(), ScanFailure> {

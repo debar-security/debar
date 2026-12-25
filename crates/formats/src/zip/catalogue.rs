@@ -8,7 +8,7 @@ use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::module::{ContainerEntry, ListedMember, Settled, ToldInSeveralWays};
+use crate::module::{ContainerEntry, ListedMember, Settled};
 use crate::object::Object;
 use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
 use crate::zip::headers::{
@@ -320,7 +320,6 @@ impl Catalogue {
             }
             if start > end {
                 self.leave_every_member_out(context);
-                self.phase = Phase::Finished;
                 return Ok(());
             }
             start
@@ -387,6 +386,7 @@ impl Catalogue {
     fn leave_every_member_out(&mut self, context: &mut ModuleContext) {
         context.reached_silently(Limit::DamagedStructure);
         self.records.clear();
+        self.phase = Phase::HoldingWhatWasReadAgainstTheDirectories;
     }
 
     fn merge_found_records(&mut self, context: &mut ModuleContext) {
@@ -403,7 +403,6 @@ impl Catalogue {
             self.pending
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
             self.leave_every_member_out(context);
-            self.phase = Phase::Finished;
             return;
         }
         self.phase = Phase::HoldingWhatWasReadAgainstTheDirectories;
@@ -415,12 +414,9 @@ impl Catalogue {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let unread_is_scanned = context.content_the_reference_passes_over_is_scanned();
-        let told_in_several_ways = match context.unproved_extra_content() {
-            UnprovedExtraContent::Scanned => ToldInSeveralWays::HandedOn,
-            UnprovedExtraContent::LeftOut => ToldInSeveralWays::LeftOut,
-        };
         if self.cut_by_a_limit
-            || (!context.records_wanted() && told_in_several_ways == ToldInSeveralWays::LeftOut)
+            || (!context.records_wanted()
+                && context.unproved_extra_content() == UnprovedExtraContent::LeftOut)
         {
             return Ok(());
         }
@@ -429,8 +425,7 @@ impl Catalogue {
             MembersOfTheCatalogue::of(self.records.as_slice(), self.left_out_by_name_at.as_slice());
         let most_files = context.most_files().unwrap_or(u64::MAX);
         let mut not_read = 0u64;
-        let pending_before = self.pending.len();
-        let settled = settled(object, &read, told_in_several_ways, &mut |member| {
+        let settled = settled(object, &read, &mut |member| {
             if !member.holds_nothing() {
                 not_read = not_read.saturating_add(1);
                 if unread_is_scanned && not_read <= most_files {
@@ -438,11 +433,6 @@ impl Catalogue {
                 }
             }
         })?;
-        let is_contradicted = matches!(settled, Settled::Contradicted { .. });
-        if is_contradicted && told_in_several_ways == ToldInSeveralWays::LeftOut {
-            self.pending.truncate(pending_before);
-            not_read = 0;
-        }
         if unread_is_scanned && not_read > most_files {
             context.reached_beyond_the_reference(Limit::ExtraFiles);
         }
@@ -452,7 +442,7 @@ impl Catalogue {
         match settled {
             Settled::Contradicted { .. }
             | Settled::BytesAreListedTwice { .. }
-            | Settled::ContradictedFromCarriedData { .. }
+            | Settled::SomeReadingIsLeftOut { .. }
             | Settled::ItsFirstHeaderMayBePassedOver { .. }
                 if context.records_wanted() =>
             {
@@ -460,7 +450,7 @@ impl Catalogue {
             }
             Settled::Contradicted { .. }
             | Settled::BytesAreListedTwice { .. }
-            | Settled::ContradictedFromCarriedData { .. }
+            | Settled::SomeReadingIsLeftOut { .. }
             | Settled::ItsFirstHeaderMayBePassedOver { .. }
             | Settled::EveryListedMemberIsAccountedFor => {}
         }
@@ -530,10 +520,6 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
     fn scanned_apart_around(&self, _record: &Range<u64>) -> Option<Range<u64>> {
         None
     }
-
-    fn part_waiting_around(&self, _record: &Range<u64>) -> Option<Range<u64>> {
-        None
-    }
 }
 
 const fn how_a_record_was_read(record: &Record) -> (u64, HowRead) {
@@ -546,6 +532,7 @@ const fn how_a_record_was_read(record: &Record) -> (u64, HowRead) {
         HowRead::As {
             sizes,
             method: record.method,
+            flags: record.flags,
         },
     )
 }

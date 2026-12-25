@@ -7,6 +7,8 @@ use crate::zip::headers::LOCAL_HEADER_LENGTH;
 
 const EXTRA_FIELD_HEADER_LENGTH: usize = 4;
 const LONGEST_BESIDE_A_DAMAGED_EXTRA_FIELD: usize = 512;
+const LONGEST_NAME_TAKEN: u16 = 1 << 14;
+const LAST_METHOD_TAKEN: u16 = 1 << 8;
 
 pub fn may_be_passed_over(archive: &Object<'_>, header_at: u64) -> Result<bool, InputError> {
     charge_a_structure(archive)?;
@@ -14,6 +16,9 @@ pub fn may_be_passed_over(archive: &Object<'_>, header_at: u64) -> Result<bool, 
         return Ok(true);
     };
     let fields = Fields::of(&fixed);
+    if fields.u16_at(26) > LONGEST_NAME_TAKEN || fields.u16_at(8) > LAST_METHOD_TAKEN {
+        return Ok(true);
+    }
     let name_length = u64::from(fields.u16_at(26));
     let behind_it = name_length.saturating_add(u64::from(fields.u16_at(28)));
     let name_at = header_at.saturating_add(LOCAL_HEADER_LENGTH);

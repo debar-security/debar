@@ -1,10 +1,12 @@
 mod bytes_in_use;
+mod carried_data;
 mod catalogue;
 mod copied_out;
 mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
 mod directories;
+mod every_reading;
 mod headers;
 mod imploded;
 mod listed_sizes;
@@ -27,7 +29,7 @@ use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ListedMember,
-    MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage, ToldInSeveralWays,
+    MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage,
 };
 use crate::object::Object;
 use crate::zip::headers::{
@@ -139,15 +141,9 @@ impl FormatModule for ZipArchives {
         &self,
         object: &Object<'_>,
         read: &MembersReadInside<'_>,
-        told_in_several_ways: ToldInSeveralWays,
         not_read: &mut dyn FnMut(ListedMember),
     ) -> Result<Settled, ModuleError> {
-        Ok(settlement::settled(
-            object,
-            read,
-            told_in_several_ways,
-            not_read,
-        )?)
+        Ok(settlement::settled(object, read, not_read)?)
     }
 
     fn refined_kind(
