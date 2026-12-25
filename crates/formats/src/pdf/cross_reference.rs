@@ -3,20 +3,20 @@ use debar_platform::input::InputError;
 use crate::context::LzwStreams;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::filter_chain::StreamWindow;
-use crate::pdf::objects::{Home, ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::{
-    EndsWhere, Holds, Neighbours, NumberedObjects, ObjectName, ObjectReader, Placed, Ration,
-    RationedText, StreamRead, Trailer, WereAllFound, WhatFollows, count_alone_at,
-    names_a_root_or_an_encryption, object_beginning_at, rows_laid_out_by, rows_of_the_table_at,
-    trailer_at,
+    EndsWhere, Holds, Neighbours, NumberedBefore, NumberedObjects, ObjectName, ObjectReader,
+    Placed, Ration, RationedText, StreamRead, Trailer, WereAllFound, WhatFollows,
+    after_the_white_space_at, count_alone_at, may_name_a_root_or_an_encryption, numbered_before,
+    object_beginning_at, rows_laid_out_by, rows_of_the_table_at, trailer_at,
 };
 use crate::pdf::tokens::is_line_end;
+use crate::pulled::Pull;
 
 const START_OF_THE_CROSS_REFERENCE: &[u8] = b"startxref";
 const KEYWORD_OF_A_TRAILER: &[u8] = b"trailer";
-const NAME_OF_THE_ROOT: &[u8] = b"/Root";
-const START_OF_AN_ESCAPE: u8 = b'#';
+const KEYWORD_OF_AN_OBJECT: &[u8] = b"obj";
+const BEFORE_EVERY_OBJECT: u64 = 0;
 const END_WINDOW: u64 = 1024;
 
 pub struct CrossReferences<'d, 'o> {
@@ -29,9 +29,39 @@ struct Sought {
     placed: Option<Placed>,
 }
 
-struct RowOfAStream {
-    begins_at: Option<u64>,
-    bytes: Vec<u8>,
+struct RowsRead {
+    numbered_below: u64,
+    sought: [Sought; 2],
+    placed_in_this_section: [Option<Placed>; 2],
+}
+
+struct RowsDecoded<'o> {
+    decoded: Box<dyn Pull + 'o>,
+    fresh: Vec<u8>,
+    taken: usize,
+}
+
+impl RowsDecoded<'_> {
+    fn next_row_of(&mut self, length: u64, ration: &Ration) -> Result<Option<&[u8]>, InputError> {
+        let Ok(length) = usize::try_from(length) else {
+            return Ok(None);
+        };
+        while self.fresh.len().saturating_sub(self.taken) < length {
+            self.fresh.drain(..self.taken);
+            self.taken = 0;
+            let held = self.fresh.len();
+            let is_pulled = self.decoded.pull(&mut self.fresh)?;
+            let more = Searchable::length(self.fresh.as_slice()).saturating_sub(
+                Searchable::length(self.fresh.get(..held).unwrap_or_default()),
+            );
+            if !is_pulled || !ration.covers(more) {
+                return Ok(None);
+            }
+        }
+        let from = self.taken;
+        self.taken = from.saturating_add(length);
+        Ok(self.fresh.get(from..self.taken))
+    }
 }
 
 struct NoOtherObject;
@@ -67,11 +97,7 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
         RationedText::new(self.document, &self.ration)
     }
 
-    pub fn name_only_the_encryption_at(
-        &self,
-        handler: u64,
-        objects: &ObjectTable,
-    ) -> Result<bool, InputError> {
+    pub fn name_only_the_encryption_at(&self, handler: u64) -> Result<bool, InputError> {
         let Some(start) = self.last_start() else {
             return Ok(false);
         };
@@ -84,19 +110,20 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
         else {
             return Ok(false);
         };
-        if encryption.number.max(root.number) >= size {
+        let mut rows = RowsRead {
+            numbered_below: size,
+            sought: [encryption, root].map(Sought::of),
+            placed_in_this_section: [None; 2],
+        };
+        if self.every_section_is_read(start, &mut rows)?.is_none() {
             return Ok(false);
         }
-        let mut sought = [encryption, root].map(Sought::of);
-        if self.every_section_is_read(start, &mut sought)?.is_none() {
-            return Ok(false);
-        }
-        let [the_encryption, the_root] = sought;
+        let [the_encryption, the_root] = rows.sought;
         Ok(self.value_of(&the_encryption) == Some(handler)
             && (the_root.placed == Some(Placed::InAnObjectStream)
                 || self.value_of(&the_root).is_some())
             && self.no_trailer_names_another(encryption)
-            && self.no_object_names_another(encryption, handler, objects)
+            && self.no_object_names_another(encryption, handler)
             && !self.text().refused())
     }
 
@@ -119,7 +146,7 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
         let text = self.text();
         let trailer = match object_beginning_at(&text, at) {
             Some((_, value)) => value,
-            None => rows_of_the_table_at(&text, at, &mut |_, _| {})?,
+            None => rows_of_the_table_at(&text, at, &mut |_, _| Some(()))?,
         };
         trailer_at(&text, trailer)
     }
@@ -127,15 +154,15 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
     fn every_section_is_read(
         &self,
         start: u64,
-        sought: &mut [Sought; 2],
+        rows: &mut RowsRead,
     ) -> Result<Option<()>, InputError> {
         let mut next = Some(start);
         while let Some(at) = next {
-            let Some(trailer) = self.section_is_read(at, sought)? else {
+            let Some(trailer) = self.section_is_read(at, rows)? else {
                 return Ok(None);
             };
             if let Some(beside) = trailer.stream_beside
-                && self.section_is_read(beside, sought)?.is_none()
+                && self.section_is_read(beside, rows)?.is_none()
             {
                 return Ok(None);
             }
@@ -144,123 +171,97 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
         Ok(Some(()))
     }
 
-    fn section_is_read(
-        &self,
-        at: u64,
-        sought: &mut [Sought; 2],
-    ) -> Result<Option<Trailer>, InputError> {
+    fn section_is_read(&self, at: u64, rows: &mut RowsRead) -> Result<Option<Trailer>, InputError> {
         let text = self.text();
-        let mut placed = [None; 2];
+        rows.placed_in_this_section = [None; 2];
         let trailer = if let Some((_, value)) = object_beginning_at(&text, at) {
             let trailer = trailer_at(&text, value);
             let size = trailer.and_then(|trailer| trailer.size);
             let Some(size) = size else {
                 return Ok(None);
             };
-            let Some(rows) = self.rows_of_the_stream(value, size, sought)? else {
+            if self.rows_of_the_stream(value, size, rows)?.is_none() {
                 return Ok(None);
-            };
-            placed = rows;
+            }
             trailer
         } else {
             let after_the_rows = rows_of_the_table_at(&text, at, &mut |number, row| {
-                for (sought, placed) in sought.iter().zip(&mut placed) {
-                    if sought.object.number == number {
-                        *placed = Some(placed.map_or(row, |_| Placed::Nowhere));
-                    }
-                }
+                self.row_is_read(number, row, rows)
             });
             after_the_rows.and_then(|at| trailer_at(&text, at))
         };
-        for (sought, placed) in sought.iter_mut().zip(placed) {
+        for (sought, placed) in rows.sought.iter_mut().zip(rows.placed_in_this_section) {
             sought.placed = sought.placed.or(placed);
         }
         Ok(trailer)
+    }
+
+    fn row_is_read(&self, number: u64, row: Placed, rows: &mut RowsRead) -> Option<()> {
+        for (sought, placed) in rows.sought.iter().zip(&mut rows.placed_in_this_section) {
+            if sought.object.number == number {
+                *placed = Some(placed.map_or(row, |_| Placed::Nowhere));
+            }
+        }
+        let leads_to_its_object = match row {
+            Placed::At {
+                offset: BEFORE_EVERY_OBJECT,
+                ..
+            }
+            | Placed::InAnObjectStream
+            | Placed::Nowhere => true,
+            Placed::At { offset, generation } => {
+                let text = self.text();
+                let at = after_the_white_space_at(&text, offset);
+                object_beginning_at(&text, at)
+                    .is_some_and(|(name, _)| name == ObjectName { number, generation })
+            }
+        };
+        (number < rows.numbered_below && leads_to_its_object).then_some(())
     }
 
     fn rows_of_the_stream(
         &self,
         value: u64,
         size: u64,
-        sought: &[Sought; 2],
-    ) -> Result<Option<[Option<Placed>; 2]>, InputError> {
+        rows: &mut RowsRead,
+    ) -> Result<Option<()>, InputError> {
         let text = self.text();
-        let Some(layout) = rows_laid_out_by(&text, value) else {
+        let Some((layout, length)) = rows_laid_out_by(&text, value).and_then(|layout| {
+            let length = layout.length_of_a_row().filter(|length| *length > 0)?;
+            Some((layout, length))
+        }) else {
             return Ok(None);
         };
-        let Some(length) = layout.length_of_a_row() else {
+        let Some(mut decoded) = self.decoded_from(value) else {
             return Ok(None);
         };
-        let mut in_all = 0u64;
-        let mut positions = [None; 2];
-        let mut one_is_listed_twice = false;
+        let mut failed = None;
         let sections = layout.each_section(&text, size, &mut |first, count| {
-            for (sought, position) in sought.iter().zip(&mut positions) {
-                let within = sought.object.number.checked_sub(first);
-                if let Some(within) = within.filter(|within| *within < count) {
-                    let at = in_all.saturating_add(within);
-                    one_is_listed_twice |= position.replace(at).is_some();
-                }
+            for within in 0..count {
+                let row = match decoded.next_row_of(length, &self.ration) {
+                    Ok(row) => row?,
+                    Err(error) => {
+                        failed = Some(error);
+                        return None;
+                    }
+                };
+                let number = first.checked_add(within)?;
+                self.row_is_read(number, layout.row_held_in(row), rows)?;
             }
-            in_all = in_all.saturating_add(count);
+            Some(())
         });
-        if sections.is_none() || one_is_listed_twice {
-            return Ok(None);
-        }
-        let mut rows = positions.map(|position| RowOfAStream {
-            begins_at: position.map(|row| row.saturating_mul(length)),
-            bytes: Vec::new(),
-        });
-        let decoded = self.decoded_length(value, length, &mut rows)?;
-        if decoded.is_none_or(|decoded| decoded < in_all.saturating_mul(length)) {
-            return Ok(None);
-        }
-        Ok(Some(rows.map(|row| {
-            row.begins_at.map(|_| layout.row_held_in(&row.bytes))
-        })))
+        failed.map_or(Ok(sections), Err)
     }
 
-    fn decoded_length(
-        &self,
-        value: u64,
-        length_of_a_row: u64,
-        rows: &mut [RowOfAStream; 2],
-    ) -> Result<Option<u64>, InputError> {
-        let Some(read) = self.stream_at(value) else {
-            return Ok(None);
-        };
+    fn decoded_from(&self, value: u64) -> Option<RowsDecoded<'o>> {
+        let read = self.stream_at(value)?;
         let window = StreamWindow::new(self.document.object().clone(), read.start, read.length)
             .inflated_with(self.document.kept_inflater());
-        let Some(mut decoded) = window.decoding_as_the_format_defines(&read.dictionary.filters)
-        else {
-            return Ok(None);
-        };
-        let mut length = 0u64;
-        let mut fresh = Vec::new();
-        while decoded.pull(&mut fresh)? {
-            let more = Searchable::length(fresh.as_slice());
-            if !self.ration.covers(more) {
-                return Ok(None);
-            }
-            for row in rows.iter_mut() {
-                if let Some(begins_at) = row.begins_at {
-                    let held = Searchable::length(row.bytes.as_slice());
-                    let wanted = begins_at.saturating_add(held);
-                    if let Some(from) = wanted.checked_sub(length) {
-                        let left = length_of_a_row.saturating_sub(held);
-                        Searchable::copy(
-                            fresh.as_slice(),
-                            from,
-                            left.min(more.saturating_sub(from)),
-                            &mut row.bytes,
-                        );
-                    }
-                }
-            }
-            length = length.saturating_add(more);
-            fresh.clear();
-        }
-        Ok(Some(length))
+        Some(RowsDecoded {
+            decoded: window.decoding_as_the_format_defines(&read.dictionary.filters)?,
+            fresh: Vec::new(),
+            taken: 0,
+        })
     }
 
     fn stream_at(&self, value: u64) -> Option<StreamRead> {
@@ -304,37 +305,28 @@ impl<'d, 'o> CrossReferences<'d, 'o> {
         true
     }
 
-    fn no_object_names_another(
-        &self,
-        encryption: ObjectName,
-        handler: u64,
-        objects: &ObjectTable,
-    ) -> bool {
+    fn no_object_names_another(&self, encryption: ObjectName, handler: u64) -> bool {
         let text = self.text();
-        let id = object_id(encryption.number, encryption.generation);
-        let names_another = |object: &PdfObject| {
-            let end = object.stream.map_or_else(
-                || object.start.saturating_add(object.size),
-                |stream| stream.start,
-            );
-            let may_name_a_root = text.find(NAME_OF_THE_ROOT, object.start, end).is_some()
-                || text
-                    .find_byte(START_OF_AN_ESCAPE, object.start, end)
-                    .is_some();
-            (object.id == id && object.start != handler)
-                || (may_name_a_root && self.may_name_another(object.start, encryption))
-        };
-        !objects.is_full()
-            && !objects
-                .objects()
-                .iter()
-                .filter(|object| object.home == Home::Document)
-                .any(names_another)
+        let end = Searchable::length(&text);
+        let mut from = 0;
+        while let Some(at) = text.find(KEYWORD_OF_AN_OBJECT, from, end) {
+            from = at.saturating_add(Searchable::length(KEYWORD_OF_AN_OBJECT));
+            let may_be_the_encryption = match numbered_before(&text, at) {
+                NumberedBefore::No => false,
+                NumberedBefore::As(number) => number == encryption.number,
+                NumberedBefore::MayBehindAComment => true,
+            };
+            if (may_be_the_encryption && from != handler) || self.may_name_another(from, encryption)
+            {
+                return false;
+            }
+        }
+        true
     }
 
     fn may_name_another(&self, at: u64, encryption: ObjectName) -> bool {
         let text = self.text();
-        names_a_root_or_an_encryption(&text, at)
+        may_name_a_root_or_an_encryption(&text, at)
             && trailer_at(&text, at).and_then(|trailer| trailer.encryption) != Some(encryption)
     }
 }

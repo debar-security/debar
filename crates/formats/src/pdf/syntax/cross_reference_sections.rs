@@ -1,10 +1,12 @@
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::lexer::{EndsInsideAToken, Lexer, Token, Word};
 use crate::pdf::syntax::stream_dictionary::{is_the_rest_of_a_reference, skip_to_the_close};
+use crate::pdf::tokens::{is_digit, is_line_end, is_structure_space};
 
 const KEYWORD_OF_A_TABLE: &[u8] = b"xref";
 const KEYWORD_OF_A_TRAILER: &[u8] = b"trailer";
 const KEYWORD_OF_AN_OBJECT: &[u8] = b"obj";
+const NUMBERS_OF_AN_OBJECT: usize = 2;
 const DIGITS_OF_AN_OFFSET: u64 = 10;
 const DIGITS_OF_A_GENERATION: u64 = 5;
 const KEYS_GIVEN_ONCE: [&[u8]; 10] = [
@@ -60,6 +62,51 @@ pub fn object_beginning_at<T: Searchable + ?Sized>(
     Some((name, lexer.at()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NumberedBefore {
+    As(u64),
+    MayBehindAComment,
+    No,
+}
+
+pub fn numbered_before<T: Searchable + ?Sized>(text: &T, keyword: u64) -> NumberedBefore {
+    let after = keyword.saturating_add(Searchable::length(KEYWORD_OF_AN_OBJECT));
+    if !Lexer::within(text, after, text.length()).a_word_ends_here() {
+        return NumberedBefore::No;
+    }
+    let mut number = NumberedBefore::No;
+    let mut end = keyword;
+    for _ in 0..NUMBERS_OF_AN_OBJECT {
+        let mut a_comment_may_end_here = false;
+        while let Some(byte) = byte_before(text, end).filter(|byte| is_structure_space(*byte)) {
+            a_comment_may_end_here |= is_line_end(byte);
+            end = end.saturating_sub(1);
+        }
+        let mut start = end;
+        while byte_before(text, start).is_some_and(is_digit) {
+            start = start.saturating_sub(1);
+        }
+        if start == end {
+            return if a_comment_may_end_here {
+                NumberedBefore::MayBehindAComment
+            } else {
+                NumberedBefore::No
+            };
+        }
+        number = Lexer::within(text, start, end)
+            .digits_alone()
+            .map_or(NumberedBefore::No, |digits| {
+                NumberedBefore::As(digits.count)
+            });
+        end = start;
+    }
+    number
+}
+
+fn byte_before<T: Searchable + ?Sized>(text: &T, at: u64) -> Option<u8> {
+    text.byte(at.checked_sub(1)?)
+}
+
 fn object_name<T: Searchable + ?Sized>(
     lexer: &mut Lexer<'_, T>,
     keyword: &[u8],
@@ -74,9 +121,10 @@ fn object_name<T: Searchable + ?Sized>(
 pub fn rows_of_the_table_at<T: Searchable + ?Sized>(
     text: &T,
     at: u64,
-    take: &mut dyn FnMut(u64, Placed),
+    take: &mut dyn FnMut(u64, Placed) -> Option<()>,
 ) -> Option<u64> {
     let mut lexer = Lexer::within(text, at, text.length());
+    lexer.passes_white_space();
     if !lexer.takes(KEYWORD_OF_A_TABLE) || !lexer.passes_white_space() {
         return None;
     }
@@ -90,7 +138,7 @@ pub fn rows_of_the_table_at<T: Searchable + ?Sized>(
             return None;
         }
         for row in 0..rows {
-            take(first.checked_add(row)?, row_of_a_table(&mut lexer)?);
+            take(first.checked_add(row)?, row_of_a_table(&mut lexer)?)?;
         }
     }
     Some(lexer.at())
@@ -136,21 +184,20 @@ pub fn trailer_at<T: Searchable + ?Sized>(text: &T, at: u64) -> Option<Trailer> 
     }
 }
 
-pub fn names_a_root_or_an_encryption<T: Searchable + ?Sized>(text: &T, at: u64) -> bool {
+pub fn may_name_a_root_or_an_encryption<T: Searchable + ?Sized>(text: &T, at: u64) -> bool {
     let mut lexer = Lexer::within(text, at, text.length());
     if lexer.next() != Ok(Some(Token::DictionaryOpen)) {
         return false;
     }
     loop {
         match lexer.next() {
-            Ok(Some(Token::Name(key))) if key.is(b"Root") || key.is(b"Encrypt") => return true,
-            Ok(Some(Token::Name(_))) => {
+            Ok(Some(Token::DictionaryClose)) => return false,
+            Ok(Some(Token::Name(key))) if !key.is(b"Root") && !key.is(b"Encrypt") => {
                 if passes_a_value(&mut lexer) != Ok(Some(())) {
-                    return false;
+                    return true;
                 }
             }
-            Ok(Some(Token::Count(_) | Token::Keyword(_) | Token::Text)) => {}
-            _ => return false,
+            _ => return true,
         }
     }
 }
@@ -209,8 +256,9 @@ fn passes_a_value<T: Searchable + ?Sized>(
 #[cfg(test)]
 mod tests {
     use super::{
-        ObjectName, Placed, Trailer, count_alone_at, names_a_root_or_an_encryption,
-        object_beginning_at, rows_of_the_table_at, trailer_at,
+        NumberedBefore, ObjectName, Placed, Trailer, count_alone_at,
+        may_name_a_root_or_an_encryption, numbered_before, object_beginning_at,
+        rows_of_the_table_at, trailer_at,
     };
 
     const fn named(number: u64, generation: u64) -> ObjectName {
@@ -277,13 +325,16 @@ mod tests {
         for (dictionary, is_named) in [
             ("<</Prev 5 0 R/Root 1 0 R>>", true),
             ("<</Title 5 x /R#6fot 1 0 R>>", true),
+            ("<</Title[>>]/Root 1 0 R>>", true),
+            ("<</Title]/Root 1 0 R>>", true),
+            ("<<]/Title (a)>>", true),
             ("<</Encrypt 5 0 R", true),
             ("<</Title (/Root)/Parent 5 0 R>>", false),
             ("<</Title /Root/Kids[<</Root 1 0 R>>]>>", false),
             ("[/Root 1 0 R]", false),
         ] {
             assert_eq!(
-                names_a_root_or_an_encryption(dictionary.as_bytes(), 0),
+                may_name_a_root_or_an_encryption(dictionary.as_bytes(), 0),
                 is_named,
                 "{dictionary}"
             );
@@ -296,6 +347,7 @@ mod tests {
             let mut rows = Vec::new();
             rows_of_the_table_at(table.as_bytes(), 0, &mut |number, placed| {
                 rows.push((number, placed));
+                Some(())
             })
             .map(|_| rows)
         };
@@ -322,7 +374,6 @@ mod tests {
             "xref 1  0 trailer",
             "xref 1 0trailer",
             "xref1 0 trailer",
-            " xref 1 0 trailer",
             "trailer",
         ] {
             assert_eq!(rows_of(table), None, "{table}");
@@ -351,6 +402,28 @@ mod tests {
         assert_eq!(object_beginning_at(b"5 1 obj<<".as_slice(), 0), object);
         for text in [" 5 1 obj", "5 1 object", "+5 1 obj", "5 1 R", "51 obj"] {
             assert_eq!(object_beginning_at(text.as_bytes(), 0), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn an_object_is_numbered_by_the_two_numbers_before_its_keyword() {
+        for (text, keyword, numbered) in [
+            ("5 1 obj<<", 4, NumberedBefore::As(5)),
+            ("x\n005\t1\r\n obj", 10, NumberedBefore::As(5)),
+            ("15 1obj ", 4, NumberedBefore::As(15)),
+            ("5 1 %x\nobj", 7, NumberedBefore::MayBehindAComment),
+            ("5 %x\n1 obj", 7, NumberedBefore::MayBehindAComment),
+            ("5 1 object", 4, NumberedBefore::No),
+            ("5 1 endobj", 7, NumberedBefore::No),
+            ("the obj ", 4, NumberedBefore::No),
+            ("5 obj ", 2, NumberedBefore::No),
+            ("99999999999999999999 0 obj", 23, NumberedBefore::No),
+        ] {
+            assert_eq!(
+                numbered_before(text.as_bytes(), keyword),
+                numbered,
+                "{text}"
+            );
         }
     }
 }

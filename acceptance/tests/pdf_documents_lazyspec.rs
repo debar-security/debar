@@ -690,53 +690,103 @@ fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
     }
 }
 
+const CHANGES_AROUND_THE_ENCRYPTION: [(&str, &str, &str, bool); 17] = [
+    ("without white space", "startxref\n", "startxref", true),
+    (
+        "in a table of fewer rows than stated",
+        "xref\n1 3",
+        "xref\n1 4",
+        true,
+    ),
+    ("without a root", "/Root 1 0 R", "", true),
+    ("beyond the size", "/Size 4", "/Size 3", true),
+    (
+        "before a section that is none",
+        "/Encrypt",
+        "/Prev 5 /Encrypt",
+        true,
+    ),
+    (
+        "beside a trailer that names none",
+        "startxref",
+        "trailer\n<< /Root 1 0 R >>\nstartxref",
+        true,
+    ),
+    (
+        "beside a trailer that names it too",
+        "startxref",
+        "trailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\nstartxref",
+        false,
+    ),
+    (
+        "beside a cross-reference stream that names none",
+        "startxref",
+        "9 0 obj\n<< /Ro#6ft 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "beside another object of its number",
+        "startxref",
+        "3 0 obj\n<< >>\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "one white space too early",
+        "xref\n1 3",
+        " xref\n1 3",
+        false,
+    ),
+    (
+        "beside a row that places nothing",
+        "xref\n1 3",
+        "xref\n0 1\n0000000000 00000 n \n1 3",
+        false,
+    ),
+    (
+        "beside a row that leads to another object",
+        "xref\n1 3",
+        "xref\n0 1\n0000000009 00000 n \n1 3",
+        true,
+    ),
+    (
+        "beside a row beyond the size",
+        "trailer\n<<",
+        "4 1\n0000000000 65535 f \ntrailer\n<<",
+        true,
+    ),
+    (
+        "beside a trailer that may name none",
+        "startxref",
+        "trailer\n<< /Title [ >> ] /Root 1 0 R >>\nstartxref",
+        true,
+    ),
+    (
+        "beside an object that may have its number",
+        "startxref",
+        "3 0 %\nobj\n<< >>\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "beside an object of its number inside another",
+        "startxref",
+        "9 0 obj\n<< >> 3 0 obj\n<< >>\nendobj\nstartxref",
+        true,
+    ),
+    (
+        "beside an object of another number",
+        "startxref",
+        "9 0 obj\n<< >>\nendobj\nstartxref",
+        false,
+    ),
+];
+
 fn an_encryption_other_programs_may_not_find_is_told(
     requirement: &str,
     directory: &Path,
     image: &Path,
 ) {
     let whole = quiet_encrypted_pdf(Ending::StartOfTheCrossReferenceAndEndOfFile);
-    for (case, from, to, is_named) in [
-        ("without white space", "startxref\n", "startxref", true),
-        (
-            "in a table of fewer rows than stated",
-            "xref\n1 3",
-            "xref\n1 4",
-            true,
-        ),
-        ("without a root", "/Root 1 0 R", "", true),
-        ("beyond the size", "/Size 4", "/Size 3", true),
-        (
-            "before a section that is none",
-            "/Encrypt",
-            "/Prev 5 /Encrypt",
-            true,
-        ),
-        (
-            "beside a trailer that names none",
-            "startxref",
-            "trailer\n<< /Root 1 0 R >>\nstartxref",
-            true,
-        ),
-        (
-            "beside a trailer that names it too",
-            "startxref",
-            "trailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\nstartxref",
-            false,
-        ),
-        (
-            "beside a cross-reference stream that names none",
-            "startxref",
-            "9 0 obj\n<< /Ro#6ft 1 0 R /Length 0 >>\nstream\n\nendstream\nendobj\nstartxref",
-            true,
-        ),
-        (
-            "beside another object of its number",
-            "startxref",
-            "3 0 obj\n<< >>\nendobj\nstartxref",
-            true,
-        ),
-    ] {
+    for (case, from, to, is_named) in CHANGES_AROUND_THE_ENCRYPTION {
         let input = directory.join("an-encryption-others-may-not-find.pdf");
         write_file(&input, &with_each_last(&whole, &[(from, to)])).unwrap();
         let case = format!("{requirement}: named {case}");
