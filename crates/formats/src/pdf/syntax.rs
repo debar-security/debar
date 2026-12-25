@@ -5,10 +5,11 @@ mod object_heads;
 mod object_reader;
 mod rationed_text;
 mod stream_dictionary;
+mod trailer;
 
-pub use lexer::{Lexer, Token};
 pub use listed_objects::{
-    ListedAt, RowsOfAStream, each_row_of_a_table, rows_laid_out_by, value_of_the_object_at,
+    ListedAt, ObjectName, PlaceOfARow, Row, RowsOfAStream, each_row_of_a_table,
+    object_beginning_at, row_of_a_table, rows_laid_out_by, value_of_the_object_at,
 };
 pub use object_heads::{Head, ObjectHeads};
 pub use object_reader::{
@@ -21,3 +22,4 @@ pub use stream_dictionary::{
     each_attached_file_named_in, each_member_listed, lowest_bits_of, may_hold_members_or_rows,
     objects_referred_to,
 };
+pub use trailer::{Trailer, trailer_after_a_table, trailer_at};

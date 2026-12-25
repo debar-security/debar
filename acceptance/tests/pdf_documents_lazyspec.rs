@@ -22,11 +22,11 @@ use sha2::{Digest as _, Sha256};
 mod encrypted_pdf;
 
 use encrypted_pdf::{
-    Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, handler_dictionary,
-    pdf_with_a_security_handler,
+    Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, pdf_with_a_security_handler,
 };
 
-const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
+const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n\
+    0:20:255044462d:PDF document behind 20 bytes:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
 const SCRIPT_BODY: &[u8] = b"PDFSCRIPTBODY";
 const PAGE_TEXT: &[u8] = b"hello pdf page";
@@ -603,49 +603,125 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
 
     without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
     saved_for_the_web_it_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
-    another_encryption_named_beside_the_one_opened_is_told(
+    an_encryption_the_cross_reference_does_not_lead_to_is_told(
         REQUIREMENT,
         &directory,
         &compiled.image,
     );
 }
 
-fn another_encryption_named_beside_the_one_opened_is_told(
+fn an_encryption_the_cross_reference_does_not_lead_to_is_told(
     requirement: &str,
     directory: &Path,
     image: &Path,
 ) {
-    let handler = Handler::Rc4OfRevision3;
-    let the_same = handler_dictionary(handler);
-    let another = handler_dictionary(Handler::Rc4OfRevision2);
-    let another_escaped = another.replace("/Filter /Standard", "/Fi#6cter /St#61ndard");
-    let both_in_one = format!("{the_same}\n{the_same}");
-    let of_a_structure = "<< /S /Standard >>".to_owned();
-    for (beside, found, is_named) in [
-        (the_same, [].as_slice(), false),
-        (of_a_structure, &[], false),
-        (another, &[], true),
-        (another_escaped, &[OBFUSCATED_NAME], true),
-        (both_in_one, &[], true),
+    let whole = quiet_encrypted_pdf(Ending::StartOfTheCrossReferenceAndEndOfFile);
+    let behind_other_bytes = [b"not of the document\n".as_slice(), &whole].concat();
+    let started_again = [whole.as_slice(), b"startxref\n0\n"].concat();
+    let named_before_the_hint_table = quiet_encrypted_pdf(Ending::SavedForTheWeb(
+        LastTrailer::ReadFirstWithoutAnEncryption,
+    ));
+    let by_a_stream = quiet_encrypted_pdf(Ending::CrossReferenceStream);
+    let changed = |from: &str, to: &str| with_each_last(&whole, &[(from, to)]);
+    let handler_at = first_position_of(&whole, "3 0 obj");
+    let listed = format!("{handler_at:010} 00000 n");
+    let at_the_catalogue = format!("{:010} 00000 n", first_position_of(&whole, "1 0 obj"));
+    let as_free = format!("{handler_at:010} 00000 f");
+    let under_another_generation = format!("{handler_at:010} 00001 n");
+    let table_at = first_position_of(&whole, "xref\n1 3");
+    let start = format!("startxref\n{table_at}\n");
+    let previous_is_itself = format!("/Prev {table_at} /Encrypt");
+    let in_sections_that_never_end = [
+        ("xref\n1 3", "xref\n5 3"),
+        ("/Encrypt", previous_is_itself.as_str()),
+    ];
+    let encryption = "/Encrypt 3 0 R";
+    for (case, document, is_named) in [
+        ("whole", whole.clone(), false),
+        ("by a stream", by_a_stream, false),
+        (
+            "only before the hint table",
+            named_before_the_hint_table,
+            true,
+        ),
+        (
+            "in a string, before another",
+            changed(encryption, "/Info (/Encrypt 3 0 R) /Encr#79pt 1 0 R"),
+            true,
+        ),
+        (
+            "inside another value",
+            changed(encryption, "/Info << /Encrypt 3 0 R >>"),
+            true,
+        ),
+        (
+            "beside another",
+            changed(encryption, "/Encrypt 3 0 R /Encrypt 1 0 R"),
+            true,
+        ),
+        ("no start", changed(&start, "startxref\n0\n"), true),
+        ("started again", started_again, true),
+        (
+            "at the catalogue",
+            changed(&listed, &at_the_catalogue),
+            true,
+        ),
+        ("as free", changed(&listed, &as_free), true),
+        (
+            "under another generation",
+            changed(&listed, &under_another_generation),
+            true,
+        ),
+        ("not listed", changed("xref\n1 3", "xref\n5 3"), true),
+        (
+            "not listed in sections that never end",
+            with_each_last(&whole, &in_sections_that_never_end),
+            true,
+        ),
+        ("behind other bytes", behind_other_bytes, true),
     ] {
-        let document = encrypted_pdf(
-            handler,
-            b"",
-            &[
-                Part::Plain(b"<< /Type /Catalog >>"),
-                Part::Plain(beside.as_bytes()),
-            ],
-        );
-        let input = directory.join("another-encryption.pdf");
+        let input = directory.join("an-encryption-to-confirm.pdf");
         write_file(&input, &document).unwrap();
-        finds_and_names(
-            image,
-            &input,
-            found,
-            is_named,
-            &format!("{requirement}: {beside}"),
-        );
+        let case = format!("{requirement}: named {case}");
+        finds_and_names(image, &input, &[], is_named, &case);
     }
+}
+
+fn quiet_encrypted_pdf(ending: Ending) -> Vec<u8> {
+    let quiet = zlib(&text_holding(b"nothing to find", "a quiet stream"));
+    let parts = [
+        Part::Plain(b"<< /Type /Catalog >>".as_slice()),
+        Part::Stream {
+            dictionary: "/Filter /FlateDecode",
+            data: &quiet,
+        },
+    ];
+    pdf_with_a_security_handler(
+        Handler::Rc4OfRevision3,
+        b"",
+        &parts,
+        Stored::Enciphered,
+        ending,
+    )
+}
+
+fn first_position_of(document: &[u8], sought: &str) -> usize {
+    document
+        .windows(sought.len())
+        .position(|bytes| bytes == sought.as_bytes())
+        .unwrap()
+}
+
+fn with_each_last(document: &[u8], changes: &[(&str, &str)]) -> Vec<u8> {
+    let mut document_so_far = document.to_vec();
+    for (from, to) in changes {
+        let at = document_so_far
+            .windows(from.len())
+            .rposition(|bytes| bytes == from.as_bytes())
+            .unwrap();
+        document_so_far.splice(at..at + from.len(), to.bytes());
+    }
+    document_so_far
 }
 
 fn saved_for_the_web_it_is_deciphered(
@@ -657,8 +733,8 @@ fn saved_for_the_web_it_is_deciphered(
     let quiet = text_holding(b"nothing to find", "a quiet stream");
     for handler in EVERY_HANDLER {
         for last_trailer in [
-            LastTrailer::NamesNoEncryption,
-            LastTrailer::NamesTheEncryptionWithoutAnId,
+            LastTrailer::WithoutAnEncryption,
+            LastTrailer::NamingTheEncryptionWithoutAnId,
         ] {
             let case = format!("{requirement}: {handler:?}, {last_trailer:?}");
             let document = |password: &[u8], content: &[u8]| {

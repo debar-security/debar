@@ -1,5 +1,10 @@
+use std::fmt::Write as _;
+use std::io::Write as _;
+
 use aes::{Aes128, Aes256};
 use cbc::cipher::{BlockModeEncrypt, KeyIvInit};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use md5::{Digest as _, Md5};
 use rc4::{KeyInit as _, Rc4, StreamCipher as _};
 use sha2::{Sha256, Sha384, Sha512};
@@ -10,6 +15,7 @@ const PADDING: [u8; 32] = [
 ];
 const DOCUMENT_ID: &[u8] = b"debar-test-id-16";
 const BYTES_THE_END_IS_SEARCHED_IN: usize = 2048;
+const UNKNOWN_YET: &[u8] = b"9999999999";
 const PERMISSIONS: i32 = -4;
 const OWNER_PASSWORD: &[u8] = b"owner";
 const FILE_KEY_OF_REVISION_6: [u8; 32] = *b"a file key of revision 6, 32 byt";
@@ -33,14 +39,16 @@ pub enum Stored {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ending {
     StartOfTheCrossReferenceAndEndOfFile,
+    CrossReferenceStream,
     NoEndOfFileMark,
     SavedForTheWeb(LastTrailer),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LastTrailer {
-    NamesNoEncryption,
-    NamesTheEncryptionWithoutAnId,
+    WithoutAnEncryption,
+    NamingTheEncryptionWithoutAnId,
+    ReadFirstWithoutAnEncryption,
 }
 
 pub enum Part<'p> {
@@ -69,15 +77,17 @@ pub fn pdf_with_a_security_handler(
 ) -> Vec<u8> {
     let (file_key, dictionary) = security_handler(handler, user_password);
     let encrypt = parts.len() + 1;
-    let whole_trailer = format!(
-        "trailer\n<< /Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n0\n",
+    let named = format!(
+        "/Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>]",
         id = hex(DOCUMENT_ID),
     );
     let mut document = b"%PDF-1.7\n".to_vec();
     if let Ending::SavedForTheWeb(_) = ending {
-        document.extend_from_slice(&start_saved_for_the_web(encrypt + 1, &whole_trailer));
+        document.extend_from_slice(&start_saved_for_the_web(encrypt + 1, &named));
     }
+    let mut offsets = Vec::new();
     for (number, part) in (1u32..).zip(parts) {
+        offsets.push(document.len());
         document.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
         let cipher = |plain: &[u8]| match stored {
             Stored::Enciphered => enciphered(handler, &file_key, number, plain),
@@ -104,34 +114,109 @@ pub fn pdf_with_a_security_handler(
         }
         document.extend_from_slice(b"\nendobj\n");
     }
+    offsets.push(document.len());
     document.extend_from_slice(format!("{encrypt} 0 obj\n{dictionary}\nendobj\n").as_bytes());
+    if let Ending::SavedForTheWeb(_) = ending {
+        document.extend_from_slice(format!("%{:BYTES_THE_END_IS_SEARCHED_IN$}\n", "").as_bytes());
+    }
+    let last_section = document.len();
+    let table = cross_reference_table(1, &offsets);
+    let size = encrypt + 1;
+    let end = |trailer: &str, start: usize| {
+        format!("{table}trailer\n<< /Size {size} {trailer} >>\nstartxref\n{start}\n%%EOF\n")
+            .into_bytes()
+    };
     let end = match ending {
-        Ending::StartOfTheCrossReferenceAndEndOfFile => format!("{whole_trailer}%%EOF\n"),
-        Ending::NoEndOfFileMark => whole_trailer,
+        Ending::StartOfTheCrossReferenceAndEndOfFile => end(&named, last_section),
+        Ending::NoEndOfFileMark => {
+            let mut end = end(&named, last_section);
+            end.truncate(end.len() - "%%EOF\n".len());
+            end
+        }
+        Ending::CrossReferenceStream => {
+            offsets.push(last_section);
+            cross_reference_stream(&named, &offsets)
+        }
         Ending::SavedForTheWeb(last_trailer) => {
-            let named = match last_trailer {
-                LastTrailer::NamesNoEncryption => String::new(),
-                LastTrailer::NamesTheEncryptionWithoutAnId => format!("/Encrypt {encrypt} 0 R"),
-            };
-            format!(
-                "%{:BYTES_THE_END_IS_SEARCHED_IN$}\ntrailer\n<< /Size {encrypt} {named} >>\nstartxref\n0\n%%EOF\n",
-                ""
-            )
+            let first_section = position_of(&document, b"xref\n");
+            let previous = position_of(&document, UNKNOWN_YET);
+            document[previous..previous + UNKNOWN_YET.len()]
+                .copy_from_slice(format!("{last_section:010}").as_bytes());
+            match last_trailer {
+                LastTrailer::WithoutAnEncryption => end("", first_section),
+                LastTrailer::NamingTheEncryptionWithoutAnId => {
+                    end(&format!("/Encrypt {encrypt} 0 R"), first_section)
+                }
+                LastTrailer::ReadFirstWithoutAnEncryption => end("/Root 1 0 R", last_section),
+            }
         }
     };
-    document.extend_from_slice(end.as_bytes());
+    document.extend_from_slice(&end);
     document
 }
 
-pub fn handler_dictionary(handler: Handler) -> String {
-    security_handler(handler, b"").1
+fn position_of(document: &[u8], sought: &[u8]) -> usize {
+    document
+        .windows(sought.len())
+        .position(|bytes| bytes == sought)
+        .unwrap()
 }
 
-fn start_saved_for_the_web(number: usize, whole_trailer: &str) -> Vec<u8> {
+fn cross_reference_table(first: usize, offsets: &[usize]) -> String {
+    let mut table = format!("xref\n{first} {}\n", offsets.len());
+    for offset in offsets {
+        writeln!(table, "{offset:010} 00000 n ").unwrap();
+    }
+    table
+}
+
+fn cross_reference_stream(named: &str, offsets: &[usize]) -> Vec<u8> {
+    let own = offsets.len();
+    let mut rows = Vec::new();
+    let mut before = [0u8; 6];
+    for offset in std::iter::once(None).chain(offsets.iter().copied().map(Some)) {
+        let mut row = [0u8; 6];
+        if let Some(offset) = offset {
+            row[0] = 1;
+            row[1..5].copy_from_slice(&u32::try_from(offset).unwrap().to_be_bytes());
+        }
+        rows.push(2);
+        rows.extend(
+            row.iter()
+                .zip(before)
+                .map(|(byte, above)| byte.wrapping_sub(above)),
+        );
+        before = row;
+    }
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(&rows).unwrap();
+    let data = encoder.finish().unwrap();
+    let mut stream = format!(
+        "{own} 0 obj\n<< /Type /XRef /Size {} /W [1 4 1] /Index [0 {}] {named} /Filter /FlateDecode /DecodeParms << /Predictor 12 /Columns 6 >> /Length {} >>\nstream\n",
+        own + 1,
+        own + 1,
+        data.len()
+    )
+    .into_bytes();
+    stream.extend_from_slice(&data);
+    stream.extend_from_slice(
+        format!(
+            "\nendstream\nendobj\nstartxref\n{}\n%%EOF\n",
+            offsets[own - 1]
+        )
+        .as_bytes(),
+    );
+    stream
+}
+
+fn start_saved_for_the_web(number: usize, named: &str) -> Vec<u8> {
     const BYTES_BEFORE_THE_START: usize = "%PDF-1.7\n".len();
+    let table = cross_reference_table(number, &[BYTES_BEFORE_THE_START]);
+    let previous = std::str::from_utf8(UNKNOWN_YET).unwrap();
     let start = |hint_table_at: usize| {
         format!(
-            "{number} 0 obj\n<< /Linearized 1 /H [{hint_table_at:10} 40] >>\nendobj\n{whole_trailer}%%EOF\n"
+            "{number} 0 obj\n<< /Linearized 1 /H [{hint_table_at:10} 40] >>\nendobj\n{table}trailer\n<< /Size {} {named} /Prev {previous} >>\nstartxref\n0\n%%EOF\n",
+            number + 1
         )
     };
     start(BYTES_BEFORE_THE_START + start(0).len()).into_bytes()

@@ -7,6 +7,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
+use crate::pdf::cross_reference::CrossReferences;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
@@ -68,7 +69,7 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                         if context.content_switches().lzw_streams == LzwStreams::LeftEncoded {
                             open.leave_lzw_streams_encoded();
                         }
-                        if open.names_another_handler() {
+                        if open.may_be_opened_otherwise() {
                             context.reached_silently(Limit::DamagedStructure);
                         }
                         let still_encrypted = open.still_encrypted();
@@ -154,7 +155,11 @@ fn open<'o>(
         in_the_trailer_window || document.encrypt_key_seen()
     };
     document.stop_watching_for_an_encrypt_key();
-    let opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
+    let mut opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
+    if let Some(opened) = &mut opened_encryption {
+        opened.is_confirmed = header == 0
+            && CrossReferences::of(&document).name_the_encryption_at(opened.handler_start)?;
+    }
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
@@ -179,8 +184,8 @@ impl<'o> OpenDocument<'o> {
         self.encrypted && self.opened_encryption.is_none()
     }
 
-    const fn names_another_handler(&self) -> bool {
-        matches!(&self.opened_encryption, Some(opened) if opened.another_handler_is_named)
+    const fn may_be_opened_otherwise(&self) -> bool {
+        matches!(&self.opened_encryption, Some(opened) if !opened.is_confirmed)
     }
 
     fn leave_lzw_streams_encoded(&mut self) {

@@ -525,4 +525,27 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn a_hint_table_is_where_an_object_saved_for_the_web_says_within_the_document() {
+        for (dictionary, at) in [
+            ("<</Linearized 1/H[9 4]>>", Some(9)),
+            ("<</H[9 4]/Linearized 1>>", Some(9)),
+            (
+                "<</Linearized 1/Contents 99999999999999999999 0 R/H[9 4]>>",
+                Some(9),
+            ),
+            ("<</H[9 4]>>", None),
+            ("<</Linearized 1>>", None),
+            ("<</Linearized 1/H[0 4]>>", None),
+            ("<</Linearized 1/H[24 4]>>", Some(24)),
+            ("<</Linearized 1/H[25 4]>>", None),
+        ] {
+            let text = dictionary.as_bytes();
+            let mut table = ObjectTable::default();
+            let index = table.push(1, 0, text.length(), Home::Document).unwrap();
+            let hint_table = read_object(text, &mut table, index, &mut DocumentSigns::default());
+            assert_eq!(hint_table.map(|table| table.at), at, "{dictionary}");
+        }
+    }
 }

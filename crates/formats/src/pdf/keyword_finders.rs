@@ -2,7 +2,7 @@ use std::sync::OnceLock;
 
 use memchr::memmem::Finder;
 
-const KEYWORDS_SOUGHT: [&[u8]; 33] = [
+const KEYWORDS_SOUGHT: [&[u8]; 32] = [
     b"endstream",
     b"endobj",
     b"obj",
@@ -12,7 +12,6 @@ const KEYWORDS_SOUGHT: [&[u8]; 33] = [
     b"%PDF-",
     b"/XRef",
     b"/Type/ObjStm",
-    b"/Filter",
     b"/First",
     b"/N",
     b"/JavaScript",

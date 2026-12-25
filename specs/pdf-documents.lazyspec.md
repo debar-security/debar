@@ -51,7 +51,7 @@ What a scan finds inside a PDF document, as a user of the supported signature fo
 - A stream with no filter in such a PDF is scanned as stored.
 - Such a PDF with nothing detected is `clean`.
 - The encryption is the one named in the PDF's last 2 KiB, where they hold a `startxref` before their last `%%EOF`. In a PDF saved for fast web view (linearized), the 1 KiB before the hint table its first object gives the place of name it too, in place of the last 2 KiB where both do, and each alone may name the encryption's dictionary or the document's identifier. A PDF whose encryption neither names is scanned as stored.
-- A decrypted PDF that names a second standard security handler, one that does not open with the same key and ciphers, or two in one object, is `incomplete`, naming `damaged-structure`: programs may read it with the other.
+- A PDF is decrypted by that encryption, and is `clean` only when the cross-reference section its last `startxref` leads to names the same one in its trailer, and the cross-reference places it at the object it was read from. Otherwise it is `incomplete`, naming `damaged-structure`: programs may open it with another encryption, or with none. A PDF with bytes before its header counts as one of those.
 - An encrypted PDF whose user password is not empty is scanned as stored and is `incomplete`, naming `encrypted-document`.
 
 ## A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It

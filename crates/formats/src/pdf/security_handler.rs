@@ -6,7 +6,6 @@ use crate::pdf::file_key::{KeyMaterial, Revision, file_key_of_the_empty_password
 use crate::pdf::object_dictionary::HintTable;
 use crate::pdf::objects::{ObjectTable, PdfObject, object_id};
 use crate::pdf::searchable::Searchable;
-use crate::pdf::standard_handlers::{HandlerNamed, StandardHandlers};
 use crate::pdf::string_values::{StringStart, string_start};
 use crate::pdf::tokens::{dictionary_int, dictionary_value, is_c_space, is_digit, read_count};
 use crate::pdf::two_way_search::Stretch;
@@ -104,43 +103,18 @@ impl StatedEncryption {
         else {
             return Ok(None);
         };
-        let another_handler_is_named =
-            another_handler_is_named(document, table, chosen, |other| {
-                let read = Dictionary::of(other).decryption(document, document_id, work)?;
-                Ok(read.as_ref() == Some(&decryption))
-            })?;
         Ok(Some(OpenedEncryption {
             decryption,
-            another_handler_is_named,
+            handler_start: handler.start,
+            is_confirmed: false,
         }))
     }
 }
 
 pub struct OpenedEncryption {
     pub decryption: Decryption,
-    pub another_handler_is_named: bool,
-}
-
-fn another_handler_is_named<T: Searchable + ?Sized>(
-    document: &T,
-    table: &ObjectTable,
-    chosen: usize,
-    opens_the_same: impl Fn(&PdfObject) -> Result<bool, InputError>,
-) -> Result<bool, InputError> {
-    let mut last_holder = None;
-    for named in StandardHandlers::named_in(document) {
-        let HandlerNamed::StandardAt(at) = named else {
-            return Ok(true);
-        };
-        let Some((holder, object)) = table.found_in_the_document_around(at) else {
-            return Ok(true);
-        };
-        let is_named_twice_in_one_object = last_holder.replace(holder) == Some(holder);
-        if is_named_twice_in_one_object || (holder != chosen && !opens_the_same(object)?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    pub handler_start: u64,
+    pub is_confirmed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -511,4 +485,56 @@ const fn ends_a_name(byte: u8) -> bool {
             | b'/'
             | b'%'
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::StatedEncryption;
+    use crate::pdf::object_dictionary::HintTable;
+    use crate::pdf::objects::object_id;
+    use crate::pdf::searchable::Searchable;
+
+    const END: &str = "/Encrypt 5 0 R /ID [<05>] startxref 0 %%EOF";
+
+    fn stated(before_the_hint_table: &str, between: usize) -> (Option<u32>, Option<Vec<u8>>) {
+        let head = format!("{before_the_hint_table}{}", " ".repeat(between));
+        let document = format!("{head}{}{END}", " ".repeat(4096));
+        let document = document.as_bytes();
+        let mut stated = StatedEncryption::at_the_end_of(document);
+        let hint_table = HintTable {
+            at: head.as_bytes().length(),
+        };
+        stated.replace_by_the_trailer_before(hint_table, document);
+        (stated.handler_id, stated.document_id)
+    }
+
+    #[test]
+    fn each_of_what_is_named_before_the_hint_table_replaces_what_the_end_names() {
+        for (before, handler, id) in [
+            ("/Encrypt 7 0 R /ID [<07>]", 7, 7),
+            ("/Encrypt 7 0 R", 7, 5),
+            ("/Encrypt no reference /ID [<07>]", 5, 7),
+            ("/ID [<07>]", 5, 5),
+            ("", 5, 5),
+        ] {
+            assert_eq!(
+                stated(before, 0),
+                (Some(object_id(handler, 0)), Some(vec![id])),
+                "{before}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_1024_bytes_before_the_hint_table_are_read() {
+        let named = "/Encrypt 7 0 R";
+        let all_but_what_is_named = 1024 - named.len();
+        for (between, handler) in [
+            (all_but_what_is_named, 7),
+            (all_but_what_is_named.saturating_add(1), 5),
+        ] {
+            let (handler_id, _) = stated(named, between);
+            assert_eq!(handler_id, Some(object_id(handler, 0)), "{between}");
+        }
+    }
 }

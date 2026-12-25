@@ -253,15 +253,6 @@ impl ObjectTable {
         self.objects.as_slice()
     }
 
-    pub fn found_in_the_document_around(&self, at: u64) -> Option<(usize, &PdfObject)> {
-        let objects = self.objects();
-        let index = objects
-            .partition_point(|object| object.home == Home::Document && object.start <= at)
-            .checked_sub(1)?;
-        let object = objects.get(index)?;
-        (at < object.start.saturating_add(object.size)).then_some((index, object))
-    }
-
     pub fn push(&mut self, id: u32, start: u64, size: u64, home: Home) -> Option<usize> {
         if self.is_full() {
             return None;
