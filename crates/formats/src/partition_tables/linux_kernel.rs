@@ -81,6 +81,8 @@ mod tests {
     const ENTRY_BYTES: usize = 16;
     const LAST_ENTRY_AT: usize = ENTRIES_AT + 3 * ENTRY_BYTES;
     const KERNEL_BYTES: usize = 35 << 20;
+    const FIRST_SECTOR_LISTED: usize = 32;
+    const SECTORS_LISTED: usize = 0xffff;
     const SETUP_SECTORS: usize = 27;
     const EIGHT_SECTORS_FROM_THE_SECOND: &[u8] = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
 
@@ -137,6 +139,23 @@ mod tests {
                 assert!(!is_named_as_a_boot_record(bytes), "{length} {before:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_kernel_that_holds_most_of_the_partition_its_header_seems_to_list_is_taken_for_a_kernel() {
+        let bytes = kernel_of(32 << 20, &[(ENTRIES_AT, SECTIONS_OF_A_PROGRAM)]);
+        assert!(is_taken_for_a_kernel(bytes));
+    }
+
+    #[test]
+    fn a_kernels_header_is_named_from_the_length_that_holds_the_whole_partition_it_lists() {
+        let sections = &[(ENTRIES_AT, SECTIONS_OF_A_PROGRAM)];
+        let holds_it_all = (FIRST_SECTOR_LISTED + SECTORS_LISTED) * 512;
+        assert!(is_named_as_a_boot_record(kernel_of(holds_it_all, sections)));
+        assert!(!is_named_as_a_boot_record(kernel_of(
+            holds_it_all - 16,
+            sections
+        )));
     }
 
     #[test]

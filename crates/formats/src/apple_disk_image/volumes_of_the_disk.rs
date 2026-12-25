@@ -11,8 +11,7 @@ use crate::little_endian::Fields;
 use crate::object::Object;
 
 const SECTOR: usize = 512;
-const SMALLEST_BLOCK: u64 = 512;
-const SECTOR_SIZES: [u64; 5] = [SMALLEST_BLOCK, 1024, 2048, 4096, 8192];
+const SECTOR_SIZES: [u64; 5] = [512, 1024, 2048, 4096, 8192];
 const MASTER_BOOT_RECORD_MARK_AT: usize = 510;
 const MASTER_BOOT_RECORD_MARK: [u8; 2] = [0x55, 0xaa];
 const MASTER_BOOT_RECORD_ENTRIES_AT: usize = 446;
@@ -28,6 +27,7 @@ const APPLE_PARTITION_ENTRY_BYTES: usize = 16;
 const APPLE_DRIVER_MARK: &[u8] = b"ER";
 const BLOCK_SIZE_AT: usize = 2;
 const UNITS_FOR_A_PARTITION_LOOKED_UP: u64 = 24;
+const MOST_ENTRIES_FOR_EACH_BYTE_OF_THE_IMAGE: u64 = 1;
 
 pub fn every_volume_is_shown_by_a_table(
     disk: &Object<'_>,
@@ -37,7 +37,9 @@ pub fn every_volume_is_shown_by_a_table(
     let disk = DiskInTables {
         disk,
         tables,
-        entries_the_image_has_bytes_for: Cell::new(bytes_of_the_image),
+        entries_the_image_has_bytes_for: Cell::new(
+            bytes_of_the_image.saturating_mul(MOST_ENTRIES_FOR_EACH_BYTE_OF_THE_IMAGE),
+        ),
     };
     if disk.volume_at(0, disk.length()) == Volumes::EachShown {
         return Ok(true);
@@ -240,7 +242,7 @@ impl DiskInTables<'_, '_> {
         let stated = driver
             .starts_with(APPLE_DRIVER_MARK)
             .then(|| u64::from(big_endian_u16(&driver, BLOCK_SIZE_AT)));
-        let is_another = |block: &u64| *block > SMALLEST_BLOCK && !SECTOR_SIZES.contains(block);
+        let is_another = |block: &u64| !SECTOR_SIZES.contains(block);
         let mut volumes = Volumes::NoneFound;
         let mut maps_end_at = 0u64;
         for block in SECTOR_SIZES.into_iter().chain(stated.filter(is_another)) {
@@ -408,24 +410,17 @@ mod tests {
     }
 
     #[test]
-    fn a_map_is_read_in_blocks_of_the_size_its_drivers_state_unless_it_is_less_than_a_sector() {
+    fn a_map_is_read_in_blocks_of_whatever_size_its_drivers_state() {
         let of_a_volume_shown = apple_map_entry(1, 8, 8);
         let of_a_volume_not_shown = apple_map_entry(1, 1, 1);
-        for (stated, is_read) in [
-            (16u16, false),
-            (256, false),
-            (496, false),
-            (528, true),
-            (2048, true),
-            (3000, true),
-        ] {
+        for stated in [16u16, 256, 496, 528, 2048, 3000] {
             let driver = [APPLE_DRIVER_MARK, &stated.to_be_bytes()].concat();
             let disk = disk_with(&[
                 (0, &driver),
                 (SECTOR, &of_a_volume_shown),
                 (usize::from(stated), &of_a_volume_not_shown),
             ]);
-            assert_eq!(is_shown_by_a_table(disk, 1 << 20), !is_read, "{stated}");
+            assert!(!is_shown_by_a_table(disk, 1 << 20), "{stated}");
         }
     }
 

@@ -19,8 +19,9 @@ use std::ops::Range;
 
 use debar_formats::{
     APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, FormatModule, GUID_PARTITION_TABLES,
-    MASTER_BOOT_RECORDS,
+    MASTER_BOOT_RECORDS, WINDOWS_EXECUTABLE_SECTIONS,
 };
+use debar_image::ObjectKind;
 use numbered_disks::{guid_header_with, numbered, sectors_of, with_both_guid_headers};
 use one_format_scans::{OneFormat, Scanned};
 use partition_tables::{
@@ -524,9 +525,20 @@ fn a_sound_partition_is_read_whatever_an_unused_entry_beside_it_says() {
             for (at, mark) in [(0, &b""[..]), (0, b"MZ"), (0x202, b"HdrS")] {
                 let mut disk = record_on_a_disk(&slots, &[]);
                 write_at(&mut disk, at, mark);
-                let seen = BOOT_RECORDS.scanned(&disk);
+                let scans = if mark == b"MZ" {
+                    let program = (0, b"MZ".as_slice());
+                    let sections = &WINDOWS_EXECUTABLE_SECTIONS;
+                    vec![
+                        BOOT_RECORDS.scanned_also_retyped_by(&disk, sections, program),
+                        BOOT_RECORDS.scanned_typed_as(ObjectKind::WindowsExecutable, &disk),
+                    ]
+                } else {
+                    vec![BOOT_RECORDS.scanned(&disk)]
+                };
                 let case = format!("{unused:?} in {slots:?}, {mark:?}");
-                assert_each_is_an_object(&seen, &disk, is_read, &case);
+                for seen in scans {
+                    assert_each_is_an_object(&seen, &disk, is_read, &case);
+                }
             }
         }
     }
