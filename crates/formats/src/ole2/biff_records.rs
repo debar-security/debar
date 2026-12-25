@@ -56,7 +56,7 @@ impl Sheets {
                         self.furthest_begins_at.max(u32::from_le_bytes(*begins_at));
                 }
             }
-            END => {
+            END if self.open > 0 => {
                 self.open = self.open.saturating_sub(1);
                 self.have_ended |= self.open == 0 && u64::from(self.furthest_begins_at) < ended_at;
             }

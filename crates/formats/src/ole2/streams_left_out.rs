@@ -534,6 +534,11 @@ impl<'o> StreamsLeftOut<'o> {
         context: &mut ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
+        let name = if self.is_a_workbook_left(entry.chain) {
+            entry.name.as_deref()
+        } else {
+            name
+        };
         self.holds_a_project_directory |= name == Some(PROJECT_DIRECTORY_STREAM);
         if let Some(name) = name {
             self.findings.note_a_streams_name(name);

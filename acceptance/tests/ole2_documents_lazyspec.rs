@@ -2051,9 +2051,14 @@ fn bytes_behind_the_last_sheet_of_a_workbook_keep_neither_its_listing_nor_its_pi
         let document = |workbook: &[u8]| ole2_document(&[Node::stream("Workbook", workbook)]);
         let with_bytes_behind = document(&[&whole.bytes, &behind[..]].concat());
 
-        let (names, findings) = detected_natively(&directory, &compiled.image, &with_bytes_behind);
-        assert_eq!(names, both, "{REQUIREMENT}: {index}");
-        assert_eq!(limits_named(&findings), [""; 0], "{REQUIREMENT}: {index}");
+        for read in [
+            with_bytes_behind.clone(),
+            with_a_letter_behind_the_name("Workbook", &with_bytes_behind),
+        ] {
+            let (names, findings) = detected_natively(&directory, &compiled.image, &read);
+            assert_eq!(names, both, "{REQUIREMENT}: {index}");
+            assert_eq!(limits_named(&findings), [""; 0], "{REQUIREMENT}: {index}");
+        }
 
         let as_the_reference_reads = objects(&directory, &compiled.image, &with_bytes_behind, &[]);
         assert!(
@@ -2070,7 +2075,17 @@ fn bytes_behind_the_last_sheet_of_a_workbook_keep_neither_its_listing_nor_its_pi
         let cut_into = [&whole.bytes[..in_the_last_sheet], &behind[..]].concat();
         let names_a_sheet_behind =
             workbook_of_one_sheet(&drawing_group, Some(whole.ends_its_sheet_at + 4)).bytes;
-        for damaged in [cut_into, [&names_a_sheet_behind, &behind[..]].concat()] {
+        let ends_before_it_begins = [
+            &biff_record(END_OF_FILE, &[])[..],
+            &biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
+            &biff_record(DRAWING_GROUP, &store)[..8],
+        ]
+        .concat();
+        for damaged in [
+            cut_into,
+            [&names_a_sheet_behind, &behind[..]].concat(),
+            ends_before_it_begins,
+        ] {
             let (names, findings) =
                 detected_natively(&directory, &compiled.image, &document(&damaged));
             assert!(names.is_empty(), "{REQUIREMENT}: {index}: {names:?}");
@@ -2081,6 +2096,17 @@ fn bytes_behind_the_last_sheet_of_a_workbook_keep_neither_its_listing_nor_its_pi
             );
         }
     }
+}
+
+fn with_a_letter_behind_the_name(name: &str, document: &[u8]) -> Vec<u8> {
+    let named: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    let at = document
+        .windows(named.len())
+        .position(|bytes| bytes == named)
+        .unwrap();
+    let mut document = document.to_vec();
+    document[at + named.len()] = b'X';
+    document
 }
 
 const DRAWING_GROUP: u16 = 0x00eb;
