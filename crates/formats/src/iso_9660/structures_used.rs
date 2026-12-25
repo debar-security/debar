@@ -312,7 +312,7 @@ impl StructuresUsed {
     }
 
     pub fn hold_content_left(&self) -> bool {
-        self.left.borrow().in_order.len() > 0
+        !self.left.borrow().in_order.is_empty()
     }
 
     pub fn next_left(&self) -> NextLeft {

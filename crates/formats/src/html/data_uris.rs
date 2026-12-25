@@ -113,11 +113,11 @@ impl<'o> DataUrisOfAPage<'o> {
             for view in View::ALL {
                 self.chunks.output(view).let_go_of(Ready::Every);
             }
-            if open.is_none() && self.written_last_first.len() > 0 {
+            if open.is_none() && !self.written_last_first.is_empty() {
                 break;
             }
         }
         self.written_last_first.reverse_from(0);
-        Ok(self.written_last_first.len() > 0)
+        Ok(!self.written_last_first.is_empty())
     }
 }

@@ -31,6 +31,7 @@ pub struct FilesOfAnImage<'o> {
     file_after_its_record: Option<StoredExtent>,
     being_scanned: Option<Strided>,
     packed: ChargedList<(RunsOfAFile, PackedAs)>,
+    a_packed_file_found_no_room: bool,
 }
 
 enum Walked<'o> {
@@ -57,6 +58,7 @@ impl<'o> FilesOfAnImage<'o> {
             file_after_its_record: None,
             being_scanned: None,
             packed: ChargedList::within(context.regenerated_reading()),
+            a_packed_file_found_no_room: false,
         }
     }
 }
@@ -107,7 +109,12 @@ impl<'o> PartSource<'o> for FilesOfAnImage<'o> {
                         return Ok(Some(output));
                     }
                 }
-                Phase::Finished => return Ok(None),
+                Phase::Finished => {
+                    if std::mem::take(&mut self.a_packed_file_found_no_room) {
+                        context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
+                    }
+                    return Ok(None);
+                }
             }
         }
     }
@@ -241,20 +248,13 @@ impl<'o> FilesOfAnImage<'o> {
             return Ok(());
         };
         if let Some(packed_as) = packed_as(&file)? {
-            self.unpack_later(runs, packed_as, context);
+            self.unpack_later(runs, packed_as);
         }
         Ok(())
     }
 
-    fn unpack_later(
-        &mut self,
-        runs: RunsOfAFile,
-        packed_as: PackedAs,
-        context: &mut ModuleContext,
-    ) {
-        if !self.packed.pushed((runs, packed_as)) {
-            context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
-        }
+    fn unpack_later(&mut self, runs: RunsOfAFile, packed_as: PackedAs) {
+        self.a_packed_file_found_no_room |= !self.packed.pushed((runs, packed_as));
     }
 
     fn unpacked(
@@ -356,6 +356,9 @@ impl<'o> FilesOfAnImage<'o> {
         let object = self.object.clone().read_again_and_metered_by(beyond.work());
         let output = self.next_part_listed(listing, &object, &mut beyond);
         context.name_what_was_left_out_of(beyond);
+        if listing.a_file_found_no_room() {
+            context.reached_beyond_the_reference(Limit::RegeneratedReadingMemory);
+        }
         match output {
             Ok(part) => Ok(part.map(|part| context.content_owed().handed_on_as(part))),
             Err(error) => {
@@ -398,7 +401,7 @@ impl<'o> FilesOfAnImage<'o> {
                     beyond.reached_silently(Limit::RegeneratedReadingMemory);
                 }
                 FileFound::ListedAndStatedToBePacked { run, packed_as } => {
-                    self.unpack_later(RunsOfAFile::One(run), packed_as, beyond);
+                    self.unpack_later(RunsOfAFile::One(run), packed_as);
                 }
             }
         }

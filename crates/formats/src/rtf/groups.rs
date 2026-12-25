@@ -104,7 +104,7 @@ impl Groups {
 
     pub fn close_a_group(&mut self) -> AfterTheClose {
         let finished = self.finish_the_current_object();
-        if self.paused.len() > 0 {
+        if !self.paused.is_empty() {
             self.open_inside_object_data = self.open_inside_object_data.saturating_sub(1);
         }
         if self.current.groups_opened_without_object_data > 0 {
@@ -129,7 +129,7 @@ impl Groups {
     }
 
     pub fn inside_object_data(&self) -> bool {
-        self.paused.len() > 0 || matches!(self.current.object_data, ObjectData::Read(_))
+        !self.paused.is_empty() || matches!(self.current.object_data, ObjectData::Read(_))
     }
 
     pub fn object_word(&mut self) -> Option<FinishedObject> {

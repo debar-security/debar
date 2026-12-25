@@ -14,6 +14,7 @@ pub struct ChargedItems<T> {
 }
 
 impl<T> ChargedList<T> {
+    #[must_use]
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             items: Vec::new(),
@@ -21,6 +22,7 @@ impl<T> ChargedList<T> {
         }
     }
 
+    #[must_use]
     pub const fn memory(&self) -> &BoundedMemory {
         self.room.memory()
     }
@@ -86,6 +88,7 @@ impl<T> ChargedList<T> {
         self.items.get_mut(at)
     }
 
+    #[must_use]
     pub fn as_slice(&self) -> &[T] {
         &self.items
     }
@@ -94,14 +97,22 @@ impl<T> ChargedList<T> {
         &mut self.items
     }
 
+    #[must_use]
     pub fn len(&self) -> usize {
         self.items.len()
     }
 
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    #[must_use]
     pub fn capacity(&self) -> usize {
         self.items.capacity()
     }
 
+    #[must_use]
     pub fn is_full(&self) -> bool {
         self.items.len() == self.items.capacity()
     }
@@ -147,6 +158,7 @@ impl<T> ChargedList<T> {
         }
     }
 
+    #[must_use]
     pub fn into_items(self) -> ChargedItems<T> {
         ChargedItems {
             items: self.items.into_iter(),

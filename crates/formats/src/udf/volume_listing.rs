@@ -58,6 +58,7 @@ pub struct UdfListing {
     room_for_those_found: MemoryHeld,
     memory: BoundedMemory,
     left: LeftUnread,
+    a_file_found_no_room: bool,
     anchor: AnchorStanding,
     used: StructuresUsed,
     lists_what_stands_before_it: bool,
@@ -141,6 +142,7 @@ impl UdfListing {
                 something_is_not_built: false,
                 for_want_of_room: !found.had_room,
             },
+            a_file_found_no_room: false,
             anchor: found.standing,
             used,
             lists_what_stands_before_it: false,
@@ -158,6 +160,10 @@ impl UdfListing {
 
     pub const fn left_unread(&self) -> LeftUnread {
         self.left
+    }
+
+    pub const fn a_file_found_no_room(&self) -> bool {
+        self.a_file_found_no_room
     }
 
     pub fn next_file_or_what_lies_across_structures(
@@ -183,7 +189,7 @@ impl UdfListing {
                 self.is_listing_content_left = self.used.hold_content_left();
                 return Ok(Some(found));
             }
-            if self.left.for_want_of_room {
+            if self.left.for_want_of_room || self.a_file_found_no_room {
                 return Ok(None);
             }
             if let Some(mut read) = self.volume_read.take() {
@@ -462,7 +468,7 @@ impl UdfListing {
         match self.files.list(&runs) {
             Listed::Now => self.found.push_back(extents),
             Listed::Before => {}
-            Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
+            Listed::NotForWantOfRoom => self.a_file_found_no_room = true,
         }
     }
 
@@ -784,7 +790,10 @@ impl UdfListing {
             }
             Listed::Now => self.found.push_back(contents),
             Listed::Before => {}
-            Listed::NotForWantOfRoom => self.left.for_want_of_room = true,
+            Listed::NotForWantOfRoom if entry.is_a_directory() => {
+                self.left.for_want_of_room = true;
+            }
+            Listed::NotForWantOfRoom => self.a_file_found_no_room = true,
         }
         Ok(())
     }

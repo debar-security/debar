@@ -489,6 +489,43 @@ impl TypesSought {
     }
 }
 
+struct MembersNotRead {
+    listed: ChargedList<ListedMember>,
+    starts_at: ChargedList<u64>,
+    most: usize,
+    more_were_listed: bool,
+    some_found_no_room: bool,
+}
+
+impl MembersNotRead {
+    fn within(memory: &BoundedMemory, most: usize) -> Self {
+        Self {
+            listed: ChargedList::within(memory),
+            starts_at: ChargedList::within(memory),
+            most,
+            more_were_listed: false,
+            some_found_no_room: false,
+        }
+    }
+
+    fn add(&mut self, member: ListedMember) {
+        if self.listed.len() >= self.most {
+            self.more_were_listed = true;
+        } else if self.starts_at.room_for_one_more() && self.listed.pushed(member) {
+            self.some_found_no_room |= !self.starts_at.pushed(member.starts_at);
+        } else {
+            self.some_found_no_room = true;
+        }
+    }
+
+    fn hold_nothing(&self) -> bool {
+        self.listed
+            .as_slice()
+            .iter()
+            .all(ListedMember::holds_nothing)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TableExamination {
     WholeAndClean,
@@ -1374,10 +1411,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let most_files = usize::try_from(self.settings.limits.extra_content.most_files)
             .unwrap_or(usize::MAX)
             .max(1);
-        let mut more_were_not_read = false;
-        let mut no_room_for_more = false;
-        let mut not_read = ChargedList::within(&self.regenerated_reading);
-        let mut handed_on = ChargedList::within(&self.regenerated_reading);
+        let mut not_read = MembersNotRead::within(&self.regenerated_reading, most_files);
         let scan = RefCell::new(&mut *self);
         let settled = modules.archives_inside_settled(
             &apart,
@@ -1391,15 +1425,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 part_waiting_around: &|at| scan.borrow().current().the_part_waiting_around(at),
             },
             told_in_several_ways,
-            &mut |member| {
-                if not_read.len() >= most_files {
-                    more_were_not_read = true;
-                } else if handed_on.room_for_one_more() && not_read.pushed(member) {
-                    no_room_for_more |= !handed_on.pushed(member.starts_at);
-                } else {
-                    no_room_for_more = true;
-                }
-            },
+            &mut |member| not_read.add(member),
         );
         let is_settled = matches!(
             settled,
@@ -1409,10 +1435,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 | Settled::ItsFirstHeaderMayBePassedOver { .. })
         );
         if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
-            not_read.clear();
-            handed_on.clear();
-            more_were_not_read = false;
-            no_room_for_more = false;
+            not_read = MembersNotRead::within(&self.regenerated_reading, most_files);
         }
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
@@ -1436,24 +1459,30 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         if !unread_is_scanned {
-            if no_room_for_more || !not_read.as_slice().iter().all(ListedMember::holds_nothing) {
+            if not_read.some_found_no_room || !not_read.hold_nothing() {
                 self.damage_named_where_it_matters();
             }
             return Ok(());
         }
-        if more_were_not_read {
+        if not_read.more_were_listed {
             let parent = self.current().id;
             self.left_out_of_the_queue(Limit::ExtraFiles, parent);
         }
-        if no_room_for_more {
+        if not_read.some_found_no_room {
             let parent = self.current().id;
             self.left_out_of_the_queue(Limit::RegeneratedReadingMemory, parent);
         }
-        handed_on.sort_unstable();
+        not_read.starts_at.sort_unstable();
         self.current_mut()
             .members_left_out
-            .retain(|(starts_at, _)| handed_on.as_slice().binary_search(starts_at).is_err());
-        for member in not_read.into_items() {
+            .retain(|(starts_at, _)| {
+                not_read
+                    .starts_at
+                    .as_slice()
+                    .binary_search(starts_at)
+                    .is_err()
+            });
+        for member in not_read.listed.into_items() {
             self.listed_member_scanned(member)?;
         }
         Ok(())

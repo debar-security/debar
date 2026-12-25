@@ -19,6 +19,7 @@ use acceptance::root_trusted_executable::RootTrustedExecutable;
 use acceptance::rtf_document::{hex, ole1_header};
 use acceptance::seven_zip_archive::start_header;
 use acceptance::tar_archive::{Entry, tar_archive};
+use acceptance::xml_document::Language;
 use acceptance::zip_archive::{Member, zip_archive};
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -27,6 +28,10 @@ use std::path::{Path, PathBuf};
 #[path = "builders/encrypted_pdf.rs"]
 #[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod encrypted_pdf;
+
+#[path = "builders/iso_9660_image.rs"]
+#[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod iso_9660_image;
 
 #[path = "builders/nested_archives.rs"]
 #[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
@@ -58,6 +63,7 @@ use acceptance::{
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use iso_9660_image::{OrderOnTheDisc, a_disc_of};
 use nested_archives::{
     cabinet_of_records_holding, nested, rar_filling_its_filter_list_holding, seven_zip_holding,
 };
@@ -1198,7 +1204,8 @@ fn what_a_signature_sees_does_not_depend_on_how_many_produced_bytes_are_held() {
     );
 }
 
-const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
+const SETTINGS_AT_THE_LEAST: [(&str, &str); 16] = [
+    SPILL_SPACE_WHATEVER_THE_DISK_HOLDS,
     ("memory.matching-state", "1MiB"),
     ("memory.produced-bytes", "0B"),
     ("memory.read-ahead", "4MiB"),
@@ -1216,7 +1223,10 @@ const SETTINGS_AT_THE_LEAST: [(&str, &str); 15] = [
     ("limits.program-buffers", "0B"),
 ];
 
-const SETTINGS_RAISED: [(&str, &str); 7] = [
+const SPILL_SPACE_WHATEVER_THE_DISK_HOLDS: (&str, &str) = ("spill.space", "1GiB");
+
+const SETTINGS_RAISED: [(&str, &str); 8] = [
+    SPILL_SPACE_WHATEVER_THE_DISK_HOLDS,
     ("memory.produced-bytes", "64MiB"),
     ("memory.read-ahead", "16MiB"),
     ("memory.whole-object-bytes", "64MiB"),
@@ -1412,7 +1422,7 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
     let held_positions = held_positions_measured_against_their_peak();
     let mut passed_the_peak = Vec::new();
     for (profile, settings) in [
-        ("the defaults", &[][..]),
+        ("the defaults", &[SPILL_SPACE_WHATEVER_THE_DISK_HOLDS][..]),
         ("every setting at the least", &SETTINGS_AT_THE_LEAST[..]),
         ("settings raised", &SETTINGS_RAISED[..]),
     ] {
@@ -1598,7 +1608,7 @@ fn worst_case_databases(directory: &Path) -> PathBuf {
     write_file(
         &databases.join("types.ftm"),
         format!(
-            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF\n0:0:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML\n0:0:3c3f786d6c20:XML:CL_TYPE_ANY:CL_TYPE_XML_WORD\n1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
             lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
         )
         .as_bytes(),
@@ -1825,6 +1835,11 @@ fn page_of_a_tag_naming_arguments(tag: &str, arguments: usize) -> Vec<u8> {
     format!("<html><{tag} {}>x</{tag}></html>", "b ".repeat(arguments)).into_bytes()
 }
 
+fn xml_document_of_contents_in_attributes(contents: usize) -> Vec<u8> {
+    let attributes = " gfxdata=\"QUJD\"".repeat(contents);
+    Language::Word.document(&format!("<q{attributes}/>"))
+}
+
 fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
     measured_with_the_worst_case_databases(
         "peak-from-settings-worst-cases",
@@ -1931,6 +1946,16 @@ fn documents_measured_against_their_peak() -> Vec<MeasuredFile> {
                 "a web page whose script tag does",
                 "script-arguments.html",
                 page_of_a_tag_naming_arguments("script", 4_000_000),
+            ),
+            (
+                "an XML document whose one tag holds 900,000 contents in its attributes",
+                "attributes.xml",
+                xml_document_of_contents_in_attributes(900_000),
+            ),
+            (
+                "an ISO 9660 image of 12,000 files",
+                "files.iso",
+                a_disc_of(12_000, OrderOnTheDisc::Scattered, false),
             ),
         ],
     )

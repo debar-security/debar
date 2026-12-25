@@ -250,7 +250,7 @@ impl PropertySets {
                 .saturating_add(UNITS_FOR_A_SET),
         )?;
         self.found.sort_from_by_key(first, |found| found.number);
-        if self.frames.len() == 0 {
+        if self.frames.is_empty() {
             self.found.join_neighbours(|before, next| {
                 let again = before.number == next.number;
                 if again {

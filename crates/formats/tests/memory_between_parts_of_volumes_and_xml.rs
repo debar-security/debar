@@ -57,7 +57,7 @@ use hfs_plus_volume::{
     File, HfsPlusVolume, Packed, Value, chunks_between_offsets, chunks_in_a_resource,
     hfs_plus_volume,
 };
-use iso_9660_image::{DIRECTORY, Fields, descriptor, record};
+use iso_9660_image::{OrderOnTheDisc, a_disc_of};
 use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use udf_image::{Form, UdfFile, UdfNode, Volume, udf_image};
 use xml_document::{LANGUAGES, Language, base64};
@@ -68,11 +68,11 @@ static MEASURED_ALONE: Mutex<()> = Mutex::new(());
 
 const HELD_OUTSIDE_EVERY_BOUND: usize = 4096;
 const DEFAULT_READING: u64 = 40 * 1024 * 1024;
+const DEFAULT_EXTRA_CONTENT: u64 = 4 * 1024 * 1024;
 const LEVELS_NESTED: u64 = 17;
 const NO_ROOM: Limit = Limit::RegeneratedReadingMemory;
 const MOST_PARTS: usize = 50_000;
 const MOST_LIMITS: usize = 64;
-const SECTOR: usize = 2048;
 const MARK_OF_A_DISC: Option<u64> = Some(32_768);
 const LINKS_ARE_SOUGHT_IN: usize = 100 * 1024;
 
@@ -181,6 +181,7 @@ type Module = (&'static dyn FormatModule, ObjectKind, Option<u64>);
 struct Walked {
     most_uncharged: usize,
     most_charged_to_the_reading: u64,
+    most_charged_to_the_extra: u64,
     parts: Vec<PartSeen>,
     limits: Vec<Limit>,
     most_state_beyond_what_was_stated: usize,
@@ -290,6 +291,7 @@ fn walked_within((module, kind, mark): Module, file: Vec<u8>, most: Option<u64>)
     let mut walked = Walked {
         most_uncharged: 0,
         most_charged_to_the_reading: 0,
+        most_charged_to_the_extra: 0,
         parts: Vec::with_capacity(MOST_PARTS),
         limits: Vec::with_capacity(MOST_LIMITS),
         most_state_beyond_what_was_stated: 0,
@@ -319,6 +321,7 @@ fn walked_within((module, kind, mark): Module, file: Vec<u8>, most: Option<u64>)
         };
         walked.most_uncharged = walked.most_uncharged.max(live.saturating_sub(accounted));
         walked.most_charged_to_the_reading = walked.most_charged_to_the_reading.max(reading.held());
+        walked.most_charged_to_the_extra = walked.most_charged_to_the_extra.max(extra.held());
         walked.parts.push(match part.bytes {
             PartBytes::Window { offset, length } => {
                 let start = usize::try_from(offset).unwrap();
@@ -439,76 +442,6 @@ fn a_volume_of_files_compressed_in_each_way(contents: &[u8]) -> Vec<u8> {
         )
     }));
     hfs_plus_volume(&HfsPlusVolume::of(files)).bytes
-}
-
-#[derive(Debug, Clone, Copy)]
-enum OrderOnTheDisc {
-    Ascending,
-    Descending,
-    Scattered,
-}
-
-fn a_disc_of(files: usize, order: OrderOnTheDisc, left_beside: bool) -> Vec<u8> {
-    let root_at = 24;
-    let files_at = 1000;
-    let directory = Fields {
-        flags: DIRECTORY,
-        ..Fields::default()
-    };
-    let mut stored = vec![
-        record(&[0], root_at, 0, directory),
-        record(&[1], root_at, 0, directory),
-    ];
-    for nth in 0..files {
-        let place = match order {
-            OrderOnTheDisc::Ascending => nth,
-            OrderOnTheDisc::Descending => files - 1 - nth,
-            OrderOnTheDisc::Scattered => nth * 7919 % files,
-        };
-        let length = if left_beside && place % 2 == 0 {
-            2018
-        } else {
-            1
-        };
-        let sector = u32::try_from(files_at + place).unwrap();
-        stored.push(record(
-            format!("F{nth}").as_bytes(),
-            sector,
-            length,
-            Fields::default(),
-        ));
-    }
-    let mut records = Vec::new();
-    for one in stored {
-        if records.len() % SECTOR + one.len() > SECTOR {
-            records.resize(records.len().next_multiple_of(SECTOR), 0);
-        }
-        records.extend(one);
-    }
-    records.resize(records.len().next_multiple_of(SECTOR), 0);
-    let length = u32::try_from(records.len()).unwrap();
-    let root = record(&[0], root_at, length, directory);
-    records[..34].copy_from_slice(&root);
-    records[34..68].copy_from_slice(&record(&[1], root_at, length, directory));
-    let mut disc = vec![0u8; (files_at + files + 2) * SECTOR];
-    let volume = descriptor(1, b"", &root);
-    disc[16 * SECTOR..16 * SECTOR + volume.len()].copy_from_slice(&volume);
-    let end = descriptor(0xff, b"", b"");
-    disc[17 * SECTOR..17 * SECTOR + end.len()].copy_from_slice(&end);
-    let root_starts_at = usize::try_from(root_at).unwrap() * SECTOR;
-    assert!(root_starts_at + records.len() <= files_at * SECTOR);
-    disc[root_starts_at..root_starts_at + records.len()].copy_from_slice(&records);
-    for place in 0..files {
-        let at = (files_at + place) * SECTOR;
-        disc[at] = 1;
-        if left_beside && place % 2 == 1 {
-            for (nth, byte) in (1..).zip(&mut disc[at - 30..at + 61]) {
-                *byte = nth;
-            }
-            disc[at] = 0;
-        }
-    }
-    disc
 }
 
 fn a_disc_of_udf_files(files: usize, letters_of_a_name: usize) -> Vec<u8> {
@@ -756,7 +689,7 @@ fn a_reading_there_is_no_room_for_names_the_limit_and_leaves_what_it_found_scann
 }
 
 #[test]
-fn ordinary_containers_nested_as_deep_as_a_scan_goes_fit_the_default_reading() {
+fn ordinary_containers_nested_as_deep_as_a_scan_goes_fit_the_default_reading_and_extra_content() {
     let _alone = measured_alone();
     let held = |language: Language| language.holding(&text(1, 60_000));
     let mut ordinary: Vec<_> = LANGUAGES
@@ -781,5 +714,11 @@ fn ordinary_containers_nested_as_deep_as_a_scan_goes_fit_the_default_reading() {
         let walked = walked_within(module, file, Some(DEFAULT_READING / LEVELS_NESTED));
 
         assert!(!walked.limits.contains(&NO_ROOM), "{name}");
+        assert!(!walked.limits.contains(&Limit::ExtraSize), "{name}");
+        assert!(
+            walked.most_charged_to_the_extra <= DEFAULT_EXTRA_CONTENT / LEVELS_NESTED,
+            "{name}: {} bytes",
+            walked.most_charged_to_the_extra,
+        );
     }
 }

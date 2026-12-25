@@ -6,8 +6,25 @@
     clippy::panic
 )]
 
+#[path = "../../../acceptance/src/bzip2_files.rs"]
+#[allow(dead_code)]
+mod bzip2_files;
+#[path = "modules/containers_in_little_room.rs"]
+mod containers_in_little_room;
+#[path = "../../../acceptance/src/hfs_plus_volume.rs"]
+#[allow(dead_code)]
+mod hfs_plus_volume;
+#[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
+#[allow(dead_code)]
+mod iso_9660_image;
+#[path = "../../../acceptance/src/lzfse_stream.rs"]
+#[allow(dead_code)]
+mod lzfse_stream;
 #[path = "../../../acceptance/src/cabinet/mszip_frames.rs"]
 mod mszip_frames;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
 #[path = "../../../acceptance/src/quantum_compression.rs"]
 #[allow(dead_code)]
 mod quantum_compression;
@@ -16,6 +33,21 @@ mod rar5_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "../../../acceptance/tests/builders/udf_image.rs"]
+#[allow(dead_code)]
+mod udf_image;
+#[path = "../../../acceptance/src/xar_archive.rs"]
+#[allow(dead_code)]
+mod xar_archive;
+#[path = "../../../acceptance/src/xml_document.rs"]
+#[allow(dead_code)]
+mod xml_document;
+#[path = "../../../acceptance/src/xz_files.rs"]
+#[allow(dead_code)]
+mod xz_files;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -9115,6 +9147,7 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
     archives_nested_as_deep_as_the_defaults_scan_find_room(&image, REQUIREMENT);
     a_cabinets_catalogue_is_scanned_as_far_as_it_fits(&image, REQUIREMENT);
     an_archive_whose_decoder_finds_no_room_is_scanned_without_it(&image, REQUIREMENT);
+    containers_in_little_room::what_volumes_documents_and_archives_keep_is_held(REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),

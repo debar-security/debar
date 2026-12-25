@@ -496,7 +496,7 @@ impl<'o> Walk<'o> {
             | Reader::Ended
             | Reader::EndedForWantOfRoom => false,
         };
-        if self.attributes.listed.len() > 0 {
+        if !self.attributes.listed.is_empty() {
             self.released
                 .push_back(Released::TheAttributesOf(TagWithContent {
                     declared,
