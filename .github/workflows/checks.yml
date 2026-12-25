@@ -36,6 +36,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I .github/scripts/earlier_proof.py
 
+  unchanged-inputs:
+    name: ${{ github.event.pull_request.draft && 'what main proved and this change leaves alone, not run on a draft' || 'what main proved and this change leaves alone' }}
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # reads main's runs of Checks
+      pull-requests: read # reads which branch each commit of main merged
+    outputs:
+      miri: ${{ steps.look.outputs.miri }}
+      fuzz: ${{ steps.look.outputs.fuzz }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Look, by main's own rule, for its last run of each check whose inputs are the same
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OF_MAIN: ${{ runner.temp }}/of-main
+        run: |
+          mkdir "$OF_MAIN"
+          git archive HEAD^1 .github/scripts | tar -x -C "$OF_MAIN"
+          if [ -e "$OF_MAIN/.github/scripts/unchanged_inputs.py" ]; then
+            python3 -I "$OF_MAIN/.github/scripts/unchanged_inputs.py" look
+          fi
+
   checks-amd64:
     name: checks, share ${{ matrix.part }} (ubuntu-24.04)
     needs: earlier-proof
@@ -171,8 +200,8 @@ jobs:
 
   miri-tests:
     name: ${{ github.event.pull_request.draft && 'every test under Miri, not run on a draft' || 'every test under Miri' }}
-    needs: earlier-proof
-    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run }}
+    needs: [earlier-proof, unchanged-inputs]
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run && !needs.unchanged-inputs.outputs.miri }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -180,25 +209,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Leave only the files whose change starts this job
+        run: python3 -I .github/scripts/unchanged_inputs.py leave-only-the-inputs-of miri
       - run: ./in-toolchain cargo xtask miri
 
   miri:
     name: ${{ github.event.pull_request.draft && 'cargo xtask miri, not run on a draft' || 'cargo xtask miri' }}
-    needs: [earlier-proof, miri-tests]
+    needs: [earlier-proof, unchanged-inputs, miri-tests]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: Every test under Miri passed, or an earlier run checked these files
+      - name: Every test under Miri passed, or an earlier run checked all it reads
         env:
           RESULT: ${{ needs.miri-tests.result }}
-          EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}
+          EXPECTED: ${{ (needs.earlier-proof.outputs.run || needs.unchanged-inputs.outputs.miri) && 'skipped' || 'success' }}
         run: test "$RESULT" = "$EXPECTED"
 
   fuzz-targets:
     name: ${{ github.event.pull_request.draft && 'every fuzz target, not run on a draft' || 'every fuzz target' }}
-    needs: earlier-proof
-    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run }}
+    needs: [earlier-proof, unchanged-inputs]
+    if: ${{ !cancelled() && !github.event.pull_request.draft && !needs.earlier-proof.outputs.run && !needs.unchanged-inputs.outputs.fuzz }}
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -206,17 +237,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Leave only the files whose change starts this job
+        run: python3 -I .github/scripts/unchanged_inputs.py leave-only-the-inputs-of fuzz
       - run: ./in-toolchain cargo xtask fuzz 60
 
   fuzz:
     name: ${{ github.event.pull_request.draft && 'cargo xtask fuzz, not run on a draft' || 'cargo xtask fuzz' }}
-    needs: [earlier-proof, fuzz-targets]
+    needs: [earlier-proof, unchanged-inputs, fuzz-targets]
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: Every fuzz target passed, or an earlier run checked these files
+      - name: Every fuzz target passed, or an earlier run checked all it reads
         env:
           RESULT: ${{ needs.fuzz-targets.result }}
-          EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}
+          EXPECTED: ${{ (needs.earlier-proof.outputs.run || needs.unchanged-inputs.outputs.fuzz) && 'skipped' || 'success' }}
         run: test "$RESULT" = "$EXPECTED"

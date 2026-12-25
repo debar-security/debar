@@ -9,7 +9,9 @@ use std::process::{Command, Output};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
-const ONLY_ON_MAIN: &str = "\n    if: github.event_name == 'push'\n";
+const READS_EARLIER_RUNS: &str = "\n      actions: read";
+const LEAVES_ONLY_THE_INPUTS: &str =
+    "python3 -I .github/scripts/unchanged_inputs.py leave-only-the-inputs-of ";
 const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
     "failed=0",
     "if [ \"$PART\" = 1/2 ]; then",
@@ -79,10 +81,11 @@ fn commands_ci_runs() -> BTreeSet<String> {
     let mut commands = BTreeSet::new();
     for job in jobs
         .split("\n\n")
-        .filter(|job| job.contains("actions/checkout@") && !job.contains(ONLY_ON_MAIN))
+        .filter(|job| job.contains("actions/checkout@") && !job.contains(READS_EARLIER_RUNS))
     {
         let mut block_indent = None;
-        for line in job.lines() {
+        let (_, steps) = job.split_once("\n    steps:\n").unwrap();
+        for line in steps.lines() {
             let indent = line
                 .chars()
                 .take_while(|character| *character == ' ')
@@ -100,7 +103,9 @@ fn commands_ci_runs() -> BTreeSet<String> {
                     continue;
                 }
             };
-            if SHELL_AROUND_THE_COMMANDS.contains(&command) {
+            if SHELL_AROUND_THE_COMMANDS.contains(&command)
+                || command.starts_with(LEAVES_ONLY_THE_INPUTS)
+            {
                 continue;
             }
             let command = command.trim_end_matches(" || failed=1");

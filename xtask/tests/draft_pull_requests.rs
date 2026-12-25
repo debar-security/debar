@@ -16,7 +16,11 @@ const NAMES_A_MERGE_NEEDS: [&str; 5] = [
 
 const EARLIER_PROOF: &str = "earlier-proof";
 const NOTHING_PROVED_EARLIER: &str = "!needs.earlier-proof.outputs.run";
-const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
+const UNCHANGED_INPUTS: &str = "unchanged-inputs";
+const LEFT_OUT_WHEN_ITS_INPUTS_ARE_UNCHANGED: [(&str, &str, &str); 2] = [
+    ("miri-tests", "miri", "miri"),
+    ("fuzz-targets", "fuzz", "fuzz"),
+];
 
 const WHEN_CHECKS_RUN: &str = r#"on:
   push:
@@ -53,6 +57,35 @@ const THE_JOB_THAT_LOOKS_FOR_AN_EARLIER_PROOF: &str = r"  earlier-proof:
         env:
           GH_TOKEN: ${{ github.token }}
         run: python3 -I .github/scripts/earlier_proof.py";
+
+const THE_JOB_THAT_COMPARES_WHAT_CHECKS_READ: &str = r#"  unchanged-inputs:
+    name: ${{ github.event.pull_request.draft && 'what main proved and this change leaves alone, not run on a draft' || 'what main proved and this change leaves alone' }}
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # reads main's runs of Checks
+      pull-requests: read # reads which branch each commit of main merged
+    outputs:
+      miri: ${{ steps.look.outputs.miri }}
+      fuzz: ${{ steps.look.outputs.fuzz }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Look, by main's own rule, for its last run of each check whose inputs are the same
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OF_MAIN: ${{ runner.temp }}/of-main
+        run: |
+          mkdir "$OF_MAIN"
+          git archive HEAD^1 .github/scripts | tar -x -C "$OF_MAIN"
+          if [ -e "$OF_MAIN/.github/scripts/unchanged_inputs.py" ]; then
+            python3 -I "$OF_MAIN/.github/scripts/unchanged_inputs.py" look
+          fi"#;
 
 const COMPARES_WHAT_THE_JOB_BEFORE_IT_MADE: [(&str, &str); 1] =
     [("release-archives.yml", "build-again")];
@@ -154,6 +187,26 @@ fn starts_only_on_another_event(condition: &str) -> bool {
         })
 }
 
+fn only_looks_for_an_earlier_run(job: &str) -> bool {
+    job == EARLIER_PROOF || job == UNCHANGED_INPUTS
+}
+
+fn unchanged_inputs_of(job: &str) -> Option<String> {
+    LEFT_OUT_WHEN_ITS_INPUTS_ARE_UNCHANGED
+        .iter()
+        .find(|(worker, judge, _)| job == *worker || job == *judge)
+        .map(|(_, _, check)| format!("needs.{UNCHANGED_INPUTS}.outputs.{check}"))
+}
+
+fn what_a_judge_expects(judge: &str) -> String {
+    let proved = "needs.earlier-proof.outputs.run";
+    let proved = unchanged_inputs_of(judge).map_or_else(
+        || proved.to_owned(),
+        |unchanged| format!("({proved} || {unchanged})"),
+    );
+    format!("EXPECTED: ${{{{ {proved} && 'skipped' || 'success' }}}}\n")
+}
+
 fn name_left_out_of_drafts(name: &str) -> String {
     format!(
         "${{{{ github.event.pull_request.draft && '{name}, not run on a draft' || '{name}' }}}}"
@@ -219,7 +272,11 @@ fn a_job_a_draft_leaves_out_never_reports_under_its_own_name() {
 fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
     let judges: Vec<Job> = jobs_a_pull_request_reaches()
         .into_iter()
-        .filter(|job| job.waits_for.iter().any(|needed| needed != EARLIER_PROOF))
+        .filter(|job| {
+            job.waits_for
+                .iter()
+                .any(|needed| !only_looks_for_an_earlier_run(needed))
+        })
         .filter(|job| {
             !COMPARES_WHAT_THE_JOB_BEFORE_IT_MADE
                 .contains(&(job.workflow.as_str(), job.key.as_str()))
@@ -239,8 +296,15 @@ fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
             .find_map(|line| line.trim().strip_prefix("run: "))
             .unwrap();
         let mut expected = Vec::new();
-        assert!(job.text.contains(EXPECTED), "{place}");
-        for judged in job.waits_for.iter().filter(|job| *job != EARLIER_PROOF) {
+        assert!(
+            job.text.contains(&what_a_judge_expects(&job.key)),
+            "{place}"
+        );
+        for judged in job
+            .waits_for
+            .iter()
+            .filter(|job| !only_looks_for_an_earlier_run(job))
+        {
             let result = format!(": ${{{{ needs.{judged}.result }}}}");
             let variable = job
                 .text
@@ -322,19 +386,25 @@ fn only_a_push_to_main_believes_an_earlier_run_and_the_night_repeats_everything(
     let workflow = fs::read_to_string(workflows_directory().join("checks.yml")).unwrap();
     let (before_the_jobs, jobs) = workflow.split_once("\njobs:\n").unwrap();
     let (looks, others) = jobs.split_once("\n\n").unwrap();
+    let (compares, others) = others.split_once("\n\n").unwrap();
 
     assert_eq!(looks, THE_JOB_THAT_LOOKS_FOR_AN_EARLIER_PROOF);
     assert_eq!(
         before_the_jobs,
         format!("name: Checks\n\n{WHEN_CHECKS_RUN}")
     );
+    assert_eq!(compares, THE_JOB_THAT_COMPARES_WHAT_CHECKS_READ);
     for job in others.split("\n\n").filter(|job| job.starts_with("  ")) {
         let condition = job
             .lines()
             .find_map(|line| line.strip_prefix("    if: "))
             .unwrap();
-        let worker =
-            format!("${{{{ !cancelled() && {NOT_A_DRAFT} && {NOTHING_PROVED_EARLIER} }}}}");
+        let (key, _) = job.trim_start().split_once(':').unwrap();
+        let unless_unchanged = unchanged_inputs_of(key)
+            .map_or_else(String::new, |unchanged| format!(" && !{unchanged}"));
+        let worker = format!(
+            "${{{{ !cancelled() && {NOT_A_DRAFT} && {NOTHING_PROVED_EARLIER}{unless_unchanged} }}}}"
+        );
         let judge = format!("${{{{ always() && {NOT_A_DRAFT} }}}}");
         assert!(condition == worker || condition == judge, "{job}");
         assert!(
@@ -342,5 +412,28 @@ fn only_a_push_to_main_believes_an_earlier_run_and_the_night_repeats_everything(
                 || job.contains("\n    needs: [earlier-proof, "),
             "{job}"
         );
+    }
+}
+
+#[test]
+fn a_check_left_out_for_unchanged_inputs_runs_on_nothing_but_those_inputs() {
+    let workflow = fs::read_to_string(workflows_directory().join("checks.yml")).unwrap();
+
+    for (worker, _, check) in LEFT_OUT_WHEN_ITS_INPUTS_ARE_UNCHANGED {
+        let (_, job) = workflow.split_once(&format!("\n  {worker}:\n")).unwrap();
+        let (job, _) = job.split_once("\n\n").unwrap();
+        let (_, after_checkout) = job.split_once("persist-credentials: false\n").unwrap();
+        let (removes, runs) = after_checkout.split_once("      - run: ").unwrap();
+        assert!(
+            removes.ends_with(&format!(
+                "\n        run: python3 -I .github/scripts/unchanged_inputs.py leave-only-the-inputs-of {check}\n"
+            )) && !removes.contains("if: "),
+            "{worker}"
+        );
+        assert!(
+            runs.starts_with(&format!("./in-toolchain cargo xtask {check}")),
+            "{worker}"
+        );
+        assert_eq!(runs.lines().count(), 1, "{worker}");
     }
 }
