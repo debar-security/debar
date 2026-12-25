@@ -1,6 +1,7 @@
 use std::rc::Rc;
 
 use debar_image::FoundBy;
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom};
@@ -13,10 +14,8 @@ use crate::cabinet::folder_bytes::{
 use crate::cabinet::folders_accounted_for::{
     ProgressOfEachFolder, each_folder_accounted_for, folders_as_the_cabinet_states_them,
 };
-use crate::cabinet::lzx::LZX_STARTING_WORK;
 use crate::cabinet::lzx_folder::{FileKept, LzxFolder};
 use crate::cabinet::mszip::MszipFrames;
-use crate::cabinet::quantum::QUANTUM_STARTING_WORK;
 use crate::cabinet::quantum_folder::QuantumFolder;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::limits::Limit;
@@ -164,6 +163,7 @@ impl<'o> Walking<'o> {
             return self.after_the_last_file(cabinet, context);
         };
         self.next = position.saturating_add(1);
+        cabinet.charge_decoding(DecodingWork::CabinetFile)?;
         self.tested = Some(file);
         Ok(Step::Output(ModuleOutput::Entry(ContainerEntry {
             name: Some(file.name(cabinet)?),
@@ -268,7 +268,9 @@ impl<'o> Walking<'o> {
             if length == 0 {
                 return Ok(Extraction::Empty);
             }
-            cabinet.charge_decoded(starting_work(folder.compression))?;
+            if let Some(opening) = opening_work(folder.compression) {
+                cabinet.charge_decoding(opening)?;
+            }
             let Some(decoder) = decoder_for(cabinet, folder.compression, layout, blocks, context)
             else {
                 return Ok(Extraction::NoFile);
@@ -373,11 +375,12 @@ fn decoded_part<'o>(kept: Rc<dyn ObjectBytes>) -> PartBytes<'o> {
     }
 }
 
-const fn starting_work(compression: Compression) -> usize {
+const fn opening_work(compression: Compression) -> Option<DecodingWork> {
     match compression {
-        Compression::Lzx(_) => LZX_STARTING_WORK,
-        Compression::Quantum(_) => QUANTUM_STARTING_WORK,
-        Compression::Stored | Compression::Mszip | Compression::Unreadable => 0,
+        Compression::Lzx(_) => Some(DecodingWork::LzxFolderOpened),
+        Compression::Quantum(_) => Some(DecodingWork::QuantumFolderOpened),
+        Compression::Mszip => Some(DecodingWork::MszipFolderOpened),
+        Compression::Stored | Compression::Unreadable => None,
     }
 }
 

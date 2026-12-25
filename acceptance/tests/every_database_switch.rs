@@ -67,11 +67,13 @@ use acceptance::{
 };
 
 const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 30] = [
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 34] = [
+    "archive-arj",
     "archive-autoit",
     "archive-bzip2",
     "archive-cab",
     "archive-cpio",
+    "archive-dmg",
     "archive-gzip",
     "archive-lha",
     "archive-ole2",
@@ -83,6 +85,7 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 30] = [
     "archive-zip",
     "document-html",
     "document-html-skip-raw",
+    "document-hwp",
     "document-javascript-normalisation",
     "document-pdf",
     "document-script",
@@ -90,6 +93,7 @@ const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 30] = [
     "executable-icons",
     "executable-section-hashes",
     "mail-mbox",
+    "mail-tnef",
     "other-lzw",
     "other-pdf-name-objects",
     "phishing-engine",

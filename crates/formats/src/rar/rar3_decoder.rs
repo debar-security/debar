@@ -2,8 +2,7 @@ use crate::decoder_history::{DecoderHistory, DecoderMemory};
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::rar::rar_bits::{PEEKED_BITS, PackedBits};
-use crate::rar::rar_codes::RarCode;
+use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar3_filter_records::{FilterPrograms, RecordRead};
 use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld};
@@ -12,7 +11,7 @@ use crate::rar::rar3_tables::{ALL_LENGTHS, TableHeader, Tables, table_header};
 use crate::rar::rar4_stream::Rar4Stream;
 use crate::rar::rar15_decoder::Rar15State;
 use crate::rar::rar20_decoder::{Rar20State, Rar20Step};
-use debar_matching::SetupWork;
+use debar_matching::{DecodingWork, SetupWork};
 
 const LITERALS: u16 = 256;
 const END_OF_BLOCK_SYMBOL: u16 = 256;
@@ -243,7 +242,6 @@ impl Rar3Decoder {
                 break EntryEnd::DataEnded;
             }
             self.released_when_due(output)?;
-            packed.charge_decoded(1)?;
             if self.rar20.step(&mut self.lz, bits, packed, &mut decoded)? == Rar20Step::TablesFailed
             {
                 break EntryEnd::Damaged;
@@ -368,7 +366,7 @@ impl Rar3Decoder {
         };
         if symbol != self.escape {
             packed.charge_decoded(1)?;
-            self.put(symbol);
+            self.lz.put(symbol, bits);
             return Ok(Step::Going);
         }
         let Some(code) = ppmd.model.symbol(&mut self.coder, bits, packed)? else {
@@ -392,7 +390,7 @@ impl Rar3Decoder {
                 self.copied(
                     u32::from(length).wrapping_add(PPMD_SHORTEST_MATCH),
                     distance.wrapping_add(PPMD_NEAREST_MATCH),
-                    packed,
+                    bits,
                 )?;
                 Ok(Step::Going)
             }
@@ -400,12 +398,12 @@ impl Rar3Decoder {
                 let Some(length) = ppmd.model.symbol(&mut self.coder, bits, packed)? else {
                     return self.ppmd_failed(packed, ppmd);
                 };
-                self.copied(u32::from(length).wrapping_add(PPMD_SHORTEST_RUN), 1, packed)?;
+                self.copied(u32::from(length).wrapping_add(PPMD_SHORTEST_RUN), 1, bits)?;
                 Ok(Step::Going)
             }
             _ => {
                 packed.charge_decoded(1)?;
-                self.put(self.escape);
+                self.lz.put(self.escape, bits);
                 Ok(Step::Going)
             }
         }
@@ -449,10 +447,9 @@ impl Rar3Decoder {
         packed: &Object<'_>,
         ppmd: &mut Ppmd<'_>,
     ) -> Result<Step, ModuleError> {
-        let symbol = decoded(bits, &self.tables.main)?;
+        let symbol = self.tables.main.read_from(bits)?;
         if symbol < LITERALS {
-            packed.charge_decoded(1)?;
-            self.put(u8::try_from(symbol).unwrap_or(0));
+            self.lz.put(u8::try_from(symbol).unwrap_or(0), bits);
             return Ok(Step::Going);
         }
         let (length, distance) = match symbol {
@@ -473,7 +470,7 @@ impl Rar3Decoder {
                 if let Some(moved) = self.lz.old_distances.get_mut(..=index) {
                     moved.rotate_right(1);
                 }
-                let slot = decoded(bits, &self.tables.length)?;
+                let slot = self.tables.length.read_from(bits)?;
                 let length = SHORTEST_REPEAT.wrapping_add(slot_value(bits, slot)?);
                 self.lz.last_length = length;
                 (length, distance)
@@ -501,7 +498,7 @@ impl Rar3Decoder {
                 (length, distance)
             }
         };
-        self.copied(length, distance, packed)?;
+        self.copied(length, distance, bits)?;
         Ok(Step::Going)
     }
 
@@ -509,9 +506,9 @@ impl Rar3Decoder {
         &mut self,
         length: u32,
         distance: u32,
-        packed: &Object<'_>,
+        bits: &mut PackedBits<'_>,
     ) -> Result<(), ModuleError> {
-        self.lz.copied(length, distance, packed)
+        self.lz.copied(length, distance, bits)
     }
 
     fn newest_distance(&mut self, distance: u32) {
@@ -522,7 +519,7 @@ impl Rar3Decoder {
     }
 
     fn distance(&mut self, bits: &mut PackedBits<'_>) -> Result<u32, ModuleError> {
-        let slot = usize::from(decoded(bits, &self.tables.distance)?);
+        let slot = usize::from(self.tables.distance.read_from(bits)?);
         let (base, extra_bits) = self.distance_slots.get(slot).copied().unwrap_or((0, 0));
         let extra = if slot <= LAST_PLAIN_DISTANCE_SLOT {
             bits.bits(extra_bits)?
@@ -541,7 +538,7 @@ impl Rar3Decoder {
             self.low_distance_repeats = self.low_distance_repeats.saturating_sub(1);
             return Ok(self.previous_low_distance);
         }
-        let low = decoded(bits, &self.tables.low_distance)?;
+        let low = self.tables.low_distance.read_from(bits)?;
         if low == LOW_DISTANCE_REPEATED {
             self.low_distance_repeats = LOW_DISTANCE_REPEATS;
             return Ok(self.previous_low_distance);
@@ -593,10 +590,6 @@ impl Rar3Decoder {
             RecordRead::EndsTheEntry => Step::Ended(EntryEnd::Damaged),
         }
     }
-
-    fn put(&mut self, byte: u8) {
-        self.lz.put(byte);
-    }
 }
 
 fn record_bytes(
@@ -626,7 +619,9 @@ fn record_bytes(
         return Ok(RecordBytes::Empty);
     }
     let length = usize::try_from(length).unwrap_or(0);
-    packed.charge_decoded(length)?;
+    packed.charge_decoding(DecodingWork::RarFilterRead {
+        bytes: u64::try_from(length).unwrap_or(u64::MAX),
+    })?;
     let mut record = Vec::with_capacity(length);
     for _ in 0..length {
         let Some(byte) = next()? else {
@@ -635,12 +630,6 @@ fn record_bytes(
         record.push(byte);
     }
     Ok(RecordBytes::Read(record))
-}
-
-fn decoded(bits: &mut PackedBits<'_>, code: &RarCode) -> Result<u16, ModuleError> {
-    let decoded = code.decoded(bits.peek(PEEKED_BITS)?);
-    bits.skip(decoded.bits);
-    Ok(decoded.symbol)
 }
 
 fn slot_value(bits: &mut PackedBits<'_>, slot: u16) -> Result<u32, ModuleError> {

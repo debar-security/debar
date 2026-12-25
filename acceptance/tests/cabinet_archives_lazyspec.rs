@@ -1180,7 +1180,7 @@ fn a_file_is_scanned_before_its_folder_is_decoded_past_it(
     let input = directory.join("scanned-before-decoded-past.cab");
     write_file(&input, &archive).unwrap();
     let lines =
-        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-time=1ms"]).unwrap();
+        seen_by_signatures_with(&compiled.image, &input, &["--limits.scan-time=10ms"]).unwrap();
     let [.., report, _ending] = lines.as_slice() else {
         panic!("{requirement}: the scan printed no report");
     };

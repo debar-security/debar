@@ -281,6 +281,9 @@ pub enum PartRole {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
     },
+    ReadingOfOtherParts {
+        kind: Option<ObjectKind>,
+    },
     NormalisedChild,
     View {
         matched_as: ObjectKind,

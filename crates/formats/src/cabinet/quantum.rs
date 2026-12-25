@@ -1,4 +1,4 @@
-use debar_matching::SetupWork;
+use debar_matching::{Codec, SetupWork};
 use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
@@ -8,6 +8,7 @@ use crate::cabinet::quantum_input::{QuantumInput, ReadBits};
 use crate::cabinet::quantum_model::{QuantumModel, Shrinking};
 use crate::cabinet::quantum_window::QuantumWindow;
 use crate::decoder_history::DecoderHistory;
+use crate::decoding_tally::DecodingTally;
 use crate::object::Object;
 
 const LITERAL_MODELS: usize = 4;
@@ -83,6 +84,7 @@ pub struct QuantumDecoder<'o> {
     models: Models,
     window: QuantumWindow,
     history: DecoderHistory,
+    tally: DecodingTally,
     decoded: u64,
     step_from: u64,
     handed_on: u64,
@@ -99,6 +101,7 @@ impl<'o> QuantumDecoder<'o> {
         whole_window: DecoderHistory,
     ) -> Self {
         Self {
+            tally: DecodingTally::new(cabinet.work(), Codec::Quantum),
             input: QuantumInput::new(cabinet, blocks),
             interval: None,
             models: Models::for_a_window(window),
@@ -209,8 +212,7 @@ impl<'o> QuantumDecoder<'o> {
     }
 
     fn symbol(&mut self, chosen: impl FnOnce(&mut Models) -> &mut QuantumModel) -> Step<u8> {
-        let work = self.input.cabinet().work();
-        work.charge_setup_within_the_budget(SetupWork::QuantumSymbol)?;
+        self.tally.symbol_read(0)?;
         let mut interval = match self.interval.take() {
             Some(interval) => interval,
             None => self.started_frame()?,
@@ -309,15 +311,14 @@ impl<'o> QuantumDecoder<'o> {
     }
 
     fn put(&mut self, byte: u8, take: Taking<'_>) -> Step<Wanted> {
-        if let Some(slot) = self.history.byte_mut(self.window.place_of(self.decoded)) {
-            *slot = byte;
-        }
+        let _ = self
+            .history
+            .made_at(self.window.place_of(self.decoded), byte, &mut self.tally);
         self.left_in_the_frame = self.left_in_the_frame.saturating_sub(1);
         Ok(self.advanced_by(1, take)?)
     }
 
     fn copy_match(&mut self, offset: usize, length: usize, take: Taking<'_>) -> Step<Wanted> {
-        self.input.cabinet().charge_decoded(length)?;
         if u64::try_from(offset).unwrap_or(u64::MAX) > self.decoded {
             self.is_unsure_from(self.decoded);
         }
@@ -347,18 +348,14 @@ impl<'o> QuantumDecoder<'o> {
         let mut left = length;
         while left > 0 {
             let to = self.window.place_of(self.decoded);
-            let from = if offset <= to {
-                to.saturating_sub(offset)
-            } else {
-                to.saturating_add(window).saturating_sub(offset)
-            };
-            let run = left
-                .min(window.saturating_sub(to))
-                .min(window.saturating_sub(from));
-            if run == 0 {
+            let run = left.min(window.saturating_sub(to));
+            if run == 0
+                || !self
+                    .history
+                    .copy_from_behind(window, to, offset, run, &mut self.tally)?
+            {
                 break;
             }
-            copy_within_the_window(&mut self.history, from, to, run);
             left = left.saturating_sub(run);
             if self.advanced_by(run, take)? == Wanted::Enough {
                 return Ok(Wanted::Enough);
@@ -449,8 +446,6 @@ impl Models {
     }
 }
 
-pub const QUANTUM_STARTING_WORK: usize = 96 * 1024;
-
 fn slot_values(slot: u8, slots_for_each_width: u8) -> (usize, u32) {
     let Some(beyond_the_first) = slot.checked_sub(SLOTS_BEFORE_THE_WIDTHS) else {
         return (usize::from(slot), 0);
@@ -468,37 +463,6 @@ fn slot_values(slot: u8, slots_for_each_width: u8) -> (usize, u32) {
         .saturating_add(before_the_width)
         .saturating_add(place_in_the_width << extra);
     (base, extra)
-}
-
-fn copy_within_the_window(history: &mut DecoderHistory, from: usize, to: usize, length: usize) {
-    if from < to {
-        let distance = to.saturating_sub(from);
-        let Some(reached) = history.bytes_mut(from..to.saturating_add(length)) else {
-            return;
-        };
-        let mut filled = distance;
-        while filled < reached.len() {
-            let run = filled.min(reached.len().saturating_sub(filled));
-            reached.copy_within(..run, filled);
-            filled = filled.saturating_add(run);
-        }
-        return;
-    }
-    let Some((written, never_written)) =
-        history.written_and_never_written(from..from.saturating_add(length))
-    else {
-        return;
-    };
-    let copied = written.len();
-    let zeroed = to.saturating_add(copied);
-    if copied > 0
-        && let Some(reached) = history.bytes_mut(to..from.saturating_add(copied))
-    {
-        reached.copy_within(from.saturating_sub(to).., 0);
-    }
-    if let Some(zeros) = history.bytes_mut(zeroed..zeroed.saturating_add(never_written)) {
-        zeros.fill(0);
-    }
 }
 
 fn ones_from_bit(register: u32, below: u32) -> u32 {
