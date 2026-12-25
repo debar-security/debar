@@ -34,13 +34,19 @@ pub enum Decoded {
     Whole { length: u64 },
 }
 
+pub struct DecodedMember {
+    pub decoded: Decoded,
+    pub extent: Extent,
+    pub read: u64,
+}
+
 pub fn decode(
     method: Method,
     compressed: &Object<'_>,
     largest_file: Option<u64>,
     production: &mut dyn Production,
     most_written: u64,
-) -> Result<(Decoded, Extent), ModuleError> {
+) -> Result<DecodedMember, ModuleError> {
     let whole_buffers_allowed = largest_file.map(|largest| {
         largest
             .checked_div(OUTPUT_BUFFER_BYTES)
@@ -88,7 +94,11 @@ pub fn decode(
     } else {
         Decoded::Whole { length }
     };
-    Ok((decoded, extent))
+    Ok(DecodedMember {
+        decoded,
+        extent,
+        read: stream.decoder.bytes_taken(),
+    })
 }
 
 struct Stream<'o> {
@@ -106,6 +116,17 @@ enum Decoder<'o> {
     Deflate64(Box<Deflate64<'o>>),
     Bzip2(Box<Bzip2<'o>>),
     Implode(Box<Imploded<'o>>),
+}
+
+impl Decoder<'_> {
+    fn bytes_taken(&self) -> u64 {
+        match self {
+            Self::Deflate(decoder) => decoder.input.taken(),
+            Self::Deflate64(decoder) => decoder.bytes_taken(),
+            Self::Bzip2(decoder) => decoder.bytes_taken(),
+            Self::Implode(decoder) => decoder.bytes_taken(),
+        }
+    }
 }
 
 impl<'o> Stream<'o> {
@@ -280,8 +301,9 @@ mod tests {
         let compressed = Object::held(encoder.finish().unwrap(), WorkMeter::unlimited());
         let mut production = ProducedInMemory::default();
 
-        let (decoded, extent) =
-            decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
+        let DecodedMember {
+            decoded, extent, ..
+        } = decode(Method::Deflate, &compressed, None, &mut production, ROOM).unwrap();
 
         assert!(
             matches!(decoded, Decoded::Whole { length } if length == u64::try_from(DECODED_BYTES).unwrap())

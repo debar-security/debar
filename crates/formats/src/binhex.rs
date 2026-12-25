@@ -13,12 +13,20 @@ use crate::accounts::{
 use crate::binhex::stream_as_the_reference_reads::StreamAsTheReferenceReads;
 use crate::binhex::streams_as_the_format_defines::StreamsAsTheFormatDefines;
 use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 
 pub struct BinHexFiles;
 
 pub static BINHEX_FILES: BinHexFiles = BinHexFiles;
+
+pub const FORMAT: Format = Format {
+    name: "binhex",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::BinHexDataInAText],
+    opened_by: &[&BINHEX_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::BinHex];
 

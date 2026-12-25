@@ -144,6 +144,40 @@ pub(crate) fn level_of_unit_float(value: f32) -> u8 {
     saturated_byte((clamped * 255.0).round())
 }
 
+pub(crate) const PIXELS_AT_ONCE: usize = 16;
+const RED_SHARE_OF_65536: u32 = 19_595;
+const GREEN_SHARE_OF_65536: u32 = 38_470;
+const BLUE_SHARE_OF_65536: u32 = 7_471;
+const HALF_OF_65536: u32 = 32_768;
+const FRACTION: u32 = 0xffff;
+const NEAR_A_HALF: u32 = 100;
+
+pub(crate) fn greys_of(channels: &[[u8; PIXELS_AT_ONCE]; 3]) -> [u8; PIXELS_AT_ONCE] {
+    let [reds, greens, blues] = channels;
+    let mut sums = [0_u32; PIXELS_AT_ONCE];
+    for (((sum, red), green), blue) in sums.iter_mut().zip(reds).zip(greens).zip(blues) {
+        *sum = u32::from(*red)
+            .wrapping_mul(RED_SHARE_OF_65536)
+            .wrapping_add(u32::from(*green).wrapping_mul(GREEN_SHARE_OF_65536))
+            .wrapping_add(u32::from(*blue).wrapping_mul(BLUE_SHARE_OF_65536))
+            .wrapping_add(HALF_OF_65536);
+    }
+    let undecided = sums.iter().fold(0_u32, |any, sum| {
+        any | u32::from(sum.wrapping_add(NEAR_A_HALF) & FRACTION < NEAR_A_HALF.wrapping_mul(2))
+    });
+    let mut greys = [0_u8; PIXELS_AT_ONCE];
+    if undecided == 0 {
+        for (grey, sum) in greys.iter_mut().zip(sums) {
+            *grey = u8::try_from(sum >> 16).unwrap_or(u8::MAX);
+        }
+    } else {
+        for (((grey, red), green), blue) in greys.iter_mut().zip(reds).zip(greens).zip(blues) {
+            *grey = luma(*red, *green, *blue);
+        }
+    }
+    greys
+}
+
 fn luma(red: u8, green: u8, blue: u8) -> u8 {
     let level =
         RED_SHARE * f32::from(red) + GREEN_SHARE * f32::from(green) + BLUE_SHARE * f32::from(blue);
@@ -315,5 +349,29 @@ mod tests {
             grey_of_one(PixelLayout::Rgb16, &[0, 129, 0, 129, 0, 129]),
             1
         );
+    }
+
+    #[test]
+    fn sixteen_colours_at_once_get_the_grey_each_has_alone() {
+        let mut blues = [0; super::PIXELS_AT_ONCE];
+        for red in 0..=u8::MAX {
+            for green in 0..=u8::MAX {
+                for start in (0..=u8::MAX).step_by(super::PIXELS_AT_ONCE) {
+                    for (slot, blue) in blues.iter_mut().zip(start..=u8::MAX) {
+                        *slot = blue;
+                    }
+                    let channels = [
+                        [red; super::PIXELS_AT_ONCE],
+                        [green; super::PIXELS_AT_ONCE],
+                        blues,
+                    ];
+                    assert_eq!(
+                        super::greys_of(&channels),
+                        blues.map(|blue| super::grey_of_rgb(red, green, blue)),
+                        "{red} {green} {start}"
+                    );
+                }
+            }
+        }
     }
 }

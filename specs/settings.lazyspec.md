@@ -60,7 +60,7 @@ How each setting is named and set, and what `debar settings` shows.
 
 ## debar settings Names What Is Wrong With An Option It Cannot Read
 
-- `--limits.files 7` is refused suggesting `--limits.files=7`.
+- `--limits.objects 7` is refused suggesting `--limits.objects=7`.
 - `--settings-file` given twice, with no file after it, or joined to its file by `=` is refused saying which.
 - An argument that is not an option is refused naming it.
 - Each refusal exits 4 printing no settings.
@@ -80,14 +80,25 @@ How each setting is named and set, and what `debar settings` shows.
 - Temporary space is `spill.space` as the settings make it, whatever the limits are: a size, or `unbounded` when `spill.space` is `unbounded`.
 - At `spill.space` `auto`, that size is what `auto` resolved to: one scan's worst case in whole steps of 16,842,752 bytes where `spill.directory`'s free space holds it for each scan at once, and the share it does hold otherwise, even with a limit `unbounded`.
 - Temporary space is 0 bytes when `memory.produced-bytes` is `unbounded`, and at `auto` when `memory.produced-bytes` holds all of kept content, since nothing then spills.
-- A setting that is one term of one of them, lowered by an amount, lowers it by that amount for each time the figure counts it: `memory.picture` once in peak memory, `limits.solid-blocks-kept` once, `limits.scan-size` twice and `limits.file-size` once for each of ⌊`limits.depth` ÷ 2⌋ + 1 views in kept content.
+- A setting that is one term of one of them, lowered by an amount, lowers it by that amount for each time the figure counts it: `memory.picture-or-script` once in peak memory, `limits.decoded-solid-archive-size` once, `limits.scan-size` twice and `limits.file-size` once for each of ⌊`limits.depth` ÷ 2⌋ + 1 views in kept content.
 - At `auto`, where the free space holds one scan's worst case, a lowering that stays within a whole step leaves temporary space as it was, and a larger one lowers it by whole steps.
 - The three figures are one scan's, whatever `threads.scans` is: each scan running at once has its own spill and `spill.space`, and none is shared between scans.
 
-## spill.mode Is temp-file, And memory-only Is Refused
+## A Setting Debar No Longer Has Is Refused, Saying What To Use Instead
 
-- `spill.mode` is `temp-file` by default: produced content `memory.produced-bytes` cannot hold is sealed into the scan's spill.
-- `memory-only` is refused, naming `spill.mode`, and nothing is listed.
+- Given in the settings file, the environment or on the command line, `spill.mode`, `limits.regular-expression-instructions-per-step`, `limits.vba-module-size`, `update.disk-space`, `update.program-proof-values` and `update.program-proof-steps` are each refused, naming the setting, where it was given and what to do instead: the setting that does its work, or to leave it out.
+- So is the former name of a setting, naming the setting it is now: `limits.files` is `limits.objects`, `limits.scan-time` is `limits.scan-work`, `limits.certificate-trust-time` is `limits.certificate-trust-work`, `limits.module-outputs` is `limits.excess-container-records`, `limits.solid-blocks-kept` is `limits.decoded-solid-archive-size`, `limits.extra-size` is `memory.extra-content`, `limits.extra-files` is `limits.extra-content-objects`, `limits.added-scan-time` is `limits.extra-content-work`, `limits.program-time` is `limits.all-programs-work`, `memory.regenerated-reading` is `memory.container-reading` and `memory.signature-trust` is `memory.certificate-trust`.
+- The refusal exits 4 and nothing is listed.
+- `debar matched-content`, which takes some of the settings, refuses them with the same words.
+
+## A Setting At auto That Follows Another Takes Its Value And Says So
+
+- At `auto`, their default, `limits.regular-expression-object-size` is `limits.file-size`, `limits.extra-content-objects` is `limits.objects`, `limits.extra-content-work` is `limits.scan-work`, and `image.largest-copied` is the larger of 4 GiB and `update.image-size`.
+- Where the setting followed is `unbounded` and the one following it takes no `unbounded`, it takes a default of its own: 10,000 objects, 120 s or 4 GiB.
+- `debar settings` lists the value taken, and after the source names `auto` and the setting followed.
+- A value given for one of them is used as given, whatever the setting it would follow is.
+- The settings digest is the one the same values give when set explicitly.
+- A scan given a lower value of a followed setting for itself takes the lower value for what follows it too, and none given for one scan raises what follows it past the process's own.
 
 ## debar scan And debar settings Warn When spill.space Is Below One Scan's Worst Case
 

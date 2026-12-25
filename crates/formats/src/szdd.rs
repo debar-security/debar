@@ -11,6 +11,7 @@ use crate::accounts::{
 };
 use crate::byte_store::StoreError;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -23,6 +24,13 @@ use crate::szdd::unpacking::{Reading, Unpacked, unpack};
 pub struct SzddFiles;
 
 pub static SZDD_FILES: SzddFiles = SzddFiles;
+
+pub const FORMAT: Format = Format {
+    name: "szdd",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&SZDD_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MicrosoftSzdd];
 const OUTPUT_STEP_OF_THE_REFERENCE: u64 = 2048;

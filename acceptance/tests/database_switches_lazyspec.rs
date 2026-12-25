@@ -507,6 +507,21 @@ fn unopened(
     }
 }
 
+fn zip_archive_whose_member_only_its_directory_tells_of() -> Vec<u8> {
+    let mut archive = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
+    let directory_at = archive
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    for version_and_flags_at in [4, directory_at + 6] {
+        archive.splice(
+            version_and_flags_at..version_and_flags_at + 4,
+            [0xff, 0xff, 0x00, 0x80],
+        );
+    }
+    archive
+}
+
 fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     let zip = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
     let seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
@@ -523,7 +538,12 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     )])
     .unwrap();
     let rar = |format| rar_archive::rar_archive(format, &[rar_archive::Entry::file("a", MARK)]);
-    let mut files = Vec::new();
+    let mut files = vec![unopened(
+        after_other_bytes(&zip_archive_whose_member_only_its_directory_tells_of()),
+        "ARCHIVE:0x3ffffffd",
+        "zip-archive",
+        "archive-zip",
+    )];
     for (archive, line, what, switch) in [
         (zip, "ARCHIVE:0x3ffffffd", "zip-archive", "archive-zip"),
         (
@@ -782,6 +802,66 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );
+}
+
+#[test]
+fn a_member_that_cannot_be_opened_behind_other_bytes_is_named_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    const FLAGS_AT: usize = 6;
+    const SIZES: std::ops::Range<usize> = 18..26;
+    let databases = Databases::recognising_every_type(
+        "switched-off-refused-zip",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+    let record = zip_archive::Member::stored("a", MARK).local_record();
+    let mut masked = record.clone();
+    masked[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&[1, 0x20]);
+    let mut streamed = record.clone();
+    streamed[FLAGS_AT] = 8;
+    streamed[SIZES].fill(0);
+
+    for (shape, member) in [
+        ("a masked header", &masked[..]),
+        ("data cut short", &record[..record.len() - 8]),
+        ("sizes after the data", &streamed[..]),
+    ] {
+        let result = databases.native(&image, &after_other_bytes(member));
+
+        assert_eq!(result["verdict"], "incomplete", "{REQUIREMENT}: {shape}");
+        assert_eq!(
+            result["findings"],
+            json!([finding("zip-archive", "archive-zip")]),
+            "{REQUIREMENT}: {shape}"
+        );
+    }
+}
+
+#[test]
+fn a_zip_mark_with_no_header_after_it_names_nothing_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-zip-mark",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+
+    for mark in [
+        &b"PK\x03\x04 is what a ZIP starts with, and more words follow it here"[..],
+        b"PK\x03\x04",
+    ] {
+        let result = databases.native(&image, &after_other_bytes(mark));
+
+        assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
+    }
 }
 
 #[test]

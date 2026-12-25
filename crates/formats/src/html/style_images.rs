@@ -7,8 +7,8 @@ use memchr::memmem;
 use crate::byte_store::{Production, StoreError, released_unfinished, write_within};
 use crate::context::ModuleContext;
 use crate::html::kept_text::{Clusters, KeptText};
-use crate::html::output::{Output, Ready};
-use crate::html::page_chunks::{PageInChunks, Reread};
+use crate::html::output::Ready;
+use crate::html::page_chunks::{PageInChunks, PageReading, Reread};
 use crate::html::page_normaliser::View;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
 use crate::object::Object;
@@ -115,10 +115,7 @@ impl StyleImages {
     pub fn of_the_page(page: &Object<'_>, context: &ModuleContext) -> Result<Self, ModuleError> {
         let mut chunks = PageInChunks::new(
             page.clone(),
-            Output::new(),
-            Output::new(),
-            Output::new(),
-            context.page_reading(),
+            PageReading::passing_over_scripts(context.content_switches().character_references),
         );
         let mut style = StyleCollector::new(context.produce()?);
         while chunks.normalise_a_chunk(Reread::Yes)? {
@@ -456,6 +453,17 @@ r{x:f(url(data:;base64,R0hJ))}"
             at = image.resume_at;
         }
         work.spent()
+    }
+
+    #[test]
+    fn each_step_of_a_search_is_charged_as_recorded() {
+        let recorded = [
+            ("a{b:url( data:x ; base64 , QUJD )}", 639_487),
+            ("url(e\u{301}", 73_211),
+            ("words without any address ", 6_731),
+        ];
+        let measured = recorded.map(|(unit, _)| (unit, work_searching(&unit.repeat(1_000))));
+        assert_eq!(measured, recorded);
     }
 
     #[test]

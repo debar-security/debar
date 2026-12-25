@@ -8,7 +8,7 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 9] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 12] = [
     (
         0,
         b"(This file must be converted with BinHex 4.0)",
@@ -30,6 +30,9 @@ const MAGICS: [(u32, &[u8], ObjectKind); 9] = [
         ObjectKind::Hangul3,
     ),
     (0, b"\x60\xea", ObjectKind::Arj),
+    (0, b"Rar!", ObjectKind::Rar),
+    (0, b"RE~^", ObjectKind::Rar),
+    (0, b"PK\x03\x04", ObjectKind::Zip),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -56,6 +59,8 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::SevenZip,
         ObjectKind::Tnef,
         ObjectKind::Arj,
+        ObjectKind::Rar,
+        ObjectKind::Zip,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,

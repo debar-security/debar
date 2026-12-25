@@ -15,6 +15,9 @@ mod autoit_script;
 #[path = "../../../acceptance/src/binhex.rs"]
 #[allow(dead_code)]
 mod binhex;
+#[path = "../../../acceptance/src/bzip2_files.rs"]
+#[allow(dead_code)]
+mod bzip2_files;
 #[path = "../../../acceptance/src/hangul3_document.rs"]
 #[allow(dead_code)]
 mod hangul3_document;
@@ -27,6 +30,30 @@ mod lha_archive;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
+#[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
+#[allow(dead_code)]
+mod rar14_archive;
+#[path = "../../../acceptance/tests/builders/rar15_compression.rs"]
+#[allow(dead_code)]
+mod rar15_compression;
+#[path = "../../../acceptance/tests/builders/rar20_compression.rs"]
+#[allow(dead_code)]
+mod rar20_compression;
+#[path = "../../../acceptance/tests/builders/rar3_compression.rs"]
+mod rar3_compression;
+#[path = "../../../acceptance/tests/builders/rar3_ppmd_encoding.rs"]
+mod rar3_ppmd_encoding;
+#[path = "../../../acceptance/tests/builders/rar5_compression.rs"]
+mod rar5_compression;
+#[path = "../../../acceptance/tests/builders/rar_archive.rs"]
+#[allow(dead_code)]
+mod rar_archive;
+#[path = "../../../acceptance/tests/builders/rar_of_each_version.rs"]
+#[allow(dead_code)]
+mod rar_of_each_version;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
@@ -39,15 +66,20 @@ mod szdd_file;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
 use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
 use binhex::BinHexFile;
+use bzip2_files::bzip2_file;
 use debar_formats::{
     ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, BINHEX_FILES, FormatModule,
     HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
+    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
+    ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -60,6 +92,8 @@ use lha_archive::{Entry as LhaEntry, lha_archive};
 use ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
+use rar_of_each_version::PackedBy;
+use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
 use seven_zip_archive::{Archive, Branches, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive};
 use szdd_file::{NO_LETTER, Token, compressed, data_of, szdd_file, tokens_with_copies};
@@ -67,6 +101,7 @@ use tnef_file::{
     BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
     property_list, rich_text_property, title, tnef_file, version,
 };
+use zip_archive::{Member as ZipMember, zip_archive};
 
 const END_OF_CHAIN: u32 = 0xffff_fffe;
 
@@ -424,4 +459,61 @@ fn a_part_of_a_hangul_3_document_a_module_forgets_is_named_whichever_it_is() {
     );
 
     assert_eq!(silent, [0usize; 0]);
+}
+
+#[test]
+fn a_file_or_comment_of_a_rar_archive_a_module_forgets_is_named_whichever_it_is() {
+    let comment = text(9, 400);
+    let files = [70, 6_000, 512, 9_001];
+    let files: Vec<Vec<u8>> = (0u32..)
+        .zip(files)
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let borrowed: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    for packed_by in PackedBy::ALL {
+        let archive = packed_by.archive(&borrowed).with_comment(&comment);
+        each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
+    }
+
+    for solid in [false, true] {
+        let mut writer = rar15_compression::Writer::new();
+        let entries: Vec<Entry14> = files
+            .iter()
+            .map(|contents| {
+                if !solid {
+                    writer = rar15_compression::Writer::new();
+                }
+                Entry14::stored("file", contents)
+                    .packed_as(writer.entry(&rar15_compression::literals(contents)))
+            })
+            .collect();
+        let archive = Archive14::new(&entries)
+            .behind(b"")
+            .with_comment(Comment14::Stored(comment.clone()));
+        let archive = if solid {
+            archive.marked_as_solid()
+        } else {
+            archive
+        };
+        each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
+    }
+}
+
+#[test]
+fn a_member_of_a_zip_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 90_000, 9];
+    let texts: Vec<Vec<u8>> = (0u32..)
+        .zip(lengths)
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let bzip2 = |name: &str, text: &[u8]| ZipMember::coded(name, 12, 0, &bzip2_file(text), text);
+    for member in [ZipMember::stored, ZipMember::deflated, bzip2] {
+        let members: Vec<ZipMember> = texts
+            .iter()
+            .enumerate()
+            .map(|(number, text)| member(&format!("member{number}"), text))
+            .collect();
+        let archive = zip_archive(&members);
+        each_part_forgotten_is_named(&ZIP_ARCHIVES, &archive, lengths.len());
+    }
 }
