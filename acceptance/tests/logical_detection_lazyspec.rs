@@ -426,12 +426,14 @@ Test.Followed;Target:0;1;414243;${3-6}1$
 Test.FollowedTwice;Target:0;1>1;414243;${3-6}1$
 Test.TwoLeft;Target:0;0=2&(1=0|1>0);414243;${3-6}1$
 Test.WrittenFirst;Target:0;0&1;${3-6}1$;5a5a5a5a
+Test.FollowedInAnotherGroup;Target:0;0&1;515253;${3-6}2$
 ";
 
 const GROUP_BODIES: &str = "\
 Test.Group:0:$1$:5859
 Test.AnotherGroup:0:$2$:5657
 Test.AnotherTarget:3:$1$:5657
+Test.SharedBody:0:$2$:5859
 ";
 
 #[test]
@@ -441,6 +443,7 @@ fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_
     const FOLLOWED: &str = "Test.Followed.UNOFFICIAL";
     const FOLLOWED_TWICE: &str = "Test.FollowedTwice.UNOFFICIAL";
     const TWO_LEFT: &str = "Test.TwoLeft.UNOFFICIAL";
+    const IN_ANOTHER_GROUP: &str = "Test.FollowedInAnotherGroup.UNOFFICIAL";
     let (directory, compiled) = loose_databases(
         "logical-macros",
         &[
@@ -462,6 +465,7 @@ fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_
             &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT],
         ),
         (&[b"ZZZZZXY", b"ZZZZZXY"], &[]),
+        (&[b"QRSXY", b"QRSXY"], &[IN_ANOTHER_GROUP]),
     ] {
         assert_eq!(
             scanned(&directory, &compiled.image, &[], &file_with(pieces)),
