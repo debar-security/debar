@@ -151,6 +151,17 @@ impl UdfListing {
         self.left
     }
 
+    pub fn next_file_or_what_lies_across_structures(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<Option<Extents>, InputError> {
+        if let Some(found) = self.next_file(object)? {
+            return Ok(Some(found));
+        }
+        self.used.join_what_was_left_beside_structures(object)?;
+        self.next_file(object)
+    }
+
     pub fn next_file(&mut self, object: &Object<'_>) -> Result<Option<Extents>, InputError> {
         loop {
             self.list_the_content_left_by_readers(object)?;
@@ -760,10 +771,14 @@ impl UdfListing {
                     object
                         .work()
                         .charge_within_the_budget(UNITS_FOR_CONTENT_LEFT)?;
+                    let Some(address) = self.volume.address_in_the_data_at(left.starts_at()) else {
+                        self.left.something_was_damaged = true;
+                        continue;
+                    };
                     let mut extents = Extents::within(&self.memory);
                     self.left.for_want_of_room |= !extents.read_on_in(Extent {
-                        content: Content::StoredAt(left.address),
-                        length: left.run.length,
+                        content: Content::StoredAt(address),
+                        length: left.length,
                     });
                     self.list_beside(extents);
                 }
@@ -869,5 +884,85 @@ impl EntryToRead {
             missing: Missing::TheEnd,
             said_to_be: SaidToBe::Anything,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const SECTOR_BYTES: usize = 2_048;
+
+    fn listed_after_a_reader_left(
+        left: &[u8],
+        room_to_note_it: &BoundedMemory,
+    ) -> (u64, bool, LeftUnread) {
+        let object = Object::held(vec![0; 40 * SECTOR_BYTES], WorkMeter::unlimited());
+        let volume = Volume {
+            starts_at: 0,
+            sector_bytes: 2_048,
+            block_bytes: 2_048,
+            object_length: 40 * 2_048,
+        };
+        let memory = BoundedMemory::bounded_by(None);
+        let used = StructuresUsed::told_to(None, room_to_note_it);
+        let files = FilesListed::within(&memory);
+        let mut listing = UdfListing::of(volume, 0, files, &memory, used.clone(), &object).unwrap();
+        assert!(!listing.left_unread().for_want_of_room);
+        used.read(StructureRead::of(left), 0, &volume, &object)
+            .unwrap();
+        let spent_before = object.work().spent();
+        let is_handed_on = listing.next_file(&object).unwrap().is_some();
+        let spent = object.work().spent().saturating_sub(spent_before);
+        (spent, is_handed_on, listing.left_unread())
+    }
+
+    #[test]
+    fn content_a_reader_left_is_handed_on_and_charged_or_the_room_for_it_is_named() {
+        let content: Vec<u8> = (0..100).collect();
+        let room = BoundedMemory::bounded_by(None);
+        let no_room = BoundedMemory::bounded_by(Some(50));
+
+        let (spent_on_nothing, nothing, _) = listed_after_a_reader_left(&[0; 100], &room);
+        assert!(!nothing);
+
+        let (spent, is_handed_on, left) = listed_after_a_reader_left(&content, &room);
+        assert!(is_handed_on);
+        assert!(!left.for_want_of_room);
+        assert!(spent >= spent_on_nothing.saturating_add(UNITS_FOR_CONTENT_LEFT.max(16)));
+
+        let (_, is_handed_on, left) = listed_after_a_reader_left(&content, &no_room);
+        assert!(!is_handed_on);
+        assert!(left.for_want_of_room);
+    }
+
+    #[test]
+    fn what_two_structures_left_side_by_side_is_handed_on_as_one_file() {
+        let object = Object::held(vec![1; 40 * SECTOR_BYTES], WorkMeter::unlimited());
+        let volume = Volume {
+            starts_at: 0,
+            sector_bytes: 2_048,
+            block_bytes: 2_048,
+            object_length: 40 * 2_048,
+        };
+        let memory = BoundedMemory::bounded_by(None);
+        let used = StructuresUsed::told_to(None, &memory);
+        let files = FilesListed::within(&memory);
+        let mut listing = UdfListing::of(volume, 0, files, &memory, used.clone(), &object).unwrap();
+        let left: Vec<u8> = (1..=60).collect();
+        for address in [4_000, 4_060] {
+            used.read(StructureRead::of(&left), address, &volume, &object)
+                .unwrap();
+        }
+
+        assert!(listing.next_file(&object).unwrap().is_none());
+        let across = listing
+            .next_file_or_what_lies_across_structures(&object)
+            .unwrap();
+        assert_eq!(across.map(|extents| extents.length()), Some(120));
     }
 }

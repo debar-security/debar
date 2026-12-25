@@ -557,4 +557,26 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     let mut in_a_short_field = with(behind_its_name, &[b"AL\x48\x01", &kept[..68]].concat());
     in_a_short_field[record_at] += 0x48;
     assert_eq!(found_in(&in_a_short_field), nothing, "{REQUIREMENT}");
+
+    let boots = iso_9660_image(&Contents {
+        primary: vec![Node::file("LISTED.TXT;1", &listed)],
+        boot_image: Some(text_holding(b"nothing", "boot code", 9)),
+        ..Contents::default()
+    });
+    let catalog = boots
+        .chunks(SECTOR_BYTES)
+        .position(|sector| sector[28..32] == [0xaa, 0x55, 0x55, 0xaa])
+        .unwrap();
+    let mut only_like_headers = boots.clone();
+    for (nth, some) in kept.as_chunks::<30>().0.iter().enumerate() {
+        let header = [&[0x90, 0][..], some].concat();
+        let at = catalog * SECTOR_BYTES + 64 + 32 * nth;
+        only_like_headers[at..at + 32].copy_from_slice(&header);
+    }
+    assert_eq!(found_in(&boots), nothing, "{REQUIREMENT}");
+    assert_eq!(
+        detected_natively(&directory, &compiled.image, &only_like_headers),
+        first_body,
+        "{REQUIREMENT}"
+    );
 }

@@ -121,7 +121,7 @@ impl<'o> FilesOfAUdfImage<'o> {
         };
         let object = self.object.clone().read_again_and_metered_by(beyond.work());
         let mut lies_at = None;
-        let output = match listing.next_file(&object) {
+        let output = match listing.next_file_or_what_lies_across_structures(&object) {
             Ok(Some(extents)) => {
                 let runs = RunsOfExtents {
                     extents: &extents,

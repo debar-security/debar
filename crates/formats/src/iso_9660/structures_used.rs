@@ -8,6 +8,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::accounts::{Accounts, JudgedWhole, RawSectors};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::left_beside_structures::LeftBesideStructures;
 use crate::iso_9660::placement::Descriptor;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::object::Object;
@@ -89,17 +90,42 @@ impl<'b> StructureRead<'b> {
             .saturating_add(UNITS_FOR_A_STRUCTURE)
     }
 
-    fn content_nobody_used(&mut self) -> Vec<Range<usize>> {
+    fn stretches_nobody_used(&mut self) -> Vec<Range<usize>> {
         self.used.sort_unstable_by_key(|used| used.start);
         let its_end = self.stored.len()..self.stored.len();
         let mut from = 0usize;
-        let mut content = Vec::new();
+        let mut stretches: Vec<Range<usize>> = Vec::new();
         for used in self.used.iter().chain([&its_end]) {
-            let between = from..used.start;
-            if self.is_content(&between) {
-                self.add_the_content_between(between, &mut content);
+            if from < used.start {
+                match stretches.last_mut() {
+                    Some(last) if self.only_zeros_lie_in(last.end..from) => last.end = used.start,
+                    _ => stretches.push(from..used.start),
+                }
             }
             from = from.max(used.end);
+        }
+        stretches
+    }
+
+    fn only_zeros_lie_in(&self, bytes: Range<usize>) -> bool {
+        bytes.len() <= LONGEST_LEFT_IN_A_STRUCTURE && self.stored.get(bytes).is_some_and(are_zeros)
+    }
+
+    fn is_blank(&self, stretch: &Range<usize>) -> bool {
+        self.stored
+            .get(stretch.clone())
+            .is_none_or(|stored| written_in(stored).is_empty())
+    }
+
+    fn reaches_an_edge(&self, stretch: &Range<usize>) -> bool {
+        self.only_zeros_lie_in(0..stretch.start)
+            || self.only_zeros_lie_in(stretch.end..self.stored.len())
+    }
+
+    fn content_among(&self, stretches: &[Range<usize>]) -> Vec<Range<usize>> {
+        let mut content = Vec::new();
+        for between in stretches.iter().filter(|between| self.is_content(between)) {
+            self.add_the_content_between(between.clone(), &mut content);
         }
         content
     }
@@ -122,49 +148,50 @@ impl<'b> StructureRead<'b> {
     }
 }
 
+pub fn are_zeros(bytes: &[u8]) -> bool {
+    bytes.iter().all(|byte| *byte == 0)
+}
+
 fn holds_content(left: &[u8]) -> bool {
     left.len() > LONGEST_LEFT_IN_A_STRUCTURE
-        && without_the_zeros_around_it(left).len() > LONGEST_LEFT_IN_A_STRUCTURE
+        && written_in(left).len() > LONGEST_LEFT_IN_A_STRUCTURE
         && !is_one_byte_repeated(left)
 }
 
-fn without_the_zeros_around_it(mut left: &[u8]) -> &[u8] {
+pub fn written_in(stored: &[u8]) -> Range<usize> {
+    let mut left = stored;
     while let Some((&ZEROS, rest)) = left.split_first_chunk() {
         left = rest;
     }
+    let blank_before = stored.len().saturating_sub(left.len());
     while let Some((rest, &ZEROS)) = left.split_last_chunk() {
         left = rest;
     }
     let is_written = |byte: &u8| *byte != 0;
-    let from = left.iter().position(is_written).unwrap_or(left.len());
-    let written = left.get(from..).unwrap_or_default();
-    let end = written
+    let first = left.iter().position(is_written);
+    let end = left
         .iter()
         .rposition(is_written)
         .map_or(0, |last| last.saturating_add(1));
-    written.get(..end).unwrap_or_default()
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContentLeft {
-    pub address: u64,
-    pub run: Strided,
+    let within = |at: usize| blank_before.saturating_add(at);
+    within(first.unwrap_or(end))..within(end)
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum NextLeft {
-    Content(ContentLeft),
+    Content(Strided),
     Nothing,
     MoreThanThereWasRoomFor,
 }
 
 struct ContentLeftByReaders {
-    in_order: ChargedList<ContentLeft>,
+    in_order: ChargedList<Strided>,
     had_room: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct PieceThere {
+    at: usize,
     address: u64,
     length: u64,
 }
@@ -173,6 +200,7 @@ struct PieceThere {
 pub struct StructuresUsed {
     accounts: Option<Accounts>,
     left: Rc<RefCell<ContentLeftByReaders>>,
+    beside_structures: Rc<RefCell<LeftBesideStructures>>,
 }
 
 impl StructuresUsed {
@@ -183,6 +211,10 @@ impl StructuresUsed {
                 in_order: ChargedList::within(memory),
                 had_room: true,
             })),
+            beside_structures: accounts.map_or_else(
+                || Rc::new(RefCell::new(LeftBesideStructures::within(memory))),
+                Accounts::left_beside_structures,
+            ),
         }
     }
 
@@ -218,14 +250,37 @@ impl StructuresUsed {
                 if length == 0 {
                     return Ok(());
                 }
-                note(PieceThere { address, length });
+                note(PieceThere {
+                    at: usize::try_from(at).unwrap_or(usize::MAX),
+                    address,
+                    length,
+                });
                 at = at.saturating_add(length);
             }
             Ok(())
         };
-        let mut content = structure.content_nobody_used();
+        let mut stretches = structure.stretches_nobody_used();
+        stretches.retain(|stretch| !structure.is_blank(stretch));
+        let mut content = structure.content_among(&stretches);
         for left in &content {
             each_piece(left.clone(), &|piece| self.was_left(piece, volume))?;
+        }
+        for stretch in stretches {
+            if structure.reaches_an_edge(&stretch) {
+                let is_handed_on = structure.is_content(&stretch);
+                each_piece(stretch, &|piece| {
+                    let end = piece
+                        .at
+                        .saturating_add(usize::try_from(piece.length).unwrap_or(0));
+                    let bytes = structure.stored.get(piece.at..end).unwrap_or_default();
+                    self.beside_structures.borrow_mut().note(
+                        bytes,
+                        piece.address,
+                        volume,
+                        is_handed_on,
+                    );
+                })?;
+            }
         }
         content.sort_unstable_by_key(|left| left.start);
         content.push(structure.stored.len()..structure.stored.len());
@@ -250,10 +305,9 @@ impl StructuresUsed {
 
     fn was_left(&self, piece: PieceThere, volume: &Volume) {
         let mut left = self.left.borrow_mut();
-        let there_was_room = left.in_order.pushed(ContentLeft {
-            address: piece.address,
-            run: volume.run_from(piece.address, piece.length),
-        });
+        let there_was_room = left
+            .in_order
+            .pushed(volume.run_from(piece.address, piece.length));
         left.had_room &= there_was_room;
     }
 
@@ -264,6 +318,20 @@ impl StructuresUsed {
             None if left.had_room => NextLeft::Nothing,
             None => NextLeft::MoreThanThereWasRoomFor,
         }
+    }
+
+    pub fn join_what_was_left_beside_structures(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let mut left = self.left.borrow_mut();
+        let mut beside = self.beside_structures.borrow_mut();
+        beside.join_neighbours(object, &mut |run| {
+            let there_was_room = left.in_order.pushed(run);
+            left.had_room &= there_was_room;
+        })?;
+        left.had_room &= beside.had_room();
+        Ok(())
     }
 
     pub fn read_behind_a_file(
@@ -360,6 +428,10 @@ fn the_object_begins_an_image(volume: &Volume, object: &Object<'_>) -> Result<bo
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
     use super::*;
 
     const VOLUME: Volume = Volume {
@@ -371,6 +443,7 @@ mod tests {
 
     fn piece_at(address: u64) -> PieceThere {
         PieceThere {
+            at: 0,
             address,
             length: 100,
         }
@@ -383,10 +456,7 @@ mod tests {
 
         assert_eq!(
             there_is_room.next_left(),
-            NextLeft::Content(ContentLeft {
-                address: 2_000,
-                run: VOLUME.run_from(2_000, 100),
-            })
+            NextLeft::Content(VOLUME.run_from(2_000, 100))
         );
         assert_eq!(there_is_room.next_left(), NextLeft::Nothing);
 
@@ -397,18 +467,76 @@ mod tests {
     }
 
     #[test]
+    fn a_short_stretch_there_was_no_room_to_note_is_told() {
+        let object = Object::held(vec![0; 4_096], WorkMeter::unlimited());
+        let readers = StructuresUsed::told_to(None, &BoundedMemory::bounded_by(Some(50)));
+        let short = StructureRead::of(b"left");
+        readers.read(short, 0, &VOLUME, &object).unwrap();
+        assert_eq!(readers.next_left(), NextLeft::Nothing);
+
+        readers
+            .join_what_was_left_beside_structures(&object)
+            .unwrap();
+
+        assert_eq!(readers.next_left(), NextLeft::MoreThanThereWasRoomFor);
+    }
+
+    #[test]
+    fn what_a_reader_left_is_charged_by_its_length() {
+        let spent_on = |used: Range<usize>| {
+            let object = Object::held(vec![0; 4_096], WorkMeter::unlimited());
+            let readers = StructuresUsed::told_to(None, &BoundedMemory::bounded_by(None));
+            let structure = StructureRead::of(&[0; 4_096]).using(used);
+            readers.read(structure, 0, &VOLUME, &object).unwrap();
+            object.work().spent()
+        };
+
+        assert!(spent_on(0..4_096) >= UNITS_FOR_A_STRUCTURE);
+        assert_eq!(
+            spent_on(0..0) - spent_on(0..4_096),
+            4_096 / BYTES_JUDGED_FOR_A_UNIT
+        );
+    }
+
+    #[test]
     fn content_left_is_what_no_field_used_and_neighbours_are_one_stretch() {
         let stored: Vec<u8> = (0..=255).collect();
         let left_of = |used: &[Range<usize>]| {
             let each = used.iter().cloned();
-            each.fold(StructureRead::of(&stored), StructureRead::using)
-                .content_nobody_used()
+            let mut structure = each.fold(StructureRead::of(&stored), StructureRead::using);
+            let stretches = structure.stretches_nobody_used();
+            structure.content_among(&stretches)
         };
 
         assert_eq!(left_of(&[]), vec![0..256]);
         assert_eq!(left_of(&[0..100, 172..200]).len(), 0);
         assert_eq!(left_of(&[0..100, 173..200]), vec![100..173]);
         assert_eq!(left_of(&[200..256, 0..4, 2..10, 90..90]), vec![10..200]);
+    }
+
+    #[test]
+    fn a_field_of_zeros_does_not_part_what_lies_on_either_side_of_it() {
+        let mut stored: Vec<u8> = (0..200).collect();
+        stored[60..64].fill(0);
+        let left_beside = |used: Range<usize>| {
+            let mut structure = StructureRead::of(&stored).using(used).using(120..200);
+            let stretches = structure.stretches_nobody_used();
+            structure.content_among(&stretches)
+        };
+
+        assert_eq!(left_beside(60..64), vec![0..120]);
+        assert_eq!(left_beside(60..65).len(), 0);
+    }
+
+    #[test]
+    fn a_stretch_reaches_an_edge_where_only_zeros_lie_before_or_behind_it() {
+        let stored = [0, 1, 2, 3, 4, 0];
+        let structure = StructureRead::of(&stored);
+
+        assert!(structure.reaches_an_edge(&(0..2)));
+        assert!(structure.reaches_an_edge(&(1..2)));
+        assert!(structure.reaches_an_edge(&(3..5)));
+        assert!(!structure.reaches_an_edge(&(2..4)));
     }
 
     #[test]

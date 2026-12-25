@@ -5,25 +5,26 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/optical_image_scans.rs"]
-#[allow(dead_code)]
-mod optical_image_scans;
 #[path = "modules/iso_9660_discs.rs"]
 #[allow(dead_code)]
 mod iso_9660_discs;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
+#[path = "modules/optical_image_scans.rs"]
+#[allow(dead_code)]
+mod optical_image_scans;
 
 use debar_formats::ISO_9660_IMAGES;
 use debar_scan::Limits;
-use optical_image_scans::{Scanned, scanned_by, scanned_within};
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, INNER, JOLIET, NAMED, NOT_ACCOUNTED_FOR, PRIMARY,
     ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, boot_entry, descriptor, directory, file,
-    first, holds, listing, listing_of_a_root, low, record, second, terminator, text, text_of,
+    first, header_of_boot_entries, holds, listing, listing_of_a_root, low, record, second,
+    terminator, text, text_of,
 };
 use iso_9660_image::{Fields, in_raw_sectors, stored_twice};
+use optical_image_scans::{Scanned, scanned_by, scanned_within};
 
 const VOLUME_BLOCKS_AT: usize = 80;
 const PARTITION_SECTOR: usize = 512;
@@ -548,9 +549,15 @@ fn what_a_boot_catalog_holds_beside_its_images_is_scanned_by_itself() {
 
     assert!(is_a_part(&names_nothing(&disc), &content[..written]));
 
-    let only_images = Disc::of(&[first(), second()])
-        .with(BOOT, &boot)
-        .booting(&[boot_entry(0, 4, BOOT); 6]);
+    let image = boot_entry(0, 4, BOOT);
+    let only_images = Disc::of(&[first(), second()]).with(BOOT, &boot).booting(&[
+        image,
+        header_of_boot_entries(2),
+        image,
+        image,
+        header_of_boot_entries(1),
+        image,
+    ]);
     let one_image = Disc::of(&[first(), second()])
         .with(BOOT, &boot)
         .booting(&[boot_entry(0, 4, BOOT)]);
@@ -558,6 +565,109 @@ fn what_a_boot_catalog_holds_beside_its_images_is_scanned_by_itself() {
         names_nothing(&only_images).handed_on.len(),
         names_nothing(&one_image).handed_on.len()
     );
+}
+
+#[test]
+fn what_only_begins_like_an_entry_of_a_boot_catalog_is_scanned_by_itself() {
+    let image = boot_entry(0, 4, BOOT);
+    let content = text_of("kept", 1_000);
+    let beginning_with = |start: &[u8]| -> Vec<[u8; 32]> {
+        content.as_chunks::<32>().0[..20]
+            .iter()
+            .map(|some| {
+                let mut entry = *some;
+                entry[..start.len()].copy_from_slice(start);
+                entry
+            })
+            .collect()
+    };
+    let cases = [
+        ("headers", beginning_with(&[0x90])),
+        (
+            "headers that count one image",
+            beginning_with(&[0x90, 0, 1, 0]),
+        ),
+        ("images with criteria", beginning_with(&image[..12])),
+    ];
+    for (case, kept) in cases {
+        let entries = [&[image][..], &kept].concat();
+        let disc = Disc::of(&[first(), second()])
+            .with(BOOT, &text("boot"))
+            .booting(&entries);
+        let found = scanned(&disc.0);
+        let kept = kept.concat();
+        assert!(
+            found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.windows(kept.len()).any(|bytes| bytes == kept)),
+            "{case}"
+        );
+    }
+
+    let first_of_all = beginning_with(&image[..12]);
+    let disc = Disc::of(&[first(), second()])
+        .with(BOOT, &text("boot"))
+        .booting(&first_of_all);
+    let kept = first_of_all.concat();
+    assert!(names_nothing(&disc).handed_on.iter().any(|part| {
+        part.contents
+            .windows(kept.len() - 12)
+            .any(|bytes| bytes == &kept[12..])
+    }));
+
+    let counted = [
+        vec![image, header_of_boot_entries(20)],
+        beginning_with(&image[..12]),
+    ]
+    .concat();
+    let disc = Disc::of(&[first(), second()])
+        .with(BOOT, &text("boot"))
+        .booting(&counted);
+    let kept = counted[2..].concat();
+    assert!(
+        names_nothing(&disc)
+            .handed_on
+            .iter()
+            .any(|part| { part.contents.windows(kept.len()).any(|bytes| bytes == kept) })
+    );
+}
+
+#[test]
+fn what_records_share_out_among_themselves_is_scanned_as_one_stretch() {
+    let records = 24;
+    for of_each in [72, 60, 36] {
+        let content = text_of("kept", records * of_each)
+            .chunks(of_each)
+            .flat_map(|some| field(*b"zz", &some[4..]))
+            .collect::<Vec<u8>>();
+        let listed: Vec<Vec<u8>> = (0..records)
+            .map(|nth| {
+                let named = file(&format!("F{nth:02}.TXT;1"), FIRST, text("first").len());
+                with_system_use(named, &going_on_at(SECOND, nth * of_each, of_each))
+            })
+            .collect();
+        let disc = Disc::of(&listed)
+            .with(SECOND, &[0; SECTOR])
+            .with(SECOND, &content);
+        let raw = Disc(in_raw_sectors(&disc.0, 2_352, 16));
+
+        assert!(is_a_part(&names_nothing(&disc), &content), "{of_each}");
+        assert!(is_a_part(&names_nothing(&raw), &content), "raw {of_each}");
+    }
+}
+
+#[test]
+fn times_that_cannot_be_are_scanned_and_times_that_can_are_no_content() {
+    let of = |time: &[u8]| field(*b"TF", &[&[0x0e][..], &time.repeat(3)].concat()).repeat(5);
+    let without = names_nothing(&with_only_the_first_file()).handed_on.len();
+    let impossible = of(b"payload");
+
+    let found = names_nothing(&with_fields_elsewhere(&impossible));
+    assert!(is_a_part(&found, &impossible));
+
+    let sound = names_nothing(&with_fields_elsewhere(&of(&[126, 12, 23, 22, 14, 57, 0])));
+    assert_eq!(sound.handed_on.len(), without);
 }
 
 #[test]
@@ -570,6 +680,8 @@ fn what_a_volume_descriptor_holds_in_no_field_debar_uses_is_scanned_by_itself() 
     let primary = || descriptor(PRIMARY, b"", ROOT);
     for descriptors in [
         vec![put_in(primary(), 883), terminator()],
+        vec![put_in(primary(), 190), terminator()],
+        vec![put_in(primary(), 371), terminator()],
         vec![primary(), put_in(terminator(), 883)],
         vec![
             primary(),

@@ -5,32 +5,32 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/optical_image_scans.rs"]
-#[allow(dead_code)]
-mod optical_image_scans;
 #[path = "modules/iso_9660_discs.rs"]
 #[allow(dead_code)]
 mod iso_9660_discs;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
+#[path = "modules/optical_image_scans.rs"]
+#[allow(dead_code)]
+mod optical_image_scans;
 
 use std::io::Write;
 
 use debar_formats::ISO_9660_IMAGES;
 use debar_image::FoundBy;
 use debar_scan::Limits;
-use optical_image_scans::{
-    LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_by, scanned_within,
-};
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, FLOPPY, FLOPPY_BYTES, HARD_DISK, HOLDS_A_DRIVER,
     INNER, JOLIET, NAMED, NOT_ACCOUNTED_FOR, PRIMARY, ROOT, SECOND, SECTOR, SUPPLEMENTARY,
-    a_directory, boot_entry, descriptor, directory, file, first, holds, is_named_as_damaged,
-    is_wholly_scanned, listing, listing_of_a_root, low, only_debar_opens, record, second,
-    terminator, text, text_of,
+    a_directory, boot_entry, descriptor, directory, file, first, header_of_boot_entries, holds,
+    is_named_as_damaged, is_wholly_scanned, listing, listing_of_a_root, low, only_debar_opens,
+    record, second, terminator, text, text_of,
 };
 use iso_9660_image::{Fields, GOES_ON, in_raw_sectors, stored_twice};
+use optical_image_scans::{
+    LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_by, scanned_within,
+};
 
 const MOST_UNITS_FOR_A_RECORD_THAT_LEADS_WHERE_ONE_WAS_READ: u64 = 300;
 const LEAST_UNITS_FOR_A_SMALL_BLOCK_OF_ZISOFS: u64 = 160;
@@ -139,8 +139,7 @@ fn each_boot_image_that_is_not_there_is_named() {
 
 #[test]
 fn a_boot_catalogs_headers_are_no_images_and_its_images_all_are() {
-    let mut header = [0; 32];
-    header[0] = 0x91;
+    let mut header = header_of_boot_entries(1);
     header[8..12].copy_from_slice(&low(BOOT + 8));
     let mut extension = header;
     extension[0] = 0x44;

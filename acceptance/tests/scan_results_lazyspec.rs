@@ -1,12 +1,22 @@
 #![forbid(unsafe_code)]
 
 #[path = "builders/iso_9660_image.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod iso_9660_image;
 #[path = "builders/pictures.rs"]
 mod pictures;
 #[path = "builders/udf_image.rs"]
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
 mod udf_image;
 
 use std::ffi::OsStr;

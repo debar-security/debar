@@ -1,7 +1,7 @@
 use debar_formats::ISO_9660_IMAGES;
 
-use crate::optical_image_scans::{Scanned, scanned_by};
 use crate::iso_9660_image::{self, DIRECTORY, Fields};
+use crate::optical_image_scans::{Scanned, scanned_by};
 
 pub const SECTOR: usize = 2048;
 pub const DESCRIPTORS: usize = 16;
@@ -181,6 +181,12 @@ pub fn boot_entry(emulated: u8, sectors_loaded: u16, sector: usize) -> [u8; 32] 
     entry[6..8].copy_from_slice(&sectors_loaded.to_le_bytes());
     entry[8..12].copy_from_slice(&low(sector));
     entry
+}
+
+pub fn header_of_boot_entries(entries: u8) -> [u8; 32] {
+    let mut header = [0; 32];
+    header[..3].copy_from_slice(&[0x91, 0xef, entries]);
+    header
 }
 
 pub fn holds(found: &Scanned, name: &str) -> bool {

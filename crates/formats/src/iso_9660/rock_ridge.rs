@@ -41,7 +41,7 @@ const DIRECTORY: u32 = 0o040_000;
 const AREA_BYTES: usize = 2048;
 const AREAS_A_SYSTEM_FOLLOWS: usize = 32;
 const UNITS_FOR_AN_AREA: u64 = 240;
-const UNITS_FOR_A_FIELD: u64 = 1;
+const UNITS_FOR_A_FIELD: u64 = 4;
 const SKIPPED_WHERE_NONE_IS_STATED: [u8; 2] = [0, 14];
 
 #[derive(Debug, Clone, Default)]

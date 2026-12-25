@@ -19,6 +19,10 @@ const ATTRIBUTES_AT_IN_AN_EXTENDED_ONE: usize = 136;
 const STREAMS_AT_IN_AN_EXTENDED_ONE: usize = 152;
 const LENGTHS_AT_IN_AN_EXTENDED_ONE: usize = 208;
 const BYTES_OF_THE_TWO_LENGTHS: usize = 8;
+const CHECKPOINT_AT_IN_AN_ENTRY: usize = 108;
+const CHECKPOINT_AT_IN_AN_EXTENDED_ONE: usize = 128;
+const ONLY_CHECKPOINT: u32 = 1;
+const LENGTH_BYTES: usize = 4;
 const LENGTH_BITS: u32 = 0x3fff_ffff;
 const SHORT_DESCRIPTOR_BYTES: usize = 8;
 pub const LONG_DESCRIPTOR_BYTES: usize = 16;
@@ -192,7 +196,21 @@ impl FileEntry {
             .into_iter()
             .chain(self.streams_stated_at)
         {
-            structure.used(at..at.saturating_add(LONG_DESCRIPTOR_BYTES));
+            let states_an_extent = Fields::of(stored).u32_at(at) & LENGTH_BITS != 0;
+            let used = if states_an_extent {
+                LONG_DESCRIPTOR_BYTES
+            } else {
+                LENGTH_BYTES
+            };
+            structure.used(at..at.saturating_add(used));
+        }
+        let checkpoint_at = if self.streams_stated_at.is_some() {
+            CHECKPOINT_AT_IN_AN_EXTENDED_ONE
+        } else {
+            CHECKPOINT_AT_IN_AN_ENTRY
+        };
+        if Fields::of(stored).u32_at(checkpoint_at) == ONLY_CHECKPOINT {
+            structure.used(checkpoint_at..checkpoint_at.saturating_add(LENGTH_BYTES));
         }
         let lengths_at = self
             .attributes_kept_at

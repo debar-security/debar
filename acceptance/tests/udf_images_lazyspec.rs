@@ -433,6 +433,21 @@ fn what_nothing_in_a_udf_image_leads_to_is_named() {
     sealed_again(integrity);
     assert_eq!(found_in(&kept_for_the_writer), scanned, "{REQUIREMENT}");
 
+    let mut around_what_is_not_stated = disc.clone();
+    let entry = around_what_is_not_stated
+        .chunks_mut(SECTOR_BYTES)
+        .find(|sector| sector[..2] == [5, 1] && sector[27] == 5)
+        .unwrap();
+    let kept = [FIRST_BODY, &[b'k'; 91]].concat();
+    entry[64..112].copy_from_slice(&kept[..48]);
+    entry[116..168].copy_from_slice(&kept[48..100]);
+    sealed_again(entry);
+    assert_eq!(
+        found_in(&around_what_is_not_stated),
+        scanned,
+        "{REQUIREMENT}"
+    );
+
     let mut bits = [0u8; 16];
     bits[FREE_BLOCK / 8] = 1 << (FREE_BLOCK % 8);
     let body = [&128u32.to_le_bytes()[..], &16u32.to_le_bytes(), &bits].concat();

@@ -43,7 +43,9 @@ const FIRST_SPARED_AT: usize = 56;
 const FIRST_SPARED_FROM_THE_TABLE: u64 = 56;
 const SPARED_BYTES: u64 = 8;
 const SPARED_READ_AT_ONCE_BYTES: usize = 512;
+const SPARED_ENTRY_BYTES: usize = 8;
 const NOT_SPARED: u32 = 0xffff_fff0;
+const NOT_IN_USE: u32 = u32::MAX;
 const FIRST_REVISION_NAME: &[u8] = b"*UDF Virtual Alloc Tbl";
 const FIRST_REVISION_TRAILER_BYTES: u64 = 36;
 const BEFORE_IN_THE_TRAILER: usize = 32;
@@ -238,7 +240,7 @@ impl MapsRead<'_, '_> {
         let mapping = if !is_named {
             Mapping::InOrder
         } else if name.starts_with(SPARABLE) {
-            Mapping::WithSparedPackets(self.spared_packets(map)?)
+            Mapping::WithSparedPackets(self.spared_packets(map, starts_at)?)
         } else if name.starts_with(VIRTUAL) {
             let revision = fields.u16_at(REVISION_AT);
             let tables = self.virtual_tables(starts_at, revision, wanted)?;
@@ -276,7 +278,9 @@ impl MapsRead<'_, '_> {
             let maps_beneath = MapsOfOnePartition::of(every_map, number);
             self.left.something_was_damaged |= maps_beneath.some_differ;
             let beneath = match maps_beneath.sparable {
-                Some(sparable) => Mapping::WithSparedPackets(self.spared_packets(sparable)?),
+                Some(sparable) => {
+                    Mapping::WithSparedPackets(self.spared_packets(sparable, starts_at)?)
+                }
                 None => Mapping::InOrder,
             };
             let files = self.metadata_files(
@@ -297,7 +301,7 @@ impl MapsRead<'_, '_> {
         Ok(Some(Partition { starts_at, mapping }))
     }
 
-    fn spared_packets(&mut self, map: &[u8]) -> Result<SparedPackets, InputError> {
+    fn spared_packets(&mut self, map: &[u8], home: u64) -> Result<SparedPackets, InputError> {
         let fields = Fields::of(map);
         let tables = usize::from(map.get(TABLES_AT).copied().unwrap_or(0)).min(MOST_TABLES);
         let packet_blocks = u64::from(fields.u16_at(PACKET_BLOCKS_AT));
@@ -310,7 +314,7 @@ impl MapsRead<'_, '_> {
                 self.left.something_was_damaged = true;
                 continue;
             };
-            let packets = self.packets_spared_by(address, &table, packet_blocks)?;
+            let packets = self.packets_spared_by(address, &table, home, packet_blocks)?;
             self.used.read(
                 head_of_a_sparing_table(&table),
                 address,
@@ -364,6 +368,7 @@ impl MapsRead<'_, '_> {
         &mut self,
         address: u64,
         head: &[u8],
+        home: u64,
         packet_blocks: u64,
     ) -> Result<SparedPackets, InputError> {
         let mut spared = SparedPackets::none(self.memory);
@@ -387,7 +392,7 @@ impl MapsRead<'_, '_> {
                     self.object,
                 )?;
                 self.used.read(
-                    StructureRead::of(there).using(0..there.len()),
+                    self.entries_of_packets_there(there, home, packet_blocks),
                     some_at,
                     self.volume,
                     self.object,
@@ -420,6 +425,38 @@ impl MapsRead<'_, '_> {
         }
         spared.in_order.sort_by_key(|packet| packet.first_block);
         Ok(spared)
+    }
+
+    fn entries_of_packets_there<'b>(
+        &self,
+        entries: &'b [u8],
+        home: u64,
+        packet_blocks: u64,
+    ) -> StructureRead<'b> {
+        let packet_bytes = packet_blocks.saturating_mul(self.described.block_bytes);
+        let is_there = |address: u64| {
+            self.volume
+                .holds(address.saturating_add(packet_bytes.saturating_sub(1)))
+        };
+        let mut structure = StructureRead::of(entries);
+        for (nth, entry) in entries
+            .as_chunks::<SPARED_ENTRY_BYTES>()
+            .0
+            .iter()
+            .enumerate()
+        {
+            let fields = Fields::of(entry);
+            let first_block = fields.u32_at(0);
+            let lies_at = u64::from(fields.u32_at(4)).saturating_mul(self.sequence.sector_bytes);
+            let its_home = home
+                .saturating_add(u64::from(first_block).saturating_mul(self.described.block_bytes));
+            let is_known = [NOT_SPARED, NOT_IN_USE].contains(&first_block) || is_there(its_home);
+            if is_known && is_there(lies_at) {
+                let starts_at = nth.saturating_mul(SPARED_ENTRY_BYTES);
+                structure.used(starts_at..starts_at.saturating_add(SPARED_ENTRY_BYTES));
+            }
+        }
+        structure
     }
 
     fn metadata_files(

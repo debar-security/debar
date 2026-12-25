@@ -46,6 +46,7 @@ What a scan finds inside a UDF disk image, and how each file is tested, as a use
 - Each sector of the image that is not one byte repeated is scanned in one of its parts, or is a structure Debar read. The scan is otherwise not wholly scanned, and names `bytes-in-use` with the cause `not-accounted-for`.
 - So a file no directory lists is named, and so is one whose directory was not read.
 - What writers leave beside the files names nothing, and is scanned as extra content: what stands before the volume, and what is left in the blocks the volume says are free and in those it keeps elsewhere.
-- The bytes of a structure count as read only where Debar used them. What a descriptor, a file's entry with its attributes, or a list of extents or of free space holds beside them is scanned as extra content, and so is what lies in a file's last block behind its end.
+- The bytes of a structure count as read only where Debar used them and they hold what the format has there. What a descriptor, a file's entry with its attributes, or a list of extents or of free space holds beside them is scanned as extra content, and so is what lies in a file's last block behind its end.
+- What structures beside each other leave this way is scanned as one stretch, though each of them leaves only a little, and though only zeros lie between them.
 - A stretch of up to 72 such bytes, not counting zeros around it, is too short to be content: it is not scanned by itself and names nothing. Nor is a name.
 - An image that also holds an ISO 9660 volume is looked at once for both.

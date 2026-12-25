@@ -292,7 +292,8 @@ impl VolumeListing {
                 return Ok(None);
             }
             let Some(placed) = self.places_left.pop() else {
-                return Ok(None);
+                self.used.join_what_was_left_beside_structures(object)?;
+                return self.next_file_of_the_volume(object);
             };
             self.left_before_a_place_with_no_root =
                 placed.its_root_is_only_a_directory.then_some(self.left);
@@ -1091,7 +1092,7 @@ impl VolumeListing {
                     object
                         .work()
                         .charge_within_the_budget(UNITS_FOR_CONTENT_LEFT)?;
-                    self.list_only(left.run);
+                    self.list_only(left);
                 }
                 NextLeft::Nothing => return Ok(()),
                 NextLeft::MoreThanThereWasRoomFor => {
