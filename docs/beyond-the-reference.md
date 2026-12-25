@@ -423,7 +423,7 @@ Each case is one `##` section with the same fields, in this order:
 
 - **Debar reports**: in native mode, the detections in the files of an InstallShield cabinet, of any version, that is a file of its own, a member of an archive or one of the files after a program; in the files of an installer that keeps them in a setup stream (`ISSetupStream`), or stored without compression in a package; in files a cabinet's tables mark as deleted, and in data no table lists. A cabinet by itself that needs another names `missing-volume`, and one that is damaged names `damaged-structure`, so with nothing detected it is `incomplete`.
 - **The reference scanner reports**: nothing for a cabinet that does not follow a program, for a setup stream or for files stored in a package, beyond what their own bytes match; after a program, only the files of a cabinet set it reads.
-- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; these files are extra content (`specs/extra-content.lazyspec.md`).
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; these files are extra content (`specs/extra-content.lazyspec.md`).
 - **Proved by**: `specs/install-shield-files.lazyspec.md`, "The Files Of An InstallShield Cabinet Are Scanned In Native Mode As Its Format Defines", "A File An InstallShield Cabinet Hides Is Scanned In Native Mode Too" and "The Files Of An InstallShield Setup Stream Are Scanned In Native Mode".
 - **Never a false positive because**: each detection is one the reference scanner makes on the same file lying by itself, and only a file that starts with a cabinet's mark and a known version is opened as one.
 

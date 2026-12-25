@@ -4550,7 +4550,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !was_opened_at_a_mark {
             self.current_mut().opened_at_a_mark_as.push(kind);
         }
-        self.current_mut().kind = Some(kind);
+        let current = self.current_mut();
+        current.kind = Some(kind);
+        current
+            .broken_unless_opened_as
+            .take_if(|broken| broken.kind == kind);
         self.note_a_kind_left_unopened(kind, None)?;
         if self.switch_leaving_unopened(kind)?.is_some() {
             return Ok(Flow::Continue);

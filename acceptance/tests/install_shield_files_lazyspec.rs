@@ -1825,7 +1825,12 @@ fn bytes_and_sizes_that_do_not_fit(scanner: &Scanner, requirement: &str) {
         };
         let whole = CabinetSet::in_one_cabinet(edition, &files);
         let mut last_is_longer = setup_stream(&[("a.exe", &first), ("b.exe", &second)]);
-        let length_at = last_is_longer.len() - second.len() - 2 * "b.exe".len() - 14;
+        let name: Vec<u8> = "b.exe".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let length_at = last_is_longer
+            .windows(name.len())
+            .rposition(|bytes| bytes == name)
+            .unwrap()
+            - 14;
         last_is_longer[length_at] += 1;
         for (case, holder) in [
             (
@@ -1935,13 +1940,13 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
         left_out_of_a_set_behind_a_program(&scanner, REQUIREMENT, edition);
         let native = scanner.native(
             &CabinetSet::in_one_cabinet(edition, &files),
-            &["--limits.extra-size=20KiB"],
+            &["--memory.extra-content=20KiB"],
         );
         assert!(
             native
                 .limits_named
                 .iter()
-                .any(|limit| limit == "extra-size"),
+                .any(|limit| limit == "extra-content"),
             "{REQUIREMENT}: {:?}",
             native.findings
         );
