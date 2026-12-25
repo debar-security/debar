@@ -4,8 +4,11 @@ use crate::html::script_tokeniser::{Lexeme, PLUS, Tokeniser};
 use crate::html::script_tokens::{ScopeId, ScriptText, Token};
 use crate::html::script_writer::write_tokens;
 
+const BYTES_HELD_FOR_EACH_TOKEN_BESIDE_IT: usize = 32;
+
 pub struct FinishedScript {
     pub written: Vec<u8>,
+    pub most_bytes_held: usize,
     pub cut_by_the_decoding_allowance: bool,
 }
 
@@ -43,12 +46,30 @@ impl Script {
             self.read(&[quote]);
         }
         self.close_open_parentheses();
+        let tokens_before_decoding = self.tokens.capacity();
         self.fold_unescape_calls();
         self.decode();
+        let written = write_tokens(&self.tokens, &self.text, &self.scopes, written_before);
         FinishedScript {
-            written: write_tokens(&self.tokens, &self.text, &self.scopes, written_before),
+            most_bytes_held: self
+                .bytes_held_with(tokens_before_decoding)
+                .saturating_add(written.capacity().saturating_mul(2)),
+            written,
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
         }
+    }
+
+    fn bytes_held_with(&self, tokens_before_decoding: usize) -> usize {
+        self.tokens
+            .capacity()
+            .max(tokens_before_decoding)
+            .saturating_mul(
+                size_of::<Token>()
+                    .saturating_mul(2)
+                    .saturating_add(BYTES_HELD_FOR_EACH_TOKEN_BESIDE_IT),
+            )
+            .saturating_add(self.text.bytes_held())
+            .saturating_add(self.scopes.bytes_held())
     }
 
     pub fn tokenise(&mut self, piece: &[u8], into: &mut Vec<Token>) {

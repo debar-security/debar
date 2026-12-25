@@ -5,6 +5,7 @@ mod kept_text;
 mod links;
 mod output;
 mod page_chunks;
+mod page_made_again;
 mod page_normaliser;
 mod script_decoders;
 mod script_escapes;
@@ -24,13 +25,14 @@ use debar_image::ObjectKind;
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
 use crate::accounts::AccountsForItself;
-use crate::byte_store::{Production, write_within};
+use crate::byte_store::{Production, released_unfinished, write_within};
 use crate::context::{ModuleContext, PageReading, PageScripts, PartOutcome, ViewSizeBound};
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
+use crate::html::page_made_again::PageMadeAgain;
 use crate::html::page_normaliser::View;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::limits::Limit;
@@ -38,7 +40,6 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
-use crate::stretches::views_in_what_is_held;
 
 pub use crate::html::links::links_in;
 
@@ -68,7 +69,7 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(views_in_what_is_held(object, context, views_of_a_page))
+        Ok(views_of_a_page(object, context))
     }
 }
 
@@ -92,8 +93,8 @@ fn views_of_a_page<'o>(
 
 fn next_style_image<'o>(
     page: Object<'o>,
-    kept: Rc<dyn ObjectBytes>,
-    later: LaterViews,
+    kept: ViewBytes<'o>,
+    later: LaterViews<'o>,
     images: Option<Box<StyleImages>>,
     context: &mut ModuleContext,
 ) -> Result<(PageViews<'o>, Option<ModuleOutput<'o>>), ModuleError> {
@@ -126,21 +127,21 @@ enum PageViews<'o> {
     WithoutCommentsNext(Object<'o>, WithoutTags),
     StyleImagesNext(
         Object<'o>,
-        Rc<dyn ObjectBytes>,
-        LaterViews,
+        ViewBytes<'o>,
+        LaterViews<'o>,
         Option<Box<StyleImages>>,
     ),
-    WithoutCommentsKept(Object<'o>, Rc<dyn ObjectBytes>, LaterViews),
-    WithoutTagsNext(Object<'o>, LaterViews),
-    ScriptsAsAPageNext(Object<'o>, LaterView, DataUrisFound),
-    ScriptsAsTextNext(Object<'o>, Rc<dyn ObjectBytes>, DataUrisFound),
+    WithoutCommentsKept(Object<'o>, ViewBytes<'o>, LaterViews<'o>),
+    WithoutTagsNext(Object<'o>, LaterViews<'o>),
+    ScriptsAsAPageNext(Object<'o>, LaterView<'o>, DataUrisFound),
+    ScriptsAsTextNext(Object<'o>, ViewBytes<'o>, DataUrisFound),
     DataUrisNext(Box<DataUrisOfAPage<'o>>),
     Finished,
 }
 
-struct LaterViews {
-    without_tags: Option<LaterView>,
-    scripts: LaterView,
+struct LaterViews<'o> {
+    without_tags: Option<LaterView<'o>>,
+    scripts: LaterView<'o>,
     data_uris: DataUrisFound,
 }
 
@@ -160,9 +161,33 @@ impl DataUrisFound {
     }
 }
 
-struct LaterView {
+struct LaterView<'o> {
     length: u64,
-    held: Option<HeldPieces>,
+    residence: LaterViewResidence<'o>,
+}
+
+enum LaterViewResidence<'o> {
+    Held(HeldPieces),
+    MadeAgain(Rc<PageMadeAgain<'o>>),
+    ProducedWhenMatched,
+}
+
+#[derive(Clone)]
+enum ViewBytes<'o> {
+    Kept(Rc<dyn ObjectBytes>),
+    MadeAgain(Rc<PageMadeAgain<'o>>, View),
+}
+
+impl<'o> ViewBytes<'o> {
+    fn matched_as(self, matched_as: ObjectKind) -> ModuleOutput<'o> {
+        ModuleOutput::Part(Part {
+            bytes: match self {
+                Self::Kept(kept) => PartBytes::Kept(kept),
+                Self::MadeAgain(page, view) => PartBytes::Regenerable(Box::new(page.view(view))),
+            },
+            role: PartRole::View { matched_as },
+        })
+    }
 }
 
 impl<'o> PartSource<'o> for PageViews<'o> {
@@ -199,7 +224,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
             }
             PageViews::WithoutCommentsKept(page, kept, later) => {
                 *self = PageViews::WithoutTagsNext(page, later);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
+                Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::WithoutTagsNext(page, later) => {
                 if let Some(ended) = ended_by_the_last_view(context, later.hold_content()) {
@@ -214,20 +239,21 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
                     return self.next(context);
                 };
-                let scripts = if without_tags.held.is_none() {
-                    LaterView {
-                        length: scripts.length,
-                        held: None,
+                let scripts = match (&without_tags.residence, &scripts.residence) {
+                    (LaterViewResidence::ProducedWhenMatched, LaterViewResidence::Held(_)) => {
+                        LaterView {
+                            length: scripts.length,
+                            residence: LaterViewResidence::ProducedWhenMatched,
+                        }
                     }
-                } else {
-                    scripts
+                    _ => scripts,
                 };
                 let Some(kept) = kept_later_view(&page, View::WithoutTags, without_tags, context)?
                 else {
                     return Ok(None);
                 };
                 *self = PageViews::ScriptsAsAPageNext(page, scripts, data_uris);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
+                Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::ScriptsAsAPageNext(page, scripts, data_uris) => {
                 let content_left = scripts.length > 0 || data_uris == DataUrisFound::Some;
@@ -247,8 +273,8 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                 let Some(kept) = kept_later_view(&page, View::Scripts, scripts, context)? else {
                     return Ok(None);
                 };
-                *self = PageViews::ScriptsAsTextNext(page, Rc::clone(&kept), data_uris);
-                Ok(Some(view_part(kept, ObjectKind::Html)))
+                *self = PageViews::ScriptsAsTextNext(page, kept.clone(), data_uris);
+                Ok(Some(kept.matched_as(ObjectKind::Html)))
             }
             PageViews::ScriptsAsTextNext(page, kept, data_uris) => {
                 let left_beside_the_same_bytes_as_text = data_uris == DataUrisFound::Some;
@@ -258,7 +284,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
                     return Ok(ended.record());
                 }
                 *self = data_uris_next(page, data_uris, context);
-                Ok(Some(view_part(kept, ObjectKind::Text)))
+                Ok(Some(kept.matched_as(ObjectKind::Text)))
             }
             PageViews::DataUrisNext(mut data_uris) => {
                 let file = data_uris.next_file(context)?;
@@ -272,7 +298,7 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     }
 }
 
-impl LaterViews {
+impl LaterViews<'_> {
     fn hold_content(&self) -> bool {
         self.without_tags
             .as_ref()
@@ -328,16 +354,9 @@ fn data_uris_next<'o>(
     }
 }
 
-fn view_part<'o>(kept: Rc<dyn ObjectBytes>, matched_as: ObjectKind) -> ModuleOutput<'o> {
-    ModuleOutput::Part(Part {
-        bytes: PartBytes::Kept(kept),
-        role: PartRole::View { matched_as },
-    })
-}
-
-struct FirstView {
-    kept: Option<Rc<dyn ObjectBytes>>,
-    later: LaterViews,
+struct FirstView<'o> {
+    kept: Option<ViewBytes<'o>>,
+    later: LaterViews<'o>,
     style: StyleDataUris,
 }
 
@@ -348,11 +367,11 @@ enum StyleDataUris {
     CutShortAtAStyleEnd,
 }
 
-fn kept_first_view(
-    page: &Object<'_>,
+fn kept_first_view<'o>(
+    page: &Object<'o>,
     without_tags_bound: WithoutTags,
     context: &mut ModuleContext,
-) -> Result<FirstView, ModuleError> {
+) -> Result<FirstView<'o>, ModuleError> {
     let mut production = context.produce()?;
     let produced = produce_a_view(
         page,
@@ -364,20 +383,31 @@ fn kept_first_view(
         production.as_mut(),
         context.most_written_before_admission(),
         &|growth: Growth| context.charge_what_can_be_made_again(growth.bytes, growth.left_to_read),
-    )?;
+    );
+    let produced = match produced {
+        Ok(produced) => produced,
+        Err(refused) => {
+            released_unfinished(production);
+            return first_view_made_again(page, without_tags_bound, context, refused);
+        }
+    };
     if produced.a_script_was_cut_by_the_decoding_allowance {
         context.reached_silently(Limit::MostDecodedScriptBytes);
     }
     let kept = admitted(production.finished(), produced.length, context);
     let [without_tags, scripts] = produced.later.map(|later| LaterView {
         length: later.length,
-        held: later
+        residence: later
             .held
-            .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok()),
+            .and_then(|growing| context.hold_pieces(growing.into_pieces()).ok())
+            .map_or(
+                LaterViewResidence::ProducedWhenMatched,
+                LaterViewResidence::Held,
+            ),
     });
     let style = produced.style;
     Ok(FirstView {
-        kept,
+        kept: kept.map(ViewBytes::Kept),
         later: LaterViews {
             without_tags: (without_tags_bound == WithoutTags::Matched).then_some(without_tags),
             scripts,
@@ -387,39 +417,133 @@ fn kept_first_view(
     })
 }
 
-fn kept_later_view(
-    page: &Object<'_>,
-    view: View,
-    later: LaterView,
+fn first_view_made_again<'o>(
+    page: &Object<'o>,
+    without_tags_bound: WithoutTags,
     context: &mut ModuleContext,
-) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
-    let mut production = context.produce()?;
-    let most_written = context.most_written_before_admission();
-    match later.held {
-        Some(held) => held.moved_into(production.as_mut(), most_written)?,
-        None if later.length == 0 => {}
-        None => {
-            let produced_again = produce_a_view(
-                page,
-                view,
-                Normalising::Again,
-                context.page_reading(),
-                production.as_mut(),
-                most_written,
-                &|_| None,
-            )?
-            .length;
-            if produced_again != later.length {
-                return Err(ModuleError::Input(InputError::ChangedWhileScanned(
-                    FileChange::ProducedAgainAtAnotherLength {
-                        measured: later.length,
-                        produced_again,
-                    },
-                )));
-            }
+    refused: ModuleError,
+) -> Result<FirstView<'o>, ModuleError> {
+    let mut facts = PageFacts::default();
+    let made_again = page_made_again(page, context, refused, |chunks| facts.note(chunks))?;
+    if facts.a_script_was_cut_by_the_decoding_allowance {
+        context.reached_silently(Limit::MostDecodedScriptBytes);
+    }
+    let later = |view| LaterView {
+        length: made_again.length(view),
+        residence: LaterViewResidence::MadeAgain(Rc::clone(&made_again)),
+    };
+    Ok(FirstView {
+        later: LaterViews {
+            without_tags: (without_tags_bound == WithoutTags::Matched)
+                .then(|| later(View::WithoutTags)),
+            scripts: later(View::Scripts),
+            data_uris: DataUrisFound::counted(facts.data_uris),
+        },
+        style: facts.style_data_uris(),
+        kept: Some(ViewBytes::MadeAgain(made_again, View::WithoutComments)),
+    })
+}
+
+fn page_made_again<'o>(
+    page: &Object<'o>,
+    context: &ModuleContext,
+    refused: ModuleError,
+    each_chunk: impl FnMut(&PageInChunks<'o>),
+) -> Result<Rc<PageMadeAgain<'o>>, ModuleError> {
+    let Some(memory) = context.places_kept_where_extra_content_did_not_fit(&refused) else {
+        return Err(refused);
+    };
+    PageMadeAgain::of(page, context.page_reading(), &memory, each_chunk)?
+        .map(Rc::new)
+        .ok_or(refused)
+}
+
+#[derive(Default)]
+struct PageFacts {
+    a_script_was_cut_by_the_decoding_allowance: bool,
+    data_uris: u64,
+    style: StyleDataWatch,
+    stopped_at_a_style_end: bool,
+}
+
+impl PageFacts {
+    fn note(&mut self, chunks: &PageInChunks<'_>) {
+        self.style.watch(chunks.style_text());
+        self.a_script_was_cut_by_the_decoding_allowance =
+            chunks.a_script_was_cut_by_the_decoding_allowance();
+        self.data_uris = chunks.data_uris_opened();
+        self.stopped_at_a_style_end = chunks.stopped_at_a_style_end();
+    }
+
+    fn style_data_uris(&self) -> StyleDataUris {
+        match (self.stopped_at_a_style_end, self.style.holds_a_data_uri()) {
+            (true, _) => StyleDataUris::CutShortAtAStyleEnd,
+            (false, true) => StyleDataUris::Held,
+            (false, false) => StyleDataUris::NotHeld,
         }
     }
-    Ok(admitted(production.finished(), later.length, context))
+}
+
+fn kept_later_view<'o>(
+    page: &Object<'o>,
+    view: View,
+    later: LaterView<'o>,
+    context: &mut ModuleContext,
+) -> Result<Option<ViewBytes<'o>>, ModuleError> {
+    if let LaterViewResidence::MadeAgain(made_again) = later.residence {
+        return Ok(Some(ViewBytes::MadeAgain(made_again, view)));
+    }
+    let mut production = context.produce()?;
+    let most_written = context.most_written_before_admission();
+    let written = match later.residence {
+        LaterViewResidence::Held(held) => held
+            .moved_into(production.as_mut(), most_written)
+            .map_err(ModuleError::Store),
+        _ if later.length == 0 => Ok(()),
+        _ => produced_again_at_its_length(
+            page,
+            view,
+            later.length,
+            context.page_reading(),
+            production.as_mut(),
+            most_written,
+        ),
+    };
+    if let Err(refused) = written {
+        released_unfinished(production);
+        let made_again = page_made_again(page, context, refused, |_| {})?;
+        return Ok(Some(ViewBytes::MadeAgain(made_again, view)));
+    }
+    Ok(admitted(production.finished(), later.length, context).map(ViewBytes::Kept))
+}
+
+fn produced_again_at_its_length(
+    page: &Object<'_>,
+    view: View,
+    measured: u64,
+    reading: PageReading,
+    production: &mut dyn Production,
+    most_written: u64,
+) -> Result<(), ModuleError> {
+    let produced_again = produce_a_view(
+        page,
+        view,
+        Normalising::Again,
+        reading,
+        production,
+        most_written,
+        &|_| None,
+    )?
+    .length;
+    if produced_again != measured {
+        return Err(ModuleError::Input(InputError::ChangedWhileScanned(
+            FileChange::ProducedAgainAtAnotherLength {
+                measured,
+                produced_again,
+            },
+        )));
+    }
+    Ok(())
 }
 
 fn admitted(
@@ -525,7 +649,7 @@ fn produce_a_view(
         Output::new(),
         reading,
     );
-    let mut style = StyleDataWatch::default();
+    let mut facts = PageFacts::default();
     let mut held = LATER_VIEWS.map(|later| match normalising {
         Normalising::First { hold_without_tags } if later != view => {
             (later != View::WithoutTags || hold_without_tags).then(GrowingView::new)
@@ -533,30 +657,19 @@ fn produce_a_view(
         Normalising::First { .. } | Normalising::Again => None,
     });
     while chunks.normalise_a_chunk(reread)? {
-        let ready = if chunks.is_finished() {
-            Ready::Every
-        } else {
-            Ready::Settled
-        };
+        let ready = chunks.ready();
         write_within(production, chunks.output(view).ready(ready), most_written)?;
         hold_within(&mut chunks, &mut held, ready, charge);
-        style.watch(chunks.style_text());
-        for every in View::ALL {
-            chunks.output(every).let_go_of(ready);
-        }
-        chunks.data_uri_files().let_go();
+        facts.note(&chunks);
+        chunks.let_go_of_what_is(ready);
     }
     let [without_tags, scripts] = held;
     Ok(ProducedView {
         length: chunks.output(view).length(),
-        a_script_was_cut_by_the_decoding_allowance: chunks
-            .a_script_was_cut_by_the_decoding_allowance(),
-        data_uris: chunks.data_uri_files().opened(),
-        style: match (chunks.stopped_at_a_style_end(), style.holds_a_data_uri()) {
-            (true, _) => StyleDataUris::CutShortAtAStyleEnd,
-            (false, true) => StyleDataUris::Held,
-            (false, false) => StyleDataUris::NotHeld,
-        },
+        a_script_was_cut_by_the_decoding_allowance: facts
+            .a_script_was_cut_by_the_decoding_allowance,
+        data_uris: facts.data_uris,
+        style: facts.style_data_uris(),
         later: [
             MeasuredView {
                 length: chunks.output(View::WithoutTags).length(),

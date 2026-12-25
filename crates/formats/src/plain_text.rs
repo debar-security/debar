@@ -4,14 +4,14 @@ use debar_image::ObjectKind;
 use debar_platform::input::ObjectBytes;
 
 use crate::accounts::AccountsForItself;
+use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, NormalisedText, ViewSizeBound};
 use crate::facts::LeftByASwitch;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
-use crate::plain_text::normalised_text::{PieceLength, normalise};
-use crate::stretches::views_in_what_is_held;
+use crate::plain_text::normalised_text::{PieceLength, made_again_from_places, normalise};
 
 pub struct PlainText;
 
@@ -53,7 +53,7 @@ impl FormatModule for PlainText {
         match context.current_kind() {
             ObjectKind::Html => Ok(Box::new(TextView::Finished)),
             ObjectKind::Mail => Ok(Box::new(TextView::PendingThenMatchedAsMail(object))),
-            _ => Ok(views_in_what_is_held(object, context, view_of_a_text)),
+            _ => Ok(Box::new(TextView::Pending(object))),
         }
     }
 }
@@ -76,17 +76,10 @@ impl FormatModule for ScriptText {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        context: &mut ModuleContext,
+        _context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(views_in_what_is_held(object, context, view_of_a_text))
+        Ok(Box::new(TextView::Pending(object)))
     }
-}
-
-fn view_of_a_text<'o>(
-    text: Object<'o>,
-    _context: &mut ModuleContext,
-) -> Box<dyn PartSource<'o> + 'o> {
-    Box::new(TextView::Pending(text))
 }
 
 enum TextView<'o> {
@@ -137,16 +130,29 @@ impl<'o> PartSource<'o> for TextView<'o> {
             return self.next(context);
         }
         let mut production = context.produce()?;
-        let length = normalise(
+        let normalised = normalise(
             &object,
             piece,
             production.as_mut(),
             context.most_written_before_admission(),
-        )?;
+        );
+        let (length, bytes) = match normalised {
+            Ok(length) => (length, PartBytes::Kept(production.finished())),
+            Err(refused) => {
+                released_unfinished(production);
+                let Some(memory) = context.places_kept_where_extra_content_did_not_fit(&refused)
+                else {
+                    return Err(refused);
+                };
+                let Some(text) = made_again_from_places(&object, piece, &memory)? else {
+                    return Err(refused);
+                };
+                (text.length(), PartBytes::Regenerable(Box::new(text)))
+            }
+        };
         if context.admit_a_view(length).is_err() {
             return self.next(context);
         }
-        let bytes = PartBytes::Kept(production.finished());
         Ok(Some(ModuleOutput::Part(Part {
             bytes,
             role: PartRole::View {

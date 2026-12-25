@@ -43,6 +43,12 @@ pub struct Encodings {
     pub quoted_printable: bool,
 }
 
+pub const AS_WRITTEN: Encodings = Encodings {
+    as_written: true,
+    base64: false,
+    quoted_printable: false,
+};
+
 impl Encodings {
     pub const fn is_encoded(self) -> bool {
         self.base64 || self.quoted_printable

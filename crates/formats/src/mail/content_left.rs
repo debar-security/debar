@@ -2,18 +2,20 @@ use debar_platform::input::InputError;
 use memchr::memchr2;
 
 use crate::byte_store::Production;
+use crate::mail::blocks_given::BlocksGiven;
 use crate::mail::encoded_blocks::may_announce_a_block;
 use crate::mail::handed_on::Reading;
 use crate::mail::line_decoding::{
-    Base64Carry, base64, base64_flush, hex_digit, is_exactly_one_uuencoded_line, is_yenc_end,
-    uudecoded_line_with_its_blanks, yenc_with_both_shifts,
+    Base64Carry, base64, base64_flush, hex_digit, is_yenc_end, uudecoded_line_with_its_blanks,
+    yenc_with_both_shifts,
 };
-use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on, without_line_ends};
+use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::module::ModuleError;
 use crate::object::Object;
 
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
 const WORK_OF_LOOKING_AT_A_PIECE_IN_BYTES: usize = 48;
+const WORK_OF_COMPARING_A_LINE_IN_BYTES: usize = 128;
 const BYTES_LOOKED_AT_OF_A_LINE: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -160,41 +162,15 @@ pub fn first_line_of(object: &Object<'_>, content: &ContentLeft) -> Result<Vec<u
     Ok(piece)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BlocksSearchedFor {
-    Any,
-    ThoseTheLinesAsWrittenDoNotGive,
-}
-
 pub fn announces_an_encoded_block(
     object: &Object<'_>,
     content: &ContentLeft,
-    searched_for: BlocksSearchedFor,
 ) -> Result<bool, InputError> {
     charge_work_on(object, WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES)?;
     let mut decoding = Decoding::of(object, content);
-    let mut as_written = match searched_for {
-        BlocksSearchedFor::Any => None,
-        BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive => Some(Decoding::of(
-            object,
-            &ContentLeft {
-                decoded: Decoded::AsWritten,
-                ..*content
-            },
-        )),
-    };
-    let mut written = Vec::new();
-    let mut in_a_block_as_written = false;
-    let mut written_as_it_decodes = true;
     let mut piece = Vec::new();
-    let mut line = Vec::new();
+    let mut line = LineLookedAt::default();
     while decoding.next_line(&mut piece)? {
-        written.clear();
-        if let Some(lines) = &mut as_written {
-            lines.next_line(&mut written)?;
-        }
-        written_as_it_decodes &= without_line_ends(&piece) == without_line_ends(&written);
-        let announced_as_written = !written.is_empty() && may_announce_a_block(&written);
         charge_work_on(
             object,
             piece
@@ -203,26 +179,75 @@ pub fn announces_an_encoded_block(
         )?;
         let mut rest = piece.as_slice();
         while let Some(end) = memchr2(b'\n', b'\r', rest) {
-            line.extend_from_slice(rest.get(..end).unwrap_or_default());
-            let is_uuencoded_only_once_decoded = in_a_block_as_written
-                && !written_as_it_decodes
-                && is_exactly_one_uuencoded_line(&line);
-            if is_uuencoded_only_once_decoded
-                || (may_announce_a_block(&line) && !announced_as_written)
-            {
+            line.goes_on_with(rest.get(..end).unwrap_or_default());
+            if may_announce_a_block(&line.text) {
                 return Ok(true);
             }
-            written_as_it_decodes = true;
             line.clear();
             rest = rest.get(end.saturating_add(1)..).unwrap_or_default();
         }
-        in_a_block_as_written =
-            announced_as_written || (in_a_block_as_written && !written.trim_ascii_end().is_empty());
-        let room = BYTES_LOOKED_AT_OF_A_LINE.saturating_sub(line.len());
-        line.extend_from_slice(rest.get(..room.min(rest.len())).unwrap_or_default());
+        line.goes_on_with(rest);
         piece.clear();
     }
-    Ok(may_announce_a_block(&line))
+    Ok(may_announce_a_block(&line.text))
+}
+
+pub fn decodes_to_blocks_its_lines_as_written_do_not_give(
+    object: &Object<'_>,
+    content: &ContentLeft,
+) -> Result<bool, InputError> {
+    charge_work_on(object, WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES)?;
+    let mut decoding = Decoding::of(object, content);
+    let mut as_written = Decoding::of(
+        object,
+        &ContentLeft {
+            decoded: Decoded::AsWritten,
+            ..*content
+        },
+    );
+    let mut decoded_gives = BlocksGiven::going_on_past_damage();
+    let mut written_gives = BlocksGiven::default();
+    let mut piece = Vec::new();
+    let mut written = Vec::new();
+    while decoding.next_line(&mut piece)? {
+        as_written.next_line(&mut written)?;
+        charge_work_on(
+            object,
+            piece
+                .len()
+                .saturating_add(written.len())
+                .saturating_add(WORK_OF_COMPARING_A_LINE_IN_BYTES),
+        )?;
+        written_gives.take(&written);
+        decoded_gives.take(&piece);
+        if !decoded_gives.is_inside_a_line_to_compare()
+            && decoded_gives.more_than(&mut written_gives)
+        {
+            return Ok(true);
+        }
+        piece.clear();
+        written.clear();
+    }
+    written_gives.end();
+    decoded_gives.end();
+    Ok(decoded_gives.more_than(&mut written_gives))
+}
+
+#[derive(Debug, Default)]
+struct LineLookedAt {
+    text: Vec<u8>,
+}
+
+impl LineLookedAt {
+    fn goes_on_with(&mut self, bytes: &[u8]) {
+        let room = BYTES_LOOKED_AT_OF_A_LINE.saturating_sub(self.text.len());
+        self.text
+            .extend_from_slice(bytes.get(..room.min(bytes.len())).unwrap_or_default());
+    }
+
+    fn clear(&mut self) {
+        self.text.clear();
+    }
 }
 
 pub fn decode(

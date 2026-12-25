@@ -1,7 +1,9 @@
 use crate::mail::content_left::{Decoded, Irregular};
 use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::{contains, starts_with_ignoring_case};
-use crate::mail::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
+use crate::mail::line_decoding::{
+    lacks_blanks_at_its_end, uudecoded_line, uudecoded_line_with_its_blanks,
+};
 use crate::mail::lines::RawLine;
 use crate::mail::marker_lines::names_binhex;
 
@@ -52,6 +54,7 @@ pub struct BlockSearch {
 
 #[derive(Debug, Default)]
 struct UuencodedSearch {
+    goes_on_past_damage: bool,
     open: Option<UuencodedBlock>,
     after_a_line_of_no_data: bool,
 }
@@ -97,6 +100,16 @@ enum UuencodedLine {
 }
 
 impl BlockSearch {
+    pub fn going_on_past_damage() -> Self {
+        Self {
+            uuencoded: UuencodedSearch {
+                goes_on_past_damage: true,
+                ..UuencodedSearch::default()
+            },
+            ..Self::default()
+        }
+    }
+
     pub fn next(
         &mut self,
         line: &RawLine,
@@ -138,6 +151,23 @@ impl BlockSearch {
         } else if start.kind == Kind::Uuencoded && !is_decoded_first {
             self.uuencoded.starts(after);
         }
+    }
+
+    pub fn data_of(&self, line: &[u8]) -> Vec<u8> {
+        let mut data = Vec::new();
+        if start_of_a_block(line).is_some_and(|start| start.marks == 0) {
+            return data;
+        }
+        if self.uuencoded.open.is_some() && uuencoded(line) == UuencodedLine::Decodes {
+            uudecoded_line_with_its_blanks(line, &mut data);
+        }
+        if self.base64.is_some() {
+            data.extend(line.iter().filter(|byte| !byte.is_ascii_whitespace()));
+        }
+        if self.yenc.as_ref().is_some_and(|block| block.from.is_some()) {
+            data.extend_from_slice(line);
+        }
+        data
     }
 
     pub const fn any_block_is_open(&self) -> bool {
@@ -272,7 +302,11 @@ impl UuencodedSearch {
                 self.after_a_line_of_no_data = !text.eq_ignore_ascii_case(UUENCODE_END);
                 self.ended(line.start, false, ended);
             }
-            UuencodedLine::Damaged if block.decoded_a_line => self.ended(line.start, true, ended),
+            UuencodedLine::Damaged if block.decoded_a_line => {
+                if start.is_some() || !self.goes_on_past_damage {
+                    self.ended(line.start, true, ended);
+                }
+            }
             UuencodedLine::Damaged if may_be_uuencoded(text) => {
                 block.damaged = true;
                 block.has_another_reading |= may_be_read_another_way(line);

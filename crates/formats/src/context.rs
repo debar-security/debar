@@ -15,6 +15,7 @@ use crate::held_bytes::{
 };
 use crate::limits::{Limit, Reached, Room};
 use crate::mail::MessagesOpened;
+use crate::module::ModuleError;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -894,6 +895,19 @@ impl<'s> ModuleContext<'s> {
 
     pub(crate) const fn regenerated_reading(&self) -> &BoundedMemory {
         &self.regenerated_reading
+    }
+
+    pub(crate) fn places_kept_where_extra_content_did_not_fit(
+        &self,
+        refused: &ModuleError,
+    ) -> Option<BoundedMemory> {
+        match (self.content_being_scanned(), refused) {
+            (
+                ContentBeingScanned::Extra,
+                ModuleError::Store(StoreError::Refused(Limit::ExtraSize)),
+            ) => self.reading_beyond_the_reference.clone(),
+            _ => None,
+        }
     }
 
     pub fn regenerated_reading_charged(

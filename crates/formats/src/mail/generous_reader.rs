@@ -11,15 +11,15 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
 use crate::mail::content_left::{
-    Base64UpToItsPadding, BlocksSearchedFor, ContentLeft, Decoded, Irregular, MailInIt,
-    announces_an_encoded_block, decode, first_line_of,
+    Base64UpToItsPadding, ContentLeft, Decoded, Irregular, MailInIt, announces_an_encoded_block,
+    decode, decodes_to_blocks_its_lines_as_written_do_not_give, first_line_of,
 };
 use crate::mail::decoded_text::DecodedText;
 use crate::mail::encoded_blocks::{
     BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
 };
 use crate::mail::generous_headers::{
-    BINHEX_FILE, ENCRYPTED_PART, Encodings, HeadersRead, Stated, StatedType,
+    AS_WRITTEN, BINHEX_FILE, ENCRYPTED_PART, Encodings, HeadersRead, Stated, StatedType,
     changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
     is_a_header, states_an_encoding,
 };
@@ -33,7 +33,7 @@ use crate::mail::open_sections::{
 };
 use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
-use crate::object::Object;
+use crate::object::{Object, ReadingCharged, Regenerable};
 
 const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 8;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
@@ -66,6 +66,8 @@ pub struct GenerousReader<'o> {
     read_as: ReadAs,
     first_separator: Option<u64>,
     undeclared: Option<UndeclaredDelimiter>,
+    texts_with_other_blocks: VecDeque<ContentLeft>,
+    blocks_of_a_text: Option<Box<Self>>,
 }
 
 struct UndeclaredDelimiter {
@@ -79,6 +81,7 @@ struct UndeclaredDelimiter {
 enum ReadAs {
     AMailbox { some_text_goes_on: bool },
     OneMessage,
+    TheBlocksOfAText,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -137,11 +140,6 @@ enum After {
     AnUncertainDelimiter,
 }
 
-const AS_WRITTEN: Encodings = Encodings {
-    as_written: true,
-    base64: false,
-    quoted_printable: false,
-};
 const OUTSIDE_EVERY_PART: At = At::OutsideEveryPart {
     after: After::Text,
     encoded: None,
@@ -227,6 +225,21 @@ impl<'o> GenerousReader<'o> {
             },
             first_separator: None,
             undeclared: None,
+            texts_with_other_blocks: VecDeque::new(),
+            blocks_of_a_text: None,
+        }
+    }
+
+    fn of_the_blocks_in(
+        text: &Object<'o>,
+        memory: &BoundedMemory,
+        context: &ModuleContext,
+    ) -> Self {
+        Self {
+            at: At::Content(Content::starting(0, AS_WRITTEN, Holds::TextOfTheFileItself)),
+            blocks: BlockSearch::going_on_past_damage(),
+            read_as: ReadAs::TheBlocksOfAText,
+            ..Self::new(text, HandedOn::within(memory), memory.clone(), 0, context)
         }
     }
 
@@ -249,6 +262,18 @@ impl<'o> GenerousReader<'o> {
                 if let Some(part) = self.handed_on(content, context)? {
                     return Ok(Some(ModuleOutput::Part(part)));
                 }
+                continue;
+            }
+            if let Some(blocks) = &mut self.blocks_of_a_text {
+                if let Some(output) = blocks.next(context)? {
+                    return Ok(Some(output));
+                }
+                self.blocks_of_a_text = None;
+            }
+            if let Some(text) = self.texts_with_other_blocks.pop_front() {
+                let blocks = self.blocks_of(text, context);
+                self.blocks_of_a_text =
+                    contained_beyond_the_reference(FoundBy::DebarAlone, blocks, context)?;
                 continue;
             }
             if matches!(self.at, At::TheEnd) {
@@ -303,7 +328,7 @@ impl<'o> GenerousReader<'o> {
                 length: left.to.saturating_sub(left.from),
             }
         } else if left.mail_in_it == MailInIt::WasOpenedAsItIsWritten {
-            self.decoded_as_it_is_read(*left)?
+            PartBytes::Regenerable(Box::new(self.decoded_as_it_is_read(*left)?))
         } else {
             let mut production = context.produce_beyond_the_reference()?;
             decode(&self.object, left, production.as_mut())?;
@@ -318,10 +343,30 @@ impl<'o> GenerousReader<'o> {
         })
     }
 
-    fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<PartBytes<'o>, ModuleError> {
-        let text = DecodedText::of(&self.object, left, &self.memory)?
-            .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))?;
-        Ok(PartBytes::Regenerable(Box::new(text)))
+    fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<DecodedText<'o>, ModuleError> {
+        DecodedText::of(&self.object, left, &self.memory)?
+            .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))
+    }
+
+    fn blocks_of(
+        &self,
+        text: ContentLeft,
+        context: &ModuleContext,
+    ) -> Result<Box<Self>, ModuleError> {
+        let decoded = self.decoded_as_it_is_read(text)?;
+        let reading_charged =
+            ReadingCharged::within(&self.memory, decoded.most_reading_state_bytes())
+                .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))?;
+        let decoded = Object::regenerable(
+            Box::new(decoded),
+            self.object.work().clone(),
+            reading_charged,
+        );
+        Ok(Box::new(Self::of_the_blocks_in(
+            &decoded,
+            &self.memory,
+            context,
+        )))
     }
 
     fn typed_as_mail(
@@ -381,7 +426,9 @@ impl<'o> GenerousReader<'o> {
         if goes_on {
             self.goes_on(&line);
         } else {
-            self.a_line(&line, context)?;
+            if self.read_as != ReadAs::TheBlocksOfAText {
+                self.a_line(&line, context)?;
+            }
             if self.read_as != ReadAs::OneMessage {
                 self.look_for_blocks(&line, context)?;
             }
@@ -602,8 +649,12 @@ impl<'o> GenerousReader<'o> {
     }
 
     fn reached(&self, limit: Limit, context: &mut ModuleContext) {
-        let was_named_before = self.read_as == ReadAs::OneMessage && self.first_separator.is_none();
-        if !was_named_before {
+        let leaves_nothing_out = match self.read_as {
+            ReadAs::AMailbox { .. } => false,
+            ReadAs::OneMessage => self.first_separator.is_none(),
+            ReadAs::TheBlocksOfAText => limit == Limit::DamagedStructure,
+        };
+        if !leaves_nothing_out {
             context.reached_silently(limit);
         }
     }
@@ -1168,20 +1219,14 @@ impl<'o> GenerousReader<'o> {
         if is_a_message {
             return self.account_for(whole, None, context);
         }
-        let announces_a_block = announces_an_encoded_block(
-            &self.object,
-            &whole,
-            BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive,
-        )?;
+        let gives_other_blocks =
+            decodes_to_blocks_its_lines_as_written_do_not_give(&self.object, &whole)?;
         let is_typed_as_mail = self.typed_as_mail(&whole, context)?;
-        if announces_a_block && !is_typed_as_mail {
-            self.left.push_back(self.accounts.found(ContentLeft {
-                is_a_message: true,
-                ..whole
-            }));
+        if gives_other_blocks && !is_typed_as_mail {
+            self.texts_with_other_blocks.push_back(whole);
         }
         self.left.push_back(self.accounts.found(ContentLeft {
-            mail_in_it: if is_typed_as_mail || announces_a_block {
+            mail_in_it: if is_typed_as_mail {
                 MailInIt::IsOpened
             } else {
                 MailInIt::WasOpenedAsItIsWritten
@@ -1259,7 +1304,7 @@ impl<'o> GenerousReader<'o> {
         let its_lines_are_searched_here = found.decoded == Decoded::AsWritten;
         if its_lines_are_searched_here
             || found.is_a_message
-            || !announces_an_encoded_block(&self.object, &found, BlocksSearchedFor::Any)?
+            || !announces_an_encoded_block(&self.object, &found)?
         {
             return Ok(());
         }

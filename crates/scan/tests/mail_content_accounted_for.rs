@@ -625,6 +625,77 @@ fn on_two_lines_in_quoted_printable(line: &str) -> String {
     format!("{}=\n{}", first.concat(), second.concat())
 }
 
+#[test]
+fn a_block_whose_lines_only_decoding_gives_is_scanned_whatever_its_lines_look_like() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let uuencoded = on_two_lines_in_quoted_printable(MARKER_UUENCODED);
+    let (marker_starts, marker_goes_on) = MARKER_IN_BASE64.split_at(6);
+    let yenc_marker = yenc_marker();
+    for (name, block) in [
+        (
+            "a checksum character behind each line",
+            format!("begin 644 a.txt\n{uuencoded}X\n`\nend\n"),
+        ),
+        (
+            "a letter no uuencoded line holds",
+            format!("begin 644 a.txt\n{uuencoded}~=7E\n`\nend\n"),
+        ),
+        (
+            "a line that does not decode before it",
+            format!("begin 644 a.txt\n#86)C\nM=\nshort\n{uuencoded}\n`\nend\n"),
+        ),
+        (
+            "a line of no data before it",
+            format!("begin 644 a.txt\n#86)C\n`\n{uuencoded}\n`\nend\n"),
+        ),
+        (
+            "base64 lines",
+            format!("begin-base64 644 a.txt\n{marker_starts}=\n{marker_goes_on}\n====\n"),
+        ),
+        ("yEnc lines", yenc_marker.replace("zvkx~", "zv=\nkx~")),
+    ] {
+        let mailbox = format!(
+            "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
+{DATED}{HEAD}\n{block}"
+        );
+        let found = found_in(&image, mailbox.as_bytes());
+        assert!(
+            matches!(found, Found::Detected | Found::DetectedAndNamed),
+            "{name}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn a_block_every_line_of_which_is_read_as_written_is_clean_whatever_decoding_makes_of_it() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let line_holding = |letters: &str| format!("M{letters}{}\n", "1".repeat(60 - letters.len()));
+    for (name, block) in [
+        ("an escaped letter", line_holding("=41")),
+        ("an escaped line end", line_holding("11111=0A")),
+        ("an escaped return", line_holding("11111=0D")),
+        (
+            "a last letter that is an escape",
+            format!("M{}=\n", "1".repeat(59)),
+        ),
+    ] {
+        let mailbox = format!(
+            "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
+{DATED}{HEAD}\nbegin 644 a.bin\n{}{block}{}`\nend\n\nwords\n\n{DATED}{HEAD}\nwords\n",
+            line_holding("1"),
+            line_holding("2")
+        );
+        assert_eq!(found_in(&image, mailbox.as_bytes()), Found::Clean, "{name}");
+    }
+    let padded = format!(
+        "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n\n\
+{DATED}{HEAD}\nbegin-base64 644 a.bin\nd29yZHM=\n====\n\nwords\n"
+    );
+    assert_eq!(found_in(&image, padded.as_bytes()), Found::Clean);
+}
+
 fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Found)> {
     use Found::{Detected, DetectedAndNamed};
     let marker = base64_marker_at_every_place_in_a_group();
