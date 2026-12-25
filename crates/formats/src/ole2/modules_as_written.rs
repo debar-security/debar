@@ -18,6 +18,7 @@ use crate::ole2::stream_decoding::matched_as_a_macro;
 use crate::ole2::walk::FolderId;
 use crate::pulled::Reading;
 
+const OBJECTS_READ_IN_THE_TIME_A_PROJECT_IS_TAKEN_UP: u64 = 4;
 const OBJECTS_READ_IN_THE_TIME_A_SOURCE_IS_TAKEN_UP: u64 = 4;
 const SEARCHES_FOR_A_MODULE: u64 = 1;
 const BYTES_EXAMINED_IN_THE_TIME_A_TOKENS_BYTE_IS_READ: u64 = 2;
@@ -39,6 +40,13 @@ impl<'o> ModulesAsWritten<'o> {
         looked_for: &mut MacrosLookedFor,
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, ModuleError> {
+        context
+            .work()
+            .charge_setup_within_the_budget(SetupWork::DocumentWalk {
+                objects_read: OBJECTS_READ_IN_THE_TIME_A_PROJECT_IS_TAKEN_UP,
+                bytes_examined: 0,
+                searches: 0,
+            })?;
         let Some(cache) = cache_in(sectors, project, scan, looked_for, context)? else {
             return Ok(None);
         };
