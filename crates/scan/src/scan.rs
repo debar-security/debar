@@ -5674,7 +5674,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::HangulOle2
         | ObjectKind::Ole2
         | ObjectKind::SymbianInstaller
-        | ObjectKind::SymbianPackageOfFields => VolumeBehindTheMark::Named,
+        | ObjectKind::SymbianPackageFoundByDebarAlone => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian
@@ -5856,7 +5856,7 @@ const fn picture_kind_switch(kind: ObjectKind) -> Option<PictureSwitch> {
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone
-        | ObjectKind::SymbianPackageOfFields
+        | ObjectKind::SymbianPackageFoundByDebarAlone
         | ObjectKind::UuencodedDataInAText
         | ObjectKind::BinHexDataInAText
         | ObjectKind::EncodedScriptInAText

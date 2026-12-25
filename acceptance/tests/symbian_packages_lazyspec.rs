@@ -24,6 +24,14 @@ const FILE_TYPES: &str = "\
 1:8,12:19040010:SIS:CL_TYPE_ANY:CL_TYPE_SIS
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 ";
+const FILE_TYPES_FOUND_IN_ANY_FILE: &str = "\
+1:8,12:19040010:SIS:CL_TYPE_ANY:CL_TYPE_SIS
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:3c68746d6c3e:HTML:CL_TYPE_ANY:CL_TYPE_HTML
+1:*:4d5a{60-300}50450000:PE:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:255044462d312e:PDF:CL_TYPE_ANY:CL_TYPE_PDF
+";
 const BODIES: &str = "\
 Test.First:0:*:46495253544d41524b
 Test.Second:0:*:5345434f4e444d41524b
@@ -291,6 +299,16 @@ fn files_the_reference_scanner_leaves_unread_of_a_symbian_package_are_scanned_in
         );
     }
 
+    packed_in_place_of_a_condition(&scanner, REQUIREMENT);
+    let scanner = Scanner::configured(
+        "symbian-other-marks",
+        &[("types.ftm", FILE_TYPES_FOUND_IN_ANY_FILE.as_bytes())],
+    );
+    packages_showing_another_kinds_mark(&scanner, REQUIREMENT);
+}
+
+fn packed_in_place_of_a_condition(scanner: &Scanner, requirement: &str) {
+    let files = two_files(400);
     let hidden = marked(9, 300, SECOND_MARK);
     let mut package = old_package(&files[..1]);
     package.records.push(OldRecord::If {
@@ -300,8 +318,75 @@ fn files_the_reference_scanner_leaves_unread_of_a_symbian_package_are_scanned_in
     assert_eq!(
         native.detections,
         [FIRST, SECOND],
-        "{REQUIREMENT}: compressed bytes in place of a condition: {native:?}"
+        "{requirement}: compressed bytes in place of a condition: {native:?}"
     );
+
+    let repeated = [
+        b"one and the same line of text\n".repeat(20).as_slice(),
+        SECOND_MARK,
+    ]
+    .concat();
+    let mut package = old_package(&files[..1]);
+    package.records.push(OldRecord::If {
+        condition: zlib_stream(&repeated),
+    });
+    let bytes = package.bytes();
+    assert!(
+        !bytes
+            .windows(SECOND_MARK.len())
+            .any(|part| part == SECOND_MARK)
+    );
+    assert_eq!(
+        scanner.native(&bytes, &[]).detections,
+        [FIRST, SECOND],
+        "{requirement}: a repeated line in place of a condition"
+    );
+}
+
+fn packages_showing_another_kinds_mark(scanner: &Scanner, requirement: &str) {
+    let text = b"one and the same line of text\n".repeat(20);
+    let packed_mark = [text.as_slice(), SECOND_MARK].concat();
+    let archive = zip_archive(&[Member::stored("a", &unlike_anything(21, 3_000))]);
+    let program = [
+        b"MZ".as_slice(),
+        &unlike_anything(22, 100),
+        b"PE\0\0",
+        &unlike_anything(24, 3_000),
+    ]
+    .concat();
+    for (case, shown) in [
+        ("a page of six bytes", b"<html>".to_vec()),
+        ("an archive", archive),
+        ("a program", program),
+        (
+            "a PDF",
+            [b"%PDF-1.4\n".as_slice(), &unlike_anything(23, 300)].concat(),
+        ),
+    ] {
+        for packing in PACKINGS {
+            for edition in [Edition::First, Edition::Later] {
+                let mut package = old_package(&[shown.clone(), packed_mark.clone()]);
+                package.packing = packing;
+                package.edition = edition;
+                let bytes = package.bytes();
+                let inside = zip_archive(&[Member::deflated("a.sis", &bytes)]);
+                for (place, file) in [("alone", &bytes), ("inside a ZIP archive", &inside)] {
+                    let native = scanner.native(file, &[]);
+                    let case = format!("{requirement}: {case}, {packing:?}, {edition:?}, {place}");
+                    assert!(
+                        native.detections.iter().any(|name| name == SECOND),
+                        "{case}: {native:?}"
+                    );
+                    assert!(
+                        scanner
+                            .hashes_below(file, &[UNPROVED])
+                            .contains(&sha256(&packed_mark)),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -355,8 +440,12 @@ fn the_files_of_a_symbian_9_package_are_scanned_in_native_mode() {
     stored.packing = Packing::Stored;
     let native = scanner.native(&stored.bytes(), &[]);
     assert!(native.named.is_empty(), "{REQUIREMENT}: {native:?}");
-    let native = scanner.native(&stored.bytes(), &["--limits.extra-files=2"]);
-    assert_eq!(native.named, ["extra-files"], "{REQUIREMENT}: {native:?}");
+    let native = scanner.native(&stored.bytes(), &["--limits.extra-content-objects=2"]);
+    assert_eq!(
+        native.named,
+        ["extra-content-objects"],
+        "{REQUIREMENT}: {native:?}"
+    );
 }
 
 fn place_of(bytes: &[u8], part: &[u8]) -> usize {

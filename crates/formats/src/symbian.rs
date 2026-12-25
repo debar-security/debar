@@ -35,7 +35,7 @@ pub const FORMAT: Format = Format {
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [
     ObjectKind::SymbianInstaller,
-    ObjectKind::SymbianPackageOfFields,
+    ObjectKind::SymbianPackageFoundByDebarAlone,
 ];
 const IDENTIFIER_BYTES: u64 = 16;
 const IDENTIFIES_AN_OLD_PACKAGE_AT: usize = 8;
@@ -98,7 +98,7 @@ impl FormatModule for SymbianPackages {
         &self,
         object: &Object<'_>,
     ) -> Result<bool, ModuleError> {
-        Ok(form_of(object)? == Form::OfFields && !is_an_old_package_to_the_reference(object)?)
+        Ok(form_of(object)? != Form::Neither)
     }
 
     fn open<'o>(

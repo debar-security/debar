@@ -18,7 +18,7 @@ const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MARK: &[u8] = b"SETMARK\x01";
 const DAMAGED: u8 = b'!';
 const OPENED_AS: ObjectKind = ObjectKind::SymbianInstaller;
-const FOUND_WHERE_AN_OBJECT_STARTS: ObjectKind = ObjectKind::SymbianPackageOfFields;
+const FOUND_WHERE_AN_OBJECT_STARTS: ObjectKind = ObjectKind::SymbianPackageFoundByDebarAlone;
 const FOUND_ONLY_INSIDE_AN_OBJECT: ObjectKind = ObjectKind::Rar5SelfExtracting;
 
 struct Sets;

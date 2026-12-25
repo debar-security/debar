@@ -16,6 +16,7 @@ What a scan finds in a Symbian installation package (a SIS file), as a user of t
 ## Files The Reference Scanner Leaves Unread Of A Symbian Package Are Scanned In Native Mode
 
 - This holds for the files of a package of the first version, with a header of 68 bytes, and of a package made for several languages or with a file for each language, and for a file that comes after options.
+- This holds for a package of either version that carries a file whose bytes show another kind's mark, such as a page, an archive or a program, so that the reference scanner takes the package for something else.
 - What stands in place of a condition or of the capabilities a package asks for is scanned as well, unpacked where it is one whole compressed stream.
 - Each is extra content, and a comparison report leaves it out unless given `--unproved-extra-content`.
 

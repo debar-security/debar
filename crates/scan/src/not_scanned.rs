@@ -178,7 +178,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
-        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageOfFields => SYMBIAN,
+        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageFoundByDebarAlone => SYMBIAN,
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
         ObjectKind::AppleDiskImage => Some(content("dmg-image")),
@@ -251,7 +251,7 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
         ObjectKind::Tnef => Some(EngineFeature::MailTnef),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
-        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageOfFields => {
+        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageFoundByDebarAlone => {
             Some(EngineFeature::ArchiveSis)
         }
         ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
