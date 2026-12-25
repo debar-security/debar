@@ -411,8 +411,9 @@ fn a_header_whose_checksum_only_some_readers_find_is_read() {
             format!("{:06o}\0 ", sum - 256).into_bytes()
         }),
         ("with its digits set apart", |sum| {
-            let digits = format!("{sum:o}");
-            format!("{}_{}\0", &digits[..1], &digits[1..]).into_bytes()
+            let mut digits = format!("{sum:o}\0");
+            digits.insert(1, '_');
+            digits.into_bytes()
         }),
         ("with its base before it", |sum| {
             format!("0o{sum:05o}\0").into_bytes()
