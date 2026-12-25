@@ -12,7 +12,7 @@ use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::lines_read::{AlreadyRead, ReadBecause};
-use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
+use crate::mail::accounts::{reading_of, Accounts, AlreadyScanned, Unaccounted};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
 };
@@ -37,6 +37,7 @@ use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
 
+const LONGEST_LINE_END: u64 = 2;
 const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 12;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
@@ -348,6 +349,9 @@ impl<'o> GenerousReader<'o> {
             self.end_what_is_open(end, end, context)?;
             let closed = self.sections.close_every_one();
             self.name_the_sections_never_read(&closed, context);
+            if self.handed_on.left_out.any_was_never_read() {
+                context.reached_beyond_the_reference(Limit::ExtraSize);
+            }
             self.at = At::TheEnd;
             return Ok(());
         };
@@ -701,6 +705,9 @@ impl<'o> GenerousReader<'o> {
                 )
                 && self.line_typed_as_mail(text, context)?
             {
+                self.handed_on
+                    .left_out
+                    .is_read_in_the_object_handed_on(headers.from, up_to);
                 self.at = At::ScannedAsAnObject { up_to };
                 return Ok(());
             }
@@ -1006,6 +1013,7 @@ impl<'o> GenerousReader<'o> {
                 is_a_message: part.holds == Holds::AMessage,
                 because: self.why_read(part, reading),
             };
+            self.note_what_was_left_out_is_read_in(&found, first_text);
             let scanned = match part.holds {
                 Holds::TextOfTheFileItself => {
                     AlreadyScanned::as_the_text_of_the_object(&self.object, &found)
@@ -1031,6 +1039,21 @@ impl<'o> GenerousReader<'o> {
             }
         }
         Ok(())
+    }
+
+    fn note_what_was_left_out_is_read_in(&mut self, found: &ContentLeft, starts: u64) {
+        let left_out = &mut self.handed_on.left_out;
+        if found.is_a_message && found.decoded == Decoded::AsWritten {
+            left_out.is_read_in_the_object_handed_on(found.from, found.to);
+        }
+        let nothing_lies_before_the_line_that_ends_it =
+            found.to.saturating_add(LONGEST_LINE_END) >= self.previous_ends;
+        let up_to = if nothing_lies_before_the_line_that_ends_it {
+            self.read_up_to.max(found.to)
+        } else {
+            found.to
+        };
+        left_out.is_read_from_between(found.from, starts, up_to, reading_of(found.decoded));
     }
 
     fn why_read(&self, part: &Content, reading: Reading) -> ReadBecause {
@@ -1176,6 +1199,7 @@ impl<'o> GenerousReader<'o> {
                 whole,
             },
         };
+        self.note_what_was_left_out_is_read_in(&found, block.from);
         let taken_out = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from);
         let left_in_the_object_around_it =
             taken_out.is_none() && matches!(self.at, At::ScannedAsAnObject { .. });

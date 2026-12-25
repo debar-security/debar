@@ -36,7 +36,7 @@ impl AlreadyScanned {
     }
 }
 
-const fn reading_of(decoded: Decoded) -> Reading {
+pub const fn reading_of(decoded: Decoded) -> Reading {
     match decoded {
         Decoded::AsWritten => Reading::AsWritten,
         Decoded::Base64

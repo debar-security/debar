@@ -5399,7 +5399,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             _ => {
                 let kept = match self.current().within.nearest() {
-                    Some(text) if reached.limit == Limit::DamagedStructure => {
+                    Some(text)
+                        if matches!(reached.limit, Limit::DamagedStructure | Limit::ExtraSize) =>
+                    {
                         self.texts_read.held_back(
                             text,
                             self.damage_in_the_lines_at,

@@ -6,6 +6,7 @@ mod encoded_blocks;
 mod generous_headers;
 mod generous_reader;
 mod handed_on;
+mod left_out;
 mod header_text;
 mod headers;
 mod line_decoding;
@@ -167,7 +168,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     };
                     let made = match self.bytes_of(&output, context) {
                         Err(ModuleError::Store(StoreError::Refused(_)))
-                            if self.is_read_again_where_it_does_not_fit(&output, context) =>
+                            if self.is_left_to_the_reading_after_this_one(&output, context) =>
                         {
                             Produced::Nothing
                         }
@@ -350,14 +351,16 @@ impl<'o> MessageParts<'o> {
         Ok(Some(walker.walk(message, uuencoded)?))
     }
 
-    fn is_read_again_where_it_does_not_fit(
-        &self,
+    fn is_left_to_the_reading_after_this_one(
+        &mut self,
         output: &Output,
         context: &ModuleContext,
     ) -> bool {
         context.content_being_scanned() == ContentBeingScanned::Extra
-            && self.handed_on.is_some()
-            && matches!(output, Output::Lines { .. } | Output::Uudecoded { .. })
+            && self
+                .handed_on
+                .as_mut()
+                .is_some_and(|handed_on| handed_on.records_left_out(output))
     }
 
     fn walker<'w>(
