@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T03:57:44Z",
+ "generatedAt": "2026-12-25T04:14:09Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -68,6 +68,7 @@
    "have": [
     "MIME parts and transfer encodings",
     "Mailboxes",
+    "TNEF (winmail.dat): attachments, bodies, properties and embedded messages",
     "uuencoded blocks",
     "Bounced messages",
     "Links checked against the monitored and allowed addresses the databases list"
@@ -76,12 +77,12 @@
     "Every part of every message proven to be scanned or named"
    ],
    "label": "goal: Detection: mail",
-   "state": "waiting",
+   "state": "not-started",
    "counts": {
-    "open": 2,
-    "closed14d": 1,
+    "open": 1,
+    "closed14d": 2,
     "active": 0,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -96,32 +97,21 @@
      "pr": null
     },
     {
-     "number": 936,
-     "title": "The attachments, bodies and embedded messages of a TNEF file (winmail.dat) are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/936",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 946,
-      "title": "Open TNEF files (winmail.dat) and scan everything they hold",
-      "url": "https://github.com/debar-security/debar/pull/946",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 781,
      "title": "Links in mail are not checked for phishing, though the link lists are loaded",
      "url": "https://github.com/debar-security/debar/issues/781",
      "state": "closed",
      "closedAt": "2026-12-23T10:48:47Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 936,
+     "title": "The attachments, bodies and embedded messages of a TNEF file (winmail.dat) are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/936",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:42Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -138,19 +128,24 @@
    "have": [
     "Office Open XML members",
     "OLE2 streams and VBA project text",
-    "RTF embedded objects"
+    "RTF embedded objects",
+    "HWP 5 text, scripts, embedded items and distribution copies",
+    "HWP 3 text, pictures and embedded objects"
    ],
    "gaps": [
     "Password-protected documents",
-    "Other document formats"
+    "OneNote documents",
+    "Word and Excel 2003 XML documents",
+    "Hangul XML documents",
+    "XDP packages"
    ],
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 11,
-    "closed14d": 1,
+    "open": 8,
+    "closed14d": 3,
     "active": 2,
-    "waiting": 4
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -218,48 +213,6 @@
      "pr": null
     },
     {
-     "number": 931,
-     "title": "The compressed streams of HWP 5 documents are not scanned inflated",
-     "url": "https://github.com/debar-security/debar/issues/931",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 943,
-      "title": "Scan the streams of HWP 5 documents inflated",
-      "url": "https://github.com/debar-security/debar/pull/943",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 932,
-     "title": "What HWP 3 documents hold is not scanned",
-     "url": "https://github.com/debar-security/debar/issues/932",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 977,
-      "title": "Open ARJ, DMG, TNEF and Hangul files, and charge decoding for what it costs",
-      "url": "https://github.com/debar-security/debar/pull/977",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 937,
      "title": "The files inside Word and Excel 2003 XML documents, XDP packages and HWPML documents are not scanned",
      "url": "https://github.com/debar-security/debar/issues/937",
@@ -310,22 +263,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 931,
+     "title": "The compressed streams of HWP 5 documents are not scanned inflated",
+     "url": "https://github.com/debar-security/debar/issues/931",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:42Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 932,
+     "title": "What HWP 3 documents hold is not scanned",
+     "url": "https://github.com/debar-security/debar/issues/932",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:42Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 958,
-     "title": "Scan what HWP 3 documents hold",
-     "url": "https://github.com/debar-security/debar/pull/958",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "fail",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-pdf",
@@ -457,26 +417,35 @@
    "doneWhen": "Members of every archive the reference opens are scanned; none silently skipped.",
    "have": [
     "ZIP, gzip, bzip2, xz, TAR, CPIO",
-    "7z: stored, LZMA, LZMA2, PPMd, branch filters, BCJ2",
+    "7z: stored, LZMA, LZMA2, PPMd, x86 and ARM branch filters, BCJ2",
     "CAB: stored, MSZIP, LZX, Quantum",
     "Files packed by COMPRESS.EXE (SZDD)",
     "RAR 1.3 to 7: every method decoded",
+    "ARJ, self-extracting ones too: every method decoded",
     "LHA and LZH: every publicly described method decoded",
-    "Compiled AutoIt scripts: EA05, EA06"
+    "Compiled AutoIt scripts: EA05, EA06",
+    "Apple disk images (DMG): every block method, each partition as an object"
    ],
    "gaps": [
-    "Other archive and compressed-file formats",
-    "Disk images and file systems",
+    "ALZ, EGG, XAR, CHM, BinHex, SIS, KWAJ and QuickBASIC SZ files",
+    "7z: Deflate, BZip2 and the other methods and filters",
+    "ZIP: LZMA, PPMd, Shrink, Reduce and the other methods",
+    "xz: the ARM64 and RISC-V branch filters and the other filters",
+    "Encoded scripts and CryptFF files",
+    "Encrypted and sparse Apple disk images",
+    "ISO 9660 and UDF images",
+    "Partition tables: MBR, GPT, Apple",
+    "File systems: HFS+, APFS, FAT, exFAT, NTFS, ext and others",
     "Installers: NSIS, InstallShield, Inno Setup",
-    "Password-protected ZIP, 7z, RAR content"
+    "Password-protected ZIP, 7z, RAR and ARJ content"
    ],
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 25,
-    "closed14d": 4,
+    "open": 23,
+    "closed14d": 6,
     "active": 6,
-    "waiting": 6
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -551,27 +520,6 @@
      "pr": null
     },
     {
-     "number": 888,
-     "title": "The files inside ARJ archives are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/888",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 918,
-      "title": "Scan the files inside ARJ archives",
-      "url": "https://github.com/debar-security/debar/pull/918",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass-merges",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 891,
      "title": "The files inside ALZ archives are not scanned",
      "url": "https://github.com/debar-security/debar/issues/891",
@@ -643,27 +591,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 897,
-     "title": "Scan what an Apple disk image (DMG) holds",
-     "url": "https://github.com/debar-security/debar/issues/897",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 906,
-      "title": "Open Apple disk images",
-      "url": "https://github.com/debar-security/debar/pull/906",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 898,
@@ -789,6 +716,16 @@
      "pr": null
     },
     {
+     "number": 888,
+     "title": "The files inside ARJ archives are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/888",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:42Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 889,
      "title": "The files inside LHA and LZH archives are not scanned",
      "url": "https://github.com/debar-security/debar/issues/889",
@@ -814,6 +751,16 @@
      "url": "https://github.com/debar-security/debar/issues/895",
      "state": "closed",
      "closedAt": "2026-12-24T23:01:01Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 897,
+     "title": "Scan what an Apple disk image (DMG) holds",
+     "url": "https://github.com/debar-security/debar/issues/897",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:41Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -849,7 +796,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1060,7 +1007,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1456,18 +1403,19 @@
    "doneWhen": "Any content not scanned leaves a record and the file is never clean; findings beside the verdict.",
    "have": [
     "Byte store with encrypted spill",
-    "Error and not-scanned records"
+    "Error and not-scanned records",
+    "Every part handed on or named: 7z, ARJ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3"
    ],
    "gaps": [
-    "Every format proven to hand on or name each part of a file"
+    "Every part handed on or named, still to be proven: ZIP, RAR, CAB, TAR, CPIO, gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
    ],
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 41,
-    "closed14d": 20,
-    "active": 10,
-    "waiting": 5
+    "open": 38,
+    "closed14d": 22,
+    "active": 8,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -1585,7 +1533,7 @@
       "title": "Match text and web pages of any size limits.file-size admits through every view",
       "url": "https://github.com/debar-security/debar/pull/800",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pass",
@@ -1606,7 +1554,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1657,30 +1605,9 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 851,
-     "title": "A 7z archive can lose content without the result saying so",
-     "url": "https://github.com/debar-security/debar/issues/851",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 886,
-      "title": "Name what a 7z archive holds and no scanned file was read from",
-      "url": "https://github.com/debar-security/debar/pull/886",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -1712,12 +1639,20 @@
      "url": "https://github.com/debar-security/debar/issues/864",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/rar-accounts-for-all-of-itself",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 887,
+      "title": "Name what a RAR archive holds unscanned, and scan all of its comments",
+      "url": "https://github.com/debar-security/debar/pull/887",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 870,
@@ -1725,12 +1660,20 @@
      "url": "https://github.com/debar-security/debar/issues/870",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/rar-accounts-for-all-of-itself",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 887,
+      "title": "Name what a RAR archive holds unscanned, and scan all of its comments",
+      "url": "https://github.com/debar-security/debar/pull/887",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 900,
@@ -1818,27 +1761,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 952,
-     "title": "Content in a 7z archive's packed header that is no part of its file list is not named",
-     "url": "https://github.com/debar-security/debar/issues/952",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 886,
-      "title": "Name what a 7z archive holds and no scanned file was read from",
-      "url": "https://github.com/debar-security/debar/pull/886",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 961,
@@ -2111,6 +2033,16 @@
      "pr": null
     },
     {
+     "number": 851,
+     "title": "A 7z archive can lose content without the result saying so",
+     "url": "https://github.com/debar-security/debar/issues/851",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 858,
      "title": "A VBA module whose source cannot be read is not always named",
      "url": "https://github.com/debar-security/debar/issues/858",
@@ -2129,21 +2061,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 952,
+     "title": "Content in a 7z archive's packed header that is no part of its file list is not named",
+     "url": "https://github.com/debar-security/debar/issues/952",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 887,
-     "title": "Name what a RAR archive holds unscanned, and scan all of its comments",
-     "url": "https://github.com/debar-security/debar/pull/887",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 909,
      "title": "Name what a ZIP archive holds unscanned, and archives found and not opened",
@@ -2190,6 +2120,7 @@
    "doneWhen": "Every decoder's work is charged centrally within 2x of cost; no input exceeds stated time or memory.",
    "have": [
     "Shared charge point, charge-site lint",
+    "Decoding charged where it is done: cabinets, RAR, gzip, ZIP, bzip2, Apple disk images",
     "Bound ledger with a basis for every constant",
     "Fuzz target for every format module"
    ],
@@ -2197,10 +2128,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 49,
-    "closed14d": 12,
+    "open": 47,
+    "closed14d": 13,
     "active": 8,
-    "waiting": 5
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -2620,27 +2551,6 @@
      "pr": null
     },
     {
-     "number": 916,
-     "title": "A hostile cabinet or RAR archive can still run far past the scan time limit",
-     "url": "https://github.com/debar-security/debar/issues/916",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 920,
-      "title": "Charge what decoding a cabinet or a RAR archive costs, whether its bytes are kept or not",
-      "url": "https://github.com/debar-security/debar/pull/920",
-      "draft": false,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 930,
      "title": "The cost of searching a web page's style grows with the square of a run of certain characters",
      "url": "https://github.com/debar-security/debar/issues/930",
@@ -2656,12 +2566,20 @@
      "url": "https://github.com/debar-security/debar/issues/940",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 956,
+      "title": "Decode RAR's PPMd as cheaply as 7z's, and charge what it does",
+      "url": "https://github.com/debar-security/debar/pull/956",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pass",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 949,
@@ -2822,6 +2740,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 916,
+     "title": "A hostile cabinet or RAR archive can still run far past the scan time limit",
+     "url": "https://github.com/debar-security/debar/issues/916",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:13:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -2870,18 +2798,6 @@
      "gates": {
       "ci": "pass",
       "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 956,
-     "title": "Decode RAR's PPMd as cheaply as 7z's, and charge what it does",
-     "url": "https://github.com/debar-security/debar/pull/956",
-     "draft": false,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pass",
       "harness": "pending"
      }
     }
@@ -3172,7 +3088,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -3368,10 +3284,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "24ba06a6cf159424430868d36735a8feac12e813",
-     "committedAt": "2026-12-24T23:02:19Z",
+     "sha": "3d8336a0e47009f027b672c814730df9a8b3184a",
+     "committedAt": "2026-12-25T03:45:42Z",
      "commitsBehindMain": 1,
-     "mainHead": "51b83d37c0f718c10ac1b6868354fea19002e09a"
+     "mainHead": "10852bedccdea4b6c2aa316fafffd5ee5a8f311d"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3456,7 +3372,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3716,9 +3632,7 @@
     "Settings descriptions",
     "debar settings --describe"
    ],
-   "gaps": [
-    "Turn on GitHub Pages (owner)"
-   ],
+   "gaps": [],
    "label": "goal: User documentation",
    "state": "active",
    "counts": {
@@ -3772,7 +3686,7 @@
       "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
       "url": "https://github.com/debar-security/debar/pull/740",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -4161,7 +4075,5 @@
    }
   }
  ],
- "problems": [
-  "#940 is labelled claimed but no comment names its branch, so it reads as unclaimed"
- ]
+ "problems": []
 }
