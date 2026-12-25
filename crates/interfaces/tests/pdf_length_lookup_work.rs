@@ -19,10 +19,11 @@ const PDF_MAGIC: &[u8] = b"%PDF-";
 const LARGE_MEMBER_BYTES: usize = 16 * 1024 * 1024;
 const LARGE_MEMBER: u32 = 5;
 const LOOKUPS: usize = 20_000;
+const ROOM_FOR_THE_LARGE_MEMBER: &str = "64MiB";
 const SPACES_AFTER_THE_FIRST_TOKEN: usize = 200 * 1024;
 const SPACES_PAST_TWO_MILLISECONDS_OF_WORK: usize = 64 * 1024 * 1024;
 const LOOKUPS_INTO_THE_SPACED_OBJECT: usize = 16;
-const WORK_UNITS_FOR_A_BYTE_ADDED: u64 = 1;
+const WORK_UNITS_FOR_A_BYTE_ADDED: u64 = 4;
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
 
@@ -144,6 +145,10 @@ fn settings(given: &[(&str, String)]) -> Result<ScanSettings<'static>, Box<dyn s
         command_line: given
             .iter()
             .map(|(name, value)| ((*name).to_owned(), value.clone()))
+            .chain([(
+                "memory.extra-content".to_owned(),
+                ROOM_FOR_THE_LARGE_MEMBER.to_owned(),
+            )])
             .collect(),
     })?
     .scan_settings())
@@ -197,6 +202,13 @@ fn lookups_cost_work_linear_in_the_file(
     Ok(())
 }
 
+fn only_its_unreadable_lengths_are_named(report: &ScanReport) -> bool {
+    report
+        .limits
+        .iter()
+        .all(|reached| reached.limit == Limit::DamagedStructure)
+}
+
 fn work_added_by(
     image: &Image<'_>,
     shape: &str,
@@ -208,8 +220,8 @@ fn work_added_by(
     let fewer = scanned(image, fewer, room)?;
     let more = scanned(image, more, room)?;
     assert!(
-        matches!(fewer.completion, Completion::Complete)
-            && matches!(more.completion, Completion::Complete),
+        only_its_unreadable_lengths_are_named(&fewer)
+            && only_its_unreadable_lengths_are_named(&more),
         "{shape} {held}: {:?} {:?}",
         fewer.completion,
         more.completion
@@ -244,11 +256,16 @@ fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_work_limit_
         let room = ("memory.produced-bytes", held.to_owned());
         let whole = scanned(&image, &document, std::slice::from_ref(&room))?;
         assert!(
-            matches!(whole.completion, Completion::Complete),
+            only_its_unreadable_lengths_are_named(&whole),
             "{held}: {:?}",
             whole.completion
         );
-        let half = whole
+        let hardly_read_again = [
+            room.clone(),
+            ("limits.extra-content-work", "1ms".to_owned()),
+        ];
+        let read_once = scanned(&image, &document, &hardly_read_again)?;
+        let half = read_once
             .work_spent
             .checked_div(work_a_millisecond.saturating_mul(2))
             .unwrap_or(0)
@@ -264,7 +281,7 @@ fn lengths_read_from_one_large_object_stream_member_stop_at_the_scan_work_limit_
                 .iter()
                 .any(|reached| reached.limit == Limit::ScanTime),
             "{held}: {half}ms of {} work units: {:?}",
-            whole.work_spent,
+            read_once.work_spent,
             stopped.limits
         );
     }
@@ -289,7 +306,8 @@ impl ObjectObserver for ObjectsBelowTheDocument {
 }
 
 #[test]
-fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says() -> Outcome {
+fn a_length_pointing_at_a_document_object_ends_one_reading_of_the_stream_where_that_object_says()
+-> Outcome {
     let image = pdf_image()?;
     let image = Image::open(&image)?;
     let declared = STREAM_BYTES.len().saturating_sub(CUT_BYTES);
@@ -312,7 +330,11 @@ fn a_length_pointing_at_a_document_object_ends_the_stream_where_that_object_says
     let expected = STREAM_BYTES
         .get(..declared)
         .ok_or("declared past the stream")?;
-    assert_eq!(extracted.0, vec![expected.to_vec()]);
+    assert_eq!(
+        extracted.0,
+        [expected, STREAM_BYTES],
+        "as the length says, then to the end found, since readers differ"
+    );
     Ok(())
 }
 
@@ -352,9 +374,9 @@ fn the_walk_through_one_long_document_object_stops_at_the_scan_work_limit_named(
     let with_the_walk = scanned(&image, &walked, &limit)?;
 
     assert!(
-        matches!(without_the_walk.completion, Completion::Complete),
+        only_its_unreadable_lengths_are_named(&without_the_walk),
         "{past_all_but_the_walk}ms: {:?}",
-        without_the_walk.completion
+        without_the_walk.limits
     );
     assert!(
         with_the_walk
