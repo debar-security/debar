@@ -4,7 +4,7 @@ use crate::not_scanned::ContentNotScanned;
 use crate::readings_of_other_parts::{ReadingId, ReadingsOfOtherParts};
 use crate::report::LimitEvent;
 use crate::room_for_names::RoomForNames;
-use crate::texts_read::{HeldAgainst, TextId, TextsRead};
+use crate::texts_read::{HeldAgainst, PlaceOfAName, TextsRead};
 
 const ROOM_FOR_A_NAME: u64 = 128;
 const UNITS_FOR_A_NAME: u64 = 48;
@@ -17,7 +17,7 @@ pub(crate) enum Name {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum MetIn {
     AReadingOfOtherParts(ReadingId),
-    ATextOfAMessage { text: TextId, place: Option<u64> },
+    ATextOfAMessage(PlaceOfAName),
 }
 
 struct NameHeldBack {
@@ -50,7 +50,7 @@ impl NamesHeldBack {
     ) -> Result<(), Name> {
         let nothing_can_answer = match met_in {
             MetIn::AReadingOfOtherParts(_) => false,
-            MetIn::ATextOfAMessage { text, place } => !self.texts.may_answer(text, place),
+            MetIn::ATextOfAMessage(name) => !self.texts.may_answer(name),
         };
         let is_held = !nothing_can_answer
             && self
@@ -73,11 +73,11 @@ impl NamesHeldBack {
             (MetIn::AReadingOfOtherParts(reading), _) => {
                 !self.readings.all_of_it_was_scanned_by_other_parts(reading)
             }
-            (MetIn::ATextOfAMessage { text, place }, Name::LeftOut(_)) => {
-                !texts.answer(text, place, HeldAgainst::ADecodingStated)
+            (MetIn::ATextOfAMessage(name), Name::LeftOut(_)) => {
+                !texts.answer(name, HeldAgainst::ADecodingStated)
             }
-            (MetIn::ATextOfAMessage { text, place }, Name::NotScanned(_)) => {
-                !texts.answer(text, place, HeldAgainst::ABlockDecoded)
+            (MetIn::ATextOfAMessage(name), Name::NotScanned(_)) => {
+                !texts.answer(name, HeldAgainst::ABlockDecoded)
             }
         });
         names.into_iter().map(|held| held.name).collect()

@@ -207,7 +207,7 @@ pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
 pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
-pub use mail::MessagesOpened;
+pub use mail::{BytesBefore, MessagesOpened, PlacesOnceDecoded, base64_is_the_same_once_decoded};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use ole2_behind_its_size::{OLE2_DOCUMENTS_BEHIND_THEIR_SIZE, Ole2DocumentsBehindTheirSize};
 pub use onenote::{ONENOTE_SECTIONS, OneNoteSections};

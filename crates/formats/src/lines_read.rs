@@ -22,6 +22,7 @@ pub struct LinesRead {
     pub from: u64,
     pub to: u64,
     pub decoded: Decoded,
+    pub put_before: u64,
     pub because: ReadBecause,
 }
 
@@ -34,8 +35,6 @@ pub struct OpenedMessage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlreadyRead {
     LinesScannedInAPart(LinesRead),
-    TheSameMessage {
-        before: OpenedMessage,
-        content_from: u64,
-    },
+    ContentStartsAt(u64),
+    TheSameMessage { before: OpenedMessage },
 }

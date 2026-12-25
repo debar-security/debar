@@ -31,6 +31,7 @@ impl ContentLeft {
             from: self.from,
             to: self.to,
             decoded: self.decoded,
+            put_before: 0,
             because: self.because,
         }
     }

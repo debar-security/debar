@@ -19,6 +19,7 @@ mod messages_opened;
 mod notable_lines;
 mod open_sections;
 mod output;
+mod places_once_decoded;
 mod similarity;
 mod stated_boundaries;
 mod stored;
@@ -94,6 +95,7 @@ impl FormatModule for MailMessages {
 }
 
 pub use messages_opened::MessagesOpened;
+pub use places_once_decoded::{BytesBefore, PlacesOnceDecoded, base64_is_the_same_once_decoded};
 
 struct MessageParts<'o> {
     object: Object<'o>,
@@ -182,6 +184,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                         handed_on.record(&output, written.given);
                     }
                     if let Some(bytes) = bytes {
+                        context.hands_on_lines(output.lines_read());
                         return Ok(Some(ModuleOutput::Part(Part {
                             bytes,
                             role: PartRole::Child {
@@ -288,18 +291,20 @@ impl<'o> MessageParts<'o> {
             return Ok(false);
         };
         let stated = stated.map_err(ModuleError::Input)?;
+        context.content_starts_at(stated.from());
         let before = opened.opened_before_or_now(stated, context.opening());
         if let OpenedBefore::As(Some(before)) = before {
-            context.is_the_same_message_as(before, stated.from());
+            context.is_the_same_message_as(before);
         }
         Ok(before != OpenedBefore::Not)
     }
 
-    fn note_that_it_was_opened(&self, context: &ModuleContext) {
+    fn note_that_it_was_opened(&self, context: &mut ModuleContext) {
         if let (Some(opened), Some(Ok(stated))) =
             (context.messages_opened(), self.stated_content(context))
         {
             opened.opened_before_or_now(stated, context.opening());
+            context.content_starts_at(stated.from());
         }
     }
 

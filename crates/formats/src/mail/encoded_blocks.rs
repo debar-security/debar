@@ -37,7 +37,7 @@ pub enum BlockEnded {
     BinhexFile,
     EncryptedText,
     QuotedTextNotDecoded,
-    Damaged,
+    Damaged { announced_at: u64 },
     Block { block: EncodedBlock, damaged: bool },
 }
 
@@ -148,15 +148,22 @@ impl BlockSearch {
         }
     }
 
-    pub const fn any_block_is_open(&self) -> bool {
-        self.uuencoded.open.is_some() || self.base64.is_some() || self.yenc.is_some()
+    pub fn any_block_is_open(&self) -> bool {
+        self.last_announced_of_those_open().is_some()
+    }
+
+    pub fn last_announced_of_those_open(&self) -> Option<u64> {
+        let uuencoded = self.uuencoded.open.map(|block| block.announced_at);
+        let base64 = self.base64.map(|block| block.announced_at);
+        let yenc = self.yenc.map(|block| block.announced_at);
+        uuencoded.max(base64).max(yenc)
     }
 
     pub const fn a_block_of_any_text_is_open(&self) -> bool {
         self.yenc.is_some()
     }
 
-    pub const fn a_blank_line_changes_nothing(&self) -> bool {
+    pub fn a_blank_line_changes_nothing(&self) -> bool {
         !self.any_block_is_open() && self.quoted.is_none()
     }
 
@@ -248,7 +255,9 @@ impl BlockSearch {
                 damaged,
             });
         } else if damaged {
-            self.ended.push(BlockEnded::Damaged);
+            self.ended.push(BlockEnded::Damaged {
+                announced_at: block.announced_at,
+            });
         }
     }
 }
@@ -290,7 +299,9 @@ impl UuencodedSearch {
             UuencodedLine::Damaged if may_be_uuencoded(text) => {
                 block.damaged = true;
                 block.has_another_reading |= may_be_read_another_way(line);
-                ended.push(BlockEnded::Damaged);
+                ended.push(BlockEnded::Damaged {
+                    announced_at: block.announced_at,
+                });
             }
             UuencodedLine::Damaged if block.damaged => {
                 self.after_a_line_of_no_data = true;
@@ -318,7 +329,9 @@ impl UuencodedSearch {
                 has_another_reading: may_be_read_another_way(line) || lacks_blanks_at_its_end(text),
             });
         } else {
-            ended.push(BlockEnded::Damaged);
+            ended.push(BlockEnded::Damaged {
+                announced_at: line.start,
+            });
         }
     }
 
@@ -339,7 +352,9 @@ impl UuencodedSearch {
                 damaged: damaged || block.damaged,
             });
         } else if damaged {
-            ended.push(BlockEnded::Damaged);
+            ended.push(BlockEnded::Damaged {
+                announced_at: block.announced_at,
+            });
         }
     }
 }

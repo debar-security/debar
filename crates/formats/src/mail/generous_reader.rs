@@ -626,7 +626,7 @@ impl<'o> GenerousReader<'o> {
                 return self.part_behind(delimiter, line, context);
             }
             self.blocks.end(line.start);
-            self.blocks_ended(line.start.saturating_sub(1), context)?;
+            self.blocks_ended(context)?;
             if let Some(text) = encoded {
                 self.content_ended(&text, line.start, context)?;
             }
@@ -944,7 +944,7 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         self.blocks.end(at);
-        self.blocks_ended(content_ends.saturating_sub(1), context)?;
+        self.blocks_ended(context)?;
         match std::mem::replace(&mut self.at, OUTSIDE_EVERY_PART) {
             At::Headers(headers) => {
                 self.headers_ended(headers, at, context)?;
@@ -1087,15 +1087,17 @@ impl<'o> GenerousReader<'o> {
             .next(line, line.after(), encodings, is_a_binhex_notice);
         let read_in_more_than_one_way =
             self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
-        if read_in_more_than_one_way && self.blocks.any_block_is_open() {
-            context.damaged_in_the_lines_at(line.start);
+        if read_in_more_than_one_way
+            && let Some(announced_at) = self.blocks.last_announced_of_those_open()
+        {
+            context.damaged_in_the_lines_at(announced_at);
         }
-        self.blocks_ended(line.start, context)
+        self.blocks_ended(context)
     }
 
-    fn blocks_ended(&mut self, place: u64, context: &mut ModuleContext) -> Result<(), InputError> {
+    fn blocks_ended(&mut self, context: &mut ModuleContext) -> Result<(), InputError> {
         for ended in self.blocks.take_ended() {
-            self.block_ended(ended, place, context)?;
+            self.block_ended(ended, context)?;
         }
         Ok(())
     }
@@ -1156,7 +1158,6 @@ impl<'o> GenerousReader<'o> {
     fn block_ended(
         &mut self,
         ended: BlockEnded,
-        place: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         match ended {
@@ -1165,7 +1166,7 @@ impl<'o> GenerousReader<'o> {
             BlockEnded::QuotedTextNotDecoded => self
                 .facts
                 .note(Fact::Unsupported(Unsupported::UuencodedText)),
-            BlockEnded::Damaged => context.damaged_in_the_lines_at(place),
+            BlockEnded::Damaged { announced_at } => context.damaged_in_the_lines_at(announced_at),
             BlockEnded::Block { block, damaged } => {
                 if damaged {
                     context.damaged_in_the_lines_at(block.announced_at);

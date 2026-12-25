@@ -51,6 +51,7 @@ pub struct ModuleContext<'s> {
     room_for_the_lines: Option<Rc<RefCell<GrowingRoom>>>,
     already_read: Vec<AlreadyRead>,
     opening: Option<u64>,
+    lines_handed_on: Option<LinesRead>,
     held_without_a_live_room: u64,
     kept_beyond_without_a_live_room: u64,
     live_room: Option<&'s dyn ScanRoom>,
@@ -350,6 +351,7 @@ impl<'s> ModuleContext<'s> {
             damaged_in_the_lines_at: Vec::new(),
             already_read: Vec::new(),
             opening: None,
+            lines_handed_on: None,
             held_without_a_live_room: 0,
             kept_beyond_without_a_live_room: 0,
             live_room: None,
@@ -620,6 +622,7 @@ impl<'s> ModuleContext<'s> {
             damaged_in_the_lines_at: Vec::new(),
             already_read: Vec::new(),
             opening: None,
+            lines_handed_on: None,
             ..self.clone()
         })
     }
@@ -759,11 +762,21 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
-    pub(crate) fn is_the_same_message_as(&mut self, before: OpenedMessage, content_from: u64) {
-        self.already_read.push(AlreadyRead::TheSameMessage {
-            before,
-            content_from,
-        });
+    pub(crate) fn content_starts_at(&mut self, place: u64) {
+        self.already_read.push(AlreadyRead::ContentStartsAt(place));
+    }
+
+    pub(crate) fn is_the_same_message_as(&mut self, before: OpenedMessage) {
+        self.already_read
+            .push(AlreadyRead::TheSameMessage { before });
+    }
+
+    pub(crate) const fn hands_on_lines(&mut self, lines: Option<LinesRead>) {
+        self.lines_handed_on = lines;
+    }
+
+    pub const fn take_lines_handed_on(&mut self) -> Option<LinesRead> {
+        self.lines_handed_on.take()
     }
 
     fn lines_have_room_for<Entry>(&self) -> bool {

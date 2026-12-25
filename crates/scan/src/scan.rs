@@ -86,7 +86,7 @@ use crate::settings::{
     SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
-use crate::texts_read::{TextId, Within};
+use crate::texts_read::{Place, PlaceOfAName, TextId, Within};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
@@ -276,6 +276,7 @@ fn scan_stopped_by(
             &extra_content_memory(settings, &held_beyond_the_reference),
         ),
         damage_in_the_lines_at: None,
+        lines_handed_on: None,
         accounts,
         image,
         engine_features: OnceCell::new(),
@@ -747,6 +748,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     accounts: Accounts,
     names_held_back: NamesHeldBack,
     damage_in_the_lines_at: Option<u64>,
+    lines_handed_on: Option<LinesRead>,
     last_part_scanned: Option<LastPart<'o>>,
     state_held_by_waiting_programs: u64,
     last_popped: LastPopped,
@@ -929,6 +931,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn text_read_in(&mut self, part: &Part<'_>) -> Option<TextId> {
+        let handed_on = self.lines_handed_on.take();
         let lines = match (&part.bytes, part.role) {
             (PartBytes::Regenerable(producer), _) => producer.lines_read()?,
             (
@@ -941,25 +944,51 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 from: *offset,
                 to: offset.saturating_add(*length),
                 decoded: Decoded::AsWritten,
+                put_before: 0,
                 because: ReadBecause::ItMayBeReadSoToo,
             },
-            _ => return None,
+            _ => handed_on?,
         };
         let container = self.text_of_the_current()?;
-        let text = self
-            .names_held_back
-            .texts
-            .lines_of(container, lines, &self.accounts)?;
+        let object = self.lines_of_the_current();
+        let text =
+            self.names_held_back
+                .texts
+                .lines_of(container, lines, &object, &self.accounts)?;
         if part.bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             self.names_held_back.texts.was_scanned(text);
         }
         Some(text)
     }
 
+    fn lines_of_the_current(&self) -> Object<'o> {
+        self.current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.accounts.work().clone())
+    }
+
+    fn name_met_in(&mut self, text: TextId, at: Option<u64>) -> MetIn {
+        let object = self.lines_of_the_current();
+        let place = at.map(|at| Place {
+            at,
+            after: self.names_held_back.texts.bytes_before(text, at, &object),
+        });
+        MetIn::ATextOfAMessage(PlaceOfAName {
+            text,
+            place,
+            in_what_was_made_from_it: self.current().within.the_text().is_none(),
+        })
+    }
+
     fn note_what_was_already_read(&mut self, already_read: Vec<AlreadyRead>) {
+        if already_read.is_empty() {
+            return;
+        }
+        let object = self.lines_of_the_current();
         for read in already_read {
             let Some(container) = self.text_of_the_current() else {
-                if let AlreadyRead::TheSameMessage { before, .. } = read {
+                if let AlreadyRead::TheSameMessage { before } = read {
                     self.names_held_back
                         .texts
                         .misses_a_text_in(TextId::opened_as(before.opening));
@@ -968,21 +997,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             };
             match read {
                 AlreadyRead::LinesScannedInAPart(lines) => {
-                    if let Some(text) =
-                        self.names_held_back
-                            .texts
-                            .lines_of(container, lines, &self.accounts)
-                    {
+                    if let Some(text) = self.names_held_back.texts.lines_of(
+                        container,
+                        lines,
+                        &object,
+                        &self.accounts,
+                    ) {
                         self.names_held_back.texts.was_scanned(text);
                     }
                 }
-                AlreadyRead::TheSameMessage {
-                    before,
-                    content_from,
-                } => self
+                AlreadyRead::TheSameMessage { before } => self
                     .names_held_back
                     .texts
-                    .was_opened_before(container, before, content_from),
+                    .was_opened_before(container, before),
+                AlreadyRead::ContentStartsAt(at) => self
+                    .names_held_back
+                    .texts
+                    .content_starts_at(container, at, &object),
             }
         }
     }
@@ -2515,6 +2546,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Err(ScanFailure::Store(fault));
         }
         self.note_what_was_already_read(context.take_already_read());
+        self.lines_handed_on = context.take_lines_handed_on();
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
             if !matches!(reached, Reached::DecliningTrust(_)) {
@@ -3917,12 +3949,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             what,
             cause,
         });
-        let met_in = may_be_decoded_at
-            .and(self.current().within.the_text())
-            .map(|text| MetIn::ATextOfAMessage {
-                text,
-                place: may_be_decoded_at,
-            });
+        let within = self.current().within;
+        let met_in = if may_be_decoded_at.is_some() {
+            within.the_text()
+        } else {
+            within.nearest()
+        }
+        .map(|text| self.name_met_in(text, may_be_decoded_at));
         self.named_unless_held_back(met_in, left);
     }
 
@@ -5419,10 +5452,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let met_in = match (reached.limit, current.reading_of_other_parts) {
             (Limit::DamagedStructure, Some(reading)) => Some(MetIn::AReadingOfOtherParts(reading)),
             (Limit::DamagedStructure | Limit::ExtraSize, _) => {
-                current.within.nearest().map(|text| MetIn::ATextOfAMessage {
-                    text,
-                    place: self.damage_in_the_lines_at,
-                })
+                let at = self.damage_in_the_lines_at;
+                let nearest = current.within.nearest();
+                nearest.map(|text| self.name_met_in(text, at))
             }
             _ => None,
         };
