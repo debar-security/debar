@@ -40,7 +40,8 @@ const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FIL
   terminal (output.format). A symbolic link is followed only when it is named. Settings are\n\
   given as debar settings takes them. A link or an entry that is not a file met inside a\n\
   directory gets a skipped record. Exits 1 when any file is detected; otherwise 3 when any file\n\
-  could not be scanned; otherwise 2 when any is incomplete; otherwise 0. Exits 4 when the\n\
+  could not be scanned; otherwise 2 when any is incomplete or walk.exclude left no file to\n\
+  scan; otherwise 0. Exits 4 when the\n\
   options, the settings or the image are refused, when spill.check-at-start is on and this\n\
   machine has less memory or spill space than one scan needs, or when this system cannot confine\n\
   the scan while confinement.required is on, and 5 when the results cannot be written. On Linux with\n\
@@ -487,7 +488,7 @@ fn confine_the_scan(
 }
 
 fn say(message: &str) {
-    eprintln!("debar: {}", terminal_safe(message));
+    writeln!(std::io::stderr(), "debar: {}", terminal_safe(message)).unwrap_or_default();
 }
 
 fn missing_filters(missing: &[MissingFilter]) -> String {

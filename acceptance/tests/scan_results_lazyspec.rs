@@ -1250,7 +1250,7 @@ fn a_walk_that_walk_exclude_leaves_no_file_to_scan_never_ends_as_nothing_found()
     let (code, _, said) = walk_excluding(&compiled.image, ".", &[], &[&tree, &missing])?;
     assert_eq!(code, Some(3), "{NO_FILE_LEFT}: {said}");
     assert!(
-        said.contains("walk.exclude"),
+        said.contains("no file was scanned") && said.contains("walk.exclude"),
         "{NO_FILE_LEFT}: beside a path that does not exist: {said}"
     );
     Ok(())
@@ -1290,7 +1290,38 @@ fn a_walk_that_walk_exclude_leaves_no_file_under_one_path_says_so_and_keeps_its_
         );
     }
 
+    write_file(
+        &kept.join("left-out-beside-a-file-scanned"),
+        &clean_contents(),
+    )?;
+    let (code, written, said) =
+        walk_excluding(&compiled.image, "beside-a-file-scanned", &[], &[&kept])?;
+    assert_eq!(code, Some(0), "{NO_FILE_LEFT}: {said}");
+    assert!(
+        written.contains("excluded") && !said.contains("walk.exclude"),
+        "{NO_FILE_LEFT}: a path with a file scanned is not named: {said}"
+    );
+
     let named = left_out.join("detected");
+    for (paths, expected) in [
+        ([left_out.as_path(), named.as_path()], 1),
+        ([left_out.as_path(), kept.as_path()], 0),
+        ([left_out.as_path(), left_out.as_path()], 2),
+    ] {
+        let (without_a_reader, writer) = std::io::pipe()?;
+        drop(without_a_reader);
+        let output = debar_scan(&compiled.image)?
+            .arg(format!("--walk.exclude={under}"))
+            .args(paths)
+            .stderr(writer)
+            .output()?;
+        assert_eq!(
+            output.status.code(),
+            Some(expected),
+            "{NO_FILE_LEFT}: a message standard error does not take changes no exit code: {output:?}"
+        );
+    }
+
     let (code, _, said) = walk_excluding(&compiled.image, &under, &[], &[&left_out, &named])?;
     assert_eq!(code, Some(1), "{NO_FILE_LEFT}: {said}");
     assert!(under_left_out(&said), "{NO_FILE_LEFT}: {said}");
