@@ -8,6 +8,8 @@ use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
 pub const PROJECT_DIRECTORY_STREAM: &str = "dir";
+pub const COMPILED_PROJECT_STREAM: &str = "_vba_project";
+pub const WORD_DOCUMENT_STREAM: &str = "worddocument";
 pub const PRESENTATION_STREAM: &str = "powerpoint document";
 pub const PACKAGE_STREAM: &str = "_1_ole10native";
 const MAP_ENTRY_BYTES: u64 = 64;
@@ -34,7 +36,15 @@ pub struct Folders {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderOutput {
     Stream(StreamChain),
-    ProjectText { dir: StreamChain, folder: FolderId },
+    CompiledProject {
+        project: StreamChain,
+        folder: FolderId,
+    },
+    WordDocument(StreamChain),
+    ProjectText {
+        dir: StreamChain,
+        folder: FolderId,
+    },
     Workbook(StreamChain),
     Presentation(StreamChain),
     Package(StreamChain),
@@ -127,12 +137,31 @@ impl Folders {
             .projects_are_read
             .then(|| self.streams_in_name_order())
             .flatten();
+        let word_documents = steps
+            .projects_are_read
+            .then(|| self.word_documents_from_shortest())
+            .flatten();
         FolderScan {
             folders: self,
             steps,
             tasks: vec![Task::Process(TOP_FOLDER)],
             in_name_order,
+            word_documents,
         }
+    }
+
+    fn word_documents_from_shortest(&self) -> Option<ChargedList<StreamChain>> {
+        let mut documents = ChargedList::within(&self.memory);
+        for folder in (0..self.items.len()).map(FolderId) {
+            for chain in FolderScan::named_among(self.items_of(folder), WORD_DOCUMENT_STREAM) {
+                if !documents.pushed(chain) {
+                    return None;
+                }
+            }
+        }
+        documents.sort_unstable();
+        documents.join_neighbours(|before, next| before == next);
+        Some(documents)
     }
 
     fn streams_in_name_order(&self) -> Option<ChargedList<(FolderId, usize)>> {
@@ -196,13 +225,24 @@ impl Folders {
 
 enum Task {
     Process(FolderId),
+    CompiledProject {
+        project: StreamChain,
+        folder: FolderId,
+    },
+    WordDocument(StreamChain),
     Projects(FolderId),
-    Project { dir: StreamChain, folder: FolderId },
+    Project {
+        dir: StreamChain,
+        folder: FolderId,
+    },
     Workbooks(FolderId),
     Workbook(StreamChain),
     Presentation(StreamChain),
     Package(StreamChain),
-    Scan { folder: FolderId, item: usize },
+    Scan {
+        folder: FolderId,
+        item: usize,
+    },
 }
 
 pub struct FolderScan {
@@ -210,9 +250,14 @@ pub struct FolderScan {
     steps: FolderSteps,
     tasks: Vec<Task>,
     in_name_order: Option<ChargedList<(FolderId, usize)>>,
+    word_documents: Option<ChargedList<StreamChain>>,
 }
 
 impl FolderScan {
+    pub fn a_stream_is_named(&self, name: &str) -> bool {
+        self.folders.ordinals.contains_key(&Some(name.to_owned()))
+    }
+
     pub fn streams_named(&self, folder: FolderId, name: &str) -> Vec<StreamChain> {
         let items = self.folders.items_of(folder);
         let Some(in_name_order) = &self.in_name_order else {
@@ -228,6 +273,28 @@ impl FolderScan {
             .take_while(|stream| self.folders.place_of(**stream) == wanted)
             .filter_map(|(_, item)| items.get(*item));
         Self::named_among(named, name)
+    }
+
+    pub fn longest_word_document_from(
+        &self,
+        document: StreamChain,
+        mini_stream_cutoff: u32,
+    ) -> StreamChain {
+        let from_shortest = self
+            .word_documents
+            .as_ref()
+            .map_or(&[][..], ChargedList::as_slice);
+        let after_those_that_share_its_sectors = from_shortest.partition_point(|other| {
+            other.start < document.start
+                || other.start == document.start
+                    && (document.declared_size >= mini_stream_cutoff
+                        || other.declared_size < mini_stream_cutoff)
+        });
+        after_those_that_share_its_sectors
+            .checked_sub(1)
+            .and_then(|longest| from_shortest.get(longest))
+            .copied()
+            .unwrap_or(document)
     }
 
     fn named_among<'i>(items: impl IntoIterator<Item = &'i Item>, name: &str) -> Vec<StreamChain> {
@@ -259,13 +326,26 @@ impl Iterator for FolderScan {
                     }
                     if self.steps.projects_are_read {
                         self.tasks.push(Task::Projects(folder));
+                        let documents = self.streams_named(folder, WORD_DOCUMENT_STREAM);
+                        self.tasks
+                            .extend(documents.into_iter().map(Task::WordDocument));
                         let presentations = self.streams_named(folder, PRESENTATION_STREAM);
                         self.tasks
                             .extend(presentations.into_iter().map(Task::Presentation));
+                        let projects = self.streams_named(folder, COMPILED_PROJECT_STREAM);
+                        self.tasks.extend(
+                            projects
+                                .into_iter()
+                                .map(|project| Task::CompiledProject { project, folder }),
+                        );
                     }
                     let packages = self.streams_named(folder, PACKAGE_STREAM);
                     self.tasks.extend(packages.into_iter().map(Task::Package));
                 }
+                Task::CompiledProject { project, folder } => {
+                    return Some(FolderOutput::CompiledProject { project, folder });
+                }
+                Task::WordDocument(chain) => return Some(FolderOutput::WordDocument(chain)),
                 Task::Projects(folder) => {
                     let directories = self.folders.project_directories_below(folder);
                     self.tasks.extend(

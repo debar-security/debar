@@ -12,6 +12,55 @@ pub const fn minimal_vba_project_stream() -> [u8; 7] {
     MINIMAL_PERFORMANCE_CACHE
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheNumbers {
+    LittleEndian,
+    BigEndian,
+}
+
+impl CacheNumbers {
+    fn number(self, number: usize) -> [u8; 2] {
+        let number = u16::try_from(number).unwrap_or(u16::MAX);
+        match self {
+            Self::LittleEndian => number.to_le_bytes(),
+            Self::BigEndian => number.to_be_bytes(),
+        }
+    }
+
+    fn text(self, text: &str) -> Vec<u8> {
+        match self {
+            Self::LittleEndian => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            Self::BigEndian => text.as_bytes().to_vec(),
+        }
+    }
+
+    fn counted(self, text: &str) -> Vec<u8> {
+        let written = self.text(text);
+        [self.number(written.len()).as_slice(), &written].concat()
+    }
+}
+
+#[must_use]
+pub fn vba_project_stream_caching(numbers: CacheNumbers, modules: &[(&str, u32)]) -> Vec<u8> {
+    let mut stream = vec![0xcc, 0x61];
+    stream.extend_from_slice(&[0; 32]);
+    stream.extend(numbers.counted("*\\G{000204EF-0000-0000-C000-000000000046}#4.0#9#VBE6.DLL#VBA"));
+    stream.extend_from_slice(&[0; 34]);
+    stream.extend_from_slice(&[0xff; 6]);
+    stream.extend_from_slice(&[0; 100]);
+    stream.extend(numbers.number(modules.len()));
+    for (name, offset) in modules {
+        stream.extend(numbers.counted(name));
+        stream.extend_from_slice(&[0; 21]);
+        stream.extend(match numbers {
+            CacheNumbers::LittleEndian => offset.to_le_bytes(),
+            CacheNumbers::BigEndian => offset.to_be_bytes(),
+        });
+        stream.extend_from_slice(&[0; 2]);
+    }
+    stream
+}
+
 #[must_use]
 pub fn compressed(source: &[u8]) -> Vec<u8> {
     let mut container = vec![CONTAINER_SIGNATURE];

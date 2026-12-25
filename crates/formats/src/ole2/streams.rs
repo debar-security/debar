@@ -17,6 +17,8 @@ use crate::ole2::folders::{FolderOutput, FolderScan, FolderSteps, Folders};
 use crate::ole2::hangul_document_information::ItemsNeverCompressed;
 use crate::ole2::hangul_documents::{HangulHeader, StreamsBeginning, number_of_a_binary_item};
 use crate::ole2::header::{Header, header_of};
+use crate::ole2::macros_looked_for::MacrosLookedFor;
+use crate::ole2::modules_as_written::ModulesAsWritten;
 use crate::ole2::powerpoint_storages::StoragesTheReferenceReads;
 use crate::ole2::project_text::ModuleSource;
 use crate::ole2::project_text_reading::{ModuleStreams, StreamsOfAModule};
@@ -31,6 +33,7 @@ use crate::ole2::streams_left_out::{
     StreamsHandedOver, StreamsLeftOut,
 };
 use crate::ole2::walk::{FolderId, Visit, Walk, WalkEnd};
+use crate::ole2::word_basic_macros::WordBasicMacros;
 
 pub struct DocumentStreams<'o> {
     document: Object<'o>,
@@ -63,10 +66,17 @@ struct FolderPass<'o> {
     sectors: Rc<Sectors<'o>>,
     findings: Findings,
     storages: Option<(StreamChain, Box<StoragesTheReferenceReads<'o>>)>,
+    macros: Option<Macros<'o>>,
+    macros_looked_for: Box<MacrosLookedFor>,
     storages_handed_over: Option<StoragesHandedOver>,
     a_project_leaves_a_stream_out: bool,
     a_projects_ascii_reads_otherwise: bool,
     scan: FolderScan,
+}
+
+enum Macros<'o> {
+    OfACompiledProject(Box<ModulesAsWritten<'o>>),
+    OfWordBasic(Box<WordBasicMacros<'o>>),
 }
 
 enum Admission {
@@ -389,9 +399,11 @@ impl<'o> Pass<'o> {
             .beyond_the_reference()
             .map(|beyond| StoragesHandedOver::within(beyond.regenerated_reading()));
         Ok(Phase::Folders(FolderPass {
+            macros_looked_for: Box::new(MacrosLookedFor::within(self.sectors.memory())),
             sectors: self.sectors,
             findings: self.findings,
             storages: None,
+            macros: None,
             storages_handed_over,
             a_project_leaves_a_stream_out: false,
             a_projects_ascii_reads_otherwise: false,
@@ -576,7 +588,7 @@ impl<'o> FolderPass<'o> {
         if context.last_part() == Some(PartOutcome::Refused(Limit::MostFiles)) {
             return Ok(false);
         }
-        if self.next_storage(context, pending)? {
+        if self.next_storage(context, pending)? || self.next_macro(context, pending)? {
             return Ok(true);
         }
         while let Some(output) = self.scan.next() {
@@ -597,6 +609,39 @@ impl<'o> FolderPass<'o> {
                 FolderOutput::Presentation(chain) => {
                     self.storages = self.presentation(chain, context)?;
                     self.next_storage(context, pending)?;
+                }
+                FolderOutput::CompiledProject { project, folder } => {
+                    if self
+                        .macros_looked_for
+                        .a_project_for_the_first_time_in(folder, project)
+                    {
+                        self.macros = ModulesAsWritten::of_a_project(
+                            &self.sectors,
+                            (project, folder),
+                            &self.scan,
+                            &mut self.macros_looked_for,
+                            context,
+                        )?
+                        .map(|modules| Macros::OfACompiledProject(Box::new(modules)));
+                        self.next_macro(context, pending)?;
+                    }
+                }
+                FolderOutput::WordDocument(chain) => {
+                    let longest = self.scan.longest_word_document_from(
+                        chain,
+                        self.sectors.geometry().mini_stream_cutoff,
+                    );
+                    if self
+                        .macros_looked_for
+                        .a_word_document_for_the_first_time(longest)
+                    {
+                        self.macros = match self.measured(longest)? {
+                            Some(document) => WordBasicMacros::of(document, context)?,
+                            None => None,
+                        }
+                        .map(|macros| Macros::OfWordBasic(Box::new(macros)));
+                        self.next_macro(context, pending)?;
+                    }
                 }
                 FolderOutput::Workbook(chain) => {
                     if let Some(workbook) = self.measured(chain)? {
@@ -648,6 +693,26 @@ impl<'o> FolderPass<'o> {
         let document = Object::regenerable(Box::new(stream), context.work(), reading_charged);
         let storages = StoragesTheReferenceReads::of(document, context)?;
         Ok(Some((chain, Box::new(storages))))
+    }
+
+    fn next_macro(
+        &mut self,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        let next = match &mut self.macros {
+            Some(Macros::OfACompiledProject(modules)) => {
+                modules.next(&self.scan, &mut self.macros_looked_for, context)?
+            }
+            Some(Macros::OfWordBasic(macros)) => macros.next(context)?,
+            None => None,
+        };
+        if next.is_none() {
+            self.macros = None;
+        }
+        let is_handed_on = next.is_some();
+        pending.extend(next);
+        Ok(is_handed_on)
     }
 
     fn next_storage(

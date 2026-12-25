@@ -49,6 +49,33 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - The text is matched as a script; its detections are reported on the document, and it is not an object of its own.
 - A project inside `k` nested storages is matched `k + 1` times.
 
+## The Modules A VBA Project's Performance Cache Names Are Matched As They Are Written
+
+- A project's `_VBA_PROJECT` stream caches, for the version of Office that wrote it, each module's stream name and the place in that stream where its source begins. Each module's source is decompressed from there, from every stream of that name in the same storage.
+- The source is matched with its letters, spaces and lines as the module holds them, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document; it is no object of its own and is tested against no hash signature.
+- It is matched beside the project's text, which its `dir` stream gives, and also where the `dir` stream is missing or gives none.
+- A module that does not decompress takes no other with it. A cache that names a stream the document does not hold, that is cut short, or that counts more than 1,000 modules gives none.
+
+## A Module The Performance Cache Names That Is Not Read Is Named
+
+- A module the cache names whose source does not decompress, or whose last chunk is longer than what its stream holds of it, names `damaged-structure`, and a file in which nothing is detected is `incomplete`.
+- A cache that cannot be read names `damaged-structure` only where its storage has no `dir` stream, since that stream names the same modules. An empty one names nothing.
+
+## The Macros Of A Word 6 Or 95 Document Are Matched Deciphered
+
+- Each macro the command table of a `WordDocument` stream lists is matched as it is written, deciphered with its own key, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document; it is no object of its own and is tested against no hash signature.
+- They are read whatever version the document says it is of.
+- Documents that lie in the same sectors have their macros matched once, as far as the longest of them reaches.
+
+## A Macro Of A Word 6 Or 95 Document That Is Not Read Is Named
+
+- In a document older than Word 97, a macro that lies outside its stream, a table cut short, commands of a kind Debar does not know, and a macro that seems to be listed behind the toolbars name `damaged-structure`, and a file in which nothing is detected is `incomplete`. The other macros are matched.
+- A document without macros, or with toolbars of its own, names nothing. Neither does one of Word 97 or later, whose format keeps other data there.
+
+## A Module Or Macro Past A Limit Names That Limit
+
+- The file-size limit and what remains of the scan-size limit apply to each module and each macro. One past either is not matched, and that limit is named.
+
 ## A VBA Project's Text Is Converted From The Code Page It Names
 
 - The names in a project and its modules' sources are converted to UTF-8 from the code page the project names, as the reference scanner converts them: each Windows, DOS, EBCDIC, ISO 8859, KOI8 and Macintosh Roman code page it converts, and Japanese, Chinese and Korean ones, those that switch between character sets as the text goes on (ISO 2022) included, UTF-7, UTF-8, UTF-16 and UTF-32.
@@ -126,7 +153,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## Work On An OLE2 Directory Grows With The File, Whatever The Directory Says
 
-- A document twice as large takes at most two and a half times the work, however its directory's entries share streams, link to one another or repeat.
+- A document twice as large takes at most two and a half times the work, however its directory's entries share streams, link to one another or repeat. So does the work on the macros they share, taken by itself.
 
 ## The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own
 

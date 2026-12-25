@@ -38,6 +38,12 @@ pub(crate) enum Arrival {
     Retyped,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HashLookups {
+    Made,
+    LeftOut,
+}
+
 impl Arrival {
     const fn taken_up(self) -> SetupWork {
         match self {
@@ -120,6 +126,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) trusted_by_its_signature: bool,
     pub(crate) own_bytes_pass: OwnBytesPass,
     pub(crate) do_not_cache: bool,
+    pub(crate) hash_lookups: HashLookups,
     pub(crate) digests: ObjectDigests,
     pub(crate) digests_paid_beyond_the_reference: ObjectDigests,
     pub(crate) section_bytes_hashed: u64,
@@ -213,6 +220,7 @@ impl<'o> Layer<'o> {
             trusted_by_its_signature: false,
             own_bytes_pass: OwnBytesPass::NotRun,
             do_not_cache: false,
+            hash_lookups: HashLookups::Made,
             digests: ObjectDigests::default(),
             digests_paid_beyond_the_reference: ObjectDigests::default(),
             section_bytes_hashed: 0,

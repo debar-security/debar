@@ -108,9 +108,11 @@ use acceptance::tnef_file::{
     recipients, rendering, rich_text_property, title, tnef_file, version,
 };
 use acceptance::vba_project::{
-    Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
+    CacheNumbers, Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
+    vba_project_stream_caching,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+use acceptance::word_6_document::{WordBasicMacro, WordVersion, word_document_with_macros};
 use acceptance::xz_files::{Check, compressed_xz_file, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 
@@ -749,6 +751,40 @@ fn ole2() {
             vba_storage(source),
         ]),
     );
+    out(
+        "ole2",
+        "project_with_a_performance_cache.doc",
+        &project_with_a_performance_cache(source),
+    );
+    out(
+        "ole2",
+        "word_6_document_with_macros.doc",
+        &word_6_document_with_macros(),
+    );
+}
+
+fn project_with_a_performance_cache(source: &[u8]) -> Vec<u8> {
+    let cache = vba_project_stream_caching(
+        CacheNumbers::LittleEndian,
+        &[("Module1", 0), ("Module2", 0)],
+    );
+    ole2_document(&[Node::storage(
+        "VBA",
+        vec![
+            Node::stream("_VBA_PROJECT", &cache),
+            Node::stream("Module1", &vba_compressed(source)),
+            Node::stream("Module2", &vba_compressed(TEXT)),
+        ],
+    )])
+}
+
+fn word_6_document_with_macros() -> Vec<u8> {
+    let macros = [(TEXT, 0x5a), (CSV, 0)].map(|(text, key)| WordBasicMacro {
+        text: text.to_vec(),
+        key,
+    });
+    let stream = word_document_with_macros(WordVersion::Six, &[0x05, 0, 0], &macros);
+    ole2_document(&[Node::stream("WordDocument", &stream)])
 }
 
 fn rtf() {

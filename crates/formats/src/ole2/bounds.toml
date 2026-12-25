@@ -57,3 +57,8 @@ observed = "knowledge/format-modules-ole2.md"
 path = "crates/formats/src/ole2/sectors.rs"
 name = "LARGEST_OFFSET"
 observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/performance_cache.rs"
+name = "MOST_MODULES"
+observed = "knowledge/format-modules-vba-xlm.md"

@@ -1,7 +1,15 @@
 [[reason]]
+path = "crates/formats/src/ole2/modules_as_written.rs"
+never-of-its-format = "a cache of compiled modules that names none, whose sources its project's directory names"
+
+[[reason]]
 path = "crates/formats/src/ole2/stream_decoding.rs"
 never-of-its-format = "a Hangul stream that was never compressed"
 
 [[reason]]
 path = "crates/formats/src/ole2/stream_decoding.rs"
 never-of-its-format = "a dir stream that is no compressed container"
+
+[[reason]]
+path = "crates/formats/src/ole2/word_basic_macros.rs"
+never-of-its-format = "a Word document without a table of macros"
