@@ -11,7 +11,7 @@ use xtask::bound_ledger::UNSETTLED;
 use xtask::bounds::{bound_findings, is_a_bounds_file, is_checked_source, recorded_bounds};
 use xtask::cost_search::{self, CostSearch};
 use xtask::dependency_audits::{
-    AUDIT_CONFIGURATION, AUDIT_FOLDER, AUDITS, IMPORTED_AUDITS, audit_findings,
+    AUDIT_CONFIGURATION, AUDIT_FOLDER, AUDITS, IMPORTED_AUDITS, LOCK_FILE, audit_findings,
 };
 use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
@@ -585,6 +585,7 @@ fn check_what_audits_say(root: &Path) -> Result<(), Failure> {
         &read_text(root, AUDITS)?,
         &read_text(root, AUDIT_CONFIGURATION)?,
         &read_text(root, IMPORTED_AUDITS)?,
+        &read_text(root, LOCK_FILE)?,
     )?)
 }
 

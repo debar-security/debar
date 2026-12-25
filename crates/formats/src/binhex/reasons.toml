@@ -1,0 +1,47 @@
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+never-of-its-format = "a fork of no bytes"
+
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+never-of-its-format = "a fork read again with the whole file"
+
+[[reason]]
+path = "crates/formats/src/binhex/streams_as_the_format_defines.rs"
+never-of-its-format = "a fork of no bytes"
+
+[[reason]]
+path = "crates/formats/src/binhex/streams_as_the_format_defines.rs"
+never-of-its-format = "a few bytes or zeros behind the forks"
+
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+freed-in-a-decoded-run = "the header names the forks and their lengths"
+
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+freed-in-a-decoded-run = "a check of two bytes follows the data fork"
+
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+freed-in-a-decoded-run = "a fork this short is no object to scan"
+
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+freed-in-a-decoded-run = "a check of two bytes follows the resource fork"
+
+[[reason]]
+path = "crates/formats/src/binhex/stream_as_the_reference_reads.rs"
+freed-in-a-decoded-run = "the whole file is read again as extra content"
+
+[[reason]]
+path = "crates/formats/src/binhex/streams_as_the_format_defines.rs"
+freed-in-a-decoded-run = "the header names the forks and their lengths"
+
+[[reason]]
+path = "crates/formats/src/binhex/streams_as_the_format_defines.rs"
+freed-in-a-decoded-run = "a check of two bytes follows a fork"
+
+[[reason]]
+path = "crates/formats/src/binhex/streams_as_the_format_defines.rs"
+freed-in-a-decoded-run = "a fork this short is no object to scan, and one too large is named"

@@ -17,7 +17,6 @@ debar-platform.workspace = true
 flate2.workspace = true
 lzma-rust2.workspace = true
 miniz_oxide.workspace = true
-ppmd-rust.workspace = true
 rc4.workspace = true
 md-5.workspace = true
 memchr.workspace = true
@@ -29,6 +28,7 @@ unicode-segmentation.workspace = true
 [dev-dependencies]
 cap.workspace = true
 lzma-rust2 = { workspace = true, features = ["encoder"] }
+ppmd-rust.workspace = true
 
 [lints]
 workspace = true

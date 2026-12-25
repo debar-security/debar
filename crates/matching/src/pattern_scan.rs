@@ -76,6 +76,7 @@ const ARMED_FILTER_WORDS: usize = 1 << 10;
 const LONGEST_DEFERRED_REACH: u64 = 1 << 16;
 const WORDS_PER_INDEX_BLOCK: usize = 16;
 const PLACED_CANDIDATE_BYTES: u64 = 16;
+const CANDIDATES_PLACED_IN_A_SMALL_OBJECT: usize = 64;
 const AN_AWAKE_LIST_FOUND: u64 = 1;
 const FIRST_AFTER_A_LONG_ANCHOR: i8 = 4;
 const _: () = assert!(LONG_ANCHOR_LENGTH == 4);
@@ -2378,7 +2379,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
             },
         };
-        let mut placed = Vec::new();
+        let mut placed = Vec::with_capacity(CANDIDATES_PLACED_IN_A_SMALL_OBJECT);
         let mut starts = Vec::new();
         let mut anchored = Vec::new();
         for (group_index, group) in self.groups.iter().enumerate() {
@@ -2460,13 +2461,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 group.note_candidate(program, candidate.program);
             }
         }
-        placed.sort_by_key(|candidate| (candidate.first_start, candidate.group));
+        placed.sort_by_key(|candidate| candidate.first_start);
         for (earlier, candidate) in placed.iter_mut().enumerate() {
             candidate.found_as = FoundAs::OnItsOwn {
                 turn: Turn::after(earlier),
             };
         }
         self.placed = placed.len();
+        self.queue.make_room_to_append(placed.len());
         self.positional = placed.into();
         Ok(())
     }
