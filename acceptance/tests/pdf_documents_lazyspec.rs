@@ -2224,6 +2224,37 @@ fn bytes_the_reference_gives_otherwise_are_read_again(requirement: &str) {
         let found = &["Test.Whole.UNOFFICIAL"];
         finds_and_names(&compiled.image, &input, found, false, requirement);
     }
+    let escaped = [&b"\x1b"[..], &b"[1mbold text of a terminal".repeat(6)].concat();
+    let data = lzw_of_literals_alone(&escaped);
+    assert_eq!(data[0], b'\r', "{requirement}");
+    let (directory, compiled) = databases_of_hashes(&[(&escaped, "Test.Whole")]);
+    let input = directory.join("return.pdf");
+    let attached = numbered(5, &attachment("/Filter /LZW", "", ON_ITS_OWN_LINE, &data));
+    write_file(&input, &attached_and_beside(&attached, &[])).unwrap();
+    let found = &["Test.Whole.UNOFFICIAL"];
+    finds_and_names(&compiled.image, &input, found, false, requirement);
+}
+
+fn lzw_of_literals_alone(contents: &[u8]) -> Vec<u8> {
+    const END_OF_THE_DATA: u16 = 257;
+    const BITS_OF_A_CODE: usize = 9;
+    let bits: Vec<u8> = contents
+        .iter()
+        .map(|byte| u16::from(*byte))
+        .chain([END_OF_THE_DATA])
+        .flat_map(|code| {
+            (0..BITS_OF_A_CODE)
+                .rev()
+                .map(move |bit| u8::from(code >> bit & 1 == 1))
+        })
+        .collect();
+    bits.chunks(8)
+        .map(|bits| {
+            bits.iter()
+                .enumerate()
+                .fold(0, |byte, (at, bit)| byte | bit << (7 - at))
+        })
+        .collect()
 }
 
 fn a_reading_refused_after_it_gave_bytes_is_named(requirement: &str) {

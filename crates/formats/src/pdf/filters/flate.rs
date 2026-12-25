@@ -4,7 +4,7 @@ use crate::inflater::{self, DataWhenItRanOut, Inflated, InflatedFormat};
 
 use crate::pdf::filters::first_attempt::{FirstAttempt, Inflater, Inflation, LoneReturn, RanOut};
 
-const OUTPUT_STEP_BYTES: usize = 32 * 1024;
+const OUTPUT_STEP_BYTES: usize = 4 * 1024;
 
 pub type Flate = FirstAttempt<ZlibInflater>;
 

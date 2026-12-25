@@ -30,6 +30,7 @@ pub struct Inflater {
     window: Box<[u8]>,
     window_at: usize,
     window_held: usize,
+    window_written_to: usize,
     format: InflatedFormat,
     last_status: TINFLStatus,
     first_block_charged: bool,
@@ -56,6 +57,7 @@ impl Inflater {
             window: vec![0u8; TINFL_LZ_DICT_SIZE].into_boxed_slice(),
             window_at: 0,
             window_held: 0,
+            window_written_to: 0,
             format,
             last_status: TINFLStatus::NeedsMoreInput,
             first_block_charged: false,
@@ -70,7 +72,10 @@ impl Inflater {
 
     pub fn reset(&mut self, format: InflatedFormat) {
         self.decompressor.init();
-        self.window.fill(0);
+        if let Some(written) = self.window.get_mut(..self.window_written_to) {
+            written.fill(0);
+        }
+        self.window_written_to = 0;
         self.window_at = 0;
         self.window_held = 0;
         self.format = format;
@@ -224,6 +229,10 @@ impl Inflater {
             taken = taken.saturating_add(taken_now);
             self.taken_since_the_last_block(unread.get(..taken_now).unwrap_or_default());
             self.window_held = self.window_held.saturating_add(made);
+            self.window_written_to = self
+                .window_written_to
+                .max(self.window_at.saturating_add(self.window_held))
+                .min(self.window.len());
             if status != TINFLStatus::BlockBoundary {
                 return Some((status, taken));
             }
@@ -951,6 +960,44 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_reset_leaves_nothing_of_the_last_stream_in_the_window() {
+        let mut sequence = Sequence(5);
+        let mut inflater = Inflater::new(InflatedFormat::Raw, WorkMeter::unlimited());
+        let mut wrote = 0;
+        for round in 0..3_000 {
+            let mut data = vec![0u8; 1 + sequence.below([40, 900, 70_000][round % 3])];
+            let letters = [2, 256][round % 2];
+            for byte in &mut data {
+                *byte = 1 + u8::try_from(sequence.below(letters).min(254)).unwrap();
+            }
+            let mut encoder = DeflateEncoder::new(Vec::new(), Compression::fast());
+            encoder.write_all(&data).unwrap();
+            let mut stream = encoder.finish().unwrap();
+            for _ in 0..sequence.below(3) {
+                let at = sequence.below(stream.len());
+                stream[at] ^= 1 << sequence.below(8);
+            }
+            let mut out = vec![0u8; 1 + sequence.below(9_000)];
+            let mut read = 0;
+            for _ in 0..=sequence.below(12) {
+                let before = inflater.total_in();
+                let outcome = inflater.inflate(&stream[read..], &mut out);
+                read += usize::try_from(inflater.total_in() - before).unwrap();
+                if outcome != Inflated::Progressed {
+                    break;
+                }
+            }
+            wrote += usize::from(inflater.window.iter().any(|byte| *byte != 0));
+            inflater.reset(InflatedFormat::Raw);
+            assert!(
+                inflater.window.iter().all(|byte| *byte == 0),
+                "round {round}"
+            );
+        }
+        assert!(wrote > 2_000, "{wrote}");
     }
 
     #[test]
