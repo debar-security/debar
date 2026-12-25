@@ -28,6 +28,17 @@ use debar::{
 };
 use scan_exit_codes::{ScanEnd, scan_exit_code};
 
+const VERSION: &str = concat!("debar ", env!("CARGO_PKG_VERSION"), "\n");
+const WITHOUT_A_COMMAND: u8 = 2;
+const USAGE: &str = "usage: debar scan [OPTION]... PATH...\n\
+       debar update [OPTION]...\n\
+       debar settings [OPTION]...\n\
+       debar --version\n\
+  scan scans files, folders or standard input. update brings the signature databases up to date.\n\
+  settings prints every setting's value. Each takes --help, which says what it takes and what its\n\
+  exit codes mean. --version prints this program's name and version. --help prints this text.\n\
+  comparison-report, measure-scan and matched-content are for measuring Debar, not for users.";
+
 const SETTINGS_REFUSED: u8 = 4;
 const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--describe] [--help] [--SCOPE.SETTING=VALUE]...\n\
   Prints every setting's effective value and where it came from, as a settings file. A setting\n\
@@ -86,6 +97,17 @@ const REPLACE_UNACCOUNTED_IMAGE_OPTION: &str = "--replace-unaccounted-image";
 
 fn main() -> ExitCode {
     let arguments = arguments();
+    match arguments.as_slice() {
+        [] => {
+            write_message(USAGE);
+            return ExitCode::from(WITHOUT_A_COMMAND);
+        }
+        [option] if option == "--version" => {
+            return ended_with_results(VERSION, ExitCode::SUCCESS);
+        }
+        [option] if option == "--help" => return usage_asked_for(USAGE),
+        _ => {}
+    }
     if let Some((command, options)) = arguments.split_first()
         && command == "settings"
     {

@@ -6,7 +6,9 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use acceptance::{ScratchDirectory, compile, release_binaries, scratch_directory, write_file};
+use acceptance::{
+    ScratchDirectory, compile, release_binaries, scratch_directory, workspace_root, write_file,
+};
 
 const DATABASE: &[u8] = b"Test.Body:0:0:42434445\n";
 const DETECTED: &[u8] = b"BCDE and the rest of a detected file";
@@ -84,6 +86,25 @@ fn debar(arguments: &[&str]) -> Command {
     command
 }
 
+fn debar_compiler(arguments: &[&str]) -> Command {
+    let mut command = Command::new(&release_binaries().unwrap().compiler);
+    command.env_clear().args(arguments);
+    command
+}
+
+fn version_of_the_package(folder: &str) -> String {
+    let manifest = workspace_root().join("crates").join(folder);
+    fs::read_to_string(manifest.join("Cargo.toml"))
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("version = \"")?
+                .strip_suffix('"')
+                .map(str::to_owned)
+        })
+        .unwrap()
+}
+
 fn closed_pipe() -> Stdio {
     std::io::pipe().unwrap().1.into()
 }
@@ -100,6 +121,45 @@ fn with_standard_error_closed(command: &Command) -> Command {
 
 fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
+}
+
+#[test]
+fn debar_s_programs_print_their_version() {
+    const REQUIREMENT: &str = "Debar's Programs Print Their Version";
+    type Program = fn(&[&str]) -> Command;
+    let programs: [(&str, &str, Program); 2] = [
+        ("debar", "command-line", debar),
+        ("debar-compiler", "compiler", debar_compiler),
+    ];
+    for (name, folder, program) in programs {
+        let said = program(&["--version"]).output().unwrap();
+        assert_eq!(
+            (
+                said.status.code(),
+                text(&said.stdout),
+                said.stderr.is_empty()
+            ),
+            (
+                Some(0),
+                format!("{name} {}\n", version_of_the_package(folder)),
+                true
+            ),
+            "{REQUIREMENT}"
+        );
+        let help = program(&["--help"]).output().unwrap();
+        assert_eq!(help.status.code(), Some(0), "{REQUIREMENT}: {help:?}");
+        let help = text(&help.stdout);
+        assert!(
+            help.starts_with(&format!("usage: {name} ")) && help.contains("--version"),
+            "{REQUIREMENT}: {help}"
+        );
+    }
+    let without_a_command = debar(&[]).output().unwrap();
+    assert_eq!(
+        (without_a_command.status.code(), without_a_command.stderr),
+        (Some(2), debar(&["--help"]).output().unwrap().stdout),
+        "{REQUIREMENT}"
+    );
 }
 
 #[test]
@@ -173,6 +233,10 @@ fn a_command_that_cannot_write_its_results_to_standard_output_exits_5() {
     let scene = Scene::new("command-output-results");
     let open_only_for_reading = || Stdio::from(File::open(&scene.clean).unwrap());
     for mut command in [
+        debar(&["--version"]),
+        debar(&["--help"]),
+        debar_compiler(&["--version"]),
+        debar_compiler(&["--help"]),
         debar(&["settings"]),
         debar(&["settings", "--help"]),
         debar(&["scan", "--help"]),
