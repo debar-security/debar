@@ -17,7 +17,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodingEnd, ReadFrom,
     StatesBytesInUse, WhereItLies,
 };
-use crate::beyond_the_reference::read_beyond_the_reference;
+use crate::beyond_the_reference::hand_on_beyond_the_reference;
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::LeftByASwitch;
@@ -35,8 +35,8 @@ use crate::xar_archive::table_of_contents::{Found, ReadBy, TableOfContents};
 use crate::xar_archive::unpacked::{Unpacked, inflate, unpack_lzma};
 use crate::xar_archive::written_anew::{LikeTheReference, PastAsciiInValues, write_anew};
 use crate::xml::characters::Encoding as Characters;
-use crate::xml::declaration::{DECLARATION_READ, declaration_in};
-use crate::xml::transcoded::{Transcoded, TranscodedDocument, in_utf_8};
+use crate::xml::declaration::{DECLARATION_READ, Declared, declaration_in};
+use crate::xml::transcoded::{InUtf8, Transcoded, TranscodedDocument, in_utf_8};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Xar];
 const HEADER_BYTES: usize = 28;
@@ -256,7 +256,7 @@ impl<'o> XarParts<'o> {
             self.ready.push_back(owed.handed_on_as(part));
         } else {
             not_compressed(owed);
-            read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
+            hand_on_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
                 let kept = Rc::clone(&kept);
                 Ok(Some(decoded(kept, table, FoundBy::DebarAlone, beyond)))
             })?;
@@ -292,7 +292,10 @@ impl<'o> XarParts<'o> {
             .map_or(DECLARATION_READ, |length| length.min(DECLARATION_READ));
         let mut starts = vec![0; read];
         table.read_at(0, &mut starts)?;
-        Ok(declaration_in(&starts).is_some_and(|declaration| declaration.names_an_encoding))
+        Ok(match declaration_in(&starts) {
+            Declared::Understood(declaration) => declaration.names_an_encoding,
+            Declared::NotUnderstood => false,
+        })
     }
 
     fn in_characters_that_are_read(
@@ -302,11 +305,11 @@ impl<'o> XarParts<'o> {
     ) -> Result<(Rc<dyn ObjectBytes>, Option<Transcoded>), ModuleError> {
         let as_written = Object::kept(Rc::clone(&table), self.archive.work());
         Ok(match in_utf_8(&as_written, context)? {
-            Some(TranscodedDocument {
+            InUtf8::Transcoded(TranscodedDocument {
                 document,
                 transcoded,
             }) => (document, Some(transcoded)),
-            None => (table, None),
+            InUtf8::AsItLies(_) => (table, None),
         })
     }
 
@@ -370,7 +373,7 @@ impl<'o> XarParts<'o> {
                 }
                 Ok(Some((kept, LikeTheReference::Nearly))) => {
                     drop(owed);
-                    read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
+                    hand_on_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
                         Ok(Some(of_the_table(kept, FoundBy::DebarAlone)))
                     })
                 }
@@ -385,7 +388,7 @@ impl<'o> XarParts<'o> {
                 Err(error) => Err(error),
             };
         }
-        read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
+        hand_on_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
             let written = written.read_again_and_metered_by(beyond.work());
             Ok(anew(&written, table, subdocument, beyond)?
                 .map(|(kept, _)| of_the_table(kept, FoundBy::DebarAlone)))
@@ -664,7 +667,7 @@ impl<'o> XarParts<'o> {
         if window.length == 0 {
             return Ok(());
         }
-        read_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
+        hand_on_beyond_the_reference(context, &mut self.ready, not_compressed, |_| {
             Ok(Some(as_it_lies(window, FoundBy::DebarAlone)))
         })
     }
@@ -731,7 +734,7 @@ impl<'o> XarParts<'o> {
     ) -> Result<bool, ModuleError> {
         let mut read = None;
         let archive = self.archive.clone();
-        read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
+        hand_on_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
             let Some((kept, unpacked)) = unpacked_whole(&archive, window, encoding, beyond)? else {
                 return Ok(None);
             };
@@ -758,7 +761,7 @@ impl<'o> XarParts<'o> {
     ) -> Result<Option<u64>, ModuleError> {
         let mut read = None;
         let archive = self.archive.clone();
-        read_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
+        hand_on_beyond_the_reference(context, &mut self.ready, not_compressed, |beyond| {
             let Some((kept, unpacked)) = unpacked_whole(&archive, window, encoding, beyond)?
                 .filter(|(_, unpacked)| accepted.holds(unpacked.ended))
             else {

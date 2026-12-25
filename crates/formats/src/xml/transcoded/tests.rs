@@ -1,6 +1,6 @@
 use Characters::{Malformed, WellFormed};
 
-use crate::xml::declaration::{DeclaredCharacters, declaration_in};
+use crate::xml::declaration::{Declared, DeclaredCharacters, declaration_in};
 use crate::xml::transcoded::one_byte::OneByte;
 use crate::xml::transcoded::{Reading, Written};
 
@@ -13,8 +13,11 @@ enum Characters {
 type Case = (&'static str, &'static [u8], &'static str, Characters);
 
 fn read_as(name: &str, given: &[u8]) -> (String, Characters) {
-    let declared = declaration_in(format!("<?xml encoding='{name}'?>").as_bytes()).unwrap();
-    let DeclaredCharacters::ToTranscode { characters, .. } = declared.characters else {
+    let declared = declaration_in(format!("<?xml encoding='{name}'?>").as_bytes());
+    let Declared::Understood(declaration) = declared else {
+        panic!("{name}");
+    };
+    let DeclaredCharacters::ToTranscode { characters, .. } = declaration.characters else {
         panic!("{name}");
     };
     let mut written = Written {
@@ -34,7 +37,7 @@ fn read_as(name: &str, given: &[u8]) -> (String, Characters) {
     )
 }
 
-const CASES: [Case; 87] = [
+const CASES: [Case; 101] = [
     (
         "shift_jis",
         b"\x83]]>\\~\xb1",
@@ -222,6 +225,30 @@ const CASES: [Case; 87] = [
     ("cp1255", b"\xf9", "\u{5e9}", WellFormed),
     ("cp1258", b"a\xec<", "\u{e1}<", WellFormed),
     ("tcvn", b"\x01\x02", "\u{da}\u{1ee4}", WellFormed),
+    (
+        "tcvn",
+        b"O\xb2\xb3o\xb2\xb3U\xb2\xb3u\xb2\xb3",
+        "\u{d5}\u{301}\u{f5}\u{301}\u{168}\u{301}\u{169}\u{301}",
+        WellFormed,
+    ),
+    (
+        "tcvn",
+        b"\x94\xb3\xe2\xb3\x9f\xb3\xf2\xb3",
+        "\u{1e4c}\u{1e4d}\u{1e78}\u{1e79}",
+        WellFormed,
+    ),
+    ("tcvn", b"a\xb3\xb3", "\u{e1}\u{301}", WellFormed),
+    ("tcvn", b"\xb3a", "\u{301}a", WellFormed),
+    ("cp1258", b"\xa8\xcc\xa8\xec", "\u{1fed}\u{385}", WellFormed),
+    ("cp1258", b"\xd3\xde", "\u{1e4c}", WellFormed),
+    ("cp1258", b"a\x8a\xec", "a\u{fffd}\u{301}", Malformed),
+    ("cp1255", b"\xf9\xd1\xcc", "\u{fb2c}", WellFormed),
+    ("cp1255", b"\xe0\xc7\xc7", "\u{fb2e}\u{5b7}", WellFormed),
+    ("cp1255", b"\xe0\xd9", "\u{5d0}\u{fffd}", Malformed),
+    ("cp1255", b"\xc7\xe0", "\u{5b7}\u{5d0}", WellFormed),
+    ("iso-latin-1", b"\xe9", "\u{e9}", WellFormed),
+    ("iso-latin-2", b"\xb1", "\u{105}", WellFormed),
+    ("ISO-Latin-2", b"\xb1", "\u{105}", WellFormed),
     ("t.61", b"\xc1a<", "\u{fffd}<", WellFormed),
     ("t.61", b"\xc1<", "\u{fffd}<", Malformed),
     ("t.61", b"\xc1", "", Malformed),
@@ -278,7 +305,7 @@ fn every_encoding_of_one_byte_is_found_by_its_names_and_lies_whole_in_the_table(
             let encoding = OneByte::named(name.to_uppercase().as_bytes()).unwrap();
             assert_eq!(
                 encoding.every_character_is_known(),
-                !matches!(row[0], 2 | 3),
+                !matches!(row[0], 1 | 2),
                 "{name}"
             );
             all_names.push(name);

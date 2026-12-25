@@ -506,6 +506,346 @@ fn a_document_is_read_in_the_encoding_it_declares_or_named() {
     ]);
 }
 
+const FARTHER_THAN_A_DECLARATION_IS_READ: usize = 9_000;
+
+#[test]
+fn a_declaration_is_understood_or_its_document_is_named() {
+    let declared = |declaration: &str, body: &str| {
+        String::from_utf8(Language::Word.document(body))
+            .unwrap_or_default()
+            .replacen(DECLARATION, declaration, 1)
+            .into_bytes()
+    };
+    let hidden = holding(FIRST).replace('<', "+ADw-").replace('>', "+AD4-");
+    let in_utf_7 = |declaration: &str| declared(declaration, &hidden);
+    let spaced = |spaces: usize, encoding: &str| {
+        format!(
+            "<?xml version=\"1.0\"{}encoding=\"{encoding}\"?>",
+            " ".repeat(spaces)
+        )
+    };
+    let ended_after = |spaces: usize, encoding: &str| {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"{encoding}\"{}?>",
+            " ".repeat(spaces)
+        )
+    };
+    let wide_after_the_name =
+        |mark: &[u8], encoding: &str, after: &str, unit: fn(u16) -> [u8; 2]| {
+            let name = format!("<?xml version=\"1.0\" encoding=\"{encoding}\"");
+            let document = declared(&format!("{name}~?>"), &holding(FIRST));
+            let document = String::from_utf8(document).unwrap_or_default();
+            let (_, rest) = document.split_once('~').unwrap_or_default();
+            let rest = format!("{after}{rest}");
+            [
+                mark,
+                name.as_bytes(),
+                &rest.encode_utf16().flat_map(unit).collect::<Vec<u8>>(),
+            ]
+            .concat()
+        };
+    let word = Language::Word;
+    let far = FARTHER_THAN_A_DECLARATION_IS_READ;
+    check(vec![
+        (
+            "a name after 500 spaces",
+            word,
+            in_utf_7(&spaced(500, "utf-7")),
+            "firstone",
+        ),
+        (
+            "a name after 2,000 spaces",
+            word,
+            in_utf_7(&spaced(2_000, "utf-7")),
+            "firstone",
+        ),
+        (
+            "a name after more than is read",
+            word,
+            in_utf_7(&spaced(far, "utf-7")),
+            "DamagedStructure",
+        ),
+        (
+            "UTF-8 named after more than is read",
+            word,
+            declared(&spaced(far, "utf-8"), &holding(FIRST)),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-8 and an end after 2,000 spaces",
+            word,
+            declared(&ended_after(2_000, "utf-8"), &holding(FIRST)),
+            "firstone",
+        ),
+        (
+            "UTF-8 and an end after more than is read",
+            word,
+            declared(&ended_after(far, "utf-8"), &holding(FIRST)),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-7 and an end after 2,000 spaces",
+            word,
+            in_utf_7(&ended_after(2_000, "utf-7")),
+            "firstone",
+        ),
+        (
+            "UTF-7 and an end after more than is read",
+            word,
+            in_utf_7(&ended_after(far, "utf-7")),
+            "DamagedStructure",
+        ),
+        (
+            "spaces before the equals sign",
+            word,
+            in_utf_7("<?xml version='1.0' encoding ='utf-7'?>"),
+            "firstone",
+        ),
+        (
+            "spaces after the equals sign",
+            word,
+            in_utf_7("<?xml version='1.0' encoding= 'utf-7'?>"),
+            "firstone",
+        ),
+        (
+            "the word before the name",
+            word,
+            in_utf_7("<?xml version='encoding' encoding='utf-7'?>"),
+            "+firstone",
+        ),
+        (
+            "a name without quotes",
+            word,
+            in_utf_7("<?xml version='1.0' encoding=utf-7?>"),
+            "DamagedStructure",
+        ),
+        (
+            "a name whose quote does not close",
+            word,
+            in_utf_7("<?xml version='1.0' encoding='utf-7?>"),
+            "DamagedStructure",
+        ),
+        (
+            "a name nothing knows",
+            word,
+            in_utf_7("<?xml version='1.0' encoding='nothing-knows-it'?>"),
+            "DamagedStructure",
+        ),
+        (
+            "a declaration that does not end",
+            word,
+            declared("<?xml version='1.0' >", &holding(FIRST)),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "wide characters after the name",
+            word,
+            wide_after_the_name(b"", "utf-16le", "", u16::to_le_bytes),
+            "firstone",
+        ),
+        (
+            "wide characters after the name, behind a mark of UTF-8",
+            word,
+            wide_after_the_name(b"\xef\xbb\xbf", "utf-16le", "", u16::to_le_bytes),
+            "firstone",
+        ),
+        (
+            "a byte order mark after the name, least first",
+            word,
+            wide_after_the_name(b"", "utf-16le", "\u{feff}", u16::to_le_bytes),
+            "firstone",
+        ),
+        (
+            "a byte order mark after the name, most first",
+            word,
+            wide_after_the_name(b"", "utf-16be", "\u{feff}", u16::to_be_bytes),
+            "firstone",
+        ),
+        (
+            "two byte order marks after the name",
+            word,
+            wide_after_the_name(b"", "utf-16le", "\u{feff}\u{feff}", u16::to_le_bytes),
+            "DamagedStructure",
+        ),
+        (
+            "a byte order mark after a name that takes none",
+            word,
+            wide_after_the_name(b"", "ucs-2", "\u{feff}", u16::to_le_bytes),
+            "DamagedStructure",
+        ),
+        (
+            "an element before the declaration ends",
+            word,
+            wide_after_the_name(b"", "utf-16le", "<a>", u16::to_le_bytes),
+            "DamagedStructure",
+        ),
+        (
+            "half a wide character at the end",
+            word,
+            [
+                wide_after_the_name(b"", "utf-16le", "", u16::to_le_bytes),
+                b" ".to_vec(),
+            ]
+            .concat(),
+            "firstone DamagedStructure",
+        ),
+        (
+            "an element in UTF-7 before the declaration ends",
+            word,
+            declared(
+                "<?xml version='1.0' encoding='utf-7' +ADw-a+AD4- ?>",
+                &holding(FIRST),
+            ),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "wide characters named, and an element of ASCII before the declaration ends",
+            word,
+            declared(
+                "<?xml version='1.0' encoding='utf-16le' <a>?>",
+                &holding(FIRST),
+            ),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "wide characters named and not there",
+            word,
+            declared(&spaced(1, "utf-16le"), &holding(FIRST)),
+            "+firstone",
+        ),
+    ]);
+}
+
+#[test]
+fn a_document_wide_throughout_is_read_or_named() {
+    let units = |text: &str, unit: fn(u32) -> [u8; 4]| -> Vec<u8> {
+        text.chars()
+            .flat_map(|character| unit(u32::from(character)))
+            .collect()
+    };
+    let said_to_be = |encoding: &str| {
+        String::from_utf8(Language::Word.document(&holding(FIRST)))
+            .unwrap_or_default()
+            .replacen("UTF-8", encoding, 1)
+    };
+    let wide = |text: &str, unit: fn(u16) -> [u8; 2]| -> Vec<u8> {
+        text.encode_utf16().flat_map(unit).collect()
+    };
+    let word = Language::Word;
+    let without_a_declaration = format!("<w:wordDocument>{}</w:wordDocument>", holding(FIRST));
+    let least = u16::to_le_bytes;
+    let most = u16::to_be_bytes;
+    check(vec![
+        (
+            "UTF-16",
+            word,
+            wide(&said_to_be("UTF-16"), least),
+            "firstone",
+        ),
+        (
+            "UTF-16 as UCS-2, least first",
+            word,
+            wide(&said_to_be("ucs-2"), least),
+            "firstone",
+        ),
+        (
+            "UTF-16 as UCS-2 by its name, least first",
+            word,
+            wide(&said_to_be("unicode"), least),
+            "firstone",
+        ),
+        (
+            "UTF-16 as UCS-2, most first",
+            word,
+            wide(&said_to_be("ucs-2be"), most),
+            "firstone",
+        ),
+        (
+            "UTF-16 most first, said to be least first",
+            word,
+            wide(&said_to_be("ucs-2"), most),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-16 said to be UCS-4",
+            word,
+            wide(&said_to_be("ucs-4le"), least),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-16 declared after 1,000 spaces",
+            word,
+            wide(
+                &said_to_be("UTF-16").replacen(
+                    " encoding",
+                    &format!("{} encoding", " ".repeat(1_000)),
+                    1,
+                ),
+                least,
+            ),
+            "firstone",
+        ),
+        (
+            "UTF-16 declared after more than is read",
+            word,
+            wide(
+                &said_to_be("UTF-16").replacen(
+                    " encoding",
+                    &format!(
+                        "{} encoding",
+                        " ".repeat(FARTHER_THAN_A_DECLARATION_IS_READ)
+                    ),
+                    1,
+                ),
+                least,
+            ),
+            "DamagedStructure",
+        ),
+        (
+            "UTF-16 without a mark or a declaration, least first",
+            word,
+            wide(&without_a_declaration, least),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-16 without a mark or a declaration, most first",
+            word,
+            wide(&without_a_declaration, most),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-32, most first",
+            word,
+            units(&said_to_be("ucs-4"), u32::to_be_bytes),
+            "firstone",
+        ),
+        (
+            "UTF-32, most first with a mark",
+            word,
+            units(
+                &format!("\u{feff}{}", said_to_be("ucs-4")),
+                u32::to_be_bytes,
+            ),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-32, least first",
+            word,
+            units(&said_to_be("ucs-4le"), u32::to_le_bytes),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-32, least first with a mark",
+            word,
+            units(
+                &format!("\u{feff}{}", said_to_be("ucs-4le")),
+                u32::to_le_bytes,
+            ),
+            "+firstone DamagedStructure",
+        ),
+    ]);
+}
+
 #[test]
 fn the_contents_of_office_documents_are_read_as_the_reference_reads_them() {
     let wide = |attributes: &str| format!("<v:shape {attributes}/>");
@@ -1494,7 +1834,11 @@ fn a_document_changes_to_the_encoding_it_names_right_after_the_name() {
         "a declaration that ends past what is read",
         Language::Word,
         changed_after_the_name("latin1", |text| {
-            [" ".repeat(2_000).as_bytes(), text.as_bytes()].concat()
+            [
+                " ".repeat(FARTHER_THAN_A_DECLARATION_IS_READ).as_bytes(),
+                text.as_bytes(),
+            ]
+            .concat()
         }),
         "+firstone DamagedStructure",
     ));

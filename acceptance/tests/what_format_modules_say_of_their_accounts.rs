@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 3] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 4] = [
+    ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",

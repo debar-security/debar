@@ -37,6 +37,19 @@ impl Wide {
     const fn of(unit: Unit, order: Order) -> Self {
         Self { unit, order }
     }
+
+    pub fn is_in_two_bytes(self) -> bool {
+        self.unit != Unit::FourBytes
+    }
+
+    pub fn goes_on_from(self, before: Self) -> bool {
+        let order_without_a_mark = |order| match order {
+            Order::MostFirst => Order::MostFirst,
+            Order::LeastFirst | Order::ByItsMark => Order::LeastFirst,
+        };
+        self.is_in_two_bytes() == before.is_in_two_bytes()
+            && order_without_a_mark(self.order) == order_without_a_mark(before.order)
+    }
 }
 
 pub struct WideReading {

@@ -7,10 +7,11 @@ use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
-use crate::xml::characters::{Encoding, is_space};
+use crate::xml::characters::Encoding;
 use crate::xml::declaration::{
-    DECLARATION_ENDS, DECLARATION_READ, DeclaredCharacters, declaration_in, ends_as_it_should,
-    opens_with_a_declaration,
+    BYTE_ORDER_MARK, DECLARATION_ENDS, DECLARATION_READ, Declared, DeclaredCharacters,
+    READ_FIRST_OF_A_DECLARATION, ReadAsItLies, declaration_in, ends_as_it_should,
+    is_the_rest_of_a_declaration, opens_with_a_declaration,
 };
 use crate::xml::transcoded::one_byte::{OneByte, OneByteReading};
 use crate::xml::transcoded::switches::{Switches, SwitchingFamily};
@@ -18,6 +19,7 @@ use crate::xml::transcoded::two_bytes::{TwoByteFamily, TwoBytes};
 use crate::xml::transcoded::utf_7::{Utf7, Utf7Family};
 use crate::xml::transcoded::wide::{Wide, WideReading};
 
+mod joins;
 pub mod names;
 mod one_byte;
 mod switches;
@@ -29,16 +31,57 @@ const READ_AT_ONCE: u64 = 8 * 1024;
 const UNITS_FOR_A_BYTE: u64 = 1;
 const UNITS_FOR_A_BYTE_THAT_MAY_JOIN: u64 = 2;
 const UNITS_FOR_A_BYTE_AMONG_SWITCHES: u64 = 3;
-const UNITS_FOR_AN_ENCODING_LOOKED_UP: u64 = 100;
+const UNITS_FOR_AN_ENCODING_LOOKED_UP: u64 = 600;
+const BYTES_OF_A_DECLARATION_SOUGHT_FOR_A_UNIT: u64 = 4;
 const OPENS_IN_EBCDIC: &[u8] = b"\x4c\x6f\xa7\x94";
 const EBCDIC_BEFORE_ITS_NAME: &[u8] = b"ebcdic-us";
-const OPENINGS_OF_WIDE_CHARACTERS: [(&[u8], usize, Wide); 5] = [
-    (b"\xff\xfe", 2, Wide::UTF_16_LEAST_FIRST),
-    (b"\xfe\xff", 2, Wide::UTF_16_MOST_FIRST),
-    (b"<\0?\0", 0, Wide::UTF_16_LEAST_FIRST),
-    (b"\0<\0?", 0, Wide::UTF_16_MOST_FIRST),
-    (b"\0\0\0<", 0, Wide::UTF_32_MOST_FIRST),
+const OPENINGS_OF_WIDE_CHARACTERS: [WideOpening; 10] = [
+    WideOpening::unknown_to_the_reference(b"\xff\xfe\0\0", 4, Wide::UTF_32_LEAST_FIRST),
+    WideOpening::unknown_to_the_reference(b"\0\0\xfe\xff", 4, Wide::UTF_32_MOST_FIRST),
+    WideOpening::unknown_to_the_reference(b"<\0\0\0", 0, Wide::UTF_32_LEAST_FIRST),
+    WideOpening::known(b"\xff\xfe", 2, Wide::UTF_16_LEAST_FIRST),
+    WideOpening::known(b"\xfe\xff", 2, Wide::UTF_16_MOST_FIRST),
+    WideOpening::known(b"<\0?\0", 0, Wide::UTF_16_LEAST_FIRST),
+    WideOpening::known(b"\0<\0?", 0, Wide::UTF_16_MOST_FIRST),
+    WideOpening::known(b"\0\0\0<", 0, Wide::UTF_32_MOST_FIRST),
+    WideOpening::unknown_to_the_reference(b"<\0", 0, Wide::UTF_16_LEAST_FIRST),
+    WideOpening::unknown_to_the_reference(b"\0<", 0, Wide::UTF_16_MOST_FIRST),
 ];
+
+struct WideOpening {
+    opens: &'static [u8],
+    bytes_of_the_mark: usize,
+    wide: Wide,
+    known_to_the_reference: bool,
+}
+
+impl WideOpening {
+    const fn known(opens: &'static [u8], bytes_of_the_mark: usize, wide: Wide) -> Self {
+        Self {
+            opens,
+            bytes_of_the_mark,
+            wide,
+            known_to_the_reference: true,
+        }
+    }
+
+    const fn unknown_to_the_reference(
+        opens: &'static [u8],
+        bytes_of_the_mark: usize,
+        wide: Wide,
+    ) -> Self {
+        Self {
+            known_to_the_reference: false,
+            ..Self::known(opens, bytes_of_the_mark, wide)
+        }
+    }
+
+    fn of(starts: &[u8]) -> Option<&'static Self> {
+        OPENINGS_OF_WIDE_CHARACTERS
+            .iter()
+            .find(|opening| starts.starts_with(opening.opens))
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharactersToTranscode {
@@ -192,6 +235,11 @@ pub struct Transcoded {
     pub known_to_the_reference: bool,
 }
 
+pub enum InUtf8 {
+    AsItLies(ReadAsItLies),
+    Transcoded(TranscodedDocument),
+}
+
 pub struct TranscodedDocument {
     pub document: Rc<dyn ObjectBytes>,
     pub transcoded: Transcoded,
@@ -214,26 +262,23 @@ struct Conversion {
 }
 
 enum Opening {
-    ReadInPlace,
-    InUnknownCharacters,
+    NotUnderstood,
+    ReadAsItLies(ReadAsItLies),
     InTwoEncodings(Conversion),
     ToTranscode(Conversion),
 }
 
 fn opening(starts: &[u8]) -> Opening {
-    let of_wide_characters = OPENINGS_OF_WIDE_CHARACTERS
-        .iter()
-        .find(|(opens, ..)| starts.starts_with(opens));
-    if let Some((_, mark, wide)) = of_wide_characters {
-        return opening_in_wide_characters(starts, *mark, *wide);
+    if let Some(wide) = WideOpening::of(starts) {
+        return opening_in_wide_characters(starts, wide);
     }
     if starts.starts_with(OPENS_IN_EBCDIC) {
-        return OneByte::named(EBCDIC_BEFORE_ITS_NAME).map_or(Opening::ReadInPlace, |ebcdic| {
+        return OneByte::named(EBCDIC_BEFORE_ITS_NAME).map_or(Opening::NotUnderstood, |ebcdic| {
             opening_in_ebcdic(starts, ebcdic)
         });
     }
-    let Some(declaration) = declaration_in(starts) else {
-        return Opening::ReadInPlace;
+    let Declared::Understood(declaration) = declaration_in(starts) else {
+        return Opening::NotUnderstood;
     };
     match declaration.characters {
         DeclaredCharacters::ToTranscode {
@@ -246,8 +291,11 @@ fn opening(starts: &[u8]) -> Opening {
             starts_at: declaration.encoding_is_named_until,
             follows: Follows::RestOfTheDeclaration,
         }),
-        DeclaredCharacters::ReadInPlace { .. } | DeclaredCharacters::Utf16 => Opening::ReadInPlace,
-        DeclaredCharacters::Unknown => Opening::InUnknownCharacters,
+        DeclaredCharacters::ReadInPlace { .. }
+        | DeclaredCharacters::Utf16
+        | DeclaredCharacters::Unknown => declaration
+            .lets_the_document_be_read_as_it_lies()
+            .map_or(Opening::NotUnderstood, Opening::ReadAsItLies),
     }
 }
 
@@ -262,19 +310,23 @@ fn transcoded_starts(starts: &[u8], characters: CharactersToTranscode) -> Vec<u8
     written.bytes
 }
 
-fn opening_in_wide_characters(starts: &[u8], starts_at: usize, wide: Wide) -> Opening {
-    let characters = CharactersToTranscode::Wide(wide);
+fn opening_in_wide_characters(starts: &[u8], opening: &WideOpening) -> Opening {
+    let starts_at = opening.bytes_of_the_mark;
+    let characters = CharactersToTranscode::Wide(opening.wide);
     let text = transcoded_starts(starts.get(starts_at..).unwrap_or_default(), characters);
-    let declaration = declaration_in(&text);
-    let declared = declaration.map(|declaration| declaration.characters);
-    let is_said_alike = match declared {
-        Some(DeclaredCharacters::Utf16) => wide != Wide::UTF_32_MOST_FIRST,
-        Some(DeclaredCharacters::ToTranscode {
-            characters: declared,
-            ..
-        }) => declared == characters,
-        declared => declared == Some(DeclaredCharacters::IN_UTF_8),
+    let declaration = match declaration_in(&text) {
+        Declared::Understood(declaration) => Some(declaration),
+        Declared::NotUnderstood => None,
     };
+    let is_said_alike = opening.known_to_the_reference
+        && declaration.is_some_and(|declaration| match declaration.characters {
+            DeclaredCharacters::Utf16 => opening.wide.is_in_two_bytes(),
+            DeclaredCharacters::ToTranscode {
+                characters: CharactersToTranscode::Wide(declared),
+                ..
+            } => declared.goes_on_from(opening.wide),
+            characters => characters == DeclaredCharacters::IN_UTF_8,
+        });
     let conversion = Conversion {
         characters,
         names_an_encoding: declaration.is_some_and(|declaration| declaration.names_an_encoding),
@@ -306,7 +358,7 @@ fn opening_in_ebcdic(starts: &[u8], ebcdic: OneByte) -> Opening {
         starts_at: 0,
         follows: Follows::Declaration,
     };
-    let Some(declaration) = declaration_in(&text) else {
+    let Declared::Understood(declaration) = declaration_in(&text) else {
         return Opening::InTwoEncodings(whole(false));
     };
     let named_until = declaration.encoding_is_named_until;
@@ -335,22 +387,17 @@ fn opening_in_ebcdic(starts: &[u8], ebcdic: OneByte) -> Opening {
     }
 }
 
-pub fn in_utf_8(
-    object: &Object<'_>,
-    context: &mut ModuleContext,
-) -> Result<Option<TranscodedDocument>, ModuleError> {
-    let starts = starts_of(object)?;
-    let opening = opening(&starts);
-    if !matches!(opening, Opening::ReadInPlace) {
+pub fn in_utf_8(object: &Object<'_>, context: &mut ModuleContext) -> Result<InUtf8, ModuleError> {
+    let (starts, opening) = opening_of(object)?;
+    if !matches!(opening, Opening::ReadAsItLies(_)) {
         object
             .work()
             .charge_within_the_budget(UNITS_FOR_AN_ENCODING_LOOKED_UP)?;
     }
     let conversion = match opening {
-        Opening::ReadInPlace => return Ok(None),
-        Opening::InUnknownCharacters => {
-            context.reached_silently(Limit::DamagedStructure);
-            return Ok(None);
+        Opening::ReadAsItLies(as_it_lies) => return Ok(InUtf8::AsItLies(as_it_lies)),
+        Opening::NotUnderstood => {
+            return Ok(InUtf8::AsItLies(ReadAsItLies::once_named(context)));
         }
         Opening::InTwoEncodings(conversion) => {
             context.reached_silently(Limit::DamagedStructure);
@@ -361,20 +408,21 @@ pub fn in_utf_8(
     let mut production = context.produce()?;
     let ended = transcode(object, conversion, production.as_mut())?;
     match ended.outcome {
-        Outcome::IsNoSuchDocument
-            if !conversion.characters.hold_ascii()
-                && goes_on_in_ascii(&starts, conversion.starts_at) =>
-        {
-            return Ok(None);
-        }
         Outcome::IsNoSuchDocument => {
-            context.reached_silently(Limit::DamagedStructure);
-            return Ok(None);
+            let after_the_name = starts.get(conversion.starts_at..).unwrap_or_default();
+            let as_it_lies = if conversion.characters.hold_ascii() {
+                None
+            } else {
+                ReadAsItLies::past_wide_characters_that_do_not_follow(after_the_name)
+            };
+            return Ok(InUtf8::AsItLies(
+                as_it_lies.unwrap_or_else(|| ReadAsItLies::once_named(context)),
+            ));
         }
         Outcome::Malformed => context.reached_silently(Limit::DamagedStructure),
         Outcome::WellFormed => {}
     }
-    Ok(Some(TranscodedDocument {
+    Ok(InUtf8::Transcoded(TranscodedDocument {
         document: production.finished(),
         transcoded: Transcoded {
             encoding: if conversion.characters.become_known() {
@@ -389,24 +437,36 @@ pub fn in_utf_8(
     }))
 }
 
-fn goes_on_in_ascii(starts: &[u8], from: usize) -> bool {
-    let after_the_name = starts.get(from..).unwrap_or_default();
-    memchr::memmem::find(after_the_name, DECLARATION_ENDS)
-        .and_then(|end| after_the_name.get(..end))
-        .is_some_and(is_the_rest_of_a_declaration)
+fn opening_of(object: &Object<'_>) -> Result<(Vec<u8>, Opening), InputError> {
+    let mut is_read = false;
+    let mut read = READ_FIRST_OF_A_DECLARATION;
+    loop {
+        let starts = starts_of(object, read)?;
+        let opening = opening(&starts);
+        let is_settled = match opening {
+            Opening::ReadAsItLies(_) | Opening::ToTranscode(_) => true,
+            Opening::NotUnderstood | Opening::InTwoEncodings(_) => starts.len() < read,
+        };
+        if is_settled || is_read {
+            return Ok((starts, opening));
+        }
+        is_read = true;
+        read = DECLARATION_READ;
+    }
 }
 
-fn is_the_rest_of_a_declaration(text: &[u8]) -> bool {
-    text.iter()
-        .all(|byte| is_space(*byte) || byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>'))
-}
-
-fn starts_of(object: &Object<'_>) -> Result<Vec<u8>, InputError> {
-    let read = object
-        .length()
-        .min(u64::try_from(DECLARATION_READ).unwrap_or(0));
+fn starts_of(object: &Object<'_>, read: usize) -> Result<Vec<u8>, InputError> {
+    let read = object.length().min(u64::try_from(read).unwrap_or(0));
     let mut starts = vec![0u8; usize::try_from(read).unwrap_or(0)];
     object.read_at(0, &mut starts)?;
+    let units = if WideOpening::of(&starts).is_some() || starts.starts_with(OPENS_IN_EBCDIC) {
+        read
+    } else if starts.len() > READ_FIRST_OF_A_DECLARATION {
+        read.div_ceil(BYTES_OF_A_DECLARATION_SOUGHT_FOR_A_UNIT)
+    } else {
+        0
+    };
+    object.work().charge_within_the_budget(units)?;
     Ok(starts)
 }
 
@@ -423,6 +483,7 @@ struct Ended {
 }
 
 struct Beginning {
+    a_byte_order_mark_may_follow: bool,
     follows: Follows,
     held: Vec<u8>,
 }
@@ -444,7 +505,13 @@ impl Beginning {
                 the_declaration_ends_as_it_should: true,
             };
         }
-        let read = self.held.get(..DECLARATION_READ).unwrap_or(&self.held);
+        let mark = if self.a_byte_order_mark_may_follow && self.held.starts_with(BYTE_ORDER_MARK) {
+            BYTE_ORDER_MARK.len()
+        } else {
+            0
+        };
+        let held = self.held.get(mark..).unwrap_or_default();
+        let read = held.get(..DECLARATION_READ).unwrap_or(held);
         let Some(end) = memchr::memmem::find(read, DECLARATION_ENDS) else {
             return if read.len() < DECLARATION_READ {
                 Begun::NotYet
@@ -459,7 +526,9 @@ impl Beginning {
             return Begun::Never;
         }
         Begun::At {
-            from: end.saturating_add(DECLARATION_ENDS.len()),
+            from: mark
+                .saturating_add(end)
+                .saturating_add(DECLARATION_ENDS.len()),
             the_declaration_ends_as_it_should: self.follows != Follows::RestOfTheDeclaration
                 || ends_as_it_should(declaration),
         }
@@ -477,6 +546,10 @@ fn transcode(
         some_was_malformed: false,
     };
     let mut beginning = Some(Beginning {
+        a_byte_order_mark_may_follow: matches!(
+            conversion.characters,
+            CharactersToTranscode::Wide(Wide::UTF_16_LEAST_FIRST | Wide::UTF_16_MOST_FIRST)
+        ),
         follows: conversion.follows,
         held: Vec::new(),
     });

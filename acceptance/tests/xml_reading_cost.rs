@@ -14,6 +14,7 @@ const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
 const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 10;
 const MEASURED_AT_ONCE: usize = 4;
 const BYTES_OF_EACH_DOCUMENT: usize = 64 * 1024;
+const SPACES_BEFORE_THE_ENCODING: [usize; 5] = [1, 60, 900, 3_000, 9_000];
 
 struct Cost {
     instructions: u64,
@@ -65,11 +66,58 @@ fn cost_of_reading(reader: &Path, language: Language, document: &[u8], into: &Pa
     }
 }
 
+fn small_documents_that_name_their_encoding() -> Vec<(Language, String, Vec<u8>)> {
+    let mut documents = Vec::new();
+    for spaces in SPACES_BEFORE_THE_ENCODING {
+        let between = " ".repeat(spaces);
+        for encoding in ["windows-1255", "UTF-7", "IBM1364", "nothing-knows-it"] {
+            documents.push((
+                Language::Word,
+                format!("{encoding} after {spaces} spaces"),
+                format!("<?xml version=\"1.0\"{between}encoding=\"{encoding}\"?><a/>").into_bytes(),
+            ));
+        }
+        let wide = format!("<?xml version=\"1.0\"{between}encoding=\"UTF-16\"?><a/>");
+        documents.push((
+            Language::Word,
+            format!("UTF-16 throughout, after {spaces} spaces"),
+            wide.encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        ));
+        let spaces_in_ebcdic = b"\x40".repeat(spaces);
+        documents.push((
+            Language::Word,
+            format!("EBCDIC throughout, after {spaces} spaces"),
+            [
+                b"\x4c\x6f\xa7\x94\x93".as_slice(),
+                &spaces_in_ebcdic,
+                b"\x85\x95\x83\x96\x84\x89\x95\x87\x7e\x7f\x83\x97\xf0\xf3\xf7\x7f\x6f\x6e\x4c\x81\x61\x6e",
+            ]
+            .concat(),
+        ));
+    }
+    documents
+}
+
+#[test]
+fn reading_a_small_xml_document_costs_about_what_it_is_charged_wherever_it_names_its_encoding() {
+    check_the_costs(
+        "small-xml-reading-cost",
+        &small_documents_that_name_their_encoding(),
+    );
+}
+
 #[test]
 fn reading_an_xml_document_costs_about_what_it_is_charged_whatever_the_document_repeats() {
-    let directory = scratch_directory("xml-reading-cost").unwrap();
+    let documents: Vec<_> = hostile_documents(BYTES_OF_EACH_DOCUMENT)
+        .into_iter()
+        .map(|(language, named, document)| (language, named.to_owned(), document))
+        .collect();
+    check_the_costs("xml-reading-cost", &documents);
+}
+
+fn check_the_costs(directory: &str, documents: &[(Language, String, Vec<u8>)]) {
+    let directory = scratch_directory(directory).unwrap();
     let reader = reader_alone();
-    let documents = hostile_documents(BYTES_OF_EACH_DOCUMENT);
     let out_of_step = std::sync::Mutex::new(Vec::new());
     let (directory, reader, out_of_step_of_all) = (&directory, &reader, &out_of_step);
     std::thread::scope(|threads| {

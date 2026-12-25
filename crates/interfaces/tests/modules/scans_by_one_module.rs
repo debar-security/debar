@@ -8,13 +8,27 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const MAGICS: [(&[u8], ObjectKind); 6] = [
-    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
-    (b"xar!", ObjectKind::Xar),
-    (b"<?xml version='1.0'?><w:wordDocument", ObjectKind::XmlWord),
-    (b"<?xml version='1.0'?><HWPML", ObjectKind::XmlHangul),
-    (b"<?xml version='1.0'?><xdp:xdp", ObjectKind::XmlDataPackage),
-    (b"SZDD", ObjectKind::MicrosoftSzdd),
+const MAGICS: [(u32, &[u8], ObjectKind); 8] = [
+    (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
+    (
+        0,
+        b"<?xml version='1.0'?><w:wordDocument",
+        ObjectKind::XmlWord,
+    ),
+    (0, b"<?xml version='1.0'?><HWPML", ObjectKind::XmlHangul),
+    (
+        0,
+        b"<?xml version='1.0'?><xdp:xdp",
+        ObjectKind::XmlDataPackage,
+    ),
+    (0, b"xar!", ObjectKind::Xar),
+    (0, b"SZDD", ObjectKind::MicrosoftSzdd),
+    (
+        0,
+        b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA0",
+        ObjectKind::AutoIt,
+    ),
+    (2, b"-lh", ObjectKind::Lha),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -28,8 +42,8 @@ fn image_knowing_each_format() -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    for (magic, kind) in MAGICS {
-        builder.add_type_magic(MagicTable::Files, 0, magic, kind);
+    for (offset, magic, kind) in MAGICS {
+        builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
     for kind in [
         ObjectKind::Ole2,
@@ -38,6 +52,8 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::XmlHangul,
         ObjectKind::XmlDataPackage,
         ObjectKind::MicrosoftSzdd,
+        ObjectKind::AutoIt,
+        ObjectKind::Lha,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,

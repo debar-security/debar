@@ -11,7 +11,7 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, DecodingEnd, ReadFrom, WhereItLies};
-use crate::beyond_the_reference::{read_beyond_the_reference, refused};
+use crate::beyond_the_reference::{hand_on_beyond_the_reference, refused};
 use crate::byte_store::released_unfinished;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::LeftByASwitch;
@@ -24,7 +24,7 @@ use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
-use crate::xml::transcoded::{TranscodedDocument, in_utf_8};
+use crate::xml::transcoded::{InUtf8, TranscodedDocument, in_utf_8};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
@@ -155,8 +155,14 @@ impl FormatModule for XmlDocuments {
 enum Step<'o> {
     Opening,
     Walking,
-    NodesOf { run: Run, text: TextOfAnElement<'o> },
-    TheWholeOf { run: Run, handed_on: HandedOn },
+    NodesOf {
+        run: Run,
+        text: Box<TextOfAnElement<'o>>,
+    },
+    TheWholeOf {
+        run: Run,
+        handed_on: HandedOn,
+    },
     Ended,
 }
 
@@ -218,7 +224,7 @@ impl<'o> EmbeddedContent<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
-        let Some(TranscodedDocument {
+        let InUtf8::Transcoded(TranscodedDocument {
             document,
             transcoded,
         }) = in_utf_8(&self.object, context)?
@@ -278,12 +284,12 @@ impl<'o> EmbeddedContent<'o> {
         context: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
         if run.holds_markup && run.content != Content::PdfChunk {
-            let text = TextOfAnElement::new(
+            let text = Box::new(TextOfAnElement::new(
                 self.object.clone(),
                 run.window,
                 Markup::EndsTheText,
                 self.walk.numbers,
-            );
+            ));
             return Ok(Step::NodesOf { run, text });
         }
         let node = Node {
@@ -301,7 +307,7 @@ impl<'o> EmbeddedContent<'o> {
     fn next_node(
         &mut self,
         run: Run,
-        mut text: TextOfAnElement<'o>,
+        mut text: Box<TextOfAnElement<'o>>,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         let from = text.position();
@@ -531,7 +537,7 @@ impl<'o> EmbeddedContent<'o> {
         context: &mut ModuleContext,
         read: impl FnOnce(&mut ModuleContext) -> Result<Option<Part<'o>>, ModuleError>,
     ) -> Result<(), ModuleError> {
-        read_beyond_the_reference(
+        hand_on_beyond_the_reference(
             context,
             &mut self.ready,
             |owed| owed.was_never_of_this_format("a text that holds no coded bytes"),

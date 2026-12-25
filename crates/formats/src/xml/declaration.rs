@@ -1,3 +1,5 @@
+use crate::context::ModuleContext;
+use crate::limits::Limit;
 use crate::xml::characters::{Encoding, is_space};
 use crate::xml::transcoded::CharactersToTranscode;
 use crate::xml::transcoded::names::characters_named;
@@ -5,7 +7,8 @@ use crate::xml::transcoded::names::characters_named;
 pub const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 const DECLARATION_OPENS: &[u8] = b"<?xml";
 pub const DECLARATION_ENDS: &[u8] = b"?>";
-pub const DECLARATION_READ: usize = 1_024;
+pub const READ_FIRST_OF_A_DECLARATION: usize = 1_024;
+pub const DECLARATION_READ: usize = 8 * 1_024;
 const NAMES_THE_ENCODING: &[u8] = b"encoding";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +42,44 @@ pub struct Declaration {
     pub ends_as_it_should: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Declared {
+    Understood(Declaration),
+    NotUnderstood,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ReadAsItLies(());
+
+impl ReadAsItLies {
+    pub fn once_named(context: &mut ModuleContext) -> Self {
+        context.reached_silently(Limit::DamagedStructure);
+        Self(())
+    }
+
+    pub fn past_wide_characters_that_do_not_follow(after_the_name: &[u8]) -> Option<Self> {
+        memchr::memmem::find(after_the_name, DECLARATION_ENDS)
+            .and_then(|end| after_the_name.get(..end))
+            .is_some_and(is_the_rest_of_a_declaration)
+            .then_some(Self(()))
+    }
+}
+
+impl Declaration {
+    pub fn lets_the_document_be_read_as_it_lies(&self) -> Option<ReadAsItLies> {
+        let lies_in_ascii = matches!(
+            self.characters,
+            DeclaredCharacters::ReadInPlace { .. } | DeclaredCharacters::Utf16
+        );
+        lies_in_ascii.then_some(ReadAsItLies(()))
+    }
+}
+
+pub fn is_the_rest_of_a_declaration(text: &[u8]) -> bool {
+    text.iter()
+        .all(|byte| is_space(*byte) || byte.is_ascii_graphic() && !matches!(byte, b'<' | b'>'))
+}
+
 pub fn opens_with_a_declaration(document: &[u8]) -> bool {
     document
         .strip_prefix(DECLARATION_OPENS)
@@ -46,7 +87,14 @@ pub fn opens_with_a_declaration(document: &[u8]) -> bool {
         .is_some_and(|byte| is_space(*byte))
 }
 
-pub fn declaration_in(document_starts: &[u8]) -> Option<Declaration> {
+pub fn declaration_in(document_starts: &[u8]) -> Declared {
+    understood_in(document_starts).map_or(Declared::NotUnderstood, Declared::Understood)
+}
+
+fn understood_in(document_starts: &[u8]) -> Option<Declaration> {
+    let document_starts = document_starts
+        .get(..DECLARATION_READ)
+        .unwrap_or(document_starts);
     let mark = if document_starts.starts_with(BYTE_ORDER_MARK) {
         BYTE_ORDER_MARK.len()
     } else {
@@ -78,6 +126,16 @@ pub fn declaration_in(document_starts: &[u8]) -> Option<Declaration> {
         ValueOfTheEncoding::NotSaid => (DeclaredCharacters::IN_UTF_8, end?),
         ValueOfTheEncoding::NotQuoted => (DeclaredCharacters::Unknown, end?),
     };
+    let understood_until = match characters {
+        DeclaredCharacters::ToTranscode { .. } => until,
+        DeclaredCharacters::ReadInPlace { .. }
+        | DeclaredCharacters::Utf16
+        | DeclaredCharacters::Unknown => end?,
+    };
+    let after_the_mark = DECLARATION_OPENS.len()..understood_until;
+    if !is_the_rest_of_a_declaration(document.get(after_the_mark)?) {
+        return None;
+    }
     Some(Declaration {
         characters,
         encoding_is_named_until: mark.saturating_add(until),

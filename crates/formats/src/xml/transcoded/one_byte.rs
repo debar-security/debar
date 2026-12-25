@@ -1,8 +1,8 @@
 use memchr::memmem;
 
 use crate::little_endian::Fields;
-use crate::ole2::codepages::compositions::{hebrew_joined, vietnamese_joined};
 use crate::xml::transcoded::Written;
+use crate::xml::transcoded::joins::{Joins, Letter};
 
 static NAMES: &[u8] = include_bytes!("tables/names.table");
 static ENCODINGS: &[u8] = include_bytes!("tables/one_byte.table");
@@ -10,6 +10,7 @@ const NAME_ENDS: u8 = b'|';
 const BYTES_OF_THE_COUNT: usize = 2;
 const BYTES_OF_AN_ENCODING: usize = 5;
 const CHARACTERS_OF_A_HALF: usize = 128;
+const ENCODINGS_THAT_JOIN_ARE_NUMBERED_FROM: u8 = 3;
 const NO_CHARACTER: u16 = 0xffff;
 const THE_FIRST_OF_SEVERAL_BYTES: u16 = 0xfffe;
 const TO_TWO_BYTES: u8 = 0x0e;
@@ -18,10 +19,9 @@ const TO_ONE_BYTE: u8 = 0x0f;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Kind {
     EveryByteACharacter,
-    HebrewLettersJoinPoints,
     AccentsStandBeforeLetters,
     ShiftsToTwoBytes,
-    VietnameseLettersJoinTones,
+    LettersJoinMarks(Joins),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,10 +64,11 @@ impl OneByte {
         Some(Self {
             kind: match ENCODINGS.get(at)? {
                 0 => Kind::EveryByteACharacter,
-                1 => Kind::HebrewLettersJoinPoints,
-                2 => Kind::AccentsStandBeforeLetters,
-                3 => Kind::ShiftsToTwoBytes,
-                _ => Kind::VietnameseLettersJoinTones,
+                1 => Kind::AccentsStandBeforeLetters,
+                2 => Kind::ShiftsToTwoBytes,
+                joins => Kind::LettersJoinMarks(Joins::numbered(
+                    joins.saturating_sub(ENCODINGS_THAT_JOIN_ARE_NUMBERED_FROM),
+                )?),
             },
             low_half_at: half_at(Fields::of(ENCODINGS).u16_at(at.checked_add(1)?))?,
             high_half_at: half_at(Fields::of(ENCODINGS).u16_at(at.checked_add(3)?))?,
@@ -76,28 +77,13 @@ impl OneByte {
 
     pub const fn every_character_is_known(self) -> bool {
         match self.kind {
-            Kind::EveryByteACharacter
-            | Kind::HebrewLettersJoinPoints
-            | Kind::VietnameseLettersJoinTones => true,
+            Kind::EveryByteACharacter | Kind::LettersJoinMarks(_) => true,
             Kind::AccentsStandBeforeLetters | Kind::ShiftsToTwoBytes => false,
         }
     }
 
     pub const fn joins_letters(self) -> bool {
-        matches!(
-            self.kind,
-            Kind::HebrewLettersJoinPoints | Kind::VietnameseLettersJoinTones
-        )
-    }
-
-    fn joined(self, letter: char, mark: char) -> Option<char> {
-        match self.kind {
-            Kind::HebrewLettersJoinPoints => hebrew_joined(letter, mark),
-            Kind::VietnameseLettersJoinTones => vietnamese_joined(letter, mark),
-            Kind::EveryByteACharacter
-            | Kind::AccentsStandBeforeLetters
-            | Kind::ShiftsToTwoBytes => None,
-        }
+        matches!(self.kind, Kind::LettersJoinMarks(_))
     }
 
     pub fn holds_ascii(self) -> bool {
@@ -139,7 +125,7 @@ enum Step {
 pub struct OneByteReading {
     encoding: OneByte,
     step: Step,
-    held_letter: Option<char>,
+    held_letter: Option<Letter>,
     characters: Vec<Option<char>>,
 }
 
@@ -158,16 +144,24 @@ impl OneByteReading {
     }
 
     pub fn read_all(&mut self, piece: &[u8], written: &mut Written) {
-        if self.encoding.kind == Kind::EveryByteACharacter {
-            for byte in piece {
-                match self.characters.get(usize::from(*byte)) {
-                    Some(Some(character)) => written.character(*character),
-                    Some(None) | None => written.malformed(),
+        match self.encoding.kind {
+            Kind::EveryByteACharacter => {
+                for byte in piece {
+                    match self.characters.get(usize::from(*byte)) {
+                        Some(Some(character)) => written.character(*character),
+                        Some(None) | None => written.malformed(),
+                    }
                 }
             }
-        } else {
-            for byte in piece {
-                self.read(*byte, written);
+            Kind::LettersJoinMarks(joins) => {
+                for byte in piece {
+                    self.read_and_join(joins, *byte, written);
+                }
+            }
+            Kind::AccentsStandBeforeLetters | Kind::ShiftsToTwoBytes => {
+                for byte in piece {
+                    self.read(*byte, written);
+                }
             }
         }
     }
@@ -203,10 +197,7 @@ impl OneByteReading {
 
     fn begun_by(&mut self, byte: u8, written: &mut Written) -> Step {
         match self.encoding.cell(byte) {
-            NO_CHARACTER => {
-                self.finish(written);
-                written.malformed();
-            }
+            NO_CHARACTER => written.malformed(),
             THE_FIRST_OF_SEVERAL_BYTES if self.encoding.kind == Kind::ShiftsToTwoBytes => {
                 if byte == TO_TWO_BYTES {
                     return Step::AmongTwoBytes;
@@ -214,35 +205,40 @@ impl OneByteReading {
             }
             THE_FIRST_OF_SEVERAL_BYTES => return Step::AfterAnAccent,
             character => match char::from_u32(u32::from(character)) {
-                Some(character) => self.a_character(character, written),
+                Some(character) => written.character(character),
                 None => written.malformed(),
             },
         }
         Step::BetweenCharacters
     }
 
-    fn a_character(&mut self, character: char, written: &mut Written) {
-        if !self.encoding.joins_letters() {
-            written.character(character);
-            return;
-        }
+    fn read_and_join(&mut self, joins: Joins, byte: u8, written: &mut Written) {
         if let Some(letter) = self.held_letter.take() {
-            if let Some(joined) = self.encoding.joined(letter, character) {
-                self.held_letter = Some(joined);
-                return;
+            match joins.joined(letter, byte) {
+                Some(joined) if joined.waits_for_a_mark() => {
+                    self.held_letter = Some(joined);
+                    return;
+                }
+                Some(joined) => return written.character(joined.character()),
+                None => written.character(letter.character()),
             }
-            written.character(letter);
         }
-        if character.is_alphabetic() {
-            self.held_letter = Some(character);
-        } else {
-            written.character(character);
+        match self.characters.get(usize::from(byte)) {
+            Some(Some(character)) => {
+                let letter = joins.letter(byte, *character);
+                if letter.waits_for_a_mark() {
+                    self.held_letter = Some(letter);
+                } else {
+                    written.character(*character);
+                }
+            }
+            Some(None) | None => written.malformed(),
         }
     }
 
     pub fn finish(&mut self, written: &mut Written) {
         if let Some(letter) = self.held_letter.take() {
-            written.character(letter);
+            written.character(letter.character());
         }
     }
 }
