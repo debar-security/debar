@@ -67,6 +67,7 @@ const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
 const BODY: &[u8] = b"BCDE";
+const CRYPTFF_FILE: &[u8] = b"\xb6\xb9\xac\xae\xfe\xff\xff\xffbytes of an encrypted file";
 const DATABASE: &str = "Test.Body:0:0:42434445\nTest.Anywhere:0:*:414e5957484552452d424f4459\n";
 const ANYWHERE: &[u8] = b"ANYWHERE-BODY";
 const EXPRESSION: &str = "Test.Expression;Target:0;0&1;4d41524b;0/abc/\n";
@@ -1610,11 +1611,12 @@ fn tagged(index: usize) -> Vec<u8> {
     contents
 }
 
-fn tagged_as(wanted: &str) -> Vec<u8> {
+fn tagged_as(wanted: &str) -> Checked<Vec<u8>> {
     let index = UNOPENED_TYPES
         .iter()
-        .position(|(type_name, _)| *type_name == wanted);
-    index.map_or_default(tagged)
+        .position(|(type_name, _)| *type_name == wanted)
+        .ok_or_else(|| format!("{wanted} is not a type Debar leaves unopened"))?;
+    Ok(tagged(index))
 }
 
 fn unopened_type_rules() -> Checked<String> {
@@ -1964,12 +1966,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_SIS")),
+        Member::stored("inner", &tagged_as("CL_TYPE_CRYPTFF")?),
     ]);
     files.push(left(
-        "sis-file-inside-a-zip",
+        "cryptff-file-inside-a-zip",
         inside,
-        "sis-file",
+        "cryptff-file",
         "not-built",
     ));
     files.push(left(
@@ -2370,10 +2372,10 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
     Ok(host)
 }
 
-fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged_as("CL_TYPE_SIS");
+fn listed_as_a_false_positive() -> Checked<Vec<u8>> {
+    let mut contents = tagged_as("CL_TYPE_CRYPTFF")?;
     contents.extend_from_slice(b" and listed as a false positive");
-    contents
+    Ok(contents)
 }
 
 const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
@@ -2620,8 +2622,8 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "sis-file-listed-as-a-false-positive",
-            listed_as_a_false_positive(),
+            "cryptff-file-listed-as-a-false-positive",
+            listed_as_a_false_positive()?,
         ),
     ];
     let clean: Vec<_> = clean
@@ -2710,8 +2712,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-sis-file");
-    let mut contents = tagged_as("CL_TYPE_SIS");
+    let detected_with_unopened_content = files.join("detected-cryptff-file");
+    let mut contents = tagged_as("CL_TYPE_CRYPTFF")?;
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2727,7 +2729,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("sis-file".to_owned(), "not-built".to_owned())],
+            [("cryptff-file".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -2785,7 +2787,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     let databases = directory.join("databases");
     std::fs::create_dir(&databases)?;
     write_file(&databases.join("local.ndb"), DATABASE.as_bytes())?;
-    let listed = listed_as_a_false_positive();
+    let listed = listed_as_a_false_positive()?;
     write_file(
         &databases.join("local.fp"),
         format!(
@@ -3486,8 +3488,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-two-marks")?;
     let hidden = iso_9660_image::Node::file_with(
-        "HIDDEN.SIS;1",
-        b"\x7a\x1a\x20\x10\0\0\0\0words of an installer",
+        "HIDDEN.CFF;1",
+        CRYPTFF_FILE,
         iso_9660_image::Fields {
             flags: HIDDEN,
             ..iso_9660_image::Fields::default()
@@ -3518,7 +3520,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         named.sort();
         assert_eq!(
             named,
-            ["hfs-plus-partition", "sis-file"].map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
+            ["cryptff-file", "hfs-plus-partition"]
+                .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
             "{requirement}: {name}: {record}"
         );
         assert_eq!(exit, Some(2), "{requirement}: {name}");
@@ -3615,20 +3618,19 @@ fn a_disk_is_named_whatever_format_the_file_starts_as(requirement: &str) -> Chec
 }
 
 fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &str) -> Checked<()> {
-    const INSTALLER: &[u8] = b"\x7a\x1a\x20\x10\0\0\0\0words of an installer";
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disc-behind-any-start")?;
     let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
-        primary: vec![iso_9660_image::Node::file("SETUP.SIS;1", INSTALLER)],
+        primary: vec![iso_9660_image::Node::file("SETUP.CFF;1", CRYPTFF_FILE)],
         ..iso_9660_image::Contents::default()
     });
     let udf = udf_image::udf_image(
         udf_image::Volume::default(),
-        &[udf_image::UdfNode::file("setup.sis", INSTALLER)],
+        &[udf_image::UdfNode::file("setup.cff", CRYPTFF_FILE)],
     );
     for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
         let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;
-        assert_eq!(alone, ["sis-file"], "{requirement}: {what}");
+        assert_eq!(alone, ["cryptff-file"], "{requirement}: {what}");
         for (start, first_bytes) in STARTS_OF_FORMATS {
             let file = directory.join(format!("{what}-behind-{start}"));
             let named =
@@ -3636,7 +3638,7 @@ fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &st
             assert!(
                 named
                     .iter()
-                    .any(|named| named == what || named == "sis-file"),
+                    .any(|named| named == what || named == "cryptff-file"),
                 "{requirement}: {what} behind {start}: {named:?}"
             );
         }
