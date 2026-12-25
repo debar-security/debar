@@ -288,10 +288,14 @@ impl Unpacked<'_> {
         self.phase = match phase {
             Phase::Ended => return Ok(Made::Ended),
             Phase::StreamHeader => match read_stream_header(&mut self.input)? {
-                Read::Found(flags) => Phase::BlockOrIndex(Stream {
-                    flags,
-                    blocks: BlocksSummary::default(),
-                }),
+                Read::Found(flags) => {
+                    self.work
+                        .charge_setup_within_the_budget(SetupWork::XzStream)?;
+                    Phase::BlockOrIndex(Stream {
+                        flags,
+                        blocks: BlocksSummary::default(),
+                    })
+                }
                 Read::Damaged(found) => {
                     self.follows_a_whole_stream = self.a_whole_stream_was_read;
                     self.damaged(at, found)
@@ -735,4 +739,33 @@ fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
 fn delta(flags: &FilterFlags) -> Option<FilterConfig> {
     let distance = u32::try_from(delta_distance(flags)?).ok()?;
     Some(FilterConfig::new_delta(distance))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const STREAM_OF_NOTHING: &[u8] =
+        b"\xfd7zXZ\0\0\x04\xe6\xd6\xb4\x46\0\0\0\0\x1c\xdf\x44\x21\x1f\xb6\xf3\x7d\x01\0\0\0\0\x04YZ";
+    const LEAST_UNITS_FOR_A_STREAM: u64 = 128;
+
+    fn units_to_read(streams: usize) -> u64 {
+        let work = WorkMeter::unlimited();
+        let object = Object::held(STREAM_OF_NOTHING.repeat(streams), work.clone());
+        let mut unpacked =
+            Unpacked::holding_its_history(&object, DecoderMemory::of_its_own(u64::MAX));
+        let filled = unpacked.fill(&mut [0; 1]).unwrap();
+        assert_eq!((filled.written, filled.decoding), (0, Decoding::Ended));
+        work.spent()
+    }
+
+    #[test]
+    fn every_stream_is_charged_though_it_holds_nothing() {
+        const STREAMS: usize = 1_000;
+        let more = units_to_read(STREAMS).saturating_sub(units_to_read(1));
+        let streams = u64::try_from(STREAMS - 1).unwrap();
+        assert!(more / streams >= LEAST_UNITS_FOR_A_STREAM, "{more}");
+    }
 }

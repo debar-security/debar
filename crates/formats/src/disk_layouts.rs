@@ -142,7 +142,11 @@ fn bytes_at<const BYTES: usize>(
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    #![allow(
+        clippy::unwrap_used,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects
+    )]
 
     use debar_matching::WorkMeter;
 
@@ -165,7 +169,7 @@ mod tests {
             let found = kinds_marked(&[(at, b"EFI PART")]) == [ObjectKind::GuidPartitionTable];
             assert_eq!(found, held, "{at}");
         }
-        assert!(kinds_marked(&[(512, b"EFI PAR.")]).is_empty());
+        assert_eq!(kinds_marked(&[(512, b"EFI PAR.")]), []);
     }
 
     #[test]
@@ -174,8 +178,8 @@ mod tests {
             kinds_marked(&[(65_600, b"_BHRfS_M")]),
             [ObjectKind::BtrfsVolume]
         );
-        assert!(kinds_marked(&[(65_600, b"_BHRfS_")]).is_empty());
-        assert!(kinds_marked(&[(65_599, b"_BHRfS_M")]).is_empty());
+        assert_eq!(kinds_marked(&[(65_600, b"_BHRfS_")]), []);
+        assert_eq!(kinds_marked(&[(65_599, b"_BHRfS_M")]), []);
     }
 
     #[test]
@@ -185,7 +189,7 @@ mod tests {
                 kinds_marked(&[(0, b"ER"), (at, b"PM\0\0....")]) == [ObjectKind::ApplePartitionMap];
             assert_eq!(found, held, "{at}");
         }
-        assert!(kinds_marked(&[(512, b"PM\0\0....")]).is_empty());
+        assert_eq!(kinds_marked(&[(512, b"PM\0\0....")]), []);
     }
 
     #[test]

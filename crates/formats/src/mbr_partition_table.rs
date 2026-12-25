@@ -29,7 +29,7 @@ pub fn holds_an_mbr_partition_table(object: &Object<'_>) -> Result<bool, InputEr
     let entries = entries.as_chunks::<ENTRY_BYTES>().0;
     let is_a_whole_number_of_sectors = length.is_multiple_of(SECTOR_BYTES);
     Ok(entries.iter().all(|entry| entry_lies_within(entry, length))
-        && (is_a_whole_number_of_sectors || entries.iter().any(|entry| holds_sectors(entry))))
+        && (is_a_whole_number_of_sectors || entries.iter().any(holds_sectors)))
 }
 
 fn entry_lies_within(entry: &[u8; ENTRY_BYTES], length: u64) -> bool {
@@ -54,7 +54,7 @@ fn sectors_at(entry: &[u8; ENTRY_BYTES], at: usize) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
     use debar_matching::WorkMeter;
 

@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use debar_matching::{DecodingWork, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::compressed_bits::HighBitsFirst;
@@ -174,10 +174,16 @@ impl<'o> Bzip2<'o> {
     }
 
     pub fn starts_another_stream(&mut self) -> Result<bool, InputError> {
-        if !self.bits.more_than_zeros_follow_the_byte_begun()? {
+        self.charge_what_was_taken()?;
+        let ended_at = self.bits.bytes_taken();
+        let another_starts = self.bits.more_than_zeros_follow_the_byte_begun()?;
+        self.bytes_charged = self.bits.bytes_taken();
+        let zeros = self.bytes_charged.saturating_sub(ended_at);
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Searched, zeros)?;
+        if !another_starts {
             return Ok(false);
         }
-        self.charge_what_was_taken()?;
         self.combined_crc = 0;
         self.state = State::StreamHeader;
         Ok(true)
