@@ -10,7 +10,8 @@ use crate::install_shield::encoded_files::{
 };
 use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone, what_follows};
 use crate::install_shield::setups::{
-    FollowedBy, UnmarkedFiles, setup_read_by_the_format, what_a_setup_is_followed_by,
+    FollowedBy, UnmarkedFiles, a_mark_lies_in_the_start_of, setup_read_by_the_format,
+    what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -423,7 +424,9 @@ impl<'o> Package<'o> {
             }
             FollowedBy::NothingButPaddingAndCertificates => {}
             FollowedBy::SomethingElse
-                if self.ended == Ended::WithAWholeStream && !self.went_past_its_count => {}
+                if self.ended == Ended::WithAWholeStream
+                    && !self.went_past_its_count
+                    && !a_mark_lies_in_the_start_of(&self.object, gap)? => {}
             FollowedBy::ASetup { .. } | FollowedBy::SomethingElse => {
                 context.reached_silently(Limit::DamagedStructure);
             }

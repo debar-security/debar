@@ -19,7 +19,7 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, UnmarkedFiles, a_mark_lies_in_the_start_of, form_marked_at,
+    FollowedBy, SetupForm, UnmarkedFiles, a_mark_lies_where_files_end, form_marked_at,
     records_lead_to_the_end, setup_read_by_the_format, setup_starting_at,
     what_a_setup_is_followed_by,
 };
@@ -555,8 +555,7 @@ impl<'o> Carried<'o> {
         places.extend(self.records_end_at);
         places.retain(|at| *at > 0);
         for at in places {
-            let what_is_there = what_follows(at, self.object.length());
-            if a_mark_lies_in_the_start_of(&self.object, what_is_there)? {
+            if a_mark_lies_where_files_end(&self.object, at)? {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
                 return Ok(());
             }

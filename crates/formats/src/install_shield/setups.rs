@@ -121,6 +121,27 @@ pub fn a_mark_lies_in_the_start_of(
     }))
 }
 
+pub fn a_mark_lies_where_files_end(
+    object: &Object<'_>,
+    files_start_at: u64,
+) -> Result<bool, InputError> {
+    let mut at = files_start_at;
+    loop {
+        if a_mark_lies_in_the_start_of(object, what_follows(at, object.length()))? {
+            return Ok(true);
+        }
+        let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
+        while records.next()?.is_some() {}
+        let files_end_at = records.next_at();
+        let after_them = what_follows(files_end_at, object.length());
+        let goes_on_at = where_whole_certificates_end(object, after_them)?.unwrap_or(files_end_at);
+        if goes_on_at <= at {
+            return Ok(false);
+        }
+        at = goes_on_at;
+    }
+}
+
 fn starts_like_a_setup_stream(bytes: &[u8]) -> bool {
     bytes.strip_prefix(SETUP_STREAM_MARK).is_some_and(|header| {
         let counts_a_file = header

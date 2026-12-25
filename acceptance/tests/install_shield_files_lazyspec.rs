@@ -1673,7 +1673,17 @@ fn records_that_are_not_well_formed(scanner: &Scanner, requirement: &str) {
             setup_stream(&[("a.msi", &second)]),
         ]
         .concat();
+        let behind_a_stream = [
+            setup_stream(&[("b.msi", &first)]),
+            vec![1, 2, 3, 4],
+            setup_stream(&[("a.msi", &second)]),
+        ]
+        .concat();
         for (case, carried) in [
+            (
+                "bytes between two setup streams",
+                behind_a_stream.as_slice(),
+            ),
             ("a cabinet longer than the file", cut_short),
             ("a damaged first record", &damaged),
             ("bytes before a setup stream", &hidden),
