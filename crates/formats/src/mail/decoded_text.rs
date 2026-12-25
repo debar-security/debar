@@ -4,7 +4,7 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, ChargedRoom, GrowingRoom};
-use crate::mail::content_left::{ContentLeft, Decoding, Resumed};
+use crate::mail::content_left::{ContentLeft, Decoding, MailInIt, Resumed};
 use crate::object::{Object, Regenerable};
 
 const BYTES_BETWEEN_PLACES: u64 = 64 * 1024;
@@ -173,6 +173,10 @@ impl Regenerable for DecodedText<'_> {
     fn waits_holding_only_its_place(&self) -> bool {
         true
     }
+
+    fn mail_in_it_was_opened(&self) -> bool {
+        self.content.mail_in_it == MailInIt::WasOpenedAsItIsWritten
+    }
 }
 
 #[cfg(test)]
@@ -182,7 +186,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
-    use crate::mail::content_left::{Decoded, MailInIt, decoded_in_memory};
+    use crate::mail::content_left::{Decoded, decoded_in_memory};
 
     fn content_of(text: &[u8]) -> ContentLeft {
         ContentLeft {

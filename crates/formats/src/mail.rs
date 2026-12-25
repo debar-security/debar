@@ -264,6 +264,9 @@ impl<'o> MessageParts<'o> {
         if context.content_being_scanned() == ContentBeingScanned::Required {
             return Ok(false);
         }
+        if self.object.mail_in_it_was_opened() {
+            return Ok(true);
+        }
         let (Some(opened), Some(stated)) =
             (context.messages_opened(), self.stated_content(context))
         else {

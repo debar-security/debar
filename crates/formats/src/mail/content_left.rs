@@ -185,6 +185,7 @@ pub fn announces_an_encoded_block(
     };
     let mut written = Vec::new();
     let mut in_a_block_as_written = false;
+    let mut written_as_it_decodes = true;
     let mut piece = Vec::new();
     let mut line = Vec::new();
     while decoding.next_line(&mut piece)? {
@@ -192,15 +193,8 @@ pub fn announces_an_encoded_block(
         if let Some(lines) = &mut as_written {
             lines.next_line(&mut written)?;
         }
-        let is_uuencoded_only_once_decoded = in_a_block_as_written
-            && is_exactly_one_uuencoded_line(without_line_ends(&piece))
-            && !is_exactly_one_uuencoded_line(without_line_ends(&written));
-        if is_uuencoded_only_once_decoded {
-            return Ok(true);
-        }
+        written_as_it_decodes &= without_line_ends(&piece) == without_line_ends(&written);
         let announced_as_written = !written.is_empty() && may_announce_a_block(&written);
-        in_a_block_as_written =
-            announced_as_written || (in_a_block_as_written && !written.trim_ascii_end().is_empty());
         charge_work_on(
             object,
             piece
@@ -210,12 +204,20 @@ pub fn announces_an_encoded_block(
         let mut rest = piece.as_slice();
         while let Some(end) = memchr2(b'\n', b'\r', rest) {
             line.extend_from_slice(rest.get(..end).unwrap_or_default());
-            if may_announce_a_block(&line) && !announced_as_written {
+            let is_uuencoded_only_once_decoded = in_a_block_as_written
+                && !written_as_it_decodes
+                && is_exactly_one_uuencoded_line(&line);
+            if is_uuencoded_only_once_decoded
+                || (may_announce_a_block(&line) && !announced_as_written)
+            {
                 return Ok(true);
             }
+            written_as_it_decodes = true;
             line.clear();
             rest = rest.get(end.saturating_add(1)..).unwrap_or_default();
         }
+        in_a_block_as_written =
+            announced_as_written || (in_a_block_as_written && !written.trim_ascii_end().is_empty());
         let room = BYTES_LOOKED_AT_OF_A_LINE.saturating_sub(line.len());
         line.extend_from_slice(rest.get(..room.min(rest.len())).unwrap_or_default());
         piece.clear();

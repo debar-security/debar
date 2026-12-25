@@ -11,6 +11,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::plain_text::normalised_text::{PieceLength, normalise};
+use crate::stretches::views_in_what_is_held;
 
 pub struct PlainText;
 
@@ -52,7 +53,7 @@ impl FormatModule for PlainText {
         match context.current_kind() {
             ObjectKind::Html => Ok(Box::new(TextView::Finished)),
             ObjectKind::Mail => Ok(Box::new(TextView::PendingThenMatchedAsMail(object))),
-            _ => Ok(Box::new(TextView::Pending(object))),
+            _ => Ok(views_in_what_is_held(object, context, view_of_a_text)),
         }
     }
 }
@@ -75,10 +76,17 @@ impl FormatModule for ScriptText {
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(TextView::Pending(object)))
+        Ok(views_in_what_is_held(object, context, view_of_a_text))
     }
+}
+
+fn view_of_a_text<'o>(
+    text: Object<'o>,
+    _context: &mut ModuleContext,
+) -> Box<dyn PartSource<'o> + 'o> {
+    Box::new(TextView::Pending(text))
 }
 
 enum TextView<'o> {

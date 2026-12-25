@@ -7,7 +7,7 @@ mod mail_message_from_fuzz_input;
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypingRules,
+    RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings,
@@ -24,7 +24,19 @@ const GENERIC: SignatureGroup = SignatureGroup(0);
 const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex 4.0)";
 
 fn image_with_a_signature_for(content: &[u8]) -> Vec<u8> {
+    image_of(ImageBuilder::new(), content)
+}
+
+fn image_with_a_signature_for_normalised(content: &[u8]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
+    builder.set_text_normalisation(TextNormalisation {
+        normalised_in_pieces_of: 128 * 1024,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
+    image_of(builder, content)
+}
+
+fn image_of(mut builder: ImageBuilder, content: &[u8]) -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
@@ -46,6 +58,7 @@ fn image_with_a_signature_for(content: &[u8]) -> Vec<u8> {
         ObjectKind::BinaryData,
         ObjectKind::Mail,
         ObjectKind::BinHex,
+        ObjectKind::Html,
     ] {
         builder.describe_object_kind(
             kind,
@@ -606,6 +619,12 @@ Content-Type: a/b\nContent-Transfer-Encoding: quoted-printable\n\n\
     ]
 }
 
+fn on_two_lines_in_quoted_printable(line: &str) -> String {
+    let encoded: Vec<String> = line.bytes().map(|byte| format!("={byte:02X}")).collect();
+    let (first, second) = encoded.split_at(encoded.len() / 2);
+    format!("{}=\n{}", first.concat(), second.concat())
+}
+
 fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Found)> {
     use Found::{Detected, DetectedAndNamed};
     let marker = base64_marker_at_every_place_in_a_group();
@@ -644,6 +663,15 @@ Content-Transfer-Encoding: base64\n\nwords\n{another}\n--x\nContent-Type: text/p
 {MARKER_IN_QUOTED_PRINTABLE}\n"
             ),
             DetectedAndNamed,
+        ),
+        (
+            "uuencoded lines, each written on two lines, behind a plain announcement",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+begin 644 a.txt\n{}\n`\nend\n",
+                on_two_lines_in_quoted_printable(MARKER_UUENCODED)
+            ),
+            Detected,
         ),
         (
             "a separator behind a line of blanks in the headers of a section",
@@ -1815,6 +1843,51 @@ fn a_mailbox_larger_than_what_is_held_is_read_as_one_message() {
 }
 
 #[test]
+fn a_mailbox_larger_than_what_is_held_is_one_page_or_text_matched_normalised() {
+    const MESSAGES: usize = 100;
+    const LINES: usize = 1200;
+    let image = image_with_a_signature_for_normalised(b"planted normalised marker");
+    let image = Image::open(&image).unwrap();
+    let lines = (0..LINES)
+        .map(|line| format!("line {line} holds words that stay words\n"))
+        .collect::<Vec<String>>()
+        .concat();
+    for (first, planted) in [
+        (
+            "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n<html>words=20\n",
+            "PLANTED <!-- words -->normalised=\n marker",
+        ),
+        (
+            "Content-Transfer-Encoding: quoted-printable\n\nwords=20\n",
+            "PLANTED   normalised=\n \t marker",
+        ),
+    ] {
+        let mailbox = |marked: Option<usize>| -> String {
+            let later = (0..MESSAGES)
+                .map(|message| {
+                    let words = if marked == Some(message) {
+                        planted
+                    } else {
+                        "words"
+                    };
+                    format!("{DATED}{HEAD}\n{lines}{words}\n\n")
+                })
+                .collect::<Vec<String>>()
+                .concat();
+            format!("{DATED}{HEAD}{first}\n{later}")
+        };
+        assert_eq!(found_in(&image, mailbox(None).as_bytes()), Found::Clean);
+        for marked in [1, MESSAGES / 2, MESSAGES - 2] {
+            assert_eq!(
+                found_in(&image, mailbox(Some(marked)).as_bytes()),
+                Found::Detected,
+                "{first}: message {marked}"
+            );
+        }
+    }
+}
+
+#[test]
 fn mail_in_a_mailbox_read_as_one_message_is_opened_only_as_it_is_written() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
@@ -1833,6 +1906,40 @@ fn mail_in_a_mailbox_read_as_one_message_is_opened_only_as_it_is_written() {
             "{encoding}"
         );
     }
+}
+
+#[test]
+fn an_attached_message_is_opened_although_a_text_not_typed_as_mail_held_the_same() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let in_quoted_printable = |text: &str| -> String {
+        text.lines()
+            .map(|line| {
+                let encoded: Vec<String> =
+                    line.bytes().map(|byte| format!("={byte:02X}")).collect();
+                format!("{}\n", encoded.concat())
+            })
+            .collect::<Vec<String>>()
+            .concat()
+    };
+    let before = in_quoted_printable("Content-Type: multipart/mixed; boundary=i\n\n--i\n\nw\n");
+    let after = in_quoted_printable(&format!(
+        "--i\nContent-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--i--\n"
+    ));
+    let encoded = |first: &str| {
+        let first = in_quoted_printable(first);
+        format!(
+            "Content-Transfer-Encoding: quoted-printable\n\n\
+{first}{before}\n{DATED}{HEAD}\n{after}\n"
+        )
+    };
+    let mailbox = format!(
+        "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=o\n\n--o\n{}--o\n\
+Content-Type: message/rfc822\n{}--o--\n",
+        encoded("Foo: a"),
+        encoded("From: a")
+    );
+    assert_eq!(found_in(&image, mailbox.as_bytes()), Found::Detected);
 }
 
 #[test]

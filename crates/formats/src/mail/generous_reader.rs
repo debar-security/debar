@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -29,7 +28,6 @@ use crate::mail::line_work::{charge_a_header_line, charge_a_part};
 use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::mail::mailbox_separator::{MAILBOX_SEPARATOR, is_dated_as_a_mailbox_separator};
 use crate::mail::marker_lines::is_a_binhex_notice;
-use crate::mail::messages_opened::StatedContent;
 use crate::mail::open_sections::{
     Closed, Delimiter, DelimiterKind, OpenSections, ReadBy, SectionStated, starts_a_part_of,
 };
@@ -305,7 +303,7 @@ impl<'o> GenerousReader<'o> {
                 length: left.to.saturating_sub(left.from),
             }
         } else if left.mail_in_it == MailInIt::WasOpenedAsItIsWritten {
-            self.decoded_as_it_is_read(*left, context)?
+            self.decoded_as_it_is_read(*left)?
         } else {
             let mut production = context.produce_beyond_the_reference()?;
             decode(&self.object, left, production.as_mut())?;
@@ -320,20 +318,9 @@ impl<'o> GenerousReader<'o> {
         })
     }
 
-    fn decoded_as_it_is_read(
-        &self,
-        left: ContentLeft,
-        context: &ModuleContext,
-    ) -> Result<PartBytes<'o>, ModuleError> {
+    fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<PartBytes<'o>, ModuleError> {
         let text = DecodedText::of(&self.object, left, &self.memory)?
             .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))?;
-        if let (Some(opened), Some(work)) = (
-            context.messages_opened(),
-            context.work_beyond_the_reference(),
-        ) {
-            let read = Object::kept(Rc::new(text.clone()), work.clone());
-            opened.is_the_first_to_open(StatedContent::of(&read)?);
-        }
         Ok(PartBytes::Regenerable(Box::new(text)))
     }
 
