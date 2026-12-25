@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/ppmd_units.rs"
+name = "LARGEST_BLOCK_UNITS"
+format = "PPMd variant H's memory allocator hands out blocks of 1 to 128 units of 12 bytes"
+
+[[bound]]
+path = "crates/formats/src/ppmd_units.rs"
+name = "LARGEST_INDEX"
+format = "PPMd variant H's memory allocator keeps 38 sizes of free block"

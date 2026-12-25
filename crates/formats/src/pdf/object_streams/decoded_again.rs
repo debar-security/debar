@@ -65,7 +65,7 @@ impl<'o> DecodedAgain<'o> {
             .saturating_add(RC_COUNTS_BYTES)
             .saturating_add(
                 self.window
-                    .retry_points
+                    .retry_points()
                     .len()
                     .saturating_mul(size_of::<Option<u64>>()),
             )

@@ -179,6 +179,7 @@ pub enum Walked {
 
 pub struct Walk {
     named: std::vec::IntoIter<PathBuf>,
+    begun: Vec<PathBegun>,
     open_directories: Vec<OpenDirectory>,
     inside: HashSet<FileIdentity>,
     rules: WalkRules,
@@ -186,6 +187,12 @@ pub struct Walk {
     entries_listed: u64,
     entries_spent: Option<u64>,
     named_filesystem: Option<FilesystemIdentity>,
+}
+
+struct PathBegun {
+    path: PathBuf,
+    reached_a_file: bool,
+    left_an_entry_out_as_excluded: bool,
 }
 
 pub struct ScansOwnDirectory {
@@ -231,6 +238,7 @@ pub fn walk(
 ) -> Walk {
     Walk {
         named: named.into_iter(),
+        begun: Vec::new(),
         open_directories: Vec::new(),
         inside: HashSet::new(),
         rules,
@@ -257,12 +265,48 @@ impl Iterator for Walk {
     type Item = Walked;
 
     fn next(&mut self) -> Option<Walked> {
+        let walked = self.next_walked()?;
+        if let Some(begun) = self.begun.last_mut() {
+            match &walked {
+                Walked::File(_) => begun.reached_a_file = true,
+                Walked::Skipped {
+                    reason: SkipReason::Excluded,
+                    ..
+                } => begun.left_an_entry_out_as_excluded = true,
+                Walked::Skipped { .. } | Walked::Unwalked(_) => {}
+            }
+        }
+        Some(walked)
+    }
+}
+
+impl Walk {
+    #[must_use]
+    pub fn reached_a_file(&self) -> bool {
+        self.begun.iter().any(|begun| begun.reached_a_file)
+    }
+
+    #[must_use]
+    pub fn named_paths_exclusion_left_no_file_under(&self) -> Vec<PathBuf> {
+        self.begun
+            .iter()
+            .filter(|begun| begun.left_an_entry_out_as_excluded && !begun.reached_a_file)
+            .map(|begun| begun.path.clone())
+            .collect()
+    }
+
+    fn next_walked(&mut self) -> Option<Walked> {
         loop {
             if let Some(most_entries) = self.entries_spent {
                 return self.next_left_unwalked(most_entries);
             }
             let Some(directory) = self.open_directories.last_mut() else {
                 let path = self.named.next()?;
+                self.begun.push(PathBegun {
+                    path: path.clone(),
+                    reached_a_file: false,
+                    left_an_entry_out_as_excluded: false,
+                });
                 if let Some(walked) = self.enter_named(path) {
                     return Some(walked);
                 }
@@ -307,9 +351,7 @@ impl Iterator for Walk {
             }
         }
     }
-}
 
-impl Walk {
     fn next_left_unwalked(&mut self, most_entries: u64) -> Option<Walked> {
         let failure = WalkFailure::MoreEntriesThanAllowed { most_entries };
         if let Some(directory) = self.open_directories.pop() {

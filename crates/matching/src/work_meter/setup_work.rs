@@ -41,6 +41,10 @@ const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_PASSWORD_BLOCK_HASHED: u64 = 900;
+const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 48_000;
+const INSTRUCTIONS_FOR_A_PREDICTED_ROW: u64 = 60;
+const INSTRUCTIONS_FOR_A_PREDICTED_BYTE: u64 = 16;
+const INSTRUCTIONS_FOR_A_REPEATED_RUN: u64 = 60;
 const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
@@ -120,6 +124,14 @@ pub enum SetupWork {
     },
     PasswordHashed {
         blocks: u64,
+    },
+    PdfFilterStarted,
+    PredictionsUndone {
+        rows: usize,
+        bytes: usize,
+    },
+    RunsRepeated {
+        runs: usize,
     },
     EncodedTextRead {
         characters: u64,
@@ -226,6 +238,10 @@ impl SetupWork {
             Self::PasswordHashed { blocks } => {
                 blocks.saturating_mul(INSTRUCTIONS_FOR_A_PASSWORD_BLOCK_HASHED)
             }
+            Self::PdfFilterStarted => INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED,
+            Self::PredictionsUndone { rows, bytes } => each(rows, INSTRUCTIONS_FOR_A_PREDICTED_ROW)
+                .saturating_add(each(bytes, INSTRUCTIONS_FOR_A_PREDICTED_BYTE)),
+            Self::RunsRepeated { runs } => each(runs, INSTRUCTIONS_FOR_A_REPEATED_RUN),
             Self::EncodedTextRead { characters } => {
                 characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
             }

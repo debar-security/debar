@@ -24,7 +24,7 @@ use scans_by_one_module::scanned_by;
 const ZEROS: usize = 800_000;
 const UNITS_FOR_THE_ZEROS_IN_DEFLATE: usize = ZEROS / 8;
 const UNITS_FOR_THE_ZEROS_IN_BZIP2: usize = ZEROS / 2;
-const UNITS_FOR_THE_ZEROS_IN_LZMA: usize = ZEROS * 5;
+const UNITS_FOR_THE_ZEROS_IN_LZMA: usize = ZEROS / 4;
 const UNITS_FOR_A_BYTE_THROUGH_LZMA: usize = 13;
 const RUNS: usize = 500;
 const UNITS_FOR_A_RUN_NOT_HANDED_ON: usize = 1_900;

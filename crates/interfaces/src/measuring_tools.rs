@@ -396,6 +396,7 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Path(_)
                 | Value::Absent
                 | Value::Versions(_)
+                | Value::DatabaseNames(_)
                 | Value::SpillSpace(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)

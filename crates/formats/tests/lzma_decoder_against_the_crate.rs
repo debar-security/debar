@@ -5,10 +5,10 @@
     clippy::arithmetic_side_effects
 )]
 
+use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
 use std::io::{Read as _, Write as _};
 use std::num::NonZeroU64;
-
-use std::convert::Infallible;
 
 use debar_formats::{
     DecoderMemory, EarlierOutput, EarlierRead, Lzma2Decoder, Lzma2Stop, LzmaBounds, LzmaDecoder,
@@ -68,7 +68,7 @@ fn body(sequence: &mut Sequence) -> Vec<u8> {
 }
 
 fn ours(properties: LzmaProperties, stream: &[u8], piece: usize) -> (Vec<u8>, LzmaStop) {
-    let mut decoder = LzmaDecoder::new(properties, bounds()).unwrap();
+    let mut decoder = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited()).unwrap();
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0;
@@ -76,7 +76,7 @@ fn ours(properties: LzmaProperties, stream: &[u8], piece: usize) -> (Vec<u8>, Lz
         let end = (fed + piece).min(stream.len());
         held.extend_from_slice(&stream[fed..end]);
         fed = end;
-        let result = decoder.decode(&held, &mut output, usize::MAX);
+        let result = decoder.decode(&held, &mut output, usize::MAX).unwrap();
         held.drain(..result.consumed);
         match result.stop {
             LzmaStop::InputShort if fed < stream.len() => {}
@@ -142,12 +142,19 @@ fn ours_in_chunks(
     piece: usize,
     room: usize,
 ) -> (Vec<u8>, Lzma2Stop, usize) {
-    let mut decoder = Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(1 << 24)).unwrap();
+    let mut decoder = Lzma2Decoder::new(
+        dictionary,
+        DecoderMemory::of_its_own(1 << 24),
+        WorkMeter::unlimited(),
+    )
+    .unwrap();
     let mut output = Vec::new();
     let mut fed = 0;
     loop {
         let end = (fed + piece).min(stream.len());
-        let result = decoder.decode(&stream[fed..end], &mut output, room);
+        let result = decoder
+            .decode(&stream[fed..end], &mut output, room)
+            .unwrap();
         fed += result.consumed;
         match result.stop {
             Lzma2Stop::OutputFull => {}
@@ -201,9 +208,7 @@ struct KeptSoFar {
 }
 
 impl EarlierOutput for KeptSoFar {
-    type Error = Infallible;
-
-    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
         let from = usize::try_from(position).unwrap();
         let Some(kept) = self.kept.get(from..from + into.len()) else {
             return Ok(EarlierRead::NotKept);
@@ -282,8 +287,12 @@ fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_ba
         .unwrap();
     assert_eq!(expected.len(), FAR_STORED + FAR_MATCHED + 2);
 
-    let mut decoder =
-        Lzma2Decoder::new(FAR_DICTIONARY, DecoderMemory::of_its_own(FAR_HELD)).unwrap();
+    let mut decoder = Lzma2Decoder::new(
+        FAR_DICTIONARY,
+        DecoderMemory::of_its_own(FAR_HELD),
+        WorkMeter::unlimited(),
+    )
+    .unwrap();
     let mut earlier = KeptSoFar {
         kept: Vec::new(),
         reads: 0,
@@ -309,9 +318,7 @@ fn a_literal_after_a_far_match_and_an_uncompressed_chunk_reads_its_match_byte_ba
 struct MatchesKeptButNotSingleBytes(KeptSoFar);
 
 impl EarlierOutput for MatchesKeptButNotSingleBytes {
-    type Error = Infallible;
-
-    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
         if into.len() == 1 {
             return Ok(EarlierRead::NotKept);
         }
@@ -322,8 +329,12 @@ impl EarlierOutput for MatchesKeptButNotSingleBytes {
 #[test]
 fn a_literal_whose_match_byte_the_earlier_output_no_longer_keeps_outgrows_the_history() {
     let stream = a_literal_after_a_far_match_and_an_uncompressed_chunk();
-    let mut decoder =
-        Lzma2Decoder::new(FAR_DICTIONARY, DecoderMemory::of_its_own(FAR_HELD)).unwrap();
+    let mut decoder = Lzma2Decoder::new(
+        FAR_DICTIONARY,
+        DecoderMemory::of_its_own(FAR_HELD),
+        WorkMeter::unlimited(),
+    )
+    .unwrap();
     let mut earlier = MatchesKeptButNotSingleBytes(KeptSoFar {
         kept: Vec::new(),
         reads: 0,
