@@ -438,6 +438,14 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
             "{REQUIREMENT}: {what} where the closing zeros are missing"
         );
     }
+}
+
+#[test]
+fn zips_behind_a_tars_end_or_a_damaged_header_are_scanned() {
+    const REQUIREMENT: &str = "What Follows A TAR's End Is Scanned As Extra Content";
+    let (directory, compiled) = databases("zips-after-a-tars-end", "");
+    let first = Entry::file("a", &text_holding(b"words", "a file", 20)).record();
+    let archive = [first.as_slice(), &[0; 2 * BLOCK]].concat();
     let two_zips = [
         archive.as_slice(),
         &zip_written_to_a_pipe("one", &marked("ONESTART")),
