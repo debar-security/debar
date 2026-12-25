@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-24T23:48:03Z",
+ "generatedAt": "2026-12-25T00:08:58Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -429,7 +429,7 @@
      "title": "Scan the page text and objects held in PDF streams the reference misreads",
      "url": "https://github.com/debar-security/debar/pull/867",
      "draft": false,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -834,9 +834,9 @@
      "title": "Scan the files of UDF disk images",
      "url": "https://github.com/debar-security/debar/pull/919",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "pending",
       "review": "none",
       "harness": "pending"
      }
@@ -846,7 +846,7 @@
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -1463,7 +1463,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 34,
+    "open": 35,
     "closed14d": 18,
     "active": 12,
     "waiting": 5
@@ -1677,9 +1677,9 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "none",
        "harness": "pending"
       }
@@ -1872,6 +1872,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 961,
+     "title": "The compressed rich text body of an Outlook message (.msg) is not scanned, and nothing says so",
+     "url": "https://github.com/debar-security/debar/issues/961",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 92,
@@ -2072,9 +2082,9 @@
      "title": "Name what a ZIP archive holds unscanned, and archives found and not opened",
      "url": "https://github.com/debar-security/debar/pull/909",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "none",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -3301,10 +3311,7 @@
      "state": "open",
      "closedAt": null,
      "progress": "Open",
-     "claim": {
-      "branch": "scan-standard-input",
-      "stale": true
-     },
+     "claim": null,
      "pr": null
     },
     {
@@ -4014,22 +4021,9 @@
    "pullRequests": []
   }
  ],
- "issuesWithoutGoal": [
-  {
-   "number": 961,
-   "title": "The compressed rich text body of an Outlook message (.msg) is not scanned, and nothing says so",
-   "url": "https://github.com/debar-security/debar/issues/961",
-   "state": "open",
-   "closedAt": null,
-   "progress": "Open",
-   "claim": null,
-   "pr": null
-  }
- ],
+ "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
-  "#940 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#692 is labelled claimed but its branch scan-standard-input no longer exists, so it reads as unclaimed",
-  "#961 has more than one goal label"
+  "#940 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
