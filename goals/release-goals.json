@@ -303,7 +303,7 @@
       ],
       "gaps": [
         "Deep security review of every piece",
-        "Full audit incl. ring's C/assembly"
+        "Full audit, but for ring 0.17.14's C and assembly, accepted unread"
       ]
     },
     {
