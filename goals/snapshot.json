@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T03:14:45Z",
+ "generatedAt": "2026-12-25T03:57:44Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -149,8 +149,8 @@
    "counts": {
     "open": 11,
     "closed14d": 1,
-    "active": 3,
-    "waiting": 3
+    "active": 2,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -253,8 +253,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -286,17 +286,17 @@
      "url": "https://github.com/debar-security/debar/issues/939",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 945,
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -849,7 +849,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1464,10 +1464,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 40,
+    "open": 41,
     "closed14d": 20,
-    "active": 12,
-    "waiting": 4
+    "active": 10,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -1739,11 +1739,19 @@
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "fix/tar-and-cpio-account-for-all-of-themselves",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 921,
+      "title": "Account for all a tar or CPIO archive holds",
+      "url": "https://github.com/debar-security/debar/pull/921",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "none",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 901,
@@ -1896,6 +1904,26 @@
      "number": 979,
      "title": "A OneNote notebook's table of contents (.onetoc2) is named, not opened",
      "url": "https://github.com/debar-security/debar/issues/979",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 980,
+     "title": "Bytes behind an xz stream can go unscanned and unnamed",
+     "url": "https://github.com/debar-security/debar/issues/980",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 981,
+     "title": "A disk volume hidden in a ZIP, bzip2 or tar file is not named",
+     "url": "https://github.com/debar-security/debar/issues/981",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2108,11 +2136,11 @@
      "number": 887,
      "title": "Name what a RAR archive holds unscanned, and scan all of its comments",
      "url": "https://github.com/debar-security/debar/pull/887",
-     "draft": true,
+     "draft": false,
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -2125,18 +2153,6 @@
      "gates": {
       "ci": "pass",
       "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 921,
-     "title": "Account for all a tar or CPIO archive holds",
-     "url": "https://github.com/debar-security/debar/pull/921",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "none",
-      "review": "pending",
       "harness": "pending"
      }
     },
@@ -3231,7 +3247,7 @@
    "label": "goal: debar scan and the library",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 1,
     "active": 1,
     "waiting": 1
@@ -3288,6 +3304,16 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 982,
+     "title": "The digest of the settings follows the free disk space",
+     "url": "https://github.com/debar-security/debar/issues/982",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 533,
