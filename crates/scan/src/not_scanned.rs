@@ -83,6 +83,10 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+pub(crate) const BINHEX_FILE_NOT_OPENED: LeftUnscanned = LeftUnscanned {
+    what: "binhex-file",
+    cause: NotScannedCause::NotBuilt,
+};
 const UUENCODED_FILE: &str = "uuencoded-file";
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];

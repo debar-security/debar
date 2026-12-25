@@ -71,10 +71,11 @@ use crate::layers::{
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::names_held_back::{MetIn, Name, NamesHeldBack};
 use crate::not_scanned::{
-    ACCOUNT_NOT_CHECKED, BYTES_IN_USE, ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned,
-    NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
-    WhatWasNotScanned, format_left_unopened, kind_left_unopened, left_by_a_switch,
-    left_unscanned_by, opened_only_with, volume_left_unopened, xml_document_left_unopened,
+    ACCOUNT_NOT_CHECKED, BINHEX_FILE_NOT_OPENED, BYTES_IN_USE, ContentNotScanned,
+    LONGEST_START_TESTED, LeftUnscanned, NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT,
+    Structure, SwitchedOff, WhatWasNotScanned, format_left_unopened, kind_left_unopened,
+    left_by_a_switch, left_unscanned_by, opened_only_with, volume_left_unopened,
+    xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
@@ -503,6 +504,12 @@ struct EmbeddedFind {
     found_in: ObjectKind,
     scanned_as: ObjectKind,
     starts_at: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MayBeOpened {
+    AsABinHexFileAt(u64),
+    AsABlockAt(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1022,8 +1029,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if already_read.is_empty() {
             return;
         }
+        let mut binhex_files_start_at = Vec::new();
         let mut message = self.the_message_open();
         for read in already_read {
+            if let AlreadyRead::ABinHexFileStartsAt(at) = read {
+                binhex_files_start_at.push(at);
+                continue;
+            }
             let Some(container) = self.text_of_the_current() else {
                 if let AlreadyRead::TheSameMessage { before } = read {
                     self.names_held_back
@@ -1033,6 +1045,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 continue;
             };
             match read {
+                AlreadyRead::ABinHexFileStartsAt(_) => {}
                 AlreadyRead::LinesScannedInAPart(lines) => {
                     if let Some(text) = self.names_held_back.texts.lines_of(
                         container,
@@ -1066,12 +1079,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         self.current_mut().places_once_decoded = message.places;
+        for at in binhex_files_start_at {
+            self.record_not_scanned(
+                WhatWasNotScanned::Content(BINHEX_FILE_NOT_OPENED.what),
+                BINHEX_FILE_NOT_OPENED.cause,
+                Some(MayBeOpened::AsABinHexFileAt(at)),
+            );
+        }
     }
 
     fn named(&mut self, name: Name) {
         match name {
             Name::LeftOut(reached) => self.limit_event_pushed(reached),
-            Name::NotScanned(left) => {
+            Name::NotScanned(left) | Name::ABinHexFileNotOpened(left) => {
                 let is_named = self
                     .not_scanned
                     .iter()
@@ -2087,7 +2107,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Stepped::Ended(flow) => return Ok(Stepped::Ended(flow)),
             };
         match opened {
-            Ok(parts) => Ok(Stepped::On(parts)),
+            Ok(parts) => {
+                if self.current_kind() == ObjectKind::BinHex
+                    && let Some(text) = self.current().within.the_text()
+                {
+                    self.names_held_back.texts.was_opened_as_a_binhex_file(text);
+                }
+                Ok(Stepped::On(parts))
+            }
             Err(error) => Ok(Stepped::Ended(self.module_stopped(error)?)),
         }
     }
@@ -4002,7 +4029,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn record_uuencoded_data(&mut self, left: LeftUnscanned, at: Option<u64>) {
-        self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause, at);
+        self.record_not_scanned(
+            WhatWasNotScanned::Content(left.what),
+            left.cause,
+            at.map(MayBeOpened::AsABlockAt),
+        );
     }
 
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
@@ -4356,7 +4387,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         what: WhatWasNotScanned,
         cause: NotScannedCause,
-        may_be_decoded_at: Option<u64>,
+        may_be_opened: Option<MayBeOpened>,
     ) {
         if self.ledger.charges_signature_trust() {
             self.end_signature_trusts_work();
@@ -4373,18 +4404,23 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return;
         }
-        let left = Name::NotScanned(ContentNotScanned {
+        let left = ContentNotScanned {
             first: self.layers.nearest_object_and_its_parent().0,
             what,
             cause,
-        });
+        };
+        let (left, place) = match may_be_opened {
+            Some(MayBeOpened::AsABinHexFileAt(at)) => (Name::ABinHexFileNotOpened(left), Some(at)),
+            Some(MayBeOpened::AsABlockAt(at)) => (Name::NotScanned(left), Some(at)),
+            None => (Name::NotScanned(left), None),
+        };
         let within = self.current().within;
-        let met_in = if may_be_decoded_at.is_some() {
+        let met_in = if place.is_some() {
             within.the_text()
         } else {
             within.nearest()
         }
-        .map(|text| self.name_met_in(text, may_be_decoded_at));
+        .map(|text| self.name_met_in(text, place));
         self.named_unless_held_back(met_in, left);
     }
 

@@ -72,6 +72,7 @@ pub struct Stated {
     pub boundaries: Boundaries,
     pub facts: Vec<Fact>,
     pub limits: Vec<Limit>,
+    pub is_a_binhex_file: bool,
 }
 
 pub struct HeadersRead {
@@ -93,6 +94,7 @@ impl HeadersRead {
                 boundaries: Boundaries::within(memory),
                 facts: Vec::new(),
                 limits: Vec::new(),
+                is_a_binhex_file: false,
             },
             pending: Vec::new(),
             pending_cut: false,
@@ -250,16 +252,14 @@ impl Stated {
             self.is(StatedType::File);
             match subtype {
                 b"pkcs7-mime" | b"x-pkcs7-mime" => self.facts.push(SMIME_MESSAGE),
-                b"mac-binhex40" | b"mac-binhex" => self.facts.push(BINHEX_FILE),
+                b"mac-binhex40" | b"mac-binhex" => self.is_a_binhex_file = true,
                 _ => {}
             }
         }
     }
 
     fn read_encoding(&mut self, cleaned: &[u8]) {
-        if names(cleaned, BINHEX) {
-            self.facts.push(BINHEX_FILE);
-        }
+        self.is_a_binhex_file |= names(cleaned, BINHEX);
         let named = encodings_named_in(cleaned);
         let encodings = self.encodings.get_or_insert_default();
         encodings.base64 |= named.base64;

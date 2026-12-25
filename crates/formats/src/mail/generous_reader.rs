@@ -792,6 +792,9 @@ impl<'o> GenerousReader<'o> {
         for fact in &stated.facts {
             self.facts.note(*fact);
         }
+        if stated.is_a_binhex_file {
+            self.binhex_file_starts_at(from, context);
+        }
         for limit in &stated.limits {
             context.reached_silently(*limit);
         }
@@ -1170,13 +1173,19 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
+    fn binhex_file_starts_at(&mut self, place: u64, context: &mut ModuleContext) {
+        if !context.a_binhex_file_starts_at(place) {
+            self.facts.note(BINHEX_FILE);
+        }
+    }
+
     fn block_ended(
         &mut self,
         ended: BlockEnded,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         match ended {
-            BlockEnded::BinhexFile => self.facts.note(BINHEX_FILE),
+            BlockEnded::BinhexFile { starts_at } => self.binhex_file_starts_at(starts_at, context),
             BlockEnded::EncryptedText => self.facts.note(ENCRYPTED_PART),
             BlockEnded::QuotedTextNotDecoded => self
                 .facts

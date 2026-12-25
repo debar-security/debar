@@ -12,6 +12,7 @@ const UNITS_FOR_A_NAME: u64 = 48;
 pub(crate) enum Name {
     LeftOut(LimitEvent),
     NotScanned(ContentNotScanned),
+    ABinHexFileNotOpened(ContentNotScanned),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +79,9 @@ impl NamesHeldBack {
             }
             (MetIn::ATextOfAMessage(name), Name::NotScanned(_)) => {
                 !texts.answer(name, HeldAgainst::ABlockDecoded)
+            }
+            (MetIn::ATextOfAMessage(name), Name::ABinHexFileNotOpened(_)) => {
+                !texts.answer(name, HeldAgainst::ABinHexFileOpened)
             }
         });
         names.into_iter().map(|held| held.name).collect()

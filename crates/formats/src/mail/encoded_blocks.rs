@@ -34,7 +34,7 @@ pub struct EncodedBlock {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockEnded {
-    BinhexFile,
+    BinhexFile { starts_at: u64 },
     EncryptedText,
     QuotedTextNotDecoded,
     Damaged { announced_at: u64 },
@@ -111,7 +111,9 @@ impl BlockSearch {
         let text = line.text.as_slice();
         if self.after_a_binhex_notice && starts_binhex_data(text) {
             self.after_a_binhex_notice = false;
-            self.ended.push(BlockEnded::BinhexFile);
+            self.ended.push(BlockEnded::BinhexFile {
+                starts_at: line.start,
+            });
         }
         self.after_a_binhex_notice |= is_a_binhex_notice;
         if starts_encrypted_text(text) {

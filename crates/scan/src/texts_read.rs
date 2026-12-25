@@ -135,6 +135,7 @@ struct Text {
     scanned: bool,
     may_be_read_otherwise: bool,
     a_text_in_it_is_missing: bool,
+    opened_as_a_binhex_file: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -162,6 +163,7 @@ struct Covered {
 pub(crate) enum HeldAgainst {
     ADecodingStated,
     ABlockDecoded,
+    ABinHexFileOpened,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -239,6 +241,7 @@ impl TextsRead {
                 scanned: false,
                 may_be_read_otherwise,
                 a_text_in_it_is_missing: false,
+                opened_as_a_binhex_file: false,
                 extent: None,
             },
             accounts,
@@ -291,6 +294,7 @@ impl TextsRead {
                     scanned: false,
                     may_be_read_otherwise,
                     a_text_in_it_is_missing: false,
+                    opened_as_a_binhex_file: false,
                     extent,
                 },
                 accounts,
@@ -323,6 +327,12 @@ impl TextsRead {
             }
         }
         Some(id)
+    }
+
+    pub(crate) fn was_opened_as_a_binhex_file(&mut self, id: TextId) {
+        if let Some(text) = self.texts.get_mut(id.index()) {
+            text.opened_as_a_binhex_file = true;
+        }
     }
 
     pub(crate) fn was_scanned(&mut self, id: TextId) {
@@ -428,6 +438,7 @@ impl TextsRead {
             texts: self,
             read_as_stated: self.read_where_nothing_else_is_stated(),
             scanned: self.scanned_by_their_extents(),
+            binhex_files: self.lines_opened_as_binhex_files(),
             ended_in_a_decoding: BTreeMap::new(),
         };
         weighed.ended_in_a_decoding = weighed.ended_where_the_text_is_decoded();
@@ -452,6 +463,41 @@ impl TextsRead {
                 ))
             })
             .collect()
+    }
+
+    fn lines_opened_as_binhex_files(&self) -> BTreeMap<(TextId, u64), u64> {
+        let mut opened = BTreeMap::new();
+        for (index, text) in self.texts.iter().enumerate() {
+            if !text.opened_as_a_binhex_file {
+                continue;
+            }
+            let mut stretch = (0, u64::MAX);
+            let mut within = Some(TextId::of_the_text_at(index));
+            while let Some(id) = within {
+                let (from, to) = stretch;
+                let up_to = opened.entry((id, from)).or_insert(to);
+                *up_to = to.max(*up_to);
+                let read = self.text(id);
+                within = read.and_then(|read| read.container);
+                let Some(lines) = read.and_then(|read| read.lines) else {
+                    break;
+                };
+                stretch = if lines.decoded == Decoded::AsWritten {
+                    let in_the_container = |place: u64| place.saturating_add(lines.from);
+                    (in_the_container(from), in_the_container(to).min(lines.to))
+                } else {
+                    (lines.from, lines.to)
+                };
+            }
+        }
+        let mut furthest: Option<(TextId, u64)> = None;
+        for ((text, _), up_to) in &mut opened {
+            if let Some((_, before)) = furthest.filter(|(earlier, _)| earlier == text) {
+                *up_to = before.max(*up_to);
+            }
+            furthest = Some((*text, *up_to));
+        }
+        opened
     }
 
     fn was_decoded(&self, text: TextId, place: u64) -> bool {
@@ -587,6 +633,7 @@ pub(crate) struct TextsWeighed<'t> {
     texts: &'t TextsRead,
     read_as_stated: Vec<bool>,
     scanned: BTreeMap<(TextId, ReadAs, FromTo), TextId>,
+    binhex_files: BTreeMap<(TextId, u64), u64>,
     ended_in_a_decoding: BTreeMap<(TextId, u64), u64>,
 }
 
@@ -618,10 +665,20 @@ impl TextsWeighed<'_> {
             return true;
         }
         place.is_some_and(|place| {
-            let was_decoded =
-                against == HeldAgainst::ABlockDecoded && self.texts.was_decoded(text, place.at);
-            was_decoded || self.a_decoding_stated_of_its_lines_has_the_block(text, place)
+            let was_opened = match against {
+                HeldAgainst::ADecodingStated => false,
+                HeldAgainst::ABlockDecoded => self.texts.was_decoded(text, place.at),
+                HeldAgainst::ABinHexFileOpened => self.is_in_a_binhex_file(text, place.at),
+            };
+            was_opened || self.a_decoding_stated_of_its_lines_has_the_block(text, place)
         })
+    }
+
+    fn is_in_a_binhex_file(&self, text: TextId, place: u64) -> bool {
+        self.binhex_files
+            .range((text, 0)..=(text, place))
+            .next_back()
+            .is_some_and(|(_, up_to)| *up_to > place)
     }
 
     fn a_decoding_stated_of_its_lines_has_the_block(&self, text: TextId, place: Place) -> bool {

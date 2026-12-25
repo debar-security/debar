@@ -815,6 +815,15 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    pub(crate) fn a_binhex_file_starts_at(&mut self, place: u64) -> bool {
+        let has_room = self.lines_have_room_for::<AlreadyRead>();
+        if has_room {
+            self.already_read
+                .push(AlreadyRead::ABinHexFileStartsAt(place));
+        }
+        has_room
+    }
+
     pub(crate) fn content_starts_at(&mut self, place: u64) {
         self.already_read.push(AlreadyRead::ContentStartsAt(place));
     }
