@@ -80,12 +80,23 @@ fn a_group_that_declares_more_or_fewer_parts_than_it_holds_is_damaged() -> Resul
         (1, 3),
     ] {
         let mut package = one_file();
-        package.elements_beside = element_of(
-            id(ADDED_GROUP),
-            5,
-            &group_declaring_and_holding(id(ATTACHED + 1), declared, held),
+        package.elements_beside = [
+            element_of(
+                id(ADDED_GROUP),
+                5,
+                &group_declaring_and_holding(id(ATTACHED + 1), declared, held),
+            ),
+            blob_element(id(ADDED_BLOB), OTHER_FILE),
+        ]
+        .concat();
+        let file = package.bytes();
+        let opened = opened(&file)?;
+        assert!(
+            opened
+                .by_debar_alone()
+                .contains(&&window_of(OTHER_FILE, &file)),
+            "{declared} declared and {held} held"
         );
-        let opened = opened(&package.bytes())?;
         assert_eq!(
             opened.names(Limit::DamagedStructure),
             declared != held,
