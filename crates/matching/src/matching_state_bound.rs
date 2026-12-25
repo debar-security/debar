@@ -1,10 +1,12 @@
-use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts};
+use debar_image::{Image, ImageError, KindsMalformed, MatchingCounts, SectionKind};
 
 use crate::container_entries::container_tests_held_bytes;
 use crate::pattern_scan::{
     ARMED_PART_HELD_OUTSIDE_ITS_MAPS, ARMED_PART_MAP_ENTRIES, HELD_PER_POSITIONAL_PROGRAM,
     HELD_PER_PROGRAM_HIT_IN_A_PASS, HITS_HELD_PER_PASS,
 };
+
+use crate::text_present::MOST_TEXT_PRESENT_BYTES;
 
 pub const DEFAULT_MATCHING_STATE_BYTES: u64 = 128 * 1024 * 1024;
 
@@ -33,7 +35,18 @@ impl std::fmt::Display for MatchingStateUnreadable {
 impl std::error::Error for MatchingStateUnreadable {}
 
 pub fn largest_matching_state_bytes(image: &Image<'_>) -> Result<u64, MatchingStateUnreadable> {
-    Ok(largest_of_any_kind(image)?.saturating_add(container_tests_of(image)?))
+    let searches_for_expressions = image
+        .sections()
+        .iter()
+        .any(|section| section.kind == SectionKind::PlugInSubsignatures);
+    let text_present = if searches_for_expressions {
+        widened(MOST_TEXT_PRESENT_BYTES)
+    } else {
+        0
+    };
+    Ok(largest_of_any_kind(image)?
+        .saturating_add(container_tests_of(image)?)
+        .saturating_add(text_present))
 }
 
 fn largest_of_any_kind(image: &Image<'_>) -> Result<u64, MatchingStateUnreadable> {

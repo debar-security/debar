@@ -19,6 +19,7 @@ use crate::charged_list::ChargedItems;
 use debar_image::{FoundBy, ObjectKind};
 
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::mail::lines::Reading;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
@@ -37,6 +38,13 @@ const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
 pub struct MailMessages;
 
 pub static MAIL_MESSAGES: MailMessages = MailMessages;
+
+pub const FORMAT: Format = Format {
+    name: "mail",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&MAIL_MESSAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
 
