@@ -889,12 +889,12 @@ fn web_pages() -> Vec<Case> {
     .collect()
 }
 
-fn hold_nothing_uncharged(cases: &[Case]) {
+fn hold_nothing_uncharged(cases: impl FnOnce() -> Vec<Case>) {
     let _alone = MEASURED_ALONE
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     let mut over = Vec::new();
-    for case in cases {
+    for case in cases() {
         let measured = walked_within(case.module, case.kind, &case.file, None);
         println!(
             "{}: {} bytes uncharged, {} charged to the reading, {} parts, {:?}",
@@ -914,48 +914,48 @@ fn hold_nothing_uncharged(cases: &[Case]) {
 
 #[test]
 fn a_cabinet_holds_nothing_between_its_files_that_no_bound_counts() {
-    hold_nothing_uncharged(&cabinets());
+    hold_nothing_uncharged(cabinets);
 }
 
 #[test]
 fn a_7z_archive_holds_nothing_between_its_files_that_no_bound_counts() {
-    hold_nothing_uncharged(&seven_zips());
+    hold_nothing_uncharged(seven_zips);
 }
 
 #[test]
 fn a_rar_archive_holds_nothing_between_its_files_that_no_bound_counts() {
-    hold_nothing_uncharged(&rars());
+    hold_nothing_uncharged(rars);
 }
 
 #[test]
 fn a_help_file_holds_nothing_between_its_pages_that_no_bound_counts() {
-    hold_nothing_uncharged(&help_files());
+    hold_nothing_uncharged(help_files);
 }
 
 #[test]
 fn no_other_archive_holds_anything_between_its_files_that_no_bound_counts() {
-    hold_nothing_uncharged(&other_archives());
-    hold_nothing_uncharged(&mail_attachment_archives());
+    hold_nothing_uncharged(other_archives);
+    hold_nothing_uncharged(mail_attachment_archives);
 }
 
 #[test]
 fn an_ole2_document_holds_nothing_between_its_parts_that_no_bound_counts() {
-    hold_nothing_uncharged(&ole2_documents());
+    hold_nothing_uncharged(ole2_documents);
 }
 
 #[test]
 fn an_rtf_document_holds_nothing_between_its_objects_that_no_bound_counts() {
-    hold_nothing_uncharged(&rtf_documents());
+    hold_nothing_uncharged(rtf_documents);
 }
 
 #[test]
 fn a_pdf_holds_nothing_between_its_objects_that_no_bound_counts() {
-    hold_nothing_uncharged(&pdf_documents());
+    hold_nothing_uncharged(pdf_documents);
 }
 
 #[test]
 fn a_web_page_holds_nothing_between_its_parts_that_no_bound_counts() {
-    hold_nothing_uncharged(&web_pages());
+    hold_nothing_uncharged(web_pages);
 }
 
 struct Refusal {

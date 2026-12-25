@@ -383,3 +383,53 @@ fn group_records_stop_at_the_memory_for_container_reading_and_let_go_of_it()
     );
     Ok(())
 }
+
+fn prose_then_a_child(prose_bytes: usize) -> String {
+    let child = hex(&ole1_object(
+        b"Word\0",
+        &[0xd0, 0xcf, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+    ));
+    format!(
+        "{{\\rtf1 {}{{\\object{{\\*\\objdata {child}}}}}}}",
+        "p".repeat(prose_bytes)
+    )
+}
+
+#[test]
+fn an_object_is_found_wherever_it_lies_within_a_block_the_reference_reads()
+-> Result<(), ModuleError> {
+    let mut not_found = Vec::new();
+    for prose_bytes in 0..8_000 {
+        let found = pulled(
+            prose_then_a_child(prose_bytes),
+            &unbounded_room(),
+            DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+            &mut |_, _, _| {},
+        )?;
+        if found.children != [12] || !found.reached.is_empty() {
+            not_found.push(prose_bytes);
+        }
+    }
+    assert_eq!(not_found, Vec::<usize>::new());
+    Ok(())
+}
+
+#[test]
+fn a_document_whose_text_does_not_fit_the_memory_for_container_reading_names_it()
+-> Result<(), ModuleError> {
+    let reading = BoundedMemory::bounded_by(Some(4096));
+    let found = pulled_within(
+        &reading,
+        prose_then_a_child(8_000),
+        &unbounded_room(),
+        DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+        &mut |_, _, _| {},
+    )?;
+    assert_eq!(found.children, Vec::<u64>::new());
+    assert_eq!(
+        found.reached,
+        [Reached::Silently(Limit::RegeneratedReadingMemory)]
+    );
+    assert_eq!(reading.held(), 0);
+    Ok(())
+}

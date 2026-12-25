@@ -11,6 +11,7 @@ use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::formats::Format;
+use crate::held_bytes::GrowingRoom;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -75,6 +76,7 @@ impl FormatModule for RtfDocuments {
 
 struct EmbeddedObjectsOfAnRtf<'o> {
     source: Object<'o>,
+    room_for_the_window: GrowingRoom,
     window: Vec<u8>,
     window_start: u64,
     read_in_window: usize,
@@ -93,6 +95,12 @@ enum ContentOutsideObjectData {
     NotSeen,
     ToReport,
     Reported,
+}
+
+enum NextWindow {
+    Read,
+    NothingLeft,
+    DoesNotFit,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -155,6 +163,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
     fn new(source: Object<'o>, context: &ModuleContext) -> Self {
         Self {
             source,
+            room_for_the_window: context.regenerated_reading().growing_room(),
             window: Vec::new(),
             window_start: 0,
             read_in_window: 0,
@@ -177,9 +186,17 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             if let Some(finished) = self.take_from_the_decoded_run(context)? {
                 return Ok(Some(finished));
             }
-            if self.read_in_window == self.window.len() && !self.next_window()? {
-                self.step = Step::FinishingPausedObjects;
-                return Ok(self.groups.finish_the_current_object());
+            if self.read_in_window == self.window.len() {
+                match self.next_window()? {
+                    NextWindow::Read => {}
+                    NextWindow::NothingLeft => {
+                        self.step = Step::FinishingPausedObjects;
+                        return Ok(self.groups.finish_the_current_object());
+                    }
+                    NextWindow::DoesNotFit => {
+                        return Ok(self.ended_by(Limit::RegeneratedReadingMemory, context));
+                    }
+                }
             }
             let Some(token) = self
                 .tokeniser
@@ -190,10 +207,7 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
             if token == Token::GroupOpened
                 && let Err(limit) = self.open_a_group(context)
             {
-                context.reached_silently(limit);
-                self.reading_ended_by_a_limit = true;
-                self.step = Step::FinishingPausedObjects;
-                return Ok(self.groups.finish_the_current_object());
+                return Ok(self.ended_by(limit, context));
             }
             if let Some(finished) = self.follow(token, context)? {
                 return Ok(Some(finished));
@@ -201,20 +215,46 @@ impl<'o> EmbeddedObjectsOfAnRtf<'o> {
         }
     }
 
-    fn next_window(&mut self) -> Result<bool, ModuleError> {
+    fn ended_by(&mut self, limit: Limit, context: &mut ModuleContext) -> Option<FinishedObject> {
+        context.reached_silently(limit);
+        self.reading_ended_by_a_limit = true;
+        self.step = Step::FinishingPausedObjects;
+        self.groups.finish_the_current_object()
+    }
+
+    fn holds_a_window_of(&mut self, length: usize) -> bool {
+        if length <= self.window.capacity() {
+            return true;
+        }
+        let most_decoded = (length / 2).saturating_add(1);
+        if !self
+            .room_for_the_window
+            .grown_by(u64::try_from(length.saturating_add(most_decoded)).unwrap_or(u64::MAX))
+        {
+            return false;
+        }
+        self.window.reserve_exact(length);
+        self.decoded_run.reserve_exact(most_decoded);
+        true
+    }
+
+    fn next_window(&mut self) -> Result<NextWindow, ModuleError> {
         let next_start = self.window_start.saturating_add(self.window.length());
         let left = self.source_length().saturating_sub(next_start);
         if left == 0 {
-            return Ok(false);
+            return Ok(NextWindow::NothingLeft);
         }
         let length = usize::try_from(left)
             .unwrap_or(WINDOW_BYTES)
             .min(WINDOW_BYTES);
+        if !self.holds_a_window_of(length) {
+            return Ok(NextWindow::DoesNotFit);
+        }
         self.window.resize(length, 0);
         self.source.read_at(next_start, &mut self.window)?;
         self.window_start = next_start;
         self.read_in_window = 0;
-        Ok(true)
+        Ok(NextWindow::Read)
     }
 
     fn source_length(&self) -> u64 {
