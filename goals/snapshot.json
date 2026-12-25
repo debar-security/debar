@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T13:13:08Z",
+ "generatedAt": "2026-12-25T13:34:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -561,7 +561,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1149,9 +1149,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 20,
+    "open": 21,
     "closed14d": 30,
-    "active": 8,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -1328,7 +1328,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1349,7 +1349,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1728,6 +1728,18 @@
      "gates": {
       "ci": "pending",
       "review": "pass",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1050,
+     "title": "Scan what stands behind the end of an archive or document, or under another start",
+     "url": "https://github.com/debar-security/debar/pull/1050",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
       "harness": "pending"
      }
     }
@@ -2685,9 +2697,9 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 9,
     "closed14d": 3,
-    "active": 2,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -2778,7 +2790,7 @@
       "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "none",
        "harness": "none"
       }
@@ -2825,7 +2837,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1049,
+     "title": "Record that ring 0.17.14 is accepted for the first release with its C and assembly unread",
+     "url": "https://github.com/debar-security/debar/pull/1049",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
+    }
+   ]
   },
   {
    "id": "process",
@@ -3139,7 +3164,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 126,
+    "open": 127,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4398,8 +4423,18 @@
     },
     {
      "number": 1046,
-     "title": "Four small gaps around the mapped image and passed sockets",
+     "title": "Three small gaps around the mapped image and passed sockets",
      "url": "https://github.com/debar-security/debar/issues/1046",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1051,
+     "title": "The dependencies check: a patched copy counts as our own code, and two versions of an exempted crate",
+     "url": "https://github.com/debar-security/debar/issues/1051",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
