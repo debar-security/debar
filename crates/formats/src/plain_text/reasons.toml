@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/plain_text.rs"
+not-yet-on-the-accounts = "plain text"
+
+[[reason]]
+path = "crates/formats/src/plain_text.rs"
+not-yet-on-the-accounts = "script"

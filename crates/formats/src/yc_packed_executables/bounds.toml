@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/yc_packed_executables/emulator.rs"
+name = "MOST_JUMPS_IN_A_CALL"
+observed = "knowledge/yc.md"
+
+[[bound]]
+path = "crates/formats/src/yc_packed_executables.rs"
+name = "LARGEST_FILE_COPY"
+observed = "knowledge/yc.md"
