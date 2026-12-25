@@ -274,7 +274,9 @@ function renderWarnings(snap) {
 }
 
 function renderLanded(goals) {
-  const root = document.getElementById("landed"); root.replaceChildren();
+  const root = document.getElementById("landed");
+  const openBefore = new Map([...root.querySelectorAll("details")].map(x => [x.dataset.day, x.open]));
+  root.replaceChildren();
   const since = Date.now() - LANDED_DAYS * 86400000;
   const landed = goals.flatMap(g => (g.issues || []).filter(i => i.state === "closed" && Date.parse(i.closedAt) >= since).map(i => ({ ...i, goal: g.name })))
     .sort((p, q) => q.closedAt.localeCompare(p.closedAt));
@@ -283,7 +285,7 @@ function renderLanded(goals) {
   root.append(el("h2", null, `Solved in the last ${LANDED_DAYS} days: ${landed.length} issue${landed.length === 1 ? "" : "s"}`));
   const days = landed.reduce((m, i) => m.set(dayOf(i), [...(m.get(dayOf(i)) || []), i]), new Map());
   [...days].forEach(([day, issues], k) => {
-    const box = el("details", "day"); box.open = k === 0;
+    const box = el("details", "day"); box.dataset.day = day; box.open = openBefore.get(day) ?? k === 0;
     box.append(el("summary", null, `${day}: ${issues.length}`));
     const ul = el("ul");
     for (const i of issues) {
