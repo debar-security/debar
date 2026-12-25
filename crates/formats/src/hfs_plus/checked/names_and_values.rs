@@ -10,7 +10,9 @@ use crate::hfs_plus::folded_names::compared_by_units;
 use crate::hfs_plus::volume::{Fork, extents_at};
 use crate::object::Object;
 
-const LONGEST_KEYS: [u16; 2] = [264, 266];
+const LONGEST_KEY: u16 = 266;
+const LIST_OF_ACCESS: &[u8] =
+    b"\0c\0o\0m\0.\0a\0p\0p\0l\0e\0.\0s\0y\0s\0t\0e\0m\0.\0S\0e\0c\0u\0r\0i\0t\0y";
 const NUMBER_AT: usize = 2;
 const FIRST_BLOCK_AT: usize = 6;
 const UNITS_AT: usize = 10;
@@ -59,7 +61,7 @@ fn name_in(key: &[u8]) -> &[u8] {
 
 impl RecordsOfATree for Reading<'_, '_, '_> {
     fn takes_keys_up_to(&mut self, longest: u16, _compared_as: u8) -> bool {
-        LONGEST_KEYS.contains(&longest)
+        longest == LONGEST_KEY
     }
 
     fn is_a_key(&self, key: &[u8]) -> bool {
@@ -81,7 +83,8 @@ impl RecordsOfATree for Reading<'_, '_, '_> {
         let number = big_endian_u32(record.key, NUMBER_AT);
         let first_block = big_endian_u32(record.key, FIRST_BLOCK_AT);
         let length = record.body.len();
-        self.catalog.has_attributes(number)?;
+        self.catalog
+            .has_an_attribute(number, name_in(record.key) == LIST_OF_ACCESS)?;
         match (big_endian_u32(record.body, 0), self.begun.take()) {
             (HELD_IN_THE_RECORD, None) => {
                 let size = usize::try_from(big_endian_u32(record.body, SIZE_AT))

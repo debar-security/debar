@@ -33,7 +33,9 @@ const FOLDERS_IN_IT_AT: usize = 84;
 const PARENT_IN_A_THREAD_AT: usize = 4;
 const NAME_IN_A_THREAD_AT: usize = 8;
 const HAS_A_THREAD: u16 = 0x02;
+const FLAGS_OF_A_FILE_ALONE: u16 = 0x03;
 const HAS_ATTRIBUTES: u16 = 0x04;
+const HAS_A_LIST_OF_ACCESS: u16 = 0x08;
 const HAS_ITS_FOLDERS_COUNTED: u16 = 0x10;
 const PARENT_OF_THE_ROOT: u32 = 1;
 const THE_ROOT: u32 = 2;
@@ -58,8 +60,8 @@ struct Entry {
     name: DigestOfAName,
     children: Option<u32>,
     folders_in_it: Option<u32>,
-    says_it_has_attributes: bool,
-    has_attributes: bool,
+    says_it_has: u16,
+    has: u16,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,7 +143,12 @@ impl CatalogChecked {
         Ok(Sha256::digest(name).into())
     }
 
-    pub fn has_attributes(&mut self, number: u32) -> Checked<()> {
+    pub fn has_an_attribute(&mut self, number: u32, is_a_list_of_access: bool) -> Checked<()> {
+        let has = if is_a_list_of_access {
+            HAS_ATTRIBUTES | HAS_A_LIST_OF_ACCESS
+        } else {
+            HAS_ATTRIBUTES
+        };
         self.work.charge_within_the_budget(UNITS_FOR_A_STEP)?;
         let entries = self.entries.as_slice();
         let at = entries.partition_point(|entry| entry.number < number);
@@ -149,7 +156,7 @@ impl CatalogChecked {
             .get_mut(at)
             .filter(|entry| entry.number == number)
             .ok_or(Stopped::Contradicted)?
-            .has_attributes = true;
+            .has |= has;
         Ok(())
     }
 
@@ -170,7 +177,7 @@ impl CatalogChecked {
                     && entry
                         .folders_in_it
                         .is_none_or(|folders| folders == thread.folders_in_it)
-                    && entry.says_it_has_attributes == entry.has_attributes
+                    && entry.says_it_has == entry.has
                     && (entry.number == THE_ROOT || entry.number >= FIRST_NUMBER_OF_A_FILE)
                     && (entry.number == THE_ROOT) == (entry.parent == PARENT_OF_THE_ROOT)
                     && counts
@@ -281,11 +288,14 @@ impl RecordsOfATree for Reading<'_, '_, '_> {
             children: is_a_folder.then(|| big_endian_u32(record.body, CHILDREN_AT)),
             folders_in_it: (is_a_folder && flags & HAS_ITS_FOLDERS_COUNTED != 0)
                 .then(|| big_endian_u32(record.body, FOLDERS_IN_IT_AT)),
-            says_it_has_attributes: flags & HAS_ATTRIBUTES != 0,
-            has_attributes: false,
+            says_it_has: flags & (HAS_ATTRIBUTES | HAS_A_LIST_OF_ACCESS),
+            has: 0,
         };
         if is_a_folder {
-            self.catalog.links.folder(&entry_named(&entry, name));
+            self.catalog
+                .links
+                .folder(&entry_named(&entry, name), record.body)?;
+            agreed(flags & FLAGS_OF_A_FILE_ALONE == 0)?;
         } else {
             agreed(flags & HAS_A_THREAD != 0)?;
             let file = FileRecord::at(record.body, 0);

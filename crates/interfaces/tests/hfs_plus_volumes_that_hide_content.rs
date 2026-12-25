@@ -400,11 +400,11 @@ fn every_byte_of_a_header_node_nothing_reads_is_scanned() {
     let kept = text("in a header node", 60);
     let map_offset = offset_at(0, 2);
     let end_offset = offset_at(0, 3);
-    for (case, at, offset, moved) in [
-        ("reserved", 56, map_offset, MAP_OF_A_HEADER_AT),
-        ("the user's", 130, map_offset, MAP_OF_A_HEADER_AT),
-        ("before the map", 300, map_offset, 400),
-        ("behind the map", 700, end_offset, 600),
+    for (case, at, offset, moved, named) in [
+        ("reserved", 56, map_offset, MAP_OF_A_HEADER_AT, &[][..]),
+        ("the user's", 130, map_offset, MAP_OF_A_HEADER_AT, &[]),
+        ("before the map", 300, map_offset, 400, &[DAMAGED]),
+        ("behind the map", 700, end_offset, 600, &[DAMAGED]),
     ] {
         let mut volume = written(vec![File::holding("f", b"contents")]);
         let node = volume.catalog.start;
@@ -420,7 +420,7 @@ fn every_byte_of_a_header_node_nothing_reads_is_scanned() {
             object.len() < NODE && object.windows(kept.len()).any(|bytes| bytes == kept)
         };
         assert!(seen.objects.iter().any(is_held), "{case}");
-        assert_named(&seen, &[], case);
+        assert_named(&seen, named, case);
     }
 }
 

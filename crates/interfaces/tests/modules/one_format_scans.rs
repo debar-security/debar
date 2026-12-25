@@ -22,8 +22,7 @@ pub struct Scanned {
     pub objects: Vec<Vec<u8>>,
 }
 
-const OPENED_AND_NAMED_ALL_THE_SAME: [WhatWasNotScanned; 4] = [
-    WhatWasNotScanned::Content("hfs-plus-partition"),
+const OPENED_AND_NAMED_ALL_THE_SAME: [WhatWasNotScanned; 3] = [
     WhatWasNotScanned::Content("mbr-partition-table"),
     WhatWasNotScanned::Content("gpt-partition-table"),
     WhatWasNotScanned::Content("apple-partition-map"),

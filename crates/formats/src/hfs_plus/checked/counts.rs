@@ -7,6 +7,7 @@ use crate::object::Object;
 
 const ATTRIBUTES_AT: usize = 4;
 const NUMBERS_ARE_USED_AGAIN: u32 = 0x1000;
+const CREATED_AT: usize = 16;
 const FILES_AT: usize = 32;
 const FOLDERS_AT: usize = 36;
 const FREE_BLOCKS_AT: usize = 48;
@@ -31,6 +32,17 @@ impl CountsOfAVolume {
     pub fn of(object: &Object<'_>, volume: &Volume) -> Checked<Self> {
         let mut header = [0u8; HEADER_BYTES];
         object.read_at(HEADER_AT, &mut header)?;
+        let mut created = [0u8; 4];
+        let [spare_at, _] = volume.places_of_a_spare_header(object);
+        object.read_at(
+            spare_at.saturating_add(u64::try_from(CREATED_AT).unwrap_or(0)),
+            &mut created,
+        )?;
+        agreed(
+            header
+                .get(CREATED_AT..)
+                .is_some_and(|date| date.starts_with(&created)),
+        )?;
         let numbers_are_used_again =
             big_endian_u32(&header, ATTRIBUTES_AT) & NUMBERS_ARE_USED_AGAIN != 0;
         let is_of_whole_blocks = |clump: u32| clump.is_multiple_of(volume.block_size);

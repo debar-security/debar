@@ -27,6 +27,7 @@ const VOLUMES: OneFormat = OneFormat {
 };
 const HIDDEN: &[u8] = b"content that is there to be found";
 const HEADER_BYTES: usize = 512;
+const FREE_BLOCKS_AT: usize = 48;
 const CATALOG_FORK_AT: usize = 272;
 const STARTUP_FORK_AT: usize = 432;
 const FIRST_BLOCK_IN_A_FORK_AT: usize = 16;
@@ -68,6 +69,18 @@ impl Disk {
             bytes: written.bytes.clone(),
             written,
         }
+    }
+
+    fn without_the_blocks_of_nothing() -> Self {
+        let mut disk = Self::new();
+        disk.bytes[BLOCK..3 * BLOCK].fill(0);
+        let map = disk.written.allocation.start;
+        disk.bytes[map] &= !0b0110_0000;
+        for header in [HEADER_AT, disk.spare_header_at()] {
+            let free = disk.word(header + FREE_BLOCKS_AT);
+            disk.put_word(header + FREE_BLOCKS_AT, free + 2);
+        }
+        disk
     }
 
     fn put(&mut self, at: usize, bytes: &[u8]) {
@@ -229,12 +242,12 @@ fn is_all_seen(seen: &Scanned) -> bool {
 
 #[test]
 fn a_volume_that_agrees_with_itself_is_scanned_whole() {
-    let mut volume = Disk::new();
+    let volume = Disk::new();
     let seen = volume.scanned();
     assert!(!seen.is_silent());
     let catalog = volume.bytes[BLOCK..].iter().position(|byte| *byte != 0);
     assert!(catalog.is_some());
-    volume.bytes[BLOCK..3 * BLOCK].fill(0);
+    let volume = Disk::without_the_blocks_of_nothing();
     let seen = volume.scanned();
     assert!(is_all_seen(&seen));
     assert_eq!(seen.named(), Vec::<String>::new());
@@ -249,8 +262,7 @@ fn a_volume_that_contradicts_itself_is_read_both_ways_or_named() {
                 .iter()
                 .map(|(name, also)| (*name, Some(also))),
         ) {
-            let mut volume = Disk::new();
-            volume.bytes[BLOCK..3 * BLOCK].fill(0);
+            let mut volume = Disk::without_the_blocks_of_nothing();
             change(&mut volume);
             if let Some(also) = also {
                 also(&mut volume);
@@ -279,20 +291,14 @@ fn a_volume_that_contradicts_itself_is_read_both_ways_or_named() {
 
 #[test]
 fn each_contradiction_alone_is_named_for_what_it_is() {
-    const READ_WHOLE: [&str; 9] = [
-        "a startup file",
+    const READ_WHOLE: [&str; 4] = [
         "free space in a leaf behind zeros",
         "free space in a leaf of the attributes",
         "free space in a leaf of the catalog",
-        "something else in place of the spare header",
-        "the bitmap behind its last bit",
-        "the map of the nodes behind its last",
         "the record of a header kept for nobody",
-        "the version of the other mark",
     ];
     for (name, change) in CHANGES {
-        let mut volume = Disk::new();
-        volume.bytes[BLOCK..3 * BLOCK].fill(0);
+        let mut volume = Disk::without_the_blocks_of_nothing();
         change(&mut volume);
         let expected: &[&str] = match *name {
             "a journal that waits to be replayed" => &["NotBuilt"],

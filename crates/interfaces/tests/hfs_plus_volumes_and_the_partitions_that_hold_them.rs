@@ -133,7 +133,7 @@ fn content_in_the_last_stretch_of_blocks_in_use_is_named() {
     let first_block = u32::from_be_bytes(file[started_at..started_at + 4].try_into().unwrap());
     let bitmap = usize::try_from(first_block).unwrap() * BLOCK;
     file[bitmap..bitmap + BLOCK].fill(0xff);
-    assert_eq!(VOLUMES.scanned(&file).named(), [BYTES_IN_USE]);
+    assert_eq!(VOLUMES.scanned(&file).named(), ["DamagedStructure"]);
 }
 
 #[test]

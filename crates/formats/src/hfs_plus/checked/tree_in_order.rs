@@ -199,6 +199,8 @@ impl Walk<'_, '_> {
             row.last_key.extend(record.key);
             if is_a_leaf {
                 self.records.next(record)?;
+            } else {
+                agreed(record.body.len() == CHILD_BYTES)?;
             }
         }
         if !is_a_leaf {
@@ -263,10 +265,10 @@ fn record_of(node: &Node, index: usize) -> Checked<Record<'_>> {
     let place = node.record(index).ok_or(Stopped::Contradicted)?;
     let bytes = node.bytes.get(place.at..place.ends_at).unwrap_or_default();
     let key_ends_at = usize::from(big_endian_u16(bytes, 0)).saturating_add(LENGTH_OF_A_KEY_BYTES);
-    let is_the_first = index > 0 || place.at == NODE_HEADER_BYTES;
+    let is_placed = place.at.is_multiple_of(2) && (index > 0 || place.at == NODE_HEADER_BYTES);
     let body = bytes
         .get(key_ends_at.next_multiple_of(2)..)
-        .filter(|_| is_the_first)
+        .filter(|_| is_placed)
         .ok_or(Stopped::Contradicted)?;
     Ok(Record {
         key: bytes

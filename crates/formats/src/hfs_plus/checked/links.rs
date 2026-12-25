@@ -13,6 +13,9 @@ const FLAGS_AT: usize = 2;
 const FIRST_LINK_AT: usize = 4;
 const LINK_BEFORE_AT: usize = 32;
 const LINK_AFTER_AT: usize = 36;
+const MODE_AT: usize = 42;
+const TYPE_IN_THE_MODE: u16 = 0o170_000;
+const REGULAR_FILE: u16 = 0o100_000;
 const LINKED_NUMBER_AT: usize = 44;
 const TYPE_AND_CREATOR_AT: usize = 48;
 const TYPE_AND_CREATOR_OF_A_LINK: &[u8] = b"hlnkhfs+";
@@ -57,10 +60,14 @@ impl Links {
         }
     }
 
-    pub fn folder(&mut self, folder: &Named<'_>) {
+    pub fn folder(&mut self, folder: &Named<'_>, record: &[u8]) -> Checked<()> {
+        if big_endian_u16(record, FLAGS_AT) & IS_CHAINED != 0 {
+            return Err(Stopped::NotBuilt);
+        }
         if folder.parent == THE_ROOT && folder.name == FOLDER_OF_LINKED_FILES {
             self.folder = Some(folder.number);
         }
+        Ok(())
     }
 
     pub fn file(&mut self, file: &Named<'_>, record: &[u8]) -> Checked<()> {
@@ -78,11 +85,16 @@ impl Links {
         if type_and_creator.starts_with(TYPE_AND_CREATOR_OF_A_LINKED_FOLDER) && is_chained {
             return Err(Stopped::NotBuilt);
         }
-        if Some(file.parent) != self.folder {
-            return Ok(());
-        }
-        let Some(known_as) = file.name.strip_prefix(LINKED_FILE).and_then(number_in) else {
-            return Ok(());
+        let known_as = file
+            .name
+            .strip_prefix(LINKED_FILE)
+            .filter(|_| Some(file.parent) == self.folder)
+            .and_then(number_in);
+        let Some(known_as) = known_as else {
+            let is_regular = big_endian_u16(record, MODE_AT) & TYPE_IN_THE_MODE == REGULAR_FILE;
+            return agreed(
+                !is_chained && (!is_regular || big_endian_u32(record, LINKED_NUMBER_AT) <= 1),
+            );
         };
         held(self.linked.pushed(LinkedFile {
             known_as,
@@ -117,7 +129,8 @@ impl Links {
 impl LinkedFile {
     fn agrees_with(&self, links: &[Link]) -> Checked<()> {
         agreed(u32::try_from(links.len()) == Ok(self.links))?;
-        if !self.is_chained && links.iter().all(|link| !link.is_chained) {
+        let stands_alone = |link: &Link| !link.is_chained && link.before == 0 && link.after == 0;
+        if !self.is_chained && self.first_link == 0 && links.iter().all(stands_alone) {
             return Ok(());
         }
         let mut before = 0;

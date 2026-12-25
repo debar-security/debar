@@ -33,6 +33,28 @@ pub struct File {
     pub attributes: Vec<(String, Value)>,
     pub pieces: usize,
     pub blocks_behind_the_end: usize,
+    pub link: Link,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Link {
+    pub leads_to_another_file: bool,
+    pub number: u32,
+    pub chained: Option<Chained>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Chained {
+    pub first: u32,
+    pub before: u32,
+    pub after: u32,
+}
+
+#[derive(Debug, Clone)]
+pub struct Folder {
+    pub name: String,
+    pub within: Option<usize>,
+    pub files: Vec<File>,
 }
 
 impl File {
@@ -47,7 +69,14 @@ impl File {
             attributes: Vec::new(),
             pieces: 1,
             blocks_behind_the_end: 0,
+            link: Link::default(),
         }
+    }
+
+    #[must_use]
+    pub const fn linked(mut self, link: Link) -> Self {
+        self.link = link;
+        self
     }
 
     #[must_use]
@@ -138,6 +167,7 @@ pub fn chunks_in_a_resource(chunks: &[Vec<u8>]) -> Vec<u8> {
 #[derive(Debug, Clone)]
 pub struct HfsPlusVolume {
     pub files: Vec<File>,
+    pub folders: Vec<Folder>,
     pub boot_blocks: Vec<u8>,
     pub behind_the_volume: Vec<u8>,
     pub blocks_of_nothing: Vec<Vec<u8>>,
@@ -148,10 +178,73 @@ impl HfsPlusVolume {
     pub fn of(files: Vec<File>) -> Self {
         Self {
             files,
+            folders: Vec::new(),
             boot_blocks: vec![0; HEADER_AT],
             behind_the_volume: Vec::new(),
             blocks_of_nothing: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_a_folder(mut self, folder: Folder) -> Self {
+        self.folders.push(folder);
+        self
+    }
+
+    fn each_file(&self) -> impl Iterator<Item = (u32, u32, &File)> {
+        let in_folders = self
+            .folders
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, folder)| {
+                folder
+                    .files
+                    .iter()
+                    .map(move |file| (self.number_of(index), file))
+            });
+        self.files
+            .iter()
+            .map(|file| (ROOT, file))
+            .chain(in_folders)
+            .zip(FIRST_FILE_NUMBER..)
+            .map(|((parent, file), number)| (number, parent, file))
+    }
+
+    fn count_of_files(&self) -> usize {
+        self.each_file().count()
+    }
+
+    fn number_of(&self, folder: usize) -> u32 {
+        let files = self.folders.iter().fold(self.files.len(), |files, folder| {
+            files.saturating_add(folder.files.len())
+        });
+        FIRST_FILE_NUMBER.saturating_add(narrow(files.saturating_add(folder)))
+    }
+
+    fn records_of_folders(&self) -> Vec<Record> {
+        let held_in = |parent: Option<usize>| {
+            self.folders
+                .iter()
+                .filter(|folder| folder.within == parent)
+                .count()
+        };
+        let root = self.files.len().saturating_add(held_in(None));
+        let mut records = vec![
+            catalog_record(1, "volume", &folder_record(ROOT, root)),
+            catalog_record(ROOT, "", &thread(3, 1, "volume")),
+        ];
+        for (index, folder) in self.folders.iter().enumerate() {
+            let number = self.number_of(index);
+            let parent = folder.within.map_or(ROOT, |within| self.number_of(within));
+            let children = folder.files.len().saturating_add(held_in(Some(index)));
+            records.push(catalog_record(
+                parent,
+                &folder.name,
+                &folder_record(number, children),
+            ));
+            records.push(catalog_record(number, "", &thread(3, parent, &folder.name)));
+        }
+        records
     }
 }
 
@@ -240,25 +333,22 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
         allocated: vec![true],
     };
     let mut further = Vec::new();
-    let mut catalog = vec![
-        catalog_record(1, "volume", &folder(volume.files.len())),
-        catalog_record(ROOT, "", &thread(3, 1, "volume")),
-    ];
+    let mut catalog = volume.records_of_folders();
     let mut attributes = Vec::new();
     for bytes in &volume.blocks_of_nothing {
         blocks.placed(bytes, 1, 0);
     }
-    for (number, file) in (FIRST_FILE_NUMBER..).zip(&volume.files) {
+    for (number, parent, file) in volume.each_file() {
         let data = blocks.placed(&file.data, file.pieces, file.blocks_behind_the_end);
         let resource = blocks.placed(&file.resource, file.pieces, 0);
         further.extend(further_extents(number, 0, &data));
         further.extend(further_extents(number, 0xff, &resource));
         catalog.push(catalog_record(
-            ROOT,
+            parent,
             &file.name,
             &file_record(number, file, &data, &resource),
         ));
-        catalog.push(catalog_record(number, "", &thread(4, ROOT, &file.name)));
+        catalog.push(catalog_record(number, "", &thread(4, parent, &file.name)));
         for (name, value) in &file.attributes {
             attributes.extend(attribute_records(
                 number,
@@ -296,8 +386,8 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     blocks.bytes.resize(all.saturating_mul(BLOCK), 0);
     let mut header = Vec::from(*b"H+\0\x04");
     header.resize(32, 0);
-    header.extend(word_of(volume.files.len()));
-    header.extend(word_of(0));
+    header.extend(word_of(volume.count_of_files()));
+    header.extend(word_of(volume.folders.len()));
     header.extend(word_of(BLOCK));
     header.extend(word_of(all));
     let free = blocks.allocated.iter().filter(|is_so| !**is_so).count();
@@ -305,7 +395,7 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     header.resize(56, 0);
     header.extend(word_of(BLOCK));
     header.extend(word_of(BLOCK));
-    header.extend(word_of(volume.files.len().saturating_add(16)));
+    header.extend(volume.number_of(volume.folders.len()).to_be_bytes());
     header.resize(72, 0);
     header.extend(1u64.to_be_bytes());
     header.resize(112, 0);
@@ -373,15 +463,22 @@ fn catalog_record(parent: u32, name: &str, body: &[u8]) -> Record {
     key.extend(counted_name(name));
     Record {
         key,
-        order: (parent, units(&name.to_lowercase()), 0),
+        order: (
+            parent,
+            units(&name.to_lowercase())
+                .into_iter()
+                .map(|unit| if unit == 0 { u16::MAX } else { unit })
+                .collect(),
+            0,
+        ),
         body: body.to_vec(),
     }
 }
 
-fn folder(files: usize) -> Vec<u8> {
+fn folder_record(number: u32, children: usize) -> Vec<u8> {
     let mut body = vec![0, 1, 0, 0];
-    body.extend(word_of(files));
-    body.extend(ROOT.to_be_bytes());
+    body.extend(word_of(children));
+    body.extend(number.to_be_bytes());
     body.resize(42, 0);
     body.extend(0o040_755u16.to_be_bytes());
     body.resize(88, 0);
@@ -398,8 +495,16 @@ fn thread(kind: u16, parent: u32, name: &str) -> Vec<u8> {
 
 fn file_record(number: u32, file: &File, data: &[Extent], resource: &[Extent]) -> Vec<u8> {
     let has_attributes = if file.attributes.is_empty() { 0 } else { 4 };
-    let mut body = vec![0, 2, 0, 2 | has_attributes, 0, 0, 0, 0];
+    let chained = file.link.chained;
+    let is_chained = if chained.is_some() { 0x20 } else { 0 };
+    let first = chained.map_or(0, |chained| chained.first);
+    let mut body = vec![0, 2, 0, 2 | has_attributes | is_chained];
+    body.extend(first.to_be_bytes());
     body.extend(number.to_be_bytes());
+    body.resize(32, 0);
+    for beside in chained.map_or([0; 2], |chained| [chained.before, chained.after]) {
+        body.extend(beside.to_be_bytes());
+    }
     body.resize(41, 0);
     body.push(if file.said_to_be_compressed {
         COMPRESSED
@@ -407,6 +512,10 @@ fn file_record(number: u32, file: &File, data: &[Extent], resource: &[Extent]) -
         0
     });
     body.extend(file.mode.to_be_bytes());
+    body.extend(file.link.number.to_be_bytes());
+    if file.link.leads_to_another_file {
+        body.extend(b"hlnkhfs+");
+    }
     body.resize(88, 0);
     body.extend(fork_of(file.data.len(), data));
     body.extend(fork_of(file.resource.len(), resource));
