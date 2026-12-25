@@ -10,7 +10,8 @@ const UNITS_FOR_A_PART_OF_THE_SUBSET: u64 = 8;
 
 impl StrictReader<'_> {
     pub(super) fn pass_the_declaration(&mut self) -> Result<bool, InputError> {
-        let declared = declaration_in(self.bytes.at_least(DECLARATION_READ)?);
+        let work = self.bytes.work();
+        let declared = declaration_in(self.bytes.at_least(DECLARATION_READ)?, &work)?;
         let Declared::Understood(declaration) = declared else {
             return Ok(false);
         };

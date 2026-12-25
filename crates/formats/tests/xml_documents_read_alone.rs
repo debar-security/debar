@@ -1894,6 +1894,21 @@ fn a_whole_document_in_wide_characters_or_in_ebcdic_is_read() {
             "+firstone DamagedStructure",
         ),
         (
+            "EBCDIC with a declaration that is not one",
+            in_ebcdic(&naming("cp037").replacen("1.0", "<", 1)),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "UTF-16 with a declaration that is not one",
+            in_utf_16(&naming("UTF-16").replacen("1.0", "<", 1)),
+            "+firstone DamagedStructure",
+        ),
+        (
+            "a name longer than any encoding's",
+            naming(&"w".repeat(65)).into_bytes(),
+            "+firstone DamagedStructure",
+        ),
+        (
             "EBCDIC said to be UTF-16",
             in_ebcdic(&naming("UTF-16")),
             "+firstone DamagedStructure",

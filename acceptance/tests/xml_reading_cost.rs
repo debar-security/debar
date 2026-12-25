@@ -15,6 +15,7 @@ const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 10;
 const MEASURED_AT_ONCE: usize = 4;
 const BYTES_OF_EACH_DOCUMENT: usize = 64 * 1024;
 const SPACES_BEFORE_THE_ENCODING: [usize; 5] = [1, 60, 900, 3_000, 9_000];
+const BYTES_OF_A_DECLARATION: [usize; 5] = [1, 100, 900, 2_000, 8_100];
 
 struct Cost {
     instructions: u64,
@@ -96,6 +97,45 @@ fn small_documents_that_name_their_encoding() -> Vec<(Language, String, Vec<u8>)
         ));
     }
     documents
+}
+
+fn small_documents_of_a_long_declaration() -> Vec<(Language, String, Vec<u8>)> {
+    let mut documents = vec![(
+        Language::Word,
+        "no declaration".to_owned(),
+        b"<a/>".to_vec(),
+    )];
+    for bytes in BYTES_OF_A_DECLARATION {
+        for (repeated, before, after) in [
+            (" ", "version=\"1.0\"", "encoding=\"utf-8\"?><a/>"),
+            ("e", "", "?><a/>"),
+            ("encoding", "", "?><a/>"),
+            ("encoding ", "", ""),
+            ("encoding = ", "", "?><a/>"),
+            ("w", "encoding=\"", "\"?><a/>"),
+            ("w", "encoding=\"", ""),
+            (" ", "encoding=\"foo", ""),
+            (" ", "encoding=\"cp1255\"", ""),
+            (" ", "", "\u{1}?><a/>"),
+            ("encoding                              ", "", "?><a/>"),
+        ] {
+            let many = repeated.repeat(bytes.div_ceil(repeated.len()));
+            documents.push((
+                Language::Word,
+                format!("{} {bytes} bytes long", documents.len()),
+                format!("<?xml {before}{many}{after}").into_bytes(),
+            ));
+        }
+    }
+    documents
+}
+
+#[test]
+fn reading_a_small_xml_document_costs_about_what_it_is_charged_whatever_its_declaration_repeats() {
+    check_the_costs(
+        "xml-declaration-cost",
+        &small_documents_of_a_long_declaration(),
+    );
 }
 
 #[test]

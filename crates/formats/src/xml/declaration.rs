@@ -1,3 +1,6 @@
+use debar_matching::WorkMeter;
+use debar_platform::input::InputError;
+
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::xml::characters::{Encoding, is_space};
@@ -10,6 +13,10 @@ pub const DECLARATION_ENDS: &[u8] = b"?>";
 pub const READ_FIRST_OF_A_DECLARATION: usize = 1_024;
 pub const DECLARATION_READ: usize = 8 * 1_024;
 const NAMES_THE_ENCODING: &[u8] = b"encoding";
+const UNITS_FOR_A_DECLARATION: u64 = 100;
+const BYTES_SOUGHT_FOR_A_UNIT: usize = 32;
+const BYTES_PASSED_FOR_A_UNIT: usize = 4;
+const UNITS_FOR_A_WORD_THAT_MAY_NAME_THE_ENCODING: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeclaredCharacters {
@@ -84,11 +91,20 @@ pub fn opens_with_a_declaration(document: &[u8]) -> bool {
         .is_some_and(|byte| is_space(*byte))
 }
 
-pub fn declaration_in(document_starts: &[u8]) -> Declared {
-    understood_in(document_starts).map_or(Declared::NotUnderstood, Declared::Understood)
+pub fn declaration_in(document_starts: &[u8], work: &WorkMeter) -> Result<Declared, InputError> {
+    work.charge_within_the_budget(UNITS_FOR_A_DECLARATION)?;
+    Ok(understood_in(document_starts, work)?.map_or(Declared::NotUnderstood, Declared::Understood))
 }
 
-fn understood_in(document_starts: &[u8]) -> Option<Declaration> {
+fn charge_for(bytes: usize, bytes_for_a_unit: usize, work: &WorkMeter) -> Result<(), InputError> {
+    let units = bytes.div_ceil(bytes_for_a_unit.max(1));
+    work.charge_within_the_budget(u64::try_from(units).unwrap_or(u64::MAX))
+}
+
+fn understood_in(
+    document_starts: &[u8],
+    work: &WorkMeter,
+) -> Result<Option<Declaration>, InputError> {
     let document_starts = document_starts
         .get(..DECLARATION_READ)
         .unwrap_or(document_starts);
@@ -99,14 +115,18 @@ fn understood_in(document_starts: &[u8]) -> Option<Declaration> {
     };
     let document = document_starts.get(mark..).unwrap_or_default();
     if !opens_with_a_declaration(document) {
-        return Some(Declaration {
+        return Ok(Some(Declaration {
             characters: DeclaredCharacters::IN_UTF_8,
             encoding_is_named_until: mark,
             ends_at: Some(mark),
-        });
+        }));
     }
+    charge_for(document.len(), BYTES_SOUGHT_FOR_A_UNIT, work)?;
     let end = memchr::memmem::find(document, DECLARATION_ENDS);
-    let value = value_of_the_encoding(document.get(..end.unwrap_or(document.len()))?, document);
+    let declaration = document
+        .get(..end.unwrap_or(document.len()))
+        .unwrap_or_default();
+    let value = value_of_the_encoding(declaration, document, work)?;
     let ends_at = end.map(|end| {
         mark.saturating_add(end)
             .saturating_add(DECLARATION_ENDS.len())
@@ -114,26 +134,31 @@ fn understood_in(document_starts: &[u8]) -> Option<Declaration> {
     let (characters, until) = match value {
         ValueOfTheEncoding::Named { from, to } => (
             characters_named(document.get(from..to).unwrap_or_default()),
-            to.saturating_add(1),
+            Some(to.saturating_add(1)),
         ),
-        ValueOfTheEncoding::NotSaid => (DeclaredCharacters::IN_UTF_8, end?),
-        ValueOfTheEncoding::NotQuoted => (DeclaredCharacters::Unknown, end?),
+        ValueOfTheEncoding::NotSaid => (DeclaredCharacters::IN_UTF_8, end),
+        ValueOfTheEncoding::NotQuoted => (DeclaredCharacters::Unknown, end),
     };
     let understood_until = match characters {
         DeclaredCharacters::ToTranscode { .. } => until,
         DeclaredCharacters::ReadInPlace { .. }
         | DeclaredCharacters::Utf16
-        | DeclaredCharacters::Unknown => end?,
+        | DeclaredCharacters::Unknown => end,
     };
-    let after_the_mark = DECLARATION_OPENS.len()..understood_until;
-    if !is_the_rest_of_a_declaration(document.get(after_the_mark)?) {
-        return None;
+    let passed = understood_until
+        .and_then(|understood_until| document.get(DECLARATION_OPENS.len()..understood_until));
+    let (Some(until), Some(passed)) = (until, passed) else {
+        return Ok(None);
+    };
+    charge_for(passed.len(), BYTES_PASSED_FOR_A_UNIT, work)?;
+    if !is_the_rest_of_a_declaration(passed) {
+        return Ok(None);
     }
-    Some(Declaration {
+    Ok(Some(Declaration {
         characters,
         encoding_is_named_until: mark.saturating_add(until),
         ends_at,
-    })
+    }))
 }
 
 enum ValueOfTheEncoding {
@@ -142,30 +167,36 @@ enum ValueOfTheEncoding {
     Named { from: usize, to: usize },
 }
 
-fn value_of_the_encoding(declaration: &[u8], document: &[u8]) -> ValueOfTheEncoding {
+fn value_of_the_encoding(
+    declaration: &[u8],
+    document: &[u8],
+    work: &WorkMeter,
+) -> Result<ValueOfTheEncoding, InputError> {
     for from in memchr::memmem::find_iter(declaration, NAMES_THE_ENCODING) {
-        let mut at = after_spaces(document, from.saturating_add(NAMES_THE_ENCODING.len()));
+        work.charge_within_the_budget(UNITS_FOR_A_WORD_THAT_MAY_NAME_THE_ENCODING)?;
+        let from = from.saturating_add(NAMES_THE_ENCODING.len());
+        let mut at = after_spaces(document, from);
+        charge_for(at.saturating_sub(from), BYTES_PASSED_FOR_A_UNIT, work)?;
         if document.get(at) != Some(&b'=') {
             continue;
         }
-        at = after_spaces(document, at.saturating_add(1));
+        let from = at.saturating_add(1);
+        at = after_spaces(document, from);
+        charge_for(at.saturating_sub(from), BYTES_PASSED_FOR_A_UNIT, work)?;
         let Some(quote) = document.get(at) else {
-            return ValueOfTheEncoding::NotQuoted;
+            return Ok(ValueOfTheEncoding::NotQuoted);
         };
         let from = at.saturating_add(1);
-        let length = document
-            .get(from..)
-            .unwrap_or_default()
-            .iter()
-            .position(|byte| byte == quote);
-        return length.map_or(ValueOfTheEncoding::NotQuoted, |length| {
+        let after_the_quote = document.get(from..).unwrap_or_default();
+        let length = memchr::memchr(*quote, after_the_quote);
+        return Ok(length.map_or(ValueOfTheEncoding::NotQuoted, |length| {
             ValueOfTheEncoding::Named {
                 from,
                 to: from.saturating_add(length),
             }
-        });
+        }));
     }
-    ValueOfTheEncoding::NotSaid
+    Ok(ValueOfTheEncoding::NotSaid)
 }
 
 fn after_spaces(document: &[u8], from: usize) -> usize {
