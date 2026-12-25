@@ -91,7 +91,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 - A Quantum folder is decoded at every window size from 2^10 to 2^21 bytes, over any number of data blocks.
 - It is decoded holding its whole window, whatever `memory.decoder` is; that window counts against `memory.decoder` only while the walk is between the folder's files, and a folder whose window does not fit there is decoded again from its start, as far as it had reached, when its next file needs more.
-- What a Quantum folder decoded is kept within `limits.decoded-solid-archive-size`, with what LZX folders keep: a file past what was kept is not scanned, and names `solid-blocks-kept`.
+- What a Quantum folder decoded is kept within `limits.decoded-solid-archive-size`, with what LZX folders keep: a file past what was kept is not scanned, and names `decoded-solid-archive-size`.
 
 ## A CAB File Of A Quantum Folder That Fails To Decode Keeps The Whole Windows Before The Failure
 

@@ -280,7 +280,7 @@ The produced-bytes oracle, under "What A Signature Sees Does Not Depend On How M
 | Run | Settings | Must give |
 | --- | --- | --- |
 | A | `memory.produced-bytes` unbounded | — |
-| B | `memory.produced-bytes` 0, `temp-file`, `spill.space` ample | exactly A, or, for a scan that spills, A up to a scan time stop that the pages it opens from the spill bring sooner |
+| B | `memory.produced-bytes` 0, `temp-file`, `spill.space` ample | exactly A, or, for a scan that spills, A up to a scan work stop that the pages it opens from the spill bring sooner |
 | B′ | as B, with `spill.space` below required content's worst case | A, less the required content the caps cannot hold, each refused at the same point on every run with `spill.space` reached |
 | C | `memory-only`, a cap that holds the largest producer chain with its histories and intermediates | A's records, findings, verdict and ending, or the scan work limit reached; when it completes, work charged and productions per pass are A's plus the regenerations its residence needs, every one charged (above); when it reaches the scan work limit, they are A's up to its cut plus the regenerations before it |
 | C′ | `memory-only`, `memory.produced-bytes` 0 | as C, or `memory.produced-bytes` reached where producers, histories or an intermediate do not fit |
