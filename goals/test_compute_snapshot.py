@@ -358,6 +358,16 @@ class MainChecksFreshness(unittest.TestCase):
         commit, conclusions = self.settle({"head": {"a": "failure"}, "older": {"a": "success"}})
         self.assertEqual((commit["sha"], conclusions), ("head", {"a": "failure"}))
 
+    def test_of_two_runs_on_one_commit_the_later_that_says_something_counts(self):
+        for later, counted in (("failure", "failure"), ("cancelled", "success"), ("skipped", "success"), (None, "success")):
+            runs = [
+                {"id": 2, "name": "a", "status": "completed" if later else "in_progress", "conclusion": later},
+                {"id": 1, "name": "a", "status": "completed", "conclusion": "success"},
+            ]
+            for order in (runs, runs[::-1]):
+                with mock.patch.object(snapshot, "github", return_value={"check_runs": order}):
+                    self.assertEqual(snapshot.check_run_conclusions("o/r", "head"), {"a": counted})
+
     def test_no_settled_commit_reports_none(self):
         self.assertEqual(self.settle({"head": {}, "older": {}}), (None, {}))
 
