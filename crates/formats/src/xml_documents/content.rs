@@ -65,6 +65,7 @@ pub struct Declared {
     a_picture: bool,
 }
 
+#[derive(Debug, Clone, Copy)]
 pub struct ContentOfAnAttribute {
     pub content: Content,
     pub window: ObjectWindow,

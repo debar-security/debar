@@ -1,6 +1,6 @@
 use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AuxiliaryContentKept, BoundedMemory,
-    ByteStore, CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned,
+    ByteStore, CharacterReferences, ChargedList, ChargedRoom, ContainerEntry, ContentBeingScanned,
     ContentSwitches, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
     ExecutableFacts, ExtentFound, Fact, FileSystemVolume, FormatModule, HandedBack, HeaderCheck,
     HookPoints, ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember,
@@ -34,7 +34,7 @@ use debar_matching::{
 };
 
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::VecDeque;
 use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1375,8 +1375,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .unwrap_or(usize::MAX)
             .max(1);
         let mut more_were_not_read = false;
+        let mut no_room_for_more = false;
+        let mut not_read = ChargedList::within(&self.regenerated_reading);
+        let mut handed_on = ChargedList::within(&self.regenerated_reading);
         let scan = RefCell::new(&mut *self);
-        let mut not_read = Vec::new();
         let settled = modules.archives_inside_settled(
             &apart,
             &MembersReadInside {
@@ -1390,10 +1392,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             },
             told_in_several_ways,
             &mut |member| {
-                if not_read.len() < most_files {
-                    not_read.push(member);
-                } else {
+                if not_read.len() >= most_files {
                     more_were_not_read = true;
+                } else if handed_on.room_for_one_more() && not_read.pushed(member) {
+                    no_room_for_more |= !handed_on.pushed(member.starts_at);
+                } else {
+                    no_room_for_more = true;
                 }
             },
         );
@@ -1406,7 +1410,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
             not_read.clear();
+            handed_on.clear();
             more_were_not_read = false;
+            no_room_for_more = false;
         }
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
@@ -1430,7 +1436,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         if !unread_is_scanned {
-            if !not_read.iter().all(ListedMember::holds_nothing) {
+            if no_room_for_more || !not_read.as_slice().iter().all(ListedMember::holds_nothing) {
                 self.damage_named_where_it_matters();
             }
             return Ok(());
@@ -1439,11 +1445,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let parent = self.current().id;
             self.left_out_of_the_queue(Limit::ExtraFiles, parent);
         }
-        let handed_on: BTreeSet<u64> = not_read.iter().map(|member| member.starts_at).collect();
+        if no_room_for_more {
+            let parent = self.current().id;
+            self.left_out_of_the_queue(Limit::RegeneratedReadingMemory, parent);
+        }
+        handed_on.sort_unstable();
         self.current_mut()
             .members_left_out
-            .retain(|(starts_at, _)| !handed_on.contains(starts_at));
-        for member in not_read {
+            .retain(|(starts_at, _)| handed_on.as_slice().binary_search(starts_at).is_err());
+        for member in not_read.into_items() {
             self.listed_member_scanned(member)?;
         }
         Ok(())
@@ -3315,7 +3325,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let work = self.ledger.shared_work();
         let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        for link in links_in(text, references, &work)? {
+        let links = links_in(text, references, &work, &self.regenerated_reading)?;
+        if !links.had_room()
+            && self.limit_reached_silently(Limit::RegeneratedReadingMemory) == Flow::Abort
+        {
+            return Ok(Flow::Abort);
+        }
+        for link in links {
             let Some(finding) = rules.finding_in(&link, &work)? else {
                 continue;
             };

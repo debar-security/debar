@@ -10,6 +10,7 @@ use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
 use crate::iso_9660::structures_used::{NextLeft, StructureRead, StructuresUsed};
 use crate::iso_9660::volume::{SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::volume_listing::LeftUnread;
+use crate::memory_held::{MemoryHeld, bytes_of};
 use crate::object::Object;
 use crate::udf::descriptor_tags::{
     FILE_SET, INDIRECT_ENTRY, Standing, TAG_BYTES, TERMINAL_ENTRY, TERMINATING, Tag, is_unrecorded,
@@ -25,7 +26,7 @@ use crate::udf::partition_maps::{KeptBeside, MapsRead, TableWanted, VolumeDigest
 use crate::udf::partitions::{Partitions, Replaced, StretchOfBlocks};
 use crate::udf::readings::{NthReading, Reading};
 use crate::udf::recognition::note_each_mark_from;
-use crate::udf::space_kept::{BitmapBeingRead, FreeSpace, SpaceAround};
+use crate::udf::space_kept::{BitmapBeingRead, FreeSpace, SpaceAround, SpaceStated};
 use crate::udf::volume_descriptors::{
     AnchorStanding, Sequence, SequenceStanding, SequencesFound, SpaceTableStated,
     StatedByASequence, StoredSequence, VolumeDescribed,
@@ -35,7 +36,7 @@ const ROOT_AT: usize = 400;
 const NEXT_FILE_SETS_AT: usize = 448;
 const SYSTEM_STREAMS_AT: usize = 464;
 const NEXT_ENTRY_AT: usize = 36;
-const HELD_FOR_A_VOLUME_BYTES: u64 = 64;
+const HELD_FOR_A_VOLUME_BYTES: u64 = 80;
 const FILE_SET_BYTES: usize = 512;
 const UNITS_FOR_A_PARTITION_PASSED: u64 = 1;
 const TERMINAL_ENTRY_BYTES: usize = 36;
@@ -54,11 +55,13 @@ pub struct UdfListing {
     volume_read: Option<VolumeBeingRead>,
     files: FilesListed,
     found: VecDeque<Extents>,
+    room_for_those_found: MemoryHeld,
     memory: BoundedMemory,
     left: LeftUnread,
     anchor: AnchorStanding,
     used: StructuresUsed,
     lists_what_stands_before_it: bool,
+    is_listing_content_left: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -79,7 +82,7 @@ struct VolumeBeingRead {
     directories_listed: FilesListed,
     earlier: Option<VolumeToRead>,
     space_tables: ChargedList<SpaceTableStated>,
-    bitmaps: Vec<BitmapBeingRead>,
+    bitmaps: ChargedList<BitmapBeingRead>,
     free: Option<FreeSpace>,
     next_replaced: (usize, usize),
 }
@@ -129,6 +132,7 @@ impl UdfListing {
             volume_read: None,
             files,
             found: VecDeque::new(),
+            room_for_those_found: MemoryHeld::within(memory),
             memory: memory.clone(),
             left: LeftUnread {
                 something_was_damaged: found.standing != AnchorStanding::Sound
@@ -140,11 +144,16 @@ impl UdfListing {
             anchor: found.standing,
             used,
             lists_what_stands_before_it: false,
+            is_listing_content_left: false,
         })
     }
 
     pub fn lists_what_stands_before_it_too(&mut self) {
         self.lists_what_stands_before_it = true;
+    }
+
+    pub const fn is_listing_content_left(&self) -> bool {
+        self.is_listing_content_left
     }
 
     pub const fn left_unread(&self) -> LeftUnread {
@@ -164,8 +173,14 @@ impl UdfListing {
 
     pub fn next_file(&mut self, object: &Object<'_>) -> Result<Option<Extents>, InputError> {
         loop {
-            self.list_the_content_left_by_readers(object)?;
+            if self.found.is_empty() {
+                self.list_the_next_content_left_by_readers(object)?;
+            }
+            self.left.for_want_of_room |= !self
+                .room_for_those_found
+                .is_now(bytes_of::<Extents>(self.found.capacity()));
             if let Some(found) = self.found.pop_front() {
+                self.is_listing_content_left = self.used.hold_content_left();
                 return Ok(Some(found));
             }
             if self.left.for_want_of_room {
@@ -239,7 +254,7 @@ impl UdfListing {
             memory: &self.memory,
             left: &mut self.left,
             used: &self.used,
-            kept_beside: Vec::new(),
+            kept_beside: ChargedList::within(&self.memory),
         }
         .mapped(next.table)?;
         let Some(mapped) = mapped else {
@@ -263,8 +278,8 @@ impl UdfListing {
         for table in sequence.space_tables.as_slice() {
             self.left.for_want_of_room |= !space_tables.pushed(*table);
         }
-        let mut bitmaps = Vec::new();
-        for kept in mapped.kept_beside {
+        let mut bitmaps = ChargedList::within(&self.memory);
+        for kept in mapped.kept_beside.into_items() {
             match kept {
                 KeptBeside::ATable(table) => self.list_beside(table),
                 KeptBeside::ABitmapOf { partition, bitmap } => {
@@ -275,7 +290,9 @@ impl UdfListing {
                         memory: &self.memory,
                         object,
                     };
-                    bitmaps.extend(BitmapBeingRead::of(partition, &bitmap, &around)?);
+                    if let Some(bitmap) = BitmapBeingRead::of(partition, &bitmap, &around)? {
+                        self.left.for_want_of_room |= !bitmaps.pushed(bitmap);
+                    }
                 }
             }
         }
@@ -388,7 +405,14 @@ impl UdfListing {
                         block: table.block,
                         partition,
                     };
-                    FreeSpace::stated_at(place, table.length, &around)?
+                    match FreeSpace::stated_at(place, table.length, &around)? {
+                        SpaceStated::Free(free) => Some(free),
+                        SpaceStated::Nowhere => None,
+                        SpaceStated::NoRoom => {
+                            self.left.for_want_of_room = true;
+                            None
+                        }
+                    }
                 }
                 None => None,
             }
@@ -755,7 +779,8 @@ impl UdfListing {
         };
         match listed_among.list(&runs) {
             Listed::Now if entry.is_a_directory() => {
-                read.directory = Some(DirectoryListing::of(contents));
+                read.directory = DirectoryListing::of(contents, &self.memory);
+                self.left.for_want_of_room |= read.directory.is_none();
             }
             Listed::Now => self.found.push_back(contents),
             Listed::Before => {}
@@ -764,8 +789,11 @@ impl UdfListing {
         Ok(())
     }
 
-    fn list_the_content_left_by_readers(&mut self, object: &Object<'_>) -> Result<(), InputError> {
-        loop {
+    fn list_the_next_content_left_by_readers(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        while self.found.is_empty() {
             match self.used.next_left() {
                 NextLeft::Content(left) => {
                     object
@@ -789,6 +817,7 @@ impl UdfListing {
                 }
             }
         }
+        Ok(())
     }
 
     pub fn files_listed(self) -> FilesListed {

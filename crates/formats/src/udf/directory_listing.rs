@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
@@ -27,6 +28,7 @@ pub struct DirectoryListing {
     window: Vec<u8>,
     window_starts_at: u64,
     at: u64,
+    _room: ChargedRoom,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,13 +40,18 @@ pub struct FileIdentifier {
 }
 
 impl DirectoryListing {
-    pub fn of(contents: Extents) -> Self {
-        Self {
+    pub fn of(contents: Extents, memory: &BoundedMemory) -> Option<Self> {
+        let window_bytes = usize::try_from(contents.length())
+            .unwrap_or(usize::MAX)
+            .min(WINDOW_BYTES);
+        let room = memory.room_for(u64::try_from(window_bytes).unwrap_or(u64::MAX))?;
+        Some(Self {
             contents,
-            window: Vec::new(),
+            window: Vec::with_capacity(window_bytes),
             window_starts_at: 0,
             at: 0,
-        }
+            _room: room,
+        })
     }
 
     pub fn next(
