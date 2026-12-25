@@ -206,6 +206,7 @@ impl OneFormat {
             .feature_switch()
             .map(|switch| switch.feature)
             .into_iter()
+            .chain([EngineFeature::DocumentScript])
             .collect();
         let image = image_typing_marked_files(self.module.kinds()[0], &switched_on);
         let image = Image::open(&image).unwrap();

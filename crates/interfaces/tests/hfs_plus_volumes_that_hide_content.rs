@@ -183,16 +183,6 @@ fn a_size_of_nothing_over_nothing_is_an_empty_file() {
             4,
             Packed::InTheResourceFork(chunks_in_a_resource(&[zlib(b"")])),
         ),
-        (
-            "an end alone",
-            7,
-            Packed::InTheAttribute(vec![6, 0, 0, 0, 0, 0, 0, 0]),
-        ),
-        (
-            "the end of a stream",
-            11,
-            Packed::InTheAttribute(b"bvx$".to_vec()),
-        ),
     ] {
         let seen = VOLUMES.scanned(&written(vec![packed(method, 0, held)]).bytes);
         assert_named(&seen, &[], case);

@@ -1,8 +1,8 @@
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
-use crate::context::{ModuleContext, PartOutcome};
-use crate::facts::{DocumentAction, EncryptedContent, Fact, ScriptLanguage};
+use crate::context::{LzwStreams, ModuleContext, PartOutcome};
+use crate::facts::{DocumentAction, EncryptedContent, Fact, LeftByASwitch, ScriptLanguage};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
@@ -14,7 +14,7 @@ use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, pag
 use crate::pdf::names::DocumentSigns;
 use crate::pdf::object_dictionary::read_object;
 use crate::pdf::object_streams::ObjectStreams;
-use crate::pdf::objects::{Mark, ObjectTable, find_objects};
+use crate::pdf::objects::{Filter, Mark, ObjectTable, find_objects};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::security_handler::decryption;
 use crate::pdf::stream_length::LengthValueWalk;
@@ -26,7 +26,7 @@ const SHORTEST_VERSION_MARK: u64 = 8;
 pub enum DocumentParts<'o> {
     Unopened(Object<'o>),
     Open(Box<OpenDocument<'o>>),
-    Finished(Vec<Fact>),
+    Finished(Vec<ModuleOutput<'o>>),
 }
 
 pub struct OpenDocument<'o> {
@@ -40,6 +40,7 @@ pub struct OpenDocument<'o> {
     next: usize,
     waiting: Waiting<'o>,
     refused_walk_state_named: bool,
+    lzw_streams_left_encoded: bool,
 }
 
 enum Waiting<'o> {
@@ -58,10 +59,13 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                 Self::Unopened(object) => {
                     let encryption_wanted = context.records_wanted() || context.facts_wanted();
                     let walk_memory = context.regenerated_reading().clone();
-                    if let Some(open) = open(&object, encryption_wanted, &walk_memory)? {
-                        let encrypted = open.encrypted && open.decryption.is_none();
+                    if let Some(mut open) = open(&object, encryption_wanted, &walk_memory)? {
+                        if context.content_switches().lzw_streams == LzwStreams::LeftEncoded {
+                            open.leave_lzw_streams_encoded();
+                        }
+                        let still_encrypted = open.still_encrypted();
                         *self = Self::Open(Box::new(open));
-                        if encrypted {
+                        if still_encrypted {
                             return Ok(Some(ModuleOutput::Fact(Fact::Encrypted {
                                 content: EncryptedContent::Document,
                                 decryptable: false,
@@ -80,10 +84,10 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                         Next::Ended => *self = Self::Finished(open.ending(context)),
                     }
                 }
-                Self::Finished(mut facts) => {
-                    let fact = facts.pop();
-                    *self = Self::Finished(facts);
-                    return Ok(fact.map(ModuleOutput::Fact));
+                Self::Finished(mut left) => {
+                    let output = left.pop();
+                    *self = Self::Finished(left);
+                    return Ok(output);
                 }
             }
         }
@@ -152,10 +156,29 @@ fn open<'o>(
         next: 0,
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
+        lzw_streams_left_encoded: false,
     }))
 }
 
 impl<'o> OpenDocument<'o> {
+    const fn still_encrypted(&self) -> bool {
+        self.encrypted && self.decryption.is_none()
+    }
+
+    fn leave_lzw_streams_encoded(&mut self) {
+        for index in 0..self.table.len() {
+            let Some(object) = self.table.get_mut(index) else {
+                return;
+            };
+            for filter in &mut object.filters {
+                if *filter == Filter::Lzw {
+                    *filter = Filter::LzwLeftEncoded;
+                    self.lzw_streams_left_encoded = true;
+                }
+            }
+        }
+    }
+
     fn next_output(&mut self, context: &mut ModuleContext) -> Result<Next<'o>, ModuleError> {
         self.name_refused_walk_state(context);
         match std::mem::replace(&mut self.waiting, Waiting::Nothing) {
@@ -179,6 +202,7 @@ impl<'o> OpenDocument<'o> {
                 }
             }
         }
+        let still_encrypted = self.still_encrypted();
         while self.next < self.table.len() {
             let index = self.next;
             self.next = self.next.saturating_add(1);
@@ -189,6 +213,7 @@ impl<'o> OpenDocument<'o> {
                 streams: &mut self.streams,
                 signs: &mut self.signs,
                 decryption: self.decryption.as_ref(),
+                still_encrypted,
             }
             .extract(index, context);
             self.name_refused_walk_state(context);
@@ -214,7 +239,7 @@ impl<'o> OpenDocument<'o> {
         }
     }
 
-    fn ending(&self, context: &ModuleContext) -> Vec<Fact> {
+    fn ending(&self, context: &ModuleContext) -> Vec<ModuleOutput<'o>> {
         let mut facts = Vec::new();
         if context.facts_wanted() {
             let marked = |mark: Mark| {
@@ -239,7 +264,12 @@ impl<'o> OpenDocument<'o> {
         if self.signs.common_name_escaped {
             facts.push(Fact::ObfuscatedNames);
         }
-        facts
+        let mut outputs: Vec<ModuleOutput<'o>> =
+            facts.into_iter().map(ModuleOutput::Fact).collect();
+        if self.lzw_streams_left_encoded {
+            outputs.push(ModuleOutput::SwitchedOff(LeftByASwitch::LzwStreams));
+        }
+        outputs
     }
 }
 

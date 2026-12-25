@@ -102,6 +102,13 @@ impl<T> ChargedList<T> {
         }
     }
 
+    pub fn sort_unstable(&mut self)
+    where
+        T: Ord,
+    {
+        self.items.sort_unstable();
+    }
+
     pub fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&T) -> K) {
         sort_stably_in_place(&mut self.items, &key);
     }

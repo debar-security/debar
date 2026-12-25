@@ -978,7 +978,7 @@ fn an_own_signature_debar_does_not_support_refuses_the_update_unless_the_setting
         );
         assert!(
             text(&scanned.stdout)
-                .contains(r#""first":[{"file":"own.yara","holds":"YARA rules","lines":1}]"#),
+                .contains(r#""first":[{"cause":"not-supported","file":"own.yara","holds":"YARA rules","lines":1}]"#),
             "{REQUIREMENT}: {scanned:?}"
         );
     }
@@ -1047,6 +1047,45 @@ fn an_own_file_named_almost_like_a_database_refuses_the_update_and_any_other_lef
             "{REQUIREMENT}: {refused:?}"
         );
     }
+}
+
+#[test]
+fn an_update_whose_own_databases_turn_switches_off_says_which() {
+    const REQUIREMENT: &str = "An Update Whose Own Databases Turn Switches Off Says Which";
+    let (deployment, own, own_setting) = deployment_with_own_databases(
+        "own-databases-switching-off",
+        Deployment::new,
+        &SMALLEST_SIGNED_SET,
+    );
+    fs::write(
+        own.join("own.ldb"),
+        "Own.Expression;Engine:81-255,Target:0;0&1;41424344;0/word/\n",
+    )
+    .unwrap();
+    fs::write(own.join("own.cfg"), "ARCHIVE:0x3ffffffe\nPCRE:0x6\n").unwrap();
+
+    let published = deployment.update(&[&own_setting]);
+    assert_eq!(
+        published.status.code(),
+        Some(0),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let said = text(&published.stdout);
+    for line in [
+        "debar: own.cfg line 1 turns off archive-rar, so Debar scans less\n",
+        "debar: own.cfg line 2 turns off regular-expression-support, so Debar scans less\n",
+    ] {
+        assert_eq!(said.matches(line).count(), 1, "{REQUIREMENT}: {said}");
+    }
+
+    let kept = deployment.published();
+    let again = deployment.update(&[&own_setting]);
+    assert_eq!(again.status.code(), Some(0), "{REQUIREMENT}: {again:?}");
+    assert!(
+        text(&again.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {again:?}"
+    );
+    assert_eq!(deployment.published(), kept, "{REQUIREMENT}");
 }
 
 #[test]

@@ -8,9 +8,18 @@ use debar_scan::{
     scan_with_modules,
 };
 
-const OLE2_MAGIC: &[u8] = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1";
+const MAGICS: [(u32, &[u8], ObjectKind); 4] = [
+    (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
+    (0, b"SZDD", ObjectKind::MicrosoftSzdd),
+    (
+        0,
+        b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA0",
+        ObjectKind::AutoIt,
+    ),
+    (2, b"-lh", ObjectKind::Lha),
+];
 
-fn image_knowing_ole2_documents() -> Vec<u8> {
+fn image_knowing_each_format() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
@@ -21,9 +30,14 @@ fn image_knowing_ole2_documents() -> Vec<u8> {
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
-    builder.add_type_magic(MagicTable::Files, 0, OLE2_MAGIC, ObjectKind::Ole2);
+    for (offset, magic, kind) in MAGICS {
+        builder.add_type_magic(MagicTable::Files, offset, magic, kind);
+    }
     for kind in [
         ObjectKind::Ole2,
+        ObjectKind::MicrosoftSzdd,
+        ObjectKind::AutoIt,
+        ObjectKind::Lha,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,
@@ -65,7 +79,7 @@ pub fn scanned_keeping(
     document: &[u8],
     longest_scan: Option<ScanTime>,
 ) -> ScanReport {
-    let image = image_knowing_ole2_documents();
+    let image = image_knowing_each_format();
     let image = Image::open(&image).unwrap();
     let mut settings = ScanSettings {
         not_scanned,

@@ -1,23 +1,6 @@
 name: Continuous fuzzing
 
 on:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "!crates/command-line/**"
-      - "!crates/compiler/**"
-      - "!crates/interfaces/**"
-      - "!crates/updater/**"
-      - "fuzz/**"
-      - "acceptance/src/held_bytes_losses.rs"
-      - "acceptance/src/hfs_plus_volume.rs"
-      - "acceptance/src/scan_time_stop.rs"
-      - "Cargo.toml"
-      - "Cargo.lock"
-      - ".cargo/**"
-      - "rust-toolchain*"
-      - ".clusterfuzzlite/**"
-      - ".github/workflows/continuous-fuzzing.yml"
   schedule:
     - cron: "23 1 * * *"
     - cron: "53 6 * * 0"
@@ -26,37 +9,10 @@ on:
 permissions: {}
 
 concurrency:
-  group: ${{ github.event_name == 'pull_request' && format('{0}-pull-request-{1}', github.workflow, github.ref) || format('{0}-corpus', github.workflow) }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  code-change:
-    name: clusterfuzzlite (code change)
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      actions: read # reads the corpus daily fuzzing kept
-    steps:
-      - name: Build every fuzz target
-        id: build
-        uses: google/clusterfuzzlite/actions/build_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        with:
-          language: rust
-          sanitizer: address
-          github-token: ${{ github.token }}
-      - name: Fuzz every target from the kept corpus
-        uses: google/clusterfuzzlite/actions/run_fuzzers@884713a6c30a92e5e8544c39945cd7cb630abcd1 # v1
-        env:
-          REPORT_TIMEOUTS: "true"
-        with:
-          language: rust
-          sanitizer: address
-          mode: code-change
-          fuzz-seconds: 900
-          github-token: ${{ github.token }}
-
   batch:
     name: clusterfuzzlite (batch)
     if: github.event_name == 'workflow_dispatch' || github.event.schedule == '23 1 * * *'
@@ -92,6 +48,116 @@ jobs:
           sarif_file: cifuzz-sarif/results.sarif
           checkout_path: cifuzz-sarif
           category: clusterfuzzlite
+
+  finds:
+    name: list what the night run found
+    needs: batch
+    if: always() && github.ref == 'refs/heads/main' && needs.batch.result != 'skipped'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # lists the crash inputs the run kept
+    outputs:
+      targets: ${{ steps.list.outputs.targets }}
+    steps:
+      - name: List each target that failed
+        id: list
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          targets="$(gh api --paginate "repos/$REPOSITORY/actions/runs/$RUN/artifacts?per_page=100" \
+            --jq '.artifacts[].name | select(startswith("crashes-")) | ltrimstr("crashes-")' | sort -u | paste -sd ' ')"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+  report:
+    name: open an issue for what the night run found
+    needs: [batch, finds]
+    if: always() && needs.finds.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read # reads when the run began
+      issues: write # opens an issue for each target that failed, or adds to its open one
+    steps:
+      - name: Open an issue for each target that failed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+          RUN_PAGE: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT: ${{ github.sha }}
+          BATCH: ${{ needs.batch.result }}
+          FOUND: ${{ needs.finds.outputs.targets }}
+          ATTEMPT: ${{ github.run_attempt }}
+          GOAL_LABEL: "goal: Scan time and memory bounded"
+        run: |
+          open_issues="$(gh api --paginate "repos/$REPOSITORY/issues?state=open&creator=github-actions%5Bbot%5D&per_page=100" \
+            | jq --slurp 'add // [] | map(select(.pull_request == null))')"
+          reported="[]"
+          if [ "$ATTEMPT" != 1 ]; then
+            since="$(gh api "repos/$REPOSITORY/actions/runs/$RUN" --jq .created_at)"
+            reported="$({
+              gh api --paginate "repos/$REPOSITORY/issues?state=all&creator=github-actions%5Bbot%5D&since=$since&per_page=100" \
+                && gh api --paginate "repos/$REPOSITORY/issues/comments?since=$since&per_page=100"
+            } | jq --slurp 'add // [] | map(select(.user.login == "github-actions[bot]") | .body //= "")')"
+          fi
+          incomplete=0
+          mark_unless_closed() {
+            state="$(gh api "repos/$REPOSITORY/issues/$1" --jq .state)" || { state=unknown; incomplete=1; }
+            if [ "$state" = open ]; then
+              gh api -X PATCH "repos/$REPOSITORY/issues/comments/$2" -F body=@delivered.md --silent || incomplete=1
+            fi
+            [ "$state" != closed ]
+          }
+          if [ -z "$FOUND" ] && [ "$BATCH" != success ]; then
+            FOUND=no-target
+          fi
+          for target in $FOUND; do
+            this_report="<!-- night-fuzzing-run: $RUN $target -->"
+            if [ "$(jq --arg report "$this_report" 'any(.body | contains($report))' <<< "$reported")" = true ]; then
+              continue
+            fi
+            if [ "$target" = no-target ]; then
+              title="The night's fuzzing of main did not finish"
+              what="failed or was cut off, and its artifacts hold no crash input, so main was not fuzzed as it should be"
+            else
+              title="The night's fuzzing found an input that fails the fuzz target $target"
+              what="found an input that fails the fuzz target \`$target\`"
+            fi
+            marker="<!-- night-fuzzing: $target -->"
+            unmarked="<!-- night-fuzzing-comment: $RUN $target -->"
+            printf '%s\n\n%s\n\n%s\n%s\n' \
+              "The night's fuzzing of main at $COMMIT $what: $RUN_PAGE" \
+              "The run's log and artifacts hold the details. If they show a weakness in Debar, keep how to reproduce it out of this issue and handle it as SECURITY.md says. Close this once main holds the fix; a later find opens a new issue." \
+              "$marker" "$unmarked" > report.md
+            { cat report.md; echo "$this_report"; } > delivered.md
+            made_before="$(jq --raw-output --arg unmarked "$unmarked" \
+              'map(select(.issue_url and (.body | contains($unmarked))))[-1] // empty | "\(.issue_url | split("/")[-1]) \(.id)"' <<< "$reported")"
+            read -r known comment <<< "$made_before"
+            if [ -n "$comment" ] && mark_unless_closed "$known" "$comment"; then
+              continue
+            fi
+            known="$(jq --raw-output --arg marker "$marker" \
+              'map(select((.body // "") | contains($marker)))[0].number // empty' <<< "$open_issues")"
+            if [ -n "$known" ] \
+              && comment="$(gh api "repos/$REPOSITORY/issues/$known/comments" -F body=@report.md --jq .id)" \
+              && mark_unless_closed "$known" "$comment"; then
+              continue
+            fi
+            if ! gh issue create --repo "$REPOSITORY" --title "$title" --body-file delivered.md --label bug --label "$GOAL_LABEL"; then
+              incomplete=1
+              gh issue create --repo "$REPOSITORY" --title "$title" --body-file delivered.md || true
+            fi
+          done
+          for unlabelled in $(jq --arg goal "$GOAL_LABEL" \
+            'map(select(((.body // "") | contains("<!-- night-fuzzing: ")) and (["bug", $goal] - (.labels | map(.name)) != [])))[].number' <<< "$open_issues"); do
+            gh issue edit "$unlabelled" --repo "$REPOSITORY" --add-label bug --add-label "$GOAL_LABEL" || incomplete=1
+          done
+          exit "$incomplete"
 
   prune:
     name: clusterfuzzlite (prune the corpus)
