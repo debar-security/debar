@@ -544,6 +544,121 @@ mod tests {
         assert!(with_scripts_left_out > 10, "{with_scripts_left_out}");
     }
 
+    fn packed(name: &str, words: usize, word: usize) -> String {
+        format!(
+            "<script>eval(function(p,a,c,k,e,d){{return p}}('{}',10,1,'{name}{}'.split('|'),0,{{}}));</script>",
+            "0 ".repeat(words),
+            ";b".repeat(word)
+        )
+    }
+
+    #[test]
+    fn packed_scripts_behind_one_written_whole_leave_it_its_memory_wherever_a_reading_goes_on() {
+        const BYTES_OF_A_CHUNK: usize = 8 * 1024;
+        let mut left_out = 0;
+        for chunks_before_it in 0..9 {
+            let page = format!(
+                "<html>{}<script>a='{}'</script>{}{}{}<script>last=1</script> words",
+                "w".repeat(chunks_before_it * BYTES_OF_A_CHUNK),
+                "w".repeat(57_500),
+                packed("x", 200, 25),
+                packed("y", 700, 35),
+                packed("z", 700, 35)
+            );
+            for most_held in (275_000..450_000).step_by(25_000) {
+                let bounds = ScriptBounds {
+                    most_held: Some(most_held),
+                    decoding_allowance: None,
+                };
+                let reading = reading_scripts_within(bounds, UnpackingBound::NONE);
+                let name = format!("{chunks_before_it} chunks before it, within {most_held}");
+                let one_pass =
+                    assert_made_again_within(&unbounded(), reading, &name, page.as_bytes());
+                left_out += u32::from(one_pass.left_a_script_out);
+            }
+        }
+        assert!(left_out > 10, "{left_out}");
+    }
+
+    #[test]
+    fn what_unpacking_has_left_is_what_it_had_when_the_script_ended() {
+        let mut stopped = 0;
+        for tokens in [20_000, 28_000, 31_000, 34_000] {
+            let first = format!("<script>{}</script>", "a;".repeat(tokens));
+            let page = format!(
+                "<html>{}{first}{}{}{}<script>last=1</script> words",
+                " ".repeat(8191 * 9 - 6 - first.len()),
+                packed("x", 300, 10),
+                packed("y", 400, 20),
+                packed("z", 400, 20)
+            );
+            for doubled in 0..14 {
+                let unpacking = UnpackingBound {
+                    instructions: 30_000 << doubled,
+                    to_match_a_byte_it_adds: 30,
+                };
+                let reading = reading_scripts_within(ScriptBounds::default(), unpacking);
+                let name = format!("{tokens} tokens, {}", unpacking.instructions);
+                let one_pass =
+                    assert_made_again_within(&unbounded(), reading, &name, page.as_bytes());
+                stopped += u32::from(one_pass.stopped_unpacking);
+            }
+        }
+        assert!(stopped > 3, "{stopped}");
+    }
+
+    fn most_held_for_the_scripts_of(page: String, bounds: ScriptBounds) -> u64 {
+        let page = Object::held(page.into_bytes(), WorkMeter::unlimited());
+        let reading = reading_scripts_within(bounds, UnpackingBound::NONE);
+        let mut chunks = PageInChunks::new(page, reading);
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {
+            chunks.let_go_of_what_is(chunks.ready());
+        }
+        chunks
+            .most_bytes_held(View::Scripts)
+            .saturating_sub(chunks.most_bytes_held(View::WithoutTags))
+    }
+
+    #[test]
+    fn a_script_read_while_another_waits_is_counted_beside_it() {
+        let held = |scripts: &str| {
+            let page = format!("<html>{scripts} words");
+            most_held_for_the_scripts_of(page, ScriptBounds::default())
+        };
+        let waiting = format!("<script>{}</script>", "a;".repeat(80_000));
+        let read_meanwhile = packed("x", 1_000, 200);
+        let each_alone = [held(&waiting), held(&read_meanwhile)];
+        let both = held(&(waiting + &read_meanwhile));
+        let most_alone = each_alone[0].max(each_alone[1]);
+        assert!(
+            both > most_alone + 300_000,
+            "{each_alone:?} alone, {both} for both"
+        );
+    }
+
+    #[test]
+    fn a_script_is_counted_with_what_it_held_written_or_left_out() {
+        let long = format!("<script>{}</script>", "a;".repeat(200_000));
+        let unpacked = packed("x", 3_000, 200);
+        for (name, script, most_held, left_out) in [
+            ("written", &long, 1_000_000, false),
+            ("left out", &long, 500_000, true),
+            ("left out unpacked", &unpacked, 500_000, true),
+        ] {
+            let bounds = ScriptBounds {
+                most_held: Some(most_held),
+                decoding_allowance: None,
+            };
+            let page = format!("<html>{script} words");
+            let object = Object::held(page.clone().into_bytes(), WorkMeter::unlimited());
+            let reading = reading_scripts_within(bounds, UnpackingBound::NONE);
+            let one_pass = one_pass_over(&object, reading);
+            assert_eq!(one_pass.left_a_script_out, left_out, "{name}");
+            let held = most_held_for_the_scripts_of(page, bounds);
+            assert!(held > 250_000, "{name}: {held}");
+        }
+    }
+
     #[test]
     fn a_style_whose_characters_places_and_the_end_split_is_made_again() {
         let mut page = format!("<html><style>{}", "\u{20ac}".repeat(100_000)).into_bytes();
