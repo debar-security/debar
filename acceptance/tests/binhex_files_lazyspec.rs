@@ -546,6 +546,85 @@ fn a_colon_two_streams_share_is_not_missed(
     );
 }
 
+fn other_text_beside_the_streams_is_named(scanner: &Scanner, requirement: &str) {
+    let first = BinHexFile::holding(b"clean data fork", b"");
+    let marked = both_marked(20, 20);
+    let notice = notice_line(LineEnd::LineFeed);
+    let stream = marked.stream();
+    let last = stream.len() - 1;
+    let prose = b"This is the second of the two files that I promised to post here last week.\n";
+    let found = vec![DATA, RESOURCE];
+    let joined = |parts: &[&[u8]]| parts.concat();
+    for (case, file, detections) in [
+        (
+            "a stream behind prose that lost its first colon",
+            joined(&[&first.bytes(), b"\n", prose, &stream[1..]]),
+            None,
+        ),
+        (
+            "a first stream behind prose whose first colon was changed",
+            joined(&[&notice, prose, b"~", &stream[1..]]),
+            None,
+        ),
+        (
+            "a short last stream whose header was changed",
+            joined(&[&first.bytes(), &stream[..5], b"~", &stream[6..]]),
+            None,
+        ),
+        (
+            "prose between two streams",
+            joined(&[&first.bytes(), b"\n", prose, &stream]),
+            Some(&found),
+        ),
+        (
+            "a checksum behind the stream",
+            joined(&[
+                &marked.bytes(),
+                b"\nMD5: d41d8cd98f00b204e9800998ecf8427e\n",
+            ]),
+            Some(&found),
+        ),
+        (
+            "one letter behind the stream",
+            joined(&[&marked.bytes(), b"\nx"]),
+            Some(&found),
+        ),
+        (
+            "a letter where the last colon was",
+            joined(&[&notice, &stream[..last], b"x\n"]),
+            Some(&found),
+        ),
+        (
+            "a letter behind long blanks",
+            joined(&[&marked.bytes(), &b"\n".repeat(20_000), b"x"]),
+            Some(&found),
+        ),
+        (
+            "a notice cut short",
+            joined(&[&marked.bytes(), b"\n", &NOTICE[..NOTICE.len() - 1]]),
+            Some(&found),
+        ),
+        (
+            "prose after the notice and no stream",
+            joined(&[&notice, b"is the line such a file starts with.\n"]),
+            None,
+        ),
+    ] {
+        let native = scanner.native(&file, &[]);
+        assert!(
+            native.named.iter().any(|named| named == DAMAGED),
+            "{requirement}: {case}: {native:?}"
+        );
+        assert_ne!(native.verdict, "clean", "{requirement}: {case}");
+        if let Some(detections) = detections {
+            assert_eq!(
+                &native.detections, detections,
+                "{requirement}: {case}: {native:?}"
+            );
+        }
+    }
+}
+
 fn headers_that_say_little_are_named(scanner: &Scanner, file: &BinHexFile, requirement: &str) {
     let clean = BinHexFile::holding(b"clean data fork", b"").bytes();
     let mut nameless_of_nothing = BinHexFile::holding(b"", b"");
@@ -648,6 +727,7 @@ fn damage_in_a_binhex_file_is_named() {
     streams_without_a_notice_are_not_lost(&library, &file, REQUIREMENT);
     a_colon_two_streams_share_is_not_missed(&library, &file, REQUIREMENT);
     headers_that_say_little_are_named(&scanner, &file, REQUIREMENT);
+    other_text_beside_the_streams_is_named(&scanner, REQUIREMENT);
     assert!(!is_lost_silently(&library, &bytes), "{REQUIREMENT}");
     let changed_silently: Vec<(usize, u8)> = (stream_starts_at..bytes.len())
         .flat_map(|at| {
@@ -703,8 +783,8 @@ fn a_binhex_fork_declared_longer_than_the_largest_file_names_that_limit() {
 }
 
 #[test]
-fn a_whole_binhex_file_and_text_that_only_quotes_its_notice_are_clean() {
-    const REQUIREMENT: &str = "A Whole BinHex File And Text That Only Quotes Its Notice Are Clean";
+fn a_whole_binhex_file_with_nothing_detected_is_clean() {
+    const REQUIREMENT: &str = "A Whole BinHex File With Nothing Detected Is Clean";
     let scanner = Scanner::named("binhex-clean");
     let member = BinHexFile::holding(b"clean data fork", b"");
     let mut without_a_name = member.clone();
@@ -732,16 +812,18 @@ fn a_whole_binhex_file_and_text_that_only_quotes_its_notice_are_clean() {
         "a file of empty forks",
         BinHexFile::holding(b"", b"").bytes(),
     ));
-    let quoting = |text: &[u8]| [notice_line(LineEnd::LineFeed).as_slice(), text].concat();
-    files.push(("the notice alone", quoting(b"")));
+    let mut blanks_and_notices = file.clone();
+    blanks_and_notices.text_after = [
+        b" \n\0".repeat(3_000),
+        notice_line(LineEnd::LineFeed).repeat(500),
+        b"\n".repeat(9_000),
+    ]
+    .concat();
     files.push((
-        "prose after the notice",
-        quoting(b"is the line such a file starts with, as this note explains.\n"),
+        "long blanks and notices after the stream",
+        blanks_and_notices.bytes(),
     ));
-    files.push((
-        "prose that opens with a colon",
-        quoting(b": that is how such a stream opens, and this note says so.\n"),
-    ));
+    files.push(("the notice alone", notice_line(LineEnd::LineFeed)));
     files.push((
         "a text that quotes the notice",
         [

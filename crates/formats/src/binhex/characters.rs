@@ -33,12 +33,6 @@ const fn sextets() -> [u8; 256] {
     table
 }
 
-pub fn is_a_character(byte: u8) -> bool {
-    SEXTETS
-        .get(usize::from(byte))
-        .is_some_and(|sextet| *sextet != NO_CHARACTER)
-}
-
 pub struct HeldText<'o> {
     object: Object<'o>,
     held: Vec<u8>,
@@ -165,10 +159,6 @@ impl<'o> Characters<'o> {
             place @ 0..=2 => place.saturating_add(1),
             _ => 0,
         };
-    }
-
-    pub const fn text(&mut self) -> &mut HeldText<'o> {
-        &mut self.text
     }
 
     pub fn into_text(self) -> HeldText<'o> {

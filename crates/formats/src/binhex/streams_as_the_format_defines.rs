@@ -2,8 +2,8 @@ use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodedRun, DecodingEnd, ReadFrom, WhereItLies};
-use crate::binhex::between_streams::{NOTICE, NoticeLookedFor, is_blank};
-use crate::binhex::characters::{Characters, HeldText, Reading, Stop, is_a_character};
+use crate::binhex::between_streams::{NOTICE, NoticeLookedFor, holds_only_blanks_and_notices};
+use crate::binhex::characters::{Characters, HeldText, Reading, Stop};
 use crate::binhex::stream_layout::{
     CHECK_BYTES, Checks, HEADER_BYTES_BESIDE_THE_NAME, Header, holds_its_check,
 };
@@ -17,8 +17,6 @@ use crate::module::{
 use crate::object::Object;
 
 const DECODED_AT_ONCE: usize = 4096;
-const CHARACTERS_LOOKED_AT: u32 = 64;
-const ONE_OTHER_AMONG: u32 = 8;
 const UNITS_FOR_AN_OPENING_TRIED: u64 = 27;
 const UNITS_FOR_A_STREAM_WITHOUT_A_HEADER: u64 = 60;
 
@@ -45,50 +43,21 @@ struct Stream<'o> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum OpenedBy {
-    WhatANoticeAnnounces,
-    AnotherCharacterWhereOneMayOpen,
-    AColonBehindABlank,
-    TheColonThatClosedAStream,
-    AColonBehindAnything,
-}
-
-impl OpenedBy {
-    fn starts_a_damaged_stream(
-        self,
-        text: &mut HeldText<'_>,
-        opened_at: u64,
-        decoded: usize,
-        stopped: Stop,
-    ) -> Result<bool, InputError> {
-        let shows_it_decoded = match self {
-            Self::WhatANoticeAnnounces => true,
-            Self::AnotherCharacterWhereOneMayOpen | Self::TheColonThatClosedAStream => {
-                decoded >= HEADER_BYTES_BESIDE_THE_NAME
-            }
-            Self::AColonBehindABlank => {
-                decoded >= HEADER_BYTES_BESIDE_THE_NAME || decoded > 0 && stopped == Stop::AtTheEnd
-            }
-            Self::AColonBehindAnything => false,
-        };
-        Ok(shows_it_decoded
-            || self != Self::AnotherCharacterWhereOneMayOpen
-                && is_no_colon_before_another(text, opened_at)?
-                && looks_like_a_stream(text, opened_at.saturating_add(1), Colons::AreRare)?
-                    == LooksLike::AStream)
-    }
+    AColon,
+    AnotherCharacterInItsPlace,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Opening {
     at: u64,
-    is: OpenedBy,
+    by: OpenedBy,
 }
 
 impl Opening {
     const fn where_to_look_next(self) -> u64 {
-        match self.is {
-            OpenedBy::AnotherCharacterWhereOneMayOpen => self.at,
-            _ => self.at.saturating_add(1),
+        match self.by {
+            OpenedBy::AColon => self.at.saturating_add(1),
+            OpenedBy::AnotherCharacterInItsPlace => self.at,
         }
     }
 }
@@ -106,7 +75,6 @@ pub struct StreamsAsTheFormatDefines<'o> {
     text_from: u64,
     looked_from: u64,
     a_stream_may_open_here: bool,
-    a_stream_closed_at: Option<u64>,
     step: Step<'o>,
 }
 
@@ -211,52 +179,6 @@ impl Taken {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LooksLike {
-    AStream,
-    TheStartOfOne,
-    OtherText,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Colons {
-    AreRare,
-    MayFollow,
-}
-
-fn is_no_colon_before_another(text: &mut HeldText<'_>, opened_at: u64) -> Result<bool, InputError> {
-    let mut is_a_colon = false;
-    text.position_from(opened_at.saturating_add(1), |byte| {
-        is_a_colon = byte == b':';
-        !byte.is_ascii_whitespace()
-    })?;
-    Ok(!is_a_colon)
-}
-
-fn looks_like_a_stream(
-    text: &mut HeldText<'_>,
-    from: u64,
-    colons: Colons,
-) -> Result<LooksLike, InputError> {
-    let mut looked_at = 0u32;
-    let mut others = 0u32;
-    text.position_from(from, |byte| {
-        if !byte.is_ascii_whitespace() {
-            looked_at = looked_at.saturating_add(1);
-            let belongs = is_a_character(byte) || byte == b':' && colons == Colons::MayFollow;
-            others = others.saturating_add(u32::from(!belongs));
-        }
-        looked_at >= CHARACTERS_LOOKED_AT
-    })?;
-    Ok(if others.saturating_mul(ONE_OTHER_AMONG) > looked_at {
-        LooksLike::OtherText
-    } else if looked_at < CHARACTERS_LOOKED_AT {
-        LooksLike::TheStartOfOne
-    } else {
-        LooksLike::AStream
-    })
-}
-
 fn counts_as_read(window: ObjectWindow, context: &ModuleContext) {
     if let Some(accounts) = context.accounts() {
         accounts.scanned_window(window);
@@ -287,7 +209,6 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
             text_from,
             looked_from: text_from,
             a_stream_may_open_here: true,
-            a_stream_closed_at: None,
             step: Step::Between,
         })
     }
@@ -303,24 +224,18 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
                 let Some(at) = at else {
                     return Ok(None);
                 };
-                let is = match looks_like_a_stream(text, at.saturating_add(1), Colons::MayFollow)? {
-                    LooksLike::AStream => OpenedBy::WhatANoticeAnnounces,
-                    LooksLike::TheStartOfOne if is_a_colon => OpenedBy::WhatANoticeAnnounces,
-                    _ if is_a_colon => OpenedBy::AColonBehindABlank,
-                    _ => OpenedBy::AnotherCharacterWhereOneMayOpen,
+                let by = if is_a_colon {
+                    OpenedBy::AColon
+                } else {
+                    OpenedBy::AnotherCharacterInItsPlace
                 };
-                return Ok(Some(Opening { at, is }));
+                return Ok(Some(Opening { at, by }));
             }
-            let mut follows_a_blank = false;
             let mut is_a_colon = false;
             let mut notice = NoticeLookedFor::default();
             let found = text.position_from(self.looked_from, |byte| {
                 is_a_colon = byte == b':';
-                if is_a_colon || notice.ends_with(byte) {
-                    return true;
-                }
-                follows_a_blank = byte.is_ascii_whitespace();
-                false
+                is_a_colon || notice.ends_with(byte)
             })?;
             let Some(at) = found else {
                 return Ok(None);
@@ -328,13 +243,7 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
             if is_a_colon {
                 return Ok(Some(Opening {
                     at,
-                    is: if self.a_stream_closed_at == Some(at) {
-                        OpenedBy::TheColonThatClosedAStream
-                    } else if follows_a_blank {
-                        OpenedBy::AColonBehindABlank
-                    } else {
-                        OpenedBy::AColonBehindAnything
-                    },
+                    by: OpenedBy::AColon,
                 }));
             }
             self.looked_from = at.saturating_add(1);
@@ -377,17 +286,10 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
             stream.stopped = Stop::EnoughDecoded;
             stream.decode_until(HEADER_BYTES_BESIDE_THE_NAME)?;
         }
-        if header.is_none() {
-            let (decoded, stopped) = (stream.block.len(), stream.stopped);
-            let text = stream.characters.text();
-            if !opening
-                .is
-                .starts_a_damaged_stream(text, starts_at, decoded, stopped)?
-            {
-                self.looked_from = opening.where_to_look_next();
-                self.text = Some(stream.characters.into_text());
-                return Ok(None);
-            }
+        if header.is_none() && stream.block.len() < HEADER_BYTES_BESIDE_THE_NAME {
+            self.looked_from = opening.where_to_look_next();
+            self.text = Some(stream.characters.into_text());
+            return Ok(None);
         }
         let mut stream = Box::new(stream);
         self.step = match header {
@@ -419,14 +321,18 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
     fn text_up_to(
         &mut self,
         end: u64,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let window = ObjectWindow {
             offset: self.text_from,
             length: end.saturating_sub(self.text_from),
         };
         self.text_from = end;
-        if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED || is_blank(&self.object, window)? {
+        let holds_other_text = !holds_only_blanks_and_notices(&self.object, window)?;
+        if holds_other_text {
+            context.reached_silently(Limit::DamagedStructure);
+        }
+        if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED || !holds_other_text {
             counts_as_read(window, context);
             return Ok(None);
         }
@@ -599,7 +505,6 @@ impl<'o> StreamsAsTheFormatDefines<'o> {
         let is_closed = stream.stopped == Stop::AtAColon;
         self.text_from = stream.characters.at().saturating_add(u64::from(is_closed));
         self.looked_from = stream.characters.at();
-        self.a_stream_closed_at = is_closed.then_some(self.looked_from);
         self.text = Some(stream.characters.into_text());
         self.step = Step::Between;
     }

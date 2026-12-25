@@ -12,13 +12,6 @@ pub struct RecordedBound {
 
 pub const LEDGER: &[RecordedBound] = &[
     RecordedBound {
-        path: "crates/formats/src/binhex/between_streams.rs",
-        name: "LONGEST_BLANK",
-        basis: Basis::Security {
-            risk: "the bytes around a stream are read into memory whole to be judged blank, so a setting past this would let a scanned file's blanks be held in memory",
-        },
-    },
-    RecordedBound {
         path: "crates/formats/src/apple_disk_image/encoding_names.rs",
         name: "LONGEST_ENCODING_NAME",
         basis: Basis::Observed {

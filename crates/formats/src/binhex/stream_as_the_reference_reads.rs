@@ -2,7 +2,7 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodedRun, DecodingEnd, ReadFrom, WhereItLies, everything_in};
-use crate::binhex::between_streams::is_blank;
+use crate::binhex::between_streams::holds_only_blanks_and_notices;
 use crate::binhex::characters::{Characters, Colon, HeldText, Reading, Stop};
 use crate::binhex::stream_layout::{Checks, Header};
 use crate::byte_store::{Production, released_unfinished};
@@ -328,8 +328,8 @@ impl<'o> StreamAsTheReferenceReads<'o> {
         if self.leaves_content_out
             || !checks.were_all_reached()
             || closed.decoded_before != header.stream_bytes()
-            || !is_blank(&self.object, before)?
-            || !is_blank(&self.object, after)?
+            || !holds_only_blanks_and_notices(&self.object, before)?
+            || !holds_only_blanks_and_notices(&self.object, after)?
         {
             return Ok(false);
         }

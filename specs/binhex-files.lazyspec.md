@@ -27,7 +27,7 @@ What a scan finds in a BinHex 4.0 file, as a user of the supported signature for
 ## Damage In A BinHex File Is Named
 
 - `damaged-structure` is named where a check fails, a stream is cut short, a header does not hold or other bytes than zeros follow the forks.
-- It is named where text that reads like a stream opens with a colon and holds no header, wherever that colon lies.
+- It is named where the file holds any text outside a whole stream that is neither the notice nor blank, such as a line of prose or a checksum beside the streams, or a stream whose first colon is lost. The streams beside it are scanned all the same.
 - A file with one byte changed or cut anywhere is never reported clean unless both forks were scanned.
 
 ## A BinHex Fork Declared Longer Than The Largest File Names That Limit
@@ -35,8 +35,8 @@ What a scan finds in a BinHex 4.0 file, as a user of the supported signature for
 - `file-size` is named, and the scan is not wholly scanned.
 - A resource fork declared too long does not keep the data fork from being scanned.
 
-## A Whole BinHex File And Text That Only Quotes Its Notice Are Clean
+## A Whole BinHex File With Nothing Detected Is Clean
 
-- A whole file with nothing detected is clean, and so is text that holds the notice line and no stream.
-- Blank lines and spaces up to 4 KiB around the stream are not scanned a second time.
+- This holds for a file of one stream or several, with nothing between and around them but spaces, blank lines, zeros and the notice, and for a file that holds only the notice.
+- What is blank is not scanned a second time.
 - With BinHex files switched off in the database's configuration, the file is named `binhex-file` and is not opened.
