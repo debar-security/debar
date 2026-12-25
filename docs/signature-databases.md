@@ -18,6 +18,8 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.pdb`, `.gdb`, `.wdb` | monitored and allowed addresses, which the links in mail are checked against |
 | `.cfg`, `.ftm` | switches, below; file types |
 
+A macro subsignature, `${minimum-maximum}group$` in a `.ldb` or `.ldu` file, counts the matches of the subsignature before it that a body of its group follows. Its count can differ from that of the scanner the format was written for, in either direction, where one body stands in two groups, two bodies of a group match the same bytes, a body of a group has several parts, or a line of an `.ftm` file names a group. Give each body to one group, and write it in one part, and the counts agree. No signature in the official databases uses a macro.
+
 ## Not supported
 
 | Files or signatures | What they hold |
