@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T05:00:00Z",
+ "generatedAt": "2026-12-25T05:06:30Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -442,7 +442,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 23,
+    "open": 24,
     "closed14d": 6,
     "active": 6,
     "waiting": 4
@@ -699,6 +699,16 @@
      "number": 948,
      "title": "Sparse files in tar archives are scanned without their holes",
      "url": "https://github.com/debar-security/debar/issues/948",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 990,
+     "title": "An HFS+ volume in a disk image can go unrecognised and unnamed",
+     "url": "https://github.com/debar-security/debar/issues/990",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1414,7 +1424,7 @@
    "counts": {
     "open": 40,
     "closed14d": 22,
-    "active": 10,
+    "active": 11,
     "waiting": 5
    },
    "measurement": null,
@@ -1514,7 +1524,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1712,7 +1722,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1888,12 +1898,20 @@
      "url": "https://github.com/debar-security/debar/issues/987",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 989,
+      "title": "Hold what Debar opens, names and documents as not scanned to one table",
+      "url": "https://github.com/debar-security/debar/pull/989",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 92,
@@ -4140,7 +4158,5 @@
    }
   }
  ],
- "problems": [
-  "#987 is labelled claimed but no comment names its branch, so it reads as unclaimed"
- ]
+ "problems": []
 }
