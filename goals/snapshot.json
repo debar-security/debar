@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T17:26:38Z",
+ "generatedAt": "2026-12-25T17:40:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -164,9 +164,9 @@
       "title": "Scan Office documents encrypted with the default password decrypted",
       "url": "https://github.com/debar-security/debar/pull/1068",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -306,7 +306,7 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -455,7 +455,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -476,7 +476,7 @@
       "title": "Scan the forks a BinHex file carries",
       "url": "https://github.com/debar-security/debar/pull/964",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass-merges",
@@ -497,7 +497,7 @@
       "title": "Scan the files a Symbian installation package holds",
       "url": "https://github.com/debar-security/debar/pull/965",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -768,7 +768,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -900,7 +900,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1078,10 +1078,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 16,
-    "closed14d": 35,
+    "open": 15,
+    "closed14d": 36,
     "active": 5,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1108,7 +1108,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1129,7 +1129,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1261,27 +1261,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1055,
-     "title": "A sound partition beside an unusual unused entry is never reported clean unread",
-     "url": "https://github.com/debar-security/debar/issues/1055",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1061,
-      "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
-      "url": "https://github.com/debar-security/debar/pull/1061",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1063,
@@ -1642,6 +1621,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1055,
+     "title": "A sound partition beside an unusual unused entry is never reported clean unread",
+     "url": "https://github.com/debar-security/debar/issues/1055",
+     "state": "closed",
+     "closedAt": "2026-12-25T17:40:26Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
@@ -1650,7 +1639,7 @@
      "title": "Scan what any program extracts from a ZIP archive, whichever directory it reads",
      "url": "https://github.com/debar-security/debar/pull/1057",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "none",
       "review": "none",
@@ -1675,10 +1664,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 10,
-    "closed14d": 18,
+    "open": 9,
+    "closed14d": 19,
     "active": 4,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1731,7 +1720,7 @@
       "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
       "url": "https://github.com/debar-security/debar/pull/999",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -1778,27 +1767,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1054,
-     "title": "A small disk image can take more than a minute to scan",
-     "url": "https://github.com/debar-security/debar/issues/1054",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1061,
-      "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
-      "url": "https://github.com/debar-security/debar/pull/1061",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1062,
@@ -1992,6 +1960,16 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1054,
+     "title": "A small disk image can take more than a minute to scan",
+     "url": "https://github.com/debar-security/debar/issues/1054",
+     "state": "closed",
+     "closedAt": "2026-12-25T17:40:26Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": []
@@ -2140,7 +2118,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -2292,10 +2270,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "edadc18b70a652ee1fa22036c38729b20d18f7d1",
-     "committedAt": "2026-12-25T15:45:38Z",
-     "commitsBehindMain": 0,
-     "mainHead": "edadc18b70a652ee1fa22036c38729b20d18f7d1"
+     "sha": "80d8faa21e539aecfd7743c696ae5d939ad872d0",
+     "committedAt": "2026-12-25T16:50:49Z",
+     "commitsBehindMain": 1,
+     "mainHead": "444f9d0997bc5b6aaa15b008234763b25ecc17ff"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2350,7 +2328,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
