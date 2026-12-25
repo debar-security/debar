@@ -3,11 +3,14 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
+use std::fs::Permissions;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::fs::{PermissionsExt as _, chown, lchown, symlink};
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use acceptance::{release_binaries, scratch_directory, write_file};
+use acceptance::{release_binaries, run, scratch_directory, temporary_directory, write_file};
 use debar::{
     EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, Listing, MemorySetBy,
     MemoryThisProcessMayUse, settings_listing,
@@ -554,6 +557,181 @@ fn a_settings_file_larger_than_1_mib_is_refused() {
     assert!(printed.is_empty(), "{REQUIREMENT}");
     assert!(error.contains(path_text(&larger)), "{REQUIREMENT}: {error}");
     assert!(error.contains("larger than"), "{REQUIREMENT}: {error}");
+}
+
+const ANOTHER_USER: u32 = 54_321;
+const YET_ANOTHER_USER: u32 = 54_322;
+
+const ANOTHER_USERS_FILE_IS_REFUSED: &str = "A Settings File Another User Could Change Is Refused";
+const SEVEN_OBJECTS: &[u8] = b"[limits]\nobjects = 7\n";
+
+struct RunByAnyUser {
+    directory: acceptance::ScratchDirectory,
+    debar: PathBuf,
+    nothing_to_scan: PathBuf,
+}
+
+impl RunByAnyUser {
+    fn new() -> Self {
+        let directory = temporary_directory("settings-file-trust").unwrap();
+        let debar = directory.join("debar");
+        std::fs::copy(&release_binaries().unwrap().debar, &debar).unwrap();
+        let nothing_to_scan = directory.join("nothing");
+        write_file(&nothing_to_scan, b"").unwrap();
+        Self {
+            directory,
+            debar,
+            nothing_to_scan,
+        }
+    }
+
+    fn run_as(&self, user: u32, arguments: &[&str], file: &Path) -> Output {
+        Command::new(&self.debar)
+            .env_clear()
+            .args(arguments)
+            .arg("--settings-file")
+            .arg(file)
+            .uid(user)
+            .gid(user)
+            .output()
+            .unwrap()
+    }
+
+    fn takes(&self, user: u32, file: &Path, case: &str) {
+        let output = self.run_as(user, &["settings"], file);
+        assert!(
+            output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("limits.objects = 7 "),
+            "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {output:?}"
+        );
+    }
+
+    fn refuses(&self, user: u32, file: &Path, named: &[&str], case: &str) {
+        for arguments in [
+            &["settings"][..],
+            &[
+                "scan",
+                "--image",
+                "/no-image",
+                path_text(&self.nothing_to_scan),
+            ],
+        ] {
+            let output = self.run_as(user, arguments, file);
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.code(),
+                Some(4),
+                "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {output:?}"
+            );
+            assert!(
+                output.stdout.is_empty(),
+                "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {output:?}"
+            );
+            for named in named.iter().copied().chain([path_text(file)]) {
+                assert!(
+                    error.contains(named),
+                    "{ANOTHER_USERS_FILE_IS_REFUSED}: {case}: {error}"
+                );
+            }
+        }
+    }
+}
+
+fn owned_with(file: &Path, owner: u32, mode: u32) {
+    chown(file, Some(owner), Some(owner)).unwrap();
+    std::fs::set_permissions(file, Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_settings_file_another_user_could_change_is_refused() {
+    let debar = RunByAnyUser::new();
+    let file = debar.directory.join("settings.toml");
+    write_file(&file, SEVEN_OBJECTS).unwrap();
+
+    for (owner, mode, user, case) in [
+        (0, 0o644, 0, "the administrator's own"),
+        (
+            0,
+            0o644,
+            ANOTHER_USER,
+            "the administrator's, read by a user",
+        ),
+        (0, 0o444, ANOTHER_USER, "one no one may write"),
+        (ANOTHER_USER, 0o600, ANOTHER_USER, "the user's own"),
+    ] {
+        owned_with(&file, owner, mode);
+        debar.takes(user, &file, case);
+    }
+    for (owner, mode, user, case) in [
+        (
+            ANOTHER_USER,
+            0o644,
+            0,
+            "a user's, read by the administrator",
+        ),
+        (ANOTHER_USER, 0o444, 0, "a user's that no one may write"),
+        (ANOTHER_USER, 0o644, YET_ANOTHER_USER, "another user's"),
+    ] {
+        owned_with(&file, owner, mode);
+        debar.refuses(user, &file, &["owned by user 54321", "chown"], case);
+    }
+    for (owner, mode, user) in [
+        (0, 0o664, 0),
+        (0, 0o646, 0),
+        (0, 0o664, ANOTHER_USER),
+        (ANOTHER_USER, 0o664, ANOTHER_USER),
+        (ANOTHER_USER, 0o622, ANOTHER_USER),
+    ] {
+        owned_with(&file, owner, mode);
+        let permissions = format!("permissions {mode:o}");
+        debar.refuses(user, &file, &[&permissions, "chmod go-w"], &permissions);
+    }
+    what_a_link_reaches_is_judged_and_not_the_link_or_the_folder(&debar, &file);
+}
+
+fn what_a_link_reaches_is_judged_and_not_the_link_or_the_folder(debar: &RunByAnyUser, file: &Path) {
+    let link = debar.directory.join("link.toml");
+    symlink(file, &link).unwrap();
+    lchown(&link, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+    owned_with(file, 0, 0o644);
+    debar.takes(0, &link, "a user's link to the administrator's");
+    lchown(&link, Some(0), Some(0)).unwrap();
+    owned_with(file, ANOTHER_USER, 0o644);
+    let owner = &["owned by user 54321"];
+    debar.refuses(0, &link, owner, "the administrator's link to a user's");
+
+    let open_to_all = debar.directory.join("open-to-all");
+    std::fs::create_dir(&open_to_all).unwrap();
+    std::fs::set_permissions(&open_to_all, Permissions::from_mode(0o777)).unwrap();
+    let in_an_open_folder = open_to_all.join("settings.toml");
+    write_file(&in_an_open_folder, SEVEN_OBJECTS).unwrap();
+    owned_with(&in_an_open_folder, 0, 0o644);
+    debar.takes(0, &in_an_open_folder, "in a folder others may write");
+}
+
+#[test]
+fn a_settings_file_that_is_not_a_regular_file_is_refused_at_once() {
+    const REQUIREMENT: &str = "A Settings File That Is Not A Regular File Is Refused At Once";
+    let directory = scratch_directory("settings-not-regular").unwrap();
+    let pipe = directory.join("pipe");
+    run(Command::new("mkfifo").args(["-m", "600"]).arg(&pipe)).unwrap();
+    for not_regular in [pipe.as_path(), &directory, Path::new("/dev/null")] {
+        let output = Command::new("timeout")
+            .args(["60"])
+            .arg(&release_binaries().unwrap().debar)
+            .args(["settings", "--settings-file"])
+            .arg(not_regular)
+            .env_clear()
+            .output()
+            .unwrap();
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(4), "{REQUIREMENT}: {output:?}");
+        assert!(output.stdout.is_empty(), "{REQUIREMENT}: {output:?}");
+        assert!(
+            error.contains("is not a regular file") && error.contains(path_text(not_regular)),
+            "{REQUIREMENT}: {error}"
+        );
+    }
 }
 
 #[test]

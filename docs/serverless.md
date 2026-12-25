@@ -6,7 +6,7 @@ A function scans one object per invocation by running `debar scan` in a process 
 
 - The `debar` program.
 - The compiled image, built by your own pipeline with `debar update` and copied in at a read-only path such as `/var/task/debar.image`. Every cold start maps it; nothing loads or parses it.
-- A settings file, such as `/var/task/debar.toml`, holding the settings below.
+- A settings file, such as `/var/task/debar.toml`, holding the settings below. Only its owner may write it, and that is root or the user the function runs as; Debar refuses any other.
 
 Debar maps an image in place only from a filesystem no other party can change beneath it. On any other, it copies the image into `image.copy-directory` first, which costs a cold start the copy and the temporary space it takes. A container image whose root filesystem is overlay maps in place with `image.map-overlay-in-place = true`, on your word that nothing else writes the image's lower layers, which holds for a function's own image.
 

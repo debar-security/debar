@@ -23,26 +23,37 @@ pub struct ExcludedPaths {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExcludedPathsError {
-    pub reason: String,
+pub enum ExcludedPathsError {
+    NotARegularExpression { reason: String },
+    MatchesEveryPath,
 }
+
+const IN_EVERY_PATH_A_WALK_MEETS: &str = "/";
 
 impl fmt::Display for ExcludedPathsError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "it is not a regular expression: {}", self.reason)
+        match self {
+            Self::NotARegularExpression { reason } => {
+                write!(formatter, "it is not a regular expression: {reason}")
+            }
+            Self::MatchesEveryPath => write!(formatter, "it matches every path a walk meets"),
+        }
     }
 }
 
 impl ExcludedPaths {
     pub fn new(pattern: &str) -> Result<Self, ExcludedPathsError> {
-        Regex::new(pattern)
-            .map(|matcher| Self {
-                pattern: pattern.to_owned(),
-                matcher,
-            })
-            .map_err(|error| ExcludedPathsError {
+        let matcher =
+            Regex::new(pattern).map_err(|error| ExcludedPathsError::NotARegularExpression {
                 reason: error.to_string(),
-            })
+            })?;
+        if matcher.is_match(IN_EVERY_PATH_A_WALK_MEETS) {
+            return Err(ExcludedPathsError::MatchesEveryPath);
+        }
+        Ok(Self {
+            pattern: pattern.to_owned(),
+            matcher,
+        })
     }
 
     #[must_use]

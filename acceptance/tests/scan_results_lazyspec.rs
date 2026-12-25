@@ -1135,6 +1135,28 @@ fn walk_exclude_keeps_a_walk_out_of_the_paths_it_matches() -> Checked<()> {
             .arg(&tree),
     )?;
     assert_eq!(refused.status.code(), Some(4), "{REQUIREMENT}");
+
+    for every_path in ["", ".*", "x*", "^", "$", ".", "/", "^/", "^/proc/|"] {
+        for by_environment in [false, true] {
+            let mut command = debar_scan(&compiled.image)?;
+            if by_environment {
+                command.env("DEBAR_WALK__EXCLUDE", every_path);
+            } else {
+                command.arg(format!("--walk.exclude={every_path}"));
+            }
+            let refused = output_within(command.arg(&tree))?;
+            assert_eq!(
+                refused.status.code(),
+                Some(4),
+                "{REQUIREMENT}: {every_path:?}: {refused:?}"
+            );
+            assert!(refused.stdout.is_empty(), "{REQUIREMENT}: {refused:?}");
+            assert!(
+                String::from_utf8_lossy(&refused.stderr).contains("walk.exclude"),
+                "{REQUIREMENT}: {refused:?}"
+            );
+        }
+    }
     Ok(())
 }
 

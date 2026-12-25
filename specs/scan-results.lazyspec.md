@@ -128,6 +128,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - An entry inside a directory whose path the regular expression `walk.exclude` matches anywhere is neither opened nor entered, and gets a `skipped` record with the `reason` `excluded`.
 - A path named on the command line is walked whatever `walk.exclude` matches.
 - A `walk.exclude` that is not a regular expression is refused, and `debar scan` exits 4.
+- A `walk.exclude` that matches the text `/` alone, as an empty one, `.*` and `/` do, is refused, naming it, and `debar scan` exits 4: every path a walk meets inside a directory holds a `/`, so one that asks for no more would leave out every one. One that ties the `/` to an end, as `^/` does, is refused too.
 - `walk.exclude` is none by default, and excludes nothing.
 
 ## walk.entries Bounds How Many Entries A Walk Lists

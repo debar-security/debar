@@ -1232,7 +1232,7 @@ pub fn settings_table() -> [Setting; 85] {
             scope: Scope::Walk,
             setting: "exclude",
             kind: Kind::ExcludedPaths,
-            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. A path named on the command line is walked whatever it matches.",
+            does: "A regular expression, matched against each path as the walk writes it, starting from the path named: a relative path named gives relative paths, which a pattern anchored at `/`, such as `^/home`, never matches. A file or directory met inside a directory whose path it matches anywhere is neither opened nor entered, and gets a skipped record with the reason `excluded`. Join several with `|`. One that is empty, or matches `/` alone, would leave out every path met and is refused. A path named on the command line is walked whatever it matches.",
             bound: Bound::Ceiling {
                 bounds: "the paths a walk reaches",
                 sizing: "each entry's path is matched once, in time that grows with its length; a directory excluded spares the walk everything beneath it",

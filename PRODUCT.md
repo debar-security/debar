@@ -202,9 +202,9 @@ The settings file, the environment and the command line, and the settings a requ
 - **Bounded reading.** "A Settings File Larger Than 1 MiB Is Refused"; no settings file, environment or command line makes Debar panic while reading it (piece 9).
 - **Lifting a bound is the operator's.** A value such as `unbounded` or a scan work limit of 0 lifts a bound only because the operator set it (§20), and a request does so only for a setting marked per request.
 - **Refused, never guessed.** "An Unknown Setting Or A Value It Cannot Take Is Refused, Naming It"; "A Value Too Large For Its Setting Is Refused With The Largest It Takes".
-- **No silent off.** No default or edge value, such as 0 or `unbounded`, stops content being scanned other than as the scan's mode reports a limit; in compatibility mode that is the reference scanner's default, which reports nothing unless alerts are asked for (§20; "Limits reported as each mode reports them" above).
+- **No silent off.** No default or edge value, such as 0 or `unbounded`, stops content being scanned other than as the scan's mode reports a limit; in compatibility mode that is the reference scanner's default, which reports nothing unless alerts are asked for (§20; "Limits reported as each mode reports them" above); a `walk.exclude` that would leave out every path is refused ("walk.exclude Keeps A Walk Out Of The Paths It Matches").
 - **Per request only where marked.** Each setting says whether a request may set it ("Every Setting Has A Scoped Name, A Type, A Default, A Unit And A Description"); a request setting one that does not is refused (piece 9).
-- **The operator's own.** A settings file is read only if no other user may write it (piece 9).
+- **The operator's own.** A settings file is read only if no other user may write it, judged on the open file as an image is ("A Settings File Another User Could Change Is Refused"; "A Settings File That Is Not A Regular File Is Refused At Once").
 - **Secrets kept apart.** A secret, such as a proxy's password, is read only from a file of its own that no other user may read or write, and is never shown by `debar settings` or written to a log (piece 8).
 
 ### Results and logs
