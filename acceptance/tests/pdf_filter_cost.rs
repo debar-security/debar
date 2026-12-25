@@ -192,11 +192,11 @@ fn documents_costly_by_what_they_refer_to() -> Vec<(&'static str, Vec<u8>)> {
     const IMAGE: &str = "8 0 obj<</Subtype/Image/Length 1>>stream\na\nendstream endobj\n";
     let files =
         (9..30_000_usize).fold(String::new(), |files, file| files + &format!("{file} 0 R "));
-    let counts = "5 0 ".repeat(2_000);
+    let counts = "5 0 ".repeat(8_000);
     let counts_of_one_number = attached(
         1,
         &format!(
-            "/Type /ObjStm /N 2000 /First {} /Filter /FlateDecode",
+            "/Type /ObjStm /N 8000 /First {} /Filter /FlateDecode",
             counts.len()
         ),
         &zlib(&[counts.as_bytes(), b"7"].concat()),

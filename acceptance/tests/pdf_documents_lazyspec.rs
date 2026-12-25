@@ -957,6 +957,7 @@ fn a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean() {
     members_the_document_may_mean_are_read_or_named(REQUIREMENT);
     many_objects_beside_an_image_are_read_within_little_memory(REQUIREMENT);
     an_end_no_length_reaches_past_is_certain(REQUIREMENT);
+    shorter_data_of_a_stream_nothing_attaches_is_scanned(REQUIREMENT);
     an_end_a_length_may_reach_past_is_named(REQUIREMENT);
     a_compressed_stream_is_read_to_a_certain_end(REQUIREMENT);
     a_reading_that_is_not_certain_is_named(REQUIREMENT);
@@ -1827,6 +1828,15 @@ fn unfiltered(keys: &str, data: &[u8], after: &str) -> Vec<u8> {
     .concat()
 }
 
+fn attaching_nothing(document: &[u8]) -> Vec<u8> {
+    let key = b"/EF";
+    let at = document
+        .windows(key.len())
+        .position(|window| window == key)
+        .unwrap();
+    [&document[..at], b"/XX", &document[at + key.len()..]].concat()
+}
+
 fn finds_and_names(image: &Path, input: &Path, found: &[&str], is_named: bool, case: &str) {
     let scanned = native_scan(image, &[EVERY_MATCH], input).unwrap();
     let mut names: Vec<&str> = scanned["detections"]
@@ -1937,6 +1947,38 @@ fn an_end_no_length_reaches_past_is_certain(requirement: &str) {
     }
 }
 
+fn shorter_data_of_a_stream_nothing_attaches_is_scanned(requirement: &str) {
+    let file = b"bytes of a stream, some".repeat(9);
+    let (directory, compiled) = databases_of_hashes(&[
+        (&file, "Test.Whole"),
+        (&file[..20], "Test.Piece"),
+        (&file[..206], "Test.Cut"),
+    ]);
+    let input = directory.join("ends.pdf");
+    let piece = &["Test.Piece.UNOFFICIAL"][..];
+    let cut = &["Test.Cut.UNOFFICIAL"][..];
+    let cut_and_whole = &["Test.Cut.UNOFFICIAL", "Test.Whole.UNOFFICIAL"][..];
+    for (keys, found) in [
+        ("<< /Length 20 >>", piece),
+        ("<< /Length 20 /Type /Other >>", piece),
+        ("<< /Length 206 >>", cut),
+        ("<< /Length 206 /Type /Other >>", cut),
+        ("<< /Length 206>>", cut_and_whole),
+        ("<< /Type /Other /Length 206>>", cut_and_whole),
+    ] {
+        let stream = [
+            format!("@5 0 obj\n{keys}stream\n").as_bytes(),
+            &file,
+            b"\nendstream\nendobj\n",
+        ]
+        .concat();
+        let document = attaching_nothing(&attached_and_beside(&stream, &[]));
+        write_file(&input, &document).unwrap();
+        let case = format!("{requirement}: {keys}");
+        finds_and_names(&compiled.image, &input, found, false, &case);
+    }
+}
+
 fn an_end_a_length_may_reach_past_is_named(requirement: &str) {
     const CLOSED: &str = "\nendstream\nendobj\n";
     let file = text_holding(b"nothing", &"a file attached to a document, ".repeat(9));
@@ -2031,6 +2073,9 @@ fn a_compressed_stream_is_read_to_a_certain_end(requirement: &str) {
         .write_all(&text_holding(b"nothing", &"a quiet file, ".repeat(9)))
         .unwrap();
     without_a_last_block.flush().unwrap();
+    let runs = run_length(&flated);
+    let runs_without_a_mark = runs.strip_suffix(&[128]).unwrap_or(&runs);
+    let keys_of_the_runs = format!("/Filter [/RL /Fl] /Length {}", runs_without_a_mark.len());
     let more_after_an_end = [&flated[..], b"\nendstream more \n", &quiet].concat();
     let length_of_all = format!("/Filter /Fl /Length {}", more_after_an_end.len());
     let filter = numbered(6, b"/FlateDecode");
@@ -2051,6 +2096,18 @@ fn a_compressed_stream_is_read_to_a_certain_end(requirement: &str) {
                 attached_and_beside(&unfiltered(&length_of_all, &more_after_an_end, closed), &[]),
                 Expected::Found,
                 "a length past the mark at which the compressed data ends",
+            ),
+            (
+                attached_and_beside(
+                    &unfiltered(
+                        &keys_of_the_runs,
+                        runs_without_a_mark,
+                        "\nendstreamendobj\n",
+                    ),
+                    &[],
+                ),
+                Expected::Found,
+                "runs without a mark before the two words that end it without a space",
             ),
             (
                 attached_and_beside(
@@ -2153,6 +2210,9 @@ fn data_holding_the_words_that_end_it_is_named(requirement: &str) {
     let holding_the_end_of_an_object = [&b"quiet endobj "[..], &file[..]].concat();
     let holding_an_end = [b"quiet\nendstream\n", &file[..]].concat();
     let length_of_both = format!("/Length {}", holding_an_end.len());
+    let quiet = text_holding(b"nothing", &"a quiet file, ".repeat(9));
+    let after_white_space = [b"  ", &quiet[..]].concat();
+    let length_without_white_space = format!("/Length {}", quiet.len());
     each_is_as_expected(
         requirement,
         vec![
@@ -2179,6 +2239,18 @@ fn data_holding_the_words_that_end_it_is_named(requirement: &str) {
                 ),
                 Expected::Named,
                 "data that holds the end of an object before its own end",
+            ),
+            (
+                attached_and_beside(
+                    &unfiltered(
+                        &length_without_white_space,
+                        &after_white_space,
+                        "\nendstream\nendobj\n",
+                    ),
+                    &[],
+                ),
+                Expected::Named,
+                "a length that fits only after white space is passed over",
             ),
             (
                 attached_and_beside(
