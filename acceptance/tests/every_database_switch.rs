@@ -68,10 +68,11 @@ use acceptance::{
 };
 
 const PLACE: &str = "database_switches_lazyspec.rs";
-const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 36] = [
+const SWITCHES_TESTED_WITH_THEIR_REQUIREMENTS: [&str; 37] = [
     "archive-alz",
     "archive-arj",
     "archive-autoit",
+    "archive-binhex",
     "archive-bzip2",
     "archive-cab",
     "archive-cpio",

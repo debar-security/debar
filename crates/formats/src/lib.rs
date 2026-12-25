@@ -206,6 +206,7 @@ pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use arj::{ARJ_ARCHIVES, ArjArchives};
 pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
+pub use binhex::{BINHEX_FILES, BinHexFiles};
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};

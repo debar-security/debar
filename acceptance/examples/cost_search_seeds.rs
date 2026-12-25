@@ -84,6 +84,7 @@ fn out(format: &str, name: &str, bytes: &[u8]) {
 use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
 };
+use acceptance::binhex::{BinHexFile, LineEnd};
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
@@ -1002,7 +1003,23 @@ fn mail_attachments() {
     );
 }
 
+fn binhex() {
+    let file = BinHexFile::holding(TEXT, CSV);
+    out("binhex", "two_forks.hqx", &file.bytes());
+    let mut carriage_returns = BinHexFile::holding(C_SOURCE, b"");
+    carriage_returns.line_end = LineEnd::CarriageReturn;
+    out("binhex", "data_fork_alone.hqx", &carriage_returns.bytes());
+    let two_streams = [
+        file.bytes(),
+        BinHexFile::holding(CSV, TEXT).stream(),
+        b"\n".to_vec(),
+    ]
+    .concat();
+    out("binhex", "two_streams.hqx", &two_streams);
+}
+
 fn main() {
+    binhex();
     mail_attachments();
     archives();
     help_files();

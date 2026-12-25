@@ -2,6 +2,7 @@ pub mod alz;
 pub mod apple_disk_image;
 pub mod arj;
 pub mod autoit;
+pub mod binhex;
 pub mod cabinet;
 pub mod cpio;
 pub mod egg;
@@ -34,6 +35,7 @@ pub const FORMATS: &[&Format] = &[
     &apple_disk_image::FORMAT,
     &arj::FORMAT,
     &autoit::FORMAT,
+    &binhex::FORMAT,
     &cabinet::FORMAT,
     &cpio::FORMAT,
     &egg::FORMAT,

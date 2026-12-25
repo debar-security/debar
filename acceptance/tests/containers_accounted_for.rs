@@ -26,6 +26,7 @@ use samples::alz::{an_alz_of, planted_alz_archive, small_alz_archive};
 use samples::apple_disk_image::planted_disk_image;
 use samples::arj::planted_arj_archive;
 use samples::autoit::{Version, planted_autoit_script};
+use samples::binhex::planted_binhex_file;
 use samples::cabinet::planted_cabinets;
 use samples::cpio::{Variant, planted_cpio_archive};
 use samples::egg::{
@@ -69,6 +70,7 @@ const FILE_TYPES: &str = "\
 0:0:425a68:BZip2:CL_TYPE_ANY:CL_TYPE_BZ
 0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
+0:0:28546869732066696c65206d75737420626520636f6e76657274656420776974682042696e48657820342e3029:BinHex:CL_TYPE_ANY:CL_TYPE_BINHEX
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
@@ -349,6 +351,11 @@ fn sample_damaged_in(name: &str, file: Vec<u8>, structure: Vec<std::ops::Range<u
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
     }
+}
+
+#[test]
+fn a_binhex_file_damaged_in_one_byte_never_loses_a_fork_silently() {
+    never_lose_a_part_silently("binhex", &[planted_binhex_file(&MARKERS)]);
 }
 
 #[test]
