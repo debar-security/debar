@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T07:55:34Z",
+ "generatedAt": "2026-12-25T07:57:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -225,7 +225,7 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -246,7 +246,7 @@
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pass",
@@ -532,7 +532,7 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "stale",
@@ -553,7 +553,7 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "stale",
@@ -574,7 +574,7 @@
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pass-merges",
@@ -646,7 +646,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -667,7 +667,7 @@
       "title": "Scan the forks a BinHex file carries",
       "url": "https://github.com/debar-security/debar/pull/964",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -688,7 +688,7 @@
       "title": "Scan the files a Symbian installation package holds",
       "url": "https://github.com/debar-security/debar/pull/965",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -729,7 +729,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "none",
@@ -1067,7 +1067,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1329,7 +1329,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1567,7 +1567,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -1588,7 +1588,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1639,7 +1639,7 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "stale",
@@ -1680,7 +1680,7 @@
       "title": "Account for all a tar or CPIO archive holds",
       "url": "https://github.com/debar-security/debar/pull/921",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1711,7 +1711,7 @@
       "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
       "url": "https://github.com/debar-security/debar/pull/995",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1843,7 +1843,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "none",
@@ -1864,7 +1864,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "none",
@@ -2249,10 +2249,10 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 42,
-    "closed14d": 17,
+    "open": 41,
+    "closed14d": 18,
     "active": 7,
-    "waiting": 1
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -2518,7 +2518,7 @@
       "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
       "url": "https://github.com/debar-security/debar/pull/999",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -2535,27 +2535,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 836,
-     "title": "Signatures with regular expressions are charged far less than they cost when many of an operator's own match the same content",
-     "url": "https://github.com/debar-security/debar/issues/836",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 860,
-      "title": "Rule signatures' regular expressions out together, and charge their search for what it costs",
-      "url": "https://github.com/debar-security/debar/pull/860",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 838,
@@ -2793,6 +2772,16 @@
      "url": "https://github.com/debar-security/debar/issues/835",
      "state": "closed",
      "closedAt": "2026-12-23T14:35:37Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 836,
+     "title": "Signatures with regular expressions are charged far less than they cost when many of an operator's own match the same content",
+     "url": "https://github.com/debar-security/debar/issues/836",
+     "state": "closed",
+     "closedAt": "2026-12-25T07:57:23Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -3141,7 +3130,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -3333,10 +3322,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "b670d634a32b9c68c4a6b186ad8c1b0983afef3c",
-     "committedAt": "2026-12-25T06:16:42Z",
-     "commitsBehindMain": 2,
-     "mainHead": "d06345702d4142acf6f7814c6c69a0513c9020c2"
+     "sha": "df31edcabf966ebec5ac0ebf2d44155d827e6d72",
+     "committedAt": "2026-12-25T06:33:09Z",
+     "commitsBehindMain": 3,
+     "mainHead": "cff2a96f2dfc49139e9afdba58ac2608cb5f1502"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3421,7 +3410,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
