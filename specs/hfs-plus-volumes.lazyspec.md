@@ -44,5 +44,5 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 - `not-built` is named for a volume whose journal holds changes not yet made to it.
 - `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.
 - The HFS volume around a wrapped HFS+ one is not opened itself, and is named `hfs-volume`.
-- Every HFS+ volume is named `hfs-plus-partition`, with the cause `not-built`, also one that is whole and whose files were all scanned. So a disk image that holds one is never `clean`.
+- Every HFS+ volume Debar recognises is named `hfs-plus-partition`, with the cause `not-built`, also one that is whole and whose files were all scanned. So a disk image in which Debar recognises one is never `clean`.
 - A volume other readers read in another way than Debar is `incomplete` too: one with an empty piece in the middle of a fork, further pieces that overlap, keys of another length than the format gives them, or every number written the other way round.
