@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T04:17:04Z",
+ "generatedAt": "2026-12-25T04:28:11Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -144,8 +144,8 @@
    "counts": {
     "open": 8,
     "closed14d": 3,
-    "active": 2,
-    "waiting": 1
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -239,17 +239,17 @@
      "url": "https://github.com/debar-security/debar/issues/939",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 945,
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "pass",
-       "review": "pass",
+       "review": "none",
        "harness": "pending"
       }
      }
@@ -1412,9 +1412,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 38,
+    "open": 39,
     "closed14d": 22,
-    "active": 8,
+    "active": 9,
     "waiting": 4
    },
    "measurement": null,
@@ -1605,10 +1605,10 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pass",
+       "ci": "pending",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -1688,9 +1688,9 @@
       "title": "Account for all a tar or CPIO archive holds",
       "url": "https://github.com/debar-security/debar/pull/921",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -2109,6 +2109,18 @@
       "review": "pending",
       "harness": "pending"
      }
+    },
+    {
+     "number": 985,
+     "title": "Name a ZIP archive that any program reads a member from that was not scanned",
+     "url": "https://github.com/debar-security/debar/pull/985",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -2128,8 +2140,8 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 47,
-    "closed14d": 13,
+    "open": 46,
+    "closed14d": 14,
     "active": 8,
     "waiting": 4
    },
@@ -2612,16 +2624,6 @@
      "pr": null
     },
     {
-     "number": 974,
-     "title": "Decoding a cabinet's MSZIP folders costs more work than it is charged",
-     "url": "https://github.com/debar-security/debar/issues/974",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 672,
      "title": "Keep MEW, PESpin and past-the-file reads within the largest single charge",
      "url": "https://github.com/debar-security/debar/issues/672",
@@ -2747,6 +2749,16 @@
      "url": "https://github.com/debar-security/debar/issues/916",
      "state": "closed",
      "closedAt": "2026-12-25T04:13:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 974,
+     "title": "Decoding a cabinet's MSZIP folders costs more work than it is charged",
+     "url": "https://github.com/debar-security/debar/issues/974",
+     "state": "closed",
+     "closedAt": "2026-12-25T04:27:50Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -3816,7 +3828,7 @@
     "open": 14,
     "closed14d": 6,
     "active": 0,
-    "waiting": 1
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -3946,12 +3958,20 @@
      "url": "https://github.com/debar-security/debar/issues/983",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 984,
+      "title": "Let branches that open different formats describe them without conflicting",
+      "url": "https://github.com/debar-security/debar/pull/984",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 535,
@@ -4088,7 +4108,5 @@
    }
   }
  ],
- "problems": [
-  "#983 is labelled claimed but no comment names its branch, so it reads as unclaimed"
- ]
+ "problems": []
 }
