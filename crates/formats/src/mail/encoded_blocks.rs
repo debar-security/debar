@@ -519,10 +519,10 @@ mod tests {
         }
     }
 
-    fn block(from: u64, to: u64, decoded: Decoded, damaged: bool) -> BlockEnded {
+    fn block(announced_at: u64, from: u64, to: u64, decoded: Decoded, damaged: bool) -> BlockEnded {
         BlockEnded::Block {
             block: EncodedBlock {
-                announced_at: block.announced_at,
+                announced_at,
                 from,
                 to,
                 decoded,
@@ -539,7 +539,7 @@ mod tests {
             TEXT,
             &["=ybegin a", "=ypart begin=1", "kk", "k", "=yend size=3"],
         );
-        assert_eq!(search.ended(), [block(25, 30, Decoded::YEnc, false)]);
+        assert_eq!(search.ended(), [block(0, 25, 30, Decoded::YEnc, false)]);
     }
 
     #[test]
@@ -570,7 +570,7 @@ mod tests {
     #[test]
     fn uuencoded_data_cut_short_by_other_text_is_damaged() {
         let mut search = Search::through(TEXT, &["begin 644 a", "#86)C", "words, words"]);
-        assert_eq!(search.ended(), [block(12, 18, Decoded::Uuencoded, true)]);
+        assert_eq!(search.ended(), [block(0, 12, 18, Decoded::Uuencoded, true)]);
     }
 
     #[test]
@@ -586,7 +586,10 @@ mod tests {
                 "#86)C",
             ],
         );
-        assert_eq!(search.ended(), [block(26, 32, Decoded::Uuencoded, true)]);
+        assert_eq!(
+            search.ended(),
+            [block(14, 26, 32, Decoded::Uuencoded, true)]
+        );
     }
 
     #[test]
@@ -604,7 +607,7 @@ mod tests {
         );
         assert_eq!(search.ended(), []);
         let mut search = Search::through(QUOTED_PRINTABLE, &["=ybegin a", "kk", "=yend size=2"]);
-        assert_eq!(search.ended(), [block(10, 13, Decoded::YEnc, false)]);
+        assert_eq!(search.ended(), [block(0, 10, 13, Decoded::YEnc, false)]);
     }
 
     #[test]

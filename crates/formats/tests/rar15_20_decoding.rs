@@ -182,6 +182,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .map(|reached| match reached {
             Reached::Alerting(limit)
             | Reached::Silently(limit)
+            | Reached::InTheLinesAt { limit, .. }
             | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)
             | Reached::DecliningTrust(limit) => limit,

@@ -559,6 +559,28 @@ mod tests {
     const BINHEX: &[u8] = b"(This file must be converted with BinHex 4.0)\r\r:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\r";
     const SCRIPT: &[u8] = b"'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@";
 
+    fn encoded_part_in(text: &[u8]) -> Option<EncodedText> {
+        let object = Object::held(text.to_vec(), WorkMeter::unlimited());
+        let mut data = EncodedDataInAText::new(object);
+        [
+            (EncodedText::BinHex, BINHEX_NOTICE),
+            (EncodedText::Script, SCRIPT_START),
+            (EncodedText::Uuencoded, UUENCODED_LINE_START),
+        ]
+        .into_iter()
+        .find(|(encoded, mark)| {
+            memmem::find_iter(text, mark).any(|at| {
+                data.starts_at(*encoded, u64::try_from(at).unwrap())
+                    .unwrap()
+            })
+        })
+        .map(|(encoded, _)| encoded)
+    }
+
+    fn after(lead: &[u8], part: &[u8]) -> Vec<u8> {
+        [lead, part].concat()
+    }
+
     #[test]
     fn an_encoded_part_is_found_at_the_start_of_a_text_and_after_other_lines() {
         for (part, encoded) in [
