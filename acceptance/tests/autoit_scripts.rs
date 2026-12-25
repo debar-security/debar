@@ -536,12 +536,12 @@ fn every_archive_a_file_holds_is_opened_once() {
             }
         }
 
-        let one_more_at_most = ["--limits.extra-files=1"];
+        let one_more_at_most = ["--limits.extra-content-objects=1"];
         let several = [small(b"one file"), small(b"another file")].concat();
         bench.assert_named(
             &several,
             &one_more_at_most,
-            "extra-files",
+            "extra-content-objects",
             &format!("{version:?}"),
         );
 

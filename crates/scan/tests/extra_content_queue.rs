@@ -42,7 +42,7 @@ impl ObjectObserver for MostWaiting {
 }
 
 #[test]
-fn no_more_objects_wait_as_extra_content_than_limits_extra_files_allows() {
+fn no_more_objects_wait_as_extra_content_than_limits_extra_content_objects_allows() {
     let image = test_container_image_builder().unwrap().finish().unwrap();
     let image = Image::open(&image).unwrap();
     let container = (0..OBJECTS_FOUND_BEYOND_THE_REFERENCE)

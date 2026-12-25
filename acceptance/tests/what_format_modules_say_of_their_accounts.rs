@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 10] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 11] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -35,9 +35,27 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 10] = [
     ),
     ("rar/entries.rs", "a directory or a link"),
     ("rar/entries.rs", "a file of no bytes"),
+    ("zip/members.rs", "a ZIP entry said to hold no data"),
+];
+const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
+    (
+        "arj.rs",
+        "an ARJ mark with no main header after it that holds",
+    ),
+    (
+        "cabinet.rs",
+        "four letters with no cabinet header after them",
+    ),
+    (
+        "windows_executable_sections.rs",
+        "two letters with no Windows program header where they point",
+    ),
+    ("zip.rs", "a header whose entry ended the scan"),
+    ("zip.rs", "a ZIP entry that holds nothing"),
+    ("zip.rs", "a ZIP mark with no local header after it"),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 16] = [
+const NOT_YET_ON_THE_AC15S: [(&str, &str); 15] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
     ("flash.rs", "Flash"),
@@ -59,10 +77,10 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 16] = [
         "Windows executable signatures",
     ),
     ("xz.rs", "xz"),
-    ("zip.rs", "ZIP"),
 ];
-const WHERE_THE_ACCOUNTS_ARE_KEPT: &str = "accounts.rs";
+const WHERE_THE_AC15S_ARE_KEPT: &str = "accounts.rs";
 const NEVER_OF_THIS_FORMAT: &str = ".was_never_of_this_format(";
+const HOLDS_NOTHING_OF_ITS_FORMAT: &str = "HeaderCheck::HoldsNothingOfItsFormat {";
 const FREE_IN_A_RUN: &str = ".is_free(";
 const NOT_YET: &str = "AccountsForItself::NotYet {";
 const SETTLED_BY_THE_SCAN: &str = ".settled_by_the_scan(";
@@ -90,7 +108,7 @@ fn sources_of_the_format_modules() -> Vec<(String, String)> {
             let name = path.strip_prefix(&modules).unwrap().to_str().unwrap();
             (name.to_owned(), fs::read_to_string(path).unwrap())
         })
-        .filter(|(name, _)| name != WHERE_THE_ACCOUNTS_ARE_KEPT)
+        .filter(|(name, _)| name != WHERE_THE_AC15S_ARE_KEPT)
         .collect();
     sources.sort_unstable();
     sources
@@ -121,6 +139,15 @@ fn each_place_that_says_content_was_never_of_its_format_is_listed_with_its_reaso
 }
 
 #[test]
+fn each_reason_to_say_nothing_of_a_find_refused_is_listed() {
+    let sources = sources_of_the_format_modules();
+    assert_eq!(
+        reasons_given_after(&sources, HOLDS_NOTHING_OF_ITS_FORMAT),
+        FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING
+    );
+}
+
+#[test]
 fn each_place_that_frees_part_of_a_decoded_run_is_listed_with_its_reason() {
     let sources = sources_of_the_format_modules();
     assert_eq!(
@@ -132,10 +159,7 @@ fn each_place_that_frees_part_of_a_decoded_run_is_listed_with_its_reason() {
 #[test]
 fn each_module_not_yet_on_the_accounts_is_listed_by_name() {
     let sources = sources_of_the_format_modules();
-    assert_eq!(
-        reasons_given_after(&sources, NOT_YET),
-        NOT_YET_ON_THE_ACCOUNTS
-    );
+    assert_eq!(reasons_given_after(&sources, NOT_YET), NOT_YET_ON_THE_AC15S);
 }
 
 #[test]

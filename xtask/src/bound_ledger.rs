@@ -607,13 +607,6 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/html/script_tokeniser.rs",
-        name: "LONGEST_OPERATOR",
-        basis: Basis::Observed {
-            note: "knowledge/normaliser-html.md",
-        },
-    },
-    RecordedBound {
         path: "crates/formats/src/seven_zip/coder_bytes.rs",
         name: "MOST_END_MARKER_BYTES",
         basis: Basis::Format {
@@ -702,6 +695,13 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "MOST_SECTIONS",
         basis: Basis::Observed {
             note: "knowledge/format-modules-executables.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/zip64_records.rs",
+        name: "LOCATORS_ARE_LOOKED_FOR_WITHIN",
+        basis: Basis::Security {
+            risk: "programs find a ZIP64 locator up to 28 bytes ahead of its place, so a setting below that would let an archive they read differently be reported clean",
         },
     },
     RecordedBound {
@@ -918,7 +918,7 @@ pub const LEDGER: &[RecordedBound] = &[
         path: "crates/formats/src/deflate_decoder.rs",
         name: "MOST_SYMBOLS_DECODED_BETWEEN_CHARGES",
         basis: Basis::Security {
-            risk: "the decoder charges the scan time limit for its symbols in batches of this many, so a setting past it would let decoding run that much further before the limit sees its work, and one batch's charge pass the most the work meter takes in a single charge",
+            risk: "the decoder charges the scan work limit for its symbols in batches of this many, so a setting past it would let decoding run that much further before the limit sees its work, and one batch's charge pass the most the work meter takes in a single charge",
         },
     },
     RecordedBound {
@@ -1202,6 +1202,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/zip/bytes_in_use.rs",
+        name: "LONGEST_DESCRIPTOR",
+        basis: Basis::Format {
+            fact: "a ZIP data descriptor is at most its four-byte mark, a four-byte checksum and two eight-byte sizes, 24 bytes",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/rar/comment_text.rs",
         name: "LONGEST_COMMENT_TEXT",
         basis: Basis::Observed {
@@ -1420,9 +1427,16 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/scan/src/settings.rs",
+        name: "LARGEST_VBA_MODULE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/scan/src/settings.rs",
         name: "MOST_EXTRA_BYTES_HELD_TAKEN",
         basis: Basis::Security {
-            risk: "extra content is held in memory and never spilled, so a `limits.extra-size` past this would let a setting make one scan hold memory without bound",
+            risk: "extra content is held in memory and never spilled, so a `memory.extra-content` past this would let a setting make one scan hold memory without bound",
         },
     },
     RecordedBound {

@@ -257,10 +257,7 @@ impl<'a> PreparedMirrors<'a> {
         current: &[DatabaseRecord],
     ) -> Result<MirrorEnd, UpdateError> {
         let mut answered = false;
-        let mut budget = DownloadBudget::new(
-            update.download_size.min(update.disk_space),
-            update.download_time,
-        );
+        let mut budget = DownloadBudget::new(update.download_size, update.download_time);
         for database in mirrored_databases() {
             let file = whole_database_file(database);
             let address = match file_on(mirror, &file) {

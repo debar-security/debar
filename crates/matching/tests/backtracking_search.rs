@@ -540,7 +540,7 @@ fn repeats_in_a_row_match_what_the_linear_engine_matches_over_runs_longer_than_a
 }
 
 #[test]
-fn lengths_a_repeat_passes_over_count_towards_both_bounds_of_a_start() {
+fn lengths_a_repeat_passes_over_count_towards_the_steps_of_a_start() {
     const RUN: usize = 100;
     let tree = alternation(vec![
         concat(vec![repeat(set(b"a"), 0, None, Greed::Greedy), bytes(b"x")]),
@@ -549,25 +549,17 @@ fn lengths_a_repeat_passes_over_count_towards_both_bounds_of_a_start() {
     let program = compile_backtracking(&tree).unwrap();
     let program = BacktrackingProgram::read(&program).unwrap();
     let subject = vec![b'a'; RUN];
-    let searched = |steps: usize, instructions_per_step: Option<u64>| {
+    let searched = |steps: usize| {
         let bounds = BacktrackingBounds {
             steps_per_start: Some(steps as u64),
-            instructions_per_step,
             ..BacktrackingBounds::default()
         };
         backtracking_search(&program, &subject, 0, true, bounds).unwrap()
     };
 
-    assert_eq!(searched(3 * RUN, None), BacktrackingSearch::NotFound);
+    assert_eq!(searched(3 * RUN), BacktrackingSearch::NotFound);
     assert_eq!(
-        searched(RUN + RUN / 2, None),
+        searched(RUN + RUN / 2),
         BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
-    );
-    let steps_needed = (RUN..3 * RUN)
-        .find(|steps| searched(*steps, None) == BacktrackingSearch::NotFound)
-        .unwrap();
-    assert_eq!(
-        searched(steps_needed, Some(1)),
-        BacktrackingSearch::GaveUp(BacktrackingBound::InstructionsPerStep)
     );
 }

@@ -398,8 +398,8 @@ fn the_links_of_a_messages_text_are_checked_in_each_part_the_signature_format_ch
 }
 
 #[test]
-fn checking_the_links_of_a_message_counts_against_the_scan_time_limit() {
-    const REQUIREMENT: &str = "Checking The Links Of A Message Counts Against The Scan Time Limit";
+fn checking_the_links_of_a_message_counts_against_the_scan_work_limit() {
+    const REQUIREMENT: &str = "Checking The Links Of A Message Counts Against The Scan Work Limit";
     let many = link(ELSEWHERE, "www.unlisted.com").repeat(1_500);
     let part = format!("--B\r\nContent-Type: text/html\r\n\r\n<p>{many}\r\n");
     let message = mail(

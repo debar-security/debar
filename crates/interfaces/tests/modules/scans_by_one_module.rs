@@ -8,7 +8,7 @@ use debar_scan::{
     ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 17] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 18] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"7z\xbc\xaf\x27\x1c", ObjectKind::SevenZip),
     (0, b"Rar!", ObjectKind::Rar),
@@ -34,6 +34,7 @@ const MAGICS: [(u32, &[u8], ObjectKind); 17] = [
         ObjectKind::Hangul3,
     ),
     (0, b"\x60\xea", ObjectKind::Arj),
+    (0, b"PK\x03\x04", ObjectKind::Zip),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -66,6 +67,7 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::Lha,
         ObjectKind::Tnef,
         ObjectKind::Arj,
+        ObjectKind::Zip,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,

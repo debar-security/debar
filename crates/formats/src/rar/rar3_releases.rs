@@ -77,6 +77,12 @@ impl Releases {
         self.due_within(window, position, RELEASED_WITHIN)
     }
 
+    pub fn bytes_before_due(&self, window: &RarWindow, position: u64) -> u64 {
+        let ahead = self.released.wrapping_sub(position) & window.mask();
+        let ahead = if ahead == 0 { window.size() } else { ahead };
+        ahead.saturating_sub(RELEASED_WITHIN).max(1)
+    }
+
     pub const fn due_within(&self, window: &RarWindow, position: u64, within: u64) -> bool {
         let ahead = self.released.wrapping_sub(position) & window.mask();
         1 <= ahead && ahead <= within

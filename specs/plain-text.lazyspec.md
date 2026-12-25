@@ -23,9 +23,14 @@ What signatures for text, and signatures for any kind of file, see of a text fil
 
 - The run of whitespace in progress ends after every 131,072 bytes of text, plus the length of the longest part of any signature for text, so a run across that point is written as two spaces.
 
-## Text Larger Than limits.normalised-text-size, 20 MiB By Default, Is Not Normalised
+## Text Of Any Size limits.file-size Admits Is Matched Through Its Normalised Text
 
-- With the default settings, a text file of more than 20 MiB is matched only through its own bytes.
+- `debar scan` at its default settings detects what only the normalised text shows in a text file as large as `limits.file-size`, and such a file with nothing to detect is `clean`.
+- Raising `limits.file-size` alone does the same for the larger files it admits.
+
+## The Comparison Report Does Not Normalise Text Larger Than 20 MiB
+
+- In `debar comparison-report`, a text file of more than 20 MiB is matched only through its own bytes, and `normalised-text-size` is named among its limits; one of exactly 20 MiB is also matched through its normalised text.
 
 ## Text Found To Be A Web Page Is Not Matched Through Normalised Text
 

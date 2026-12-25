@@ -5,7 +5,7 @@ use crate::object::Object;
 use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
 use crate::rar::rar3_filter_records::{FilterPrograms, RecordRead};
-use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld};
+use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld, RunEnd};
 use crate::rar::rar3_releases::EntryOutput;
 use crate::rar::rar3_tables::{ALL_LENGTHS, TableHeader, Tables, table_header};
 use crate::rar::rar4_stream::Rar4Stream;
@@ -45,6 +45,7 @@ const FILTER_LENGTH_IN_A_BYTE: u32 = 7;
 const FILTER_LENGTH_IN_TWO_BYTES: u32 = 8;
 const BYTE_BITS: u32 = 8;
 const UNFILTERED_RELEASED_WITHIN: u64 = 269;
+const PPMD_BYTES_DECODED_TOGETHER: usize = 256;
 const PPMD_BACK_TO_LZ: u8 = 0;
 const PPMD_END_OF_FILE: u8 = 2;
 const PPMD_FILTER: u8 = 3;
@@ -361,12 +362,24 @@ impl Rar3Decoder {
         packed: &Object<'_>,
         ppmd: &mut Ppmd<'_>,
     ) -> Result<Step, ModuleError> {
-        let Some(symbol) = ppmd.model.symbol(&mut self.coder, bits, packed)? else {
-            return self.ppmd_failed(packed, ppmd);
-        };
-        if symbol != self.escape {
-            self.lz.put(symbol, bits);
-            return Ok(Step::Going);
+        let before_due = self
+            .lz
+            .releases
+            .bytes_before_due(&self.lz.window, self.lz.position);
+        let mut run = [0u8; PPMD_BYTES_DECODED_TOGETHER];
+        let room = usize::try_from(before_due)
+            .unwrap_or(PPMD_BYTES_DECODED_TOGETHER)
+            .min(PPMD_BYTES_DECODED_TOGETHER);
+        let into = run.get_mut(..room).unwrap_or_default();
+        let decoded = ppmd
+            .model
+            .run(&mut self.coder, bits, packed, Some(self.escape), into)?;
+        self.lz
+            .written(into.get(..decoded.decoded).unwrap_or_default(), bits);
+        match decoded.end {
+            RunEnd::Paused => return Ok(Step::Going),
+            RunEnd::Failed => return self.ppmd_failed(packed, ppmd),
+            RunEnd::Escaped => {}
         }
         let Some(code) = ppmd.model.symbol(&mut self.coder, bits, packed)? else {
             return self.ppmd_failed(packed, ppmd);
