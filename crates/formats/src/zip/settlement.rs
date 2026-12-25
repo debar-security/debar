@@ -33,7 +33,11 @@ const CONTINUED_IN_EACH_SPREADSHEET_RECORD: u64 = 8208;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HowRead {
     AsItsLocalHeaderTells,
-    As { sizes: DeclaredSizes, method: u16 },
+    As {
+        sizes: DeclaredSizes,
+        method: u16,
+        flags: u16,
+    },
     NamedAsLeftOut,
 }
 
@@ -378,9 +382,10 @@ impl Settling<'_, '_> {
 
     fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, data_at: u64, length: u64) {
         if let Some(sizes) = record.sizes {
-            let method = Fields::of(&record.fixed).u16_at(10);
+            let fields = Fields::of(&record.fixed);
+            let method = fields.u16_at(10);
             let packed = starts_at.saturating_add(length).saturating_sub(data_at);
-            self.made.note(data_at, method, packed);
+            self.made.note(data_at, method, packed, fields.u16_at(8));
             (self.not_read)(ListedMember {
                 starts_at,
                 length,
@@ -655,7 +660,7 @@ fn headers_agree(local: &Fields<'_>, record: &CentralRecord) -> bool {
 fn read_as_listed(read: HowRead, local: &Fields<'_>, record: &CentralRecord) -> bool {
     match read {
         HowRead::NamedAsLeftOut => true,
-        HowRead::As { sizes, method } => {
+        HowRead::As { sizes, method, .. } => {
             Some(sizes) == record.sizes && method == Fields::of(&record.fixed).u16_at(10)
         }
         HowRead::AsItsLocalHeaderTells => {

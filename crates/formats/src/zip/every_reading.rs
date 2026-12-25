@@ -13,13 +13,20 @@ use crate::zip::directories::{
     ZIP64_END_RECORD_LENGTH, ZIP64_END_RECORD_MAGIC, central_record_length, charge_a_structure,
     charge_searched, last_end_record,
 };
-use crate::zip::listed_sizes::{each_way_a_zip64_field_tells, sizes_told_by_a_local_header};
+use crate::zip::headers::ENCRYPTED;
+use crate::zip::listed_sizes::{
+    ReadByOneWay, each_way_a_central_record_tells, each_way_a_local_header_tells,
+    tells_in_a_zip64_field,
+};
 use crate::zip::marks::{RecordsMarked, SearchedForAMark};
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::settlement::{HowRead, MembersRead};
 
 const STORED: u16 = 0;
+const IMPLODED: u16 = 6;
+const SHAPE_OF_IMPLODED_DATA: u16 = 0x0006;
 const PLACES_COUNT_MODULO: u64 = 0xffff_ffff;
+const RECORDS_WALKED_FOR_EACH_BYTE: u64 = 1;
 const RECORDS_READ_FOR_EACH_BYTE: u64 = 4;
 const PACKED_BYTES_READ_FOR_EACH_BYTE: u64 = 4;
 const READ_HOWEVER_SHORT_THE_FILE: u64 = 64 * 1024;
@@ -45,6 +52,23 @@ struct Reading {
     data_at: u64,
     method: u16,
     packed: u64,
+    flags_it_goes_by: u16,
+}
+
+impl Reading {
+    const fn of(data_at: u64, method: u16, packed: u64, flags: u16) -> Self {
+        let gone_by = if method == IMPLODED {
+            ENCRYPTED | SHAPE_OF_IMPLODED_DATA
+        } else {
+            ENCRYPTED
+        };
+        Self {
+            data_at,
+            method,
+            packed,
+            flags_it_goes_by: flags & gone_by,
+        }
+    }
 }
 
 pub struct ReadingsMade {
@@ -58,12 +82,8 @@ impl ReadingsMade {
         }
     }
 
-    pub fn note(&mut self, data_at: u64, method: u16, packed: u64) {
-        let reading = Reading {
-            data_at,
-            method,
-            packed,
-        };
+    pub fn note(&mut self, data_at: u64, method: u16, packed: u64, flags: u16) {
+        let reading = Reading::of(data_at, method, packed, flags);
         self.is_new(reading, IfItFails::TheFileIsNamed);
     }
 
@@ -217,6 +237,8 @@ pub struct EveryReading<'a, 'b, 'o> {
     the_last_misleads: bool,
     followed: BTreeSet<Followed>,
     next_marks: NextMarks,
+    walked: Option<(u64, u64)>,
+    left_for_walks: u64,
     left_for_records: u64,
     left_for_packed_bytes: u64,
     first_left_out_at: Option<u64>,
@@ -248,6 +270,8 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             the_last_misleads: false,
             followed: BTreeSet::new(),
             next_marks: NextMarks::none_sought(),
+            walked: None,
+            left_for_walks: for_each_byte(RECORDS_WALKED_FOR_EACH_BYTE),
             left_for_records: for_each_byte(RECORDS_READ_FOR_EACH_BYTE),
             left_for_packed_bytes: for_each_byte(PACKED_BYTES_READ_FOR_EACH_BYTE),
             first_left_out_at: None,
@@ -313,16 +337,8 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             let Some(starts_at) = told.directory_by_its_length() else {
                 continue;
             };
-            let mut at = starts_at;
-            while at < told.at
-                && let Some(fixed) = self.records.read::<46>(at)?
-                && fixed.starts_with(CENTRAL_RECORD_MAGIC)
-            {
-                charge_a_structure(self.archive)?;
-                at = at.saturating_add(central_record_length(&Fields::of(&fixed)));
-            }
             if starts_at < told.at
-                && at == told.at
+                && self.records_end_at(starts_at)? == Some(told.at)
                 && self.carried.member_holding(starts_at)?.is_none()
             {
                 return Ok(true);
@@ -331,12 +347,38 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         Ok(false)
     }
 
+    fn records_end_at(&mut self, starts_at: u64) -> Result<Option<u64>, InputError> {
+        if let Some((_, ends_at)) = self.walked.filter(|(from, _)| *from == starts_at) {
+            return Ok(Some(ends_at));
+        }
+        let mut at = starts_at;
+        while let Some(fixed) = self.records.read::<46>(at)?
+            && fixed.starts_with(CENTRAL_RECORD_MAGIC)
+        {
+            let length = central_record_length(&Fields::of(&fixed));
+            let Some(left) = self.left_for_walks.checked_sub(length) else {
+                return Ok(None);
+            };
+            self.left_for_walks = left;
+            charge_a_structure(self.archive)?;
+            at = at.saturating_add(length);
+        }
+        self.walked = Some((starts_at, at));
+        Ok(Some(at))
+    }
+
     fn end_record_read_as_a_header(&mut self, at: u64) -> Result<(), InputError> {
         charge_a_structure(self.archive)?;
         if let Some(header) = self.headers.read::<30>(at)? {
             let local = Fields::of(&header);
             let data_at = data_of_a_header_at(at, &local);
-            for read in self.as_its_header_tells(at, &local, 0)? {
+            for told in self.sizes_a_header_tells(at, &local)? {
+                let read = ReadAsTold {
+                    method: local.u16_at(8),
+                    packed: told.compressed,
+                    real: told.real,
+                    flags: local.u16_at(6),
+                };
                 self.handed_on(data_at, read, IfItFails::NothingIsNamed);
             }
         }
@@ -464,7 +506,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         {
             charge_a_structure(self.archive)?;
             let central = Fields::of(&fixed);
-            let told = each_way_a_zip64_field_tells(self.archive, at, &central)?;
+            let told = each_way_a_central_record_tells(self.archive, at, &central)?;
             for told in told {
                 let place = told.local_header_at.wrapping_add(base);
                 let header = match self.place_in_the_file(place) {
@@ -522,13 +564,13 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         copy: Option<&Range<u64>>,
     ) -> Result<(), InputError> {
         let central = Fields::of(&record.fixed);
-        let told = each_way_a_zip64_field_tells(self.archive, record.at, &central)?;
+        let told = each_way_a_central_record_tells(self.archive, record.at, &central)?;
         for told in told {
             let place = told.local_header_at.wrapping_add(way.base);
             let Some(place) = self.place_in_the_file(place) else {
                 continue;
             };
-            self.member_read_at(place, &central, told.compressed, way, copy)?;
+            self.member_read_at(place, &central, told, way, copy)?;
         }
         Ok(())
     }
@@ -544,7 +586,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         &mut self,
         place: u64,
         central: &Fields<'_>,
-        packed: u64,
+        told: ReadByOneWay,
         way: &Followed,
         copy: Option<&Range<u64>>,
     ) -> Result<(), InputError> {
@@ -560,17 +602,18 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         let data_at = data_of_a_header_at(place, &local);
         let by_its_record = ReadAsTold {
             method: central.u16_at(10),
-            packed,
-            real: u64::from(central.u32_at(24)),
+            packed: told.compressed,
+            real: told.real,
             flags: central.u16_at(8),
         };
         let mut read_as = vec![by_its_record];
         if is_marked {
-            if !self.noted_as_made(place, data_at, &local) {
-                return Ok(());
-            }
+            self.note_as_made(place, data_at, &local);
             if way.ways.hold_any_of(Ways::READING_AS_THE_HEADER_TELLS) {
-                read_as.extend(self.as_its_header_tells(place, &local, packed)?);
+                read_as = self.as_its_header_and_its_record_tell(place, &local, by_its_record)?;
+                for _ in 1..read_as.len() {
+                    charge_a_structure(self.archive)?;
+                }
             }
         }
         let ends_at = read_as
@@ -592,44 +635,87 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         Ok(())
     }
 
-    fn noted_as_made(&mut self, place: u64, data_at: u64, local: &Fields<'_>) -> bool {
+    fn note_as_made(&mut self, place: u64, data_at: u64, local: &Fields<'_>) {
         let read = self.read.first_from(place);
-        let (method, packed) = match read.filter(|(at, _)| *at == place) {
-            None | Some((_, HowRead::NamedAsLeftOut)) => return true,
-            Some((_, HowRead::As { sizes, method })) => (method, sizes.compressed),
-            Some((_, HowRead::AsItsLocalHeaderTells)) => {
-                (local.u16_at(8), u64::from(local.u32_at(18)))
-            }
+        let (method, packed, flags) = match read.filter(|(at, _)| *at == place) {
+            None | Some((_, HowRead::NamedAsLeftOut)) => return,
+            Some((
+                _,
+                HowRead::As {
+                    sizes,
+                    method,
+                    flags,
+                },
+            )) => (method, sizes.compressed, flags),
+            Some((_, HowRead::AsItsLocalHeaderTells)) => (
+                local.u16_at(8),
+                u64::from(local.u32_at(18)),
+                local.u16_at(6),
+            ),
         };
-        self.made
-            .note(data_at, method, self.packed_in_the_file(data_at, packed));
-        true
+        self.made.note(
+            data_at,
+            method,
+            self.packed_in_the_file(data_at, packed),
+            flags,
+        );
     }
 
-    fn as_its_header_tells(
-        &self,
+    fn as_its_header_and_its_record_tell(
+        &mut self,
         place: u64,
         local: &Fields<'_>,
-        packed_by_its_record: u64,
+        by_its_record: ReadAsTold,
     ) -> Result<Vec<ReadAsTold>, InputError> {
-        let told = sizes_told_by_a_local_header(self.archive, place, local)?;
-        let as_told = ReadAsTold {
-            method: local.u16_at(8),
-            packed: if told.compressed == 0 {
-                packed_by_its_record
-            } else {
-                told.compressed
-            },
-            real: told.real,
-            flags: local.u16_at(6),
-        };
-        let as_long_as_its_content = (as_told.method == STORED).then_some(ReadAsTold {
-            packed: told.real,
-            ..as_told
-        });
-        Ok(std::iter::once(as_told)
-            .chain(as_long_as_its_content)
-            .collect())
+        let method = local.u16_at(8);
+        let flags = local.u16_at(6);
+        let mut sizes = vec![(by_its_record.packed, by_its_record.real)];
+        let mut lengths_of_content = Vec::new();
+        for told in self.sizes_a_header_tells(place, local)? {
+            sizes.push((told.compressed, told.real));
+            if method == STORED {
+                lengths_of_content.push((told.real, told.real));
+            }
+        }
+        sizes.append(&mut lengths_of_content);
+        let mut read_as: Vec<ReadAsTold> = Vec::new();
+        for (packed, real) in sizes {
+            for method in [by_its_record.method, method] {
+                for flags in [by_its_record.flags, flags] {
+                    let read = ReadAsTold {
+                        method,
+                        packed,
+                        real,
+                        flags,
+                    };
+                    if read_as.last() != Some(&read) {
+                        read_as.push(read);
+                    }
+                }
+            }
+        }
+        Ok(read_as)
+    }
+
+    fn sizes_a_header_tells(
+        &mut self,
+        place: u64,
+        local: &Fields<'_>,
+    ) -> Result<Vec<ReadByOneWay>, InputError> {
+        if tells_in_a_zip64_field(&[local.u32_at(18), local.u32_at(22)]) {
+            let extra_length = u64::from(local.u16_at(28));
+            let Some(left) = self.left_for_records.checked_sub(extra_length) else {
+                self.left_out(place);
+                return Ok(Vec::new());
+            };
+            self.left_for_records = left;
+            charge_searched(self.archive, extra_length)?;
+        }
+        let told = each_way_a_local_header_tells(self.archive, place, local)?;
+        for _ in 1..told.len() {
+            charge_a_structure(self.archive)?;
+        }
+        Ok(told)
     }
 
     fn packed_in_the_file(&self, data_at: u64, packed: u64) -> u64 {
@@ -638,11 +724,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
 
     fn handed_on(&mut self, data_at: u64, read: ReadAsTold, if_it_fails: IfItFails) {
         let packed = self.packed_in_the_file(data_at, read.packed);
-        let reading = Reading {
-            data_at,
-            method: read.method,
-            packed,
-        };
+        let reading = Reading::of(data_at, read.method, packed, read.flags);
         if packed == 0 || !self.made.is_new(reading, if_it_fails) {
             return;
         }
@@ -680,7 +762,7 @@ struct RecordRead {
     fixed: [u8; 46],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct ReadAsTold {
     method: u16,
     packed: u64,

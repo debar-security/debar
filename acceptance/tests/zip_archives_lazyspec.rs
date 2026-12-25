@@ -1016,25 +1016,36 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
         .unwrap();
     let listed_offset_at = last_listed_at + 42;
     let end_at = archive.len() - 22;
-    for (at, value, change) in [
+    for (at, value, change, whats) in [
         (
             last_listed_at + 8,
             &[1, 0][..],
             "a member listed as encrypted",
+            &["damaged-structure", "encrypted-archive-member"][..],
         ),
-        (listed_offset_at, &[3, 0], "a member listed where none is"),
-        (end_at + 12, &[0; 8], "a directory where none is"),
+        (
+            listed_offset_at,
+            &[3, 0],
+            "a member listed where none is",
+            &["damaged-structure"],
+        ),
+        (
+            end_at + 12,
+            &[0; 8],
+            "a directory where none is",
+            &["damaged-structure"],
+        ),
     ] {
         let mut changed = archive.clone();
         changed[at..at + value.len()].copy_from_slice(value);
-        assert_eq!(
-            named(&changed),
-            incomplete("damaged-structure"),
-            "{REQUIREMENT}: {change}"
+        let expected = (
+            "incomplete".to_owned(),
+            whats.iter().map(|what| (*what).to_owned()).collect(),
         );
+        assert_eq!(named(&changed), expected, "{REQUIREMENT}: {change}");
         assert_eq!(
             named(&[HOST, &changed].concat()),
-            incomplete("damaged-structure"),
+            expected,
             "An Archive Found Inside Another File And Not Opened Is Named: {change}"
         );
     }

@@ -321,12 +321,12 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             case(
                 "encrypted where listed alone",
                 archive_of(&[first(), encrypted_where_listed.clone()]),
-                &[DAMAGED],
+                &[DAMAGED, ENCRYPTED_MEMBER],
             ),
             case(
                 "encrypted where listed alone, in a file",
                 in_a_file(&archive_of(&[encrypted_where_listed])),
-                &[DAMAGED],
+                &[DAMAGED, ENCRYPTED_MEMBER],
             ),
         ],
     );

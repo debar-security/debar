@@ -45,7 +45,7 @@ impl<'a, 'o> CarriedData<'a, 'o> {
         let local = Fields::of(&header);
         let (packed, method) = match read {
             HowRead::NamedAsLeftOut => return Ok(None),
-            HowRead::As { sizes, method } => (sizes.compressed, method),
+            HowRead::As { sizes, method, .. } => (sizes.compressed, method),
             HowRead::AsItsLocalHeaderTells => (u64::from(local.u32_at(18)), local.u16_at(8)),
         };
         let data_at = data_of_a_header_at(starts_at, &local);

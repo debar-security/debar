@@ -53,76 +53,173 @@ pub fn told_by_a_central_record(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReadByOneWay {
+    pub real: u64,
     pub compressed: u64,
     pub local_header_at: u64,
 }
 
-pub fn each_way_a_zip64_field_tells(
+impl ReadByOneWay {
+    const fn of([real, compressed, local_header_at]: [u64; 3]) -> Self {
+        Self {
+            real,
+            compressed,
+            local_header_at,
+        }
+    }
+}
+
+pub fn each_way_a_central_record_tells(
     object: &dyn ObjectBytes,
     record_at: u64,
     record: &Fields<'_>,
 ) -> Result<Vec<ReadByOneWay>, InputError> {
-    let [real, compressed, local_header_at] = [24, 20, 42].map(|field| record.u32_at(field));
-    let in_four_bytes = ReadByOneWay {
-        compressed: u64::from(compressed),
-        local_header_at: u64::from(local_header_at),
-    };
-    let is_told_in_eight = |value| value == TOLD_IN_A_ZIP64_FIELD;
-    if ![real, compressed, local_header_at]
-        .into_iter()
-        .any(is_told_in_eight)
-    {
-        return Ok(vec![in_four_bytes]);
-    }
     let extra_at = record_at
         .saturating_add(CENTRAL_HEADER_LENGTH)
         .saturating_add(u64::from(record.u16_at(28)));
-    let extra_length = usize::from(record.u16_at(30));
-    let most = u64::from(record.u16_at(30)).saturating_add(FULL_ZIP64_FIELD_LENGTH);
+    each_way_told(
+        object,
+        [24, 20, 42].map(|field| record.u32_at(field)),
+        extra_at,
+        record.u16_at(30),
+    )
+}
+
+pub fn each_way_a_local_header_tells(
+    object: &dyn ObjectBytes,
+    header_at: u64,
+    header: &Fields<'_>,
+) -> Result<Vec<ReadByOneWay>, InputError> {
+    let extra_at = header_at
+        .saturating_add(LOCAL_HEADER_LENGTH)
+        .saturating_add(u64::from(header.u16_at(26)));
+    each_way_told(
+        object,
+        [header.u32_at(22), header.u32_at(18), 0],
+        extra_at,
+        header.u16_at(28),
+    )
+}
+
+pub fn tells_in_a_zip64_field(in_four_bytes: &[u32]) -> bool {
+    in_four_bytes.contains(&TOLD_IN_A_ZIP64_FIELD)
+}
+
+fn each_way_told(
+    object: &dyn ObjectBytes,
+    in_four_bytes: [u32; 3],
+    extra_at: u64,
+    extra_length: u16,
+) -> Result<Vec<ReadByOneWay>, InputError> {
+    if !tells_in_a_zip64_field(&in_four_bytes) {
+        return Ok(vec![ReadByOneWay::of(in_four_bytes.map(u64::from))]);
+    }
+    let most = u64::from(extra_length).saturating_add(FULL_ZIP64_FIELD_LENGTH);
     let held = most.min(object.length().saturating_sub(extra_at));
     let extra_and_beyond = read_within(object, extra_at, held)?.unwrap_or_default();
+    Ok(each_way_the_fields_tell(
+        in_four_bytes,
+        &extra_and_beyond,
+        usize::from(extra_length),
+    ))
+}
+
+fn each_way_the_fields_tell(
+    in_four_bytes: [u32; 3],
+    extra_and_beyond: &[u8],
+    extra_length: usize,
+) -> Vec<ReadByOneWay> {
     let extra = extra_and_beyond.get(..extra_length).unwrap_or_default();
     let mut ways = Vec::new();
-    let mut note = |way: ReadByOneWay| {
+    let mut note = |told: [u64; 3]| {
+        let way = ReadByOneWay::of(told);
         if ways.last() != Some(&way) {
             ways.push(way);
         }
     };
-    for value_at in values_of_zip64_fields_in(extra) {
-        let mut told_here = value_at
-            .clone()
-            .step_by(8)
-            .filter(|at| at.saturating_add(8) <= value_at.end)
-            .map(|at| Fields::of(&extra_and_beyond).u64_at(at));
-        let mut in_turn = |value: u32| {
-            is_told_in_eight(value)
-                .then(|| told_here.next())
-                .flatten()
-                .unwrap_or_else(|| u64::from(value))
-        };
-        in_turn(real);
-        note(ReadByOneWay {
-            compressed: in_turn(compressed),
-            local_header_at: in_turn(local_header_at),
-        });
-        let in_full = |value: u32, after: usize| {
-            let at = value_at.start.saturating_add(after);
-            let is_held = at.saturating_add(8) <= extra_and_beyond.len();
-            if is_told_in_eight(value) && is_held {
-                Fields::of(&extra_and_beyond).u64_at(at)
+    let untold = ToldSoFar::by(in_four_bytes);
+    let mut told_field_after_field = [
+        (WhichAreWanted::ThoseNotTold, untold),
+        (WhichAreWanted::ThoseStillAsTheyWere, untold),
+    ]
+    .map(|(wanted, told)| [(wanted, told, false), (wanted, told, true)]);
+    for field in values_of_zip64_fields_in(extra) {
+        let mut alone = untold;
+        alone.take_in_turn(
+            WhichAreWanted::ThoseNotTold,
+            extra_and_beyond,
+            field.clone(),
+        );
+        note(alone.values);
+        note(untold.each_at_its_place(extra_and_beyond, field.start));
+        for (wanted, told, reads_past_the_field) in told_field_after_field.as_flattened_mut() {
+            let ends_at = if *reads_past_the_field {
+                extra_and_beyond.len()
             } else {
-                u64::from(value)
+                field.end
+            };
+            if told.take_in_turn(*wanted, extra_and_beyond, field.start..ends_at) {
+                note(told.values);
             }
-        };
-        note(ReadByOneWay {
-            compressed: in_full(compressed, 8),
-            local_header_at: in_full(local_header_at, 16),
-        });
+        }
     }
     if ways.is_empty() {
-        ways.push(in_four_bytes);
+        ways.push(ReadByOneWay::of(untold.values));
     }
-    Ok(ways)
+    ways
+}
+
+#[derive(Clone, Copy)]
+enum WhichAreWanted {
+    ThoseNotTold,
+    ThoseStillAsTheyWere,
+}
+
+#[derive(Clone, Copy)]
+struct ToldSoFar {
+    values: [u64; 3],
+    are_wanted: [bool; 3],
+}
+
+impl ToldSoFar {
+    fn by(in_four_bytes: [u32; 3]) -> Self {
+        Self {
+            values: in_four_bytes.map(u64::from),
+            are_wanted: in_four_bytes.map(|value| value == TOLD_IN_A_ZIP64_FIELD),
+        }
+    }
+
+    fn take_in_turn(&mut self, wanted: WhichAreWanted, bytes: &[u8], within: Range<usize>) -> bool {
+        let mut at = within.start;
+        let mut some_are_taken = false;
+        for (value, is_wanted) in self.values.iter_mut().zip(&mut self.are_wanted) {
+            let ends_at = at.saturating_add(8);
+            if *is_wanted && ends_at <= within.end {
+                *value = Fields::of(bytes).u64_at(at);
+                *is_wanted = match wanted {
+                    WhichAreWanted::ThoseNotTold => false,
+                    WhichAreWanted::ThoseStillAsTheyWere => {
+                        [u64::from(TOLD_IN_A_ZIP64_FIELD), u64::MAX].contains(value)
+                    }
+                };
+                some_are_taken = true;
+                at = ends_at;
+            }
+        }
+        some_are_taken
+    }
+
+    fn each_at_its_place(&self, bytes: &[u8], starts_at: usize) -> [u64; 3] {
+        let mut at = starts_at;
+        let mut values = self.values;
+        for (value, is_wanted) in values.iter_mut().zip(self.are_wanted) {
+            let ends_at = at.saturating_add(8);
+            if is_wanted && ends_at <= bytes.len() {
+                *value = Fields::of(bytes).u64_at(at);
+            }
+            at = ends_at;
+        }
+        values
+    }
 }
 
 fn values_of_zip64_fields_in(extra: &[u8]) -> Vec<Range<usize>> {
@@ -137,37 +234,6 @@ fn values_of_zip64_fields_in(extra: &[u8]) -> Vec<Range<usize>> {
         }
     }
     found
-}
-
-pub fn sizes_told_by_a_local_header(
-    object: &dyn ObjectBytes,
-    header_at: u64,
-    header: &Fields<'_>,
-) -> Result<DeclaredSizes, InputError> {
-    let [compressed, real] = [18, 22].map(|field| header.u32_at(field));
-    let in_four_bytes = DeclaredSizes {
-        compressed: u64::from(compressed),
-        real: u64::from(real),
-    };
-    if ![compressed, real].contains(&TOLD_IN_A_ZIP64_FIELD) {
-        return Ok(in_four_bytes);
-    }
-    let extra_at = header_at
-        .saturating_add(LOCAL_HEADER_LENGTH)
-        .saturating_add(u64::from(header.u16_at(26)));
-    let extra = read_within(object, extra_at, u64::from(header.u16_at(28)))?.unwrap_or_default();
-    let field = zip64_field_in(&extra).unwrap_or_default();
-    let in_eight_bytes = |value: u32, at: usize| {
-        if value == TOLD_IN_A_ZIP64_FIELD && field.len() >= at.saturating_add(8) {
-            Fields::of(field).u64_at(at)
-        } else {
-            u64::from(value)
-        }
-    };
-    Ok(DeclaredSizes {
-        compressed: in_eight_bytes(compressed, 8),
-        real: in_eight_bytes(real, 0),
-    })
 }
 
 pub fn compressed_size_in_a_local_header(extra: &[u8]) -> Option<u64> {
