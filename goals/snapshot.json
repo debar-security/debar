@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T06:06:49Z",
+ "generatedAt": "2026-12-25T06:37:45Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1458,10 +1458,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 35,
+    "open": 37,
     "closed14d": 26,
-    "active": 11,
-    "waiting": 0
+    "active": 9,
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -1630,9 +1630,9 @@
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -1664,17 +1664,17 @@
      "url": "https://github.com/debar-security/debar/issues/900",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 921,
       "title": "Account for all a tar or CPIO archive holds",
       "url": "https://github.com/debar-security/debar/pull/921",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
-       "review": "pending",
+       "ci": "fail",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1755,7 +1755,7 @@
       "title": "Name a ZIP archive that any program reads a member from that was not scanned",
       "url": "https://github.com/debar-security/debar/pull/985",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1861,17 +1861,17 @@
      "url": "https://github.com/debar-security/debar/issues/987",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 989,
       "title": "Hold what Debar opens, names and documents as not scanned to one table",
       "url": "https://github.com/debar-security/debar/pull/989",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -1880,6 +1880,16 @@
      "number": 993,
      "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
      "url": "https://github.com/debar-security/debar/issues/993",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 998,
+     "title": "Scan the whole members in a piece of a ZIP archive instead of only naming the piece",
+     "url": "https://github.com/debar-security/debar/issues/998",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2152,12 +2162,24 @@
      "number": 925,
      "title": "Account for all a CAB archive holds",
      "url": "https://github.com/debar-security/debar/pull/925",
+     "draft": false,
+     "conflicts": false,
+     "gates": {
+      "ci": "fail",
+      "review": "pass",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 972,
+     "title": "Scan what a disk image's structures keep for the program that wrote them",
+     "url": "https://github.com/debar-security/debar/pull/972",
      "draft": true,
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
-      "harness": "pending"
+      "review": "none",
+      "harness": "none"
      }
     },
     {
@@ -2482,7 +2504,7 @@
       "title": "Rule signatures' regular expressions out together, and charge their search for what it costs",
       "url": "https://github.com/debar-security/debar/pull/860",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -3266,9 +3288,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "8e34c6aa6c576184cbafcd9b2d1522bdcd5b7d29",
-     "committedAt": "2026-12-25T04:59:24Z",
-     "commitsBehindMain": 1,
+     "sha": "a2e87aef171d80e2a3ac8b92d87f86bdd5355652",
+     "committedAt": "2026-12-25T05:57:16Z",
+     "commitsBehindMain": 0,
      "mainHead": "a2e87aef171d80e2a3ac8b92d87f86bdd5355652"
     },
     "checks": {
@@ -3758,11 +3780,11 @@
    "have": [],
    "gaps": [],
    "label": "goal: Tooling and process",
-   "state": "active",
+   "state": "waiting",
    "counts": {
-    "open": 15,
+    "open": 14,
     "closed14d": 7,
-    "active": 1,
+    "active": 0,
     "waiting": 2
    },
    "measurement": null,
@@ -3903,7 +3925,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -3991,18 +4013,6 @@
       "review": "none",
       "harness": "none"
      }
-    },
-    {
-     "number": 989,
-     "title": "Hold what Debar opens, names and documents as not scanned to one table",
-     "url": "https://github.com/debar-security/debar/pull/989",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
-      "harness": "none"
-     }
     }
    ]
   },
@@ -4051,19 +4061,6 @@
   }
  ],
  "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [
-  {
-   "number": 972,
-   "title": "Scan what a disk image's structures keep for the program that wrote them",
-   "url": "https://github.com/debar-security/debar/pull/972",
-   "draft": true,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "none"
-   }
-  }
- ],
+ "pullRequestsWithoutGoal": [],
  "problems": []
 }
