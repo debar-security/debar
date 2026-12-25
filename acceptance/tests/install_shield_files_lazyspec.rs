@@ -1954,7 +1954,7 @@ fn records_only_debar_looks_for(scanner: &Scanner, requirement: &str) {
         ),
     ] {
         let case = format!("{requirement}: records: {case}");
-        scanner.finds_the_member_and_names_no_fault(&behind(&carried), &case);
+        scanner.finds_the_member_and_names_nothing(&behind(&carried), &case);
         scanner.scans_each_of(&behind(&carried), &[&second], &case);
     }
     let too_long = "p".repeat(261);
