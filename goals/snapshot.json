@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T00:31:02Z",
+ "generatedAt": "2026-12-25T00:55:01Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -393,7 +393,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -464,8 +464,8 @@
    "counts": {
     "open": 25,
     "closed14d": 4,
-    "active": 10,
-    "waiting": 2
+    "active": 8,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -608,17 +608,17 @@
      "url": "https://github.com/debar-security/debar/issues/893",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 905,
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -719,7 +719,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -813,11 +813,11 @@
      "number": 919,
      "title": "Scan the files of UDF disk images",
      "url": "https://github.com/debar-security/debar/pull/919",
-     "draft": true,
+     "draft": false,
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pass",
+      "review": "pass-merges",
       "harness": "pending"
      }
     },
@@ -838,9 +838,9 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -852,7 +852,7 @@
      "draft": true,
      "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -1445,8 +1445,8 @@
    "counts": {
     "open": 36,
     "closed14d": 20,
-    "active": 12,
-    "waiting": 3
+    "active": 11,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -2069,11 +2069,11 @@
      "number": 909,
      "title": "Name what a ZIP archive holds unscanned, and archives found and not opened",
      "url": "https://github.com/debar-security/debar/pull/909",
-     "draft": true,
+     "draft": false,
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -3213,7 +3213,7 @@
      "draft": true,
      "conflicts": true,
      "gates": {
-      "ci": "pending",
+      "ci": "none",
       "review": "pending",
       "harness": "pending"
      }
@@ -3247,9 +3247,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "24ba06a6cf159424430868d36735a8feac12e813",
-     "committedAt": "2026-12-24T23:02:19Z",
-     "commitsBehindMain": 1,
+     "sha": "51b83d37c0f718c10ac1b6868354fea19002e09a",
+     "committedAt": "2026-12-25T00:22:58Z",
+     "commitsBehindMain": 0,
      "mainHead": "51b83d37c0f718c10ac1b6868354fea19002e09a"
     },
     "checks": {
