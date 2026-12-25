@@ -797,9 +797,10 @@ fn a_list_of_a_folder_is_known_by_its_items() {
             .holding(&list);
         assert_eq!(is_named_beside_two_files(&entry), !is_known, "{what}");
     }
-    let list_with = |numbers: [&[u8]; 5]| {
+    let list_with = |type_flag: u8, numbers: [&[u8]; 5]| {
         let mut list = vec![b'n'; BLOCK];
         list[0] = b'Y';
+        list[TYPE_AT] = type_flag;
         for (at, number) in [100, 108, 116, SIZE_AT, TIME_AT].into_iter().zip(numbers) {
             list[at..at + number.len()].copy_from_slice(number);
         }
@@ -809,14 +810,35 @@ fn a_list_of_a_folder_is_known_by_its_items() {
             .holding(&list);
         is_named_beside_two_files(&entry)
     };
+    let numbered = (1..=100u8)
+        .flat_map(|name| format!("Y{name}\0").into_bytes())
+        .chain([0])
+        .collect::<Vec<u8>>();
+    for shifted in 0..4 {
+        let list = [b"Ya".as_slice(), &b"a".repeat(shifted), b"\0", &numbered].concat();
+        let entry = Header::new(Mark::Gnu, b'D').holding(&list);
+        assert!(!is_named_beside_two_files(&entry), "{shifted}");
+    }
     let owner: &[u8] = b" 001750 ";
     let time: &[u8] = b"14400000000 ";
     let size: &[u8] = b"        104 ";
-    assert!(list_with([owner, owner, owner, size, time]));
-    assert!(list_with([owner, &[0x80; 8], owner, &[0x80; 12], time]));
-    assert!(!list_with([owner, owner, owner, b"00000000000 ", time]));
-    assert!(!list_with([owner, b"0017x0  ", owner, size, time]));
-    assert!(!list_with([owner, owner, owner, size, b"14400000009 "]));
+    assert!(list_with(b'0', [owner, owner, owner, size, time]));
+    assert!(list_with(
+        b'0',
+        [owner, &[0x80; 8], owner, &[0x80; 12], time]
+    ));
+    assert!(!list_with(
+        b'0',
+        [owner, owner, owner, b"00000000000 ", time]
+    ));
+    assert!(!list_with(b'0', [owner, b"17\0Y18\0Y", owner, size, time]));
+    assert!(!list_with(b'0', [owner, b"0017x0  ", owner, size, time]));
+    assert!(!list_with(
+        b'0',
+        [owner, owner, owner, size, b"14400000009 "]
+    ));
+    let nothing: &[u8] = b"00000000000 ";
+    assert!(list_with(b'S', [owner, owner, owner, nothing, time]));
     let mut padded = Header::new(Mark::Gnu, b'D').holding(b"Ya\0\0");
     padded[BLOCK + 100] = b'x';
     assert!(is_named_beside_two_files(&padded));

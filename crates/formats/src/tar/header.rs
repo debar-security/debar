@@ -34,16 +34,15 @@ pub enum EntryType {
 }
 
 pub fn states_data_by_its_numbers_alone(block: &Block) -> bool {
-    let size = field(block, SIZE_AT, SIZE_BYTES);
-    let states_data = match size.first() {
+    let numbers = PLACES_OF_NUMBERS_BEFORE_THE_CHECKSUM
+        .map(|(at, length)| block.get(at..at.saturating_add(length)).unwrap_or_default());
+    let [_, _, _, size, _] = numbers;
+    let states_a_size = match size.first() {
         Some(&(IN_BASE_256..)) => true,
         Some(0) | None => false,
         Some(_) => size.iter().any(|byte| matches!(*byte, b'1'..=b'7')),
     };
-    states_data
-        && PLACES_OF_NUMBERS_BEFORE_THE_CHECKSUM
-            .iter()
-            .all(|(at, length)| could_be_a_number(field(block, *at, *length)))
+    (states_a_size || holds_a_sparse_file(block)) && numbers.into_iter().all(could_be_a_number)
 }
 
 fn could_be_a_number(field: &[u8]) -> bool {
