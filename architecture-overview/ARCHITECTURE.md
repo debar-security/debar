@@ -254,6 +254,8 @@ Where a format can state its content more than once, one step settles whether th
 
 The scan core owes the same for an object it finds by its mark in a file's own bytes. The format's header check answers that the object is there, that it holds nothing of the format, with a reason that is listed in the same test, or that it is left out, with what names it. An object left out is named, unless a part already scanned holds the place it starts at.
 
+Windows help files do too: every byte is in use but the header records and what a reader went through in each chunk of the listing, however many chunks the header claims, and each reset interval of the compressed section is a stretch of one decoded run, so a page the module forgets is named by the stretch nobody read.
+
 ### Compatibility mode
 
 - **A compatibility package cannot set `memory-only`,** and refuses caps that do not hold required content's worst case: start refuses `P` below `S_w + S_o` for the limits it maps, and so does each request whose limits it maps, with an error, never a verdict. So I1 holds for every compatibility scan, no limit of Debar's own room is ever reported to a compatibility client, and a shortage reaches it only by the failure rule.

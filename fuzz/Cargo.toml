@@ -463,6 +463,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "help_files"
+path = "../crates/formats/fuzz_targets/help_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cabinet_quantum"
 path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
 test = false

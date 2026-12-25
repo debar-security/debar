@@ -1,9 +1,9 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::BlockLayout;
-use crate::cabinet::lzx_window::LzxWindow;
 use crate::cabinet::quantum_window::QuantumWindow;
 use crate::little_endian::Fields;
+use crate::lzx::LzxWindow;
 use crate::object::Object;
 
 const SIGNATURE: u32 = u32::from_le_bytes(*b"MSCF");

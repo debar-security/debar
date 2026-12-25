@@ -17,6 +17,7 @@ use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cab
 use acceptance::coded_streams::{ImplodeShape, imploded};
 use acceptance::hangul_document;
 use acceptance::hangul3_document::{self, Hangul3Document};
+use acceptance::help_file::HelpFile;
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
@@ -1536,7 +1537,6 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
 
 const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_XAR", "xar-archive"),
-    ("CL_TYPE_MSCHM", "chm-file"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_ISO9660", "iso-9660-image"),
@@ -3602,6 +3602,16 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
             "onenote",
             marked(&section_saved_online(&[&attached]), marks),
         ));
+    }
+    let mut help = HelpFile::of(&[("/a.htm", b"words")])
+        .written()
+        .ok_or("no help file")?
+        .bytes;
+    help.resize(DISK_IMAGE_LENGTH, 0);
+    let is_free =
+        |at: usize, length: usize| help.iter().skip(at).take(length).all(|byte| *byte == 0);
+    if marks.iter().all(|(at, mark)| is_free(*at, mark.len())) {
+        documents.push(("chm", marked(&help, marks)));
     }
     if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
         documents.push(("hwp3", marked(&hangul3, marks)));

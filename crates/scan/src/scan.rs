@@ -1167,8 +1167,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         work: &WorkMeter,
     ) -> Result<HeldWhileItWaits<'o>, ScanFailure> {
         let found = found.read_again_and_metered_by(work.clone());
-        if found.waits_holding_only_its_place() || found.is_a_whole_kept_unit() {
+        if found.waits_holding_only_its_place() {
             return Ok(HeldWhileItWaits::InPlace(found));
+        }
+        if found.is_a_whole_kept_unit() {
+            return Ok(
+                match room_beyond_the_reference(
+                    &self.held_beyond_the_reference,
+                    self.settings.limits.extra_content.most_bytes_held,
+                    found.bytes_held_to_join_it(),
+                ) {
+                    Some(room) => HeldWhileItWaits::Held { bytes: found, room },
+                    None => HeldWhileItWaits::LeftOut(Limit::ExtraSize),
+                },
+            );
         }
         let length = found.length();
         let Some(size) = usize::try_from(length).ok() else {
@@ -5584,6 +5596,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         ObjectKind::Arj
         | ObjectKind::Egg
         | ObjectKind::Alz
+        | ObjectKind::MicrosoftHelp
         | ObjectKind::Tnef
         | ObjectKind::SevenZip
         | ObjectKind::Hangul3
@@ -5629,7 +5642,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Unreadable
         | ObjectKind::Elf
         | ObjectKind::MachO
-        | ObjectKind::MicrosoftHelp
         | ObjectKind::SymbianInstaller
         | ObjectKind::ScriptEncoded
         | ObjectKind::Graphics

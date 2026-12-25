@@ -57,7 +57,16 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     ("zip.rs", "a ZIP entry that holds nothing"),
     ("zip.rs", "a ZIP mark with no local header after it"),
 ];
-const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
+const FREED_IN_A_DECODED_RUN: [(&str, &str); 2] = [
+    (
+        "help_file/members.rs",
+        "it is one byte repeated, or the reference's reading of it was handed on alike",
+    ),
+    (
+        "help_file/members.rs",
+        "it does not decode: past the section's end nothing need be there, and before it the damage is named",
+    ),
+];
 const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 14] = [
     ("bzip2.rs", "bzip2"),
     ("flash.rs", "Flash"),

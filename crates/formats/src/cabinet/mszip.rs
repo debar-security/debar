@@ -5,8 +5,8 @@ use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::{DecoderInput, InputHalt};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, FolderFrames, Frame};
 use crate::cabinet::mszip_codes::MszipCode;
+use crate::decoded_folder::{FRAME_BYTES, FolderFrames, Frame};
 use crate::decoder_history::DecoderHistory;
 use crate::object::Object;
 
@@ -91,7 +91,7 @@ impl FolderFrames for MszipFrames<'_> {
     fn packed_bytes_read(&self) -> u64 {
         let buffered = self.bits_left.saturating_sub(self.bits_after_the_input) / u8::BITS;
         self.input
-            .bytes_handed_out()
+            .bytes_of_the_input_handed_out()
             .saturating_sub(u64::from(buffered))
     }
 

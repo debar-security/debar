@@ -3,10 +3,10 @@ use debar_platform::input::InputError;
 
 use crate::cabinet::data_blocks::DataBlocks;
 use crate::cabinet::decoder_input::InputHalt;
-use crate::cabinet::folder_bytes::{FRAME_BYTES, Wanted};
 use crate::cabinet::quantum_input::{QuantumInput, ReadBits};
 use crate::cabinet::quantum_model::{QuantumModel, Shrinking};
 use crate::cabinet::quantum_window::QuantumWindow;
+use crate::decoded_folder::{FRAME_BYTES, Wanted};
 use crate::decoder_history::DecoderHistory;
 use crate::decoding_tally::DecodingTally;
 use crate::object::Object;

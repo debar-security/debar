@@ -2,14 +2,14 @@ use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, Progress, Wanted};
-use crate::cabinet::lzx_folder::FileKept;
 use crate::cabinet::quantum::{QuantumDecoder, QuantumFailure};
 use crate::cabinet::quantum_window::QuantumWindow;
 use crate::context::ModuleContext;
+use crate::decoded_folder::{FRAME_BYTES, Progress, Wanted};
 use crate::decoder_history::DecoderHistory;
 use crate::folder_kept::FolderKept;
 use crate::limits::Limit;
+use crate::lzx::FileKept;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::solid_blocks::SolidBlockKept;

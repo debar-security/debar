@@ -3,9 +3,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::{Accounts, DecodingEnd, WhereItLies};
 use crate::cabinet::catalogue::{CabinetFile, Catalogue, Compression, Folder};
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks, Piece};
-use crate::cabinet::folder_bytes::Progress;
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
+use crate::decoded_folder::Progress;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 

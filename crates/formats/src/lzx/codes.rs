@@ -24,15 +24,19 @@ pub struct LzxCode {
 }
 
 impl LzxCode {
-    pub fn complete(lengths: &[u8], work: &WorkMeter) -> Result<Option<Self>, InputError> {
+    pub fn complete(
+        lengths: &[u8],
+        bits_looked_up_at_once: u32,
+        work: &WorkMeter,
+    ) -> Result<Option<Self>, InputError> {
         work.charge_setup_within_the_budget(SetupWork::CodeLookupTable {
             lengths: lengths.len(),
             entries: TABLE_ENTRIES,
         })?;
-        Ok(Self::built(lengths))
+        Ok(Self::built(lengths, bits_looked_up_at_once))
     }
 
-    fn built(lengths: &[u8]) -> Option<Self> {
+    fn built(lengths: &[u8], bits_looked_up_at_once: u32) -> Option<Self> {
         let mut counts = [0u32; CODE_LENGTHS];
         for length in lengths {
             if let Some(slot) = counts.get_mut(usize::from(*length)) {
@@ -43,8 +47,13 @@ impl LzxCode {
             *no_code = 0;
         }
         let mut room = 1u64;
-        for count in counts.iter().skip(1) {
+        let mut longest = LONGEST_CODE_BITS;
+        for (bits, count) in (0u32..).zip(counts.iter()).skip(1) {
             room = room.checked_mul(2)?.checked_sub(u64::from(*count))?;
+            if room == 0 && bits == bits_looked_up_at_once {
+                longest = bits;
+                break;
+            }
         }
         if room != 0 {
             return None;
@@ -53,7 +62,7 @@ impl LzxCode {
         let mut first_index = [0u32; CODE_LENGTHS];
         let mut code = 0u32;
         let mut index = 0u32;
-        for bits in 1..CODE_LENGTHS {
+        for bits in 1..=usize::try_from(longest).ok()? {
             let count = counts.get(bits).copied().unwrap_or(0);
             if let (Some(first), Some(at)) = (first_code.get_mut(bits), first_index.get_mut(bits)) {
                 *first = code;
@@ -65,7 +74,7 @@ impl LzxCode {
         let mut sorted = vec![NO_ENTRY; usize::try_from(index).ok()?];
         let mut placed = first_index;
         for (value, length) in lengths.iter().enumerate() {
-            if *length == 0 {
+            if *length == 0 || u32::from(*length) > longest {
                 continue;
             }
             let Some(at) = placed.get_mut(usize::from(*length)) else {
@@ -75,21 +84,18 @@ impl LzxCode {
             *at = at.saturating_add(1);
         }
         let mut table = vec![(NO_ENTRY, 0u8); TABLE_ENTRIES];
-        let mut next = [0u32; CODE_LENGTHS];
-        next.copy_from_slice(&first_code);
-        for (value, length) in lengths.iter().enumerate() {
-            let bits = u32::from(*length);
-            if bits == 0 || bits > TABLE_BITS {
-                continue;
-            }
-            let slot = next.get_mut(usize::from(*length))?;
-            let code = *slot;
-            *slot = code.saturating_add(1);
+        for bits in 1..=longest.min(TABLE_BITS) {
+            let of_these_bits = usize::try_from(bits).ok()?;
             let spread = TABLE_BITS.saturating_sub(bits);
-            let start = usize::try_from(code << spread).ok()?;
-            let end = start.saturating_add(1usize << spread);
-            for entry in table.get_mut(start..end)? {
-                *entry = (u16::try_from(value).ok()?, *length);
+            let first = usize::try_from(*first_index.get(of_these_bits)?).ok()?;
+            let count = usize::try_from(*counts.get(of_these_bits)?).ok()?;
+            let values = sorted.get(first..first.checked_add(count)?)?;
+            for (code, value) in (*first_code.get(of_these_bits)?..).zip(values) {
+                let start = usize::try_from(code << spread).ok()?;
+                let end = start.saturating_add(1usize << spread);
+                table
+                    .get_mut(start..end)?
+                    .fill((*value, u8::try_from(bits).ok()?));
             }
         }
         Some(Self {
@@ -143,14 +149,41 @@ impl LzxCode {
 mod tests {
     use debar_matching::{Codec, WorkMeter};
 
-    use super::LzxCode;
+    use super::{LzxCode, Symbol};
     use crate::decoding_tally::DecodingTally;
+
+    const LOOKED_UP_AT_ONCE: u32 = 6;
+
+    #[test]
+    fn codes_longer_than_one_lookup_are_nothing_once_the_shorter_ones_leave_no_room() {
+        let code = LzxCode::built(&[1, 1, 7, 16], LOOKED_UP_AT_ONCE);
+        let second = code.and_then(|code| code.found(0xffff));
+        assert_eq!(second, Some(Symbol { value: 1, bits: 1 }));
+    }
+
+    #[test]
+    fn codes_that_leave_room_or_take_too_much_are_no_code() {
+        for lengths in [
+            &[1, 1, 6][..],
+            &[1, 2],
+            &[1, 2, 7],
+            &[2, 2, 2, 7, 7, 1],
+            &[],
+        ] {
+            assert!(
+                LzxCode::built(lengths, LOOKED_UP_AT_ONCE).is_none(),
+                "{lengths:?}"
+            );
+        }
+        let with_long_codes = [&[1; 1][..], &[7; 64]].concat();
+        assert!(LzxCode::built(&with_long_codes, LOOKED_UP_AT_ONCE).is_some());
+    }
 
     #[test]
     fn a_symbol_read_is_tallied_with_the_bits_walked_past_the_lookup_table() {
         let mut lengths: Vec<u8> = (1..=16).collect();
         lengths.push(16);
-        let code = LzxCode::complete(&lengths, &WorkMeter::unlimited())
+        let code = LzxCode::complete(&lengths, 12, &WorkMeter::unlimited())
             .unwrap()
             .unwrap();
         for (name, next_sixteen_bits, walked) in [

@@ -1562,7 +1562,6 @@ fn an_lzx_folder_whose_history_cannot_be_held_between_its_files_is_decoded_again
 const LONG_ENTRY_FRAMES: usize = 32;
 const MSZIP_FINAL_STORED_BLOCK: u8 = 1;
 const LZX_WINDOW_15_BITS: u32 = 15;
-const LZX_FRAME_REQUESTS_BYTES: u64 = 9 * 4096;
 
 fn walk_of(cabinet: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
     move |work| {
@@ -1799,7 +1798,7 @@ fn an_lzx_folder_whose_decoder_could_not_be_set_aside_is_charged_for_opening_it_
     let first_frame_decoded_again = DecodingWork::Decoded {
         by: Codec::Lzx,
         decoded: Decoded {
-            bytes_taken: LZX_FRAME_REQUESTS_BYTES,
+            bytes_taken: u64::try_from(BLOCK_DATA_BYTES)?,
             bytes_made: 2 * u64::try_from(BLOCK_DATA_BYTES)?,
             ..Decoded::default()
         },
