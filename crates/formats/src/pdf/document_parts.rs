@@ -335,7 +335,7 @@ impl<'o> OpenDocument<'o> {
         }
         let mut outputs: Vec<ModuleOutput<'o>> =
             facts.into_iter().map(ModuleOutput::Fact).collect();
-        if self.lzw_streams_left_encoded {
+        if self.lzw_streams_left_encoded || self.by_the_format.left_an_lzw_stream_encoded() {
             outputs.push(ModuleOutput::SwitchedOff(LeftByASwitch::LzwStreams));
         }
         outputs

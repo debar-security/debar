@@ -271,7 +271,7 @@ fn decodable(filters: impl Iterator<Item = Filter>) -> usize {
         .take_while(|filter| {
             !matches!(
                 filter,
-                Filter::Dct | Filter::Fax | Filter::Jpx | Filter::Crypt
+                Filter::Dct | Filter::Fax | Filter::Jpx | Filter::Crypt | Filter::LzwLeftEncoded
             )
         })
         .count()

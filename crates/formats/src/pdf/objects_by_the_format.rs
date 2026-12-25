@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use crate::charged_list::ChargedList;
+use crate::context::LzwStreams;
 use crate::held_bytes::BoundedMemory;
 use crate::module::ModuleError;
 use crate::pdf::document::DocumentBytes;
@@ -87,13 +88,14 @@ impl<'o> ObjectsByTheFormat<'o> {
         header: u64,
         heads: ObjectHeads,
         memory: &BoundedMemory,
+        lzw_streams: LzwStreams,
     ) -> Self {
         Self {
             ration: Ration::for_a_document_of(Searchable::length(&text)),
             text,
             header,
             heads,
-            reader: ObjectReader::default(),
+            reader: ObjectReader::of(lzw_streams),
             next_head: 0,
             next_in_the_table: 0,
             read_whole_to: 0,
@@ -112,6 +114,10 @@ impl<'o> ObjectsByTheFormat<'o> {
 
     pub const fn next_in_the_table(&self) -> usize {
         self.next_in_the_table
+    }
+
+    pub const fn left_an_lzw_stream_encoded(&self) -> bool {
+        self.reader.left_an_lzw_stream_encoded() || self.members.left_an_lzw_stream_encoded()
     }
 
     pub const fn something_was_left_out(&self) -> bool {

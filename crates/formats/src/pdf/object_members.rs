@@ -118,6 +118,7 @@ pub struct ObjectMembers<'o> {
     is_sought_in_order: bool,
     sought: Sought,
     one_is_unknown: bool,
+    an_lzw_stream_is_left_encoded: bool,
     last_read: Option<(usize, DoubtfulReading<DocumentBytes<'o>>)>,
     failure: Option<ModuleError>,
 }
@@ -182,9 +183,14 @@ impl<'o> ObjectMembers<'o> {
             is_sought_in_order: true,
             sought: Sought::default(),
             one_is_unknown: false,
+            an_lzw_stream_is_left_encoded: false,
             last_read: None,
             failure: None,
         }
+    }
+
+    pub const fn left_an_lzw_stream_encoded(&self) -> bool {
+        self.an_lzw_stream_is_left_encoded
     }
 
     pub fn failure_taken(&mut self) -> Result<(), ModuleError> {
@@ -326,7 +332,7 @@ impl<'o> ObjectMembers<'o> {
             heads: searched.heads,
             asked_for: &asked_for,
         };
-        let mut reader = ObjectReader::default();
+        let mut reader = ObjectReader::of(surroundings.context.content_switches().lzw_streams);
         let heads = searched.heads.heads();
         let from = heads.partition_point(|head| head.start < self.sought_from);
         for (position, head) in heads.iter().enumerate().skip(from) {
@@ -345,6 +351,7 @@ impl<'o> ObjectMembers<'o> {
                     numbered: &numbered,
                 },
             );
+            self.an_lzw_stream_is_left_encoded |= reader.left_an_lzw_stream_encoded();
             let asked_for = asked_for.take();
             if let WhatFollows::AStreamReadByEachClaimant(readings) = &read.follows {
                 if readings.iter().any(holds_members_or_rows) {

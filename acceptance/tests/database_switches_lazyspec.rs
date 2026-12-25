@@ -712,6 +712,39 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
 }
 
 #[test]
+fn a_filter_given_by_reference_is_left_encoded_where_lzw_is_switched_off() {
+    let stored = lzw_in_hexadecimal(MARK);
+    let document = [
+        format!(
+            "%PDF-1.4\n1 0 obj\n<</Type/EmbeddedFile/Length {}/Filter 2 0 R>>\nstream\n",
+            stored.len()
+        )
+        .as_bytes(),
+        &stored,
+        b"\nendstream\nendobj\n2 0 obj\n[/ASCIIHexDecode/LZWDecode]\nendobj\n",
+        b"trailer\n<</Size 3>>\n%%EOF\n",
+    ]
+    .concat();
+    let databases = Databases::recognising_every_type(
+        "switched-off-lzw-by-reference",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let decoded = databases.native(&databases.image("on", &[]), &document);
+    assert_eq!(decoded["verdict"], "detected", "{decoded}");
+    let switched_off = databases.image("off", &[("own.cfg", "OTHER:0x7bbf")]);
+    let left = databases.native(&switched_off, &document);
+    assert_eq!(left["verdict"], "incomplete", "{left}");
+    assert_eq!(
+        left["findings"],
+        json!([finding("pdf-lzw-streams", "other-lzw")]),
+        "{left}"
+    );
+}
+
+#[test]
 fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause() {
     const REQUIREMENT: &str =
         "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";

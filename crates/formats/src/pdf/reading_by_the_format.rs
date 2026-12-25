@@ -165,6 +165,10 @@ impl ReadingByTheFormat<'_> {
         }
     }
 
+    pub const fn left_an_lzw_stream_encoded(&self) -> bool {
+        matches!(&self.found, ObjectsFound::Found(objects) if objects.left_an_lzw_stream_encoded())
+    }
+
     fn name_what_was_left_out(&self, context: &mut ModuleContext) {
         let not_reached = match &self.found {
             ObjectsFound::Found(objects) => objects.next_in_the_table(),
@@ -291,9 +295,15 @@ impl<'o> Extraction<'_, 'o> {
             .read_beside(document.read_again_and_metered_by(work));
         let heads = ObjectHeads::found_in(&text, memory);
         text.take_failure()?;
-        Ok(heads
-            .ok()
-            .map(|heads| ObjectsByTheFormat::new(text, self.header, heads, memory)))
+        Ok(heads.ok().map(|heads| {
+            ObjectsByTheFormat::new(
+                text,
+                self.header,
+                heads,
+                memory,
+                context.content_switches().lzw_streams,
+            )
+        }))
     }
 
     fn object_read_by_the_format(

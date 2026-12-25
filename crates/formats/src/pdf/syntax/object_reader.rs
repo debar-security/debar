@@ -1,3 +1,4 @@
+use crate::context::LzwStreams;
 use crate::pdf::objects::Filter;
 use crate::pdf::searchable::Searchable;
 use crate::pdf::syntax::choices::told_apart;
@@ -95,13 +96,39 @@ impl NearestKeyword {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct ObjectReader {
+    lzw_streams: LzwStreams,
+    one_is_left_encoded: bool,
     end_of_a_stream: NearestKeyword,
     end_of_an_object: NearestKeyword,
 }
 
 impl ObjectReader {
+    pub fn of(lzw_streams: LzwStreams) -> Self {
+        Self {
+            lzw_streams,
+            one_is_left_encoded: false,
+            end_of_a_stream: NearestKeyword::default(),
+            end_of_an_object: NearestKeyword::default(),
+        }
+    }
+
+    pub const fn left_an_lzw_stream_encoded(&self) -> bool {
+        self.one_is_left_encoded
+    }
+
+    fn leave_lzw_encoded_in(&mut self, dictionaries: &mut [StreamDictionary]) {
+        let filters = dictionaries
+            .iter_mut()
+            .flat_map(|dictionary| &mut dictionary.filters);
+        for read in filters.filter(|read| read.filter == Filter::Lzw) {
+            read.filter = Filter::LzwLeftEncoded;
+            read.prediction = None;
+            self.one_is_left_encoded = true;
+        }
+    }
+
     pub fn read<T: Searchable + ?Sized>(
         &mut self,
         text: &T,
@@ -156,7 +183,10 @@ impl ObjectReader {
         entries: &Entries,
         neighbours: &Neighbours<'_>,
     ) -> Vec<StreamRead> {
-        let dictionaries = entries.read_by_each_claimant(neighbours.numbered);
+        let mut dictionaries = entries.read_by_each_claimant(neighbours.numbered);
+        if self.lzw_streams == LzwStreams::LeftEncoded {
+            self.leave_lzw_encoded_in(&mut dictionaries);
+        }
         let lengths = entries.lengths(neighbours.numbered);
         let mut every_reading_is_told_apart = lengths.are_all_told_apart;
         let stated: Vec<Bounds> = starts
@@ -525,7 +555,12 @@ mod tests {
     }
 
     fn data_of(text: &[u8]) -> Option<&[u8]> {
-        let read = read_with(&mut ObjectReader::default(), text, 0, text.length())?;
+        let read = read_with(
+            &mut ObjectReader::of(LzwStreams::Decoded),
+            text,
+            0,
+            text.length(),
+        )?;
         let start = usize::try_from(read.start).unwrap();
         text.get(start..start + usize::try_from(read.length).unwrap())
     }
@@ -625,7 +660,7 @@ mod tests {
                 next_object: text.length(),
                 numbered: &NoOtherObjects,
             };
-            let read = ObjectReader::default().read(text, 0, &neighbours);
+            let read = ObjectReader::of(LzwStreams::Decoded).read(text, 0, &neighbours);
             let WhatFollows::AStreamReadByEachClaimant(streams) = read.follows else {
                 panic!("{}", String::from_utf8_lossy(text));
             };
@@ -657,7 +692,12 @@ mod tests {
             ),
             (b"<</Filter null>>stream\n", &[]),
         ] {
-            let read = read_with(&mut ObjectReader::default(), text, 0, text.length());
+            let read = read_with(
+                &mut ObjectReader::of(LzwStreams::Decoded),
+                text,
+                0,
+                text.length(),
+            );
             let named: Option<Vec<Filter>> = read.map(|read| {
                 let named = read.dictionary.filters.iter().map(|read| read.filter);
                 named.collect()
@@ -676,7 +716,7 @@ mod tests {
         let read_of = |streams: usize| {
             let text = b"<</Filter/AHx>>stream\n4 ".repeat(streams);
             let counted = CountedBytes::of(&text);
-            let mut reader = ObjectReader::default();
+            let mut reader = ObjectReader::of(LzwStreams::Decoded);
             for start in (0..text.len()).step_by(text.len() / streams) {
                 let start = u64::try_from(start).unwrap();
                 let _ = read_with(&mut reader, &counted, start, start);
@@ -720,7 +760,7 @@ mod tests {
             let counted = CountedBytes::of(&text);
             let ration = Ration::of(TIMES_THE_TEXT_IS_RATIONED * length);
             let rationed = RationedText::new(&counted, &ration);
-            let mut reader = ObjectReader::default();
+            let mut reader = ObjectReader::of(LzwStreams::Decoded);
             for (position, start) in starts.iter().enumerate() {
                 let next = starts.get(position + 1).copied().unwrap_or(length);
                 let _ = read_with(&mut reader, &rationed, *start, next);
