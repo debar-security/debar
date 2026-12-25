@@ -318,9 +318,9 @@ fn an_szdd_file_is_unpacked_in_native_mode_as_its_format_defines() {
     assert_eq!(whole.verdict, "clean", "{REQUIREMENT}");
     assert_eq!(whole.findings, 0, "{REQUIREMENT}");
     for (setting, limit) in [
-        ("--limits.extra-files=0", "extra-files"),
-        ("--limits.extra-size=1KiB", "extra-size"),
-        ("--limits.added-scan-time=0ms", "added-scan-time"),
+        ("--limits.extra-content-objects=0", "extra-content-objects"),
+        ("--memory.extra-content=1KiB", "extra-content"),
+        ("--limits.extra-content-work=0ms", "extra-content-work"),
     ] {
         let left_out = scanned(&directory, &compiled.image, &harmless, &[setting]);
         assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");

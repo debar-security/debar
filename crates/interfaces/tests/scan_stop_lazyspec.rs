@@ -22,14 +22,14 @@ use stopping_scans::{
 };
 
 const SPILLED: [(&str, &str); 1] = [("memory.produced-bytes", "0B")];
-const CUT_BY_THE_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "1ms")];
+const CUT_BY_THE_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-work", "1ms")];
 const REASONS: [StopReason; 2] = [StopReason::ShuttingDown, StopReason::ScanWallTime];
 const PROGRAM_WORK_OF_A_LONG_RUN: [(&str, &str); 1] = [("limits.program-work", "100000000")];
 const HELD_WHOLE_WITHIN_A_SCAN_TIME: [(&str, &str); 2] = [
     WHOLE_OBJECT_BYTES_HOLDING_IT[0],
-    ("limits.scan-time", "12ms"),
+    ("limits.scan-work", "12ms"),
 ];
-const PAGED_WITHIN_A_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-time", "12ms")];
+const PAGED_WITHIN_A_SCAN_TIME: [(&str, &str); 1] = [("limits.scan-work", "12ms")];
 
 fn stopped_for(scanned: &Scanned) -> Option<StopReason> {
     match scanned.report.completion {
@@ -246,7 +246,7 @@ fn ends_within_the_bound_matching_an_object_whole(requirement: &str, scanning: &
     ] {
         let within_a_scan_time = given
             .iter()
-            .any(|(setting, _)| *setting == "limits.scan-time");
+            .any(|(setting, _)| *setting == "limits.scan-work");
         let whole = scanning.unstopped(&never_found, given);
         assert_eq!(
             whole.names_the_scan_time(),

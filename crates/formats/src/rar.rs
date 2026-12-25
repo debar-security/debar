@@ -1,5 +1,9 @@
 mod archive_end;
+mod blake2sp;
+mod blocks;
+mod bytes_in_use;
 mod comment_text;
+mod content_check;
 mod declared_size;
 mod entries;
 mod entry_production;
@@ -35,11 +39,12 @@ mod rar_codes;
 mod rar_window;
 
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
-use crate::accounts::AccountsForItself;
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
 use crate::formats::Format;
-use crate::module::{ExtentFound, FormatModule, ModuleError, PartSource, Stage};
+use crate::module::{ExtentFound, FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::rar::archive_end::{archive_extent_found_beyond_the_reference, ends_with_an_end_block};
 use crate::rar::entries::Entries;
@@ -72,7 +77,7 @@ impl FormatModule for RarArchives {
     }
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        AccountsForItself::NotYet { listed_as: "RAR" }
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
     }
 
     fn open<'o>(
@@ -95,5 +100,16 @@ impl FormatModule for RarArchives {
         object: &Object<'_>,
     ) -> Result<bool, ModuleError> {
         ends_with_an_end_block(object)
+    }
+}
+
+impl StatesBytesInUse for RarArchives {
+    fn bytes_in_use(
+        &self,
+        object: &Object<'_>,
+        _accounts: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        bytes_in_use::bytes_in_use(object, each)
     }
 }
