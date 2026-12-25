@@ -18,6 +18,7 @@ use crate::pdf::searchable::Searchable;
 use crate::pdf::settled_reading::{Decoded, DoubtfulReading, Undone};
 use crate::pdf::syntax::{
     EndsWhere, Holds, ObjectHeads, StreamDictionary, StreamRead, Unsettled, WhatFollows,
+    after_the_white_space_at,
 };
 
 const START_OF_A_DOCUMENT: &[u8] = b"%PDF-";
@@ -471,7 +472,7 @@ impl<'o> Extraction<'_, 'o> {
             !is_deciphered(read)
                 && readings
                     .iter()
-                    .any(|another| decodes_the_same_after_white_space(read, another))
+                    .any(|another| decodes_the_same_after_white_space(document, read, another))
         };
         let readings: Vec<ReadAgain<'o>> = readings
             .iter()
@@ -572,7 +573,11 @@ fn read_otherwise<'o>(
     }))
 }
 
-fn decodes_the_same_after_white_space(read: &StreamRead, starting_later: &StreamRead) -> bool {
+fn decodes_the_same_after_white_space(
+    document: &DocumentBytes<'_>,
+    read: &StreamRead,
+    starting_later: &StreamRead,
+) -> bool {
     let passes_over_white_space = read.dictionary.filters.first().is_some_and(|read| {
         matches!(
             read.filter,
@@ -584,6 +589,7 @@ fn decodes_the_same_after_white_space(read: &StreamRead, starting_later: &Stream
         && read.start < starting_later.start
         && end_of(read.start, read.length)
             <= end_of(starting_later.start, starting_later.length).saturating_add(LINE_END_BYTES)
+        && starting_later.start <= after_the_white_space_at(document, read.start)
 }
 
 fn is_scanned_as_an_object(dictionary: &StreamDictionary, object: &PdfObject) -> bool {

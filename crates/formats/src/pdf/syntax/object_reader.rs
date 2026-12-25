@@ -143,32 +143,37 @@ impl ObjectReader {
         if !lexer.takes(STREAM) {
             return Ok(WhatFollows::NoStream);
         }
-        let starts = StartOfTheData::after_the_keyword(lexer);
+        let starts = StartsOfTheData::after_the_keyword(lexer);
         Ok(WhatFollows::AStreamReadByEachClaimant(
-            self.read_by_each_claimant(text, starts, &entries, neighbours),
+            self.read_by_each_claimant(text, &starts, &entries, neighbours),
         ))
     }
 
     fn read_by_each_claimant<T: Searchable + ?Sized>(
         &mut self,
         text: &T,
-        starts: StartOfTheData,
+        starts: &StartsOfTheData,
         entries: &Entries,
         neighbours: &Neighbours<'_>,
     ) -> Vec<StreamRead> {
         let dictionaries = entries.read_by_each_claimant(neighbours.numbered);
         let lengths = entries.lengths(neighbours.numbered);
         let mut every_reading_is_told_apart = lengths.are_all_told_apart;
-        let stated = stated_bounds(text, starts, &lengths);
-        every_reading_is_told_apart &= !stated.is_empty() || lengths.are_all_found;
-        let no_length_tells_the_end_from: Vec<u64> = starts
+        let stated: Vec<Bounds> = starts
             .each()
-            .filter(|start| !stated.iter().any(|bounds| bounds.start == *start))
+            .flat_map(|start| stated_bounds(text, start, starts, &lengths))
+            .collect();
+        every_reading_is_told_apart &= !stated.is_empty() || lengths.are_all_found;
+        let read_to_the_end_found_from: Vec<u64> = starts
+            .each()
+            .filter(|start| {
+                !starts.is_only_one() || !stated.iter().any(|bounds| bounds.start == *start)
+            })
             .collect();
         let mut readings = Vec::new();
         for dictionary in &dictionaries {
             let mut every_bounds = stated.clone();
-            for start in &no_length_tells_the_end_from {
+            for start in &read_to_the_end_found_from {
                 every_bounds.extend(self.found_bounds(
                     text,
                     *start,
@@ -254,49 +259,70 @@ impl ObjectReader {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
-struct StartOfTheData {
+struct StartsOfTheData {
     after_its_line: u64,
-    before_a_line_end_after_a_tab: Option<u64>,
+    where_other_blanks_lead: Vec<u64>,
 }
 
-impl StartOfTheData {
+impl StartsOfTheData {
     fn after_the_keyword<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> Self {
         let after_the_keyword = lexer.at();
-        let mut passes_a_tab = false;
-        loop {
-            if lexer.taken(b'\t') {
-                passes_a_tab = true;
-            } else if !lexer.taken(b' ') {
-                break;
-            }
-        }
-        let after_the_blanks = lexer.at();
-        let line_ends = lexer.taken(b'\r');
-        if lexer.taken(b'\n') || line_ends {
-            Self {
+        if passes_a_line_end(lexer) {
+            return Self {
                 after_its_line: lexer.at(),
-                before_a_line_end_after_a_tab: passes_a_tab.then_some(after_the_blanks),
-            }
+                where_other_blanks_lead: Vec::new(),
+            };
+        }
+        passes_each(b" \t", lexer);
+        let after_its_line = if passes_a_line_end(lexer) {
+            lexer.at()
         } else {
-            Self {
-                after_its_line: after_the_keyword,
-                before_a_line_end_after_a_tab: None,
-            }
+            after_the_keyword
+        };
+        lexer.go_back_to(after_the_keyword);
+        passes_each(b" \t\x0b\x0c", lexer);
+        passes_a_line_end(lexer);
+        let after_every_blank = lexer.at();
+        lexer.go_back_to(after_the_keyword);
+        passes_each(b" ", lexer);
+        let after_one_byte_more = if passes_a_line_end(lexer) {
+            lexer.at()
+        } else {
+            lexer.at().saturating_add(1)
+        };
+        let mut where_other_blanks_lead = vec![after_every_blank, after_one_byte_more];
+        where_other_blanks_lead.dedup();
+        where_other_blanks_lead.retain(|start| *start != after_its_line);
+        Self {
+            after_its_line,
+            where_other_blanks_lead,
         }
     }
 
-    fn each(self) -> impl Iterator<Item = u64> {
-        std::iter::once(self.after_its_line).chain(self.before_a_line_end_after_a_tab)
+    const fn is_only_one(&self) -> bool {
+        self.where_other_blanks_lead.is_empty()
     }
+
+    fn each(&self) -> impl Iterator<Item = u64> {
+        std::iter::once(self.after_its_line).chain(self.where_other_blanks_lead.iter().copied())
+    }
+}
+
+fn passes_each<T: Searchable + ?Sized>(blanks: &[u8], lexer: &mut Lexer<'_, T>) {
+    while blanks.iter().any(|blank| lexer.taken(*blank)) {}
+}
+
+fn passes_a_line_end<T: Searchable + ?Sized>(lexer: &mut Lexer<'_, T>) -> bool {
+    let is_returned = lexer.taken(b'\r');
+    lexer.taken(b'\n') || is_returned
 }
 
 fn stated_bounds<T: Searchable + ?Sized>(
     text: &T,
-    starts: StartOfTheData,
+    first_byte: u64,
+    starts: &StartsOfTheData,
     lengths: &Counts,
 ) -> Vec<Bounds> {
-    let first_byte = starts.after_its_line;
     let after_white_space = after_the_white_space_at(text, first_byte);
     let after_one_byte = first_byte.saturating_add(1).min(after_white_space);
     let mut confirmed = Vec::new();
@@ -328,7 +354,7 @@ fn stated_bounds<T: Searchable + ?Sized>(
     }
     let are_all_confirmed = lengths.are_all_found
         && lengths.each_is_a_count
-        && starts.before_a_line_end_after_a_tab.is_none()
+        && starts.is_only_one()
         && confirmed.len() == lengths.stated.len()
         && confirmed.iter().all(|bounds| bounds.start == first_byte);
     if !are_all_confirmed {
@@ -393,7 +419,7 @@ impl Bounds {
     }
 }
 
-fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) -> u64 {
+pub fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) -> u64 {
     let mut at = start;
     while text.byte(at).is_some_and(is_structure_space) {
         at = at.saturating_add(1);
@@ -560,6 +586,22 @@ mod tests {
             (
                 b"<</Length 5>>stream\r\n\ndata \r\nendstream",
                 &[b"\ndata", b"data "],
+            ),
+            (
+                b"<</Length 4>>stream\tdata\nendstream",
+                &[b"data", b"\tdata", b"\tdat"],
+            ),
+            (
+                b"<</Length 4>>stream\t\t\ndata\nendstream",
+                &[b"data", b"\t\ndata", b"\t\nda"],
+            ),
+            (
+                b"<</Length 4>>stream\x0b\ndata\nendstream",
+                &[b"data", b"\x0b\ndata", b"\x0b\nda", b"\ndata", b"\ndat"],
+            ),
+            (
+                b"<</Length 9>>stream  data\nendstream",
+                &[b"  data", b"data", b"ata"],
             ),
             (b"<</Length 4>>stream\ndata\nendstream", &[b"data"]),
         ] {

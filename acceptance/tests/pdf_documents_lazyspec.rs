@@ -2072,7 +2072,125 @@ fn data_is_read_from_every_place_it_may_start(requirement: &str) {
         Expected::Found,
         "enciphered data that begins as white space does",
     ));
+    for blanks in [&b"\t"[..], b" ", b"  \t", b"\x0b", b"\x0c\n", b"\x0b\t\r\n"] {
+        for length in [
+            LengthStated::OfTheData,
+            LengthStated::OfItsBlanksToo,
+            LengthStated::None,
+        ] {
+            documents.push((
+                enciphered_after(blanks, length, &body),
+                Expected::Found,
+                "enciphered data after blanks that end no line",
+            ));
+            let coded = lzw(&[], &body);
+            let stated = length.of(blanks, &coded);
+            let keys = format!("@5 0 obj\n<< /Filter /LZWDecode{stated} >>stream");
+            let stream = [keys.as_bytes(), blanks, &coded, CLOSED.as_bytes()].concat();
+            documents.push((
+                attached_and_beside(&stream, &[]),
+                Expected::Found,
+                "codes after blanks that end no line",
+            ));
+        }
+    }
     each_is_as_expected(requirement, documents);
+    data_after_blanks_is_read_from_the_places_readers_start_at(requirement);
+    each_end_two_lengths_state_is_read_to(requirement);
+}
+
+fn data_after_blanks_is_read_from_the_places_readers_start_at(requirement: &str) {
+    let text = b"a file with no filter, which stands after blanks. ".repeat(4);
+    let after_the_blanks = &text[..];
+    let past_one_byte = &text[1..];
+    let from_the_second_blank = [&b"\t\n"[..], &text].concat();
+    let from_the_last_blank = [&b" "[..], &text].concat();
+    for (blanks, given) in [
+        (&b"\t"[..], after_the_blanks),
+        (b" \x0b", after_the_blanks),
+        (b"\x0c\n", after_the_blanks),
+        (b"  ", past_one_byte),
+        (b"\t\t\n", &from_the_second_blank),
+    ] {
+        let (directory, compiled) = databases_of_hashes(&[(given, "Test.Whole")]);
+        let input = directory.join("blanks.pdf");
+        for length in [
+            LengthStated::OfTheData,
+            LengthStated::OfItsBlanksToo,
+            LengthStated::None,
+        ] {
+            let stated = length.of(blanks, &text);
+            let keys = format!("@5 0 obj\n<< /Desc (stream){stated} >>stream");
+            let stream = [keys.as_bytes(), blanks, &text, CLOSED.as_bytes()].concat();
+            write_file(&input, &attached_and_beside(&stream, &[])).unwrap();
+            let scanned = native_scan(&compiled.image, &[EVERY_MATCH], &input).unwrap();
+            assert_eq!(
+                scanned["detections"][0]["name"], "Test.Whole.UNOFFICIAL",
+                "{requirement}: {blanks:?} {stated}: {scanned}"
+            );
+        }
+    }
+    let (directory, compiled) = databases_of_hashes(&[(&from_the_last_blank, "Test.Whole")]);
+    let input = directory.join("blanks.pdf");
+    for (before_the_data, is_named) in [
+        ("\n", false),
+        ("\n ", false),
+        ("\t\n", true),
+        ("\t\n ", true),
+    ] {
+        let keys = format!(
+            "@5 0 obj\n<< /Length {} >>stream",
+            from_the_last_blank.len()
+        );
+        let stream = [
+            keys.as_bytes(),
+            before_the_data.as_bytes(),
+            &from_the_last_blank,
+            CLOSED.as_bytes(),
+        ]
+        .concat();
+        write_file(&input, &attached_and_beside(&stream, &[])).unwrap();
+        let found = &["Test.Whole.UNOFFICIAL"];
+        finds_and_names(&compiled.image, &input, found, is_named, before_the_data);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum LengthStated {
+    OfTheData,
+    OfItsBlanksToo,
+    None,
+}
+
+impl LengthStated {
+    fn of(self, blanks: &[u8], data: &[u8]) -> String {
+        match self {
+            Self::OfTheData => format!(" /Length {}", data.len()),
+            Self::OfItsBlanksToo => format!(" /Length {}", blanks.len() + data.len()),
+            Self::None => String::new(),
+        }
+    }
+}
+
+fn enciphered_after(blanks: &[u8], length: LengthStated, contents: &[u8]) -> Vec<u8> {
+    let part = Part::Stream {
+        dictionary: "/Type /EmbeddedFile",
+        data: contents,
+    };
+    let catalog = Part::Plain(b"<< /Type /Catalog >>");
+    let document = encrypted_pdf(Handler::Rc4OfRevision3, b"", &[catalog, part]);
+    let as_written = format!(" /Length {} >>\nstream\n", contents.len());
+    let at = document
+        .windows(as_written.len())
+        .position(|window| window == as_written.as_bytes())
+        .unwrap();
+    [
+        &document[..at],
+        format!("{} >>\nstream", length.of(blanks, contents)).as_bytes(),
+        blanks,
+        &document[at + as_written.len()..],
+    ]
+    .concat()
 }
 
 fn enciphered_to_begin_with_white_space(contents: &[u8]) -> Vec<u8> {
@@ -2133,6 +2251,18 @@ fn an_object_stream_is_read_only_with_its_doubts(requirement: &str) {
             documents.push((document, expected, "a file an object stream attaches"));
         }
     }
+    let after_a_blank_line = [
+        b"@9 0 obj\n<< /Type /ObjStm /N 1 /First 4 /Filter /LZW /Length (x) >>stream\n\n",
+        &lzw(&[], held.as_bytes())[..],
+        CLOSED.as_bytes(),
+    ]
+    .concat();
+    let attached = image("/RunLengthDecode", &run_length(&file));
+    documents.push((
+        with_a_table(&[(1, &catalog), (5, &attached), (9, &after_a_blank_line)]),
+        Expected::Named,
+        "an object stream whose codes start after a blank line",
+    ));
     let specification = numbered(4, FILE_SPECIFICATION.as_bytes());
     let decoy = numbered(5, b"null");
     let rows_cut_short = numbered(
@@ -2225,14 +2355,63 @@ fn bytes_the_reference_gives_otherwise_are_read_again(requirement: &str) {
         finds_and_names(&compiled.image, &input, found, false, requirement);
     }
     let escaped = [&b"\x1b"[..], &b"[1mbold text of a terminal".repeat(6)].concat();
-    let data = lzw_of_literals_alone(&escaped);
-    assert_eq!(data[0], b'\r', "{requirement}");
-    let (directory, compiled) = databases_of_hashes(&[(&escaped, "Test.Whole")]);
-    let input = directory.join("return.pdf");
-    let attached = numbered(5, &attachment("/Filter /LZW", "", ON_ITS_OWN_LINE, &data));
-    write_file(&input, &attached_and_beside(&attached, &[])).unwrap();
-    let found = &["Test.Whole.UNOFFICIAL"];
-    finds_and_names(&compiled.image, &input, found, false, requirement);
+    let even_bytes = b"bdfhjlnprtvxz BDFHJLNPRTVXZ".repeat(4);
+    let whole_without_its_first_code = [&b"\x1a"[..], &even_bytes[..103], b"a\x02"].concat();
+    for contents in [escaped, whole_without_its_first_code] {
+        let data = lzw_of_literals_alone(&contents);
+        assert_eq!(data[0], b'\r', "{requirement}");
+        let (directory, compiled) = databases_of_hashes(&[(&contents, "Test.Whole")]);
+        let input = directory.join("return.pdf");
+        let attached = numbered(5, &attachment("/Filter /LZW", "", ON_ITS_OWN_LINE, &data));
+        write_file(&input, &attached_and_beside(&attached, &[])).unwrap();
+        let found = &["Test.Whole.UNOFFICIAL"];
+        finds_and_names(&compiled.image, &input, found, false, requirement);
+    }
+}
+
+fn each_end_two_lengths_state_is_read_to(requirement: &str) {
+    let first_part = b"a first part";
+    let its_run = &run_length(first_part)[..=first_part.len()];
+    let data = [
+        its_run,
+        b"\nendstream x",
+        &run_length(&b"and a second part".repeat(9)),
+    ]
+    .concat();
+    let (directory, compiled) = databases_of_hashes(&[(first_part, "Test.First.Part")]);
+    let input = directory.join("lengths.pdf");
+    let short = its_run.len();
+    let long = data.len();
+    let written_short = numbered(6, short.to_string().as_bytes());
+    let written_long = numbered(6, long.to_string().as_bytes());
+    for (length, counts) in [
+        (
+            "/Length 6 0 R".to_owned(),
+            [&written_short[1..], &written_long],
+        ),
+        (
+            "/Length 6 0 R".to_owned(),
+            [&written_long[1..], &written_short],
+        ),
+        (
+            format!("/Desc (/Length {long}) /Length {short}"),
+            [&[], &written_short],
+        ),
+    ] {
+        let attached = [
+            format!("@5 0 obj\n<< /Filter /RunLengthDecode {length} >>stream\n").as_bytes(),
+            &data,
+            CLOSED.as_bytes(),
+        ]
+        .concat();
+        let document = attached_and_beside(&attached, &[(6, &counts.concat())]);
+        write_file(&input, &document).unwrap();
+        let scanned = native_scan(&compiled.image, &[EVERY_MATCH], &input).unwrap();
+        assert_eq!(
+            scanned["detections"][0]["name"], "Test.First.Part.UNOFFICIAL",
+            "{requirement}: {length}: {scanned}"
+        );
+    }
 }
 
 fn lzw_of_literals_alone(contents: &[u8]) -> Vec<u8> {

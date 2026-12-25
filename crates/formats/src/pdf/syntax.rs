@@ -12,7 +12,7 @@ pub use listed_objects::{
 pub use object_heads::{Head, ObjectHeads};
 pub use object_reader::{
     EndsWhere, Neighbours, NumberedObjects, ObjectRead, ObjectReader, StreamRead, WereAllFound,
-    WhatFollows,
+    WhatFollows, after_the_white_space_at,
 };
 pub use rationed_text::{Ration, RationedText};
 pub use stream_dictionary::{
