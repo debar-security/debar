@@ -5264,6 +5264,7 @@ enum VolumeBehindTheMark {
 const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
     match kind {
         ObjectKind::Arj
+        | ObjectKind::MicrosoftHelp
         | ObjectKind::Tnef
         | ObjectKind::SevenZip
         | ObjectKind::Hangul3
@@ -5308,7 +5309,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Unreadable
         | ObjectKind::Elf
         | ObjectKind::MachO
-        | ObjectKind::MicrosoftHelp
         | ObjectKind::SymbianInstaller
         | ObjectKind::ScriptEncoded
         | ObjectKind::Graphics

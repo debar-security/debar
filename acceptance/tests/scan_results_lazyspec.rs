@@ -17,6 +17,7 @@ use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cab
 use acceptance::coded_streams::{ImplodeShape, imploded};
 use acceptance::hangul_document;
 use acceptance::hangul3_document::{self, Hangul3Document};
+use acceptance::help_file::HelpFile;
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
@@ -3540,6 +3541,16 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
                 .ok_or("a short disk")?,
         ),
     )];
+    let mut help = HelpFile::of(&[("/a.htm", b"words")])
+        .written()
+        .ok_or("no help file")?
+        .bytes;
+    help.resize(DISK_IMAGE_LENGTH, 0);
+    let is_free =
+        |at: usize, length: usize| help.iter().skip(at).take(length).all(|byte| *byte == 0);
+    if marks.iter().all(|(at, mark)| is_free(*at, mark.len())) {
+        documents.push(("chm", marked(&help, marks)));
+    }
     if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
         documents.push(("hwp3", marked(&hangul3, marks)));
     }
