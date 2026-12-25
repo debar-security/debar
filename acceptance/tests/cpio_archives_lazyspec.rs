@@ -11,7 +11,7 @@ mod cpio_archive;
 use std::path::Path;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
 use cpio_archive::{Entry, Variant, cpio_archive};
@@ -29,6 +29,10 @@ const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
 Test.Inner:0:*:494e4e4552424f445954455854
 ";
+const MARKED_AT_ITS_START: &str = "\
+Test.StartsOne:0:0:4f4e455354415254
+Test.StartsTwo:0:0:54574f5354415254
+";
 const MAX_SCAN_SIZE: &str = "Heuristics.Limits.Exceeded.MaxScanSize";
 const SYMBOLIC_LINK: u32 = 0o120_777;
 
@@ -39,7 +43,11 @@ fn databases(
     let directory = scratch_directory(test).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
-    let mut files = vec![("types.ftm", FILE_TYPES), ("local.ndb", BODIES)];
+    let mut files = vec![
+        ("types.ftm", FILE_TYPES),
+        ("local.ndb", BODIES),
+        ("starts.ndb", MARKED_AT_ITS_START),
+    ];
     if !container_signatures.is_empty() {
         files.push(("local.cdb", container_signatures));
     }
@@ -56,6 +64,43 @@ fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) ->
     let mut all = vec!["--every-match"];
     all.extend_from_slice(options);
     comparison_report_objects(image, &all, &input, directory).unwrap()
+}
+
+fn native_scan(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+) -> (Vec<String>, Vec<String>, Value) {
+    let input = directory.join("scanned");
+    write_file(&input, contents).unwrap();
+    let output = std::process::Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .arg("scan")
+        .arg("--image")
+        .arg(image)
+        .arg("--matching.every-match=true")
+        .arg(&input)
+        .output()
+        .unwrap();
+    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let texts = |list: &str, keys: &[&str]| -> Vec<String> {
+        native[list]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                keys.iter()
+                    .find_map(|key| entry[*key].as_str())
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect()
+    };
+    let mut found = texts("detections", &["signature", "name"]);
+    found.sort();
+    found.dedup();
+    let named = texts("findings", &["limit", "what"]);
+    (found, named, native["verdict"].clone())
 }
 
 fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
@@ -469,5 +514,180 @@ fn a_cpio_ends_at_the_first_entry_a_scan_limit_refuses() {
             !tested.contains(&"Test.Third.UNOFFICIAL".to_owned()),
             "{REQUIREMENT} {variant:?}"
         );
+    }
+}
+
+#[test]
+fn what_follows_a_cpios_end_is_scanned_as_extra_content() {
+    const REQUIREMENT: &str = "What Follows A CPIO's End Is Scanned As Extra Content";
+    let marked = |mark: &str| {
+        let mut contents = mark.as_bytes().to_vec();
+        contents.extend(text_holding(b"words", "an entry", 20));
+        multiple_of_four(contents)
+    };
+    let one = "Test.StartsOne.UNOFFICIAL";
+    let two = "Test.StartsTwo.UNOFFICIAL";
+    let (directory, compiled) = databases("cpio-after-its-end", "");
+    for variant in Variant::ALL {
+        let mut ended = cpio_archive(variant, &[Entry::file("a", &marked("words"))]);
+        ended.resize(ended.len().next_multiple_of(512) + 512, 0);
+        let too_large = Entry::file("x", b"").declaring(50_000_000).record(variant);
+        let appended = cpio_archive(
+            variant,
+            &[
+                Entry::file("one", &marked("ONESTART")),
+                Entry::file("two", &marked("TWOSTART")),
+            ],
+        );
+        let mut cut_in_its_data = Entry::file("two", &marked("TWOSTART")).record(variant);
+        cut_in_its_data.truncate(cut_in_its_data.len() - 100);
+        for (what, contents, found) in [
+            (
+                "an archive",
+                [ended.as_slice(), &appended].concat(),
+                &[one, two][..],
+            ),
+            (
+                "an archive further on",
+                [ended.as_slice(), b"not a header", &appended].concat(),
+                &[one, two],
+            ),
+            (
+                "an archive whose header lies over the end of a piece read",
+                [ended.as_slice(), &b"x".repeat(64 * 1024 - 20), &appended].concat(),
+                &[one, two],
+            ),
+            (
+                "an archive after a header that declares more than is there",
+                [ended.as_slice(), b"rubbish", &too_large, &appended].concat(),
+                &[one, two],
+            ),
+            (
+                "no archive",
+                [ended.as_slice(), &marked("ONESTART")].concat(),
+                &[one],
+            ),
+            (
+                "an archive whose last entry the end cuts",
+                [
+                    ended.as_slice(),
+                    &Entry::file("one", &marked("ONESTART")).record(variant),
+                    &cut_in_its_data,
+                ]
+                .concat(),
+                &[one, two],
+            ),
+            (
+                "an archive further on whose last entry the end cuts",
+                [
+                    ended.as_slice(),
+                    b"rubbish!",
+                    &Entry::file("one", &marked("ONESTART")).record(variant),
+                    &cut_in_its_data,
+                ]
+                .concat(),
+                &[one, two],
+            ),
+            (
+                "an archive whose last header the end cuts",
+                [
+                    ended.as_slice(),
+                    &Entry::file("one", &marked("ONESTART")).record(variant),
+                    &cut_in_its_data[..20],
+                ]
+                .concat(),
+                &[one],
+            ),
+            ("zeros", [ended.as_slice(), &[0; 4_096]].concat(), &[]),
+        ] {
+            let native = native_scan(&directory, &compiled.image, &contents);
+            assert_eq!(native.0, found, "{REQUIREMENT}: {variant:?} {what}");
+            assert_eq!(
+                native.1,
+                Vec::<String>::new(),
+                "{REQUIREMENT}: {variant:?} {what}"
+            );
+            let reported = objects(&directory, &compiled.image, &contents, &[]);
+            assert_eq!(
+                members(&reported).len(),
+                1,
+                "{REQUIREMENT}: {variant:?} {what}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
+    const REQUIREMENT: &str = "A CPIO Holding Data No Entry Was Read From Is Incomplete, Naming It";
+    const FIFO: u32 = 0o010_644;
+    let contents = text_holding(b"words", "an entry", 20);
+    let (directory, compiled) = databases("cpio-data-left-out", "");
+    for variant in Variant::ALL {
+        let longest_path = "a folder/".repeat(455);
+        assert_eq!(longest_path.len(), 4_095);
+        for (what, archive, named) in [
+            (
+                "an intact archive",
+                cpio_archive(
+                    variant,
+                    &[
+                        Entry::file(&longest_path, &contents),
+                        Entry::file("fifo", &contents).with_mode(FIFO),
+                    ],
+                ),
+                None,
+            ),
+            (
+                "a name longer than any path",
+                cpio_archive(
+                    variant,
+                    &[Entry::file(&format!("{longest_path}n"), &contents)],
+                ),
+                Some("bytes-in-use"),
+            ),
+            (
+                "a name that ends before its size does",
+                cpio_archive(variant, &[Entry::file("a\0and more", &contents)]),
+                Some("bytes-in-use"),
+            ),
+            (
+                "a name with zeros after it",
+                cpio_archive(variant, &[Entry::file("a\0\0\0\0", &contents)]),
+                None,
+            ),
+            (
+                "no trailer",
+                Entry::file("a", &contents).record(variant),
+                None,
+            ),
+        ] {
+            let (found, every, verdict) = native_scan(&directory, &compiled.image, &archive);
+            assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+            assert_eq!(
+                every.first().map(String::as_str),
+                named,
+                "{REQUIREMENT}: {variant:?} {what}"
+            );
+            let expected = if named.is_some() {
+                "incomplete"
+            } else {
+                "clean"
+            };
+            assert_eq!(verdict, expected, "{REQUIREMENT}: {variant:?} {what}");
+            let reported = objects(&directory, &compiled.image, &archive, &[]);
+            assert!(
+                reported[0]["limits"].as_array().is_none_or(Vec::is_empty),
+                "{REQUIREMENT}: {variant:?} {what}"
+            );
+        }
+    }
+    let of_a_fifo = Entry::file("fifo", b"ONESTART and more words").with_mode(FIFO);
+    for variant in [Variant::OldBinaryLittleEndian, Variant::OldBinaryBigEndian] {
+        let archive = cpio_archive(variant, std::slice::from_ref(&of_a_fifo));
+        let native = native_scan(&directory, &compiled.image, &archive);
+        assert_eq!(native.0, ["Test.StartsOne.UNOFFICIAL"], "{REQUIREMENT}");
+        let reported = objects(&directory, &compiled.image, &archive, &[]);
+        assert!(members(&reported).is_empty(), "{REQUIREMENT}");
     }
 }

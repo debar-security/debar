@@ -18,6 +18,9 @@ mod autoit_script;
 #[path = "../../../acceptance/src/bzip2_files.rs"]
 #[allow(dead_code)]
 mod bzip2_files;
+#[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
 #[path = "../../../acceptance/tests/builders/egg_archive.rs"]
 #[allow(dead_code)]
 mod egg_archive;
@@ -69,6 +72,9 @@ mod seven_zip_archive;
 #[path = "../../../acceptance/src/szdd_file.rs"]
 #[allow(dead_code)]
 mod szdd_file;
+#[path = "../../../acceptance/src/tar_archive.rs"]
+#[allow(dead_code)]
+mod tar_archive;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
@@ -80,11 +86,12 @@ use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
 use bzip2_files::bzip2_file;
+use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, EGG_ARCHIVES, FormatModule,
-    HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage,
-    TNEF_FILES, ZIP_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, CPIO_ARCHIVES, EGG_ARCHIVES,
+    FormatModule, HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput,
+    OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES,
+    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -136,6 +143,10 @@ impl FormatModule for Forgetting {
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_> {
         self.by.accounts_for_itself()
+    }
+
+    fn kind_in_binary_data(&self, first_bytes: &[u8]) -> Option<ObjectKind> {
+        self.by.kind_in_binary_data(first_bytes)
     }
 
     fn open<'o>(
@@ -578,5 +589,51 @@ fn a_member_of_a_zip_a_module_forgets_is_named_whichever_it_is() {
             .collect();
         let archive = zip_archive(&members);
         each_part_forgotten_is_named(&ZIP_ARCHIVES, &archive, lengths.len());
+    }
+}
+
+#[test]
+fn a_file_of_a_tar_or_what_follows_its_end_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 512, 9_001];
+    for standard in [true, false] {
+        let entries: Vec<tar_archive::Entry> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let entry = tar_archive::Entry::file(&format!("file{name}"), &text(name, length));
+                if standard {
+                    entry
+                } else {
+                    entry.without_magic()
+                }
+            })
+            .collect();
+        let mut archive = tar_archive::tar_archive(&entries);
+        each_part_forgotten_is_named(&TAR_ARCHIVES, &archive, lengths.len());
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&TAR_ARCHIVES, &archive, lengths.len() + 1);
+    }
+}
+
+#[test]
+fn an_entry_of_a_cpio_or_what_follows_its_end_a_module_forgets_is_named_whichever_it_is() {
+    const FIFO: u32 = 0o010_644;
+    let lengths = [70, 6_000, 513, 9_001];
+    for variant in Variant::ALL {
+        let entries: Vec<cpio_archive::Entry> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| {
+                let entry = cpio_archive::Entry::file(&format!("file{name}"), &text(name, length));
+                if name == 2 {
+                    entry.with_mode(FIFO)
+                } else {
+                    entry
+                }
+            })
+            .collect();
+        let mut archive = cpio_archive(variant, &entries);
+        each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len());
+        archive.resize(archive.len() + 512, 0);
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len() + 1);
     }
 }

@@ -57,10 +57,9 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     ("zip.rs", "a ZIP mark with no local header after it"),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 17] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 15] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
-    ("cpio.rs", "cpio"),
     ("flash.rs", "Flash"),
     ("gzip.rs", "gzip"),
     ("html.rs", "web page"),
@@ -71,7 +70,6 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 17] = [
     ("plain_text.rs", "plain text"),
     ("plain_text.rs", "script"),
     ("rtf.rs", "RTF"),
-    ("tar.rs", "tar"),
     (
         "windows_executable_sections.rs",
         "Windows executable sections",

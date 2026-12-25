@@ -4,11 +4,11 @@ use debar_image::{
     RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
-    Completion, FormatModules, NotScannedRecords, ScanReport, ScanSettings, ScanTime, Unobserved,
-    scan_with_modules,
+    Completion, FinishedObject, FormatModules, NotScannedRecords, ObjectObserver, ScanReport,
+    ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 14] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 21] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"EGGA", ObjectKind::Egg),
     (0, b"ALZ\x01", ObjectKind::Alz),
@@ -17,6 +17,16 @@ const MAGICS: [(u32, &[u8], ObjectKind); 14] = [
         b"\xe4\x52\x5c\x7b\x8c\xd8\xa7\x4d\xae\xb1\x53\x78\xd0\x29\x96\xd3",
         ObjectKind::OneNote,
     ),
+    (0, b"7z\xbc\xaf\x27\x1c", ObjectKind::SevenZip),
+    (0, b"Rar!", ObjectKind::Rar),
+    (0, b"RE~^", ObjectKind::Rar),
+    (257, b"ustar", ObjectKind::PosixTar),
+    (0, b"[aliases]", ObjectKind::PosixTar),
+    (0, b"\xc7\x71", ObjectKind::CpioOld),
+    (0, b"\x71\xc7", ObjectKind::CpioOld),
+    (0, b"070707", ObjectKind::CpioOdc),
+    (0, b"070701", ObjectKind::CpioNewc),
+    (0, b"070702", ObjectKind::CpioCrc),
     (0, b"SZDD", ObjectKind::MicrosoftSzdd),
     (
         0,
@@ -24,7 +34,6 @@ const MAGICS: [(u32, &[u8], ObjectKind); 14] = [
         ObjectKind::AutoIt,
     ),
     (2, b"-lh", ObjectKind::Lha),
-    (0, b"7z\xbc\xaf\x27\x1c", ObjectKind::SevenZip),
     (0, b"\x78\x9f\x3e\x22", ObjectKind::Tnef),
     (
         0,
@@ -32,8 +41,6 @@ const MAGICS: [(u32, &[u8], ObjectKind); 14] = [
         ObjectKind::Hangul3,
     ),
     (0, b"\x60\xea", ObjectKind::Arj),
-    (0, b"Rar!", ObjectKind::Rar),
-    (0, b"RE~^", ObjectKind::Rar),
     (0, b"PK\x03\x04", ObjectKind::Zip),
 ];
 
@@ -57,13 +64,19 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::Egg,
         ObjectKind::Alz,
         ObjectKind::OneNote,
+        ObjectKind::SevenZip,
+        ObjectKind::Rar,
+        ObjectKind::PosixTar,
+        ObjectKind::OldTar,
+        ObjectKind::CpioOld,
+        ObjectKind::CpioOdc,
+        ObjectKind::CpioNewc,
+        ObjectKind::CpioCrc,
         ObjectKind::MicrosoftSzdd,
         ObjectKind::AutoIt,
         ObjectKind::Lha,
-        ObjectKind::SevenZip,
         ObjectKind::Tnef,
         ObjectKind::Arj,
-        ObjectKind::Rar,
         ObjectKind::Zip,
         ObjectKind::Text,
         ObjectKind::Script,
@@ -100,7 +113,28 @@ pub fn scanned_by(
     scanned_keeping(NotScannedRecords::Kept, module, document, longest_scan)
 }
 
+#[derive(Default)]
+pub struct EveryObject(pub Vec<Vec<u8>>);
+
+impl ObjectObserver for EveryObject {
+    fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        let mut bytes = vec![0; usize::try_from(object.bytes.length()).unwrap()];
+        object.bytes.read_at(0, &mut bytes).unwrap();
+        self.0.push(bytes);
+    }
+}
+
 pub fn scanned_keeping(
+    not_scanned: NotScannedRecords,
+    module: &dyn FormatModule,
+    document: &[u8],
+    longest_scan: Option<ScanTime>,
+) -> ScanReport {
+    scanned_before(&mut Unobserved, not_scanned, module, document, longest_scan)
+}
+
+pub fn scanned_before(
+    observer: &mut dyn ObjectObserver,
     not_scanned: NotScannedRecords,
     module: &dyn FormatModule,
     document: &[u8],
@@ -118,7 +152,7 @@ pub fn scanned_keeping(
         &document,
         &settings,
         FormatModules::new(&[module]),
-        &mut Unobserved,
+        observer,
     );
     assert!(
         !matches!(report.completion, Completion::Incomplete(_)),

@@ -19,6 +19,9 @@ mod autoit_script;
 #[allow(dead_code)]
 mod egg_archive;
 
+#[path = "builders/cpio_archive.rs"]
+#[allow(dead_code)]
+mod cpio_archive;
 mod distribution;
 #[path = "builders/lha_archive.rs"]
 #[allow(dead_code)]
@@ -66,6 +69,7 @@ use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
 use acceptance::szdd_file::{self, NO_LETTER, literals, szdd_file};
+use acceptance::tar_archive;
 use acceptance::tnef_file::{
     BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, SIGNATURE, TEXT_VALUE, attachment_properties, data,
     message_properties, message_text, packed_rich_text, property, property_list,
@@ -78,6 +82,7 @@ use autoit_script::{
     BEFORE_THE_SCRIPT, EQUALS, Member, PLAIN_SCRIPT, TOKENISED_SCRIPT, Version, autoit_archive,
     quoted, script, variable,
 };
+use cpio_archive::{Variant, cpio_archive};
 use debar::{EffectiveSettings, FileResult, GivenSettings, Image, Scanner};
 use distribution::distributed;
 use lha_archive::Entry as LhaEntry;
@@ -102,6 +107,12 @@ const FILE_TYPES: &str = "\
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:52617221:RAR:CL_TYPE_ANY:CL_TYPE_RAR
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+0:0:c771:CPIO-OLD-LE:CL_TYPE_ANY:CL_TYPE_CPIO_OLD
+0:0:71c7:CPIO-OLD-BE:CL_TYPE_ANY:CL_TYPE_CPIO_OLD
+0:0:303730373037:CPIO-ODC:CL_TYPE_ANY:CL_TYPE_CPIO_ODC
+0:0:303730373031:CPIO-NEWC:CL_TYPE_ANY:CL_TYPE_CPIO_NEWC
+0:0:303730373032:CPIO-CRC:CL_TYPE_ANY:CL_TYPE_CPIO_CRC
 1:EOF-512:6b6f6c79:DMG:CL_TYPE_ANY:CL_TYPE_DMG
 0:0:789f3e22:TNEF:CL_TYPE_ANY:CL_TYPE_TNEF
 0:0:48575020446f63756d656e742046696c652056332e3030201a0102030405:HWP3:CL_TYPE_ANY:CL_TYPE_HWP3
@@ -125,6 +136,12 @@ const ALZ_MAGIC_BYTES: usize = 4;
 const LHA_MARK: Range<usize> = 2..7;
 const KEY_SEED: u32 = 0x1234_567d;
 const ARJ_MARK_BYTES: usize = 2;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkersLie {
+    AtTheStartOfAPart,
+    AnywhereInAnObject,
+}
 
 struct Planted {
     name: String,
@@ -928,6 +945,62 @@ fn rar5_headers_resealed(file: &mut [u8]) {
     }
 }
 
+fn planted_tar_archive() -> Planted {
+    const MAGIC: Range<usize> = 257..262;
+    const HEADER: usize = 512;
+    let mut structure = Vec::new();
+    let mut at = 0;
+    let entries: Vec<tar_archive::Entry> = texts_starting_with_each_marker()
+        .iter()
+        .map(|contents| tar_archive::Entry::file("one", contents))
+        .collect();
+    for entry in &entries {
+        structure.push(at..at + HEADER);
+        at += entry.record().len();
+    }
+    structure[0] = 0..MAGIC.start;
+    structure.push(MAGIC.end..HEADER);
+    Planted {
+        name: "tar".to_owned(),
+        file: tar_archive::tar_archive(&entries),
+        structure,
+        markers: MARKERS.len(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn planted_cpio_archive(variant: Variant) -> Planted {
+    let magic = match variant {
+        Variant::OldBinaryLittleEndian | Variant::OldBinaryBigEndian => 2,
+        Variant::Odc | Variant::Newc | Variant::Crc => 6,
+    };
+    let entries: Vec<cpio_archive::Entry> = texts_starting_with_each_marker()
+        .iter()
+        .map(|contents| cpio_archive::Entry::file("one", contents))
+        .collect();
+    let mut structure = Vec::new();
+    let mut at = 0;
+    for entry in &entries {
+        let record = entry.record(variant).len();
+        structure.push(at..at + variant.header_bytes() + "one".len());
+        at += record;
+    }
+    structure[0].start = magic;
+    let file = cpio_archive(variant, &entries);
+    structure.push(at..file.len());
+    Planted {
+        name: format!("cpio-{variant:?}"),
+        file,
+        structure,
+        markers: MARKERS.len(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
 fn planted_zip_archive(inside: &[u8]) -> Planted {
     let members: Vec<ZipMember> = MARKERS
         .iter()
@@ -1027,18 +1100,22 @@ fn small_alz_archive() -> Planted {
     }
 }
 
-fn scanner(directory: &Path) -> (Image, Scanner) {
-    let databases = directory.join("databases");
+fn scanner(directory: &Path, markers_lie: MarkersLie) -> (Image, Scanner) {
+    let databases = directory.join(format!("{markers_lie:?}"));
+    let offset = match markers_lie {
+        MarkersLie::AtTheStartOfAPart => "0",
+        MarkersLie::AnywhereInAnObject => "*",
+    };
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
     let signatures: String = MARKERS
         .iter()
         .enumerate()
-        .map(|(index, marker)| format!("Test.Marker{index}:0:*:{}\n", lowercase_hex(marker)))
+        .map(|(index, marker)| format!("Test.Marker{index}:0:{offset}:{}\n", lowercase_hex(marker)))
         .collect::<Vec<String>>()
         .concat();
     write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
-    let compiled = compile(&databases, directory, "markers").unwrap();
+    let compiled = compile(&databases, directory, &format!("markers-{markers_lie:?}")).unwrap();
     let settings = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
@@ -1137,8 +1214,12 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(&'static str, usi
 }
 
 fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
+    never_lose_a_part_marked(MarkersLie::AnywhereInAnObject, of, every);
+}
+
+fn never_lose_a_part_marked(markers_lie: MarkersLie, of: &str, every: &[Planted]) {
     let directory = scratch_directory(&format!("{of}-accounted-for")).unwrap();
-    let (_image, scanner) = scanner(&directory);
+    let (_image, scanner) = scanner(&directory, markers_lie);
     for planted in every {
         let silent = silent_losses(&scanner, planted);
         write_file(&directory.join(&planted.name), &planted.file).unwrap();
@@ -1179,6 +1260,13 @@ fn a_rar_archive_damaged_in_one_byte_never_loses_a_part_silently() {
 }
 
 #[test]
+fn a_tar_or_cpio_archive_damaged_in_one_byte_never_loses_a_part_silently() {
+    let mut every = vec![planted_tar_archive()];
+    every.extend(Variant::ALL.map(planted_cpio_archive));
+    never_lose_a_part_marked(MarkersLie::AtTheStartOfAPart, "tar-and-cpio", &every);
+}
+
+#[test]
 fn a_zip_archive_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently(
         "zip",
@@ -1207,7 +1295,7 @@ fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn a_small_archive_with_a_byte_of_any_other_value_never_loses_a_file_silently() {
     let directory = scratch_directory("small-archives-accounted-for").unwrap();
-    let (_image, scanner) = scanner(&directory);
+    let (_image, scanner) = scanner(&directory, MarkersLie::AnywhereInAnObject);
     for planted in [
         small_egg_archive("small-egg", egg_archive::head()),
         small_egg_archive("small-solid-egg", egg_archive::head_of_a_solid_archive(&[])),
@@ -1247,7 +1335,7 @@ fn an_alz_of(marker: &[u8]) -> Vec<u8> {
 #[test]
 fn three_archives_behind_each_other_never_lose_a_file_silently() {
     let directory = scratch_directory("three-archives-accounted-for").unwrap();
-    let (_image, scanner) = scanner(&directory);
+    let (_image, scanner) = scanner(&directory, MarkersLie::AnywhereInAnObject);
     let kinds = [a_plain_egg_of, a_solid_egg_of, an_alz_of];
     let [first, second, third, ..] = MARKERS;
     for (one, two, three) in kinds.iter().flat_map(|one| {

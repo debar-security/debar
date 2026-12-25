@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod after_an_archives_end;
 mod alz;
 mod any_partition;
 mod apple_disk_image;
@@ -90,6 +91,7 @@ mod stands_unopened;
 mod szdd;
 mod tar;
 mod tnef;
+mod unix_path;
 mod unopened_format;
 mod unread_bytes;
 mod upack_packed_executables;
