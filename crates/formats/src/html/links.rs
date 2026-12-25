@@ -3,6 +3,7 @@ use std::rc::Rc;
 use debar_matching::{Link, LinkFoundIn, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::context::CharacterReferences;
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, Reread};
 use crate::html::page_normaliser::{FULL_STOP_LEAD, View, is_a_full_stop, makes_a_full_stop};
@@ -48,13 +49,17 @@ pub enum OpenedElement {
     Another,
 }
 
-pub fn links_in(text: Vec<u8>, work: &WorkMeter) -> Result<Vec<Link>, InputError> {
+pub fn links_in(
+    text: Vec<u8>,
+    references: CharacterReferences,
+    work: &WorkMeter,
+) -> Result<Vec<Link>, InputError> {
     work.charge_setup_within_the_budget(SetupWork::LinksRead {
         bytes: ObjectBytes::length(text.as_slice()),
         tags: 0,
     })?;
     let page = Object::held(text, work.clone());
-    let mut chunks = PageInChunks::for_its_links(page.clone());
+    let mut chunks = PageInChunks::for_its_links(page.clone(), references);
     let mut collected = LinkCollector::default();
     while chunks.normalise_a_chunk(Reread::Yes)? {
         let events = chunks.link_events();
@@ -306,11 +311,15 @@ mod tests {
 
     fn links_of(text: &[u8]) -> Vec<(String, String)> {
         let read = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
-        links_in(text.to_vec(), &WorkMeter::unlimited())
-            .unwrap()
-            .iter()
-            .map(|link| (read(&link.goes_to), read(&link.shows)))
-            .collect()
+        links_in(
+            text.to_vec(),
+            CharacterReferences::NamedAndNumeric,
+            &WorkMeter::unlimited(),
+        )
+        .unwrap()
+        .iter()
+        .map(|link| (read(&link.goes_to), read(&link.shows)))
+        .collect()
     }
 
     fn assert_links(text: &[u8], expected: &[(&str, &str)]) {

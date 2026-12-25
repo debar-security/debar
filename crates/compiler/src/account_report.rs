@@ -2,8 +2,9 @@ use debar_clamav_signatures::{
     Account, FileAccount, LineOutcome, ProgramAccount, ProgramNeed, ProgramReadiness,
 };
 use debar_image::{
-    Image, ImageError, Provenance, RecordedForm, SectionExtent, SectionKind, SignatureGroup,
-    SignaturePrograms,
+    Image, ImageError, LeftOutBecause, PatternSignatureId, Provenance, RecordedForm,
+    RecordedOutcome, SectionExtent, SectionKind, SignatureGroup, SignaturePrograms,
+    WhenSwitchedOff,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -58,6 +59,23 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
                 "holds": left_out.holds,
                 "lines": left_out.lines,
                 "signed_by_the_publisher": left_out.signed_by_the_publisher,
+                "switched_off": left_out.because == LeftOutBecause::SwitchedOff,
+            })
+        })
+        .collect();
+    let switched_off: Vec<Value> = account
+        .switched_off
+        .iter()
+        .map(|switched| {
+            json!({
+                "switch": switched.feature.name(),
+                "debar": match switched.debar {
+                    WhenSwitchedOff::ScansLess => "scans-less",
+                    WhenSwitchedOff::MatchesDifferently => "matches-differently",
+                },
+                "file": switched.file,
+                "member": switched.member,
+                "line": switched.line,
             })
         })
         .collect();
@@ -79,6 +97,7 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
             "types": account.default_file_types.len(),
         },
         "signatures_left_out": left_out,
+        "switched_off": switched_off,
         "not_databases": account.not_databases,
     }))
 }
@@ -135,8 +154,10 @@ fn section_report(
     };
     let recognises_types = is(recognition.from_the_databases);
     let holds_kinds_beyond_the_reference = recognises_types || is(recognition.beyond_the_reference);
-    let beyond_the_reference = if holds_kinds_beyond_the_reference {
+    let beyond_the_reference = if recognises_types {
         recognition.entries_beyond_the_reference
+    } else if holds_kinds_beyond_the_reference {
+        types_sought_by(opened, SignatureGroup(section.qualifier))?
     } else {
         0
     };
@@ -156,6 +177,24 @@ fn section_report(
         "items_beyond_the_reference": holds_kinds_beyond_the_reference
             .then_some(beyond_the_reference),
     }))
+}
+
+fn types_sought_by(image: &Image<'_>, group: SignatureGroup) -> Result<u64, ImageError> {
+    let unreadable = || ImageError::CarriedSectionMalformed(SectionKind::PatternGroup);
+    let Some(group) = image.pattern_group(group)? else {
+        return Ok(0);
+    };
+    let mut sought = 0u64;
+    for index in 0..group.signature_count() {
+        let id = u32::try_from(index).map_err(|_| unreadable())?;
+        let signature = group
+            .signature(PatternSignatureId(id))
+            .map_err(|_| unreadable())?;
+        if matches!(signature.outcome, RecordedOutcome::TypeFound(_)) {
+            sought = sought.saturating_add(1);
+        }
+    }
+    Ok(sought)
 }
 
 fn program_record_unreadable() -> ImageError {
@@ -333,6 +372,7 @@ fn outcome_name(outcome: LineOutcome) -> &'static str {
         LineOutcome::NeverReports => "never_reports",
         LineOutcome::ShadowedByDuplicate => "shadowed_by_duplicate",
         LineOutcome::NotYetCompiled => "not_yet_compiled",
+        LineOutcome::SwitchedOff => "switched_off",
     }
 }
 
@@ -360,6 +400,7 @@ fn section_kind_name(kind: SectionKind) -> &'static str {
         SectionKind::SignaturePrograms => "signature programs",
         SectionKind::EngineAlerts => "names of the alerts the engine raises",
         SectionKind::SignaturesLeftOut => "files whose signatures are left out",
+        SectionKind::SwitchedOff => "parts of a scan the databases switch off",
         SectionKind::TopLevelDomains => "top-level domains",
     }
 }
@@ -381,13 +422,14 @@ mod tests {
     use super::{account_report, programs_report};
     use debar_clamav_signatures::{Account, ProgramAccount, ProgramNeed, ProgramReadiness};
     use debar_image::{
-        Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering, ProgramKind,
-        ProgramRules, SectionKind, SectionRecord, SignatureProgram, SignatureProgramId,
-        X86InstructionRecord,
+        HookRules, Image, ImageBuilder, ImageError, Indicator, NameClasses, PointerNumbering,
+        ProgramKind, ProgramRules, SectionKind, SectionRecord, SignatureProgram,
+        SignatureProgramId, X86InstructionRecord,
     };
 
     fn rules() -> ProgramRules {
         ProgramRules {
+            hooks: HookRules::default(),
             pointers: PointerNumbering {
                 globals: 7,
                 first_buffer: 8,

@@ -4,6 +4,7 @@ on:
   push:
     branches: [main]
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
     paths:
       - .github/workflows/serverless-recipe.yml
       - serverless-recipe/**
@@ -29,6 +30,7 @@ concurrency:
 jobs:
   recipe:
     name: the recipe's container under runc and gVisor (${{ matrix.runner }})
+    if: ${{ !github.event.pull_request.draft }}
     strategy:
       fail-fast: false
       matrix:

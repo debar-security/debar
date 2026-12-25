@@ -76,6 +76,7 @@ pub struct Publication {
     pub confinement: CompileConfinement,
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
+    pub switched_off: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -175,6 +176,7 @@ impl Publication {
             },
             replaced_unreadable_image: publication.replaced_unreadable_image,
             own_files_not_read: publication.own_files_not_read,
+            switched_off: publication.switched_off,
         }
     }
 }

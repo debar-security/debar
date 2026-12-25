@@ -11,6 +11,8 @@ use debar_matching::{
     scan_object_within,
 };
 
+const NOT_RETYPED_WHEN_TAKEN_FROM: [(ObjectKind, ObjectKind); 1] =
+    [(ObjectKind::AutoIt, ObjectKind::Html)];
 const LITTLE_ENDIAN_MARK: [u8; 2] = [0xff, 0xfe];
 const BIG_ENDIAN_MARK: [u8; 2] = [0xfe, 0xff];
 const NOT_A_CHARACTER: u16 = 0xfffe;
@@ -238,12 +240,16 @@ impl Recognition<'_, '_, '_> {
 pub fn kind_after_full_scan(
     image: &Image<'_>,
     kind: ObjectKind,
+    taken_from: Option<ObjectKind>,
     types_found: &[TypeFound],
 ) -> Result<ObjectKind, TypingError> {
     let kinds = image.object_kinds()?.ok_or(TypingError::NoKinds)?;
     let Some(winner) = winning_kind(&kinds, &in_the_order_recognised(types_found))? else {
         return Ok(kind);
     };
+    if taken_from.is_some_and(|holder| NOT_RETYPED_WHEN_TAKEN_FROM.contains(&(holder, winner))) {
+        return Ok(kind);
+    }
     let retypes = kinds
         .describe(winner)
         .map_err(TypingError::Kinds)?

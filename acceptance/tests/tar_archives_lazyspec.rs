@@ -327,16 +327,16 @@ fn a_file_starting_with_a_tar_header_without_the_standard_magic_is_typed_as_an_o
     assert_eq!(hashes(&members(&found)), [sha256(&inside)], "{REQUIREMENT}");
 }
 
+fn marked(mark: &str) -> Vec<u8> {
+    [mark.as_bytes(), &text_holding(b"words", "a file", 20)].concat()
+}
+
 #[test]
 fn what_follows_a_tars_end_is_scanned_as_extra_content() {
     const REQUIREMENT: &str = "What Follows A TAR's End Is Scanned As Extra Content";
     let (directory, compiled) = databases("tar-after-its-end", "");
-    let archive = tar_archive(&[Entry::file("a", &text_holding(b"words", "a file", 20))]);
-    let marked = |mark: &str| {
-        let mut contents = mark.as_bytes().to_vec();
-        contents.extend(text_holding(b"words", "a file", 20));
-        contents
-    };
+    let first = Entry::file("a", &text_holding(b"words", "a file", 20)).record();
+    let archive = [first.as_slice(), &[0; 2 * BLOCK]].concat();
     let appended = tar_archive(&[
         Entry::file("one", &marked("ONESTART")),
         Entry::file("two", &marked("TWOSTART")),
@@ -347,7 +347,6 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
         Entry::file("two", &marked("TWOSTART")).record(),
     ]
     .concat();
-    let first = Entry::file("a", &text_holding(b"words", "a file", 20)).record();
     for (what, contents, found) in [
         (
             "an archive",
@@ -421,14 +420,11 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
     ] {
         let native = native_scan(&directory, &compiled.image, &contents);
         assert_eq!(native.0, found, "{REQUIREMENT}: {what}");
-        let named: &[&str] = if what.starts_with("an entry of no name") {
-            &["damaged-structure"]
-        } else {
-            &[]
-        };
-        let mut every = native.1;
-        every.dedup();
-        assert_eq!(every, named, "{REQUIREMENT}: {what}");
+        let mut named = native.1;
+        named.dedup();
+        let is_nameless = what.starts_with("an entry of no name");
+        let expected = Vec::from_iter(is_nameless.then_some("damaged-structure"));
+        assert_eq!(named, expected, "{REQUIREMENT}: {what}");
         let reported = objects(&directory, &compiled.image, &contents, &[]);
         assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
         assert!(
@@ -524,11 +520,6 @@ fn a_tar_with_a_header_in_no_known_form_is_named_and_its_other_files_are_scanned
     const REQUIREMENT: &str =
         "A TAR With A Header In No Known Form Is Named And Its Other Files Are Scanned";
     let (directory, compiled) = databases("tar-sizes-disagree", "");
-    let marked = |mark: &str| {
-        let mut contents = mark.as_bytes().to_vec();
-        contents.extend(text_holding(b"words", "a file", 20));
-        contents
-    };
     let last = Entry::file("last", &text_holding(b"words", "the last file", 9));
     let swallowed = Entry::file("swallowed", &marked("ONESTART"));
     let first_block = text_holding(b"words", "the first block", 20)[..BLOCK].to_vec();

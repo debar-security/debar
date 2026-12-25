@@ -1,10 +1,8 @@
 use debar_image::{
     ByteSet, EmbeddedObject, EngineFeature, FoundAtAnOffset, FoundBy, HeldStarts, Hosts,
-    ImageBuilder, KindDescription, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
+    ImageBuilder, KindDescription, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes, Placement,
     RecognitionRank, SignatureGroup, TypingRules, WideTextRetry,
 };
-
-use crate::engine_switches::switched_by_the_executable_module;
 
 pub const GENERIC_GROUP: SignatureGroup = SignatureGroup(0);
 pub const TYPE_RECOGNITION_GROUP: SignatureGroup = SignatureGroup(15);
@@ -161,7 +159,16 @@ const EXECUTABLES: [ObjectKind; 4] = [
     ObjectKind::MachOUniversal,
 ];
 
-const OWN_BYTES_NOT_MATCHED: [ObjectKind; 2] = [ObjectKind::Html, ObjectKind::Ignored];
+fn own_bytes_are_matched(kind: ObjectKind, enabled: &[EngineFeature]) -> bool {
+    match kind {
+        ObjectKind::Html => {
+            !(enabled.contains(&EngineFeature::DocumentHtml)
+                && enabled.contains(&EngineFeature::DocumentHtmlSkipRaw))
+        }
+        ObjectKind::Ignored => false,
+        _ => true,
+    }
+}
 
 const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
     ObjectKind::Gzip,
@@ -193,12 +200,78 @@ const RETYPED_WHEN_FOUND: [(ObjectKind, &[ObjectKind]); 2] = [
 pub struct KindFoundBeyondTheReference {
     pub format_name: &'static str,
     pub kind: ObjectKind,
-    pub scanned_as: ObjectKind,
-    pub gate: EngineFeature,
-    pub mark: &'static [u8],
+    marks: &'static [Mark],
+    characters: Characters,
     pub mark_at: Placement,
     pub priority: u32,
-    pub found_in: FoundIn,
+    once_found: OnceFound,
+}
+
+struct Mark {
+    text: &'static [u8],
+    octal_digits_after: usize,
+}
+
+impl Mark {
+    const fn of(text: &'static [u8]) -> Self {
+        Self {
+            text,
+            octal_digits_after: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OnceFound {
+    ScannedAs { kind: ObjectKind, found_in: FoundIn },
+    NamedAsLeftUnopened,
+}
+
+const ANY_OCTAL_DIGIT: MaskedByte = MaskedByte {
+    value: b'0',
+    mask: 0xf8,
+};
+const DIGITS_OF_THE_SHORTEST_FILE_MODE: usize = 3;
+
+const NUL: MaskedByte = MaskedByte::exactly(0);
+
+fn in_utf_16(mark: &[MaskedByte], unit: impl Fn(MaskedByte) -> [MaskedByte; 2]) -> Vec<MaskedByte> {
+    mark.iter().copied().flat_map(unit).collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Characters {
+    OneByte,
+    OneByteOrUtf16,
+}
+
+impl KindFoundBeyondTheReference {
+    pub fn marks(&self) -> Vec<Vec<MaskedByte>> {
+        let of_one_byte_characters = self.marks.iter().map(|mark| {
+            let digits = std::iter::repeat_n(ANY_OCTAL_DIGIT, mark.octal_digits_after);
+            let text = mark.text.iter().copied().map(MaskedByte::exactly);
+            text.chain(digits).collect::<Vec<MaskedByte>>()
+        });
+        match self.characters {
+            Characters::OneByte => of_one_byte_characters.collect(),
+            Characters::OneByteOrUtf16 => of_one_byte_characters
+                .flat_map(|mark| {
+                    [
+                        in_utf_16(&mark, |low| [low, NUL]),
+                        in_utf_16(&mark, |low| [NUL, low]),
+                        mark,
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    pub fn groups_searching_for_it(&self) -> &'static [SignatureGroup] {
+        match self.once_found {
+            OnceFound::ScannedAs { .. } => &[TYPE_RECOGNITION_GROUP, GENERIC_GROUP],
+            OnceFound::NamedAsLeftUnopened => &[TYPE_RECOGNITION_GROUP],
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -208,40 +281,93 @@ pub enum FoundIn {
 }
 
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
+const BTRFS_MARK_AT: u32 = 65_600;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 3] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
-        scanned_as: ObjectKind::Rar,
-        gate: EngineFeature::ArchiveRar,
-        mark: b"Rar!\x1a\x07\x01\x00",
+        marks: &[Mark::of(b"Rar!\x1a\x07\x01\x00")],
+        characters: Characters::OneByte,
         mark_at: Placement::Anywhere,
         priority: 1_000,
-        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::Rar,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
     KindFoundBeyondTheReference {
         format_name: "RAR14-SFX",
         kind: ObjectKind::Rar14SelfExtracting,
-        scanned_as: ObjectKind::Rar,
-        gate: EngineFeature::ArchiveRar,
-        mark: b"RSFX",
+        marks: &[Mark::of(b"RSFX")],
+        characters: Characters::OneByte,
         mark_at: Placement::FromStart {
             distance: RAR14_SELF_EXTRACTOR_MARK_AT,
             shift: 0,
         },
         priority: 1_001,
-        found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::Rar,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
     KindFoundBeyondTheReference {
         format_name: "RAR4-BEYOND-THE-REFERENCE",
         kind: ObjectKind::Rar4FoundByDebarAlone,
-        scanned_as: ObjectKind::Rar,
-        gate: EngineFeature::ArchiveRar,
-        mark: b"Rar!\x1a\x07\x00",
+        marks: &[Mark::of(b"Rar!\x1a\x07\x00")],
+        characters: Characters::OneByte,
         mark_at: Placement::Anywhere,
         priority: 1_002,
-        found_in: FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::Rar,
+            found_in: FoundIn::KindsWhoseBytesAreNotSearchedForTypes,
+        },
+    },
+    KindFoundBeyondTheReference {
+        format_name: "UUENCODED-IN-TEXT",
+        kind: ObjectKind::UuencodedDataInAText,
+        marks: &[
+            Mark {
+                text: b"begin ",
+                octal_digits_after: DIGITS_OF_THE_SHORTEST_FILE_MODE,
+            },
+            Mark::of(b"begin-base64"),
+            Mark::of(b"begin-encoded"),
+        ],
+        characters: Characters::OneByteOrUtf16,
+        mark_at: Placement::Anywhere,
+        priority: 1_003,
+        once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "BINHEX-IN-TEXT",
+        kind: ObjectKind::BinHexDataInAText,
+        marks: &[Mark::of(b"(This file must be converted with BinHex")],
+        characters: Characters::OneByteOrUtf16,
+        mark_at: Placement::Anywhere,
+        priority: 1_004,
+        once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "SCRENC-IN-TEXT",
+        kind: ObjectKind::EncodedScriptInAText,
+        marks: &[Mark::of(b"#@~^")],
+        characters: Characters::OneByteOrUtf16,
+        mark_at: Placement::Anywhere,
+        priority: 1_005,
+        once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "BTRFS",
+        kind: ObjectKind::BtrfsVolume,
+        marks: &[Mark::of(b"_BHRfS_M")],
+        characters: Characters::OneByte,
+        mark_at: Placement::FromStart {
+            distance: BTRFS_MARK_AT,
+            shift: 0,
+        },
+        priority: 1_006,
+        once_found: OnceFound::NamedAsLeftUnopened,
     },
 ];
 
@@ -268,135 +394,87 @@ enum ActionAtAnOffset {
     EachHeldStartEmbeddedIn(&'static [ObjectKind]),
 }
 
-#[derive(Clone, Copy)]
-enum Gate {
-    Feature(EngineFeature),
-    AnyExecutableFeature,
-}
-
-impl Gate {
-    fn is_open(self, enabled: &[EngineFeature]) -> bool {
-        match self {
-            Self::Feature(feature) => enabled.contains(&feature),
-            Self::AnyExecutableFeature => enabled
-                .iter()
-                .any(|feature| switched_by_the_executable_module(*feature)),
-        }
-    }
-}
-
 const HOSTS_SEARCHED_FOR_EXECUTABLES: [ObjectKind; 2] =
     [ObjectKind::WindowsExecutable, ObjectKind::Ole2];
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, Gate, ActionAtAnOffset); 17] = [
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 17] = [
     (
         ObjectKind::WindowsExecutable,
-        Gate::AnyExecutableFeature,
         ActionAtAnOffset::EachHeldStartEmbeddedIn(&HOSTS_SEARCHED_FOR_EXECUTABLES),
     ),
-    (
-        ObjectKind::Mhtml,
-        Gate::Feature(EngineFeature::MailMbox),
-        ActionAtAnOffset::RetypesTextOrBinaryData,
-    ),
+    (ObjectKind::Mhtml, ActionAtAnOffset::RetypesTextOrBinaryData),
     (
         ObjectKind::XmlDataPackage,
-        Gate::Feature(EngineFeature::DocumentPdf),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlWord,
-        Gate::Feature(EngineFeature::DocumentMsXml),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlSpreadsheet,
-        Gate::Feature(EngineFeature::DocumentMsXml),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::XmlHangul,
-        Gate::Feature(EngineFeature::DocumentHwp),
         ActionAtAnOffset::RetypesTextOrBinaryData,
     ),
     (
         ObjectKind::AppleDiskImage,
-        Gate::Feature(EngineFeature::ArchiveDmg),
         ActionAtAnOffset::RetypesAnyObject,
     ),
-    (
-        ObjectKind::Iso9660,
-        Gate::Feature(EngineFeature::ArchiveIso9660),
-        ActionAtAnOffset::RetypesAnyObject,
-    ),
-    (
-        ObjectKind::Udf,
-        Gate::Feature(EngineFeature::ArchiveUdf),
-        ActionAtAnOffset::RetypesAnyObject,
-    ),
+    (ObjectKind::Iso9660, ActionAtAnOffset::RetypesAnyObject),
+    (ObjectKind::Udf, ActionAtAnOffset::RetypesAnyObject),
     (
         ObjectKind::ZipSelfExtracting,
-        Gate::Feature(EngineFeature::ArchiveZip),
         ActionAtAnOffset::EachRecordEmbeddedOutsideItsOwnKind(ObjectKind::Zip),
     ),
     (
         ObjectKind::RarSelfExtracting,
-        Gate::Feature(EngineFeature::ArchiveRar),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Rar),
     ),
     (
         ObjectKind::EggSelfExtracting,
-        Gate::Feature(EngineFeature::ArchiveEgg),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Egg),
     ),
     (
         ObjectKind::CabinetSelfExtracting,
-        Gate::Feature(EngineFeature::ArchiveCab),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::MicrosoftCabinet),
     ),
     (
         ObjectKind::SevenZipSelfExtracting,
-        Gate::Feature(EngineFeature::ArchiveSevenZip),
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::SevenZip),
     ),
     (
         ObjectKind::NullsoftInstaller,
-        Gate::Feature(EngineFeature::ArchiveNsis),
         ActionAtAnOffset::EmbeddedInAnExecutable {
             starts_before_the_match: NULLSOFT_MARK_FOLLOWS_ITS_START_BY,
         },
     ),
     (
         ObjectKind::AutoIt,
-        Gate::Feature(EngineFeature::ArchiveAutoIt),
         ActionAtAnOffset::EmbeddedInAnExecutable {
             starts_before_the_match: 0,
         },
     ),
     (
         ObjectKind::InstallShieldMsi,
-        Gate::Feature(EngineFeature::ArchiveInstallShield),
         ActionAtAnOffset::EmbeddedInAnExecutable {
             starts_before_the_match: 0,
         },
     ),
 ];
 
-fn action_at_an_offset(kind: ObjectKind, enabled: &[EngineFeature]) -> Option<ActionAtAnOffset> {
+fn action_at_an_offset(kind: ObjectKind) -> Option<ActionAtAnOffset> {
     ACTIONS_AT_AN_OFFSET
         .into_iter()
-        .find(|(found, _, _)| *found == kind)
-        .filter(|(_, gate, _)| gate.is_open(enabled))
-        .map(|(_, _, action)| action)
+        .find(|(found, _)| *found == kind)
+        .map(|(_, action)| action)
 }
 
-fn found_at_an_offset(
-    kind: ObjectKind,
-    number: u32,
-    enabled: &[EngineFeature],
-) -> Option<FoundAtAnOffset> {
+fn found_at_an_offset(kind: ObjectKind, number: u32) -> Option<FoundAtAnOffset> {
     if number == WINDOWS_EXECUTABLE_NUMBER {
-        return match action_at_an_offset(kind, enabled) {
+        return match action_at_an_offset(kind) {
             Some(ActionAtAnOffset::EachHeldStartEmbeddedIn(hosts)) => {
                 Some(FoundAtAnOffset::Embedded {
                     object: EmbeddedObject {
@@ -423,7 +501,7 @@ fn found_at_an_offset(
     if !recorded {
         return None;
     }
-    Some(match action_at_an_offset(kind, enabled) {
+    Some(match action_at_an_offset(kind) {
         None | Some(ActionAtAnOffset::EachHeldStartEmbeddedIn(_)) => FoundAtAnOffset::Recorded,
         Some(ActionAtAnOffset::RetypesAnyObject) => {
             FoundAtAnOffset::RetypesTheObject { hosts: Hosts::Any }
@@ -491,12 +569,10 @@ pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]
         image.describe_object_kind(kind, description(name, kind, number, enabled));
     }
     let mut entries_beyond_the_reference = 0u32;
-    for found in KINDS_FOUND_BEYOND_THE_REFERENCE
-        .iter()
-        .filter(|found| enabled.contains(&found.gate))
-    {
+    for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
         image.describe_object_kind(found.kind, beyond_the_reference(found));
-        entries_beyond_the_reference = entries_beyond_the_reference.saturating_add(1);
+        let marks = u32::try_from(found.marks().len()).unwrap_or(u32::MAX);
+        entries_beyond_the_reference = entries_beyond_the_reference.saturating_add(marks);
     }
     image.set_typing(TypingRules {
         prefix_length: TYPING_PREFIX_LENGTH,
@@ -533,20 +609,23 @@ fn beyond_the_reference(found: &KindFoundBeyondTheReference) -> KindDescription 
         },
         matched_again_as: None,
         found_in_full_scan_retypes: Vec::new(),
-        found_at_an_offset: Some(FoundAtAnOffset::Embedded {
-            object: EmbeddedObject {
-                scanned_as: found.scanned_as,
-                starts_before_the_match: 0,
-                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
-                held_starts: HeldStarts::CompletingStartFirst,
-            },
-            hosts: match found.found_in {
-                FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![found.scanned_as]),
-                FoundIn::KindsWhoseBytesAreNotSearchedForTypes => {
-                    Hosts::OnlyIn(NOT_RECOGNISING_TYPES_IN_FULL_SCAN.to_vec())
-                }
-            },
-        }),
+        found_at_an_offset: match found.once_found {
+            OnceFound::NamedAsLeftUnopened => Some(FoundAtAnOffset::Recorded),
+            OnceFound::ScannedAs { kind, found_in } => Some(FoundAtAnOffset::Embedded {
+                object: EmbeddedObject {
+                    scanned_as: kind,
+                    starts_before_the_match: 0,
+                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                    held_starts: HeldStarts::CompletingStartFirst,
+                },
+                hosts: match found_in {
+                    FoundIn::AnyKindButTheOneItIsScannedAs => Hosts::NotIn(vec![kind]),
+                    FoundIn::KindsWhoseBytesAreNotSearchedForTypes => {
+                        Hosts::OnlyIn(NOT_RECOGNISING_TYPES_IN_FULL_SCAN.to_vec())
+                    }
+                },
+            }),
+        },
         executable: false,
     }
 }
@@ -561,9 +640,7 @@ fn description(
         .iter()
         .find(|(targeted, _)| *targeted == kind)
         .map(|(_, group)| *group);
-    let own_bytes = if OWN_BYTES_NOT_MATCHED.contains(&kind) {
-        OwnBytes::NotMatched
-    } else {
+    let own_bytes = if own_bytes_are_matched(kind, enabled) {
         OwnBytes::Matched {
             as_kind: MATCHED_AS
                 .iter()
@@ -571,6 +648,8 @@ fn description(
                 .map(|(_, as_kind)| *as_kind),
             recognising_types: !NOT_RECOGNISING_TYPES_IN_FULL_SCAN.contains(&kind),
         }
+    } else {
+        OwnBytes::NotMatched
     };
     KindDescription {
         format_name: name.to_owned(),
@@ -592,7 +671,7 @@ fn description(
             .iter()
             .find(|(found, _)| *found == kind)
             .map_or_else(Vec::new, |(_, retyped)| retyped.to_vec()),
-        found_at_an_offset: found_at_an_offset(kind, number, enabled),
+        found_at_an_offset: found_at_an_offset(kind, number),
         executable: EXECUTABLES.contains(&kind),
     }
 }

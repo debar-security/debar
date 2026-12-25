@@ -146,6 +146,7 @@ pub fn program_facts(object: &dyn ObjectBytes) -> Result<Option<ExecutableFacts>
         section_count: placed.section_count,
         header_bytes: 0,
         header_offset: 0,
+        headers: None,
         sections: placed
             .sections
             .iter()
