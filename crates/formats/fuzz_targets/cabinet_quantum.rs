@@ -176,7 +176,9 @@ fn files_of(cabinet: &[u8], largest_decoder_history: u64) -> Option<Vec<File>> {
         match output.ok()? {
             Some(ModuleOutput::Entry(_)) => files.push(File::default()),
             Some(ModuleOutput::Part(part)) => {
-                if let (PartBytes::Kept(kept), Some(file)) = (part.bytes, files.last_mut()) {
+                if let (PartBytes::Decoded { kept, .. }, Some(file)) =
+                    (part.bytes, files.last_mut())
+                {
                     file.bytes = vec![0; usize::try_from(kept.length()).unwrap()];
                     kept.read_at(0, &mut file.bytes).unwrap();
                 }
