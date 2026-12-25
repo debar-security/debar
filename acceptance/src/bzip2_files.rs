@@ -3,6 +3,8 @@ use crate::prefix_code_lengths::{canonical_codes, code_lengths};
 const STREAM_MAGIC: &[u8] = b"BZh1";
 const BLOCK_MAGIC: u64 = 0x3141_5926_5359;
 const END_OF_STREAM_MAGIC: u64 = 0x1772_4538_5090;
+const BLOCK_BYTE: u64 = 0x31;
+const END_OF_STREAM_BYTE: u64 = 0x17;
 const MAGIC_BITS: u32 = 48;
 const LARGEST_RUN_LENGTH_CODED_BLOCK: usize = 100_000 - 19;
 const SHORTEST_CODED_RUN: usize = 4;
@@ -58,7 +60,8 @@ pub fn bzip2_file_of_coded_runs(coded: &[u8], contents: &[u8]) -> Vec<u8> {
         out.bits(u64::from(*byte), 8);
     }
     let crc = block_crc(contents);
-    write_block(&mut out, coded, crc, 0);
+    write_block_head(&mut out, crc);
+    write_block(&mut out, coded, 0);
     out.bits(END_OF_STREAM_MAGIC, MAGIC_BITS);
     out.bits(u64::from(crc), 32);
     out.finish()
@@ -87,7 +90,8 @@ fn bzip2_file_written(contents: &[u8], largest_coded_block: usize, spare_bits: u
         let (block, after) = rest.split_at(taken.min(rest.len()));
         let crc = block_crc(block);
         combined_crc = combined_crc.rotate_left(1) ^ crc;
-        write_block(&mut out, &run_length_coded, crc, spare_bits);
+        write_block_head(&mut out, crc);
+        write_block(&mut out, &run_length_coded, spare_bits);
         rest = after;
     }
     out.bits(END_OF_STREAM_MAGIC, MAGIC_BITS);
@@ -120,7 +124,37 @@ fn run_length_coded_block(contents: &[u8], largest_coded_block: usize) -> (usize
     (taken, coded)
 }
 
-fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32, spare_bits: u32) {
+#[must_use]
+pub fn bzip2_blocks_without_checksums(contents: &[u8], largest_coded_block: usize) -> Vec<u8> {
+    let largest_coded_block = largest_coded_block.clamp(1, LARGEST_RUN_LENGTH_CODED_BLOCK);
+    let mut out = HighBitsFirst::default();
+    let mut rest = contents;
+    while !rest.is_empty() {
+        let (taken, run_length_coded) = run_length_coded_block(rest, largest_coded_block);
+        out.bits(BLOCK_BYTE, 8);
+        write_block(&mut out, &run_length_coded, 0);
+        rest = rest.get(taken..).unwrap_or_default();
+    }
+    out.bits(END_OF_STREAM_BYTE, 8);
+    out.finish()
+}
+
+#[must_use]
+pub fn bzip2_block_of_coded_runs_without_checksums(coded: &[u8]) -> Vec<u8> {
+    let mut out = HighBitsFirst::default();
+    out.bits(BLOCK_BYTE, 8);
+    write_block(&mut out, coded, 0);
+    out.bits(END_OF_STREAM_BYTE, 8);
+    out.finish()
+}
+
+fn write_block_head(out: &mut HighBitsFirst, crc: u32) {
+    out.bits(BLOCK_MAGIC, MAGIC_BITS);
+    out.bits(u64::from(crc), 32);
+    out.flag(false);
+}
+
+fn write_block(out: &mut HighBitsFirst, block: &[u8], spare_bits: u32) {
     let (origin, last_column) = burrows_wheeler(block);
     let used: Vec<u8> = (0..=u8::MAX)
         .filter(|byte| last_column.contains(byte))
@@ -129,9 +163,6 @@ fn write_block(out: &mut HighBitsFirst, block: &[u8], crc: u32, spare_bits: u32)
     let alphabet = used.len().wrapping_add(2);
     let lengths = code_lengths(&symbols, alphabet, LONGEST_CODE);
     let codes = canonical_codes(&lengths, LONGEST_CODE);
-    out.bits(BLOCK_MAGIC, MAGIC_BITS);
-    out.bits(u64::from(crc), 32);
-    out.flag(false);
     out.bits(u64::try_from(origin).unwrap_or(0), 24);
     write_used_bytes(out, &used);
     out.bits(u64::from(GROUPS), 3);

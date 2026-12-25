@@ -109,6 +109,7 @@ fn the_seeds_open_every_kind_a_format_module_opens() {
         "Jpeg",
         "Tiff",
         "Graphics",
+        "NullsoftInstaller",
     ] {
         assert!(opened.iter().any(|held| held == kind), "{kind}: {opened:?}");
     }
@@ -129,6 +130,7 @@ fn an_archive_rebuilt_from_its_parts_is_opened_as_that_archive() {
         ("lha", "Lha"),
         ("ole2", "Ole2"),
         ("apple_disk_image", "AppleDiskImage"),
+        ("nsis", "NullsoftInstaller"),
     ] {
         let seeds = seeds();
         let image = image();

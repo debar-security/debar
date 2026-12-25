@@ -149,7 +149,13 @@ impl ObjectRecord {
 }
 
 fn is_reached(parent: Option<LayerId>, kind: Option<ObjectKind>) -> bool {
-    parent.is_none() || kind.is_some()
+    let is_raw_data_of_its_parent = kind == Some(ObjectKind::Untyped);
+    parent.is_none() || kind.is_some() && !is_raw_data_of_its_parent
+}
+
+struct PlaceInTheReport {
+    parent: Option<LayerId>,
+    depth: u32,
 }
 
 struct ObjectRecords<'a> {
@@ -159,16 +165,45 @@ struct ObjectRecords<'a> {
 }
 
 impl ObjectRecords<'_> {
+    fn in_the_order_of_their_layers(mut self) -> Self {
+        self.objects.sort_by_key(|record| record.layer);
+        self
+    }
+
+    fn record_of(&self, layer: LayerId) -> Option<&ObjectRecord> {
+        let at = self
+            .objects
+            .binary_search_by_key(&layer, |record| record.layer)
+            .ok()?;
+        self.objects.get(at)
+    }
+
     fn nearest_reached(&self, layer: LayerId) -> Option<LayerId> {
         let mut looking_at = Some(self.object_holding(layer));
         while let Some(layer) = looking_at {
-            let record = self.objects.iter().find(|record| record.layer == layer)?;
+            let record = self.record_of(layer)?;
             if record.is_reached() {
                 return Some(layer);
             }
             looking_at = record.parent;
         }
         None
+    }
+
+    fn place_in_the_report(&self, record: &ObjectRecord) -> PlaceInTheReport {
+        let mut place = PlaceInTheReport {
+            parent: record.parent,
+            depth: record.depth,
+        };
+        while let Some(left_out) = place
+            .parent
+            .and_then(|parent| self.record_of(parent))
+            .filter(|parent| !parent.is_reached())
+        {
+            place.parent = left_out.parent;
+            place.depth = place.depth.saturating_sub(1);
+        }
+        place
     }
 
     fn object_holding(&self, layer: LayerId) -> LayerId {
@@ -244,17 +279,24 @@ fn sha256_of(
 
 fn report_lines(
     image: &Image<'_>,
-    mut records: ObjectRecords,
+    records: ObjectRecords,
     scanned: &ScanReport,
 ) -> Result<String, ComparisonReportError> {
-    records.objects.sort_by_key(|record| record.layer);
+    let records = records.in_the_order_of_their_layers();
     let attributed: Vec<Option<LayerId>> = scanned
         .reported
         .iter()
         .map(|reported| records.nearest_reached(reported.object))
         .collect();
+    let reached: Vec<PlaceInTheReport> = records
+        .objects
+        .iter()
+        .filter(|record| record.is_reached())
+        .map(|record| records.place_in_the_report(record))
+        .collect();
     let mut lines = String::new();
-    for record in records.objects.into_iter().filter(ObjectRecord::is_reached) {
+    let listed = records.objects.into_iter().filter(ObjectRecord::is_reached);
+    for (record, place) in listed.zip(reached) {
         let detections: Vec<&str> = scanned
             .reported
             .iter()
@@ -269,8 +311,8 @@ fn report_lines(
         let mut line = json!({
             "schema": REPORT_SCHEMA_VERSION,
             "id": record.layer.0,
-            "parent": record.parent.map(|parent| parent.0),
-            "depth": record.depth,
+            "parent": place.parent.map(|parent| parent.0),
+            "depth": place.depth,
             "type": type_name,
             "size": record.size,
             "sha256": record.sha256?,

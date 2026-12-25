@@ -34,6 +34,7 @@ use acceptance::coded_streams::{ImplodeShape, imploded};
 use acceptance::hangul_document;
 use acceptance::hangul3_document::{self, Hangul3Document};
 use acceptance::help_file::HelpFile;
+use acceptance::nullsoft_installers::{Method as InstallerMethod, installer};
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
@@ -1754,7 +1755,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
-    ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -1776,28 +1776,6 @@ const CONTAINER_TYPES: &str = "\
 0:0:7b5c7274:RTF:CL_TYPE_ANY:CL_TYPE_RTF
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
-
-const TYPES_FOUND_IN_AN_EXECUTABLE: [(&str, &str); 1] = [("CL_TYPE_NULSFT", "nsis-installer")];
-
-fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
-    format!("FOUNDINSIDE{index:02}").into_bytes()
-}
-
-fn content_found_at_an_offset() -> Vec<LeftUnopened> {
-    TYPES_FOUND_IN_AN_EXECUTABLE
-        .iter()
-        .enumerate()
-        .map(|(index, (type_name, what))| {
-            let contents = executable_carrying(&mark_found_at_an_offset(index));
-            left(
-                &format!("{type_name}-found-at-an-offset"),
-                contents,
-                what,
-                "not-built",
-            )
-        })
-        .collect()
-}
 
 fn tag_of(index: usize) -> Vec<u8> {
     format!("UNOPENED{index:02}").into_bytes()
@@ -1824,13 +1802,6 @@ fn unopened_type_rules() -> Checked<String> {
             rules,
             "0:0:{}:Unopened:CL_TYPE_ANY:{type_name}",
             lowercase_hex(&tag_of(index))
-        )?;
-    }
-    for (index, (type_name, _)) in TYPES_FOUND_IN_AN_EXECUTABLE.iter().enumerate() {
-        writeln!(
-            rules,
-            "1:*:{}:Found inside:CL_TYPE_ANY:{type_name}",
-            lowercase_hex(&mark_found_at_an_offset(index))
         )?;
     }
     Ok(rules)
@@ -2473,6 +2444,7 @@ fn word_header(encrypted: bool) -> Vec<u8> {
 
 const PDF_PAGE_BYTES: usize = 16 * 1024;
 const MOST_PDF_OBJECTS: usize = 64 * 1024;
+const NSIS_MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
 const AUTOIT_MARK: &[u8] =
     b"\xa3\x48\x4b\xbe\x98\x6c\x4a\xa9\x99\x4c\x53\x0a\x86\xd6\x48\x7dAU3!EA05";
 const CAB_SELF_EXTRACTOR_MARK: &[u8] = b"MSCF\0\0\0\0";
@@ -3003,7 +2975,6 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     let files = directory.join("files");
     std::fs::create_dir(&files)?;
     let mut left_unopened = content_left_unopened()?;
-    left_unopened.extend(content_found_at_an_offset());
     left_unopened.push(arj_behind_a_cabinet_that_is_opened()?);
     let mut command = debar_scan(&compiled.image)?;
     for unopened in &left_unopened {
@@ -3062,6 +3033,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
     a_volume_is_named_by_its_header(REQUIREMENT)?;
+    a_format_debar_opens_is_named_where_the_mark_of_another_hides_it(REQUIREMENT)?;
     a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(REQUIREMENT)?;
     a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_marks(REQUIREMENT)?;
     a_disk_is_named_whatever_format_the_file_starts_as(REQUIREMENT)?;
@@ -3571,6 +3543,52 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
     Ok(())
 }
 
+fn a_format_debar_opens_is_named_where_the_mark_of_another_hides_it(
+    requirement: &str,
+) -> Checked<()> {
+    const HIDING_AT: usize = 400;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-hidden-by-a-mark")?;
+    let installer = installer(&[b"the header", b"words"], InstallerMethod::Stored)?;
+    let script_start = [AUTOIT_MARK, &[0; 16]].concat();
+    let starts: [(&str, &[u8]); 4] = [
+        ("nsis-installer", &installer),
+        ("autoit-script", &script_start),
+        ("lha-archive", LHA_ARCHIVE_OF_ONE_WORD),
+        (
+            "hwp-xml-document",
+            b"\xef\xbb\xbf<?xml version=\"1.0\"?><HWPML Version=\"2.91\">",
+        ),
+    ];
+    let program = [b"MZ".as_slice(), &[0; 62], b"PE\0\0"].concat();
+    let hiding: [(&str, &[u8]); 4] = [
+        ("nsis", NSIS_MARK),
+        ("7z", b"7z\xbc\xaf\x27\x1c"),
+        ("xdp", b"<xdp:xdp"),
+        ("program", &program),
+    ];
+    for (what, start) in starts {
+        for (by, mark) in hiding {
+            let is_marked_alike = what == "nsis-installer" && by == "nsis";
+            let lha_is_known_first = what == "lha-archive" && by == "7z";
+            if is_marked_alike || lha_is_known_first {
+                continue;
+            }
+            let path = directory.join(format!("{what}-hidden-by-{by}"));
+            write_file(&path, &disk_image(&[(0, start), (HIDING_AT, mark)]))?;
+            let (_, records) = scanned(debar_scan(&official.image)?.arg(&path))?;
+            let record = record_for(&records, &path)?;
+            let named = content_findings(record)?;
+            assert!(
+                named.contains(&(what.to_owned(), NOT_BUILT.to_owned())),
+                "{requirement}: {what} hidden by {by}: {record}"
+            );
+            assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+        }
+    }
+    Ok(())
+}
+
 type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
 
 const EGG_ARCHIVE_OF_ONE_WORD: &[u8] =
@@ -3615,7 +3633,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
-    let behind_the_autoit_mark: [Marked<'_>; 5] = [
+    let hidden_by_a_mark_behind_it: [Marked<'_>; 5] = [
         ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
         ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
         (
@@ -3638,6 +3656,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         .flat_map(|(what, marks)| {
             [
                 (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
+                (*what, *marks, FREE_IN_EACH, NSIS_MARK, "nsis"),
                 (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
                 (*what, *marks, 0, EGG_ARCHIVE_OF_ONE_WORD, "egg"),
                 (*what, *marks, 0, ALZ_ARCHIVE_OF_ONE_WORD, "alz"),
@@ -3645,18 +3664,22 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
                 (*what, *marks, 0, &seven_zip, "7z"),
             ]
         })
-        .chain(
-            behind_the_autoit_mark
-                .iter()
-                .map(|(what, marks)| (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit")),
-        );
+        .chain(hidden_by_a_mark_behind_it.iter().flat_map(|(what, marks)| {
+            [(AUTOIT_MARK, "autoit"), (NSIS_MARK, "nsis")]
+                .map(|(mark, by)| (*what, *marks, FREE_IN_EACH, mark, by))
+        }));
     for (what, marks, at, opened, by) in files {
-        only_what_is_named_is_left(
+        let mut named = vec![(what, NOT_BUILT)];
+        let the_boot_record_hides_it = what == "mbr-partition-table" && by == "lha";
+        if the_boot_record_hides_it {
+            named.insert(0, ("lha-archive", NOT_BUILT));
+        }
+        only_these_are_left(
             requirement,
             &official.image,
             &directory.join(format!("{what}-behind-{by}")),
             &disk_image(&[marks, &[(at, opened)]].concat()),
-            Some((what, NOT_BUILT)),
+            &named,
         )?;
     }
     for (what, marks) in behind_any {

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::apple_disk_image::{DiskImage, Holding, Partition, apple_disk_image};
 use acceptance::hfs_plus_volume::{File, HEADER_AT, HfsPlusVolume, hfs_plus_volume};
+use acceptance::nullsoft_installers::Method;
 use acceptance::partition_tables::{
     AppleRange, GUID_ENTRIES, GuidDisk, SECTOR, STATUS_AT, apple_disk, boot_record, disk_holding,
     slot,
@@ -41,6 +42,7 @@ use samples::install_shield::{
 };
 use samples::iso_9660::planted_iso_9660_image;
 use samples::lha::{planted_lha_archives, planted_lha_archives_behind_an_end_mark};
+use samples::nullsoft_installer::{planted_installer, planted_solid_installer};
 use samples::ole2::planted_ole2_document;
 use samples::onenote::{planted_section_kept_on_disk, planted_section_saved_online};
 use samples::rar::{PackedBy, planted_rar_archive, planted_rar14_archive};
@@ -99,6 +101,7 @@ const FILE_TYPES: &str = "\
 0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+1:*:efbeadde4e756c6c736f6674496e7374:NSIS:CL_TYPE_ANY:CL_TYPE_NULSFT
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -626,4 +629,16 @@ fn a_xar_archive_whose_table_is_changed_in_one_byte_never_loses_a_part_silently(
         }
     }
     assert_eq!(silent, []);
+}
+
+#[test]
+fn a_stored_nsis_installer_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_marked(
+        MarkersLie::AtTheStartOfAPart,
+        "nsis",
+        &[
+            planted_installer(&MARKERS, "nsis-stored", Method::Stored),
+            planted_solid_installer(&MARKERS, "nsis-solid-stored", Method::Stored),
+        ],
+    );
 }

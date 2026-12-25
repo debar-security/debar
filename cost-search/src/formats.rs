@@ -33,7 +33,7 @@ struct Rebuilt {
     assemblies: &'static [Assembly],
 }
 
-const REBUILT_FROM_PARTS: [Rebuilt; 16] = [
+const REBUILT_FROM_PARTS: [Rebuilt; 17] = [
     Rebuilt {
         format: "zip",
         parts: PartsFrom::ItsOwnSeeds(zip_parts),
@@ -113,6 +113,15 @@ const REBUILT_FROM_PARTS: [Rebuilt; 16] = [
         format: "apple_disk_image",
         parts: PartsFrom::TheSeedsLentToEveryArchive,
         assemblies: &[Assembly::DiskImage, Assembly::DiskImageOfOnePartition],
+    },
+    Rebuilt {
+        format: "nsis",
+        parts: PartsFrom::TheSeedsLentToEveryArchive,
+        assemblies: &[
+            Assembly::NsisByBlocks,
+            Assembly::NsisSolidBzip2,
+            Assembly::NsisSolidLzma,
+        ],
     },
 ];
 

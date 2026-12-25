@@ -1,16 +1,14 @@
 use std::rc::Rc;
 
-use debar_matching::WorkMeter;
-use debar_platform::input::{InputError, ObjectBytes};
+use debar_platform::input::ObjectBytes;
 use flate2::Crc;
 
 use crate::accounts::{DecodedRun, DecodingEnd, ReadFrom};
 use crate::byte_store::Production;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
-use crate::folder_kept::FolderKept;
+use crate::folder_kept::{FolderKept, FolderSoFar};
 use crate::limits::Limit;
-use crate::lzma_history::OutputSoFar;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::object::Object;
 use crate::pulled::{Pull as _, Reading};
@@ -85,49 +83,6 @@ enum PulledSoFar {
     Going,
     ZerosFrom(u64),
     Ended,
-}
-
-struct FolderSoFar<'f> {
-    kept: &'f FolderKept,
-    producing: Option<&'f dyn Production>,
-}
-
-impl OutputSoFar for FolderSoFar<'_> {
-    fn length(&self) -> u64 {
-        self.kept
-            .end()
-            .saturating_add(self.producing.map_or(0, Production::length))
-    }
-
-    fn kept_whole(&self) -> bool {
-        self.producing
-            .is_none_or(|producing| producing.kept_whole().is_ok())
-    }
-
-    fn read_back(&self, offset: u64, into: &mut [u8], work: &WorkMeter) -> Result<(), InputError> {
-        let kept_end = self.kept.end();
-        let from_the_kept = usize::try_from(kept_end.saturating_sub(offset))
-            .unwrap_or(usize::MAX)
-            .min(into.len());
-        let (earlier, later) = into.split_at_mut(from_the_kept);
-        if !earlier.is_empty() {
-            self.kept.read(offset, earlier, work)?;
-        }
-        if later.is_empty() {
-            return Ok(());
-        }
-        let within_the_unit = offset
-            .saturating_add(u64::try_from(from_the_kept).unwrap_or(u64::MAX))
-            .saturating_sub(kept_end);
-        match self.producing {
-            Some(producing) => producing.read_back(within_the_unit, later),
-            None => Err(InputError::BeyondTheEnd {
-                offset: within_the_unit,
-                wanted: later.length(),
-                length: 0,
-            }),
-        }
-    }
 }
 
 impl<'o> FolderOnDemand<'o> {
@@ -652,10 +607,10 @@ mod tests {
     use debar_matching::WorkMeter;
     use lzma_rust2::filter::bcj2::{Bcj2Options, Bcj2Writer};
 
-    use super::{FolderOnDemand, FolderSoFar, FolderToDecode, Member, end_of_the_last};
+    use super::{FolderOnDemand, FolderToDecode, Member, end_of_the_last};
     use crate::byte_store::{ProducedInMemory, Production as _, StoreInMemory};
     use crate::context::{ContextOfTheObject, ModuleContext};
-    use crate::folder_kept::FolderKept;
+    use crate::folder_kept::{FolderKept, FolderSoFar};
     use crate::held_bytes::ProducedBytesHeld;
     use crate::limits::Room;
     use crate::lzma_decoder::{EarlierOutput as _, EarlierRead};

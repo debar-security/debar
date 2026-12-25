@@ -195,6 +195,7 @@ pub use module::{
     OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing,
     ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
+pub use nullsoft_installer::{NULLSOFT_INSTALLERS, NullsoftInstallers};
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,

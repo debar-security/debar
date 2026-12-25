@@ -6,6 +6,7 @@ use acceptance::apple_disk_image::{
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
+use acceptance::nullsoft_installers;
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::tar_archive::{self, tar_archive};
@@ -69,10 +70,13 @@ pub enum Assembly {
     HelpFileOfDirectoryChunks,
     DiskImage,
     DiskImageOfOnePartition,
+    NsisByBlocks,
+    NsisSolidBzip2,
+    NsisSolidLzma,
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 26] = [
+pub const EVERY_ASSEMBLY: [Assembly; 29] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -98,6 +102,9 @@ pub const EVERY_ASSEMBLY: [Assembly; 26] = [
     Assembly::HelpFileOfDirectoryChunks,
     Assembly::DiskImage,
     Assembly::DiskImageOfOnePartition,
+    Assembly::NsisByBlocks,
+    Assembly::NsisSolidBzip2,
+    Assembly::NsisSolidLzma,
     Assembly::SignaturesAndAnObject,
 ];
 
@@ -184,29 +191,25 @@ impl Assembly {
             Self::HelpFileStored => help_file_of_pages(parts, PagesKept::Stored),
             Self::HelpFileOfIntervals => help_file_of_intervals(parts),
             Self::HelpFileOfDirectoryChunks => help_file_of_chunks(parts),
-            Self::DiskImage => {
-                apple_disk_image(&DiskImage::of(
-                    runs(parts)
-                        .map(|(name, holding, sectors, packed)| {
-                            Partition::named(&name)
-                                .followed_by(holding, sectors, packed)
-                                .terminated()
-                        })
-                        .collect(),
-                ))
-                .bytes
-            }
-            Self::DiskImageOfOnePartition => {
-                let whole = runs(parts).fold(
-                    Partition::named("whole"),
-                    |partition, (_, holding, sectors, packed)| {
-                        partition.followed_by(holding, sectors, packed)
-                    },
-                );
-                apple_disk_image(&DiskImage::of(vec![whole.terminated()])).bytes
-            }
+            Self::DiskImage => disk_image(parts),
+            Self::DiskImageOfOnePartition => disk_image_of_one_partition(parts),
+            Self::NsisByBlocks => nullsoft_installers::installer(
+                &contents(parts),
+                nullsoft_installers::Method::Deflate,
+            )
+            .unwrap_or_default(),
+            Self::NsisSolidBzip2 => solid_nsis(parts, nullsoft_installers::Method::Bzip2),
+            Self::NsisSolidLzma => solid_nsis(parts, nullsoft_installers::Method::USUAL_LZMA),
         }
     }
+}
+
+fn contents(parts: &[FilePart]) -> Vec<&[u8]> {
+    parts.iter().map(|part| part.contents.as_slice()).collect()
+}
+
+fn solid_nsis(parts: &[FilePart], method: nullsoft_installers::Method) -> Vec<u8> {
+    nullsoft_installers::solid_installer(&contents(parts), method).unwrap_or_default()
 }
 
 fn text(name: &[u8]) -> String {
@@ -220,6 +223,25 @@ fn zip(parts: &[FilePart], member: fn(&str, &[u8]) -> zip_archive::Member) -> Ve
             .map(|part| member(&text(&part.name), &part.contents))
             .collect::<Vec<_>>(),
     )
+}
+
+fn disk_image(parts: &[FilePart]) -> Vec<u8> {
+    let partitions = runs(parts)
+        .map(|(name, holding, sectors, packed)| {
+            Partition::named(&name)
+                .followed_by(holding, sectors, packed)
+                .terminated()
+        })
+        .collect();
+    apple_disk_image(&DiskImage::of(partitions)).bytes
+}
+
+fn disk_image_of_one_partition(parts: &[FilePart]) -> Vec<u8> {
+    let whole = runs(parts).fold(
+        Partition::named("whole"),
+        |partition, (_, holding, sectors, packed)| partition.followed_by(holding, sectors, packed),
+    );
+    apple_disk_image(&DiskImage::of(vec![whole.terminated()])).bytes
 }
 
 fn runs(parts: &[FilePart]) -> impl Iterator<Item = (String, Holding, usize, Vec<u8>)> {

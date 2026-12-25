@@ -1,5 +1,7 @@
 #![forbid(unsafe_code)]
 
+#[path = "../../acceptance/src/bzip2_files.rs"]
+pub mod bzip2_files;
 #[path = "../../acceptance/src/hangul3_document.rs"]
 pub mod hangul3_document;
 mod hangul3_document_from_fuzz_input;
@@ -10,12 +12,16 @@ mod hangul_document_from_fuzz_input;
 mod held_bytes_losses;
 #[path = "../../acceptance/src/hfs_plus_volume.rs"]
 pub mod hfs_plus_volume;
+#[path = "../../acceptance/src/nullsoft_installers.rs"]
+pub mod nullsoft_installers;
 mod objects_within_the_limits;
 #[path = "../../acceptance/src/ole2_document.rs"]
 pub mod ole2_document;
 mod ole2_workbook_from_fuzz_input;
 #[path = "../../acceptance/src/partition_tables.rs"]
 pub mod partition_tables;
+#[path = "../../acceptance/src/prefix_code_lengths.rs"]
+mod prefix_code_lengths;
 mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;
 #[path = "../../acceptance/src/scan_time_stop.rs"]

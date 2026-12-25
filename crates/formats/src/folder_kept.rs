@@ -3,7 +3,9 @@ use std::rc::Rc;
 use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::byte_store::Production;
 use crate::kept_window::KeptWindow;
+use crate::lzma_history::OutputSoFar;
 
 #[derive(Default)]
 pub struct FolderKept {
@@ -104,6 +106,49 @@ impl FolderKept {
             stretches: u64::try_from(windows.len()).unwrap_or(u64::MAX),
         });
         Some(joined(windows))
+    }
+}
+
+pub struct FolderSoFar<'f> {
+    pub kept: &'f FolderKept,
+    pub producing: Option<&'f dyn Production>,
+}
+
+impl OutputSoFar for FolderSoFar<'_> {
+    fn length(&self) -> u64 {
+        self.kept
+            .end()
+            .saturating_add(self.producing.map_or(0, Production::length))
+    }
+
+    fn kept_whole(&self) -> bool {
+        self.producing
+            .is_none_or(|producing| producing.kept_whole().is_ok())
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8], work: &WorkMeter) -> Result<(), InputError> {
+        let kept_end = self.kept.end();
+        let from_the_kept = usize::try_from(kept_end.saturating_sub(offset))
+            .unwrap_or(usize::MAX)
+            .min(into.len());
+        let (earlier, later) = into.split_at_mut(from_the_kept);
+        if !earlier.is_empty() {
+            self.kept.read(offset, earlier, work)?;
+        }
+        if later.is_empty() {
+            return Ok(());
+        }
+        let within_the_unit = offset
+            .saturating_add(u64::try_from(from_the_kept).unwrap_or(u64::MAX))
+            .saturating_sub(kept_end);
+        match self.producing {
+            Some(producing) => producing.read_back(within_the_unit, later),
+            None => Err(InputError::BeyondTheEnd {
+                offset: within_the_unit,
+                wanted: later.length(),
+                length: 0,
+            }),
+        }
     }
 }
 
