@@ -109,6 +109,11 @@ fn projects() -> Vec<Shape> {
             &vec![cache_of(&[("One", 0)]); MOST_MODULES],
             &[one(b"End Sub\r\n")],
         ),
+        project(
+            "a thousand modules that are not there",
+            &[cache_of(&numbered)],
+            &vec![Node::stream("Other", b"other"); MOST_MODULES],
+        ),
         project("thousands of references", &[references], &[]),
         project(
             "a cache without an end to its references",

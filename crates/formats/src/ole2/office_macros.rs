@@ -1,11 +1,10 @@
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use debar_matching::SetupWork;
 use debar_platform::input::InputError;
 
 use crate::charged_list::ChargedList;
-use crate::context::{ModuleContext, PartOutcome};
+use crate::context::ModuleContext;
 use crate::held_bytes::GrowingRoom;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput};
@@ -23,7 +22,6 @@ use crate::ole2::streams_read_again::{Opened, StreamsReadAgain};
 use crate::ole2::walk::FolderId;
 use crate::ole2::word_basic_macros::WordBasicMacros;
 
-const OBJECTS_READ_IN_THE_TIME_A_PROJECT_IS_TAKEN_UP: u64 = 4;
 const FOLDER_HELD_BYTES: u64 = 64;
 
 pub struct OfficeMacros<'o> {
@@ -36,19 +34,13 @@ pub struct OfficeMacros<'o> {
     word_documents: ChargedList<(StreamChain, FolderId)>,
     cache: Option<(StreamChain, Rc<PerformanceCache>)>,
     being_read: Option<MacrosBeingRead<'o>>,
-    left_by_the_caches: BTreeMap<FolderId, LeftByACache>,
+    read_in_part: BTreeSet<FolderId>,
     held: GrowingRoom,
 }
 
 enum MacrosBeingRead<'o> {
     Modules(ModulesAsWritten),
     WordBasic(Box<WordBasicMacros<'o>>),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum LeftByACache {
-    EveryModule,
-    SomeModules,
 }
 
 pub enum MacrosLookedFor<'o> {
@@ -91,7 +83,7 @@ impl<'o> OfficeMacros<'o> {
             word_documents,
             cache: None,
             being_read: None,
-            left_by_the_caches: BTreeMap::new(),
+            read_in_part: BTreeSet::new(),
             held: memory.growing_room(),
         }))
     }
@@ -100,12 +92,6 @@ impl<'o> OfficeMacros<'o> {
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        if let Some(PartOutcome::Refused(
-            Limit::ScanTime | Limit::MostFiles | Limit::LargestScan | Limit::DeepestLevel,
-        )) = context.last_part()
-        {
-            return Ok(None);
-        }
         let found = self.next_macro(context);
         if self.sectors.take_reading_refused() {
             context.reached_silently(Limit::RegeneratedReadingMemory);
@@ -139,7 +125,7 @@ impl<'o> OfficeMacros<'o> {
                 if let Some(MacrosBeingRead::Modules(modules)) = self.being_read.take()
                     && modules.a_module_was_not_found()
                 {
-                    self.note_what_is_left(modules.folder(), LeftByACache::SomeModules, context);
+                    self.note_read_in_part(modules.folder(), context);
                 }
             } else if let Some((chain, folder)) = self.projects.pop() {
                 self.being_read = self
@@ -174,13 +160,6 @@ impl<'o> OfficeMacros<'o> {
         folder: FolderId,
         context: &mut ModuleContext,
     ) -> Result<Option<ModulesAsWritten>, ModuleError> {
-        context
-            .work()
-            .charge_setup_within_the_budget(SetupWork::DocumentWalk {
-                objects_read: OBJECTS_READ_IN_THE_TIME_A_PROJECT_IS_TAKEN_UP,
-                bytes_examined: 0,
-                searches: 0,
-            })?;
         let Some(cache) = self.cache_in(project, context)? else {
             return Ok(None);
         };
@@ -189,11 +168,11 @@ impl<'o> OfficeMacros<'o> {
                 context
                     .content_owed()
                     .was_never_of_this_format("a cache of compiled modules that names none");
-                self.note_what_is_left(folder, LeftByACache::EveryModule, context);
+                self.note_read_in_part(folder, context);
             }
             CacheEnd::AfterItsModules => {}
             CacheEnd::BeforeItsModules => {
-                self.note_what_is_left(folder, LeftByACache::SomeModules, context);
+                self.note_read_in_part(folder, context);
             }
             CacheEnd::WithoutMemory => context
                 .left_out_under(Limit::RegeneratedReadingMemory)
@@ -229,26 +208,21 @@ impl<'o> OfficeMacros<'o> {
         Ok(Some(cache))
     }
 
-    fn note_what_is_left(
-        &mut self,
-        folder: FolderId,
-        left: LeftByACache,
-        context: &mut ModuleContext,
-    ) {
-        if !self.left_by_the_caches.contains_key(&folder) && !self.held.grown_by(FOLDER_HELD_BYTES)
-        {
-            context.reached_silently(Limit::RegeneratedReadingMemory);
-            return;
+    fn note_read_in_part(&mut self, folder: FolderId, context: &mut ModuleContext) {
+        if !self.read_in_part.contains(&folder) {
+            if self.held.grown_by(FOLDER_HELD_BYTES) {
+                self.read_in_part.insert(folder);
+            } else {
+                context.reached_silently(Limit::RegeneratedReadingMemory);
+            }
         }
-        let noted = self.left_by_the_caches.entry(folder).or_insert(left);
-        *noted = left.max(*noted);
     }
 
     fn name_the_modules_no_text_gave(
         &mut self,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        while let Some((folder, left)) = self.left_by_the_caches.pop_first() {
+        while let Some(folder) = self.read_in_part.pop_first() {
             let mut a_stream_may_hold_modules = false;
             let mut every_such_stream_was_read = true;
             for (name, chain) in self.folders.streams_of(folder) {
@@ -261,11 +235,9 @@ impl<'o> OfficeMacros<'o> {
                     .is_some_and(|name| self.given.hold(folder, name))
                     || self.read.hold_one_of(chain);
             }
-            let is_told_of_by_a_text = match left {
-                LeftByACache::EveryModule => true,
-                LeftByACache::SomeModules => self.given.hold_one_in(folder),
-            };
-            if a_stream_may_hold_modules && !(every_such_stream_was_read && is_told_of_by_a_text) {
+            if a_stream_may_hold_modules
+                && !(every_such_stream_was_read && self.given.hold_one_in(folder))
+            {
                 context.reached_silently(Limit::DamagedStructure);
             }
         }

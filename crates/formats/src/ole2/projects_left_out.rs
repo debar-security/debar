@@ -219,7 +219,7 @@ impl ProjectsLeftOut {
                 names.insert(name);
             }
         }
-        if given.is_empty() || given.values().any(BTreeSet::is_empty) {
+        if given.is_empty() {
             return Ok(true);
         }
         for (name, places) in &self.streams {

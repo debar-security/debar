@@ -66,10 +66,6 @@ pub fn modules_named_in<S: ObjectBytes>(
         end: CacheEnd::BeforeItsModules,
         held: memory.growing_room(),
     };
-    if cache.length() == 0 {
-        read.end = CacheEnd::AfterItsModules;
-        return Ok(read);
-    }
     if cache.bytes()? != Some(CACHE_MARK) {
         return Ok(read);
     }

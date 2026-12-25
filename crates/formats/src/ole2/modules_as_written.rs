@@ -19,7 +19,6 @@ use crate::ole2::streams_read_again::{Opened, StreamsReadAgain};
 use crate::ole2::walk::FolderId;
 use crate::pulled::Reading;
 
-const OBJECTS_READ_IN_THE_TIME_A_SOURCE_IS_TAKEN_UP: u64 = 4;
 const SEARCHES_FOR_A_MODULE: u64 = 1;
 const BYTES_EXAMINED_IN_THE_TIME_A_TOKENS_BYTE_IS_READ: u64 = 2;
 
@@ -121,13 +120,6 @@ impl ModulesAsWritten {
             context.reached_silently(Limit::DamagedStructure);
             return Ok(None);
         }
-        context
-            .work()
-            .charge_setup_within_the_budget(SetupWork::DocumentWalk {
-                objects_read: OBJECTS_READ_IN_THE_TIME_A_SOURCE_IS_TAKEN_UP,
-                bytes_examined: 0,
-                searches: 0,
-            })?;
         let stream = match streams.read_again.opened(streams.sectors, chain)? {
             Opened::Stream(stream) => stream,
             Opened::ReadTooOften => {
