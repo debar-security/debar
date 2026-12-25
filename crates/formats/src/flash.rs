@@ -1,5 +1,6 @@
 mod child_output;
 mod compressed_child;
+mod end;
 mod header;
 mod lzma_body;
 mod steps;
@@ -15,6 +16,7 @@ use crate::flash::compressed_child::CompressedChild;
 use crate::formats::Format;
 use crate::module::{FeatureSwitch, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct FlashFiles;
 
@@ -25,6 +27,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&FLASH_FILES],
+    ends: WhereItEnds::WhereItsStructureEnds(end::end_of_a_file),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Flash];

@@ -1,6 +1,7 @@
 use debar_image::ObjectKind;
 
 use crate::module::FormatModule;
+use crate::where_it_ends::WhereItEnds;
 
 #[derive(Clone, Copy)]
 pub struct Format {
@@ -8,6 +9,7 @@ pub struct Format {
     pub kinds: &'static [ObjectKind],
     pub found_inside: &'static [ObjectKind],
     pub opened_by: &'static [&'static dyn FormatModule],
+    pub ends: WhereItEnds,
 }
 
 pub const FORMATS: &[Format] = &[

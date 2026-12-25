@@ -31,6 +31,7 @@ use crate::formats::Format;
 use crate::lha::members::Members;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct LhaArchives;
 
@@ -41,6 +42,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&LHA_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_an_archive),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Lha];

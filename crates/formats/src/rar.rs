@@ -48,6 +48,7 @@ use crate::module::{ExtentFound, FormatModule, ModuleError, ObjectWindow, PartSo
 use crate::object::Object;
 use crate::rar::archive_end::{archive_extent_found_beyond_the_reference, ends_with_an_end_block};
 use crate::rar::entries::Entries;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct RarArchives;
 
@@ -63,6 +64,7 @@ pub const FORMAT: Format = Format {
         ObjectKind::Rar4FoundByDebarAlone,
     ],
     opened_by: &[&RAR_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_an_archive),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Rar];

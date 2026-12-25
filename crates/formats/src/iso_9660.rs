@@ -30,6 +30,7 @@ use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume_listing::VolumeListing;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct Iso9660Images;
 
@@ -40,6 +41,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&ISO_9660_IMAGES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Iso9660];

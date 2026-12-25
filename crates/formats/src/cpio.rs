@@ -17,6 +17,7 @@ use crate::cpio::header::Layout;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct CpioArchives;
 
@@ -27,6 +28,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&CPIO_ARCHIVES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 4] = [

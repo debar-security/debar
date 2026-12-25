@@ -21,6 +21,7 @@ use crate::tnef::content_passed_over::ContentPassedOver;
 use crate::tnef::contents::{Content, Contents};
 use crate::tnef::files_joined::handed_on;
 use crate::tnef::files_the_reference_reads::FilesTheReferenceReads;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct TnefFiles;
 
@@ -31,6 +32,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&TNEF_FILES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Tnef];

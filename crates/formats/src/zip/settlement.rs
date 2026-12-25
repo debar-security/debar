@@ -3,6 +3,7 @@ use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
     ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
@@ -253,6 +254,16 @@ impl Statement {
 pub struct EndOfTheArchive {
     pub at: u64,
     pub directory: Option<Directory>,
+}
+
+pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
+    Ok(last_end_record(archive)?
+        .map(|end_record| {
+            let comment_at = end_record.at.saturating_add(END_RECORD_LENGTH);
+            let behind_the_comment = comment_at.saturating_add(end_record.comment_length);
+            vec![comment_at, behind_the_comment]
+        })
+        .unwrap_or_default())
 }
 
 pub fn end_of_the_archive(archive: &Object<'_>) -> Result<Option<EndOfTheArchive>, InputError> {

@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::AfterTheWindow;
 use crate::autoit::members::{Archive, DIGEST_AT, Found, Member, MemberKind, Storage, Version};
 use crate::autoit::onward::first_mark_from;
+use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -119,29 +120,33 @@ pub fn passed_over_as_too_small(member: &Member) -> bool {
     member.storage == Storage::Packed && (1..LEAST_PACKED_BYTES).contains(&member.data.length)
 }
 
+pub fn end_of_an_archive(object: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
+    each_window_in_use(object, &mut |_| AfterTheWindow::GoOn).map(|end| end.into_iter().collect())
+}
+
 pub fn each_window_in_use(
     object: &Object<'_>,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
-) -> Result<(), InputError> {
+) -> Result<Option<u64>, InputError> {
     let Some(mark) = first_mark_from(object, 0)? else {
-        return Ok(());
+        return Ok(None);
     };
     let Some(archive) = Archive::at(object, mark)? else {
-        return Ok(());
+        return Ok(None);
     };
     let end = object.length();
     if archive.starts_at > 0 && each(between(0, archive.starts_at)) == AfterTheWindow::Stop {
-        return Ok(());
+        return Ok(None);
     }
     let mut at = archive.first_member_at();
     while let Found::Member(member) = archive.member_at(object, at)? {
         let data = between(member.data.offset.min(end), member.data.end().min(end));
         if each(data) == AfterTheWindow::Stop {
-            return Ok(());
+            return Ok(None);
         }
         at = member.data.end();
     }
-    Ok(())
+    Ok(Some(at))
 }
 
 const fn between(start: u64, end: u64) -> ObjectWindow {

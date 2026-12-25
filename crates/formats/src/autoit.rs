@@ -17,6 +17,7 @@ use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct AutoItScripts;
 
@@ -27,6 +28,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&AUTOIT_SCRIPTS],
+    ends: WhereItEnds::WhereItsStructureEnds(archive_walk::end_of_an_archive),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AutoIt];

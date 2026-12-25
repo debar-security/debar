@@ -31,7 +31,7 @@ pub const FORMAT: Format = Format {
     holds_multiples_of: 1,
     names_what_it_holds: false,
     beside_others: BesideOthers {
-        what_follows: WhatFollows::Unread,
+        what_follows: WhatFollows::ReadWhereItStarts,
         unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
         read_only_at_the_end: None,
         pairs: &[Pair {

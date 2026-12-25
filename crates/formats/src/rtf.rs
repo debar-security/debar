@@ -1,4 +1,5 @@
 mod embedded_objects;
+mod end;
 mod groups;
 mod package;
 mod stored_native;
@@ -23,6 +24,7 @@ use crate::rtf::groups::{AfterTheClose, Groups, PausedObject};
 use crate::rtf::package::{PackagedFile, packaged_file};
 use crate::rtf::stored_native::{ChildBytes, ProductionBudget, StoredNative};
 use crate::rtf::tokens::{Token, Tokeniser, WINDOW_BYTES};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct RtfDocuments;
 
@@ -33,6 +35,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&RTF_DOCUMENTS],
+    ends: WhereItEnds::WhereItsStructureEnds(end::end_of_a_document),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];

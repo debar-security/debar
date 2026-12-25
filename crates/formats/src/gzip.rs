@@ -10,6 +10,7 @@ use crate::formats::Format;
 use crate::gzip::decompressed::Decompressed;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct GzipFiles;
 
@@ -20,6 +21,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&GZIP_FILES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Gzip];

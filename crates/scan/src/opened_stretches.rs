@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use debar_formats::{Object, ObjectWindow};
 use debar_image::ObjectKind;
 use debar_platform::input::ObjectBytes as _;
@@ -30,6 +32,7 @@ pub(crate) struct FirstFind {
 #[derive(Debug, Default)]
 pub(crate) struct OpenedStretches {
     opened: Vec<ObjectWindow>,
+    ends_by_start: BTreeMap<u64, u64>,
     first_finds: Vec<FirstFind>,
     named_from: Option<u64>,
 }
@@ -41,6 +44,11 @@ impl OpenedStretches {
         bytes: Object<'o>,
         its_end: ItsEnd,
     ) -> OpenedInPlace<'o> {
+        let end = starts_at.saturating_add(bytes.length());
+        self.ends_by_start
+            .entry(starts_at)
+            .and_modify(|known| *known = end.max(*known))
+            .or_insert(end);
         if its_end == ItsEnd::Stated {
             self.opened.push(ObjectWindow {
                 offset: starts_at,
@@ -58,6 +66,10 @@ impl OpenedStretches {
         {
             self.first_finds.push(find);
         }
+    }
+
+    pub(crate) fn end_of_the_one_opened_at(&self, starts_at: u64) -> Option<u64> {
+        self.ends_by_start.get(&starts_at).copied()
     }
 
     pub(crate) fn everything_is_named_from(&mut self, offset: u64) {
@@ -166,6 +178,21 @@ mod tests {
         assert_eq!(left(10, &[(20, 30)], Some(50)), [(10, 20), (30, 50)]);
         assert_eq!(left(10, &[(20, 60)], Some(50)), [(10, 20)]);
         assert_eq!(left(60, &[], Some(50)), []);
+    }
+
+    #[test]
+    fn the_furthest_end_of_what_was_opened_at_a_place_is_known() {
+        let mut stretches = OpenedStretches::default();
+        for (length, its_end) in [
+            (5, ItsEnd::Stated),
+            (9, ItsEnd::NotStated),
+            (7, ItsEnd::Stated),
+        ] {
+            let object = Object::held(vec![0; length], WorkMeter::unlimited());
+            stretches.opened(20, object, its_end);
+        }
+        assert_eq!(stretches.end_of_the_one_opened_at(20), Some(29));
+        assert_eq!(stretches.end_of_the_one_opened_at(21), None);
     }
 
     #[test]

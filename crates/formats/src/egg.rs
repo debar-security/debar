@@ -20,6 +20,7 @@ use crate::egg::files::Files;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct EggArchives;
 
@@ -30,6 +31,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::EggSelfExtracting],
     opened_by: &[&EGG_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(as_the_format_states_it::end_of_an_archive),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Egg];

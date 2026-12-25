@@ -23,6 +23,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
+use crate::where_it_ends::WhereItEnds;
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
 use crate::xml::transcoded::{InUtf8, TranscodedDocument, in_utf_8};
@@ -135,6 +136,7 @@ pub const FORMAT: Format = Format {
         &HANGUL_XML_DOCUMENTS,
         &XML_DATA_PACKAGES,
     ],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 impl FormatModule for XmlDocuments {

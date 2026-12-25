@@ -30,6 +30,7 @@ use crate::module::{
     MembersReadInside, ModuleError, ObjectWindow, PartSource, Settled, Stage, ToldInSeveralWays,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 use crate::zip::headers::{
     ItsStartHeld, LocalParse, SizesTold, holds_nothing, local_record_at, reads_as_a_local_header,
 };
@@ -47,6 +48,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::ZipSelfExtracting],
     opened_by: &[&ZIP_ARCHIVES],
+    ends: WhereItEnds::WhereItsStructureEnds(settlement::end_of_an_archive),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 5] = [

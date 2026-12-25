@@ -27,6 +27,7 @@ use crate::module::{
     ObjectWindow, PartSource, Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct CabinetArchives;
 
@@ -37,6 +38,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::CabinetSelfExtracting],
     opened_by: &[&CABINET_ARCHIVES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MicrosoftCabinet];

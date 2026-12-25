@@ -152,14 +152,21 @@ pub fn what_follows_the_end(
     in_blocks_of: u64,
     accounts: &Accounts,
 ) -> Result<Option<ObjectWindow>, InputError> {
+    match what_stands_behind(&accounts.read_apart(archive), end, in_blocks_of) {
+        Err(InputError::WorkSpent) => Ok(None),
+        found => found,
+    }
+}
+
+pub fn what_stands_behind(
+    archive: &Object<'_>,
+    end: u64,
+    in_blocks_of: u64,
+) -> Result<Option<ObjectWindow>, InputError> {
     if end == 0 {
         return Ok(None);
     }
-    let found = match first_byte_not_zero(&accounts.read_apart(archive), end) {
-        Err(InputError::WorkSpent) => None,
-        found => found?,
-    };
-    let Some(found) = found else {
+    let Some(found) = first_byte_not_zero(archive, end)? else {
         return Ok(None);
     };
     let into_its_block = found

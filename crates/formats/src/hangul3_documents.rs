@@ -29,6 +29,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::raw_deflate_stream::{self, AfterTheStep, StopsAt};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct Hangul3Documents;
 
@@ -39,6 +40,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&HANGUL_3_DOCUMENTS],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Hangul3];

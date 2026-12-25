@@ -30,6 +30,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::unpacking::{UnpackingEnd, name_the_end};
+use crate::where_it_ends::WhereItEnds;
 use crate::xar_archive::as_the_reference_reads::Subdocument;
 use crate::xar_archive::extent::{Encoding, Extent};
 use crate::xar_archive::heap::{BytesNotRead, BytesRead};
@@ -46,6 +47,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&XAR_ARCHIVES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Xar];

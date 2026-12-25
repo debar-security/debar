@@ -126,6 +126,7 @@ mod utf_16_pages;
 mod uuencoded_files;
 mod walk_state;
 mod want_of_work;
+mod where_it_ends;
 mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -145,6 +146,7 @@ pub use accounts::{
     Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
     everything_in,
 };
+pub use after_an_archives_end::what_stands_behind;
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
@@ -249,6 +251,7 @@ pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
+pub use where_it_ends::{EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,

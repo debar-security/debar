@@ -26,6 +26,7 @@ use crate::onenote::contents::{Contents, Written};
 use crate::onenote::file_data::SearchOfTheReference;
 use crate::onenote::object_space::charge_an_ordering;
 use crate::onenote::section::{FilesOfASection, files_of_a_section};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct OneNoteSections;
 
@@ -36,6 +37,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&ONENOTE_SECTIONS],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::OneNote];

@@ -12,9 +12,10 @@ use debar_formats::{
     ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
     StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
     TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, holds_an_mbr_partition_table, links_in, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -49,6 +50,7 @@ use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarksNamedIn, admitting_only_archives_ending,
     admitting_only_kinds_acting_in, holds_encoded_data,
 };
+use crate::behind_the_end::Recognised;
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
 use crate::carried_bytes::{
     ArchivesSought, CarriedStretch, EmbeddedObjectFound, LastPart, OwnBytesSearch, PartSearched,
@@ -1346,8 +1348,78 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Abort);
         }
+        let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
         self.note_what_nothing_opened(waiting.opened)?;
-        Ok(Flow::Continue)
+        Ok(flow)
+    }
+
+    fn what_stands_behind_its_end_handed_on(
+        &mut self,
+        opened: &OpenedStretches,
+    ) -> Result<Flow, ScanFailure> {
+        if !self
+            .scanned_for
+            .content_the_reference_passes_over_is_scanned()
+            || self.ledger.charges_signature_trust()
+            || self.current().trusted_by_its_signature
+        {
+            return Ok(Flow::Continue);
+        }
+        let kind = self.current_kind();
+        let Some(ends_of) = ends_told_by_the_format_of(kind) else {
+            return Ok(Flow::Continue);
+        };
+        if !self.modules.claim(kind) || self.switch_leaving_unopened(kind)?.is_some() {
+            return Ok(Flow::Continue);
+        }
+        let parent = self.current().id;
+        let work = self.work_beyond_the_reference();
+        let read_apart = self
+            .current()
+            .bytes
+            .clone()
+            .read_again_and_metered_by(work.clone());
+        let memory = BoundedMemory::sharing(
+            &self.held_beyond_the_reference,
+            self.settings.limits.extra_content.most_bytes_held,
+        );
+        let recognised = Recognised {
+            image: self.image,
+            modules: self.modules,
+            matching: &self.settings.limits.matching,
+            work: &work,
+        };
+        let stands = ends_of(&read_apart, &memory)
+            .map_err(ScanFailure::from)
+            .and_then(|ends| recognised.first_behind_any_of(&ends, &read_apart, opened));
+        let window = match stands {
+            Ok(Some(window)) => window,
+            Ok(None) => return Ok(Flow::Continue),
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
+                return Ok(Flow::Continue);
+            }
+        };
+        let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
+            return Ok(Flow::Continue);
+        };
+        let child = FoundChild {
+            arrival: Arrival::Embedded(Embedding::ObjectOfItsOwn),
+            kind: None,
+            bytes,
+            held: None,
+            tables_read: TablesRead::default(),
+            reading_of_other_parts: None,
+        };
+        Ok(match self.found_child(FoundBy::DebarAlone, child)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::LeftOutOfTheQueue
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
     }
 
     fn archives_inside_settled(&mut self) -> Result<(), ScanFailure> {
@@ -5830,7 +5902,7 @@ fn structure_shown(structure: Structure, from: &Object<'_>) -> Result<bool, Scan
     })
 }
 
-fn left_unopened_by_its_own_marks(
+pub(crate) fn left_unopened_by_its_own_marks(
     kind: ObjectKind,
     first_bytes: &[u8],
     object: &Object<'_>,

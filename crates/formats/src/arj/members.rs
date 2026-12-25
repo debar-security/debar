@@ -126,7 +126,7 @@ impl<'o> Members<'o> {
         };
         self.format_at = step.next;
         let (stated, is_a_member) = match step.stands {
-            Stands::TheEnd => return Ok(None),
+            Stands::TheEnd { .. } => return Ok(None),
             Stands::Damage => {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
                 return Ok(None);

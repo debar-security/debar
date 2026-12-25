@@ -39,6 +39,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::want_of_work::left_out_for_want_of_work;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct HfsPlusVolumes;
 
@@ -49,6 +50,9 @@ pub const FORMAT: Format = Format {
     kinds: &[ObjectKind::HfsPlusPartition],
     found_inside: &[],
     opened_by: &[&HFS_PLUS_VOLUMES],
+    ends: WhereItEnds::NotTold {
+        because: "a volume or partition is as long as the bytes that hold it",
+    },
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::HfsPlusPartition];

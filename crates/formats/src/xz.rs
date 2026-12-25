@@ -10,6 +10,7 @@ use crate::decoded_child::DecodedChild;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 pub use crate::xz::unpacked::Unpacked;
 
 pub struct XzFiles;
@@ -21,6 +22,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&XZ_FILES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Xz];

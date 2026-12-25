@@ -31,6 +31,7 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
 
 pub const DEEPEST_MIME_NESTING: u32 = 64;
 const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
@@ -44,6 +45,9 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&MAIL_MESSAGES],
+    ends: WhereItEnds::NotTold {
+        because: "a text is read to the end of the object",
+    },
 };
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];

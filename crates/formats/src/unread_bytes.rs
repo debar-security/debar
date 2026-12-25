@@ -99,6 +99,13 @@ impl Position {
         }
     }
 
+    pub const fn read_up_to(&self) -> u64 {
+        match self.reached {
+            Reached::AfterTheEnd | Reached::WithoutARecord => self.unread.offset,
+            Reached::ByTheRecordBefore | Reached::ByItsMark => self.at,
+        }
+    }
+
     pub const fn at_a_mark(found: FoundMark) -> Self {
         Self {
             reached: Reached::ByItsMark,

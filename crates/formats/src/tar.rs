@@ -19,6 +19,7 @@ use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::tar::entries::Entries;
 use crate::tar::header::{BLOCK_BYTES, Recognised, recognised_header};
+use crate::where_it_ends::WhereItEnds;
 
 pub struct TarArchives;
 
@@ -29,6 +30,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&TAR_ARCHIVES],
+    ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::PosixTar, ObjectKind::OldTar];

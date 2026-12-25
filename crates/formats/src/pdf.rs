@@ -5,6 +5,7 @@ mod document_parts;
 #[cfg(test)]
 mod drawn_texts;
 mod encryption;
+mod end;
 mod extraction;
 mod file_key;
 mod filter_chain;
@@ -32,6 +33,7 @@ use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 use crate::pdf::document_parts::DocumentParts;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct PdfDocuments;
 
@@ -42,6 +44,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&PDF_DOCUMENTS],
+    ends: WhereItEnds::WhereItsStructureEnds(end::end_of_a_document),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Pdf];
