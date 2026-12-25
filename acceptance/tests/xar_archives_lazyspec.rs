@@ -213,96 +213,68 @@ fn the_table_of_contents_of_a_xar_archive_is_scanned_as_an_object_of_its_own() {
 }
 
 #[test]
-fn a_document_in_the_table_the_reference_may_write_otherwise_is_scanned_and_named() {
+fn a_document_of_elements_in_the_table_is_scanned_and_named() {
     const REQUIREMENT: &str =
-        "A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named";
+        "The Table Of Contents Of A XAR Archive Is Scanned As An Object Of Its Own";
     let (directory, compiled) = databases("xar-documents-in-the-table", &[]);
-    let document = "<subdoc><a>MEMBERBODY</a></subdoc>";
-    let nested = |inside: &str| document.replace("<a>", &format!("<a>{inside}"));
-    let not_handed_on = "content-found-and-not-handed-on";
-    let short = archive(
-        b"<xar><subdoc xmlns='u'><b></b></subdoc><toc></toc></xar>",
-        FIRST,
-    )
-    .unwrap();
-    assert_eq!(
-        scanned(&directory, &compiled.image, &short).left_out,
-        [not_handed_on],
-        "{REQUIREMENT}: a short document"
-    );
-    for (named, encoding, before, root, document, said) in [
-        ("exactly", "UTF-8", "", "<xar>", nested(""), None),
+    for (named, encoding, before, root, inside) in [
+        ("exactly as written", "UTF-8", "", "<xar>", ""),
         (
             "a namespace further out",
             "UTF-8",
             "",
             "<xar xmlns=\"u\">",
-            nested(""),
-            Some(not_handed_on),
+            "",
         ),
         (
             "characters that are not known",
             "Shift_JIS",
             "",
             "<xar>",
-            nested(""),
-            Some(not_handed_on),
+            "",
         ),
         (
             "a section that ends in pieces",
             "UTF-8",
             "",
             "<xar>",
-            nested("<![CDATA[]]]]><![CDATA[>]]>"),
-            Some(not_handed_on),
+            "<![CDATA[]]]]><![CDATA[>]]>",
         ),
         (
             "a namespace that is not written",
             "UTF-8",
             "",
             "<xar>",
-            nested("<b xmlns:xmlns=\"u\"/>"),
-            Some(not_handed_on),
+            "<b xmlns:xmlns=\"u\"/>",
         ),
-        (
-            "a document type",
-            "UTF-8",
-            "<!DOCTYPE xar>",
-            "<xar>",
-            nested(""),
-            Some("damaged-structure"),
-        ),
+        ("a document type", "UTF-8", "<!DOCTYPE xar>", "<xar>", ""),
     ] {
-        let table = format!(
-            "<?xml version=\"1.0\" encoding=\"{encoding}\"?>{before}{root}{document}<toc></toc></xar>"
-        );
-        let packed = archive(table.as_bytes(), FIRST).unwrap();
-        let seen = scanned(&directory, &compiled.image, &packed);
-        assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: {named}");
-        let names: Vec<_> = seen
-            .left_out
-            .iter()
-            .chain(&seen.limits_named)
-            .map(String::as_str)
-            .filter(|what| Some(*what) == said)
-            .collect();
+        let of = |word: &str| {
+            let table = format!(
+                "<?xml version=\"1.0\" encoding=\"{encoding}\"?>{before}{root}\
+                 <subdoc><a>{inside}{word}</a></subdoc><toc></toc></xar>"
+            );
+            let packed = archive(table.as_bytes(), FIRST).unwrap();
+            scanned(&directory, &compiled.image, &packed)
+        };
         assert_eq!(
-            names.len(),
-            usize::from(said.is_some()),
+            of("MEMBER&#66;ODY").detections,
+            [MEMBER],
             "{REQUIREMENT}: {named}"
         );
-        let verdict = if said.is_some() {
-            "incomplete"
-        } else {
-            "clean"
-        };
-        let without_the_body = scanned(
-            &directory,
-            &compiled.image,
-            &archive(table.replace("MEMBERBODY", "ANOTHER").as_bytes(), FIRST).unwrap(),
+        assert_eq!(
+            of("ANOTHER").limits_named,
+            ["damaged-structure"],
+            "{REQUIREMENT}: {named}"
         );
-        assert_eq!(without_the_body.verdict, verdict, "{REQUIREMENT}: {named}");
     }
+    let short = b"<xar><subdoc xmlns='u'><b></b></subdoc><toc></toc></xar>";
+    let short = archive(short, FIRST).unwrap();
+    assert_eq!(
+        scanned(&directory, &compiled.image, &short).verdict,
+        "incomplete",
+        "{REQUIREMENT}: a short document"
+    );
 }
 
 #[test]
@@ -380,7 +352,7 @@ fn the_files_in_a_xar_archive_are_scanned_as_objects_of_their_own() {
                 "opening marks among the Kanji of a name",
                 &[FIRST, SECOND],
                 &[],
-                &[],
+                &["damaged-structure"],
             ),
             Layout::of(
                 file("a", &first) + &file("b", some_fields) + &file("c", &second),
@@ -537,6 +509,81 @@ fn a_packed_file_that_is_said_to_be_something_else_is_unpacked() {
             ),
         ],
     );
+}
+
+#[test]
+fn a_xar_archive_whose_table_of_contents_is_not_in_the_plain_form_is_read_all_the_same_and_always_named()
+ {
+    const REQUIREMENT: &str = "A XAR Archive Whose Table Of Contents Is Not In The Plain Form Is Read All The Same, And Always Named";
+    const DECLARED: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
+    let (directory, compiled) = databases("xar-plain-form", &[]);
+    let member = data(
+        "data",
+        at(0, HOLDING, HOLDING.len()),
+        "application/octet-stream",
+    );
+    let plain = format!(
+        "{DECLARED}\n<xar>\n <subdoc subdoc_name=\"a\">&lt;a&gt;b&#13;&lt;/a&gt;</subdoc>\n <toc>\n  \
+         <signature style=\"RSA\"><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\">\
+         <X509Data/></KeyInfo></signature>\n  \
+         <file id=\"1\"><name enctype=\"base64\">4oKs</name>{member}</file>\n </toc>\n</xar>\n"
+    );
+    let scanned_with = |table: &[u8], heap: &[u8]| {
+        scanned(&directory, &compiled.image, &archive(table, heap).unwrap())
+    };
+    let harmless = HOLDING.to_ascii_lowercase();
+    let seen = scanned_with(plain.as_bytes(), &harmless);
+    assert_eq!(seen.verdict, "clean", "{REQUIREMENT}: {:?}", seen.left_out);
+    for (named, part, instead) in [
+        ("another declaration", "UTF-8", "utf-8"),
+        ("a declaration in single quotes", "\"1.0\"", "'1.0'"),
+        ("no declaration", DECLARED, ""),
+        ("a document type", "\n<xar>", "<!DOCTYPE xar><xar>"),
+        ("a comment", "\n<xar>", "<!-- a --><xar>"),
+        ("an instruction", "\n<xar>", "<?a b?><xar>"),
+        ("a section of character data", "4oKs", "<![CDATA[4oKs]]>"),
+        ("a namespace", "<xar>", "<xar xmlns=\"u\">"),
+        ("a namespace with a prefix", "<xar>", "<xar xmlns:a=\"u\">"),
+        ("an address of XML's own", "2000/09/xmldsig#", "2000/xmlns/"),
+        ("an attribute with a prefix", "<file id", "<file xml:id"),
+        ("an attribute in single quotes", "id=\"1\"", "id='1'"),
+        (
+            "a letter by its number",
+            "<file id=\"1\"",
+            "<file id=\"&#49;\"",
+        ),
+        (
+            "a letter that is not ASCII in a name",
+            "<name ",
+            "<n\u{e9}/><name ",
+        ),
+        ("an element in a document", "&lt;a&gt;b", "<a/>b"),
+        ("a line end in a document", "&lt;a&gt;b", "\r\nb"),
+        ("a space around a number", "<offset>0", "<offset> 0"),
+        ("an element beside the table", " <toc>", "<a/><toc>"),
+        ("a space in a tag's end", "</toc>", "</toc >"),
+        ("more after the table", "</xar>\n", "</xar><!---->"),
+    ] {
+        let table = plain.replacen(part, instead, 1);
+        assert_ne!(table, plain, "{REQUIREMENT}: {named}");
+        let seen = scanned_with(table.as_bytes(), HOLDING);
+        assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: {named}");
+        let seen = scanned_with(table.as_bytes(), &harmless);
+        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {named}");
+        assert_eq!(
+            seen.limits_named,
+            ["damaged-structure"],
+            "{REQUIREMENT}: {named}"
+        );
+    }
+    let in_utf_16: Vec<u8> = std::iter::once(0xfeff)
+        .chain(plain.replacen("UTF-8", "UTF-16", 1).encode_utf16())
+        .flat_map(u16::to_le_bytes)
+        .collect();
+    let seen = scanned_with(&in_utf_16, HOLDING);
+    assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: in UTF-16");
+    let seen = scanned_with(&in_utf_16, &harmless);
+    assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: in UTF-16");
 }
 
 #[test]

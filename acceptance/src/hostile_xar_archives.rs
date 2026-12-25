@@ -78,6 +78,23 @@ fn tables(bytes: usize) -> Vec<(&'static str, String)> {
         ("comments", repeated("<!---->", bytes)),
         ("empty elements", repeated("<a/>", bytes)),
         ("attributes", repeated("<a b='' c='' d=''/>", bytes)),
+        (
+            "attributes in the plain form",
+            repeated(
+                "<a b=\"\" c=\"\" d=\"\" e=\"\" f=\"\" g=\"\" h=\"\" i=\"\"/>",
+                bytes,
+            ),
+        ),
+        (
+            "characters by their numbers in the plain form",
+            repeated(
+                "<a b=\"&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;\"/>",
+                bytes,
+            ),
+        ),
+        ("letters between references", repeated("a&amp;", bytes)),
+        ("characters of three bytes", repeated("\u{f900}", bytes)),
+        ("elements of one letter", repeated("<a>a</a>", bytes)),
         ("nested files", repeated(&nested, bytes)),
         ("empty data elements", repeated("<data/>", bytes)),
         ("data elements", repeated("<data></data>", bytes)),
@@ -289,6 +306,10 @@ fn subdocuments(bytes: usize) -> Vec<(&'static str, String)> {
         (
             "a document of character data",
             one(&repeated("<![CDATA[]]>", bytes)),
+        ),
+        (
+            "a document of a comment of letters between line ends",
+            one(&format!("<!--{}-->", repeated("a\r", bytes))),
         ),
         (
             "a document of line ends",

@@ -1447,6 +1447,55 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_REFERENCE_IN_TEXT",
+        basis: Basis::Format {
+            fact: "the longest reference the known programs write in a text, &quot;, is 6 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_PLAIN_TAG",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_PLAIN_NAME",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_PLAIN_ATTRIBUTES",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "DEEPEST_PLAIN_ELEMENT",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_DIGITS_OF_A_PLAIN_NUMBER",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_BYTES_IN_A_CHARACTER",
+        basis: Basis::Format {
+            fact: "UTF-8 writes a character in at most 4 bytes",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/xar_archive/unpacked.rs",
         name: "LARGEST_LZMA_DICTIONARY",
         basis: Basis::Observed {

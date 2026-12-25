@@ -3,6 +3,7 @@ mod every_member;
 mod extent;
 mod heap;
 mod numbers;
+mod plain_form;
 mod table_of_contents;
 mod unpacked;
 mod written_anew;
@@ -31,6 +32,7 @@ use crate::unpacking::{UnpackingEnd, name_the_end};
 use crate::xar_archive::as_the_reference_reads::Subdocument;
 use crate::xar_archive::extent::{Encoding, Extent};
 use crate::xar_archive::heap::{BytesNotRead, BytesRead};
+use crate::xar_archive::plain_form::is_in_plain_form;
 use crate::xar_archive::table_of_contents::{Found, ReadBy, TableOfContents};
 use crate::xar_archive::unpacked::{Unpacked, inflate, unpack_lzma};
 use crate::xar_archive::written_anew::{LikeTheReference, PastAsciiInValues, write_anew};
@@ -262,6 +264,9 @@ impl<'o> XarParts<'o> {
             })?;
         }
         self.the_reference_stopped = !is_read_by_the_reference;
+        if !is_in_plain_form(&Object::kept(Rc::clone(&kept), context.work()))? {
+            context.reached_silently(Limit::DamagedStructure);
+        }
         let names_an_encoding = self.names_an_encoding(&kept)?;
         let (kept, transcoded) = self.in_characters_that_are_read(kept, context)?;
         let past_ascii = if transcoded.map_or(names_an_encoding, |read| read.names_an_encoding) {

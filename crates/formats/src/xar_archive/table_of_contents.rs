@@ -301,10 +301,10 @@ impl<'o> TableOfContents<'o> {
         let Reader::Strict(reader) = &mut self.reader else {
             return;
         };
-        self.broken |= reader.a_document_type_was_read();
         let is_read_by_the_reference =
             reader.is_read_by_the_reference() && !reader.a_document_type_declares_something();
         if let Some(fault) = reader.outgrew_the_reference() {
+            self.broken = true;
             self.the_reference_stops_at(fault);
         } else if !is_read_by_the_reference {
             self.reference = None;
