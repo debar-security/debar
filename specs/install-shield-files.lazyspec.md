@@ -19,17 +19,17 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - A damaged file does not keep the files after it from being scanned, and what was unpacked of a file before its damage is scanned.
 - Files beyond the count the package states are scanned in native mode.
 - Whatever cannot be read is named, and the scan is not wholly scanned.
-- In a package stored without compression, or a setup stream, that follows a program: an entry with no data and an unprintable name is `damaged-structure` and the files after it are scanned, while an empty file with a printable name names nothing.
+- In a package stored without compression, or a setup stream, that follows a program: an entry with no data and an unprintable name is `damaged-structure` and the files after it are scanned, while an empty file with a printable name is no damage.
 
 ## The Files That Follow An InstallShield Program Are Each Scanned As One Object
 
 - Each file of the plain records is one object one level below the program.
 - The files of a cabinet set are scanned in place of its header and its cabinets. The header and the cabinets are scanned too where a file of the set cannot be read whole.
-- One installer may hold one form after another: the files of each are scanned and nothing is named.
+- One installer may hold one form after another: the files of each are scanned and no damage is named.
 - A record needs no path, and the last record, or the set, may end where the installer does.
 - Plain records have no mark. They are read right behind the sections of a 32-bit program, and at the other places of an installer where they hold or lead to a cabinet, a package or a setup stream, or where the program holds an InstallShield setup beside them. Elsewhere they are not (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
-- An installer that lies whole within another program is read the same. Where it holds a package, or a setup stream behind which the other program goes on, `installshield-installer` is named all the same: what lies beside it may be more of the installer. For plain records and a cabinet set nothing is named.
-- A setup that the certificate table only claims to hold is read, and a certificate at the end of an installer names nothing.
+- An installer that lies whole within another program is read the same.
+- A setup that the certificate table only claims to hold is read, and a certificate at the end of an installer is no damage.
 - Only a whole certificate bounds a setup: a file that ends like the start of one is read to its end.
 
 ## The Files Of An InstallShield Cabinet Are Scanned In Native Mode As Its Format Defines
@@ -66,7 +66,8 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - This holds for a set after a program too: a volume left out, or a cabinet cut right before its last file, is `missing-volume`.
 - A record after a program whose name or path holds a control character or more than 260 bytes is `damaged-structure`.
 - So are a stored file whose two sizes differ, and bytes after the records of a setup that form no record.
-- `installshield-installer` is named where a package or a setup stream is read whole and bytes behind it are no setup, no certificate and no padding, where a program holds a package beside the places its installer is read from, and where an installer within another program holds a package or a setup stream that is not whole.
+- `installshield-installer` is named for each package, and for each program that holds a package or a setup stream right behind its sections, or where the sizes of its headers, sections, certificate table and debug data add up to, also where all of its files were read: a scan does not claim that nothing else lies in such an installer. With nothing detected it is `incomplete` (`docs/not-scanned/not-yet/installshield-setups-behind-other-bytes.md`).
+- An installer that keeps its files as plain records or as a cabinet set, and a cabinet that is a file of its own, are not named so.
 - A cabinet or a setup stream behind other bytes of a program is not looked for, and nothing is named for it where nothing before it was read (`docs/not-scanned/not-yet/installshield-setups-behind-other-bytes.md`).
 - Damage among plain records is named only where a cabinet, a package or a setup stream, or files already read, show that they are an InstallShield installer's. One file whose name has an extension and whose version is empty or in digits shows it, and so do two files in a row.
 - A damaged first record behind a program names nothing where no cabinet, package or setup stream lies behind it (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).

@@ -287,11 +287,13 @@ fn a_file_of_an_installshield_package_a_module_forgets_is_named_whichever_it_is(
         .zip([70, 6_000, 512])
         .map(|(name, length)| EncodedFile::holding(&format!("{name}.exe"), &text(name, length)))
         .collect();
-    each_part_forgotten_is_named(
-        &INSTALL_SHIELD_PACKAGES,
-        &encoded_package(&files),
-        files.len(),
-    );
+    let package = encoded_package(&files);
+    let by = &INSTALL_SHIELD_PACKAGES;
+    for the_part in [None, Some(0), Some(1), Some(2)] {
+        let report = scanned_by(&Forgetting { by, the_part }, &package, None);
+        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part:?}");
+        assert!(!report.not_scanned.is_empty(), "{the_part:?}");
+    }
 }
 
 #[test]

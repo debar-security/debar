@@ -4318,16 +4318,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
         }
-        let current = self.current_mut();
-        current.objects_its_search_found.push(EmbeddedObjectFound {
-            starts_at: find.starts_at,
-            scanned_as: find.scanned_as,
-        });
-        if find.found_by == FoundBy::TheReference {
-            current
-                .bytes
-                .note_what_the_reference_found_in_it(find.scanned_as, find.starts_at);
-        }
+        self.current_mut()
+            .objects_its_search_found
+            .push(EmbeddedObjectFound {
+                starts_at: find.starts_at,
+                scanned_as: find.scanned_as,
+            });
         let EmbeddedFind {
             found_by,
             scanned_as: kind,

@@ -36,6 +36,7 @@ const FILE_TYPES: &str = "\
 ";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
+const INSTALLER: &str = "installshield-installer";
 const UNPROVED: &str = "--unproved-extra-content";
 const PIECE: usize = 8192;
 const CERTIFICATE_TABLE_AT: usize = 0x80 + 24 + 96 + 32;
@@ -51,6 +52,18 @@ struct Native {
     detections: Vec<String>,
     named: Vec<String>,
     findings: Vec<Value>,
+}
+
+impl Native {
+    fn names_the_installer_alone_where_it_is_marked(&self, contents: &[u8], case: &str) {
+        let is_marked = [b"InstallShield\0", b"ISSetupStream\0"]
+            .iter()
+            .any(|mark| contents.windows(mark.len()).any(|bytes| bytes == *mark));
+        let mut named = self.named.clone();
+        named.dedup();
+        let expected: &[&str] = if is_marked { &[INSTALLER] } else { &[] };
+        assert_eq!(named, expected, "{case}: {:?}", self.findings);
+    }
 }
 
 impl Scanner {
@@ -127,10 +140,21 @@ impl Scanner {
 }
 
 impl Scanner {
+    fn finds_the_member_and_names_no_fault(&self, contents: &[u8], case: &str) {
+        let native = self.native(contents, &[]);
+        assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
+        native.names_the_installer_alone_where_it_is_marked(contents, case);
+    }
+
     fn finds_the_member_and_names_nothing(&self, contents: &[u8], case: &str) {
         let native = self.native(contents, &[]);
         assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
         assert!(native.named.is_empty(), "{case}: {:?}", native.findings);
+    }
+
+    fn names_no_fault(&self, contents: &[u8], case: &str) {
+        self.native(contents, &[])
+            .names_the_installer_alone_where_it_is_marked(contents, case);
     }
 
     fn names(&self, contents: &[u8], limit: &str, case: &str) -> Native {
@@ -244,11 +268,8 @@ fn the_files_of_an_installshield_package_are_each_scanned_as_one_object() {
         assert_eq!(native.detections, [MEMBER], "{REQUIREMENT}");
         let clean = encoded_package(&[EncodedFile::holding("setup.exe", &first)]);
         let native = scanner.native(&clean, &[]);
-        assert_eq!(
-            native.verdict, "clean",
-            "{REQUIREMENT}: {:?}",
-            native.findings
-        );
+        assert!(native.detections.is_empty(), "{REQUIREMENT}");
+        native.names_the_installer_alone_where_it_is_marked(&clean, REQUIREMENT);
     }
 }
 
@@ -365,7 +386,7 @@ fn an_installshield_package_is_read_as_far_as_its_files_go_whatever_is_damaged()
                 let native = scanner.names(&installer, "damaged-structure", &case);
                 assert_eq!(native.detections, [MEMBER], "{case}");
             } else {
-                scanner.finds_the_member_and_names_nothing(&installer, &case);
+                scanner.finds_the_member_and_names_no_fault(&installer, &case);
             }
         }
     }
@@ -403,7 +424,7 @@ fn files_that_end_like_a_certificate_without_being_one(scanner: &Scanner, requir
         let claimed_from = installer.len() - ending.len();
         let installer = claiming_certificates(installer, claimed_from);
         let case = format!("{requirement}: a file ending in a certificate header {case}");
-        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.finds_the_member_and_names_no_fault(&installer, &case);
         scanner.scans_each_of(&installer, &[&file], &case);
     }
 }
@@ -481,7 +502,7 @@ fn a_certificate_that_reads_like_one_more_file(scanner: &Scanner, requirement: &
                 &[write(&first), certificate.clone(), write_after(&second)].concat(),
             );
             let case = format!("{requirement}: {form}, a certificate like a file, {after}");
-            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.finds_the_member_and_names_no_fault(&installer, &case);
             scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
@@ -502,7 +523,7 @@ fn certificates_of_every_length_between_setups(scanner: &Scanner, requirement: &
                 .concat(),
             );
             let case = format!("{requirement}: {form}, a certificate of {signed_bytes} between");
-            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.finds_the_member_and_names_no_fault(&installer, &case);
             scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
@@ -521,7 +542,7 @@ fn setups_after_a_package_whose_last_file_is_empty(scanner: &Scanner, requiremen
                     "{requirement}: {form} after a package whose last file is empty, \
                      {between} between"
                 );
-                scanner.finds_the_member_and_names_nothing(&installer, &case);
+                scanner.finds_the_member_and_names_no_fault(&installer, &case);
                 scanner.scans_each_of(&installer, &[&first, &second], &case);
             }
         }
@@ -533,8 +554,10 @@ fn setups_after_a_package_whose_last_file_is_empty(scanner: &Scanner, requiremen
 
 type Form = (&'static str, fn(&[u8]) -> Vec<u8>);
 
+const PACKAGE: &str = "a package";
+const RECORDS: &str = "records";
 const FORMS: [Form; 4] = [
-    ("a package", |contents| {
+    (PACKAGE, |contents| {
         encoded_package(&[EncodedFile::holding("a.exe", contents)])
     }),
     ("a stored package", |contents| {
@@ -543,7 +566,7 @@ const FORMS: [Form; 4] = [
     ("a setup stream", |contents| {
         setup_stream(&[("c.exe", contents)])
     }),
-    ("records", |contents| record("d.exe", contents)),
+    (RECORDS, |contents| record("d.exe", contents)),
 ];
 
 fn one_form_of_setup_after_another(scanner: &Scanner, requirement: &str) {
@@ -554,7 +577,11 @@ fn one_form_of_setup_after_another(scanner: &Scanner, requirement: &str) {
             let installer =
                 behind_a_program(&[write_before(&first), write_after(&second)].concat());
             let case = format!("{requirement}: {after} after {before}");
-            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            if before == RECORDS && after != PACKAGE {
+                scanner.finds_the_member_and_names_nothing(&installer, &case);
+            } else {
+                scanner.finds_the_member_and_names_no_fault(&installer, &case);
+            }
             scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
@@ -596,7 +623,7 @@ fn records_that_end_the_installer(scanner: &Scanner, requirement: &str) {
     ] {
         let installer = behind_a_program(&carried);
         let case = format!("{requirement}: {case}");
-        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.finds_the_member_and_names_no_fault(&installer, &case);
         scanner.scans_each_of(&installer, &[&second], &case);
     }
 }
@@ -616,9 +643,9 @@ fn setups_beside_certificate_tables(scanner: &Scanner, requirement: &str) {
     };
     let signed_names_nothing = |(form, write): Form| {
         let case = format!("{requirement}: {form} before its certificates");
-        scanner.finds_nothing_to_name(&signed(behind_a_program(&write(&first))), &case);
+        scanner.names_no_fault(&signed(behind_a_program(&write(&first))), &case);
         let installer = signed(behind_a_program(&write(&second)));
-        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.finds_the_member_and_names_no_fault(&installer, &case);
     };
     for (form, write) in FORMS {
         let case = format!("{requirement}: {form} claimed as certificates");
@@ -651,7 +678,7 @@ fn old_volumes_whose_files_are_not_marked_as_split(scanner: &Scanner, requiremen
                 "{requirement}: split files without their flag, {packed:?}, {bytes_a_volume}"
             );
             let installer = behind_a_program_as_records(&set);
-            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.finds_the_member_and_names_no_fault(&installer, &case);
             scanner.scans_each_of(&installer, &[&first, &second, &third], &case);
         }
     }
@@ -762,7 +789,7 @@ fn cabinets_of_every_known_version(scanner: &Scanner, requirement: &str) {
             .map(|volume| of_the_version(volume, version))
             .collect();
         for holder in [alone, behind_a_program_as_records(&set)] {
-            scanner.finds_the_member_and_names_nothing(&holder, &case);
+            scanner.finds_the_member_and_names_no_fault(&holder, &case);
             scanner.scans_each_of(&holder, &[&first, &second], &case);
         }
     }
@@ -786,7 +813,7 @@ fn cabinets_that_start_like_another_type(scanner: &Scanner, requirement: &str) {
                 typed_as,
                 "{case}"
             );
-            scanner.finds_the_member_and_names_nothing(&cabinet, &case);
+            scanner.finds_the_member_and_names_no_fault(&cabinet, &case);
             scanner.scans_each_of(&cabinet, &[&first, &second], &case);
         }
     }
@@ -812,7 +839,7 @@ fn valid_installers_of_sets(scanner: &Scanner, requirement: &str) {
         ] {
             let case = format!("{requirement}: {edition:?}: a set {case}");
             let installer = behind_a_program(&[records(&named), vec![0]].concat());
-            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.finds_the_member_and_names_no_fault(&installer, &case);
             scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
@@ -827,10 +854,10 @@ fn bytes_of_a_cabinet_that_hold_no_file(scanner: &Scanner, requirement: &str) {
         let case = format!("{requirement}: {edition:?}: leftovers below offset 512");
         let mut alone = CabinetSet::in_one_cabinet(edition, &files);
         alone[100..100 + left_over.len()].copy_from_slice(&left_over);
-        scanner.finds_the_member_and_names_nothing(&alone, &case);
+        scanner.finds_the_member_and_names_no_fault(&alone, &case);
         let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
         set.volumes[0][100..100 + left_over.len()].copy_from_slice(&left_over);
-        scanner.finds_the_member_and_names_nothing(&behind_a_program_as_records(&set), &case);
+        scanner.finds_the_member_and_names_no_fault(&behind_a_program_as_records(&set), &case);
 
         let case = format!("{requirement}: {edition:?}: the files all beside the cabinet");
         let mut alone = CabinetSet::in_one_cabinet(edition, &files);
@@ -853,7 +880,7 @@ fn sets_whose_cabinets_are_not_all_read_from(scanner: &Scanner, requirement: &st
         named.reverse();
         let case = format!("{requirement}: {edition:?}: a set in the reverse order");
         let installer = behind_a_program(&[records(&named), vec![0]].concat());
-        scanner.finds_the_member_and_names_nothing(&installer, &case);
+        scanner.finds_the_member_and_names_no_fault(&installer, &case);
         scanner.scans_each_of(&installer, &[&first, &second], &case);
 
         let mut beside = CabinetSet::of(edition, &files, usize::MAX / 2);
@@ -905,7 +932,7 @@ fn hidden_whatever_holds_the_cabinet(scanner: &Scanner, requirement: &str, editi
             let native = scanner.native(&holder, &[]);
             assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
             if case.contains("linked to") {
-                scanner.finds_the_member_and_names_nothing(&holder, &case);
+                scanner.finds_the_member_and_names_no_fault(&holder, &case);
             }
             if case.contains("deleted") {
                 assert!(
@@ -941,7 +968,7 @@ fn listed_where_another_file_lies(scanner: &Scanner, requirement: &str, edition:
     compressed_to(&mut set.header, edition, files.len(), 0, stored.data.len());
     let holder = behind_a_program_as_records(&set);
     let case = format!("{requirement}: {edition:?}: a file where another one is stored");
-    scanner.finds_the_member_and_names_nothing(&holder, &case);
+    scanner.finds_the_member_and_names_no_fault(&holder, &case);
     scanner.scans_each_of(&holder, &[&stored.data, &member], &case);
 }
 
@@ -964,7 +991,7 @@ fn hidden_right_behind_a_volume_header(scanner: &Scanner, requirement: &str, edi
                      data from {data_at} on",
                     contents.len()
                 );
-                scanner.finds_the_member_and_names_nothing(&holder, &case);
+                scanner.finds_the_member_and_names_no_fault(&holder, &case);
                 scanner.scans_each_of(&holder, &[&first, contents], &case);
             }
         }
@@ -1115,7 +1142,7 @@ fn files_linked_to_the_same_data(scanner: &Scanner, requirement: &str, edition: 
     let data_at = set.volumes[0].len() - files[0].data.len() - files[1].data.len();
     place_in_the_cabinet(&mut set.header, edition, files.len(), 2, data_at);
     let holder = behind_a_program_as_records(&set);
-    scanner.finds_the_member_and_names_nothing(&holder, &case);
+    scanner.finds_the_member_and_names_no_fault(&holder, &case);
     let below = scanner.hashes_below(&holder, &[UNPROVED]);
     let times = below
         .iter()
@@ -1232,7 +1259,7 @@ fn headers_that_state_the_length_of_all_tables(scanner: &Scanner, requirement: &
         };
         let case = format!("{requirement}: {edition:?}: a header that states the length of");
         let whole = stating(all);
-        scanner.finds_the_member_and_names_nothing(&whole, &format!("{case} all its tables"));
+        scanner.finds_the_member_and_names_no_fault(&whole, &format!("{case} all its tables"));
         let longer = stating(all + 10_000);
         let native = scanner.names(&longer, "damaged-structure", &format!("{case} more"));
         assert_eq!(native.detections, [MEMBER], "{case} more");
@@ -1390,11 +1417,8 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     let clean = behind_a_program(&setup_stream(&files[..1]));
     for clean in [clean.clone(), signed(clean)] {
         let native = scanner.native(&clean, &[]);
-        assert_eq!(
-            native.verdict, "clean",
-            "{REQUIREMENT}: {:?}",
-            native.findings
-        );
+        assert!(native.detections.is_empty(), "{REQUIREMENT}");
+        native.names_the_installer_alone_where_it_is_marked(&clean, REQUIREMENT);
     }
     let whole = behind_a_program(&setup_stream(&files));
     let starts_at = whole.len() - setup_stream(&files).len();
@@ -1503,7 +1527,7 @@ fn setups_behind_bytes_that_follow_a_whole_one(scanner: &Scanner, requirement: &
                     .concat();
                     let left = &installer[program.len() + whole.len()..];
                     let case = format!("{requirement}: {behind} {stray} bytes behind {form}");
-                    scanner.names(&installer, "installshield-installer", &case);
+                    scanner.names(&installer, INSTALLER, &case);
                     scanner.scans_each_of(&installer, &[&first, left], &case);
                 }
             }
@@ -1527,7 +1551,7 @@ fn packages_beside_what_is_read(scanner: &Scanner, requirement: &str) {
                 ]
                 .concat();
                 let case = format!("{requirement}: {form} behind other bytes, then a package");
-                scanner.names(&installer, "installshield-installer", &case);
+                scanner.names(&installer, INSTALLER, &case);
                 scanner.scans_each_of(&installer, &[&first], &case);
             }
         }
@@ -1614,7 +1638,7 @@ fn places_within_records_already_read(scanner: &Scanner, requirement: &str) {
             let installer = [program.as_slice(), &carried].concat();
             let installer = claiming_certificates_at(table_at, installer, claimed_from);
             let case = format!("{requirement}: certificates claimed at {place} of a set");
-            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.finds_the_member_and_names_no_fault(&installer, &case);
             scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
@@ -1702,19 +1726,15 @@ fn installers_within_another_program(scanner: &Scanner, requirement: &str) {
     ] {
         let case = format!("{requirement}: {form} of an installer within another program");
         let alone = within_another_program(&carried, b"");
-        if form == "a package" {
-            scanner.names(&alone, "installshield-installer", &case);
-        } else {
-            scanner.finds_the_member_and_names_nothing(&alone, &case);
-        }
+        scanner.finds_the_member_and_names_no_fault(&alone, &case);
         scanner.scans_each_of(&alone, &[&first, &second], &case);
         let before_other_bytes = within_another_program(&carried, &unlike_anything(3, 700));
         if form == "records" || form == "a set" {
-            scanner.finds_the_member_and_names_nothing(&before_other_bytes, &case);
+            scanner.finds_the_member_and_names_no_fault(&before_other_bytes, &case);
         } else {
-            let native = scanner.names(&before_other_bytes, "installshield-installer", &case);
+            let native = scanner.names(&before_other_bytes, INSTALLER, &case);
             assert_eq!(native.detections, [MEMBER], "{case}");
-            assert_eq!(native.named, ["installshield-installer"], "{case}");
+            assert_eq!(native.named, [INSTALLER], "{case}");
         }
         scanner.scans_each_of(&before_other_bytes, &[&first, &second], &case);
     }
@@ -1734,7 +1754,7 @@ fn setups_left_unread_behind_weak_records(scanner: &Scanner, requirement: &str) 
                 let carried = [weak.as_slice(), &stray, &stream].concat();
                 let installer = [program.as_slice(), &whole, &carried].concat();
                 let case = format!("{requirement}: {form}, a file {named}, then a setup");
-                scanner.names(&installer, "installshield-installer", &case);
+                scanner.names(&installer, INSTALLER, &case);
                 scanner.scans_each_of(&installer, &[&first], &case);
             }
         }
@@ -1746,10 +1766,10 @@ fn packages_within_files_already_read(scanner: &Scanner, requirement: &str) {
     let package = encoded_package(&[EncodedFile::holding("b.exe", &member)]);
     let carried = [record("a.bin", &package), record("c.exe", &member)].concat();
     let case = format!("{requirement}: a package that is a file of the installer");
-    scanner.finds_the_member_and_names_nothing(&behind_a_program(&carried), &case);
+    scanner.finds_the_member_and_names_no_fault(&behind_a_program(&carried), &case);
     let stream = setup_stream(&[("a.bin", &package)]);
     let case = format!("{requirement}: a package that is a file of a setup stream");
-    scanner.finds_the_member_and_names_nothing(&behind_a_program(&stream), &case);
+    scanner.finds_the_member_and_names_no_fault(&behind_a_program(&stream), &case);
 }
 
 fn setups_left_unread_behind_two_places(scanner: &Scanner, requirement: &str) {
@@ -1779,7 +1799,7 @@ fn setups_left_unread_behind_two_places(scanner: &Scanner, requirement: &str) {
     whole[0x400..].copy_from_slice(&installer);
     for (place, holder) in [("alone", installer), ("within another program", whole)] {
         let case = format!("{requirement}: a setup behind records, then another, {place}");
-        scanner.names(&holder, "installshield-installer", &case);
+        scanner.names(&holder, INSTALLER, &case);
         scanner.scans_each_of(&holder, &[&first, &second], &case);
     }
 }
@@ -1797,7 +1817,7 @@ fn setups_that_read_like_an_empty_file(scanner: &Scanner, requirement: &str) {
         let carried = [counting_one_more.as_slice(), &setup, &[0; 300]].concat();
         let installer = behind_a_program(&carried);
         let case = format!("{requirement}: a package that counts {form} as its last file");
-        scanner.names(&installer, "installshield-installer", &case);
+        scanner.names(&installer, INSTALLER, &case);
     }
 }
 
@@ -1826,7 +1846,7 @@ fn installers_within_another_program_not_read_whole(scanner: &Scanner, requireme
                 let case = format!(
                     "{requirement}: a setup within another program that {case}, then {behind}"
                 );
-                scanner.names(&holder, "installshield-installer", &case);
+                scanner.names(&holder, INSTALLER, &case);
             }
         }
     }
@@ -1912,7 +1932,7 @@ fn records_only_debar_looks_for(scanner: &Scanner, requirement: &str) {
         ),
     ] {
         let case = format!("{requirement}: records: {case}");
-        scanner.finds_the_member_and_names_nothing(&behind(&carried), &case);
+        scanner.finds_the_member_and_names_no_fault(&behind(&carried), &case);
         scanner.scans_each_of(&behind(&carried), &[&second], &case);
     }
     let too_long = "p".repeat(261);

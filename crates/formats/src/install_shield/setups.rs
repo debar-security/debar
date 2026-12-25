@@ -85,10 +85,6 @@ fn where_records_lead(object: &Object<'_>, at: u64) -> Result<RecordsLead, Input
     }
 }
 
-pub fn a_setup_starts_at(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
-    Ok(setup_starting_at(object, at, UnmarkedFiles::CountInAnInstaller)?.is_some())
-}
-
 fn a_record_starts_at(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
     let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
     Ok(records.next()?.is_some())
@@ -160,17 +156,6 @@ pub fn where_whole_setups_end(
     }
 }
 
-pub fn nothing_but_whole_setups(
-    object: &Object<'_>,
-    window: ObjectWindow,
-    form: SetupForm,
-) -> Result<bool, InputError> {
-    let Some(ends_at) = where_whole_setups_end(object, window.offset, form)? else {
-        return Ok(false);
-    };
-    nothing_but_padding_and_certificates(object, what_follows(ends_at, window.end()))
-}
-
 fn where_records_end(object: &Object<'_>, at: u64) -> Result<Option<u64>, InputError> {
     let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
     while records.next()?.is_some() {}
@@ -192,9 +177,7 @@ fn where_a_whole_package_ends(
         let Some(file) = EncodedFile::next_at(object, next_at, names_lie)? else {
             return Ok(None);
         };
-        let is_there = file.is_whole_in(object)
-            || file.holds_nothing() && !a_setup_starts_at(object, next_at)?;
-        if !is_there {
+        if !file.holds_nothing() && !file.is_whole_in(object) {
             return Ok(None);
         }
         next_at = file.data.end();

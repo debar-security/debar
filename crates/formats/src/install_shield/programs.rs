@@ -11,7 +11,6 @@ use crate::executable_layout::{
     PackingLayout, narrow_packing_layout, places_an_install_shield_setup_is_looked_for,
     where_certificates_at_the_end_start,
 };
-use crate::facts::{Fact, Unsupported};
 use crate::install_shield::cabinet_sets::a_file_hides_behind_the_tables;
 use crate::install_shield::cabinet_tables::{CabinetTables, Generation};
 use crate::install_shield::cabinet_volumes::{FIRST_VOLUME, TablesRead, Volume};
@@ -22,9 +21,9 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, nothing_but_whole_setups,
-    records_lead_to_the_end, setup_read_by_the_format, setup_starting_at,
-    what_a_setup_is_followed_by, where_whole_setups_end,
+    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, records_lead_to_the_end,
+    setup_read_by_the_format, setup_starting_at, what_a_setup_is_followed_by,
+    where_whole_setups_end,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -71,8 +70,6 @@ impl FormatModule for InstallShieldPrograms {
             read_apart: read_beyond_the_reference(&object, context),
             object,
             records_start_at,
-            not_read_whole: None,
-            read_whole: Vec::new(),
             header: None,
             cabinets: KeptCabinets::none_yet(
                 context.regenerated_reading(),
@@ -140,8 +137,6 @@ struct Carried<'o> {
     object: Object<'o>,
     read_apart: Object<'o>,
     records_start_at: Option<u64>,
-    not_read_whole: Option<Unsupported>,
-    read_whole: Vec<ObjectWindow>,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
     position: u64,
@@ -165,10 +160,6 @@ impl<'o> PartSource<'o> for Carried<'o> {
                 && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
             {
                 self.ended_early();
-            }
-            if let Some(installer) = self.not_read_whole.take() {
-                let named = Fact::Unsupported(installer);
-                return Ok(Some(context.content_owed().named_by(named)));
             }
             if let Some((data, role)) = self.data_of_the_record.take() {
                 self.awaiting_a_part = true;
@@ -227,9 +218,6 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     self.step = if setup.is_some() {
                         Step::SetupsOnlyDebarFinds { places }
                     } else {
-                        if self.a_package_lies_beside_what_was_read() {
-                            self.not_read_whole = Some(Unsupported::InstallShieldInstaller);
-                        }
                         Step::Finished
                     };
                     setup
@@ -339,9 +327,6 @@ impl<'o> Carried<'o> {
         end: u64,
         context: &mut ModuleContext,
     ) -> Result<bool, InputError> {
-        if let Some(starts_at) = self.records_start_at {
-            self.read_whole.push(what_follows(starts_at, end));
-        }
         let after_them = what_follows(end, self.end_of_what_starts_at(end)?);
         let unmarked = self.unmarked_files();
         Ok(
@@ -549,43 +534,12 @@ impl<'o> Carried<'o> {
         }
         let to_the_end = self.end_of_what_starts_at(at)?;
         let form = form_marked_at(&self.read_apart, at)?.unwrap_or(SetupForm::Records);
-        let whole_ones_end_at = self.where_those_read_whole_end(at, form)?;
+        let whole_ones_end_at = where_whole_setups_end(&self.read_apart, at, form)?;
         let ends_at = match self.lies_in {
             LiesIn::AFileOfItsOwn => to_the_end.max(whole_ones_end_at.unwrap_or(to_the_end)),
             LiesIn::AnotherFile => whole_ones_end_at.unwrap_or(to_the_end),
         };
         Ok(Some(setup_read_by_the_format(what_follows(at, ends_at))))
-    }
-
-    fn where_those_read_whole_end(
-        &mut self,
-        at: u64,
-        form: SetupForm,
-    ) -> Result<Option<u64>, InputError> {
-        let ends_at = where_whole_setups_end(&self.read_apart, at, form)?;
-        self.read_whole
-            .extend(ends_at.map(|ends_at| what_follows(at, ends_at)));
-        Ok(ends_at)
-    }
-
-    fn a_package_lies_beside_what_was_read(&self) -> bool {
-        self.object
-            .where_the_reference_found(ObjectKind::InstallShieldMsi)
-            .any(|at| {
-                !self
-                    .read_whole
-                    .iter()
-                    .any(|read| (read.offset..read.end()).contains(&at))
-            })
-    }
-
-    fn holds_nothing_but_whole_setups_from(
-        &self,
-        at: u64,
-        form: SetupForm,
-    ) -> Result<bool, InputError> {
-        let up_to_the_end = what_follows(at, self.end_of_what_starts_at(at)?);
-        nothing_but_whole_setups(&self.read_apart, up_to_the_end, form)
     }
 
     fn unmarked_files(&self) -> UnmarkedFiles {
@@ -597,19 +551,13 @@ impl<'o> Carried<'o> {
     }
 
     fn places_not_read(&mut self) -> Result<BTreeSet<u64>, InputError> {
-        let mut places: BTreeSet<u64> =
-            places_an_install_shield_setup_is_looked_for(&self.read_apart)?
-                .into_iter()
-                .collect();
+        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&self.object)?
+            .into_iter()
+            .collect();
         let files_were_read_from_the_records = self.evidence.is_enough();
         for at in places.iter().copied().chain(self.records_start_at) {
-            if let Some(form) = form_marked_at(&self.read_apart, at)? {
+            if form_marked_at(&self.object, at)?.is_some() {
                 self.evidence.a_mark_was_seen();
-                if self.not_read_whole.is_none()
-                    && !self.holds_nothing_but_whole_setups_from(at, form)?
-                {
-                    self.not_read_whole = Some(Unsupported::InstallShieldInstaller);
-                }
             }
         }
         if let Some(starts_at) = self.records_start_at {
@@ -662,10 +610,9 @@ impl<'o> Carried<'o> {
                 self.evidence.a_mark_was_seen();
             }
             let is_read_by_the_format = match form {
-                Some(form @ SetupForm::Package)
+                Some(SetupForm::Package)
                     if is_opened_by_the_reference_at(&self.read_apart, at)? =>
                 {
-                    self.where_those_read_whole_end(at, form)?;
                     false
                 }
                 Some(SetupForm::Package | SetupForm::Stream) => true,

@@ -4,13 +4,16 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::executable_layout::program_resources::{NameWanted, ResourceType, Resources, Visited};
 use crate::executable_layout::version_information::resource_pages::ResourcePages;
 use crate::executable_layout::windows_executable::{
-    DebugDirectory, ProgramResources, certificate_table_entry, program_with_resources,
+    DebugDirectory, ProgramResources, ProgramWithResources, certificate_table_entry,
+    program_with_resources,
 };
 use crate::facts::Unsupported;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
+const INSTALL_SHIELD_MARKS: [&[u8]; 2] = [b"ISSetupStream\0", b"InstallShield\0"];
+const INSTALL_SHIELD_MARK_BYTES: u64 = 14;
 const CERTIFICATE_START_BYTES: u64 = 14;
 const CERTIFICATE_HEADER_BYTES: u64 = 8;
 const CERTIFICATE_CONTENT_AT: usize = 8;
@@ -79,6 +82,11 @@ pub fn installer_carrying_its_files(
         };
     if carries_an_inno_setup {
         return Ok(Some(Unsupported::InnoSetupInstaller));
+    }
+    for at in places_an_installer_keeps_its_setup(object, &program)? {
+        if install_shield_setup_starts_at(object, at)? {
+            return Ok(Some(Unsupported::InstallShieldInstaller));
+        }
     }
     Ok(None)
 }
@@ -187,6 +195,22 @@ pub fn places_an_install_shield_setup_is_looked_for(
     let Some(program) = program_with_resources(object)? else {
         return Ok(Vec::new());
     };
+    let certificates = certificate_table_entry(object)?.filter(|entry| entry.offset > 0);
+    let after_the_certificates = match certificates {
+        Some(entry) => {
+            where_certificates_from(object, u64::from(entry.offset), MustHold::ItsStart)?
+        }
+        None => program.bytes_declared,
+    };
+    let mut places = places_an_installer_keeps_its_setup(object, &program)?.to_vec();
+    places.push(after_the_certificates);
+    Ok(places)
+}
+
+fn places_an_installer_keeps_its_setup(
+    object: &dyn ObjectBytes,
+    program: &ProgramWithResources,
+) -> Result<[u64; 5], InputError> {
     let declared = program.bytes_declared;
     let with_debug_data = match &program.debug_directory {
         Some(directory) => {
@@ -195,19 +219,12 @@ pub fn places_an_install_shield_setup_is_looked_for(
         None => declared,
     };
     let certificates = program.certificate_table_bytes;
-    let after_the_certificates = match certificate_table_entry(object)? {
-        Some(entry) => {
-            where_certificates_from(object, u64::from(entry.offset), MustHold::ItsStart)?
-        }
-        None => declared,
-    };
-    Ok(vec![
+    Ok([
         program.ends_at,
         declared,
         declared.saturating_add(certificates),
         with_debug_data,
         with_debug_data.saturating_add(certificates),
-        after_the_certificates,
     ])
 }
 
@@ -238,6 +255,17 @@ fn debug_data_reaching_past(
         at = at.saturating_add(length);
     }
     Ok(bytes_past)
+}
+
+fn starts_with_an_install_shield_mark(bytes: &[u8]) -> bool {
+    INSTALL_SHIELD_MARKS
+        .iter()
+        .any(|mark| bytes.starts_with(mark))
+}
+
+fn install_shield_setup_starts_at(object: &dyn ObjectBytes, at: u64) -> Result<bool, InputError> {
+    let start = read_within(object, at, INSTALL_SHIELD_MARK_BYTES)?;
+    Ok(start.is_some_and(|start| starts_with_an_install_shield_mark(&start)))
 }
 
 fn inno_setup_table_pointed_at_by_the_header(object: &dyn ObjectBytes) -> Result<bool, InputError> {

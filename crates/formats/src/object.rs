@@ -1,6 +1,6 @@
 use std::rc::{Rc, Weak};
 
-use debar_image::{FoundBy, ObjectKind};
+use debar_image::FoundBy;
 use debar_matching::{ByteWork, ChargedObjectBytes, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -94,7 +94,6 @@ pub struct Object<'o> {
 #[derive(Clone, Default)]
 struct ToldToTheRuns {
     recognised_at: Option<u64>,
-    found_by_the_reference_in_it: Vec<(ObjectKind, u64)>,
     handed_on_by_earlier_runs: Vec<Rc<PlacesHandedOn>>,
 }
 
@@ -271,20 +270,6 @@ impl<'o> Object<'o> {
     #[must_use]
     pub fn recognised_at(&self) -> Option<u64> {
         self.told_to_its_runs.as_ref()?.recognised_at
-    }
-
-    pub fn note_what_the_reference_found_in_it(&mut self, kind: ObjectKind, at: u64) {
-        self.told_to_later_runs()
-            .found_by_the_reference_in_it
-            .push((kind, at));
-    }
-
-    pub fn where_the_reference_found(&self, kind: ObjectKind) -> impl Iterator<Item = u64> + '_ {
-        self.told_to_its_runs
-            .iter()
-            .flat_map(|told| &told.found_by_the_reference_in_it)
-            .filter(move |(found, _)| *found == kind)
-            .map(|(_, at)| *at)
     }
 
     pub fn note_a_run_that_handed_on(&mut self, places: PlacesHandedOn) {
