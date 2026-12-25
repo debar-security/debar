@@ -238,8 +238,8 @@ fn a_damaged_help_file_keeps_what_its_listing_and_its_section_still_give() {
 
     let long = text("a long page", INTERVAL_BYTES);
     let later = text("a later page", 900);
-    let help = HelpFile::of(&[("/a.htm", &long), ("/b.htm", &later)]);
-    let written = help.written().unwrap();
+    let help_of_two_pages = HelpFile::of(&[("/a.htm", &long), ("/b.htm", &later)]);
+    let written = help_of_two_pages.written().unwrap();
     let mut damaged = written.bytes.clone();
     damaged[written.frames_at[1] + 40..written.frames_at[2]].fill(0xff);
     let found = objects(&directory, &compiled.image, &damaged, &[]);
@@ -288,6 +288,18 @@ fn a_damaged_help_file_keeps_what_its_listing_and_its_section_still_give() {
         "{REQUIREMENT}: more chunks than it holds"
     );
     named_as_damaged("more chunks than it holds", &more_chunks_than_it_holds);
+
+    let mut past_the_end = help_of_two_pages.clone();
+    let last = past_the_end.entries.last_mut().unwrap();
+    last.offset += last.length / 2;
+    let past_the_end = bytes_of(&past_the_end);
+    let found = objects(&directory, &compiled.image, &past_the_end, &[]);
+    assert_eq!(
+        member_hashes(&found).first(),
+        Some(&sha256(&long)),
+        "{REQUIREMENT}: a page past the end"
+    );
+    named_as_damaged("a page past the end", &past_the_end);
 
     for (case, length) in [("its header", 90), ("its listing", 2_000)] {
         let cut = &written.bytes[..length];

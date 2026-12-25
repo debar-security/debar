@@ -45,6 +45,7 @@ const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 const SECOND_IDENTIFIER_AT: usize = 40;
 const LENGTH_OF_THE_FILE_AT: usize = 56;
 const FIRST_LISTING_CHUNK_AT: usize = 32;
+const ENOUGH_TO_KNOW_A_STRETCH_BY: usize = 32;
 const ENOUGH_TO_DECODE_THE_SECTION_A_FEW_TIMES: ScanTime = ScanTime::from_milliseconds(500);
 const LESS_THAN_THE_SMALLEST_WINDOW: u64 = 32 * 1024 - 1;
 
@@ -139,8 +140,17 @@ impl PartsScanned {
         (0..self.0.len()).any(|gap| {
             gap != part
                 && self.0[gap].0 == FoundBy::DebarAlone
-                && self.that_read_what_a_part_read(gap).contains(&part)
+                && (self.that_read_what_a_part_read(gap).contains(&part)
+                    || self.holds_the_start_or_the_end_of(gap, part))
         })
+    }
+
+    fn holds_the_start_or_the_end_of(&self, gap: usize, part: usize) -> bool {
+        let (gap, part) = (&self.0[gap].1, &self.0[part].1);
+        let start = &gap[..gap.len().min(ENOUGH_TO_KNOW_A_STRETCH_BY)];
+        gap.ends_with(part)
+            || start.len() == ENOUGH_TO_KNOW_A_STRETCH_BY
+                && part.windows(start.len()).any(|window| window == start)
     }
 
     fn hold(&self, content: &[u8]) -> bool {
@@ -977,6 +987,66 @@ fn a_stretch_no_entry_lists_is_scanned_joined_to_the_pages_beside_it() {
             parts.hold(&[hidden.as_slice(), &after].concat()),
             "{section}"
         );
+    }
+}
+
+fn moved(help: &HelpFile, name: &str, by: isize) -> HelpFile {
+    let mut help = help.clone();
+    let entry = help
+        .entries
+        .iter_mut()
+        .find(|entry| entry.name == name.as_bytes())
+        .unwrap();
+    entry.offset = entry.offset.checked_add_signed(by).unwrap();
+    help
+}
+
+#[test]
+fn a_page_listed_before_its_place_is_scanned_from_its_first_byte_too() {
+    let page = text("the page listed before its place", 300);
+    let hidden = text("what no entry lists", 900);
+    let compressed = HelpFile::of(&[("/a.htm", &text("before", 900))])
+        .with_unlisted_compressed(&hidden)
+        .with_compressed("/b.htm", &page);
+    let stored = HelpFile::of(&[("/page.htm", &text("a page", 90))])
+        .with_stored("/a.htm", &text("before", 900))
+        .with_unlisted_stored(&hidden)
+        .with_stored("/b.htm", &page);
+    let followed = compressed
+        .clone()
+        .with_compressed("/c.htm", &text("after", 900));
+    for (case, help) in [
+        ("the last of the compressed section", compressed),
+        ("followed by another", followed),
+        ("stored", stored),
+    ] {
+        for by in [-1, -60, -128, -299, -500] {
+            let (_, parts) = scanned(Vec::new(), &bytes_of(&moved(&help, "/b.htm", by)));
+            assert!(
+                parts.0.iter().any(|(_, bytes)| bytes.starts_with(&page)),
+                "{case}, moved by {by}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_page_listed_past_the_end_of_the_section_is_named() {
+    let help = HelpFile::of(&[
+        ("/a.htm", &text("before", 900)),
+        ("/b.htm", &text("the last page", 300)),
+    ]);
+    for by in [1, 299, 300, 10_000] {
+        for (reader, file) in [
+            ("the reference", bytes_of(&moved(&help, "/b.htm", by))),
+            (
+                "Debar alone",
+                that_bears_the_first_identifier_twice(bytes_of(&moved(&help, "/b.htm", by))),
+            ),
+        ] {
+            let (report, _) = scanned(Vec::new(), &file);
+            assert_eq!(named(&report), ["DamagedStructure"], "{reader}, by {by}");
+        }
     }
 }
 

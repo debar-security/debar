@@ -72,8 +72,9 @@ enum ReadAgain {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum BesideAGap {
-    OfTheSection(ObjectWindow),
-    OfTheFile(ObjectWindow),
+    Section(ObjectWindow),
+    SectionUnlessTheGapIsOneByteRepeated { window: ObjectWindow, gap_at: u64 },
+    File(ObjectWindow),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -413,7 +414,7 @@ impl<'o> Walk<'o> {
                 return Ok(Step::On);
             }
         };
-        if !whole {
+        if !whole || end > self.declared_length_of_the_section() {
             context.reached_silently(Limit::DamagedStructure);
         }
         if cut {
@@ -562,10 +563,13 @@ impl<'o> Walk<'o> {
             None => {}
         }
         match self.beside_a_gap.pop() {
-            Some(BesideAGap::OfTheSection(window)) => {
-                return self.beside_a_gap_of_the_section(file, window, beyond);
+            Some(BesideAGap::Section(window)) => {
+                return self.beside_a_gap_of_the_section(file, window, None, beyond);
             }
-            Some(BesideAGap::OfTheFile(window)) => {
+            Some(BesideAGap::SectionUnlessTheGapIsOneByteRepeated { window, gap_at }) => {
+                return self.beside_a_gap_of_the_section(file, window, Some(gap_at), beyond);
+            }
+            Some(BesideAGap::File(window)) => {
                 return Ok(left_out_window(window));
             }
             None => {}
@@ -633,9 +637,15 @@ impl<'o> Walk<'o> {
                 self.read_again = present.map(ReadAgain::Stored);
             }
             1 => {
+                let end = place.offset.saturating_add(place.length);
+                if self.section(file, beyond)?.is_some()
+                    && end > self.declared_length_of_the_section()
+                {
+                    beyond.reached_silently(Limit::DamagedStructure);
+                }
                 self.read_again = Some(ReadAgain::OfTheSection {
                     at: place.offset,
-                    end: place.offset.saturating_add(place.length),
+                    end,
                     the_references_reading: None,
                 });
             }
@@ -793,13 +803,15 @@ impl<'o> Walk<'o> {
         from: u64,
         beyond: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
+        let declared_length = self.declared_length_of_the_section();
         let end = match &self.section {
             SectionFound::Found(reading) if self.run.is_some() => reading
                 .section
                 .intervals_listed()
                 .saturating_mul(reading.section.interval_bytes()),
-            SectionFound::Found(reading) => reading.section.declared_length(),
-            SectionFound::NotLookedFor | SectionFound::Unreadable => 0,
+            SectionFound::Found(_) | SectionFound::NotLookedFor | SectionFound::Unreadable => {
+                declared_length
+            }
         };
         let gap = match &mut self.handed_on {
             Some(handed_on) => handed_on
@@ -822,7 +834,14 @@ impl<'o> Walk<'o> {
             ]
             .into_iter()
             .flatten()
-            .map(BesideAGap::OfTheSection),
+            .map(BesideAGap::Section),
+        );
+        self.beside_a_gap.extend(
+            gap.as_long_as_the_entry_before(declared_length)
+                .map(|window| BesideAGap::SectionUnlessTheGapIsOneByteRepeated {
+                    window,
+                    gap_at: gap.window.offset,
+                }),
         );
         let step = self.stretch(file, gap.window.offset, gap.window.end(), None, beyond)?;
         if gap.after.is_none() && self.read_again.is_none() && matches!(step, Step::On) {
@@ -831,10 +850,18 @@ impl<'o> Walk<'o> {
         Ok(step)
     }
 
+    fn declared_length_of_the_section(&self) -> u64 {
+        match &self.section {
+            SectionFound::Found(reading) => reading.section.declared_length(),
+            SectionFound::NotLookedFor | SectionFound::Unreadable => 0,
+        }
+    }
+
     fn beside_a_gap_of_the_section(
         &mut self,
         file: &Object<'o>,
         window: ObjectWindow,
+        unless_one_byte_is_repeated_from: Option<u64>,
         beyond: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
         let Some(reading) = self.section(file, beyond)? else {
@@ -857,6 +884,18 @@ impl<'o> Walk<'o> {
         else {
             return Ok(Step::On);
         };
+        if let Some(gap_at) = unless_one_byte_is_repeated_from {
+            let from = gap_at.saturating_sub(window.offset);
+            let of_the_gap = ObjectWindow {
+                offset: from,
+                length: bytes.length().saturating_sub(from),
+            };
+            if of_the_gap.length > 1
+                && is_one_byte_repeated(bytes.as_ref(), of_the_gap, &beyond.work())?
+            {
+                return Ok(Step::On);
+            }
+        }
         Ok(Step::Output(ModuleOutput::Part(child(
             PartBytes::Decoded {
                 kept: bytes,
@@ -925,20 +964,26 @@ impl<'o> Walk<'o> {
         self.next = LeftOut::StretchesOfTheFile {
             from: gap.window.end(),
         };
+        let one_byte_repeated = is_one_byte_repeated(file, gap.window, &work)?;
         let beside = [
             (gap.after, gap.across_the_start_of_the_entry_after()),
             (gap.before, gap.with_the_entry_before()),
+            (
+                gap.before,
+                gap.as_long_as_the_entry_before(u64::MAX)
+                    .filter(|_| gap.window.length == 1 || !one_byte_repeated),
+            ),
         ];
         for (entry, joined) in beside {
             if let Some(joined) = joined
                 && !entry.is_none_or(|entry| self.lies_in_the_compressed_content(entry))
             {
-                self.beside_a_gap.push(BesideAGap::OfTheFile(joined));
+                self.beside_a_gap.push(BesideAGap::File(joined));
             }
         }
         let nothing_follows = gap.after.is_none();
         let gap = gap.window;
-        if is_one_byte_repeated(file, gap, &work)? {
+        if one_byte_repeated {
             if nothing_follows {
                 self.beside_a_gap.clear();
             }

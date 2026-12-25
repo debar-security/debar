@@ -28,6 +28,7 @@ What a scan finds inside a compiled Windows help file (CHM), as a user of the su
 - A compressed file holds what was decoded before the damage, and the files whose data does not depend on the damaged part are scanned whole.
 - A help file whose header or listing cannot be read is not opened.
 - A help file whose directory declares more chunks than the file holds, or holds a chunk that is not as it says, keeps its files.
+- A help file whose listing puts a file past the length its section declares keeps its other files.
 - In each of these cases `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
 
 ## What A Help File Holds Beside Its Listed Files Is Scanned In Native Mode

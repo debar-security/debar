@@ -135,6 +135,15 @@ impl Gap {
         })
     }
 
+    pub fn as_long_as_the_entry_before(&self, entries_end_by: u64) -> Option<ObjectWindow> {
+        let before = self.before?;
+        let end = self.window.end().min(entries_end_by);
+        (end > self.window.offset).then(|| ObjectWindow {
+            offset: end.saturating_sub(before.length),
+            length: before.length,
+        })
+    }
+
     pub fn across_the_start_of_the_entry_after(&self) -> Option<ObjectWindow> {
         let after = self.after?;
         let offset = self

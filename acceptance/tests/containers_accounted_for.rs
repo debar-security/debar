@@ -117,6 +117,12 @@ const LHA_MARK: Range<usize> = 2..7;
 const KEY_SEED: u32 = 0x1234_567d;
 const ARJ_MARK_BYTES: usize = 2;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MarkersLie {
+    AtTheStartOfAPart,
+    AnywhereInAnObject,
+}
+
 struct Planted {
     name: String,
     markers: usize,
@@ -301,13 +307,14 @@ fn planted_autoit_script(version: Version) -> Planted {
     }
 }
 
-fn planted_help_file() -> Planted {
+fn planted_help_file(in_the_unlisted_stretch: &[u8]) -> Planted {
     let [first, second, third, fourth, fifth] = MARKERS;
     let mut help = HelpFile::of(&[
         ("/one.htm", &text_starting_with(first, 200)),
         ("/two.htm", &text_starting_with(second, 70_000)),
     ])
-    .with_unlisted_compressed(&text_starting_with(third, 900))
+    .with_unlisted_compressed(&text_starting_with(in_the_unlisted_stretch, 900))
+    .with_compressed("/three.htm", &text_starting_with(third, 400))
     .with_compressed("/four.htm", &text_starting_with(fourth, 300))
     .with_stored("/#five", &text_starting_with(fifth, 60));
     help.chunk_bytes = HELP_FILE_CHUNK_BYTES;
@@ -875,18 +882,22 @@ fn planted_zip_archive(inside: &[u8]) -> Planted {
     }
 }
 
-fn scanner(directory: &Path) -> (Image, Scanner) {
-    let databases = directory.join("databases");
+fn scanner(directory: &Path, markers_lie: MarkersLie) -> (Image, Scanner) {
+    let databases = directory.join(format!("{markers_lie:?}"));
+    let offset = match markers_lie {
+        MarkersLie::AtTheStartOfAPart => "0",
+        MarkersLie::AnywhereInAnObject => "*",
+    };
     std::fs::create_dir(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
     let signatures: String = MARKERS
         .iter()
         .enumerate()
-        .map(|(index, marker)| format!("Test.Marker{index}:0:*:{}\n", lowercase_hex(marker)))
+        .map(|(index, marker)| format!("Test.Marker{index}:0:{offset}:{}\n", lowercase_hex(marker)))
         .collect::<Vec<String>>()
         .concat();
     write_file(&databases.join("local.ndb"), signatures.as_bytes()).unwrap();
-    let compiled = compile(&databases, directory, "markers").unwrap();
+    let compiled = compile(&databases, directory, &format!("markers-{markers_lie:?}")).unwrap();
     let settings = EffectiveSettings::from_given(&GivenSettings {
         settings_file: None,
         environment: Vec::new(),
@@ -985,8 +996,12 @@ fn silent_losses(scanner: &Scanner, planted: &Planted) -> Vec<(&'static str, usi
 }
 
 fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
+    never_lose_a_part_marked(MarkersLie::AnywhereInAnObject, of, every);
+}
+
+fn never_lose_a_part_marked(markers_lie: MarkersLie, of: &str, every: &[Planted]) {
     let directory = scratch_directory(&format!("{of}-accounted-for")).unwrap();
-    let (_image, scanner) = scanner(&directory);
+    let (_image, scanner) = scanner(&directory, markers_lie);
     for planted in every {
         let silent = silent_losses(&scanner, planted);
         write_file(&directory.join(&planted.name), &planted.file).unwrap();
@@ -998,7 +1013,6 @@ fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let mut every = vec![
         planted_ole2_document(),
-        planted_help_file(),
         planted_7z_archive(),
         planted_arj_archive(),
         planted_tnef_file(),
@@ -1013,6 +1027,15 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     }
     every.extend(planted_lha_archives_behind_an_end_mark());
     never_lose_a_part_silently("containers", &every);
+}
+
+#[test]
+fn a_help_file_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_marked(
+        MarkersLie::AtTheStartOfAPart,
+        "help-files",
+        &[planted_help_file(b"what no entry lists")],
+    );
 }
 
 #[test]
