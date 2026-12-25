@@ -1553,7 +1553,6 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
 }
 
 const UNOPENED_TYPES: &[(&str, &str)] = &[
-    ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
@@ -3123,7 +3122,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
     let hangul = "<?xml version=\"1.0\" standalone=\"no\"?><HWPML Version=\"2.91\"></HWPML>";
     let before_bytes_that_are_no_text =
         |document: &str| [document.as_bytes(), b"MSCF\0\0\0\0abc"].concat();
-    let symbian = disk_image(&[(0, b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20")]);
     let contents_of_a_notebook = disk_image(&[(
         0,
         b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
@@ -3176,7 +3174,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
             before_bytes_that_are_no_text(WORKBOOK_ELEMENT),
             "excel-2003-xml-document",
         ),
-        ("sis-of-symbian-9", symbian.clone(), "sis-file"),
         (
             "onenote-contents",
             contents_of_a_notebook,
@@ -3191,11 +3188,6 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
             "dmg-sparse",
             disk_image(&[(0, b"sprs\0\0\0\x03")]),
             "dmg-image",
-        ),
-        (
-            "sis-inside-a-zip",
-            zip_archive(&[Member::stored("installer", &symbian)]),
-            "sis-file",
         ),
     ] {
         let named = Some((what, NOT_BUILT));
@@ -3501,10 +3493,9 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
-    let behind_the_autoit_mark: [Marked<'_>; 6] = [
+    let behind_the_autoit_mark: [Marked<'_>; 5] = [
         ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
         ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
-        ("sis-file", &[(0, b"\x7a\x1a\x20\x10")]),
         (
             "onenote-document",
             &[(

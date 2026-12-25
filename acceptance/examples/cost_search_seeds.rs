@@ -102,6 +102,9 @@ use acceptance::seven_zip_archive::{
     seven_zip_archive,
 };
 use acceptance::signed_executable::{Certificate, SignedData, signed_executable};
+use acceptance::symbian::{
+    Edition as PackageEdition, OldRecord, OldSymbianPackage, Packing, SymbianPackageOfFields,
+};
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::tnef_file::{
     BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, TEXT_VALUE, attachment_properties, data,
@@ -1018,8 +1021,40 @@ fn binhex() {
     out("binhex", "two_streams.hqx", &two_streams);
 }
 
+fn symbian() {
+    let files: [&[u8]; 3] = [TEXT, CSV, C_SOURCE];
+    out(
+        "symbian",
+        "packed.sis",
+        &OldSymbianPackage::holding(&files).bytes(),
+    );
+    let mut stored = OldSymbianPackage::holding(&files);
+    stored.packing = Packing::Stored;
+    out("symbian", "stored.sis", &stored.bytes());
+    let mut first = OldSymbianPackage::holding(&files);
+    first.edition = PackageEdition::First;
+    out("symbian", "first_version.sis", &first.bytes());
+    let mut languages = OldSymbianPackage::holding(&[]);
+    languages.languages = 2;
+    languages.records = vec![OldRecord::FileForEachLanguage {
+        contents: vec![TEXT.to_vec(), CSV.to_vec()],
+    }];
+    out("symbian", "two_languages.sis", &languages.bytes());
+    let mut nested = OldSymbianPackage::holding(&[]);
+    nested.records = vec![OldRecord::nested_package(
+        &OldSymbianPackage::holding(&files).bytes(),
+    )];
+    out("symbian", "package_in_a_package.sis", &nested.bytes());
+    let mut of_fields = SymbianPackageOfFields::holding(C_SOURCE, &[TEXT, CSV]);
+    out("symbian", "packed.sisx", &of_fields.bytes());
+    of_fields.packing = Packing::Stored;
+    of_fields.units.push(vec![TEXT.to_vec()]);
+    out("symbian", "stored_two_units.sisx", &of_fields.bytes());
+}
+
 fn main() {
     binhex();
+    symbian();
     mail_attachments();
     archives();
     help_files();

@@ -8,12 +8,14 @@ use debar_scan::{
     ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 27] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 29] = [
     (
         0,
         b"(This file must be converted with BinHex 4.0)",
         ObjectKind::BinHex,
     ),
+    (8, b"\x19\x04\x00\x10", ObjectKind::SymbianInstaller),
+    (0, b"\x7a\x1a\x20\x10", ObjectKind::SymbianInstaller),
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"EGGA", ObjectKind::Egg),
     (0, b"ALZ\x01", ObjectKind::Alz),
@@ -78,6 +80,7 @@ fn image_knowing_each_format() -> Vec<u8> {
     }
     for kind in [
         ObjectKind::BinHex,
+        ObjectKind::SymbianInstaller,
         ObjectKind::Hangul3,
         ObjectKind::Ole2,
         ObjectKind::Egg,

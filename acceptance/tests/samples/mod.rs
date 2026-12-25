@@ -15,6 +15,7 @@ pub mod ole2;
 pub mod onenote;
 pub mod rar;
 pub mod seven_zip;
+pub mod symbian;
 pub mod szdd;
 pub mod tar;
 pub mod tnef;
@@ -49,6 +50,7 @@ pub const FORMATS: &[&Format] = &[
     &rar::FORMAT,
     &rar::RAR14,
     &seven_zip::FORMAT,
+    &symbian::FORMAT,
     &szdd::FORMAT,
     &tar::FORMAT,
     &tnef::FORMAT,

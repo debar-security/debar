@@ -96,6 +96,7 @@ const fn content(what: &'static str) -> KindLeftUnopened {
     }
 }
 
+const SYMBIAN: Option<KindLeftUnopened> = Some(content("sis-file"));
 const COMPRESSED_FLASH_FILE: KindLeftUnopened = KindLeftUnopened {
     only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
     ..content("compressed-flash-file")
@@ -177,7 +178,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
-        ObjectKind::SymbianInstaller => Some(content("sis-file")),
+        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageFoundByDebarAlone => SYMBIAN,
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
         ObjectKind::AppleDiskImage => Some(content("dmg-image")),
@@ -250,7 +251,9 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
         ObjectKind::Tnef => Some(EngineFeature::MailTnef),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
-        ObjectKind::SymbianInstaller | ObjectKind::OneNote => Some(EngineFeature::ArchiveSis),
+        ObjectKind::SymbianInstaller
+        | ObjectKind::SymbianPackageFoundByDebarAlone
+        | ObjectKind::OneNote => Some(EngineFeature::ArchiveSis),
         ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
         ObjectKind::Udf => Some(EngineFeature::ArchiveUdf),
         ObjectKind::AppleDiskImage => Some(EngineFeature::ArchiveDmg),
@@ -356,7 +359,6 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
 
 pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanned {
     match format {
-        UnopenedFormat::SymbianInstaller => not_built("sis-file"),
         UnopenedFormat::OneNote => not_built("onenote-document"),
         UnopenedFormat::Lha => not_built("lha-archive"),
         UnopenedFormat::AppleDiskImage => not_built("dmg-image"),

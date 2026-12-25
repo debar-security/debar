@@ -46,6 +46,7 @@ use acceptance::cabinet::{self, cabinet};
 use acceptance::hangul3_document::{self, Hangul3Document, picture};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
+use acceptance::symbian::OldSymbianPackage;
 use acceptance::szdd_file::{NO_LETTER, compressed};
 use acceptance::tar_archive::{self, tar_archive};
 use acceptance::tnef_file::{data, title, tnef_file};
@@ -712,6 +713,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "ARCHIVE:0x3ffffdff",
             "binhex-file",
             "archive-binhex",
+        ),
+        unopened(
+            OldSymbianPackage::holding(&[MARK]).bytes(),
+            "ARCHIVE:0x3ffffbff",
+            "sis-file",
+            "archive-sis",
         ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];

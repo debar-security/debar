@@ -42,6 +42,7 @@ use samples::ole2::planted_ole2_document;
 use samples::onenote::{planted_section_kept_on_disk, planted_section_saved_online};
 use samples::rar::{PackedBy, planted_rar_archive, planted_rar14_archive};
 use samples::seven_zip::planted_7z_archive;
+use samples::symbian::{Packing, planted_symbian_packages};
 use samples::szdd::{NO_LETTER, planted_szdd_file};
 use samples::tar::planted_tar_archive;
 use samples::tnef::planted_tnef_file;
@@ -60,6 +61,7 @@ const MARKERS: Marks = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+1:8,12:19040010:SIS:CL_TYPE_ANY:CL_TYPE_SIS
 0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
 0:0:414c5a01:ALZ:CL_TYPE_ANY:CL_TYPE_ALZ
 0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
@@ -444,6 +446,22 @@ fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently("hangul-3", &[planted_hangul_3_document(&MARKERS)]);
+}
+
+#[test]
+fn a_symbian_package_of_compressed_files_damaged_in_one_byte_never_loses_one_silently() {
+    never_lose_a_part_silently(
+        "symbian-packed",
+        &planted_symbian_packages(&MARKERS, Packing::Compressed),
+    );
+}
+
+#[test]
+fn a_symbian_package_of_stored_files_damaged_in_one_byte_never_loses_one_silently() {
+    never_lose_a_part_silently(
+        "symbian-stored",
+        &planted_symbian_packages(&MARKERS, Packing::Stored),
+    );
 }
 
 #[test]

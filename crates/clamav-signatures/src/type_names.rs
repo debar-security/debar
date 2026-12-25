@@ -209,13 +209,19 @@ pub struct KindFoundBeyondTheReference {
 }
 
 struct Mark {
+    any_bytes_before: usize,
     text: &'static [u8],
     octal_digits_after: usize,
 }
 
 impl Mark {
     const fn of(text: &'static [u8]) -> Self {
+        Self::behind(0, text)
+    }
+
+    const fn behind(any_bytes_before: usize, text: &'static [u8]) -> Self {
         Self {
+            any_bytes_before,
             text,
             octal_digits_after: 0,
         }
@@ -228,6 +234,7 @@ enum OnceFound {
     NamedAsLeftUnopened,
 }
 
+const ANY_BYTE: MaskedByte = MaskedByte { value: 0, mask: 0 };
 const ANY_OCTAL_DIGIT: MaskedByte = MaskedByte {
     value: b'0',
     mask: 0xf8,
@@ -251,7 +258,10 @@ impl KindFoundBeyondTheReference {
         let of_one_byte_characters = self.marks.iter().map(|mark| {
             let digits = std::iter::repeat_n(ANY_OCTAL_DIGIT, mark.octal_digits_after);
             let text = mark.text.iter().copied().map(MaskedByte::exactly);
-            text.chain(digits).collect::<Vec<MaskedByte>>()
+            std::iter::repeat_n(ANY_BYTE, mark.any_bytes_before)
+                .chain(text)
+                .chain(digits)
+                .collect::<Vec<MaskedByte>>()
         });
         match self.characters {
             Characters::OneByte => of_one_byte_characters.collect(),
@@ -284,7 +294,7 @@ pub enum FoundIn {
 const RAR14_SELF_EXTRACTOR_MARK_AT: u32 = 28;
 const BTRFS_MARK_AT: u32 = 65_600;
 
-pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
+pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 8] = [
     KindFoundBeyondTheReference {
         format_name: "RAR5-SFX",
         kind: ObjectKind::Rar5SelfExtracting,
@@ -329,6 +339,7 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
         kind: ObjectKind::UuencodedDataInAText,
         marks: &[
             Mark {
+                any_bytes_before: 0,
                 text: b"begin ",
                 octal_digits_after: DIGITS_OF_THE_SHORTEST_FILE_MODE,
             },
@@ -369,6 +380,24 @@ pub const KINDS_FOUND_BEYOND_THE_REFERENCE: [KindFoundBeyondTheReference; 7] = [
         },
         priority: 1_006,
         once_found: OnceFound::NamedAsLeftUnopened,
+    },
+    KindFoundBeyondTheReference {
+        format_name: "SIS-FOUND",
+        kind: ObjectKind::SymbianPackageFoundByDebarAlone,
+        marks: &[
+            Mark::of(b"\x7a\x1a\x20\x10"),
+            Mark::behind(8, b"\x19\x04\x00\x10"),
+        ],
+        characters: Characters::OneByte,
+        mark_at: Placement::FromStart {
+            distance: 0,
+            shift: 0,
+        },
+        priority: 1_008,
+        once_found: OnceFound::ScannedAs {
+            kind: ObjectKind::SymbianInstaller,
+            found_in: FoundIn::AnyKindButTheOneItIsScannedAs,
+        },
     },
 ];
 

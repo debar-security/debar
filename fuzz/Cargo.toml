@@ -692,3 +692,10 @@ path = "../crates/formats/fuzz_targets/binhex_files.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "symbian_files"
+path = "../crates/formats/fuzz_targets/symbian_files.rs"
+test = false
+doc = false
+bench = false
