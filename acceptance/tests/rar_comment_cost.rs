@@ -44,6 +44,9 @@ const LONG: usize = 2 * 1024 * 1024;
 const SHORT: usize = 128 * 1024;
 const LONGEST_IN_A_FILE_HEADER: usize = 65_000;
 const FILTERED_BLOCK: u32 = 0x1_0000;
+const BLOCKS_OF_ONE_BYTE: usize = 8_000;
+const FILTERS_THAT_KEEP_WAITING: usize = 8_191;
+const RELEASES_WALKING_OVER_THEM: usize = 500;
 
 fn letters(length: usize) -> Vec<u8> {
     (0u32..)
@@ -283,15 +286,90 @@ fn filtered_comments() -> Vec<(&'static str, Vec<u8>)> {
     .collect()
 }
 
+fn filters_on_blocks_of_one_byte() -> Vec<(&'static str, Vec<u8>)> {
+    [
+        ("RAR 3, delta filters of one byte", StandardFilter::Delta, 1),
+        (
+            "RAR 3, delta filters of more channels than bytes",
+            StandardFilter::Delta,
+            1_024,
+        ),
+        (
+            "RAR 3, audio filters of more channels than bytes",
+            StandardFilter::Audio,
+            128,
+        ),
+    ]
+    .into_iter()
+    .map(|(name, filter, channels)| {
+        let first =
+            FilterRecord::new_program(filter.program(), 0, 1).with_registers(&[(0, channels)]);
+        let again = FilterRecord {
+            number: None,
+            start: 0,
+            length: None,
+            registers: vec![(0, channels)],
+            program: None,
+        };
+        let mut tokens = vec![
+            rar3_compression::Token::Filter(first),
+            rar3_compression::Token::Literal(1),
+        ];
+        for _ in 1..BLOCKS_OF_ONE_BYTE {
+            tokens.push(rar3_compression::Token::Filter(again.clone()));
+            tokens.push(rar3_compression::Token::Literal(1));
+        }
+        let packed = rar3_compression::compressed_blocks(&[rar3_compression::Block::of(tokens)]);
+        let comment = failing_its_crc(&[1; BLOCKS_OF_ONE_BYTE], packed);
+        (name, after_a_file(Format::Rar4, COMMENTS, &comment))
+    })
+    .collect()
+}
+
+fn walked_over_by_every_release() -> Vec<u8> {
+    use rar5_compression::{Block, FilterKind, Token};
+    let filter = |length| Token::Filter {
+        start: 0,
+        length,
+        kind: FilterKind::Delta { channels: 1 },
+    };
+    let mut tokens = vec![Token::Literal(1)];
+    tokens.extend(vec![filter(0); FILTERS_THAT_KEEP_WAITING]);
+    for _ in 0..RELEASES_WALKING_OVER_THEM {
+        tokens.push(filter(1));
+        tokens.push(Token::Literal(1));
+    }
+    rar5_compression::compressed_blocks(&[Block::of(tokens)])
+}
+
 fn tiny_comments() -> Vec<(&'static str, Vec<u8>)> {
     let few = b"a few words";
     let many = |format, packed| after_a_file(format, TINY_COMMENTS, &failing_its_crc(few, packed));
+    let many_stored = |format| {
+        let stored = Entry {
+            compressed: false,
+            ..failing_its_crc(few, few.to_vec())
+        };
+        after_a_file(format, TINY_COMMENTS, &stored)
+    };
     vec![
         ("RAR 5, many of a few words", {
             many(Format::Rar5, rar5_compression::compressed(few))
         }),
         ("RAR 3, many of a few words", {
             many(Format::Rar4, rar3_compression::compressed(few))
+        }),
+        ("RAR 5, many that do not decode", {
+            many(Format::Rar5, vec![0; 3])
+        }),
+        ("RAR 3, many that do not decode", {
+            many(Format::Rar4, vec![0; 3])
+        }),
+        ("RAR 5, many stored, a failing CRC", {
+            many_stored(Format::Rar5)
+        }),
+        ("RAR 3, many stored, a failing CRC", {
+            many_stored(Format::Rar4)
         }),
     ]
 }
@@ -473,6 +551,15 @@ fn many_steps_that_write_little() -> Vec<(&'static str, Vec<u8>)> {
                 &failing_its_crc(&vec![1; WAITING], one_byte_filters(WAITING)),
             )
         }),
+        ("RAR 5, filters that keep waiting", {
+            of_five(
+                COMMENTS,
+                &failing_its_crc(
+                    &[1; RELEASES_WALKING_OVER_THEM + 1],
+                    walked_over_by_every_release(),
+                ),
+            )
+        }),
         ("RAR 5, long codes", {
             let contents = vec![65; 40 + 2 * SYMBOLS];
             of_five(COMMENTS, &failing_its_crc(&contents, long_codes(SYMBOLS)))
@@ -498,9 +585,11 @@ fn units_to_scan(image: &Path, input: &Path) -> u64 {
     measured["work_units"].as_u64().unwrap()
 }
 
-#[test]
-fn a_rar_comment_no_byte_of_which_is_matched_is_charged_what_it_costs() {
-    let directory = scratch_directory("rar-comment-cost").unwrap();
+fn charged_below_their_cost(
+    group: &str,
+    archives: Vec<(&'static str, Vec<u8>)>,
+) -> Vec<&'static str> {
+    let directory = scratch_directory(group).unwrap();
     let databases = directory.join("databases");
     std::fs::create_dir_all(&databases).unwrap();
     write_file(&databases.join("types.ftm"), FILE_TYPES).unwrap();
@@ -520,15 +609,7 @@ fn a_rar_comment_no_byte_of_which_is_matched_is_charged_what_it_costs() {
         &[Entry::file("a", b"a file of words")],
     ));
     let mut overspent = Vec::new();
-    for (name, archive) in [
-        comments_after_a_file(),
-        filtered_comments(),
-        tiny_comments(),
-        comments_in_file_headers(),
-        many_steps_that_write_little(),
-    ]
-    .concat()
-    {
+    for (name, archive) in archives {
         let (spent, charged) = spent_and_charged(&archive);
         let (spent, charged) = (spent - least_spent, charged - least_charged);
         println!(
@@ -540,5 +621,34 @@ fn a_rar_comment_no_byte_of_which_is_matched_is_charged_what_it_costs() {
             overspent.push(name);
         }
     }
-    assert_eq!(overspent, Vec::<&str>::new());
+    overspent
+}
+
+const NONE: [&str; 0] = [];
+
+#[test]
+fn a_rar_comment_no_byte_of_which_is_matched_is_charged_what_it_costs() {
+    let archives = comments_after_a_file();
+    assert_eq!(charged_below_their_cost("rar-comment-cost", archives), NONE);
+}
+
+#[test]
+fn a_rar_comment_made_by_filters_is_charged_what_it_costs() {
+    let archives = [filtered_comments(), filters_on_blocks_of_one_byte()].concat();
+    assert_eq!(charged_below_their_cost("rar-filter-cost", archives), NONE);
+}
+
+#[test]
+fn many_small_rar_comments_are_charged_what_they_cost() {
+    let archives = [tiny_comments(), comments_in_file_headers()].concat();
+    assert_eq!(
+        charged_below_their_cost("rar-small-comment-cost", archives),
+        NONE
+    );
+}
+
+#[test]
+fn a_rar_comment_of_many_steps_that_write_little_is_charged_what_it_costs() {
+    let archives = many_steps_that_write_little();
+    assert_eq!(charged_below_their_cost("rar-step-cost", archives), NONE);
 }

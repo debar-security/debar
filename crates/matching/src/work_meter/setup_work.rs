@@ -10,6 +10,7 @@ const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
+const INSTRUCTIONS_FOR_A_RAR_COMMENT: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
 const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
@@ -67,6 +68,7 @@ pub enum SetupWork {
         sorted: bool,
     },
     RarBlock,
+    RarComment,
     DeflateLookupTables {
         lengths: usize,
     },
@@ -168,6 +170,7 @@ impl SetupWork {
                 }
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
+            Self::RarComment => INSTRUCTIONS_FOR_A_RAR_COMMENT,
             Self::DeflateLookupTables { lengths } => {
                 each(lengths, INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH)
             }
