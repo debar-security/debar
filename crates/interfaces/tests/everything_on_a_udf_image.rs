@@ -19,7 +19,7 @@ use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use disk_image_scans::{Scanned, scanned_by};
 use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
 use udf_image::{
-    Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,
+    Extent, Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,
     udf_volume_put_on,
 };
 
@@ -345,6 +345,124 @@ fn an_attribute_long_enough_to_hold_content_is_handed_on() {
     is_handed_on(&disc, "an attribute");
 }
 
+fn with_attributes_in_the_entry_of_two(each: &[u8]) -> Vec<u8> {
+    let embedded = UdfNode::File(UdfFile {
+        form: Form::Embedded,
+        ..UdfFile::new("two", &text("two"))
+    });
+    let [one, _] = files();
+    let mut disc = udf_image(Volume::default(), &[one, embedded]);
+    let body = [&low_32(24)[..], &low_32(24)].concat();
+    let attributes = [&tagged(262, &body, 5)[..], each].concat();
+    change(&mut disc, PARTITION + 5, |entry| {
+        entry.copy_within(176..476, 176 + attributes.len());
+        put(entry, 176, &attributes);
+        put(entry, 168, &low_32(attributes.len()));
+    });
+    disc
+}
+
+fn an_attribute(kind: usize, body: &[u8]) -> Vec<u8> {
+    [
+        &low_32(kind)[..],
+        &[1, 0, 0, 0],
+        &low_32(12 + body.len()),
+        body,
+    ]
+    .concat()
+}
+
+#[test]
+fn short_attributes_side_by_side_are_scanned_as_one_stretch() {
+    let kept = text(HIDDEN);
+    let each: Vec<u8> = kept[..240]
+        .chunks(48)
+        .flat_map(|some| an_attribute(65_536, some))
+        .collect();
+
+    let found = scanned(&with_attributes_in_the_entry_of_two(&each));
+
+    assert!(found.handed_on.iter().any(|part| part.contents == each));
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_short_attribute_is_no_content() {
+    let without = scanned(&with_attributes_in_the_entry_of_two(&[]));
+    let attribute = an_attribute(65_536, &text(HIDDEN)[..60]);
+
+    let found = scanned(&with_attributes_in_the_entry_of_two(&attribute));
+
+    assert_eq!(found.handed_on.len(), without.handed_on.len());
+    assert_eq!(found.left(), Vec::<String>::new());
+}
+
+#[test]
+fn a_list_of_extents_past_the_end_of_its_file_is_handed_on() {
+    let mut disc = disc();
+    change(&mut disc, PARTITION + 4, |entry| {
+        assert_eq!(entry[..2], [5, 1]);
+        let kept = text(HIDDEN);
+        put(entry, 172, &low_32(8 + kept.len()));
+        put(entry, 184, &kept);
+    });
+    is_handed_on(&disc, "in the entry itself");
+
+    let in_another_block = UdfNode::File(UdfFile {
+        extents: vec![Extent::GoesOnInAnotherBlock, Extent::Recorded(300)],
+        ..UdfFile::new("two", &text("two"))
+    });
+    let [one, _] = files();
+    let mut disc = udf_image(Volume::default(), &[one, in_another_block]);
+    let list = (PARTITION..disc.len() / SECTOR)
+        .find(|sector| disc[sector * SECTOR..][..2] == [2, 1])
+        .unwrap();
+    change(&mut disc, list, |list| {
+        let kept = text(HIDDEN);
+        put(list, 20, &low_32(8 + kept.len()));
+        put(list, 32, &kept);
+    });
+    is_handed_on(&disc, "in a block the list goes on in");
+}
+
+#[test]
+fn what_lies_behind_a_files_end_in_its_block_is_handed_on() {
+    let mut disc = disc();
+    let one = text("one");
+    let at = (PARTITION * SECTOR..disc.len())
+        .step_by(SECTOR)
+        .find(|at| disc[*at..].starts_with(&one))
+        .unwrap();
+    put(&mut disc, at + one.len(), &text(HIDDEN));
+    is_handed_on(&disc, "behind the end of a file");
+}
+
+#[test]
+fn what_a_volume_descriptor_keeps_for_its_writer_is_handed_on() {
+    let first_of_the_kind = |disc: &[u8], kind: u8| {
+        (SEQUENCE..AFTER_THE_SEQUENCE)
+            .find(|sector| disc[sector * SECTOR..][..2] == [kind, 0])
+            .unwrap()
+    };
+    for (kind, at, length) in [(5, 228, 128), (6, 304, 128), (4, 52, 300)] {
+        let mut disc = disc();
+        let sector = first_of_the_kind(&disc, kind);
+        let kept = text(HIDDEN)[..length].to_vec();
+        change(&mut disc, sector, |descriptor| {
+            put(descriptor, at, &kept);
+            descriptor[at + length..512].fill(0);
+        });
+        let found = scanned(&disc);
+        assert!(
+            found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.starts_with(&kept)),
+            "{kind}"
+        );
+    }
+}
+
 #[test]
 fn every_anchor_in_a_row_is_read() {
     let mut disc = disc();
@@ -395,6 +513,16 @@ fn what_an_integrity_descriptor_keeps_for_its_writer_is_handed_on() {
         put(descriptor, 80 + 38 * 8, &[0; 100]);
     });
     is_handed_on(&disc, "the partitions of an integrity descriptor");
+
+    let kept = &text(HIDDEN)[..128];
+    change(&mut disc, INTEGRITY, |descriptor| {
+        descriptor[72..512].fill(0);
+        put(descriptor, 72, &low_32(8));
+        put(descriptor, 76, &low_32(64));
+        put(descriptor, 80, kept);
+    });
+    let found = scanned(&disc);
+    assert!(found.handed_on.iter().any(|part| part.contents == kept));
 }
 
 #[test]

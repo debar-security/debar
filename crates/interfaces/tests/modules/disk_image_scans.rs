@@ -97,6 +97,15 @@ pub struct HandedOn {
     pub found_by: FoundBy,
 }
 
+fn is_the_text_of_a_volume_descriptor(part: &HandedOn) -> bool {
+    let character_set = b"OSTA Compressed Unicode";
+    part.contents.len() < 512
+        && part
+            .contents
+            .windows(character_set.len())
+            .any(|bytes| bytes == character_set)
+}
+
 #[derive(Default)]
 struct Parts(Vec<HandedOn>);
 
@@ -116,6 +125,7 @@ impl ObjectObserver for Parts {
 pub struct Scanned {
     pub report: ScanReport,
     pub handed_on: Vec<HandedOn>,
+    pub texts_of_volume_descriptors: Vec<HandedOn>,
 }
 
 impl Scanned {
@@ -189,9 +199,14 @@ fn scanned_with(settings: &ScanSettings, modules: &[&dyn FormatModule], disc: &[
         "{:?}",
         report.completion
     );
+    let (texts_of_volume_descriptors, handed_on) = parts
+        .0
+        .into_iter()
+        .partition(is_the_text_of_a_volume_descriptor);
     Scanned {
         report,
-        handed_on: parts.0,
+        handed_on,
+        texts_of_volume_descriptors,
     }
 }
 

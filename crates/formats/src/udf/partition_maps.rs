@@ -2,7 +2,7 @@ use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::held_bytes::BoundedMemory;
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::little_endian::Fields;
@@ -42,6 +42,7 @@ const SPARED_COUNT_AT: usize = 48;
 const FIRST_SPARED_AT: usize = 56;
 const FIRST_SPARED_FROM_THE_TABLE: u64 = 56;
 const SPARED_BYTES: u64 = 8;
+const SPARED_READ_AT_ONCE_BYTES: usize = 512;
 const NOT_SPARED: u32 = 0xffff_fff0;
 const FIRST_REVISION_NAME: &[u8] = b"*UDF Virtual Alloc Tbl";
 const FIRST_REVISION_TRAILER_BYTES: u64 = 36;
@@ -93,6 +94,7 @@ pub struct MapsRead<'r, 'o> {
 
 struct FileFound {
     lies_in: Place,
+    structure: StructureRead<'static>,
     entry: FileEntry,
     contents: Extents,
     is_read_by_every_system: bool,
@@ -309,8 +311,12 @@ impl MapsRead<'_, '_> {
                 continue;
             };
             let packets = self.packets_spared_by(address, &table, packet_blocks)?;
-            self.used
-                .used(self.volume, address, length_of_a_sparing_table(&table));
+            self.used.read(
+                head_of_a_sparing_table(&table),
+                address,
+                self.volume,
+                self.object,
+            )?;
             if !Tag::of(&table).belongs_at(u64::from(sector))
                 || length_of_a_sparing_table(&table) > self.described.block_bytes
             {
@@ -364,22 +370,35 @@ impl MapsRead<'_, '_> {
         spared.packet_blocks = packet_blocks;
         let count = u64::from(Fields::of(head).u16_at(SPARED_COUNT_AT));
         let mut before = None;
+        let entries_at = address.saturating_add(FIRST_SPARED_FROM_THE_TABLE);
+        let mut some = [0u8; SPARED_READ_AT_ONCE_BYTES];
+        let mut there: &[u8] = &[];
         for nth in 0..count {
             self.object
                 .work()
                 .charge_within_the_budget(UNITS_FOR_A_SPARED_PACKET)?;
-            let at = address
-                .saturating_add(FIRST_SPARED_FROM_THE_TABLE)
-                .saturating_add(nth.saturating_mul(SPARED_BYTES));
-            let mut entry = [0u8; 8];
-            if !self
-                .volume
-                .read_at_the_address(at, &mut entry, self.object)?
-            {
+            if there.is_empty() {
+                let left = count.saturating_sub(nth).saturating_mul(SPARED_BYTES);
+                let wanted = usize::try_from(left).unwrap_or(usize::MAX).min(some.len());
+                let some_at = entries_at.saturating_add(nth.saturating_mul(SPARED_BYTES));
+                there = self.volume.read_what_is_there(
+                    some_at,
+                    some.get_mut(..wanted).unwrap_or_default(),
+                    self.object,
+                )?;
+                self.used.read(
+                    StructureRead::of(there).using(0..there.len()),
+                    some_at,
+                    self.volume,
+                    self.object,
+                )?;
+            }
+            let Some((entry, rest)) = there.split_first_chunk::<8>() else {
                 self.left.something_was_damaged = true;
                 break;
-            }
-            let fields = Fields::of(&entry);
+            };
+            there = rest;
+            let fields = Fields::of(entry);
             let first_block = fields.u32_at(0);
             let follows = before.is_none_or(|before| before < first_block);
             before = Some(first_block);
@@ -422,7 +441,13 @@ impl MapsRead<'_, '_> {
                 self.left.something_was_damaged = true;
                 continue;
             };
-            self.used_the_entry_of(&found, &only)?;
+            only.read(
+                found.structure,
+                found.lies_in,
+                self.volume,
+                self.used,
+                self.object,
+            )?;
             let is_as_it_ought_to_be = found.is_read_by_every_system
                 && found.entry.form == Form::Short
                 && !found.entry.is_followed_by_a_later_one;
@@ -445,20 +470,19 @@ impl MapsRead<'_, '_> {
         if bitmap_at != NO_MIRROR
             && let Some(found) = self.file_at(bitmap_at, &only)?
         {
-            self.used_the_entry_of(&found, &only)?;
+            only.read(
+                found.structure,
+                found.lies_in,
+                self.volume,
+                self.used,
+                self.object,
+            )?;
             self.kept_beside.push(KeptBeside::ABitmapOf {
                 partition: nth,
                 bitmap: found.contents,
             });
         }
         Ok(every_system_reads)
-    }
-
-    fn used_the_entry_of(&self, found: &FileFound, only: &Partitions) -> Result<(), InputError> {
-        for bytes in found.entry.bytes_with_a_meaning() {
-            only.was_used(found.lies_in, bytes, self.volume, self.used, self.object)?;
-        }
-        Ok(())
     }
 
     fn file_at(&mut self, block: u32, only: &Partitions) -> Result<Option<FileFound>, InputError> {
@@ -478,6 +502,7 @@ impl MapsRead<'_, '_> {
         let Some(entry) = FileEntry::of(tag.identifier, &stored).filter(|_| tag.is_sound()) else {
             return Ok(None);
         };
+        let mut structure = entry.structure_read(&stored);
         let contents = contents_of_an_entry(
             &ContentOf {
                 entry: &entry,
@@ -486,6 +511,7 @@ impl MapsRead<'_, '_> {
                 every_partition_is: Some(0),
                 used: self.used,
             },
+            &mut structure,
             only,
             self.volume,
             self.object,
@@ -494,6 +520,7 @@ impl MapsRead<'_, '_> {
         )?;
         Ok(contents.map(|contents| FileFound {
             lies_in: place,
+            structure: structure.kept(),
             is_read_by_every_system: tag.belongs_at(u64::from(block)),
             entry,
             contents: contents.whole,
@@ -553,7 +580,13 @@ impl MapsRead<'_, '_> {
             let Some(shape) = shape else {
                 continue;
             };
-            self.used_the_entry_of(&found, &only)?;
+            only.read(
+                found.structure,
+                found.lies_in,
+                self.volume,
+                self.used,
+                self.object,
+            )?;
             match found
                 .contents
                 .as_far_as(found.contents.length(), self.memory)
@@ -612,6 +645,10 @@ impl MapsRead<'_, '_> {
             first_entry_at: 0,
         }))
     }
+}
+
+fn head_of_a_sparing_table(table: &[u8]) -> StructureRead<'_> {
+    StructureRead::of(table.get(..FIRST_SPARED_AT).unwrap_or_default()).using(0..FIRST_SPARED_AT)
 }
 
 fn length_of_a_sparing_table(table: &[u8]) -> u64 {

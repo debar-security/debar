@@ -16,11 +16,12 @@ mod iso_9660_discs;
 mod iso_9660_image;
 
 use debar_formats::ISO_9660_IMAGES;
-use disk_image_scans::{Scanned, scanned_by};
+use debar_scan::Limits;
+use disk_image_scans::{Scanned, scanned_by, scanned_within};
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, INNER, JOLIET, NAMED, NOT_ACCOUNTED_FOR, PRIMARY,
-    ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, descriptor, directory, file, first, holds,
-    listing, listing_of_a_root, low, record, second, terminator, text, text_of,
+    ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, boot_entry, descriptor, directory, file,
+    first, holds, listing, listing_of_a_root, low, record, second, terminator, text, text_of,
 };
 use iso_9660_image::{Fields, in_raw_sectors, stored_twice};
 
@@ -312,6 +313,280 @@ fn what_a_record_keeps_in_no_field_is_scanned_by_itself() {
     assert!(is_a_part(&names_nothing(&disc), &content));
 }
 
+const LONGEST_LEFT_IN_A_STRUCTURE: usize = 72;
+
+fn itself_and_its_parent(itself: &[u8], parent: &[u8]) -> Disc {
+    listing_beside(itself, parent, first())
+}
+
+fn listing_beside(itself: &[u8], parent: &[u8], listed: Vec<u8>) -> Disc {
+    let a_directory_named = |name: &[u8], fields: &[u8]| {
+        with_system_use(record(name, ROOT, SECTOR, a_directory()), fields)
+    };
+    let records = [
+        a_directory_named(&[0], itself),
+        a_directory_named(&[1], parent),
+        listed,
+    ];
+    with_only_the_first_file()
+        .with(ROOT, &[0; SECTOR])
+        .with(ROOT, &records.concat())
+}
+
+fn skipping(bytes: usize) -> Vec<u8> {
+    field(*b"SP", &[0xbe, 0xef, u8::try_from(bytes).unwrap()])
+}
+
+#[test]
+fn what_a_directorys_own_record_and_its_parents_hold_is_scanned_by_itself() {
+    let content = text_of("kept", 100);
+    let kept = field(*b"zz", &content);
+
+    for disc in [
+        itself_and_its_parent(&kept, &[]),
+        itself_and_its_parent(&[], &kept),
+    ] {
+        assert!(is_a_part(&names_nothing(&disc), &content));
+    }
+}
+
+#[test]
+fn what_an_image_says_to_skip_in_each_record_is_scanned_by_itself() {
+    let content = text_of("kept", 100);
+    for (skipped, behind) in [
+        (content.len(), field(*b"RR", &[0])),
+        (content.len(), Vec::new()),
+        (content.len() - 1, Vec::new()),
+        (content.len() + 50, Vec::new()),
+    ] {
+        let fields = [content.clone(), behind].concat();
+        let disc = listing_beside(&skipping(skipped), &[], with_system_use(first(), &fields));
+
+        let found = names_nothing(&disc);
+
+        assert!(
+            found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.starts_with(&content)),
+            "{skipped}"
+        );
+        assert!(holds(&found, "first"), "{skipped}");
+    }
+}
+
+#[test]
+fn a_field_behind_what_is_skipped_is_scanned_from_its_own_first_byte() {
+    let content = text_of("kept", 100);
+    let skipped_and_kept = [&b"\0\0\0\0"[..], &field(*b"zz", &content)].concat();
+    let listed = with_system_use(first(), &skipped_and_kept);
+
+    let found = names_nothing(&listing_beside(&skipping(4), &[], listed));
+
+    assert!(is_a_part(&found, &content));
+}
+
+#[test]
+fn only_a_field_longer_than_a_structure_leaves_is_content() {
+    let without = names_nothing(&with_only_the_first_file()).handed_on.len();
+    for (length, is_content) in [
+        (LONGEST_LEFT_IN_A_STRUCTURE - 4, false),
+        (LONGEST_LEFT_IN_A_STRUCTURE + 1, true),
+    ] {
+        let content = text_of("kept", length);
+        let fields = field(*b"zz", &content);
+
+        let found = names_nothing(&with_fields_elsewhere(&fields));
+
+        assert_eq!(is_a_part(&found, &content), is_content, "{length}");
+        assert_eq!(found.handed_on.len() > without, is_content, "{length}");
+    }
+}
+
+#[test]
+fn short_fields_side_by_side_are_scanned_as_one_stretch() {
+    let fields = [b"AL", b"ER", b"zz", b"PX", b"TF"]
+        .map(|named| field(*named, &text_of("kept", 40)))
+        .concat();
+
+    for disc in [
+        with_fields_elsewhere(&fields),
+        Disc::of(&[with_system_use(first(), &fields[..176])]).with(SECOND, &[0; SECTOR]),
+    ] {
+        let found = names_nothing(&disc);
+        assert!(
+            found
+                .handed_on
+                .iter()
+                .any(|part| part.contents.starts_with(&fields[..176]))
+        );
+    }
+}
+
+#[test]
+fn fields_debar_reads_and_a_field_between_them_are_no_content() {
+    let modes = [twice(0o100_644), twice(1), twice(0), twice(0)].concat();
+    let times = [&[7][..], &[126, 12, 25, 1, 2, 3, 0].repeat(3)].concat();
+    let fields = [
+        field(*b"PX", &modes),
+        field(*b"zz", &text_of("kept", 60)),
+        field(*b"TF", &times),
+        field(*b"zz", &text_of("kept", 60)),
+        field(*b"PX", &modes),
+    ]
+    .concat();
+    let without = names_nothing(&with_only_the_first_file()).handed_on.len();
+
+    let found = names_nothing(&with_fields_elsewhere(&fields));
+
+    assert_eq!(found.handed_on.len(), without);
+}
+
+#[test]
+fn a_name_longer_than_a_file_system_takes_is_scanned() {
+    let content = text_of("kept", 200);
+    let fields = field(*b"NM", &[&[1][..], &content].concat()).repeat(4);
+
+    let found = names_nothing(&with_fields_elsewhere(&fields));
+
+    assert!(is_a_part(&found, &[&[1][..], &content].concat()));
+}
+
+#[test]
+fn what_stands_before_a_long_field_is_scanned_together_with_it() {
+    let fields = [
+        field(*b"zz", &text_of("kept", 60)),
+        field(*b"zz", &text_of("kept", 100)),
+    ]
+    .concat();
+    let content = text_of("no field of the standard", 150);
+    let of_another_version = [&b"MZ\x9a\0"[..], &content].concat();
+
+    for area in [fields, of_another_version] {
+        let found = names_nothing(&with_fields_elsewhere(&area));
+        assert!(is_a_part(&found, &area));
+    }
+}
+
+#[test]
+fn a_field_across_two_raw_sectors_is_scanned_without_what_lies_between_them() {
+    let content = text_of("kept", 200);
+    let area = field(*b"zz", &content);
+    let from = SECTOR - 90;
+    let mut disc = Disc::of(&[with_system_use(
+        first(),
+        &going_on_at(SECOND, from, area.len()),
+    )])
+    .with(SECOND, &[0; SECTOR])
+    .with(SECOND + 1, &[0; SECTOR]);
+    disc.0[SECOND * SECTOR + from..][..area.len()].copy_from_slice(&area);
+
+    let raw = Disc(in_raw_sectors(&disc.0, 2_352, 16));
+
+    assert!(is_a_part(&names_nothing(&raw), &content));
+}
+
+#[test]
+fn what_fields_hold_is_scanned_or_the_limit_is_named_whatever_memory_there_is() {
+    let contents: Vec<Vec<u8>> = (0..12)
+        .map(|nth| text_of(&format!("kept {nth}"), 120))
+        .collect();
+    let fields: Vec<u8> = contents
+        .iter()
+        .flat_map(|content| [field(*b"zz", content), field(*b"PX", &twice(1).repeat(4))].concat())
+        .collect();
+    let disc = with_fields_elsewhere(&fields);
+    let mut was_all_scanned = false;
+    let mut was_named = false;
+    let one_fiftieth_more = |memory: &u64| Some(memory + memory.div_ceil(50));
+    let up_to_all_there_is = Limits::default().most_regenerated_reading_memory.unwrap();
+    for memory in std::iter::successors(Some(256), one_fiftieth_more)
+        .take_while(|memory| *memory <= up_to_all_there_is)
+    {
+        let limits = Limits {
+            most_regenerated_reading_memory: Some(memory),
+            ..Limits::default()
+        };
+        let found = scanned_within(&limits, &[&ISO_9660_IMAGES], &disc.0);
+        let all = contents.iter().all(|content| is_a_part(&found, content));
+        assert!(all || !found.left().is_empty(), "{memory}");
+        was_all_scanned |= all;
+        was_named |= !all;
+    }
+    assert!(was_all_scanned, "never all");
+    assert!(was_named, "never named");
+}
+
+#[test]
+fn each_field_that_is_content_is_charged_though_another_record_led_to_it() {
+    let work_of = |records: usize, length: usize| {
+        let fields = field(*b"zz", &text_of("kept", length));
+        let going_on = going_on_at(SECOND, 0, fields.len());
+        let listed: Vec<Vec<u8>> = (0..records)
+            .map(|nth| with_system_use(file(&format!("F{nth:02}.TXT;1"), FIRST, 60), &going_on))
+            .collect();
+        let disc = Disc::of(&listed)
+            .with(SECOND, &[0; SECTOR])
+            .with(SECOND, &fields);
+        scanned(&disc.0).report.work_spent
+    };
+    let of_ten_more = |length| work_of(20, length) - work_of(10, length);
+
+    assert!(of_ten_more(74) >= of_ten_more(66) + 10 * 16);
+}
+
+#[test]
+fn what_a_boot_catalog_holds_beside_its_images_is_scanned_by_itself() {
+    let content = text_of("kept", 600);
+    let mut kept: Vec<[u8; 32]> = content.as_chunks::<32>().0.to_vec();
+    let written = kept.len() * 32;
+    kept.insert(0, boot_entry(0, 4, BOOT));
+    let boot = text("boot");
+    let disc = Disc::of(&[first(), second()])
+        .with(BOOT, &boot)
+        .booting(&kept);
+
+    assert!(is_a_part(&names_nothing(&disc), &content[..written]));
+
+    let only_images = Disc::of(&[first(), second()])
+        .with(BOOT, &boot)
+        .booting(&[boot_entry(0, 4, BOOT); 6]);
+    let one_image = Disc::of(&[first(), second()])
+        .with(BOOT, &boot)
+        .booting(&[boot_entry(0, 4, BOOT)]);
+    assert_eq!(
+        names_nothing(&only_images).handed_on.len(),
+        names_nothing(&one_image).handed_on.len()
+    );
+}
+
+#[test]
+fn what_a_volume_descriptor_holds_in_no_field_debar_uses_is_scanned_by_itself() {
+    let content = text_of("kept", 512);
+    let put_in = |mut descriptor: Vec<u8>, at: usize| {
+        descriptor[at..at + content.len()].copy_from_slice(&content);
+        descriptor
+    };
+    let primary = || descriptor(PRIMARY, b"", ROOT);
+    for descriptors in [
+        vec![put_in(primary(), 883), terminator()],
+        vec![primary(), put_in(terminator(), 883)],
+        vec![
+            primary(),
+            put_in(a_boot_record_of_nothing(), 883),
+            terminator(),
+        ],
+    ] {
+        let disc = with_only_the_first_file().described_at(DESCRIPTORS, &descriptors);
+        let found = names_nothing(&disc);
+        assert!(found.handed_on.iter().any(|part| {
+            part.contents
+                .windows(content.len())
+                .any(|bytes| bytes == content)
+        }));
+    }
+}
+
 #[test]
 fn a_name_and_a_short_field_are_no_content() {
     let fields = [
@@ -459,10 +734,10 @@ fn what_lies_between_raw_sectors_is_no_content_and_what_lies_in_them_is() {
 }
 
 #[test]
-fn old_bytes_behind_a_files_end_in_its_block_are_not_named_and_in_the_next_are() {
+fn old_bytes_behind_a_files_end_in_its_block_are_scanned_and_in_the_next_are_named() {
     let old = text_of("old", SECTOR - 60);
     let mut disc = with_only_the_first_file();
     disc.0[FIRST * SECTOR + 60..][..SECTOR - 60].copy_from_slice(&old);
-    names_nothing(&disc);
+    assert!(is_a_part(&names_nothing(&disc), &old));
     is_named(&disc.with(FIRST + 1, &old), "in the next block");
 }

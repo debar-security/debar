@@ -721,6 +721,26 @@ fn fields_of_records() -> Vec<Shape> {
             300,
             each_with(a_field_of(180)),
         ),
+        Shape::new(
+            "records that each hold short fields between known ones",
+            300,
+            each_with(
+                [b"PX\x0c\x01\x01\0\0\0\0\0\0\x01".to_vec(), a_field_of(24)]
+                    .concat()
+                    .repeat(5),
+            ),
+        ),
+        Shape::new("files with old bytes behind their ends", 300, |count| {
+            let listed: Vec<Vec<u8>> = (0..count)
+                .map(|nth| file(nth, CONTENTS + nth, 16))
+                .collect();
+            let old = b"what an earlier file left here, ".repeat(SECTOR_BYTES / 32);
+            (0..count)
+                .fold(Disc::listing(&listed), |disc, nth| {
+                    disc.put(CONTENTS + nth, &old)
+                })
+                .0
+        }),
         Shape::new("areas across raw sectors", 40, areas_across_raw_sectors),
         Shape::new("records behind the names of others", 200, |count| {
             hidden_records(count, b"").0

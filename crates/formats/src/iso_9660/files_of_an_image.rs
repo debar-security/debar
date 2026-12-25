@@ -320,7 +320,7 @@ impl<'o> FilesOfAnImage<'o> {
             &object,
             files,
             beyond.regenerated_reading(),
-            StructuresUsed::told_to(beyond.accounts()),
+            StructuresUsed::told_to(beyond.accounts(), beyond.regenerated_reading()),
         );
         if matches!(found, Ok(FoundAtTheMark::OneWhoseRootIsNowhere(_))) {
             beyond.reached_silently(Limit::DamagedStructure);

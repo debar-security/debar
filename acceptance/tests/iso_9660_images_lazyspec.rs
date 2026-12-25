@@ -505,6 +505,16 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     assert_eq!(found_in(&boots), nothing, "{REQUIREMENT}");
     let behind_its_end = with(listed_at + listed.len(), b"old bytes");
     assert_eq!(found_in(&behind_its_end), nothing, "{REQUIREMENT}");
+    let first_body = (
+        vec!["Test.First.UNOFFICIAL".to_owned()],
+        serde_json::json!([]),
+    );
+    let content_behind_its_end = with(listed_at + listed.len(), &unlisted);
+    assert_eq!(
+        detected_natively(&directory, &compiled.image, &content_behind_its_end),
+        first_body,
+        "{REQUIREMENT}"
+    );
     let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
     let inside = [&old_bytes[..], &disc, &old_bytes].concat();
     assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
@@ -518,8 +528,12 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     let behind_its_name = record_at + usize::from(disc[record_at]);
     let mut in_a_field = with(behind_its_name, &[b"AL\x68\x01", &kept[..]].concat());
     in_a_field[record_at] += 0x68;
-    let first_body = ["Test.First.UNOFFICIAL"];
-    let in_the_field = detected_natively(&directory, &compiled.image, &in_a_field);
-    assert_eq!(in_the_field.0, first_body, "{REQUIREMENT}");
-    assert_eq!(in_the_field.1, serde_json::json!([]), "{REQUIREMENT}");
+    assert_eq!(
+        detected_natively(&directory, &compiled.image, &in_a_field),
+        first_body,
+        "{REQUIREMENT}"
+    );
+    let mut in_a_short_field = with(behind_its_name, &[b"AL\x48\x01", &kept[..68]].concat());
+    in_a_short_field[record_at] += 0x48;
+    assert_eq!(found_in(&in_a_short_field), nothing, "{REQUIREMENT}");
 }

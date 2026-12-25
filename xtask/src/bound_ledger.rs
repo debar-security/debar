@@ -54,10 +54,45 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/iso_9660/kept_for_the_writer.rs",
-        name: "LONGEST_WITHOUT_CONTENT",
+        path: "crates/formats/src/iso_9660/path_tables.rs",
+        name: "LONGEST_ENTRY",
         basis: Basis::Format {
-            fact: "the longest UDF attribute the standard gives a fixed form holds the four times of a file in 64 bytes, and no Rock Ridge field but a name is longer as writers write it",
+            fact: "ISO 9660 gives an entry of a path table 8 bytes, a name of up to 255 bytes, whose length is stated in one byte, and a byte of padding",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/rock_ridge.rs",
+        name: "LONGEST_NAME",
+        basis: Basis::Format {
+            fact: "Rock Ridge states POSIX file names, whose longest X/Open gives as 255 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/rock_ridge.rs",
+        name: "LONGEST_TARGET",
+        basis: Basis::Format {
+            fact: "Rock Ridge states POSIX links, whose longest path X/Open gives as 1,024 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/structures_used.rs",
+        name: "LONGEST_HEADER_OF_A_FIELD",
+        basis: Basis::Format {
+            fact: "the System Use Sharing Protocol begins each field with four bytes: two of a signature, a length and a version",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/structures_used.rs",
+        name: "LONGEST_PADDING_OF_A_FIELD",
+        basis: Basis::Format {
+            fact: "ISO 9660 pads a directory record to an even length, so with one byte at most",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/iso_9660/structures_used.rs",
+        name: "LONGEST_LEFT_IN_A_STRUCTURE",
+        basis: Basis::Format {
+            fact: "the longest stretch between two fields Debar uses in a structure written once for each file is the 72 bytes of a UDF extended file entry that hold the size of the object, its blocks and its times",
         },
     },
     RecordedBound {

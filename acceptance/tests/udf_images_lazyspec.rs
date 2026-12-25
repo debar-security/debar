@@ -423,6 +423,8 @@ fn what_nothing_in_a_udf_image_leads_to_is_named() {
         .unwrap();
     let behind_its_end = with(&disc, listed_at + listed.len(), b"old bytes");
     assert_eq!(found_in(&behind_its_end), nothing, "{REQUIREMENT}");
+    let content_behind_its_end = with(&disc, listed_at + listed.len(), &unlisted);
+    assert_eq!(found_in(&content_behind_its_end), scanned, "{REQUIREMENT}");
 
     let mut kept_for_the_writer = disc.clone();
     let integrity = &mut kept_for_the_writer[INTEGRITY_AT_SECTOR * SECTOR_BYTES..][..SECTOR_BYTES];

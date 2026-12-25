@@ -1,8 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::held_bytes::BoundedMemory;
-use crate::iso_9660::kept_for_the_writer::is_long_enough_to_hold_content;
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -34,7 +33,6 @@ pub enum FreeSpace {
         partition: u16,
         entry: Vec<u8>,
         at: usize,
-        kept_there: Option<Extents>,
     },
 }
 
@@ -93,18 +91,9 @@ impl FreeSpace {
         let length =
             usize::try_from(Fields::of(&entry).u32_at(STRETCHES_LENGTH_AT)).unwrap_or(usize::MAX);
         entry.truncate(STRETCHES_AT.saturating_add(length));
-        let stretches = entry.get(STRETCHES_AT..).unwrap_or_default();
-        let is_kept = is_long_enough_to_hold_content(stretches);
-        let kept_there = if is_kept {
-            let as_u64 = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
-            table.part(as_u64(STRETCHES_AT), as_u64(stretches.len()), around.memory)
-        } else {
-            None
-        };
-        let used_up_to = if is_kept { STRETCHES_AT } else { entry.len() };
-        around.partitions.was_used(
+        around.partitions.read(
+            StructureRead::of(&entry).using(0..STRETCHES_AT),
             place,
-            0..used_up_to,
             around.volume,
             around.used,
             around.object,
@@ -113,19 +102,30 @@ impl FreeSpace {
             partition: place.partition,
             entry,
             at: STRETCHES_AT,
-            kept_there,
         }))
     }
 
     pub fn what_it_holds_itself(
-        &mut self,
+        &self,
         around: &SpaceAround<'_, '_>,
     ) -> Result<Option<Extents>, InputError> {
         match self {
-            Self::InABitmap(BitmapBeingRead { bitmap, .. }) => {
-                bitmap.filled_part(around.volume, around.object, around.memory)
-            }
-            Self::InStretches { kept_there, .. } => Ok(kept_there.take()),
+            Self::InABitmap(BitmapBeingRead { bitmap, .. }) => bitmap.filled_part_beside(
+                &|at, blank| {
+                    let structure = StructureRead::of(blank);
+                    bitmap.structure_read_in(
+                        structure,
+                        at,
+                        around.volume,
+                        around.used,
+                        around.object,
+                    )
+                },
+                around.volume,
+                around.object,
+                around.memory,
+            ),
+            Self::InStretches { .. } => Ok(None),
         }
     }
 
@@ -171,12 +171,13 @@ impl BitmapBeingRead {
         let head_bytes = u64::try_from(BITMAP_HEAD_BYTES).unwrap_or(0);
         let fields = Fields::of(&head);
         let length = u64::from(fields.u32_at(BITMAP_LENGTH_AT));
-        bitmap.were_used(
+        bitmap.structure_read_in(
+            StructureRead::of(&head).using(0..BITMAP_HEAD_BYTES),
             0,
-            head_bytes.saturating_add(length),
             around.volume,
             around.used,
-        );
+            around.object,
+        )?;
         Ok(bitmap
             .part(head_bytes, length, around.memory)
             .map(|bitmap| Self {

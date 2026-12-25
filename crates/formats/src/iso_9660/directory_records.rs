@@ -1,3 +1,4 @@
+use crate::iso_9660::structures_used::StructureRead;
 use crate::stated_twice::StatedTwice;
 
 pub const SHORTEST_RECORD: usize = 34;
@@ -139,9 +140,13 @@ impl<'b> DirectoryRecord<'b> {
             .unwrap_or_default()
     }
 
-    pub fn system_use_lies_at(&self) -> Option<u64> {
-        let from = u64::try_from(self.length_up_to_its_name()).ok()?;
-        self.lies_at?.checked_add(from)
+    pub const fn lies_at(&self) -> Option<u64> {
+        self.lies_at
+    }
+
+    pub fn structure_read(&self) -> StructureRead<'b> {
+        let whole = self.bytes.get(..self.length()).unwrap_or_default();
+        StructureRead::of(whole).using(0..self.length_up_to_its_name().min(whole.len()))
     }
 
     pub fn fields_agree(&self) -> bool {

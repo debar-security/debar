@@ -98,7 +98,7 @@ impl<'o> FilesOfAUdfImage<'o> {
             &object,
             files,
             memory,
-            &StructuresUsed::told_to(beyond.accounts()),
+            &StructuresUsed::told_to(beyond.accounts(), memory),
         );
         context.name_what_was_left_out_of(beyond);
         match listing {

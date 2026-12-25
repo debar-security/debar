@@ -1,6 +1,6 @@
 use debar_platform::input::InputError;
 
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::little_endian::Fields;
@@ -15,7 +15,6 @@ const CHARACTERISTICS_AT: usize = 18;
 const NAME_LENGTH_AT: usize = 19;
 const ENTRY_AT: usize = 20;
 const WRITER_USE_LENGTH_AT: usize = 36;
-const WRITERS_IDENTIFIER_BYTES: usize = 32;
 const ALIGNED_TO: usize = 4;
 const DIRECTORY: u8 = 2;
 const DELETED: u8 = 4;
@@ -82,11 +81,6 @@ impl DirectoryListing {
                 if let Some(whole) = self.bytes_at(place, length, volume, object)? {
                     let is_sound = Tag::of(whole).is_sound();
                     let identifier = identifier_in(whole);
-                    let bytes_with_a_meaning = if leaves_room_for_more(whole) {
-                        FIXED_BYTES
-                    } else {
-                        length
-                    };
                     left.something_was_damaged |= !is_sound;
                     let next = if tag.standing == Standing::NoTag {
                         ALIGNED_TO
@@ -94,8 +88,19 @@ impl DirectoryListing {
                         length
                     };
                     self.at = place.saturating_add(u64::try_from(next).unwrap_or(u64::MAX));
-                    let with_a_meaning = u64::try_from(bytes_with_a_meaning).unwrap_or(0);
-                    self.contents.were_used(place, with_a_meaning, volume, used);
+                    let from =
+                        usize::try_from(place.saturating_sub(self.window_starts_at)).unwrap_or(0);
+                    let whole = self
+                        .window
+                        .get(from..from.saturating_add(length))
+                        .unwrap_or_default();
+                    self.contents.structure_read_in(
+                        structure_of(whole),
+                        place,
+                        volume,
+                        used,
+                        object,
+                    )?;
                     return Ok(Some(identifier));
                 }
             }
@@ -158,8 +163,11 @@ fn length_of(head: &[u8]) -> usize {
         .next_multiple_of(ALIGNED_TO)
 }
 
-fn leaves_room_for_more(whole: &[u8]) -> bool {
-    usize::from(Fields::of(whole).u16_at(WRITER_USE_LENGTH_AT)) > WRITERS_IDENTIFIER_BYTES
+fn structure_of(whole: &[u8]) -> StructureRead<'_> {
+    let writer_use = usize::from(Fields::of(whole).u16_at(WRITER_USE_LENGTH_AT));
+    StructureRead::of(whole)
+        .using(0..FIXED_BYTES)
+        .using(FIXED_BYTES.saturating_add(writer_use)..whole.len())
 }
 
 fn identifier_in(whole: &[u8]) -> FileIdentifier {

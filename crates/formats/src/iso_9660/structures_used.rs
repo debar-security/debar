@@ -1,45 +1,289 @@
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::ops::Range;
+use std::rc::Rc;
+
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::accounts::{Accounts, JudgedWhole, RawSectors};
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::placement::Descriptor;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
-use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::strided_bytes::Strided;
+use crate::udf::extents::is_one_byte_repeated;
 
-#[derive(Clone)]
-pub struct StructuresUsed(Option<Accounts>);
+pub const LONGEST_LEFT_IN_A_STRUCTURE: usize = 72;
+const LONGEST_HEADER_OF_A_FIELD: usize = 4;
+const LONGEST_PADDING_OF_A_FIELD: usize = 1;
+const UNITS_FOR_A_STRUCTURE: u64 = 12;
+const BYTES_JUDGED_FOR_A_UNIT: u64 = 16;
+const ZEROS: [u8; 32] = [0; 32];
+const UNITS_TO_READ_BEHIND_A_FILE: u64 = 12;
+const BYTES_READ_BEHIND_A_FILE_FOR_A_UNIT: u64 = 32;
 
-impl StructuresUsed {
-    pub fn told_to(accounts: Option<&Accounts>) -> Self {
-        Self(accounts.cloned())
+pub struct StructureRead<'b> {
+    stored: Cow<'b, [u8]>,
+    used: Vec<Range<usize>>,
+    fields: Vec<Range<usize>>,
+}
+
+impl<'b> StructureRead<'b> {
+    pub const fn of(stored: &'b [u8]) -> Self {
+        Self {
+            stored: Cow::Borrowed(stored),
+            used: Vec::new(),
+            fields: Vec::new(),
+        }
     }
 
-    pub fn used(&self, volume: &Volume, address: u64, length: u64) {
-        let Some(accounts) = &self.0 else {
-            return;
+    pub fn used(&mut self, bytes: Range<usize>) {
+        if let Some(last) = self.used.last_mut()
+            && last.end == bytes.start
+        {
+            last.end = bytes.end;
+        } else {
+            self.used.push(bytes);
+        }
+    }
+
+    #[must_use]
+    pub fn using(mut self, bytes: Range<usize>) -> Self {
+        self.used(bytes);
+        self
+    }
+
+    pub fn holds_a_field(&mut self, content: Range<usize>) {
+        if self.is_content(&content) {
+            self.fields.push(content);
+        }
+    }
+
+    #[must_use]
+    pub fn holding_a_field(mut self, content: Range<usize>) -> Self {
+        self.holds_a_field(content);
+        self
+    }
+
+    fn is_content(&self, bytes: &Range<usize>) -> bool {
+        self.stored.get(bytes.clone()).is_some_and(holds_content)
+    }
+
+    pub fn kept(self) -> StructureRead<'static> {
+        StructureRead {
+            stored: Cow::Owned(self.stored.into_owned()),
+            used: self.used,
+            fields: self.fields,
+        }
+    }
+
+    fn units_to_judge(&self) -> u64 {
+        let used: usize = self.used.iter().map(ExactSizeIterator::len).sum();
+        let left = self.stored.len().saturating_sub(used);
+        as_u64(left)
+            .div_ceil(BYTES_JUDGED_FOR_A_UNIT)
+            .saturating_add(UNITS_FOR_A_STRUCTURE)
+    }
+
+    fn content_nobody_used(&mut self) -> Vec<Range<usize>> {
+        self.used.sort_unstable_by_key(|used| used.start);
+        let its_end = self.stored.len()..self.stored.len();
+        let mut from = 0usize;
+        let mut content = Vec::new();
+        for used in self.used.iter().chain([&its_end]) {
+            let between = from..used.start;
+            if self.is_content(&between) {
+                self.add_the_content_between(between, &mut content);
+            }
+            from = from.max(used.end);
+        }
+        content
+    }
+
+    fn add_the_content_between(&self, between: Range<usize>, content: &mut Vec<Range<usize>>) {
+        let fields = || {
+            self.fields
+                .iter()
+                .filter(|field| between.start <= field.start && field.end <= between.end)
+                .cloned()
         };
-        volume.run_from(address, length).each_window(&mut |window| {
-            accounts.read_as_structure(window);
-            true
+        let is_one_field_and_its_header = fields().any(|field| {
+            field.start <= between.start.saturating_add(LONGEST_HEADER_OF_A_FIELD)
+                && between.end <= field.end.saturating_add(LONGEST_PADDING_OF_A_FIELD)
         });
+        content.extend(fields());
+        if !is_one_field_and_its_header {
+            content.push(between);
+        }
+    }
+}
+
+fn holds_content(left: &[u8]) -> bool {
+    left.len() > LONGEST_LEFT_IN_A_STRUCTURE
+        && without_the_zeros_around_it(left).len() > LONGEST_LEFT_IN_A_STRUCTURE
+        && !is_one_byte_repeated(left)
+}
+
+fn without_the_zeros_around_it(mut left: &[u8]) -> &[u8] {
+    while let Some((&ZEROS, rest)) = left.split_first_chunk() {
+        left = rest;
+    }
+    while let Some((rest, &ZEROS)) = left.split_last_chunk() {
+        left = rest;
+    }
+    let is_written = |byte: &u8| *byte != 0;
+    let from = left.iter().position(is_written).unwrap_or(left.len());
+    let written = left.get(from..).unwrap_or_default();
+    let end = written
+        .iter()
+        .rposition(is_written)
+        .map_or(0, |last| last.saturating_add(1));
+    written.get(..end).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentLeft {
+    pub address: u64,
+    pub run: Strided,
+}
+
+struct ContentLeftByReaders {
+    in_order: ChargedList<ContentLeft>,
+    had_room: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PieceThere {
+    address: u64,
+    length: u64,
+}
+
+#[derive(Clone)]
+pub struct StructuresUsed {
+    accounts: Option<Accounts>,
+    left: Rc<RefCell<ContentLeftByReaders>>,
+}
+
+impl StructuresUsed {
+    pub fn told_to(accounts: Option<&Accounts>, memory: &BoundedMemory) -> Self {
+        Self {
+            accounts: accounts.cloned(),
+            left: Rc::new(RefCell::new(ContentLeftByReaders {
+                in_order: ChargedList::within(memory),
+                had_room: true,
+            })),
+        }
+    }
+
+    pub fn read(
+        &self,
+        structure: StructureRead<'_>,
+        address: u64,
+        volume: &Volume,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        self.read_in_pieces(structure, volume, object, |at, wanted| {
+            Ok(Some((address.saturating_add(at), wanted)))
+        })
+    }
+
+    pub fn read_in_pieces(
+        &self,
+        mut structure: StructureRead<'_>,
+        volume: &Volume,
+        object: &Object<'_>,
+        piece_at: impl Fn(u64, u64) -> Result<Option<(u64, u64)>, InputError>,
+    ) -> Result<(), InputError> {
+        object
+            .work()
+            .charge_within_the_budget(structure.units_to_judge())?;
+        let each_piece = |bytes: Range<usize>, note: &dyn Fn(PieceThere)| {
+            let (mut at, end) = (as_u64(bytes.start), as_u64(bytes.end));
+            while at < end {
+                let Some((address, there)) = piece_at(at, end.saturating_sub(at))? else {
+                    return Ok(());
+                };
+                let length = there.min(end.saturating_sub(at));
+                if length == 0 {
+                    return Ok(());
+                }
+                note(PieceThere { address, length });
+                at = at.saturating_add(length);
+            }
+            Ok(())
+        };
+        let mut content = structure.content_nobody_used();
+        for left in &content {
+            each_piece(left.clone(), &|piece| self.was_left(piece, volume))?;
+        }
+        content.sort_unstable_by_key(|left| left.start);
+        content.push(structure.stored.len()..structure.stored.len());
+        let mut from = 0usize;
+        for left in content {
+            each_piece(from..left.start, &|piece| self.was_used(piece, volume))?;
+            from = from.max(left.end);
+        }
+        Ok(())
+    }
+
+    fn was_used(&self, piece: PieceThere, volume: &Volume) {
+        if let Some(accounts) = &self.accounts {
+            volume
+                .run_from(piece.address, piece.length)
+                .each_window(&mut |window| {
+                    accounts.read_as_structure(window);
+                    true
+                });
+        }
+    }
+
+    fn was_left(&self, piece: PieceThere, volume: &Volume) {
+        let mut left = self.left.borrow_mut();
+        let there_was_room = left.in_order.pushed(ContentLeft {
+            address: piece.address,
+            run: volume.run_from(piece.address, piece.length),
+        });
+        left.had_room &= there_was_room;
+    }
+
+    pub fn next_content_left(&self) -> Option<ContentLeft> {
+        self.left.borrow_mut().in_order.pop()
+    }
+
+    pub fn had_room_for_all_that_was_left(&self) -> bool {
+        self.left.borrow().had_room
+    }
+
+    pub fn read_behind_a_file(
+        &self,
+        address: u64,
+        block_bytes: u64,
+        volume: &Volume,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        let rest = address
+            .next_multiple_of(block_bytes.max(1))
+            .saturating_sub(address);
+        if rest == 0 {
+            return Ok(());
+        }
+        object.work().charge_within_the_budget(
+            UNITS_TO_READ_BEHIND_A_FILE
+                .saturating_add(rest.div_ceil(BYTES_READ_BEHIND_A_FILE_FOR_A_UNIT)),
+        )?;
+        let mut stored = vec![0u8; usize::try_from(rest).unwrap_or(0)];
+        let there = volume.read_what_is_there(address, &mut stored, object)?;
+        self.read(StructureRead::of(there), address, volume, object)
     }
 
     pub fn the_whole_object_is_judged(&self, object: &Object<'_>) {
-        if let Some(accounts) = &self.0 {
+        if let Some(accounts) = &self.accounts {
             accounts.is_to_be_judged_whole(JudgedWhole {
                 from: 0,
                 end: object.length(),
                 sectors: Some(RawSectors::OF_AN_IMAGE_OF_DATA_ALONE),
             });
-        }
-    }
-
-    pub fn went_on_to_the_end_of_its_block(&self, volume: &Volume, file: &Strided) {
-        if let Some(accounts) = &self.0
-            && let Some(rest) = rest_of_the_block_that_ends(volume, file.end())
-        {
-            accounts.read_as_structure(rest);
         }
     }
 
@@ -49,7 +293,7 @@ impl StructuresUsed {
         stated_blocks: u32,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        let Some(accounts) = &self.0 else {
+        let Some(accounts) = &self.accounts else {
             return Ok(());
         };
         let sectors = RawSectors {
@@ -75,15 +319,8 @@ impl StructuresUsed {
     }
 }
 
-fn rest_of_the_block_that_ends(volume: &Volume, end: u64) -> Option<ObjectWindow> {
-    let into_the_sector = end
-        .checked_sub(volume.starts_at)?
-        .checked_rem(volume.sector_bytes)?;
-    let into_the_block = into_the_sector.checked_rem(u64::from(volume.block_bytes))?;
-    (into_the_sector < SECTOR_DATA_BYTES && into_the_block > 0).then(|| ObjectWindow {
-        offset: end,
-        length: u64::from(volume.block_bytes).saturating_sub(into_the_block),
-    })
+fn as_u64(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 fn the_object_begins_an_image(volume: &Volume, object: &Object<'_>) -> Result<bool, InputError> {

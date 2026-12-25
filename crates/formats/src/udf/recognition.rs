@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::object::Object;
 
@@ -8,7 +8,6 @@ pub const FIRST_MARK_AT: u64 = 32_768;
 const STRUCTURE_BYTES: usize = 2048;
 const DISTANCES_BETWEEN_STRUCTURES: [u64; 5] = [2048, 4096, 8192, 16_384, 32_768];
 const STRUCTURES_AFTER_THE_FIRST: u64 = 8;
-pub const MARK_BYTES: u64 = 7;
 const MARK_LENGTH: usize = 7;
 const SECTORS_THAT_MAY_HOLD_MARKS: u64 = 64;
 const SHORTEST_STRUCTURE: u64 = 7;
@@ -77,6 +76,10 @@ impl MarksOfTheStandard {
     }
 }
 
+pub fn mark_read(structure: &[u8]) -> StructureRead<'_> {
+    StructureRead::of(structure.get(..MARK_LENGTH).unwrap_or_default()).using(0..MARK_LENGTH)
+}
+
 pub fn note_each_mark_from(
     first_sector: u64,
     volume: &Volume,
@@ -96,7 +99,7 @@ pub fn note_each_mark_from(
         }
         let name = structure.get(STANDARD_IDENTIFIER).unwrap_or_default();
         if NAMES_OF_THE_STANDARD.contains(&name) || NAMES_AROUND_IT.contains(&name) {
-            used.used(volume, address, MARK_BYTES);
+            used.read(mark_read(&structure), address, volume, object)?;
         }
     }
     Ok(())

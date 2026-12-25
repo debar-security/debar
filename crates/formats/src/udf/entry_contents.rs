@@ -2,7 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
-use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::structures_used::{StructureRead, StructuresUsed};
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::LeftUnread;
 use crate::little_endian::Fields;
@@ -46,6 +46,7 @@ struct Gathered<'g, 'o> {
 
 pub fn contents_of_an_entry(
     of: &ContentOf<'_>,
+    its_structure: &mut StructureRead<'_>,
     partitions: &Partitions,
     volume: &Volume,
     object: &Object<'_>,
@@ -67,7 +68,9 @@ pub fn contents_of_an_entry(
     };
     match of.entry.form {
         Form::ContentItself => gathered.add_what_the_entry_holds(memory)?,
-        Form::Short | Form::Long | Form::Extended => gathered.add_the_lists(descriptors, memory)?,
+        Form::Short | Form::Long | Form::Extended => {
+            gathered.add_the_lists(descriptors, its_structure, memory)?;
+        }
         Form::Unknown => {
             gathered.left.something_was_damaged = true;
             return Ok(None);
@@ -137,9 +140,11 @@ impl Gathered<'_, '_> {
     fn add_the_lists(
         &mut self,
         descriptors: &[u8],
+        its_structure: &mut StructureRead<'_>,
         memory: &BoundedMemory,
     ) -> Result<(), InputError> {
-        let mut next = match self.add_a_list(descriptors)? {
+        let starts_at = self.of.entry.descriptors_at;
+        let mut next = match self.add_a_list(descriptors, starts_at, its_structure)? {
             AfterAList::Ended => return Ok(()),
             AfterAList::GoesOnAt(next) => next,
         };
@@ -181,14 +186,14 @@ impl Gathered<'_, '_> {
                 .and_then(|end| block.get(LIST_AT..end));
             self.left.something_was_damaged |=
                 !tag.is_sound() || list.is_none() || tag.location != place.block;
-            self.partitions.was_used(
-                place,
-                0..LIST_AT.saturating_add(list.map_or(0, <[u8]>::len)),
-                self.volume,
-                self.of.used,
-                self.object,
-            )?;
-            next = match self.add_a_list(list.unwrap_or_default())? {
+            let list = list.unwrap_or_default();
+            let end = LIST_AT.saturating_add(list.len());
+            let mut structure =
+                StructureRead::of(block.get(..end).unwrap_or_default()).using(0..LIST_AT);
+            let after = self.add_a_list(list, LIST_AT, &mut structure)?;
+            self.partitions
+                .read(structure, place, self.volume, self.of.used, self.object)?;
+            next = match after {
                 AfterAList::Ended => return Ok(()),
                 AfterAList::GoesOnAt(next) => next,
             };
@@ -204,7 +209,12 @@ impl Gathered<'_, '_> {
         Ok(())
     }
 
-    fn add_a_list(&mut self, descriptors: &[u8]) -> Result<AfterAList, InputError> {
+    fn add_a_list(
+        &mut self,
+        descriptors: &[u8],
+        starts_at: usize,
+        structure: &mut StructureRead<'_>,
+    ) -> Result<AfterAList, InputError> {
         let form = self.of.entry.form;
         let Some(bytes) = form.descriptor_bytes() else {
             return Ok(AfterAList::Ended);
@@ -217,7 +227,10 @@ impl Gathered<'_, '_> {
                 .work()
                 .charge_within_the_budget(UNITS_FOR_A_DESCRIPTOR)?;
             let descriptor = form.descriptor_of(stored, self.of.lies_in.partition);
+            let lies_in = starts_at.saturating_add(end.saturating_sub(bytes));
+            let its_bytes = lies_in..lies_in.saturating_add(bytes);
             if descriptor.length == 0 {
+                structure.used(its_bytes);
                 self.name_what_follows_the_last(descriptors.get(end..))?;
                 return Ok(AfterAList::Ended);
             }
@@ -236,10 +249,12 @@ impl Gathered<'_, '_> {
                 && self.contents.length().checked_rem(block_bytes) != Some(0);
             match descriptor.recorded {
                 Recorded::MoreDescriptors => {
+                    structure.used(its_bytes);
                     self.name_what_follows_the_last(descriptors.get(end..))?;
                     return Ok(AfterAList::GoesOnAt(descriptor));
                 }
                 Recorded::AsStored if wanted > 0 => {
+                    structure.used(its_bytes);
                     let another_follows = descriptors.get(end..).is_some_and(|rest| {
                         form.descriptor_of(rest, self.of.lies_in.partition).length > 0
                     });
