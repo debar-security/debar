@@ -52,18 +52,11 @@ pub(crate) struct KindLeftUnopened {
     what: &'static str,
     only_when_it_starts_with: &'static [&'static [u8]],
     shown_by: Option<Structure>,
-    found_inside: FoundInside,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FoundInside {
-    LeftForItsOwnType,
-    Recorded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Structure {
-    ArjMainHeader,
+    StandsUnopened(ObjectKind),
     MbrPartitionTable,
     UuencodedLines,
 }
@@ -100,7 +93,6 @@ const fn content(what: &'static str) -> KindLeftUnopened {
         what,
         only_when_it_starts_with: ANY_START,
         shown_by: None,
-        found_inside: FoundInside::LeftForItsOwnType,
     }
 }
 
@@ -113,13 +105,6 @@ const fn content_shown_by(what: &'static str, structure: Structure) -> KindLeftU
     KindLeftUnopened {
         shown_by: Some(structure),
         ..content(what)
-    }
-}
-
-const fn recorded_inside(kind: KindLeftUnopened) -> KindLeftUnopened {
-    KindLeftUnopened {
-        found_inside: FoundInside::Recorded,
-        ..kind
     }
 }
 
@@ -179,10 +164,10 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
         ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
-        ObjectKind::ArjSelfExtracting => Some(recorded_inside(content_shown_by(
+        ObjectKind::ArjSelfExtracting => Some(content_shown_by(
             "arj-archive",
-            Structure::ArjMainHeader,
-        ))),
+            Structure::StandsUnopened(kind),
+        )),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -383,19 +368,15 @@ pub(crate) const fn xml_document_left_unopened(document: XmlDocument) -> LeftUns
 }
 
 impl KindLeftUnopened {
-    pub(crate) const fn found_inside(&self) -> FoundInside {
-        self.found_inside
-    }
-
-    pub(crate) const fn shown_by(&self) -> Option<Structure> {
-        self.shown_by
-    }
-
     pub(crate) const fn left_unscanned(&self, cause: NotScannedCause) -> LeftUnscanned {
         LeftUnscanned {
             what: self.what,
             cause,
         }
+    }
+
+    pub(crate) const fn shown_by(&self) -> Option<Structure> {
+        self.shown_by
     }
 
     pub(crate) const fn depends_on_its_start(&self) -> bool {
@@ -437,7 +418,6 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
-        Fact::Unsupported(Unsupported::HangulDocument) => Some(not_built("hwp-ole2-document")),
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
         }
@@ -475,6 +455,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::Expansion { .. }
         | Fact::OverlappingParts
         | Fact::ObfuscatedNames
-        | Fact::BrokenStructure { .. } => None,
+        | Fact::BrokenStructure { .. }
+        | Fact::BrokenUnlessOpenedAs { .. } => None,
     }
 }

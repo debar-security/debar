@@ -674,8 +674,19 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         segments: 3,
         ..whole.clone()
     };
+    let segment_without_a_list = DiskImage {
+        without_a_property_list: true,
+        ..segment.clone()
+    };
     let unlisted = DiskImage {
         before_the_first_run: text_of("in no block", 1),
+        ..whole.clone()
+    };
+    let mut xz_then_what_no_block_names =
+        compressed_xz_file(&text_of("nothing", 3), Check::Crc32).unwrap();
+    xz_then_what_no_block_names.extend_from_slice(&text_of("in no block", 1));
+    let xz_first_and_unlisted = DiskImage {
+        before_the_first_run: xz_then_what_no_block_names,
         ..whole.clone()
     };
     for (image, named) in [
@@ -687,7 +698,9 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         (DiskImage::of(vec![longer]), "damaged-structure"),
         (DiskImage::of(vec![volume]), "apfs-volume"),
         (segment, "missing-volume"),
+        (segment_without_a_list, "missing-volume"),
         (unlisted, "bytes-in-use"),
+        (xz_first_and_unlisted, "bytes-in-use"),
     ] {
         let seen = scanned(&directory, &compiled.image, &apple_disk_image(&image).bytes);
         assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}");
@@ -697,4 +710,50 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
             seen.named
         );
     }
+
+    let mark_and_no_trailer = [&[b'.'; SECTOR][..], b"koly", &[b'.'; SECTOR - 4]].concat();
+    let seen = scanned(&directory, &compiled.image, &mark_and_no_trailer);
+    assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}");
+    let names = |named: &str| seen.named.contains(&named.to_owned());
+    assert!(
+        names("damaged-structure") && !names("missing-volume"),
+        "{REQUIREMENT}: {:?}",
+        seen.named
+    );
+}
+
+#[test]
+fn a_dmg_whose_first_bytes_are_an_xz_stream_is_damaged_unless_the_databases_know_a_dmg() {
+    const REQUIREMENT: &str = "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It";
+    let first = one_run("first", Holding::Lzma, &text_of("nothing", 3));
+    let image = apple_disk_image(&DiskImage::of(vec![first])).bytes;
+    let directory = scratch_directory("dmg-behind-xz").unwrap();
+    let verdict_with = |types: &str, name: &str| {
+        let databases = directory.join(name);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("types.ftm"), types.as_bytes()).unwrap();
+        write_file(&databases.join("local.ndb"), BODIES.as_bytes()).unwrap();
+        let compiled = compile(&databases, &directory, name).unwrap();
+        let seen = scanned(&directory, &compiled.image, &image);
+        (seen.verdict, seen.named)
+    };
+    let without_the_mark: String = FILE_TYPES
+        .lines()
+        .filter(|line| !line.contains("CL_TYPE_DMG"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+
+    assert_eq!(
+        verdict_with(FILE_TYPES, "known"),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        verdict_with(&without_the_mark, "unknown"),
+        (
+            "incomplete".to_owned(),
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}"
+    );
 }

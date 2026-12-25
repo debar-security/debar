@@ -84,6 +84,10 @@ impl Accounts {
         self.0.all_its_bytes_are_in_use.get()
     }
 
+    pub fn content_was_left_out(&self) {
+        self.0.content_left_unsaid.set(true);
+    }
+
     fn one_more_is_open(&self) {
         let open = &self.0.debts_and_runs_open;
         open.set(open.get().saturating_add(1));
@@ -477,6 +481,13 @@ impl WhereItLies {
 
     pub const fn now_holds(&mut self, holds: Holds) {
         self.holds = holds;
+    }
+
+    #[must_use]
+    pub fn in_the_order_read(&self) -> &[ObjectWindow] {
+        self.in_the_order_read
+            .as_ref()
+            .map_or(&[], ChargedList::as_slice)
     }
 
     #[must_use]

@@ -14,7 +14,7 @@ pub trait OutputSoFar {
 
     fn kept_whole(&self) -> bool;
 
-    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError>;
+    fn read_back(&self, offset: u64, into: &mut [u8], work: &WorkMeter) -> Result<(), InputError>;
 }
 
 impl<P: Production + ?Sized> OutputSoFar for P {
@@ -26,7 +26,7 @@ impl<P: Production + ?Sized> OutputSoFar for P {
         Production::kept_whole(self).is_ok()
     }
 
-    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+    fn read_back(&self, offset: u64, into: &mut [u8], _work: &WorkMeter) -> Result<(), InputError> {
         Production::read_back(self, offset, into)
     }
 }
@@ -51,7 +51,7 @@ impl<K: OutputSoFar + ?Sized> EarlierOutput for OutputKept<'_, K> {
         }
         self.work
             .charge_bytes_within_the_budget(ByteWork::Read, wanted)?;
-        self.kept_so_far.read_back(from, into)?;
+        self.kept_so_far.read_back(from, into, self.work)?;
         Ok(EarlierRead::Read)
     }
 }
