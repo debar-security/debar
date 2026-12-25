@@ -39,6 +39,7 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
     ("rar/entries.rs", "a directory or a link"),
     ("rar/entries.rs", "a file of no bytes"),
     ("zip/members.rs", "a ZIP entry said to hold no data"),
+    ("zip/members.rs", "data read as another listing tells of it"),
 ];
 const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     (

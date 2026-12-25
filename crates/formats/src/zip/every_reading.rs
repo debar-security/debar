@@ -14,7 +14,7 @@ use crate::zip::directories::{
     charge_searched, last_end_record,
 };
 use crate::zip::listed_sizes::{each_way_a_zip64_field_tells, sizes_told_by_a_local_header};
-use crate::zip::marks::{MarksOf, SearchedForAMark};
+use crate::zip::marks::{RecordsMarked, SearchedForAMark};
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::settlement::{HowRead, MembersRead};
 
@@ -206,7 +206,7 @@ impl WaysTo {
     }
 }
 
-pub struct EveryReading<'a, 'o> {
+pub struct EveryReading<'a, 'b, 'o> {
     archive: &'a Object<'o>,
     read: &'a dyn MembersRead,
     carried: CarriedData<'a, 'o>,
@@ -214,7 +214,7 @@ pub struct EveryReading<'a, 'o> {
     not_made: &'a mut dyn FnMut(ListedMember),
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
-    first_header_at: Option<u64>,
+    marked: &'a mut RecordsMarked<'b, 'o>,
     the_last_misleads: bool,
     followed: BTreeSet<Followed>,
     next_marks: NextMarks,
@@ -223,10 +223,11 @@ pub struct EveryReading<'a, 'o> {
     first_left_out_at: Option<u64>,
 }
 
-impl<'a, 'o> EveryReading<'a, 'o> {
+impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     pub fn not_made_yet(
         archive: &'a Object<'o>,
         read: &'a dyn MembersRead,
+        marked: &'a mut RecordsMarked<'b, 'o>,
         made: &'a mut ReadingsMade,
         not_made: &'a mut dyn FnMut(ListedMember),
     ) -> Result<Option<u64>, InputError> {
@@ -244,7 +245,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
             not_made,
             records: ReadInPieces::of(archive),
             headers: ReadInPieces::of(archive),
-            first_header_at: MarksOf::of(archive, LOCAL_HEADER_MAGIC).next_from(0)?,
+            marked,
             the_last_misleads: false,
             followed: BTreeSet::new(),
             next_marks: NextMarks::none_sought(),
@@ -264,10 +265,8 @@ impl<'a, 'o> EveryReading<'a, 'o> {
         if let Some(unmarked) = &last.zip64_record_without_its_mark {
             self.each_way_followed(unmarked, None)?;
         }
-        let mut end_records = MarksOf::of(self.archive, END_RECORD_MAGIC);
-        let mut wide_records = MarksOf::of(self.archive, ZIP64_END_RECORD_MAGIC);
-        let mut next = end_records.next_from(0)?;
-        let mut next_wide = wide_records.next_from(0)?;
+        let mut next = self.marked.end_records.next_from(0)?;
+        let mut next_wide = self.marked.zip64_records.next_from(0)?;
         let mut wide_before: Option<EndOfADirectory> = None;
         loop {
             match (next, next_wide) {
@@ -276,7 +275,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
                         self.followed_where_it_stands(&before)?;
                     }
                     wide_before = EndOfADirectory::told_by_a_zip64_record(self.archive, at, &last)?;
-                    next_wide = wide_records.next_from(at.saturating_add(1))?;
+                    next_wide = self.marked.zip64_records.next_from(at.saturating_add(1))?;
                 }
                 (Some(at), _) => {
                     let wide = wide_before.take();
@@ -290,7 +289,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
                         }
                         self.followed_with_the_zip64_record_before(&end, wide)?;
                     }
-                    next = end_records.next_from(at.saturating_add(1))?;
+                    next = self.marked.end_records.next_from(at.saturating_add(1))?;
                 }
                 (None, _) => break,
             }
@@ -416,7 +415,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
                 ways.note(way, starts_at, base);
             }
         }
-        if let Some(first) = self.first_header_at {
+        if let Some(first) = self.marked.first_header_at {
             let way = if self.the_last_misleads {
                 Way::FromTheFirstHeaderWhereTheLastMisleads
             } else {

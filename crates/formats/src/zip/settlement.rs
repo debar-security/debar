@@ -7,16 +7,16 @@ use crate::module::{ListedMember, MembersReadInside, ReadAs, Settled, ToldByItsL
 use crate::object::Object;
 use crate::zip::carried_data::{CarriedData, data_of_a_header_at};
 use crate::zip::directories::{
-    CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
-    LOCAL_HEADER_LENGTH, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR, central_record_length,
-    charge_a_structure, holds_the_magic, last_end_record,
+    CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, EndRecord, LOCAL_HEADER_LENGTH,
+    SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR, central_record_length, charge_a_structure,
+    holds_the_magic, last_end_record,
 };
 use crate::zip::every_reading::{EveryReading, ReadingsMade};
 use crate::zip::headers::{
     DeclaredSizes, LOCAL_HEADER_MAGIC, alike_but_for_separators, holds_nothing_as_told,
 };
 use crate::zip::listed_sizes::told_by_a_central_record;
-use crate::zip::marks::MarksOf;
+use crate::zip::marks::{MarksOf, RecordsMarked};
 use crate::zip::passed_over::may_be_passed_over;
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
@@ -242,7 +242,7 @@ pub fn settled(
         archive,
         read,
         not_read,
-        end_records: MarksOf::of(archive, END_RECORD_MAGIC),
+        marked: RecordsMarked::in_one_search_of(archive)?,
         carried: CarriedData::of(archive, read),
         records: ReadInPieces::of(archive),
         headers: ReadInPieces::of(archive),
@@ -257,7 +257,7 @@ struct Settling<'a, 'o> {
     archive: &'a Object<'o>,
     read: &'a dyn MembersRead,
     not_read: &'a mut dyn FnMut(ListedMember),
-    end_records: MarksOf<'a, 'o>,
+    marked: RecordsMarked<'a, 'o>,
     carried: CarriedData<'a, 'o>,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
@@ -288,9 +288,17 @@ enum Standing {
 
 impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
+        if self.marked.end_records.next_from(0)?.is_none() {
+            return self.settled_by_its_first_header();
+        }
         let by_its_own_statements = self.settled_by_its_own_statements()?;
-        let left_out_at =
-            EveryReading::not_made_yet(self.archive, self.read, &mut self.made, self.not_read)?;
+        let left_out_at = EveryReading::not_made_yet(
+            self.archive,
+            self.read,
+            &mut self.marked,
+            &mut self.made,
+            self.not_read,
+        )?;
         Ok(match (by_its_own_statements, left_out_at) {
             (Settled::Contradicted { at }, _) => Settled::Contradicted { at },
             (_, Some(at)) => Settled::SomeReadingIsLeftOut { at },
@@ -337,6 +345,10 @@ impl Settling<'_, '_> {
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
         }
+        self.settled_by_its_first_header()
+    }
+
+    fn settled_by_its_first_header(&self) -> Result<Settled, InputError> {
         if let Some((at, _)) = self.read.first_from(0)
             && may_be_passed_over(self.archive, at)?
         {
@@ -346,7 +358,11 @@ impl Settling<'_, '_> {
     }
 
     fn next_end_record(&mut self) -> Result<Option<EndRecord>, InputError> {
-        let Some(at) = self.end_records.next_from(self.end_records_followed_to)? else {
+        let Some(at) = self
+            .marked
+            .end_records
+            .next_from(self.end_records_followed_to)?
+        else {
             return Ok(None);
         };
         self.end_records_followed_to = at.saturating_add(1);
