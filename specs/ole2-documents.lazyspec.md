@@ -151,7 +151,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted
 
-- In a document the default password opens, native mode scans every stream but the encrypted package as it is stored as well, as extra content (`extra-content`), and what a compressed one inflates to.
+- In a document the default password opens, native mode scans every stream it decrypts, the encrypted package among them, as it is stored as well, as extra content (`extra-content`), and what a compressed one inflates to. A detection in either reading counts, and the work of both is charged.
 - Where the encrypted package holds more than the length it states, native mode also scans all it decrypts to, as extra content.
 - Where the last bytes of a stream end the reference scanner's walk, native mode scans that stream and those behind it as extra content.
 

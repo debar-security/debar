@@ -618,7 +618,7 @@ impl<'o> StreamsLeftOut<'o> {
         let left = self.still_left(entry, name, handed_over, read_alike, named_alike);
         self.note_what_is_handed_over(entry.chain, name, handed_over, left);
         if left.deciphered {
-            return self.package_handed_over(stream, read.is_read_whole, context, pending);
+            self.package_handed_over(&stream, read.is_read_whole, context, pending)?;
         }
         self.handed_over(entry.chain, stream, name, left, context, pending)
     }
@@ -634,14 +634,21 @@ impl<'o> StreamsLeftOut<'o> {
 
     fn package_handed_over(
         &mut self,
-        stream: ChainedStream<'o>,
+        stream: &ChainedStream<'o>,
         is_read_whole: bool,
         context: &ModuleContext,
         pending: &mut VecDeque<ModuleOutput<'o>>,
     ) -> Result<(), ModuleError> {
-        if let Some(deciphered) = &self.by_the_reference.deciphered {
-            let cipher = deciphered.cipher();
-            let package = DecipheredStream::whole_package(stream, cipher, context.work())?;
+        if let Some(deciphered) = &self.by_the_reference.deciphered
+            && let Some(stream) = stream.read_apart()
+        {
+            let package = DecipheredStream::of(
+                stream,
+                deciphered.cipher(),
+                context.accounts(),
+                context.work(),
+            )?
+            .with_what_its_length_leaves_out();
             let fits = package.stated_length() != StatedLength::PastTheEnd;
             self.findings.package.note(is_read_whole && fits);
             let package = PartBytes::Regenerable(Box::new(package));
@@ -780,12 +787,11 @@ impl<'o> StreamsLeftOut<'o> {
         if self.the_reference_deciphers(entry.chain)
             && let Some(deciphered) = &self.by_the_reference.deciphered
         {
-            let is_the_package = is_the_encrypted_package(name);
             return LeftToHandOver {
-                as_stored: !is_the_package,
-                inflated: (is_compressed && !is_the_package).then_some(NotWhole::Damaged),
+                as_stored: true,
+                inflated: is_compressed.then_some(NotWhole::Damaged),
                 decoded,
-                deciphered: is_the_package
+                deciphered: is_the_encrypted_package(name)
                     && !(read_alike && named_alike && deciphered.gave_the_whole_of(entry.chain)),
             };
         }

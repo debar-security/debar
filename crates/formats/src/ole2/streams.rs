@@ -564,17 +564,7 @@ impl<'o> Pass<'o> {
         let cipher = deciphered.cipher();
         let name = entry.name.as_deref();
         let is_the_package = is_the_encrypted_package(name);
-        let stream = if is_the_package {
-            DecipheredStream::of_the_package(stream, cipher, context.work())?
-        } else {
-            let accounts = context.accounts();
-            DecipheredStream::of_a_stream_beside_the_package(
-                stream,
-                cipher,
-                accounts,
-                context.work(),
-            )?
-        };
+        let stream = DecipheredStream::of(stream, cipher, context.accounts(), context.work())?;
         let method = self.findings.compressed_to_the_reference(name, &stream)?;
         if is_the_package {
             let leaves_bytes_out = stream.stated_length() == StatedLength::LeavesBytesOut;

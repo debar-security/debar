@@ -43,7 +43,7 @@ fn a_unit_costs_what_it_stands_for_on_a_document_the_default_password_opens() {
     };
     let information = not_tried.bytes();
     let small = text(5000);
-    let large = text(4_000_000);
+    let large = text(3_000_000);
     let stored = |contents: &[u8]| document(&[("Information", &information), ("Text", contents)]);
     let another = Information {
         key: KEY_OF_ANOTHER_PASSWORD,
@@ -66,9 +66,13 @@ fn a_unit_costs_what_it_stands_for_on_a_document_the_default_password_opens() {
                 least_share_of_what_a_unit_stands_for: LEAST_SHARE,
             },
             Shape {
-                named: "a large package",
+                named: "a large package read both ways",
                 document: default_password_document(&package(&large), &[]),
-                the_same_objects_stored: stored(&large),
+                the_same_objects_stored: document(&[
+                    ("Information", &information),
+                    ("Text", &large),
+                    ("Ciphered", &package(&large)),
+                ]),
                 least_share_of_what_a_unit_stands_for: LEAST_SHARE_OF_BYTES_READ_OFTEN,
             },
         ],

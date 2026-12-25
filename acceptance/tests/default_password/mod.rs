@@ -142,8 +142,13 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
     );
     assert_eq!(
         hashes_reported(&directory, &compiled.image, &protected, true),
-        sorted_hashes(&[&Information::default().bytes(), &plain, &small]),
-        "{requirement}: nothing is scanned twice"
+        sorted_hashes(&[
+            &Information::default().bytes(),
+            &plain,
+            &small,
+            &package(&plain),
+        ]),
+        "{requirement}: each reading once"
     );
 
     let harmless = default_password_document(&package(&text("harmless", 6000)), &[]);
@@ -209,7 +214,7 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
     );
     assert_eq!(
         hashes_reported(&directory, &compiled.image, &protected, true),
-        sorted_hashes(&[&information, &plain, &noise, &beside]),
+        sorted_hashes(&[&information, &plain, &noise, &beside, &package(&plain)]),
         "{requirement}"
     );
 
@@ -238,6 +243,21 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
             "{requirement}: {ending_the_walk}"
         );
     }
+
+    let mut never_encrypted = 5000u64.to_le_bytes().to_vec();
+    never_encrypted.extend(marked("a package never encrypted", 5000));
+    never_encrypted.resize(5016, 0);
+    let hash = hash_line(&never_encrypted, "Test.StoredPackage");
+    let (stored_package, with_its_hash) =
+        databases("default-password-stored-package", &[("stored.hsb", &hash)]);
+    let protected = default_password_document(&never_encrypted, &[]);
+    let result = scanned(&stored_package, &with_its_hash.image, &protected);
+    assert_eq!(
+        result.found,
+        ["Test.Mark.UNOFFICIAL", "Test.StoredPackage.UNOFFICIAL"],
+        "{requirement}: a package never encrypted"
+    );
+    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
 
     let hidden_behind = package_stating(4500, &marked("behind the length", 12_000));
     let protected = default_password_document(&hidden_behind, &[]);

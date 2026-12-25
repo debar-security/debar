@@ -1,4 +1,3 @@
-use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
@@ -91,85 +90,46 @@ pub struct DecipheredStream<'o> {
     work: WorkMeter,
     length: u64,
     stated_length: StatedLength,
-    lies: RefCell<Option<Box<WhereItLies>>>,
+    accounts: Option<Accounts>,
 }
 
 impl<'o> DecipheredStream<'o> {
-    pub fn of_the_package(
-        stream: ChainedStream<'o>,
-        cipher: &Rc<BlockCipher>,
-        work: WorkMeter,
-    ) -> Result<Self, InputError> {
-        let lies = stream.where_it_lies();
-        let deciphered = Self::lying(read_from_anywhere(stream)?, cipher, work, None)?;
-        let read = STATED_LENGTH_BYTES
-            .saturating_add(deciphered.length)
-            .saturating_add(LONGEST_PADDING);
-        let lies = match deciphered.stated_length {
-            StatedLength::Fits | StatedLength::PastTheEnd => lies,
-            StatedLength::LeavesBytesOut => lies.map(|lies| Box::new(lies.up_to(read))),
-        };
-        Ok(Self {
-            lies: RefCell::new(lies),
-            ..deciphered
-        })
-    }
-
-    pub fn whole_package(
-        stream: ChainedStream<'o>,
-        cipher: &Rc<BlockCipher>,
-        work: WorkMeter,
-    ) -> Result<Self, InputError> {
-        let lies = stream.where_it_lies();
-        let deciphered = Self::lying(read_from_anywhere(stream)?, cipher, work, lies)?;
-        let length = match deciphered.stated_length {
-            StatedLength::Fits | StatedLength::PastTheEnd => deciphered.length,
-            StatedLength::LeavesBytesOut => deciphered.deciphered_bytes(),
-        };
-        Ok(Self {
-            length,
-            ..deciphered
-        })
-    }
-
-    pub fn of_a_stream_beside_the_package(
+    pub fn of(
         stream: ChainedStream<'o>,
         cipher: &Rc<BlockCipher>,
         accounts: Option<&Accounts>,
         work: WorkMeter,
     ) -> Result<Self, InputError> {
-        let held_by_the_stream_as_stored =
-            accounts.map(|accounts| Box::new(WhereItLies::noted_in(Some(accounts))));
-        Self::lying(stream, cipher, work, held_by_the_stream_as_stored)
-    }
-
-    fn lying(
-        stream: ChainedStream<'o>,
-        cipher: &Rc<BlockCipher>,
-        work: WorkMeter,
-        lies: Option<Box<WhereItLies>>,
-    ) -> Result<Self, InputError> {
+        let stream = stream.knowing_where_its_units_lie()?.unwrap_or(stream);
         let stated = read_within(&stream, 0, STATED_LENGTH_BYTES)?
             .map_or(0, |beginning| Fields::of(&beginning).u64_at(0));
-        let ciphered = stream.length().saturating_sub(STATED_LENGTH_BYTES);
         let mut deciphered = Self {
             stream,
             cipher: Rc::clone(cipher),
             work,
+            accounts: accounts.cloned(),
             length: 0,
             stated_length: StatedLength::Fits,
-            lies: RefCell::new(lies),
         };
         let whole_blocks = deciphered.deciphered_bytes();
         deciphered.length = stated.min(whole_blocks);
         deciphered.stated_length = if stated > whole_blocks {
             StatedLength::PastTheEnd
-        } else if ciphered.saturating_sub(stated) > LONGEST_PADDING {
+        } else if whole_blocks.saturating_sub(stated) > LONGEST_PADDING {
             StatedLength::LeavesBytesOut
         } else {
             StatedLength::Fits
         };
         Ok(deciphered)
+    }
+
+    #[must_use]
+    pub fn with_what_its_length_leaves_out(self) -> Self {
+        let length = match self.stated_length {
+            StatedLength::Fits | StatedLength::PastTheEnd => self.length,
+            StatedLength::LeavesBytesOut => self.deciphered_bytes(),
+        };
+        Self { length, ..self }
     }
 
     fn deciphered_bytes(&self) -> u64 {
@@ -231,14 +191,11 @@ impl Regenerable for DecipheredStream<'_> {
     }
 
     fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
-        self.lies.borrow_mut().take()
+        let held_by_the_stream_as_stored = WhereItLies::noted_in(Some(self.accounts.as_ref()?));
+        Some(Box::new(held_by_the_stream_as_stored))
     }
 
     fn waits_holding_only_its_place(&self) -> bool {
         self.stream.waits_holding_only_its_place()
     }
-}
-
-fn read_from_anywhere(stream: ChainedStream<'_>) -> Result<ChainedStream<'_>, InputError> {
-    Ok(stream.knowing_where_its_units_lie()?.unwrap_or(stream))
 }
