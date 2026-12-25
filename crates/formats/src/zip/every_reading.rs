@@ -13,10 +13,11 @@ use crate::zip::directories::{
     ZIP64_END_RECORD_LENGTH, ZIP64_END_RECORD_MAGIC, central_record_length, charge_a_structure,
     charge_searched, last_end_record,
 };
-use crate::zip::headers::ENCRYPTED;
+use crate::zip::headers::{CENTRAL_HEADER_LENGTH, ENCRYPTED};
 use crate::zip::listed_sizes::{
-    ReadByOneWay, each_way_a_central_record_tells, each_way_a_local_header_tells,
-    tells_in_a_zip64_field,
+    EachWayTold, HowFieldsAreRead, ReadByOneWay, SizesLeftUntold, a_local_header_asks,
+    each_way_a_central_record_tells, each_way_a_local_header_tells,
+    place_after_a_field_taken_for_a_full_one,
 };
 use crate::zip::marks::{RecordsMarked, SearchedForAMark};
 use crate::zip::read_in_pieces::ReadInPieces;
@@ -25,6 +26,7 @@ use crate::zip::settlement::{HowRead, MembersRead};
 const STORED: u16 = 0;
 const IMPLODED: u16 = 6;
 const SHAPE_OF_IMPLODED_DATA: u16 = 0x0006;
+const UNITS_FOR_A_ZIP64_FIELD: u64 = 12;
 const PLACES_COUNT_MODULO: u64 = 0xffff_ffff;
 const RECORDS_WALKED_FOR_EACH_BYTE: u64 = 1;
 const RECORDS_READ_FOR_EACH_BYTE: u64 = 4;
@@ -237,6 +239,10 @@ pub struct EveryReading<'a, 'b, 'o> {
     the_last_misleads: bool,
     followed: BTreeSet<Followed>,
     next_marks: NextMarks,
+    also_from: Vec<Followed>,
+    left_untold: SizesLeftUntold,
+    left_untold_now: SizesLeftUntold,
+    has_a_zip64_record: bool,
     walked: Option<(u64, u64)>,
     left_for_walks: u64,
     left_for_records: u64,
@@ -270,13 +276,25 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             the_last_misleads: false,
             followed: BTreeSet::new(),
             next_marks: NextMarks::none_sought(),
+            also_from: Vec::new(),
+            left_untold: SizesLeftUntold::default(),
+            left_untold_now: SizesLeftUntold::default(),
+            has_a_zip64_record: false,
             walked: None,
             left_for_walks: for_each_byte(RECORDS_WALKED_FOR_EACH_BYTE),
             left_for_records: for_each_byte(RECORDS_READ_FOR_EACH_BYTE),
             left_for_packed_bytes: for_each_byte(PACKED_BYTES_READ_FOR_EACH_BYTE),
             first_left_out_at: None,
         };
-        every.each_end_record_followed()?;
+        every.has_a_zip64_record = every.marked.zip64_records.next_from(0)?.is_some();
+        loop {
+            every.each_end_record_followed()?;
+            if every.left_untold_now == every.left_untold {
+                break;
+            }
+            every.left_untold = every.left_untold_now;
+            every.followed.clear();
+        }
         Ok(every.first_left_out_at)
     }
 
@@ -425,8 +443,11 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             if self.followed.len() >= MOST_HELD_TO_TELL_REPEATS {
                 self.followed.clear();
             }
-            if self.followed.insert(way) {
-                self.records_from(&way, copy)?;
+            self.also_from.push(way);
+            while let Some(way) = self.also_from.pop() {
+                if self.followed.insert(way) {
+                    self.records_from(&way, copy)?;
+                }
             }
         }
         Ok(())
@@ -468,9 +489,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             LookedForFrom::WhereItsLengthLeads => by_its_length.unwrap_or(0),
             LookedForFrom::WhereItIsSaidToBe => said,
         };
-        if let Some(found) = self.next_marks.next_from(self.archive, looked_for_from)?
-            && by_its_length != Some(found)
-        {
+        if let Some(found) = self.next_marks.next_from(self.archive, looked_for_from)? {
             ways.note(Way::FromTheNextMark, found, found.wrapping_sub(said));
         }
         Ok(ways)
@@ -506,10 +525,9 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         {
             charge_a_structure(self.archive)?;
             let central = Fields::of(&fixed);
-            let told = each_way_a_central_record_tells(self.archive, at, &central)?;
-            for told in told {
-                let place = told.local_header_at.wrapping_add(base);
-                let header = match self.place_in_the_file(place) {
+            for told in self.each_way_told_at(at, &central, base)? {
+                charge_a_structure(self.archive)?;
+                let header = match self.place_in_the_file(told.local_header_at) {
                     Some(place) => self.headers.read::<30>(place)?,
                     None => None,
                 };
@@ -552,9 +570,36 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             let record = RecordRead { at, fixed };
             let around = copy.filter(|copy| copy.start <= at && ends_at <= copy.end);
             self.each_reading_of(&record, way, around)?;
+            if let Some(also_at) = self.where_a_full_zip64_field_leads(&record, ends_at)? {
+                self.also_from.push(Followed {
+                    starts_at: also_at,
+                    ..*way
+                });
+            }
             at = ends_at;
         }
         Ok(())
+    }
+
+    fn where_a_full_zip64_field_leads(
+        &mut self,
+        record: &RecordRead,
+        next_at: u64,
+    ) -> Result<Option<u64>, InputError> {
+        let central = Fields::of(&record.fixed);
+        let extra_at = record
+            .at
+            .saturating_add(CENTRAL_HEADER_LENGTH)
+            .saturating_add(u64::from(central.u16_at(28)));
+        let Some(extra) = self.records.held(extra_at, u64::from(central.u16_at(30)))? else {
+            return Ok(None);
+        };
+        let Some(also_at) = place_after_a_field_taken_for_a_full_one(extra, next_at) else {
+            return Ok(None);
+        };
+        charge_a_structure(self.archive)?;
+        let mark = read_within(self.archive, also_at, CENTRAL_RECORD_MAGIC.length())?;
+        Ok((mark.as_deref() == Some(CENTRAL_RECORD_MAGIC)).then_some(also_at))
     }
 
     fn each_reading_of(
@@ -564,15 +609,37 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         copy: Option<&Range<u64>>,
     ) -> Result<(), InputError> {
         let central = Fields::of(&record.fixed);
-        let told = each_way_a_central_record_tells(self.archive, record.at, &central)?;
-        for told in told {
-            let place = told.local_header_at.wrapping_add(way.base);
-            let Some(place) = self.place_in_the_file(place) else {
+        for told in self.each_way_told_at(record.at, &central, way.base)? {
+            let Some(place) = self.place_in_the_file(told.local_header_at) else {
                 continue;
             };
             self.member_read_at(place, &central, told, way, copy)?;
         }
         Ok(())
+    }
+
+    fn charge_for_the_fields_of(&self, told: &EachWayTold) -> Result<(), InputError> {
+        self.archive.work().charge_within_the_budget(
+            told.fields_looked_at
+                .saturating_mul(UNITS_FOR_A_ZIP64_FIELD),
+        )
+    }
+
+    fn each_way_told_at(
+        &mut self,
+        record_at: u64,
+        central: &Fields<'_>,
+        base: u64,
+    ) -> Result<Vec<ReadByOneWay>, InputError> {
+        let how = HowFieldsAreRead {
+            places_count_from: base,
+            left_untold_before: self.left_untold,
+            archive_has_a_zip64_record: self.has_a_zip64_record,
+        };
+        let told = each_way_a_central_record_tells(self.archive, record_at, central, how)?;
+        self.charge_for_the_fields_of(&told)?;
+        self.left_untold_now = self.left_untold_now.and(told.left_untold);
+        Ok(told.ways)
     }
 
     fn place_in_the_file(&self, place: u64) -> Option<u64> {
@@ -702,7 +769,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         place: u64,
         local: &Fields<'_>,
     ) -> Result<Vec<ReadByOneWay>, InputError> {
-        if tells_in_a_zip64_field(&[local.u32_at(18), local.u32_at(22)]) {
+        if a_local_header_asks(local, self.left_untold) {
             let extra_length = u64::from(local.u16_at(28));
             let Some(left) = self.left_for_records.checked_sub(extra_length) else {
                 self.left_out(place);
@@ -711,7 +778,10 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
             self.left_for_records = left;
             charge_searched(self.archive, extra_length)?;
         }
-        let told = each_way_a_local_header_tells(self.archive, place, local)?;
+        let told = each_way_a_local_header_tells(self.archive, place, local, self.left_untold)?;
+        self.charge_for_the_fields_of(&told)?;
+        self.left_untold_now = self.left_untold_now.and(told.left_untold);
+        let told = told.ways;
         for _ in 1..told.len() {
             charge_a_structure(self.archive)?;
         }

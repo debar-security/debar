@@ -12,7 +12,7 @@ use crate::module::{ContainerEntry, ListedMember, Settled};
 use crate::object::Object;
 use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
 use crate::zip::headers::{
-    CentralParse, DeclaredSizes, ENCRYPTED, LOCAL_HEADER_MAGIC, LocalParse, Record, SizesTold,
+    CentralParse, DeclaredSizes, LOCAL_HEADER_MAGIC, LocalParse, Record, SizesTold,
     central_record_at, local_record_at,
 };
 use crate::zip::marks::SearchedForAMark;
@@ -532,11 +532,7 @@ const fn how_a_record_was_read(record: &Record) -> (u64, HowRead) {
         HowRead::As {
             sizes,
             method: record.method,
-            flags: if record.encrypted {
-                record.flags | ENCRYPTED
-            } else {
-                record.flags
-            },
+            flags: record.flags,
         },
     )
 }

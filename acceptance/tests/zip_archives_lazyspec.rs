@@ -969,6 +969,7 @@ fn where_other_end_records_or_headers_lie(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming_it() {
     const REQUIREMENT: &str =
         "A ZIP Archive Holding Content No Member Was Scanned From Is Incomplete, Naming It";
@@ -1614,6 +1615,26 @@ fn a_member_one_program_alone_extracts_from_a_zip_is_scanned_in_native_mode() {
             with_sizes_only_the_listing_tells,
         ),
         ("in a stored member", in_a_stored_member),
+        (
+            "damaged and listed as plain, its header telling it is encrypted",
+            archive_of(&[member.clone().whose(|member| {
+                member.data[0] &= !1;
+                member.data.extend_from_slice(&[7; 8]);
+                let packed = u32::try_from(member.data.len()).unwrap();
+                for header in [&mut member.local, &mut member.listed] {
+                    header.compressed = packed;
+                }
+                member.local.flags = 1;
+            })]),
+        ),
+        (
+            "by the method of its header and the size of its listing",
+            archive_of(&[member.clone().streamed(b"").whose(|member| {
+                member.listed.flags = 0;
+                member.listed.method = 12;
+                member.then = Vec::new();
+            })]),
+        ),
     ] {
         let input = directory.join("input");
         write_file(&input, &file).unwrap();
