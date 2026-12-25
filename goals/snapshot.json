@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T09:20:55Z",
+ "generatedAt": "2026-12-25T09:27:47Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1528,8 +1528,8 @@
    "counts": {
     "open": 40,
     "closed14d": 27,
-    "active": 10,
-    "waiting": 4
+    "active": 11,
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -1967,16 +1967,16 @@
      "url": "https://github.com/debar-security/debar/issues/1003",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 1004,
       "title": "Every format is tested beside every other",
       "url": "https://github.com/debar-security/debar/pull/1004",
-      "draft": false,
+      "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "none"
       }
@@ -3911,8 +3911,8 @@
    "counts": {
     "open": 18,
     "closed14d": 10,
-    "active": 4,
-    "waiting": 2
+    "active": 5,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -4022,13 +4022,13 @@
      "url": "https://github.com/debar-security/debar/issues/1008",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 1009,
       "title": "Branches that open formats no longer conflict in the release goals",
       "url": "https://github.com/debar-security/debar/pull/1009",
-      "draft": false,
+      "draft": true,
       "conflicts": false,
       "gates": {
        "ci": "pass",
@@ -4066,7 +4066,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "none"
       }
      }
