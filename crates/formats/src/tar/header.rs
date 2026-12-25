@@ -1,3 +1,5 @@
+use std::ops::RangeInclusive;
+
 pub const BLOCK_BYTES: usize = 512;
 pub const BLOCK_LENGTH: u64 = 512;
 const NAME_BYTES: usize = 100;
@@ -22,6 +24,7 @@ const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
 const IN_BASE_256: u8 = 0x80;
+const SEPARATORS: RangeInclusive<u8> = 0x1c..=0x1f;
 const SET_BETWEEN_DIGITS: u8 = b'_';
 const BYTES_OF_A_SUM: usize = 4;
 
@@ -119,7 +122,11 @@ pub fn a_reader_finds_its_checksum(block: &Block) -> bool {
             _ => false,
         }
     });
-    in_octal(b'0') || in_octal(SET_BETWEEN_DIGITS) || in_other_digits
+    let blank = field
+        .iter()
+        .take_while(|byte| **byte != 0)
+        .all(|byte| is_c_space(*byte) || SEPARATORS.contains(byte));
+    (blank && signed_sum == 0) || in_octal(b'0') || in_octal(SET_BETWEEN_DIGITS) || in_other_digits
 }
 
 fn number_of(digits: &[u8], bits: u32, value_of: impl Fn(u8) -> u8) -> u64 {

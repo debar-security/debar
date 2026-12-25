@@ -452,6 +452,40 @@ fn a_header_whose_checksum_only_some_readers_find_is_read() {
 }
 
 #[test]
+fn a_header_with_a_blank_checksum_is_read_where_its_signed_bytes_come_to_nothing() {
+    let signed_sum = |header: &[u8]| -> i32 {
+        header
+            .iter()
+            .map(|byte| i32::from(byte.cast_signed()))
+            .sum()
+    };
+    let contents = text("hidden", 700);
+    let mut header = Entry::file("hidden", &contents).without_magic().record();
+    header[148..156].fill(b' ');
+    for at in 157..257 {
+        let left = signed_sum(&header[..BLOCK]);
+        header[at] = u8::try_from(256 - left.min(128)).unwrap_or(0);
+    }
+    assert_eq!(signed_sum(&header[..BLOCK]), 0);
+    let first = Entry::file("first", &text("first", 90)).record();
+    for blank in [
+        [0; 8],
+        *b"        ",
+        *b"\x1c \0     ",
+        *b"  \0     ",
+        *b"\t\0\0\0\0\0\0 ",
+    ] {
+        let mut header = header.clone();
+        header[148..156].copy_from_slice(&blank);
+        for end in [0, 1, 2] {
+            let zeros = vec![0; end * BLOCK];
+            let archive = [first.as_slice(), &zeros, &header].concat();
+            assert!(scanned(&TAR_ARCHIVES, &archive).is_named, "{blank:?} {end}");
+        }
+    }
+}
+
+#[test]
 fn what_follows_the_end_is_read_past_a_header_it_cannot_be_opened_by_and_named() {
     let first = Entry::file("first", &text("first", 90)).record();
     let contents = text("after", 700);
