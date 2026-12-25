@@ -1,11 +1,9 @@
-use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
-    BehindTheBlanks, BoundedMemory, EndsInARow, Object, ObjectWindow, WhereAVolumeIsSought,
-    behind_the_blanks, disk_layouts_of, ends_in_a_row_told_by_the_format_of,
-    ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
-    starts_a_compiled_autoit_script, what_stands_behind,
+    BehindTheBlanks, BoundedMemory, Object, ObjectWindow, WhereAVolumeIsSought, behind_the_blanks,
+    disk_layouts_of, ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
+    is_followed_behind_another, starts_a_compiled_autoit_script, what_stands_behind,
 };
 use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
@@ -26,53 +24,7 @@ pub(crate) struct Recognised<'a, 'i, 'm, 'r> {
     pub(crate) modules: FormatModules<'r>,
     pub(crate) matching: &'a MatchingBounds,
     pub(crate) memory: &'a BoundedMemory,
-    pub(crate) most_held: u64,
     pub(crate) work: &'a WorkMeter,
-}
-
-struct Row {
-    from: u64,
-    ends: EndsInARow,
-    followed: usize,
-}
-
-impl Row {
-    fn next_followed_up_to(&mut self, most: Option<u64>) -> Option<[u64; 2]> {
-        let places = self
-            .ends
-            .told_at(self.followed)?
-            .places()
-            .map(|place| self.from.saturating_add(place));
-        if most.is_some_and(|most| places.iter().all(|place| *place > most)) {
-            return None;
-        }
-        self.followed = self.followed.saturating_add(1);
-        Some(places)
-    }
-}
-
-pub(crate) struct BehindTheEnds {
-    pub(crate) windows: Vec<ObjectWindow>,
-    pub(crate) each_end_is_proved: bool,
-}
-
-#[derive(Default)]
-struct Asked {
-    kinds: BTreeSet<ObjectKind>,
-    rows: BTreeMap<ObjectKind, Row>,
-    proved_up_to: u64,
-    one_has_no_proved_end: bool,
-}
-
-impl Asked {
-    fn next_end_of(&mut self, ends: &mut BTreeSet<u64>) -> Option<u64> {
-        for row in self.rows.values_mut() {
-            while let Some(places) = row.next_followed_up_to(ends.first().copied()) {
-                ends.extend(places);
-            }
-        }
-        ends.pop_first()
-    }
 }
 
 fn places_behind(
@@ -157,12 +109,12 @@ impl Recognised<'_, '_, '_, '_> {
         kind: ObjectKind,
         object: &Object<'_>,
         opened: &OpenedStretches,
-    ) -> Result<BehindTheEnds, ScanFailure> {
+    ) -> Result<Vec<ObjectWindow>, ScanFailure> {
         let mut ends = self.ends_told(kind, object, 0)?;
-        let mut asked = Asked::default();
+        let mut asked = BTreeSet::new();
         let mut known = BTreeMap::new();
         let mut blanks_passed_up_to = 0;
-        while let Some(end) = asked.next_end_of(&mut ends) {
+        while let Some(end) = ends.pop_first() {
             if end <= blanks_passed_up_to {
                 continue;
             }
@@ -170,7 +122,7 @@ impl Recognised<'_, '_, '_, '_> {
                 break;
             };
             blanks_passed_up_to = blanks.first_other_byte_at;
-            asked.kinds.insert(kind);
+            asked.insert(kind);
             for window in starts_among_the_blanks(object, end, blanks)? {
                 match opened.end_of_the_one_opened_at(window.offset) {
                     Some(opened_until) => {
@@ -201,18 +153,15 @@ impl Recognised<'_, '_, '_, '_> {
                 continue;
             }
             for (window, shown) in self.known_among(object, &places)? {
-                let mut told =
-                    self.ends_of_one_opened_in_parts(shown, object, window, opened, &mut asked)?;
-                if told.is_empty() {
-                    known.insert(window.offset, window);
+                match self.ends_of_one_opened_in_parts(shown, object, window, opened)? {
+                    Some(mut told) => ends.append(&mut told),
+                    None => {
+                        known.insert(window.offset, window);
+                    }
                 }
-                ends.append(&mut told);
             }
         }
-        Ok(BehindTheEnds {
-            windows: known.into_values().collect(),
-            each_end_is_proved: !asked.one_has_no_proved_end,
-        })
+        Ok(known.into_values().collect())
     }
 
     fn ends_of_one_opened(
@@ -220,62 +169,25 @@ impl Recognised<'_, '_, '_, '_> {
         object: &Object<'_>,
         place: ObjectWindow,
         opened_until: u64,
-        asked: &mut Asked,
+        asked: &mut BTreeSet<ObjectKind>,
     ) -> Result<BTreeSet<u64>, ScanFailure> {
         let Some(rest) = object.window(place.offset, place.length) else {
             return Ok(BTreeSet::new());
         };
         let kind = self.kind_of(&rest)?.0;
-        let mut told = match self.ends_told_in_a_row(kind, &rest, place.offset, asked)? {
-            Some(told) => told,
-            None if asked.kinds.insert(kind) => self.ends_told(kind, &rest, place.offset)?,
-            None => BTreeSet::new(),
+        if ends_told_by_the_format_of(kind).is_some() && !is_followed_behind_another(kind) {
+            return Ok(BTreeSet::new());
+        }
+        let mut told = if asked.insert(kind) {
+            self.ends_told(kind, &rest, place.offset)?
+        } else {
+            BTreeSet::new()
         };
         told.retain(|end| *end > place.offset);
         if told.is_empty() && opened_until > place.offset {
             told.insert(opened_until);
         }
         Ok(told)
-    }
-
-    fn ends_told_in_a_row(
-        &self,
-        kind: ObjectKind,
-        rest: &Object<'_>,
-        starts_at: u64,
-        asked: &mut Asked,
-    ) -> Result<Option<BTreeSet<u64>>, ScanFailure> {
-        let Some(ends_of) = ends_in_a_row_told_by_the_format_of(kind) else {
-            return Ok(None);
-        };
-        let row = match asked.rows.entry(kind) {
-            Entry::Occupied(asked_before) => asked_before.into_mut(),
-            Entry::Vacant(not_asked) => {
-                let Some(ends) = ends_of(rest, self.memory)? else {
-                    return Err(ScanFailure::ProducedBeyondRoom {
-                        held: rest.length(),
-                        room: self.most_held,
-                    });
-                };
-                not_asked.insert(Row {
-                    from: starts_at,
-                    ends,
-                    followed: 0,
-                })
-            }
-        };
-        let start = starts_at.saturating_sub(row.from);
-        let told: BTreeSet<u64> = row
-            .ends
-            .of_the_one_starting_at(start)
-            .map(|end| row.from.saturating_add(end))
-            .collect();
-        if row.ends.one_leads_back_to(start) {
-            asked.proved_up_to = asked.proved_up_to.max(told.last().copied().unwrap_or(0));
-        } else if starts_at >= asked.proved_up_to {
-            asked.one_has_no_proved_end = true;
-        }
-        Ok(Some(told))
     }
 
     fn ends_told(
@@ -318,32 +230,32 @@ impl Recognised<'_, '_, '_, '_> {
         object: &Object<'_>,
         at: ObjectWindow,
         opened: &OpenedStretches,
-        asked: &mut Asked,
-    ) -> Result<BTreeSet<u64>, ScanFailure> {
+    ) -> Result<Option<BTreeSet<u64>>, ScanFailure> {
         let Shown::AsAKind(kind) = shown else {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         };
         let Some(first_opened_at) = opened.first_start_from(at.offset) else {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         };
         let Some(rest) = object.window(at.offset, at.length) else {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         };
-        let ends = match self.ends_told_in_a_row(kind, &rest, at.offset, asked)? {
-            Some(told) => told,
-            None => self.ends_told(kind, &rest, at.offset)?,
-        };
+        let ends = self.ends_told(kind, &rest, at.offset)?;
         if ends.first().is_none_or(|end| first_opened_at >= *end) {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         }
         let length = object.length().saturating_sub(first_opened_at);
         let Some(part) = object.window(first_opened_at, length) else {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         };
         if self.kind_of(&part)?.0 != kind {
-            return Ok(BTreeSet::new());
+            return Ok(None);
         }
-        Ok(ends)
+        if is_followed_behind_another(kind) {
+            Ok(Some(ends))
+        } else {
+            Ok(Some(BTreeSet::new()))
+        }
     }
 
     fn kind_of(&self, rest: &Object<'_>) -> Result<(ObjectKind, Vec<u8>), ScanFailure> {
