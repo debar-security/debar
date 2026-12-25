@@ -151,11 +151,16 @@ fn the_tests_ask_for_the_release_binaries_by_the_command_that_built_them() {
         .collect();
 
     assert!(acceptance.contains(".arg(\"release-binaries\")"));
-    assert_eq!(measured.len(), 4);
-    let mut built: Vec<&str> = command
-        .strip_prefix("build --release --locked --bin ")
+    assert_eq!(measured.len(), 6);
+    let mut built: Vec<String> = command
+        .strip_prefix("build --release --locked --")
         .unwrap()
-        .split(" --bin ")
+        .split(" --")
+        .map(|asked| match asked.split_once(' ').unwrap() {
+            ("bin", program) => program.to_owned(),
+            ("example", program) => format!("examples/{program}"),
+            other => panic!("{other:?}"),
+        })
         .collect();
     let mut measured = measured;
     built.sort_unstable();

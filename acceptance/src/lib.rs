@@ -134,9 +134,7 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                 swap_cost: release.join("swap-cost"),
                 process_gate_probe: release.join("process-gate-probe"),
                 update_at_a_stated_moment: release.join("update-at-a-stated-moment"),
-                compile_at_a_stated_moment: release
-                    .join("examples")
-                    .join("compile-at-a-stated-moment"),
+                compile_at_a_stated_moment: release.join("examples/compile-at-a-stated-moment"),
             })
         })
         .as_ref()
