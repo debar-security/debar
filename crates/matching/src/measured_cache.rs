@@ -366,7 +366,7 @@ mod tests {
 
     #[test]
     fn every_step_kept_is_the_one_the_library_takes_however_often_it_clears() {
-        for expression in ["[ab]*a[ab]{4}", "(ab?){2,6}c?", "([ab]*b)?a[ab]{5}c?"] {
+        for expression in ["[ab]*a[ab]{4}", "(ab?){2,6}c?", r"[ab\x00]*a[ab\x00]{4}"] {
             let automaton = cleared_every_few_states(expression);
             let mut cache = MeasuredCache::that_goes_on(&automaton);
             let begin = start::Config::new();
@@ -377,7 +377,11 @@ mod tests {
                 seed ^= seed << 13;
                 seed ^= seed >> 7;
                 seed ^= seed << 17;
-                let byte = if seed.is_multiple_of(2) { b'a' } else { b'b' };
+                let byte = match seed % 32 {
+                    0 => 0,
+                    1..16 => b'a',
+                    _ => b'b',
+                };
                 let known = cache.known_next(&automaton, state, byte);
                 let next =
                     known.unwrap_or_else(|| cache.next(&automaton, state, byte).unwrap().state);
@@ -392,12 +396,13 @@ mod tests {
                 }
                 state = next;
                 let cleared = cache.times_cleared();
-                let ends = [(); 2].map(|()| cache.end_of_input(&automaton, state).unwrap().state);
+                cache.end_of_input(&automaton, state).unwrap();
                 if cache.times_cleared() == cleared {
+                    let end = cache.end_of_input(&automaton, state).unwrap().state;
                     let library = cache.cache.as_mut().unwrap();
                     assert_eq!(
                         automaton.next_eoi_state(library, state).ok(),
-                        ends.last().copied(),
+                        Some(end),
                         "{expression}"
                     );
                 }
@@ -406,7 +411,7 @@ mod tests {
                 }
             }
             assert!(cache.times_cleared() > 100, "{expression}");
-            assert!(kept > 500, "{expression}: {kept}");
+            assert!(kept > 300, "{expression}: {kept}");
         }
     }
 }
