@@ -19,7 +19,6 @@ use crate::ole2::streams_read_again::{Opened, StreamsReadAgain};
 use crate::ole2::walk::FolderId;
 use crate::pulled::Reading;
 
-const SEARCHES_FOR_A_MODULE: u64 = 1;
 const BYTES_EXAMINED_IN_THE_TIME_A_TOKENS_BYTE_IS_READ: u64 = 2;
 
 pub struct ModulesAsWritten {
@@ -99,7 +98,7 @@ impl ModulesAsWritten {
                 .charge_setup_within_the_budget(SetupWork::DocumentWalk {
                     objects_read: 0,
                     bytes_examined: module.name_bytes(),
-                    searches: SEARCHES_FOR_A_MODULE,
+                    searches: 0,
                 })?;
             self.offset = module.offset;
             self.streams_of_a_module = module

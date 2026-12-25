@@ -78,6 +78,14 @@ fn projects() -> Vec<Shape> {
         .iter()
         .map(|name| Node::stream(name, &compressed(b"End Sub\r\n")))
         .collect();
+    let alike: Vec<String> = (0..MOST_MODULES)
+        .map(|at| format!("AModuleOfALongNameNumbered{at:04}"))
+        .collect();
+    let streams_named_alike: Vec<Node> = alike
+        .iter()
+        .map(|name| Node::stream(&format!("{name}x"), b"other"))
+        .collect();
+    let alike: Vec<(&str, u32)> = alike.iter().map(|name| (name.as_str(), 0)).collect();
     let references = {
         let one = cache_of(&[]);
         let reference = &one[34..34 + 2 + usize::from(one[34])];
@@ -111,8 +119,8 @@ fn projects() -> Vec<Shape> {
         ),
         project(
             "a thousand modules that are not there",
-            &[cache_of(&numbered)],
-            &vec![Node::stream("Other", b"other"); MOST_MODULES],
+            &[cache_of(&alike)],
+            &streams_named_alike,
         ),
         project("thousands of references", &[references], &[]),
         project(
