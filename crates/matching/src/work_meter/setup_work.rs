@@ -40,6 +40,10 @@ const INSTRUCTIONS_FOR_A_STREAM_OF_NOTHING: u64 = 400;
 const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 48_000;
+const INSTRUCTIONS_FOR_A_PREDICTED_ROW: u64 = 60;
+const INSTRUCTIONS_FOR_A_PREDICTED_BYTE: u64 = 16;
+const INSTRUCTIONS_FOR_A_REPEATED_RUN: u64 = 60;
 const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
@@ -116,6 +120,14 @@ pub enum SetupWork {
     CipherKeyed,
     Ciphered {
         bytes: u64,
+    },
+    PdfFilterStarted,
+    PredictionsUndone {
+        rows: usize,
+        bytes: usize,
+    },
+    RunsRepeated {
+        runs: usize,
     },
     EncodedTextRead {
         characters: u64,
@@ -219,6 +231,10 @@ impl SetupWork {
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
+            Self::PdfFilterStarted => INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED,
+            Self::PredictionsUndone { rows, bytes } => each(rows, INSTRUCTIONS_FOR_A_PREDICTED_ROW)
+                .saturating_add(each(bytes, INSTRUCTIONS_FOR_A_PREDICTED_BYTE)),
+            Self::RunsRepeated { runs } => each(runs, INSTRUCTIONS_FOR_A_REPEATED_RUN),
             Self::EncodedTextRead { characters } => {
                 characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
             }

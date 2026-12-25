@@ -661,9 +661,8 @@ fn taken_at_an_offset(
         None => return Ok(TakenAtAnOffset::Never),
         Some(action) if description.recognition.found_by == FoundBy::DebarAlone => {
             let taken_from = match action {
-                OffsetAction::Embedded(embedded) => {
-                    u64::from(embedded.starts_before_the_match).saturating_add(1)
-                }
+                OffsetAction::Embedded(embedded) => u64::from(embedded.starts_before_the_match)
+                    .saturating_add(u64::from(!kind.may_start_the_object_it_is_found_in())),
                 OffsetAction::Recorded | OffsetAction::RetypesTheObject => 0,
             };
             return Ok(TakenAtAnOffset::BeyondTheReference { taken_from });

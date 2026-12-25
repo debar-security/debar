@@ -31,8 +31,16 @@ const INSTRUCTIONS_FOR_A_COPYING_RUN: u64 = 30;
 const INSTRUCTIONS_FOR_A_PREDICTED_AUDIO_BYTE: u64 = 170;
 const INSTRUCTIONS_FOR_A_BYTE_SEARCHED_FOR_CALLS: u64 = 6;
 const INSTRUCTIONS_FOR_A_CALL_TRANSLATED: u64 = 30;
-const INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL: u64 = 120;
-const INSTRUCTIONS_FOR_A_RAR_PPMD_STEP: u64 = 3;
+const INSTRUCTIONS_FOR_A_BYTE_PASSED_TO_A_BRANCH: u64 = 6;
+const INSTRUCTIONS_FOR_A_BRANCH_WEIGHED: u64 = 200;
+const INSTRUCTIONS_FOR_A_TARGET_JOINED: u64 = 200;
+const INSTRUCTIONS_FOR_A_BYTE_WITH_A_FILTER_UNDONE: u64 = 9;
+const INSTRUCTIONS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = 3;
+const INSTRUCTIONS_FOR_A_STEP_OF_CONVERTING_AGAIN: u64 = 60;
+const INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_CRC_64: u64 = 6;
+const INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_SHA_256: u64 = 40;
+const INSTRUCTIONS_FOR_A_PPMD_SYMBOL: u64 = 100;
+const INSTRUCTIONS_FOR_A_PPMD_STEP: u64 = 3;
 const INSTRUCTIONS_FOR_A_RAR_FILTER_READ: u64 = 500;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ: u64 = 120;
 const INSTRUCTIONS_FOR_A_WAITING_RAR_FILTER_WALKED: u64 = 60;
@@ -50,6 +58,8 @@ pub enum Codec {
     Lzx,
     Quantum,
     Rar,
+    Lzma,
+    MewLzma,
 }
 
 struct CodecInstructions {
@@ -86,6 +96,18 @@ impl Codec {
                 code_bit_walked: 34,
                 copied_match: 215,
             },
+            Self::Lzma => CodecInstructions {
+                byte_taken: 0,
+                symbol: 320,
+                code_bit_walked: 0,
+                copied_match: 130,
+            },
+            Self::MewLzma => CodecInstructions {
+                byte_taken: 0,
+                symbol: 200,
+                code_bit_walked: 60,
+                copied_match: 150,
+            },
         }
     }
 }
@@ -104,6 +126,25 @@ pub struct Decoded {
 }
 
 impl Decoded {
+    #[must_use]
+    pub const fn and(self, more: Self) -> Self {
+        Self {
+            bytes_taken: self.bytes_taken.saturating_add(more.bytes_taken),
+            symbols: self.symbols.saturating_add(more.symbols),
+            code_bits_walked: self.code_bits_walked.saturating_add(more.code_bits_walked),
+            matches: self.matches.saturating_add(more.matches),
+            copying_runs: self.copying_runs.saturating_add(more.copying_runs),
+            bytes_made: self.bytes_made.saturating_add(more.bytes_made),
+            audio_bytes_predicted: self
+                .audio_bytes_predicted
+                .saturating_add(more.audio_bytes_predicted),
+            bytes_searched_for_calls: self
+                .bytes_searched_for_calls
+                .saturating_add(more.bytes_searched_for_calls),
+            calls_translated: self.calls_translated.saturating_add(more.calls_translated),
+        }
+    }
+
     fn instructions(self, by: Codec) -> u64 {
         let of_the_codec = by.instructions();
         all_of(&[
@@ -158,6 +199,26 @@ impl RarFilter {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct FourStreamsJoined {
+    pub bytes_passed: u64,
+    pub bytes_weighed: u64,
+    pub targets: u64,
+}
+
+impl FourStreamsJoined {
+    fn instructions(self) -> u64 {
+        all_of(&[
+            (
+                self.bytes_passed,
+                INSTRUCTIONS_FOR_A_BYTE_PASSED_TO_A_BRANCH,
+            ),
+            (self.bytes_weighed, INSTRUCTIONS_FOR_A_BRANCH_WEIGHED),
+            (self.targets, INSTRUCTIONS_FOR_A_TARGET_JOINED),
+        ])
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodingWork {
     Kept { bytes: u64 },
@@ -184,7 +245,12 @@ pub enum DecodingWork {
     KeptStretchesJoined { stretches: u64 },
     KeptStretchesRead { stretches: u64 },
     Decoded { by: Codec, decoded: Decoded },
-    RarPpmd { symbols: u64, steps: u64 },
+    JoinedFromFourStreams(FourStreamsJoined),
+    FiltersUndone { filters: u64, bytes: u64 },
+    BranchesConvertedAgain { bytes: u64, steps: u64 },
+    CheckedByCrc64 { bytes: u64 },
+    CheckedBySha256 { bytes: u64 },
+    Ppmd { symbols: u64, steps: u64 },
     RarFilterRead { bytes: u64 },
     RarFiltersWalked { filters: u64 },
     RarFiltered { by: RarFilter, bytes: u64 },
@@ -237,10 +303,22 @@ impl DecodingWork {
                 stretches.saturating_mul(INSTRUCTIONS_FOR_A_KEPT_STRETCH_READ)
             }
             Self::Decoded { by, decoded } => decoded.instructions(by),
-            Self::RarPpmd { symbols, steps } => all_of(&[
-                (symbols, INSTRUCTIONS_FOR_A_RAR_PPMD_SYMBOL),
-                (steps, INSTRUCTIONS_FOR_A_RAR_PPMD_STEP),
-            ]),
+            Self::JoinedFromFourStreams(joined) => joined.instructions(),
+            Self::FiltersUndone { filters, bytes } => filters
+                .saturating_mul(bytes)
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_WITH_A_FILTER_UNDONE),
+            Self::BranchesConvertedAgain { bytes, steps } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CONVERTED_AGAIN)
+                .saturating_add(steps.saturating_mul(INSTRUCTIONS_FOR_A_STEP_OF_CONVERTING_AGAIN)),
+            Self::CheckedByCrc64 { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_CRC_64)
+            }
+            Self::CheckedBySha256 { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_SHA_256)
+            }
+            Self::Ppmd { symbols, steps } => symbols
+                .saturating_mul(INSTRUCTIONS_FOR_A_PPMD_SYMBOL)
+                .saturating_add(steps.saturating_mul(INSTRUCTIONS_FOR_A_PPMD_STEP)),
             Self::RarFilterRead { bytes } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_RAR_FILTER_READ)
                 .saturating_add(INSTRUCTIONS_FOR_A_RAR_FILTER_READ),
