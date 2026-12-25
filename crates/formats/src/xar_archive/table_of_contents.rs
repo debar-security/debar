@@ -191,8 +191,10 @@ impl<'o> TableOfContents<'o> {
             window,
             style: style.as_ref(),
             number,
-            a_namespace_is_declared: match &self.reader {
-                Reader::Strict(reader) => reader.a_namespace_is_declared(),
+            a_subdocument_may_be_written_otherwise: match &self.reader {
+                Reader::Strict(reader) => {
+                    reader.a_namespace_is_declared() || reader.a_document_type_was_read()
+                }
                 Reader::Tolerant(_) | Reader::Ended => true,
             },
         };
@@ -299,7 +301,7 @@ impl<'o> TableOfContents<'o> {
         let Reader::Strict(reader) = &mut self.reader else {
             return;
         };
-        self.broken |= reader.an_entity_may_hold_elements();
+        self.broken |= reader.a_document_type_was_read();
         let is_read_by_the_reference =
             reader.is_read_by_the_reference() && !reader.a_document_type_declares_something();
         if let Some(fault) = reader.outgrew_the_reference() {

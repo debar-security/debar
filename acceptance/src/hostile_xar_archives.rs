@@ -259,6 +259,26 @@ fn subdocuments(bytes: usize) -> Vec<(&'static str, String)> {
             one(&format!("<a xmlns='{}'/>", repeated("&amp;\"\n", bytes))),
         ),
         (
+            "a document of letters between marks",
+            one(&repeated("a>", bytes)),
+        ),
+        (
+            "a document of letters between line ends",
+            one(&repeated("a\r", bytes)),
+        ),
+        (
+            "a document of an attribute of letters between marks",
+            one(&format!("<a b='{}'/>", repeated("a>", bytes))),
+        ),
+        (
+            "a document of a namespace of letters between marks",
+            one(&format!("<a xmlns='{}'/>", repeated("a>", bytes))),
+        ),
+        (
+            "a document of a character between marks",
+            one(&repeated("\u{e9}>", bytes)),
+        ),
+        (
             "a document of long names",
             one(&format!(
                 "<{0} {0}=''/><{0} {0}=''/>",

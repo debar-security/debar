@@ -213,6 +213,89 @@ fn the_table_of_contents_of_a_xar_archive_is_scanned_as_an_object_of_its_own() {
 }
 
 #[test]
+fn a_document_in_the_table_the_reference_may_write_otherwise_is_scanned_and_named() {
+    const REQUIREMENT: &str =
+        "A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named";
+    let (directory, compiled) = databases("xar-documents-in-the-table", &[]);
+    let document = "<subdoc><a>MEMBERBODY</a></subdoc>";
+    let nested = |inside: &str| document.replace("<a>", &format!("<a>{inside}"));
+    let not_handed_on = "content-found-and-not-handed-on";
+    for (named, encoding, before, root, document, said) in [
+        ("exactly", "UTF-8", "", "<xar>", nested(""), None),
+        (
+            "a namespace further out",
+            "UTF-8",
+            "",
+            "<xar xmlns=\"u\">",
+            nested(""),
+            Some(not_handed_on),
+        ),
+        (
+            "characters that are not known",
+            "Shift_JIS",
+            "",
+            "<xar>",
+            nested(""),
+            Some(not_handed_on),
+        ),
+        (
+            "a section that ends in pieces",
+            "UTF-8",
+            "",
+            "<xar>",
+            nested("<![CDATA[]]]]><![CDATA[>]]>"),
+            Some(not_handed_on),
+        ),
+        (
+            "a namespace that is not written",
+            "UTF-8",
+            "",
+            "<xar>",
+            nested("<b xmlns:xmlns=\"u\"/>"),
+            Some(not_handed_on),
+        ),
+        (
+            "a document type",
+            "UTF-8",
+            "<!DOCTYPE xar>",
+            "<xar>",
+            nested(""),
+            Some("damaged-structure"),
+        ),
+    ] {
+        let table = format!(
+            "<?xml version=\"1.0\" encoding=\"{encoding}\"?>{before}{root}{document}<toc></toc></xar>"
+        );
+        let packed = archive(table.as_bytes(), FIRST).unwrap();
+        let seen = scanned(&directory, &compiled.image, &packed);
+        assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: {named}");
+        let names: Vec<_> = seen
+            .left_out
+            .iter()
+            .chain(&seen.limits_named)
+            .map(String::as_str)
+            .filter(|what| Some(*what) == said)
+            .collect();
+        assert_eq!(
+            names.len(),
+            usize::from(said.is_some()),
+            "{REQUIREMENT}: {named}"
+        );
+        let verdict = if said.is_some() {
+            "incomplete"
+        } else {
+            "clean"
+        };
+        let without_the_body = scanned(
+            &directory,
+            &compiled.image,
+            &archive(table.replace("MEMBERBODY", "ANOTHER").as_bytes(), FIRST).unwrap(),
+        );
+        assert_eq!(without_the_body.verdict, verdict, "{REQUIREMENT}: {named}");
+    }
+}
+
+#[test]
 fn the_files_in_a_xar_archive_are_scanned_as_objects_of_their_own() {
     const REQUIREMENT: &str = "The Files In A XAR Archive Are Scanned As Objects Of Their Own";
     let (directory, compiled) = databases("xar-files", &[]);
@@ -395,6 +478,52 @@ fn what_else_a_xar_archive_holds_is_scanned_in_native_mode_as_extra_content() {
                 &[FIRST, unknown],
                 &[],
                 &["undecoded-compression"],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_packed_file_that_is_said_to_be_something_else_is_unpacked() {
+    const REQUIREMENT: &str =
+        "What Else A XAR Archive Holds Is Scanned In Native Mode As Extra Content";
+    let (directory, compiled) = databases("xar-said-to-be-something-else", &[]);
+    let packed = Method::Zlib.packed(SECOND).unwrap();
+    let first = |offset| file("a", &stored(at(offset, FIRST, FIRST.len())));
+    check(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+        &[
+            Layout::of(
+                format!(
+                    "<checksum style=\"sha1\"><offset>0</offset><size>{}</size></checksum>",
+                    packed.len()
+                ) + &first(packed.len()),
+                &[&packed, FIRST],
+            )
+            .case(
+                "a packed file said to be a checksum",
+                &[FIRST],
+                &[&packed, SECOND],
+                &[],
+            ),
+            Layout::of(
+                file(
+                    "b",
+                    &data(
+                        "data",
+                        at(0, &packed[..packed.len() - 4], 400),
+                        "application/x-own",
+                    ),
+                ),
+                &[&packed[..packed.len() - 4]],
+            )
+            .case(
+                "a packed file that breaks off, of an unknown encoding",
+                &[&packed[..packed.len() - 4]],
+                &[SECOND],
+                &["damaged-structure"],
             ),
         ],
     );

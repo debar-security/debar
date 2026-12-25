@@ -90,6 +90,18 @@ fn only_an_element_that_holds_nothing_is_closed_at_once() {
 }
 
 #[test]
+fn a_namespace_that_only_starts_like_one_not_written_is_written() {
+    for address in [
+        "http://www.w3.org/XML/1998/namespace/",
+        "http://www.w3.org/XML/1998/namespac",
+        "http://www.w3.org/2000/xmlns",
+    ] {
+        let element = format!("<a xmlns:xmlnsx=\"{address}\"/>");
+        assert_eq!(exactly(&element), element);
+    }
+}
+
+#[test]
 fn sections_of_character_data_side_by_side_are_one() {
     assert_eq!(
         exactly("<![CDATA[x<&\r\n]]]><![CDATA[]]><![CDATA[y]]> <![CDATA[z]]>"),
@@ -111,6 +123,17 @@ fn what_the_reference_would_not_have_read_is_kept_and_said_to_differ() {
         ("a&unknown;b", "a&unknown;b"),
         ("<a b='&unknown;'/>", "<a b=\"&unknown;\"/>"),
         ("<a xmlns='&unknown;'/>", "<a xmlns=\"&unknown;\"/>"),
+        ("<a xmlns:xmlns='u'/>", "<a/>"),
+        (
+            "<a xmlns:p='http://www.w3.org/XML/1998/namespace'/>",
+            "<a xmlns:p=\"http://www.w3.org/XML/1998/namespace\"/>",
+        ),
+        (
+            "<a xmlns='http://www.w3.org/2000/xmln&#115;/'/>",
+            "<a xmlns=\"http://www.w3.org/2000/xmlns/\"/>",
+        ),
+        ("<![CDATA[]]]]><![CDATA[>]]>", "<![CDATA[]]>]]>"),
+        ("<![CDATA[]]]><![CDATA[]>]]>", "<![CDATA[]]>]]>"),
     ] {
         let (written, likeness) = anew(inner.as_bytes(), PastAsciiInValues::StandsForItself);
         assert_eq!(String::from_utf8(written).unwrap(), expected);

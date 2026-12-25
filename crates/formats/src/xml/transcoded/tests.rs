@@ -1,5 +1,7 @@
 use Characters::{Malformed, WellFormed};
 
+use debar_matching::WorkMeter;
+
 use crate::xml::declaration::{Declared, DeclaredCharacters, declaration_in};
 use crate::xml::transcoded::one_byte::OneByte;
 use crate::xml::transcoded::{Reading, Written};
@@ -13,7 +15,11 @@ enum Characters {
 type Case = (&'static str, &'static [u8], &'static str, Characters);
 
 fn read_as(name: &str, given: &[u8]) -> (String, Characters) {
-    let declared = declaration_in(format!("<?xml encoding='{name}'?>").as_bytes());
+    let declared = declaration_in(
+        format!("<?xml encoding='{name}'?>").as_bytes(),
+        &WorkMeter::unlimited(),
+    )
+    .unwrap();
     let Declared::Understood(declaration) = declared else {
         panic!("{name}");
     };
@@ -37,7 +43,7 @@ fn read_as(name: &str, given: &[u8]) -> (String, Characters) {
     )
 }
 
-const CASES: [Case; 101] = [
+const CASES: [Case; 102] = [
     (
         "shift_jis",
         b"\x83]]>\\~\xb1",
@@ -244,9 +250,10 @@ const CASES: [Case; 101] = [
     ("cp1258", b"a\x8a\xec", "a\u{fffd}\u{301}", Malformed),
     ("cp1255", b"\xf9\xd1\xcc", "\u{fb2c}", WellFormed),
     ("cp1255", b"\xe0\xc7\xc7", "\u{fb2e}\u{5b7}", WellFormed),
+    ("cp1255", b"\xe1\xc7", "\u{5d1}\u{5b7}", WellFormed),
     ("cp1255", b"\xe0\xd9", "\u{5d0}\u{fffd}", Malformed),
     ("cp1255", b"\xc7\xe0", "\u{5b7}\u{5d0}", WellFormed),
-    ("iso-latin-1", b"\xe9", "\u{e9}", WellFormed),
+    ("iso-latin-1", b"\xe9\xa4", "\u{e9}\u{a4}", WellFormed),
     ("iso-latin-2", b"\xb1", "\u{105}", WellFormed),
     ("ISO-Latin-2", b"\xb1", "\u{105}", WellFormed),
     ("t.61", b"\xc1a<", "\u{fffd}<", WellFormed),

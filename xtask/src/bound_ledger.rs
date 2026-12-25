@@ -1237,6 +1237,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/xml/transcoded/names.rs",
+        name: "LONGEST_NAME_OF_AN_ENCODING",
+        basis: Basis::Format {
+            fact: "the longest name of an encoding the reference's library reads is shorter than 64 bytes; a longer one is of none, and its document is named",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/xml_documents.rs",
         name: "START_OF_A_PDF_SOUGHT_WITHIN",
         basis: Basis::Observed {

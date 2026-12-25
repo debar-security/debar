@@ -1,5 +1,6 @@
 use std::rc::Rc;
 
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
@@ -32,7 +33,6 @@ const UNITS_FOR_A_BYTE: u64 = 1;
 const UNITS_FOR_A_BYTE_THAT_MAY_JOIN: u64 = 2;
 const UNITS_FOR_A_BYTE_AMONG_SWITCHES: u64 = 3;
 const UNITS_FOR_AN_ENCODING_LOOKED_UP: u64 = 600;
-const BYTES_OF_A_DECLARATION_SOUGHT_FOR_A_UNIT: u64 = 4;
 const OPENS_IN_EBCDIC: &[u8] = b"\x4c\x6f\xa7\x94";
 const EBCDIC_BEFORE_ITS_NAME: &[u8] = b"ebcdic-us";
 const OPENINGS_OF_WIDE_CHARACTERS: [WideOpening; 10] = [
@@ -268,19 +268,20 @@ enum Opening {
     ToTranscode(Conversion),
 }
 
-fn opening(starts: &[u8]) -> Opening {
+fn opening(starts: &[u8], work: &WorkMeter) -> Result<Opening, InputError> {
     if let Some(wide) = WideOpening::of(starts) {
-        return opening_in_wide_characters(starts, wide);
+        return opening_in_wide_characters(starts, wide, work);
     }
     if starts.starts_with(OPENS_IN_EBCDIC) {
-        return OneByte::named(EBCDIC_BEFORE_ITS_NAME).map_or(Opening::NotUnderstood, |ebcdic| {
-            opening_in_ebcdic(starts, ebcdic)
-        });
+        return OneByte::named(EBCDIC_BEFORE_ITS_NAME)
+            .map_or(Ok(Opening::NotUnderstood), |ebcdic| {
+                opening_in_ebcdic(starts, ebcdic, work)
+            });
     }
-    let Declared::Understood(declaration) = declaration_in(starts) else {
-        return Opening::NotUnderstood;
+    let Declared::Understood(declaration) = declaration_in(starts, work)? else {
+        return Ok(Opening::NotUnderstood);
     };
-    match declaration.characters {
+    Ok(match declaration.characters {
         DeclaredCharacters::ToTranscode {
             characters,
             known_to_the_reference,
@@ -296,7 +297,7 @@ fn opening(starts: &[u8]) -> Opening {
         | DeclaredCharacters::Unknown => declaration
             .lets_the_document_be_read_as_it_lies()
             .map_or(Opening::NotUnderstood, Opening::ReadAsItLies),
-    }
+    })
 }
 
 fn transcoded_starts(starts: &[u8], characters: CharactersToTranscode) -> Vec<u8> {
@@ -310,11 +311,15 @@ fn transcoded_starts(starts: &[u8], characters: CharactersToTranscode) -> Vec<u8
     written.bytes
 }
 
-fn opening_in_wide_characters(starts: &[u8], opening: &WideOpening) -> Opening {
+fn opening_in_wide_characters(
+    starts: &[u8],
+    opening: &WideOpening,
+    work: &WorkMeter,
+) -> Result<Opening, InputError> {
     let starts_at = opening.bytes_of_the_mark;
     let characters = CharactersToTranscode::Wide(opening.wide);
     let text = transcoded_starts(starts.get(starts_at..).unwrap_or_default(), characters);
-    let declaration = match declaration_in(&text) {
+    let declaration = match declaration_in(&text, work)? {
         Declared::Understood(declaration) => Some(declaration),
         Declared::NotUnderstood => None,
     };
@@ -341,14 +346,18 @@ fn opening_in_wide_characters(starts: &[u8], opening: &WideOpening) -> Opening {
             Follows::Document
         },
     };
-    if is_said_alike {
+    Ok(if is_said_alike {
         Opening::ToTranscode(conversion)
     } else {
         Opening::InTwoEncodings(conversion)
-    }
+    })
 }
 
-fn opening_in_ebcdic(starts: &[u8], ebcdic: OneByte) -> Opening {
+fn opening_in_ebcdic(
+    starts: &[u8],
+    ebcdic: OneByte,
+    work: &WorkMeter,
+) -> Result<Opening, InputError> {
     let before = CharactersToTranscode::OneByte(ebcdic);
     let text = transcoded_starts(starts, before);
     let whole = |known_to_the_reference| Conversion {
@@ -358,11 +367,11 @@ fn opening_in_ebcdic(starts: &[u8], ebcdic: OneByte) -> Opening {
         starts_at: 0,
         follows: Follows::Declaration,
     };
-    let Declared::Understood(declaration) = declaration_in(&text) else {
-        return Opening::InTwoEncodings(whole(false));
+    let Declared::Understood(declaration) = declaration_in(&text, work)? else {
+        return Ok(Opening::InTwoEncodings(whole(false)));
     };
     let named_until = declaration.encoding_is_named_until;
-    match declaration.characters {
+    Ok(match declaration.characters {
         DeclaredCharacters::ToTranscode {
             characters: CharactersToTranscode::OneByte(declared),
             known_to_the_reference,
@@ -384,7 +393,7 @@ fn opening_in_ebcdic(starts: &[u8], ebcdic: OneByte) -> Opening {
         | DeclaredCharacters::ToTranscode { .. }
         | DeclaredCharacters::Utf16
         | DeclaredCharacters::Unknown => Opening::InTwoEncodings(whole(false)),
-    }
+    })
 }
 
 pub fn in_utf_8(object: &Object<'_>, context: &mut ModuleContext) -> Result<InUtf8, ModuleError> {
@@ -442,7 +451,7 @@ fn opening_of(object: &Object<'_>) -> Result<(Vec<u8>, Opening), InputError> {
     let mut read = READ_FIRST_OF_A_DECLARATION;
     loop {
         let starts = starts_of(object, read)?;
-        let opening = opening(&starts);
+        let opening = opening(&starts, &object.work())?;
         let is_settled = match opening {
             Opening::ReadAsItLies(_) | Opening::ToTranscode(_) => true,
             Opening::NotUnderstood | Opening::InTwoEncodings(_) => starts.len() < read,
@@ -461,8 +470,6 @@ fn starts_of(object: &Object<'_>, read: usize) -> Result<Vec<u8>, InputError> {
     object.read_at(0, &mut starts)?;
     let units = if WideOpening::of(&starts).is_some() || starts.starts_with(OPENS_IN_EBCDIC) {
         read
-    } else if starts.len() > READ_FIRST_OF_A_DECLARATION {
-        read.div_ceil(BYTES_OF_A_DECLARATION_SOUGHT_FOR_A_UNIT)
     } else {
         0
     };

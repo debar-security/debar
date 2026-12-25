@@ -19,26 +19,26 @@ pub struct NodeRead<'n> {
     pub window: ObjectWindow,
     pub style: Option<&'n ShortValue>,
     pub number: Number,
-    pub a_namespace_is_declared: bool,
+    pub a_subdocument_may_be_written_otherwise: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Subdocument {
     pub window: ObjectWindow,
-    pub may_inherit_a_namespace: bool,
+    pub may_be_written_otherwise: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SubdocumentOpen {
     from: u64,
-    may_inherit_a_namespace: bool,
+    may_be_written_otherwise: bool,
 }
 
 impl SubdocumentOpen {
     pub const fn at(start: &NodeRead<'_>) -> Self {
         Self {
             from: start.window.end(),
-            may_inherit_a_namespace: start.a_namespace_is_declared,
+            may_be_written_otherwise: start.a_subdocument_may_be_written_otherwise,
         }
     }
 
@@ -48,7 +48,7 @@ impl SubdocumentOpen {
                 offset: self.from,
                 length: end.window.offset.saturating_sub(self.from),
             },
-            may_inherit_a_namespace: self.may_inherit_a_namespace,
+            may_be_written_otherwise: self.may_be_written_otherwise,
         }
     }
 }

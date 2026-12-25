@@ -8,6 +8,7 @@ use crate::xml::strict::{NumbersOfReferences, Reference};
 const WRITTEN_AT_ONCE: usize = 8 * 1024;
 const BYTES_WRITTEN_FOR_A_UNIT: usize = 16;
 const UNITS_FOR_A_PART: u64 = 6;
+const UNITS_FOR_A_RUN: u64 = 6;
 const UNITS_FOR_AN_ESCAPE: u64 = 2;
 const UNITS_FOR_A_STOP_IN_A_COPY: u64 = 3;
 const UNITS_FOR_A_NUMBER: u64 = 6;
@@ -20,6 +21,10 @@ const CHARACTER_DATA_ENDS: &[u8] = b"]]>";
 const INSTRUCTION_ENDS: &[u8] = b"?>";
 const MOST_BYTES_IN_A_CHARACTER: usize = 4;
 const DECLARES: &[u8] = b"xmlns";
+const NAMESPACES_NOT_DECLARED_ANEW: [&[u8]; 2] = [
+    b"http://www.w3.org/XML/1998/namespace",
+    b"http://www.w3.org/2000/xmlns/",
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PastAsciiInValues {
@@ -65,17 +70,19 @@ enum Declares {
     TheDefault,
     APrefix,
     Xml,
+    Itself,
 }
 
 impl Declares {
     fn in_the_name_at(bytes: &mut XmlBytes<'_>) -> Result<Self, ModuleError> {
-        let read = bytes.at_least(DECLARES.len().saturating_add(b":xml=".len()))?;
+        let read = bytes.at_least(DECLARES.len().saturating_add(b":xmlns=".len()))?;
         let ends = |after: &[u8]| after.first().is_none_or(|byte| ends_a_name(*byte));
         Ok(match read.strip_prefix(DECLARES) {
             Some(after) if ends(after) => Self::TheDefault,
             Some(after) => match after.strip_prefix(b":") {
                 None => Self::Nothing,
                 Some(prefix) if prefix.strip_prefix(b"xml").is_some_and(ends) => Self::Xml,
+                Some(prefix) if prefix.strip_prefix(DECLARES).is_some_and(ends) => Self::Itself,
                 Some(_) => Self::APrefix,
             },
             None => Self::Nothing,
@@ -112,6 +119,33 @@ pub fn write_anew(
     }
     writer.flush_above(0)?;
     Ok(writer.likeness)
+}
+
+#[derive(Default)]
+struct Address {
+    starts: Vec<u8>,
+}
+
+impl Address {
+    fn goes_on_with(&mut self, piece: &Piece<'_>) {
+        let mut encoded = [0; MOST_BYTES_IN_A_CHARACTER];
+        let more: &[u8] = match piece {
+            Piece::Plain(plain) => plain,
+            Piece::Mark(mark) => std::slice::from_ref(mark),
+            Piece::Referred(character) => character.encode_utf8(&mut encoded).as_bytes(),
+            Piece::LineEnd | Piece::NotKnown => b" ",
+        };
+        let longest = NAMESPACES_NOT_DECLARED_ANEW
+            .iter()
+            .fold(0, |longest, address| longest.max(address.len()));
+        let room = longest.saturating_add(1).saturating_sub(self.starts.len());
+        self.starts
+            .extend_from_slice(more.get(..room).unwrap_or(more));
+    }
+
+    fn is_not_declared_anew(&self) -> bool {
+        NAMESPACES_NOT_DECLARED_ANEW.contains(&self.starts.as_slice())
+    }
 }
 
 struct Out<'i> {
@@ -210,6 +244,12 @@ impl Writer<'_, '_> {
                 return Ok(());
             }
             self.bytes.charge(UNITS_FOR_A_PART)?;
+            let joined = self.bytes.at_least(CHARACTER_DATA_ENDS.len())?;
+            if matches!(joined.first(), Some(b']' | b'>'))
+                && !joined.starts_with(CHARACTER_DATA_ENDS)
+            {
+                self.likeness = LikeTheReference::Nearly;
+            }
             let sections_joined = self
                 .out
                 .written
@@ -264,6 +304,10 @@ impl Writer<'_, '_> {
                 Declares::TheDefault => wanted == Attributes::ThatDeclare,
                 Declares::APrefix => wanted == Attributes::ThatDeclare && !is_empty,
                 Declares::Xml => false,
+                Declares::Itself => {
+                    self.likeness = LikeTheReference::Nearly;
+                    false
+                }
             };
             if is_written {
                 self.bytes.go_to(from);
@@ -289,7 +333,9 @@ impl Writer<'_, '_> {
     fn namespace(&mut self, value: Stretch) -> Result<(), ModuleError> {
         let from = self.bytes.position();
         let (mut double, mut single) = (false, false);
+        let mut address = Address::default();
         each_piece(&mut self.bytes, value, &mut |piece, _| {
+            address.goes_on_with(&piece);
             if let Piece::Mark(mark) = piece {
                 double |= mark == b'"';
                 single |= mark == b'\'';
@@ -299,6 +345,9 @@ impl Writer<'_, '_> {
             }
             Ok(())
         })?;
+        if address.is_not_declared_anew() {
+            self.likeness = LikeTheReference::Nearly;
+        }
         self.bytes.go_to(from);
         let around: &[u8] = if double && !single { b"'" } else { b"\"" };
         let Self {
@@ -514,6 +563,7 @@ fn each_piece(
         };
         if plain > 0 {
             let run = rest.get(..plain).unwrap_or_default().to_vec();
+            bytes.charge(UNITS_FOR_A_RUN)?;
             bytes.pass(run.len());
             each(Piece::Plain(&run), bytes)?;
             continue;

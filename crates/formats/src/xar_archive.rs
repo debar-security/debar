@@ -292,7 +292,7 @@ impl<'o> XarParts<'o> {
             .map_or(DECLARATION_READ, |length| length.min(DECLARATION_READ));
         let mut starts = vec![0; read];
         table.read_at(0, &mut starts)?;
-        Ok(match declaration_in(&starts) {
+        Ok(match declaration_in(&starts, &self.archive.work())? {
             Declared::Understood(declaration) => declaration.names_an_encoding,
             Declared::NotUnderstood => false,
         })
@@ -801,7 +801,7 @@ fn anew(
         released_unfinished(production);
         return Ok(None);
     }
-    let is_exact = !subdocument.may_inherit_a_namespace && table.every_character_is_known;
+    let is_exact = !subdocument.may_be_written_otherwise && table.every_character_is_known;
     Ok(Some((
         production.finished(),
         if is_exact {

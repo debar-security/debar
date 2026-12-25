@@ -41,7 +41,7 @@ fn read(table: &str) -> (Vec<String>, bool) {
                 let from = usize::try_from(subdocument.window.offset).unwrap();
                 let to = usize::try_from(subdocument.window.end()).unwrap();
                 let within = table.get(from..to).unwrap();
-                let inherits = subdocument.may_inherit_a_namespace;
+                let inherits = subdocument.may_be_written_otherwise;
                 let nearly = if inherits { "nearly " } else { "" };
                 (format!("{nearly}<{within}>"), read_by)
             }
@@ -301,7 +301,7 @@ fn what_the_reference_would_not_have_read_is_found_by_debar_alone() {
             "a document type that declares an entity",
             "<!DOCTYPE xar [<!ENTITY e \"text\">]><xar><toc>{0}</toc></xar>",
             &["debar 0+20"],
-            false,
+            true,
         ),
         (
             "a document type that declares an element",
@@ -313,6 +313,24 @@ fn what_the_reference_would_not_have_read_is_found_by_debar_alone() {
             "a document type that declares nothing",
             "<!DOCTYPE xar><xar><toc>{0}</toc></xar>",
             &["both 0+20"],
+            true,
+        ),
+        (
+            "a document under a document type",
+            "<!DOCTYPE xar><xar><subdoc>a document</subdoc>\n<toc>{0}</toc></xar>",
+            &["reference nearly <a document>", "both 0+20"],
+            true,
+        ),
+        (
+            "the word before the encoding twice",
+            "<?xml version=\"1.0\" encoding encoding=\"UTF-8\"?><xar><toc>{0}</toc></xar>",
+            &["debar 0+20"],
+            false,
+        ),
+        (
+            "a declaration that ends badly",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"maybe\"?><xar><toc>{0}</toc></xar>",
+            &["debar 0+20"],
             false,
         ),
         (

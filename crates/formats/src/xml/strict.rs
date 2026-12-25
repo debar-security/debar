@@ -129,6 +129,7 @@ enum Entities {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DocumentType {
+    NoneRead,
     DeclaresNothing,
     DeclaresSomething,
 }
@@ -192,7 +193,7 @@ impl<'o> StrictReader<'o> {
             an_empty_element_is_open: false,
             is_read_by_the_reference: true,
             outgrown: None,
-            document_type: DocumentType::DeclaresNothing,
+            document_type: DocumentType::NoneRead,
         }
     }
 
@@ -367,6 +368,10 @@ impl<'o> StrictReader<'o> {
 
     fn pass_spaces(&mut self) -> Result<bool, InputError> {
         pass_spaces(&mut self.bytes)
+    }
+
+    pub const fn a_document_type_was_read(&self) -> bool {
+        !matches!(self.document_type, DocumentType::NoneRead)
     }
 
     pub const fn a_document_type_declares_something(&self) -> bool {

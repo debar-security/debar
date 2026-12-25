@@ -1,3 +1,4 @@
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
@@ -40,6 +41,10 @@ impl<'o> XmlBytes<'o> {
 
     pub fn is_at_the_end(&self) -> bool {
         self.position() >= self.ends_at
+    }
+
+    pub fn work(&self) -> WorkMeter {
+        self.object.work()
     }
 
     pub fn charge(&self, units: u64) -> Result<(), InputError> {

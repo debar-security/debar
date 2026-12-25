@@ -292,6 +292,8 @@ const FAMILIES: [Family; 31] = [
     },
 ];
 
+const LONGEST_NAME_OF_AN_ENCODING: usize = 64;
+
 struct Family {
     names: &'static [&'static [u8]],
     characters: CharactersToTranscode,
@@ -299,6 +301,9 @@ struct Family {
 }
 
 pub fn characters_named(encoding: &[u8]) -> DeclaredCharacters {
+    if encoding.len() > LONGEST_NAME_OF_AN_ENCODING {
+        return DeclaredCharacters::Unknown;
+    }
     let year = encoding.iter().position(|byte| *byte == b':');
     let name = encoding
         .get(..year.unwrap_or(encoding.len()))
