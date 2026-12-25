@@ -3,6 +3,13 @@ pub const BLOCK_LENGTH: u64 = 512;
 const NAME_BYTES: usize = 100;
 const SIZE_AT: usize = 124;
 const SIZE_BYTES: usize = 12;
+const PLACES_OF_NUMBERS_BEFORE_THE_CHECKSUM: [(usize, usize); 5] = [
+    (100, 8),
+    (108, 8),
+    (116, 8),
+    (SIZE_AT, SIZE_BYTES),
+    (136, 12),
+];
 const CHECKSUM_AT: usize = 148;
 const CHECKSUM_BYTES: usize = 8;
 const CHECKSUM_END: usize = CHECKSUM_AT + CHECKSUM_BYTES;
@@ -24,6 +31,36 @@ pub enum EntryType {
     Member,
     NotFollowed,
     DataSkipped,
+}
+
+pub fn states_data_by_its_numbers_alone(block: &Block) -> bool {
+    let size = field(block, SIZE_AT, SIZE_BYTES);
+    let states_data = match size.first() {
+        Some(&(IN_BASE_256..)) => true,
+        Some(0) | None => false,
+        Some(_) => size.iter().any(|byte| matches!(*byte, b'1'..=b'7')),
+    };
+    states_data
+        && PLACES_OF_NUMBERS_BEFORE_THE_CHECKSUM
+            .iter()
+            .all(|(at, length)| could_be_a_number(field(block, *at, *length)))
+}
+
+fn could_be_a_number(field: &[u8]) -> bool {
+    if matches!(field.first(), Some(&(0 | IN_BASE_256..))) {
+        return true;
+    }
+    let blanks = field.iter().take_while(|byte| **byte == SPACE).count();
+    let (_, written) = field.split_at_checked(blanks).unwrap_or_default();
+    let filled = written
+        .iter()
+        .rev()
+        .take_while(|byte| matches!(**byte, 0 | SPACE))
+        .count();
+    written
+        .iter()
+        .take(written.len().saturating_sub(filled))
+        .all(|byte| matches!(*byte, b'0'..=b'7'))
 }
 
 pub fn checksum_holds(block: &Block) -> bool {

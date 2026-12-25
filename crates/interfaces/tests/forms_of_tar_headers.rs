@@ -575,6 +575,24 @@ fn what_stands_before_a_file_is_known_in_the_orders_writers_use() {
 }
 
 #[test]
+fn a_file_of_type_zero_named_as_a_folder_is_named_whatever_stands_before_it() {
+    let folder = |type_flag: u8, data: &[u8]| {
+        Header::new(Mark::Posix, type_flag)
+            .named(b"cut at/")
+            .holding(data)
+    };
+    for before in [
+        long(b'L', b"a long name\0"),
+        records(b'x', &[record("path", b"a file")]),
+    ] {
+        let named = |of: Vec<u8>| is_named_beside_two_files(&[before.clone(), of].concat());
+        assert!(named(folder(0, b"data")));
+        assert!(!named(folder(b'0', b"data")));
+        assert!(!named(folder(0, b"")));
+    }
+}
+
+#[test]
 fn a_long_name_is_known_as_text_and_at_most_one_zero() {
     for (name, is_known) in [
         (&b"a name\0"[..], true),
@@ -599,6 +617,13 @@ fn a_long_name_is_known_as_text_and_at_most_one_zero() {
     let under_another_name = Header::new(Mark::Gnu, b'L').holding(b"a name\0");
     let entry = [under_another_name, file(700)].concat();
     assert!(!is_named_beside_two_files(&entry));
+    for type_flag in *b"LK" {
+        let under_a_folders = Header::new(Mark::Gnu, type_flag)
+            .named(b"folder/")
+            .holding(b"a name\0");
+        let entry = [under_a_folders, file(700)].concat();
+        assert!(is_named_beside_two_files(&entry));
+    }
     let under_no_name = Header::new(Mark::Gnu, b'L').named(b"").holding(b"a name\0");
     let entry = [under_no_name, file(700)].concat();
     assert!(is_named_beside_two_files(&entry));
@@ -772,6 +797,26 @@ fn a_list_of_a_folder_is_known_by_its_items() {
             .holding(&list);
         assert_eq!(is_named_beside_two_files(&entry), !is_known, "{what}");
     }
+    let list_with = |numbers: [&[u8]; 5]| {
+        let mut list = vec![b'n'; BLOCK];
+        list[0] = b'Y';
+        for (at, number) in [100, 108, 116, SIZE_AT, TIME_AT].into_iter().zip(numbers) {
+            list[at..at + number.len()].copy_from_slice(number);
+        }
+        let list = [b"Ya\0".repeat(BLOCK / 3).as_slice(), b"Y\0", &list, b"\0\0"].concat();
+        let entry = Header::new(Mark::Gnu, b'D')
+            .named(b"folder/")
+            .holding(&list);
+        is_named_beside_two_files(&entry)
+    };
+    let owner: &[u8] = b" 001750 ";
+    let time: &[u8] = b"14400000000 ";
+    let size: &[u8] = b"        104 ";
+    assert!(list_with([owner, owner, owner, size, time]));
+    assert!(list_with([owner, &[0x80; 8], owner, &[0x80; 12], time]));
+    assert!(!list_with([owner, owner, owner, b"00000000000 ", time]));
+    assert!(!list_with([owner, b"0017x0  ", owner, size, time]));
+    assert!(!list_with([owner, owner, owner, size, b"14400000009 "]));
     let mut padded = Header::new(Mark::Gnu, b'D').holding(b"Ya\0\0");
     padded[BLOCK + 100] = b'x';
     assert!(is_named_beside_two_files(&padded));

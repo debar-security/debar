@@ -4,9 +4,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tar::extended_records::{KEYS_OF_A_SPARSE_FILE, first_record};
-use crate::tar::header::blocks_for;
+use crate::tar::header::{BLOCK_BYTES, blocks_for, states_data_by_its_numbers_alone};
 use crate::unix_path::{LONGEST_PATH, is_a_path_a_reader_can_open};
 
+const BYTES_OF_A_LIST_FOR_A_UNIT: u64 = 4;
 const RECORDS_READ_AT_ONCE: u64 = 192 * 1024;
 const UNITS_FOR_A_RECORD: u64 = 16;
 const KEYS: &[(&[u8], Value)] = &[
@@ -211,10 +212,12 @@ pub fn is_a_list_of_a_folder(archive: &Object<'_>, data: ObjectWindow) -> Result
         let read = data.end().saturating_sub(at).min(RECORDS_READ_AT_ONCE);
         archive
             .work()
-            .charge_bytes_within_the_budget(ByteWork::Digested, read)?;
-        piece.resize(usize::try_from(read).unwrap_or(0), 0);
-        archive.read_at(at, &mut piece)?;
-        for byte in &piece {
+            .charge_within_the_budget(read.div_ceil(BYTES_OF_A_LIST_FOR_A_UNIT))?;
+        piece.clear();
+        piece.resize(usize::try_from(blocks_for(read)).unwrap_or(0), 0);
+        let (listed, _) = piece.split_at_mut(usize::try_from(read).unwrap_or(0));
+        archive.read_at(at, listed)?;
+        for byte in &*listed {
             next = match (next, *byte) {
                 (InAList::AnItem | InAList::Zeros, 0) => InAList::Zeros,
                 (InAList::AnItem, letter) if LETTERS_OF_ITEMS.contains(&letter) => InAList::AName,
@@ -222,6 +225,10 @@ pub fn is_a_list_of_a_folder(archive: &Object<'_>, data: ObjectWindow) -> Result
                 (InAList::AName, _) => InAList::AName,
                 (InAList::AnItem | InAList::Zeros, _) => return Ok(false),
             };
+        }
+        let (blocks, _) = piece.as_chunks::<BLOCK_BYTES>();
+        if blocks.iter().any(states_data_by_its_numbers_alone) {
+            return Ok(false);
         }
         at = at.saturating_add(read);
     }
