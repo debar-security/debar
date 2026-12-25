@@ -12,6 +12,8 @@ mod hangul_document_from_fuzz_input;
 mod held_bytes_losses;
 #[path = "../../acceptance/src/hfs_plus_volume.rs"]
 pub mod hfs_plus_volume;
+#[path = "../../acceptance/src/nullsoft_installers.rs"]
+pub mod nullsoft_installers;
 mod objects_within_the_limits;
 #[path = "../../acceptance/src/ole2_document.rs"]
 pub mod ole2_document;

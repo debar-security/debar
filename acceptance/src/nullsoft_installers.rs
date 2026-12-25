@@ -1,4 +1,4 @@
-use std::io::{self, Write as _};
+use std::io::Write;
 
 use lzma_rust2::filter::bcj::BcjWriter;
 use lzma_rust2::{LzmaOptions, LzmaWriter};
@@ -113,7 +113,7 @@ impl Method {
         dictionary: USUAL_DICTIONARY,
     };
 
-    pub fn packed(self, contents: &[u8]) -> io::Result<Vec<u8>> {
+    pub fn packed(self, contents: &[u8]) -> std::io::Result<Vec<u8>> {
         match self {
             Self::Stored => Ok(contents.to_vec()),
             Self::Deflate => {
@@ -159,7 +159,7 @@ fn stored_blocks(contents: &[u8], behind_the_length: impl Fn(u16) -> Vec<u8>) ->
     packed
 }
 
-fn lzma(contents: &[u8], dictionary: u32) -> io::Result<Vec<u8>> {
+fn lzma(contents: &[u8], dictionary: u32) -> std::io::Result<Vec<u8>> {
     let mut options = LzmaOptions::with_preset(LZMA_PRESET);
     options.dict_size = dictionary;
     let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, true)?;
@@ -175,7 +175,7 @@ fn as_word(length: usize) -> u32 {
     u32::try_from(length).unwrap_or(u32::MAX)
 }
 
-pub fn block(contents: &[u8], method: Method) -> io::Result<Vec<u8>> {
+pub fn block(contents: &[u8], method: Method) -> std::io::Result<Vec<u8>> {
     let packed = method.packed(contents)?;
     let is_packed = method != Method::Stored && !contents.is_empty();
     Ok(if is_packed {
@@ -211,7 +211,7 @@ pub fn installer_around(
     .concat()
 }
 
-pub fn installer(files: &[&[u8]], method: Method) -> io::Result<Vec<u8>> {
+pub fn installer(files: &[&[u8]], method: Method) -> std::io::Result<Vec<u8>> {
     let mut blocks = Vec::new();
     for file in files {
         blocks.extend(block(file, method)?);
@@ -219,7 +219,7 @@ pub fn installer(files: &[&[u8]], method: Method) -> io::Result<Vec<u8>> {
     Ok(around(&blocks, files))
 }
 
-pub fn solid_installer(files: &[&[u8]], method: Method) -> io::Result<Vec<u8>> {
+pub fn solid_installer(files: &[&[u8]], method: Method) -> std::io::Result<Vec<u8>> {
     let mut run = Vec::new();
     for file in files {
         run.extend_from_slice(&as_word(file.len()).to_le_bytes());

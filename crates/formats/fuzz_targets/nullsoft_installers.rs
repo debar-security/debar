@@ -7,15 +7,17 @@ use std::sync::OnceLock;
 
 use cap::Cap;
 use debar_fuzz::bzip2_files::bzip2_blocks_without_checksums;
+use debar_fuzz::nullsoft_installers::{Entry, Pointers, patches, script};
 use debar_fuzz::{ObjectsWithinTheLimits, seen_alike_however_many_produced_bytes_are_held};
 use debar_image::{
-    ByteSet, Category, EngineFeature, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
-    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, EmbeddedObject, EngineFeature, FoundAtAnOffset, HeldStarts, Hosts, Image,
+    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
+    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
-    DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
-    ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
+    Completion, DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limit,
+    LimitEvent, Limits, Matching, ObjectObserver, ScanSettings, ScanTime, scan_with_modules,
 };
 
 #[global_allocator]
@@ -26,7 +28,7 @@ const LARGEST_DECODER_HISTORY: u64 = 8 * 1024 * 1024;
 const FILE_SIZE_STEP: u64 = 4 * 1024;
 const SCAN_SIZE_STEP: u64 = 16 * 1024;
 const SETTINGS_BYTES: usize = 8;
-const MARK_AT: u32 = 4;
+const MARK_AT: u16 = 4;
 const INSTALLER_MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
 const CHECKSUM: &[u8] = b"\x99\x88\x77\x66";
 const FIRST_HEADER_BYTES: usize = 28;
@@ -40,6 +42,12 @@ const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const MOST_BUILT_FILES: usize = 8;
 const STRETCHED_BYTES: usize = 70_000;
+const LARGEST_OBJECT_LEFT_UNSCANNED: usize = 5;
+const PROGRAM_MAGIC: &[u8] = b"MZ";
+const PROGRAM_START: &[u8] = b"MZ, which starts a program";
+const PATCHED_AT: u32 = 4;
+const PATCHED_AT_BYTE: usize = 4;
+const PATCH: &[u8] = b"WHICH";
 
 fn exact(text: &[u8]) -> Pattern {
     Pattern {
@@ -52,7 +60,11 @@ fn exact(text: &[u8]) -> Pattern {
     }
 }
 
-fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
+fn describe(
+    builder: &mut ImageBuilder,
+    kind: ObjectKind,
+    found_at_an_offset: Option<FoundAtAnOffset>,
+) {
     builder.describe_object_kind(
         kind,
         KindDescription {
@@ -68,7 +80,7 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
             },
             matched_again_as: None,
             found_in_full_scan_retypes: Vec::new(),
-            found_at_an_offset: None,
+            found_at_an_offset,
             executable: false,
         },
     );
@@ -89,20 +101,51 @@ fn compiled_image() -> &'static [u8] {
             wide_text_retry: None,
             most_found_at_offsets: 10,
         });
-        builder.add_type_magic(
-            MagicTable::Files,
-            MARK_AT,
-            INSTALLER_MARK,
-            ObjectKind::NullsoftInstaller,
-        );
+        for (at, magic, kind) in [
+            (
+                MARK_AT.into(),
+                INSTALLER_MARK,
+                ObjectKind::NullsoftInstaller,
+            ),
+            (0, PROGRAM_MAGIC, ObjectKind::WindowsExecutable),
+        ] {
+            builder.add_type_magic(MagicTable::Files, at, magic, kind);
+        }
         for kind in [
-            ObjectKind::NullsoftInstaller,
             ObjectKind::Untyped,
             ObjectKind::Text,
+            ObjectKind::TextUtf8,
+            ObjectKind::TextUtf16LittleEndian,
+            ObjectKind::TextUtf16BigEndian,
             ObjectKind::BinaryData,
+            ObjectKind::WindowsExecutable,
         ] {
-            describe(&mut builder, kind);
+            describe(&mut builder, kind, None);
         }
+        let behind_a_program = FoundAtAnOffset::Embedded {
+            object: EmbeddedObject {
+                scanned_as: ObjectKind::NullsoftInstaller,
+                starts_before_the_match: MARK_AT,
+                recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+                held_starts: HeldStarts::CompletingStartFirst,
+            },
+            hosts: Hosts::OnlyIn(vec![ObjectKind::WindowsExecutable]),
+        };
+        let kind = ObjectKind::NullsoftInstaller;
+        describe(&mut builder, kind, Some(behind_a_program));
+        builder
+            .add_pattern_signature(&PatternSignature {
+                group: RECOGNITION,
+                category: Category::Malware,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pattern: &exact(INSTALLER_MARK),
+                outcome: PatternOutcome::TypeFound(TypeFinding {
+                    found: ObjectKind::NullsoftInstaller,
+                    required: None,
+                }),
+            })
+            .unwrap();
         builder
             .add_pattern_signature(&PatternSignature {
                 group: GENERIC,
@@ -325,17 +368,105 @@ fn damaged(shape: Shape, at: u16, mut installer: Vec<u8>) -> Vec<u8> {
     installer
 }
 
-fn object_of(shape: Shape, damage_at: u16, rest: &[u8]) -> Vec<u8> {
-    let built = match shape.form % 4 {
-        0 => return rest.to_vec(),
-        1 => return around(shape, rest, usize::from(damage_at)),
+struct Fuzzed {
+    object: Vec<u8>,
+    planted: Vec<Vec<u8>>,
+}
+
+impl Fuzzed {
+    fn holding_nothing_planted(object: Vec<u8>) -> Self {
+        Self {
+            object,
+            planted: Vec::new(),
+        }
+    }
+}
+
+fn object_of(shape: Shape, damage_at: u16, rest: &[u8]) -> Fuzzed {
+    let built = match shape.form % 6 {
+        0 => return Fuzzed::holding_nothing_planted(rest.to_vec()),
+        1 => {
+            let object = around(shape, rest, usize::from(damage_at));
+            return Fuzzed::holding_nothing_planted(object);
+        }
         2 => block_by_block(shape, &files_of(shape, rest)),
-        _ => solid(shape, &files_of(shape, rest)),
+        3 => solid(shape, &files_of(shape, rest)),
+        4 => return led_by_a_script(shape, damage_at, rest, false),
+        _ => return led_by_a_script(shape, damage_at, rest, true),
     };
-    damaged(shape, damage_at, built)
+    Fuzzed::holding_nothing_planted(damaged(shape, damage_at, built))
+}
+
+fn led_by_a_script(shape: Shape, damage_at: u16, rest: &[u8], is_solid: bool) -> Fuzzed {
+    let mut quarters = rest.chunks(rest.len().div_ceil(4).max(1));
+    let [of_the_program, around_the_hidden, hidden, own] =
+        [(); 4].map(|()| quarters.next().unwrap_or_default());
+    let of_each = if is_solid {
+        Method::Stored
+    } else {
+        method_numbered(shape.method)
+    };
+    let program = [PROGRAM_START, of_the_program].concat();
+    let own_shape = Shape { layout: 0, ..shape };
+    let own_data = block_by_block(own_shape, &[around_the_hidden.to_vec(), own.to_vec()]);
+    let list = patches(&[(PATCHED_AT, PATCH)]);
+    let holding = [around_the_hidden, &framed(hidden, of_each)].concat();
+    let holding = framed(&holding, Method::Stored);
+    let entries = [
+        Entry::Extracts {
+            file_at: as_word(around_the_hidden.len().saturating_add(4)),
+        },
+        Entry::WritesAnUninstaller {
+            patches_at: as_word(holding.len()),
+            patch_bytes: as_word(list.len()),
+        },
+    ];
+    let pointers = if shape.layout & 0x80 == 0 {
+        Pointers::Of32Bits
+    } else {
+        Pointers::Of64Bits
+    };
+    let header = script(&entries, pointers);
+    let blocks = [
+        framed(&header, of_each),
+        holding,
+        framed(&list, of_each),
+        framed(&own_data, of_each),
+    ]
+    .concat();
+    let blocks = if is_solid {
+        encoded(method_numbered(shape.method), &blocks)
+    } else {
+        blocks
+    };
+    let installer = damaged(shape, damage_at, around(shape, &blocks, header.len()));
+    let mut uninstaller = [program.as_slice(), &own_data].concat();
+    let patched = uninstaller.iter_mut().skip(PATCHED_AT_BYTE);
+    for (byte, patch) in patched.zip(PATCH) {
+        *byte = *patch;
+    }
+    let planted = if shape.damage.is_multiple_of(4) {
+        let mut planted = vec![uninstaller];
+        planted.extend((hidden.len() > LARGEST_OBJECT_LEFT_UNSCANNED).then(|| hidden.to_vec()));
+        planted
+    } else {
+        Vec::new()
+    };
+    Fuzzed {
+        object: [program, installer].concat(),
+        planted,
+    }
+}
+
+fn holds(object: &FinishedObject<'_>, planted: &[u8]) -> bool {
+    let mut bytes = vec![0; planted.len()];
+    u64::try_from(planted.len()) == Ok(object.bytes.length())
+        && object.bytes.read_again_at(0, &mut bytes).is_ok()
+        && bytes == planted
 }
 
 struct WithinTheLimits {
+    planted_and_not_seen: Vec<Vec<u8>>,
     of_the_files: ObjectsWithinTheLimits,
     most_headers: u64,
     headers_finished: u64,
@@ -343,6 +474,8 @@ struct WithinTheLimits {
 
 impl ObjectObserver for WithinTheLimits {
     fn object_finished(&mut self, object: &FinishedObject<'_>) {
+        self.planted_and_not_seen
+            .retain(|planted| !holds(object, planted));
         if object.kind != Some(ObjectKind::Untyped) {
             self.of_the_files.object_finished(object);
             return;
@@ -395,7 +528,7 @@ fn fuzzed(input: &[u8]) {
     let (damage_at, rest) = rest
         .split_first_chunk::<2>()
         .map_or((0, rest), |(at, rest)| (u16::from_le_bytes(*at), rest));
-    let object = object_of(shape, damage_at, rest);
+    let Fuzzed { object, planted } = object_of(shape, damage_at, rest);
     let most_files = u64::from(files % 64).saturating_add(1);
     let limits = Limits {
         longest_scan: Some(ScanTime::from_milliseconds(
@@ -426,6 +559,7 @@ fn fuzzed(input: &[u8]) {
     };
     let image = opened_image();
     let mut bounds = WithinTheLimits {
+        planted_and_not_seen: planted,
         of_the_files: ObjectsWithinTheLimits::of(&limits),
         most_headers: most_files,
         headers_finished: 0,
@@ -438,7 +572,16 @@ fn fuzzed(input: &[u8]) {
         FormatModules::built_in(),
         &mut bounds,
     );
+    let left_out_nothing = |reached: &LimitEvent| reached.limit == Limit::DamagedStructure;
+    let scanned_what_the_limits_leave = !matches!(report.completion, Completion::Incomplete(_))
+        && settings.matching == Matching::EveryMatch
+        && report.limits.iter().all(left_out_nothing);
     drop(report);
+    assert!(
+        !scanned_what_the_limits_leave || bounds.planted_and_not_seen.is_empty(),
+        "{} parts only the script leads to were neither scanned nor named",
+        bounds.planted_and_not_seen.len()
+    );
     seen_alike_however_many_produced_bytes_are_held(&settings, |settings, observer| {
         scan_with_modules(
             &image,
