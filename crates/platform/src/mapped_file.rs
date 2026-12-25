@@ -1016,9 +1016,9 @@ mod tests {
     const COPY_DIRECTORY_TO_USE: &str = "DEBAR_TEST_COPY_DIRECTORY";
     const COPIED_AS_ANOTHER_USER: &str =
         "mapped_file::tests::copies_into_the_directory_it_is_handed_as_another_user";
-    const IMAGE_OF_A_THIRD_USER: &str = "DEBAR_TEST_IMAGE_OF_A_THIRD_USER";
+    const IMAGES_SHOWN_AS_OWN: &str = "DEBAR_TEST_IMAGES_SHOWN_AS_OWN";
     const JUDGED_AS_ANOTHER_USER: &str =
-        "mapped_file::tests::judges_the_image_it_is_handed_as_if_shown_as_its_own";
+        "mapped_file::tests::judges_the_images_it_is_handed_as_if_shown_as_its_own";
 
     fn open_unlinked_copy(directory: &DirectoryDescriptor) -> Result<File, CopyRefusal> {
         directory.open_unlinked_file(|| swept_then_named(directory), refusal_of)
@@ -1145,50 +1145,68 @@ mod tests {
 
     #[test]
     #[ignore = "run only by an_image_shown_as_this_user_s_is_refused_unless_the_kernel_confirms_it"]
-    fn judges_the_image_it_is_handed_as_if_shown_as_its_own() {
-        let image = PathBuf::from(std::env::var_os(IMAGE_OF_A_THIRD_USER).unwrap());
-        let shown_as_owned_by = |owner, opened: io::Result<File>| {
+    fn judges_the_images_it_is_handed_as_if_shown_as_its_own() {
+        let folder = PathBuf::from(std::env::var_os(IMAGES_SHOWN_AS_OWN).unwrap());
+        let judged = |name: &str, flags, owner| {
+            let path = folder.join(name);
+            let file = OpenOptions::new()
+                .read(true)
+                .custom_flags(flags)
+                .open(&path)
+                .unwrap();
             UnchangeableFile {
-                file: opened.unwrap(),
+                file,
                 length: 0,
                 owner,
             }
-            .owned_by_a_trusted_user(&image)
+            .owned_by_a_trusted_user(&path)
+            .map(drop)
         };
-        let refused_with = |opened| match shown_as_owned_by(ANOTHER_USER, opened) {
-            Err(MappingError::OwnerNotConfirmed { reason, .. }) => reason.raw_os_error(),
-            Err(other) => panic!("{other}"),
-            Ok(_) => None,
-        };
-        let one_the_kernel_answers_nothing_about = OpenOptions::new()
-            .read(true)
-            .custom_flags(libc::O_PATH)
-            .open(&image);
-        assert_eq!(refused_with(File::open(&image)), Some(libc::EPERM));
-        assert_eq!(
-            refused_with(one_the_kernel_answers_nothing_about),
-            Some(libc::EBADF)
-        );
-        assert!(shown_as_owned_by(ADMINISTRATOR, File::open(&image)).is_ok());
+        for flags in [0, libc::O_PATH] {
+            assert!(judged("own", flags, ANOTHER_USER).is_ok(), "{flags:#o}");
+            assert!(judged("third", flags, ADMINISTRATOR).is_ok(), "{flags:#o}");
+        }
+        for (name, flags, expected) in [
+            ("third", 0, libc::EPERM),
+            ("third", libc::O_PATH, libc::EPERM),
+            ("unreadable", libc::O_PATH, libc::EACCES),
+        ] {
+            let refused = judged(name, flags, ANOTHER_USER).unwrap_err();
+            let MappingError::OwnerNotConfirmed { reason, .. } = &refused else {
+                panic!("{refused}");
+            };
+            assert_eq!(reason.raw_os_error(), Some(expected), "{name}");
+            assert!(refused.to_string().ends_with("54321 can stand for every user without a number there; make root there the owner of the image, or run Debar as the user who owns it, under a number of its own"), "{refused}");
+        }
     }
 
     #[test]
     #[cfg_attr(miri, ignore = "Miri cannot start a process")]
     fn an_image_shown_as_this_user_s_is_refused_unless_the_kernel_confirms_it() {
+        use std::os::unix::fs::PermissionsExt;
         use std::os::unix::process::CommandExt;
 
-        let image =
-            std::env::temp_dir().join(format!("debar-third-user-s-image-{}", std::process::id()));
-        std::fs::write(&image, b"an image").unwrap();
-        std::os::unix::fs::chown(&image, Some(ANOTHER_USER + 1), None).unwrap();
+        let folder =
+            std::env::temp_dir().join(format!("debar-images-shown-as-own-{}", std::process::id()));
+        std::fs::create_dir(&folder).unwrap();
+        for (name, owner, mode) in [
+            ("own", ANOTHER_USER, 0o444),
+            ("third", ANOTHER_USER + 1, 0o444),
+            ("unreadable", ANOTHER_USER + 1, 0),
+        ] {
+            let image = folder.join(name);
+            std::fs::write(&image, b"an image").unwrap();
+            std::fs::set_permissions(&image, std::fs::Permissions::from_mode(mode)).unwrap();
+            std::os::unix::fs::chown(&image, Some(owner), None).unwrap();
+        }
         let judged = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", JUDGED_AS_ANOTHER_USER, "--ignored"])
-            .env(IMAGE_OF_A_THIRD_USER, &image)
+            .env(IMAGES_SHOWN_AS_OWN, &folder)
             .uid(ANOTHER_USER)
             .gid(ANOTHER_USER)
             .output()
             .unwrap();
-        std::fs::remove_file(&image).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
 
         let report = String::from_utf8_lossy(&judged.stdout);
         assert!(

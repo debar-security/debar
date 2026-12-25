@@ -614,8 +614,8 @@ fn image_opened_again_while_confined(folder: &Path) -> Result<ExitCode, ProbeErr
     let image_place =
         MappingPlace::hold(&folder.join("image")).map_err(setup("hold the image's place"))?;
     let open = || match image_in_use(&image_place) {
-        Ok(_) => "mapped".to_owned(),
-        Err(ProbeError::Setup { cause, .. }) => cause,
+        Ok(_) => "used".to_owned(),
+        Err(ProbeError::Setup { cause, .. }) => format!("refused: {cause}"),
         Err(ProbeError::NotUnderstood) => "not understood".to_owned(),
     };
     report(&format!("image: {}", open()));

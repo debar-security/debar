@@ -230,6 +230,7 @@ const THIS_USER: u32 = 54_321;
 const ANOTHER_USER: u32 = 54_322;
 const SHOWN_FOR_USERS_WITHOUT_A_NUMBER: u32 = 65_534;
 const ACTING_AS_ANY_OWNER: [&str; 2] = ["--inh-caps=+fowner", "--ambient-caps=+fowner"];
+const NOT_CONFIRMED: &str = "65534 can stand for every user without a number there; make root there the owner of the image, or run Debar as the user who owns it, under a number of its own";
 const UNSHARED: &str = "unshared\n";
 const ONCE_USERS_ARE_MAPPED: &str = "echo unshared; read -r mapped; exec \"$@\"";
 
@@ -292,7 +293,7 @@ fn image_owned_by(owner: u32) -> PathBuf {
     image.parent().unwrap().to_path_buf()
 }
 
-fn told_of_the_image_before_and_after_confinement(probed: &Output) -> Vec<String> {
+fn assert_used_before_and_after_confinement_unless(refused_as: Option<&str>, probed: &Output) {
     assert!(probed.status.success(), "{CONFIRMED_OWNER}: {probed:?}");
     let told: Vec<String> = [&probed.stdout, &probed.stderr]
         .iter()
@@ -305,7 +306,14 @@ fn told_of_the_image_before_and_after_confinement(probed: &Output) -> Vec<String
         .filter_map(|line| Some(line.strip_prefix("image: ")?.to_owned()))
         .collect();
     assert_eq!(told.len(), 2, "{CONFIRMED_OWNER}: {probed:?}");
-    told
+    for told in told {
+        let as_expected = match (refused_as, told.strip_prefix("refused: ")) {
+            (Some(said), Some(refusal)) => refusal.contains(said),
+            (None, None) => told == "used",
+            _ => false,
+        };
+        assert!(as_expected, "{CONFIRMED_OWNER}: {told}, not {refused_as:?}");
+    }
 }
 
 #[test]
@@ -314,31 +322,23 @@ fn an_image_shown_as_owned_by_the_user_debar_runs_as_is_used_only_when_the_kerne
     let folders = [ADMINISTRATOR, THIS_USER, ANOTHER_USER].map(image_owned_by);
     let namespaces = user_namespaces_can_be_made();
     for capabilities in [&[][..], &ACTING_AS_ANY_OWNER] {
-        for (folder, expected) in folders
+        for (folder, refused_as) in folders
             .iter()
-            .zip(["mapped", "mapped", "is owned by user 54322"])
+            .zip([None, None, Some("is owned by user 54322")])
         {
             let probed = run(&as_user(THIS_USER, capabilities, folder));
-            for told in told_of_the_image_before_and_after_confinement(&probed) {
-                assert!(told.contains(expected), "{CONFIRMED_OWNER}: {told}");
-            }
+            assert_used_before_and_after_confinement_unless(refused_as, &probed);
         }
         if !namespaces {
             continue;
         }
-        let not_confirmed = "65534 can stand for every user without a number there";
-        for (folder, expected) in folders.iter().zip(["mapped", "mapped", not_confirmed]) {
+        for (folder, refused_as) in folders.iter().zip([None, None, Some(NOT_CONFIRMED)]) {
             let probed = run_where_only_root_and_this_user_have_a_number(&as_user(
                 SHOWN_FOR_USERS_WITHOUT_A_NUMBER,
                 capabilities,
                 folder,
             ));
-            for told in told_of_the_image_before_and_after_confinement(&probed) {
-                assert!(
-                    told.contains(expected),
-                    "{CONFIRMED_OWNER}: in a user namespace: {told}"
-                );
-            }
+            assert_used_before_and_after_confinement_unless(refused_as, &probed);
         }
     }
     for folder in folders {
