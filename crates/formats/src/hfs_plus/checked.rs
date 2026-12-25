@@ -24,6 +24,8 @@ use crate::hfs_plus::volume::{Fork, Volume};
 use crate::limits::Limit;
 use crate::object::Object;
 
+const BYTES_AHEAD_OF_THE_HEADER: usize = 1024;
+
 pub enum Stopped {
     Contradicted,
     NoRoom,
@@ -107,6 +109,9 @@ impl<'o> VolumeChecked<'_, 'o> {
         ] {
             pieces.fork(fork, number, KindOfFork::Data)?;
         }
+        if counts.has_bad_blocks {
+            pieces.bad_blocks()?;
+        }
         let mut catalog = CatalogChecked::read(
             &self.file(&volume.catalog, THE_CATALOG_FILE)?,
             volume,
@@ -124,7 +129,19 @@ impl<'o> VolumeChecked<'_, 'o> {
         catalog.agrees_with(&counts)?;
         let map = self.file(&volume.allocation, THE_ALLOCATION_FILE)?;
         let free = free_blocks_in_the_map(&map, volume, pieces.every_piece()?)?;
-        agreed(free == counts.free_blocks)
+        agreed(free == counts.free_blocks)?;
+        self.nothing_else_starts_where_it_does()
+    }
+
+    fn nothing_else_starts_where_it_does(&self) -> Checked<()> {
+        let mut ahead = [0u8; BYTES_AHEAD_OF_THE_HEADER];
+        self.object.read_at(0, &mut ahead)?;
+        let [first, others @ ..] = ahead;
+        if others.iter().all(|byte| *byte == first) {
+            Ok(())
+        } else {
+            Err(Stopped::NotBuilt)
+        }
     }
 
     fn file(&self, fork: &Fork, number: u32) -> Checked<Object<'o>> {

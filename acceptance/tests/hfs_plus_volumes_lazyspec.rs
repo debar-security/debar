@@ -447,7 +447,13 @@ fn what_an_hfs_volume_holds_that_debar_cannot_read_is_named() {
     claimed_by_nobody.blocks_of_nothing = vec![text_of(PLAIN, 90)];
     let mut nothing_in_its_blocks = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
     nothing_in_its_blocks.blocks_of_nothing = vec![vec![0; BLOCK]];
+    let mut starts_as_something_else = HfsPlusVolume::of(vec![File::holding("a", &plain)]);
+    starts_as_something_else.boot_blocks = text_of(PLAIN, 90);
     let cases = [
+        (
+            hfs_plus_volume(&starts_as_something_else).bytes,
+            "not-built",
+        ),
         (packed(13, vec![1, 2, 3]), "undecoded-compression"),
         (packed(11, vec![b'b'; 40]), "damaged-structure"),
         (volume(vec![without_its_attribute]), "damaged-structure"),

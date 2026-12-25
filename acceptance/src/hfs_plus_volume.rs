@@ -6,6 +6,7 @@ pub const CHUNK: usize = 65536;
 pub const HEADER_AT: usize = 1024;
 const HEADER_BYTES: usize = 512;
 const SPARE_HEADER_FROM_THE_END: usize = 1024;
+const FILE_OF_BAD_BLOCKS: u32 = 5;
 const EXTENTS_IN_A_RECORD: usize = 8;
 const FIRST_FILE_NUMBER: u32 = 16;
 const ROOT: u32 = 2;
@@ -171,6 +172,7 @@ pub struct HfsPlusVolume {
     pub boot_blocks: Vec<u8>,
     pub behind_the_volume: Vec<u8>,
     pub blocks_of_nothing: Vec<Vec<u8>>,
+    pub bad_blocks: usize,
 }
 
 impl HfsPlusVolume {
@@ -182,6 +184,7 @@ impl HfsPlusVolume {
             boot_blocks: vec![0; HEADER_AT],
             behind_the_volume: Vec::new(),
             blocks_of_nothing: Vec::new(),
+            bad_blocks: 0,
         }
     }
 
@@ -257,6 +260,7 @@ pub struct Written {
     pub allocation: Range<usize>,
 }
 
+#[derive(Clone)]
 struct Extent {
     first: usize,
     blocks: usize,
@@ -338,6 +342,7 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
     for bytes in &volume.blocks_of_nothing {
         blocks.placed(bytes, 1, 0);
     }
+    further.extend(records_of_bad_blocks(volume.bad_blocks, &mut blocks));
     for (number, parent, file) in volume.each_file() {
         let data = blocks.placed(&file.data, file.pieces, file.blocks_behind_the_end);
         let resource = blocks.placed(&file.resource, file.pieces, 0);
@@ -565,6 +570,21 @@ fn attribute_records(
             records
         }
     }
+}
+
+fn records_of_bad_blocks(bad: usize, blocks: &mut Blocks) -> Vec<Record> {
+    let mut extents = vec![
+        Extent {
+            first: 0,
+            blocks: 0
+        };
+        EXTENTS_IN_A_RECORD
+    ];
+    for _ in 0..bad {
+        blocks.placed(b"", 1, 1);
+        extents.extend(blocks.placed(&[0; BLOCK], 1, 0));
+    }
+    further_extents(FILE_OF_BAD_BLOCKS, 0, &extents)
 }
 
 fn further_extents(number: u32, kind: u8, extents: &[Extent]) -> Vec<Record> {

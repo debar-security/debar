@@ -27,6 +27,7 @@ const VOLUMES: OneFormat = OneFormat {
     typed_by: (0, &MARK),
 };
 const DAMAGED: &str = "DamagedStructure";
+const NOT_BUILT: &str = "NotBuilt";
 const LINKED_FILES: &str = "\0\0\0\0HFS+ Private Data";
 const SPARE_FROM_THE_END: usize = 1024;
 const HEADER_BYTES: usize = 512;
@@ -35,15 +36,14 @@ const FOLDERS_COUNTED_AT: usize = 36;
 const FREE_BLOCKS_AT: usize = 48;
 const NEXT_NUMBER_AT: usize = 64;
 const TREE_HEADER_AT: usize = 14;
+const COMPARED_AS_AT: usize = 51;
+const FILE_RECORD_BYTES: usize = 248;
 
 fn named(volume: &[u8]) -> Vec<String> {
-    let mut typed = volume.to_vec();
-    typed[..MARK.len()].copy_from_slice(&MARK);
-    VOLUMES.scanned(&typed).named()
+    VOLUMES.scanned(volume).named()
 }
 
-fn sound(volume: HfsPlusVolume) -> Written {
-    let mut volume = volume;
+fn sound(mut volume: HfsPlusVolume) -> Written {
     volume.boot_blocks = vec![MARK[0]; HEADER_AT];
     hfs_plus_volume(&volume)
 }
@@ -162,6 +162,181 @@ fn a_tree_of_attributes_as_macos_heads_it_holds_up_and_no_other_tree_does() {
     assert_eq!(named(&volume.written.bytes), [DAMAGED]);
 }
 
+type Expected = &'static [&'static str];
+
+const HEADED_IN_OTHER_WAYS: &[(&str, Expected, Change)] = &[
+    (
+        "a volume that may regard case and does not",
+        &[],
+        |volume| {
+            volume.put_in_both(0, b"HX\0\x05");
+            volume.put(volume.written.catalog.start + COMPARED_AS_AT, &[0xcf]);
+        },
+    ),
+    (
+        "one that regards case, in the other order",
+        &[DAMAGED],
+        |volume| {
+            volume.put_in_both(0, b"HX\0\x05");
+            volume.put(volume.written.catalog.start + COMPARED_AS_AT, &[0xbc]);
+        },
+    ),
+    (
+        "one that may not regard case and does",
+        &[DAMAGED],
+        |volume| {
+            volume.put(volume.written.catalog.start + COMPARED_AS_AT, &[0xbc]);
+        },
+    ),
+    ("numbers that are used again", &[], |volume| {
+        volume.put_in_both(NEXT_NUMBER_AT, &[0, 0, 0, 17]);
+        volume.put_in_both(6, &[0x10]);
+    }),
+    ("a root whose name is locked", &[DAMAGED], |volume| {
+        let root = volume.body_in_the_catalog(1, "volume");
+        volume.put(root + 56, &[0x10]);
+    }),
+    ("a file that says it has no thread", &[DAMAGED], |volume| {
+        let file = volume.body_in_the_catalog(2, "alpha");
+        volume.put(file + 3, &[0]);
+    }),
+    ("a plain file in a chain of links", &[DAMAGED], |volume| {
+        let file = volume.body_in_the_catalog(2, "alpha");
+        volume.put(file + 3, &[0x22]);
+    }),
+    ("a plain file of two links", &[DAMAGED], |volume| {
+        let file = volume.body_in_the_catalog(2, "alpha");
+        volume.put_word(file + 44, 2);
+    }),
+    ("an alias", &[], |volume| {
+        let file = volume.body_in_the_catalog(2, "alpha");
+        volume.put(file + 48, b"fdrpMACS");
+    }),
+    ("a link to a folder", &[NOT_BUILT], |volume| {
+        let file = volume.body_in_the_catalog(2, "alpha");
+        volume.put(file + 48, b"fdrpMACS");
+        volume.put(file + 3, &[0x22]);
+    }),
+    ("a folder links lead to", &[NOT_BUILT], |volume| {
+        let folder = volume.body_in_the_catalog(2, "outer");
+        volume.put(folder + 3, &[0x20]);
+    }),
+    ("a folder that counts its folders", &[], |volume| {
+        let folder = volume.body_in_the_catalog(2, "outer");
+        volume.put(folder + 3, &[0x10]);
+        volume.put_word(folder + 84, 1);
+    }),
+    (
+        "a folder that counts its folders wrong",
+        &[DAMAGED],
+        |volume| {
+            let folder = volume.body_in_the_catalog(2, "outer");
+            volume.put(folder + 3, &[0x10]);
+            volume.put_word(folder + 84, 2);
+        },
+    ),
+    (
+        "two whole records in each other's place",
+        &[DAMAGED],
+        |volume| {
+            let one = volume.key_in_the_catalog(2, "\u{434}");
+            let other = volume.key_in_the_catalog(2, "\u{416}");
+            let both = one.min(other)..one.max(other);
+            let length = 2 + 8 + FILE_RECORD_BYTES;
+            assert_eq!(both.len(), length);
+            volume.written.bytes[both.start..both.end + length].rotate_left(length);
+        },
+    ),
+];
+
+#[test]
+fn a_volume_is_judged_by_what_its_format_lets_it_say() {
+    for (case, expected, change) in HEADED_IN_OTHER_WAYS {
+        let mut volume = Changed::of(with_folders());
+        change(&mut volume);
+        assert_eq!(named(&volume.written.bytes), *expected, "{case}");
+    }
+}
+
+#[test]
+fn a_volume_with_bytes_ahead_of_its_header_may_be_the_start_of_another_format() {
+    let mut volume = sound(with_folders()).bytes;
+    volume[HEADER_AT - 1] = b'x';
+    assert!(named(&volume).contains(&NOT_BUILT.to_owned()));
+}
+
+#[test]
+fn folders_that_lead_to_one_another_and_not_to_the_root_are_named() {
+    let volume = HfsPlusVolume::of(Vec::new())
+        .with_a_folder(folder("one", Some(1), Vec::new()))
+        .with_a_folder(folder("other", Some(0), Vec::new()));
+    assert_eq!(named(&sound(volume).bytes), [DAMAGED]);
+}
+
+#[test]
+fn a_spare_header_lies_at_the_end_of_the_partition() {
+    for behind in (1..=7).map(|sectors| sectors * 512) {
+        let mut volume = sound(with_folders()).bytes;
+        let spare_at = volume.len() - SPARE_FROM_THE_END;
+        let spare = volume[spare_at..spare_at + HEADER_BYTES].to_vec();
+        volume.resize(volume.len() + behind, 0);
+        assert_eq!(named(&volume), [DAMAGED], "{behind}");
+        volume[spare_at..spare_at + HEADER_BYTES].fill(0);
+        let end = volume.len() - SPARE_FROM_THE_END;
+        volume[end..end + HEADER_BYTES].copy_from_slice(&spare);
+        assert_eq!(named(&volume), Vec::<String>::new(), "{behind}");
+        for hidden_at in (spare_at..volume.len()).step_by(512) {
+            if (end..end + HEADER_BYTES).contains(&hidden_at) {
+                continue;
+            }
+            let hidden: Vec<u8> = (1..=200).collect();
+            let mut hiding = volume.clone();
+            hiding[hidden_at..hidden_at + hidden.len()].copy_from_slice(&hidden);
+            let seen = VOLUMES.scanned(&hiding);
+            assert!(
+                seen.objects
+                    .iter()
+                    .any(|object| object.windows(hidden.len()).any(|window| window == hidden)),
+                "{behind}, {hidden_at}"
+            );
+        }
+    }
+}
+
+#[test]
+fn blocks_set_aside_as_bad_are_held_where_the_header_says_there_are_some() {
+    const HAS_BAD_BLOCKS: [u8; 1] = [2];
+    let mut with_bad_blocks = with_folders();
+    with_bad_blocks.bad_blocks = 20;
+    let mut volume = Changed::of(with_bad_blocks);
+    assert_eq!(named(&volume.written.bytes), [DAMAGED]);
+    volume.put_in_both(6, &HAS_BAD_BLOCKS);
+    assert_eq!(named(&volume.written.bytes), Vec::<String>::new());
+}
+
+#[test]
+fn a_key_of_an_index_may_differ_from_its_leaf_in_case() {
+    let mut volume = Changed::of(many_files());
+    let root = volume.word(volume.written.catalog.start + 16);
+    let in_the_root = volume.written.catalog.start + usize::try_from(root).unwrap() * NODE;
+    let name = volume.at(b"\0f\0i\0l\0e", in_the_root..in_the_root + NODE);
+    volume.put(name, b"\0F");
+    assert_eq!(named(&volume.written.bytes), Vec::<String>::new());
+    volume.put(name, b"\0g");
+    assert_eq!(named(&volume.written.bytes), [DAMAGED]);
+}
+
+#[test]
+fn a_list_of_access_is_told_from_other_attributes() {
+    let with_a_list = File::holding("a", b"")
+        .with_an_attribute("com.apple.system.Security", Value::InTheRecord(vec![1, 2]));
+    let mut volume = Changed::of(HfsPlusVolume::of(vec![with_a_list]));
+    assert_eq!(named(&volume.written.bytes), [DAMAGED]);
+    let file = volume.body_in_the_catalog(2, "a");
+    volume.put(file + 3, &[0x0e]);
+    assert_eq!(named(&volume.written.bytes), Vec::<String>::new());
+}
+
 #[test]
 fn links_that_do_not_agree_with_the_file_they_lead_to_are_named() {
     let one = |links| vec![linked_file("iNode17", links, None)];
@@ -205,6 +380,17 @@ fn links_that_do_not_agree_with_the_file_they_lead_to_are_named() {
             ),
         ),
         (
+            "a link with bytes of its own",
+            with_links(
+                vec![File::holding("a", b"x").linked(Link {
+                    leads_to_another_file: true,
+                    number: 17,
+                    chained: None,
+                })],
+                one(1),
+            ),
+        ),
+        (
             "a chain nothing starts",
             chain([None; 2], Some(chained(16, 0, 0))),
         ),
@@ -240,10 +426,14 @@ impl Changed {
         self.put(at, &word.to_be_bytes());
     }
 
-    fn put_in_both_headers(&mut self, at: usize, word: u32) {
+    fn put_in_both(&mut self, at: usize, bytes: &[u8]) {
         let spare = self.written.bytes.len() - SPARE_FROM_THE_END;
-        self.put_word(HEADER_AT + at, word);
-        self.put_word(spare + at, word);
+        self.put(HEADER_AT + at, bytes);
+        self.put(spare + at, bytes);
+    }
+
+    fn put_in_both_headers(&mut self, at: usize, word: u32) {
+        self.put_in_both(at, &word.to_be_bytes());
     }
 
     fn at(&self, bytes: &[u8], within: Range<usize>) -> usize {

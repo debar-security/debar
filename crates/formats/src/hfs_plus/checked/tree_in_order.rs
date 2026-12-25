@@ -198,7 +198,10 @@ impl Walk<'_, '_> {
                     && (is_a_leaf
                         || self.header.has_keys_of_any_length_in_its_index
                         || record.key.len() == usize::from(self.header.longest_key))
-                    && (index > 0 || known_as.is_none_or(|known| known == record.key))
+                    && (index > 0
+                        || known_as.is_none_or(|known| {
+                            self.records.compared(known, record.key) == Ordering::Equal
+                        }))
                     && (row.last_key.is_empty()
                         || self.records.compared(&row.last_key, record.key) == Ordering::Less),
             )?;

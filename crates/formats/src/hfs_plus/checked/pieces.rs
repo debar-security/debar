@@ -11,6 +11,7 @@ use crate::hfs_plus::volume::{
 };
 use crate::object::Object;
 
+const FILE_OF_BAD_BLOCKS: u32 = 5;
 const KEY_BYTES: u16 = 10;
 const NUMBER_AT: usize = 2;
 const FIRST_BLOCK_AT: usize = 6;
@@ -115,27 +116,47 @@ impl<'v, 'o> Pieces<'v, 'o> {
         let mut followed = self.record_followed(&fork.extents, 0)?;
         while followed.blocks < fork.blocks {
             agreed(followed.goes_on)?;
-            self.object
-                .work()
-                .charge_within_the_budget(UNITS_FOR_A_RECORD_LOOKED_UP)?;
             let place = Place {
                 number,
                 is_a_resource_fork: kind == KindOfFork::Resource,
                 first_block: followed.blocks,
             };
-            let further = self.further.as_slice();
-            let at = further.partition_point(|(further, _)| *further < place);
-            let (_, extents) = further
-                .get(at)
-                .copied()
-                .filter(|(further, _)| *further == place)
+            followed = self
+                .further_followed_at(place)?
                 .ok_or(Stopped::Contradicted)?;
-            self.further_followed = self.further_followed.saturating_add(1);
-            let before = followed.blocks;
-            followed = self.record_followed(&extents, before)?;
-            agreed(followed.blocks > before)?;
         }
         agreed(followed.blocks == fork.blocks)
+    }
+
+    pub fn bad_blocks(&mut self) -> Checked<()> {
+        let mut first_block = 0;
+        while let Some(followed) = self.further_followed_at(Place {
+            number: FILE_OF_BAD_BLOCKS,
+            is_a_resource_fork: false,
+            first_block,
+        })? {
+            first_block = followed.blocks;
+        }
+        Ok(())
+    }
+
+    fn further_followed_at(&mut self, place: Place) -> Checked<Option<Followed>> {
+        self.object
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_RECORD_LOOKED_UP)?;
+        let further = self.further.as_slice();
+        let at = further.partition_point(|(further, _)| *further < place);
+        let found = further
+            .get(at)
+            .copied()
+            .filter(|(further, _)| *further == place);
+        let Some((_, extents)) = found else {
+            return Ok(None);
+        };
+        self.further_followed = self.further_followed.saturating_add(1);
+        let followed = self.record_followed(&extents, place.first_block)?;
+        agreed(followed.blocks > place.first_block)?;
+        Ok(Some(followed))
     }
 
     pub fn further_extents_read(

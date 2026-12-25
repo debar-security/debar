@@ -98,6 +98,26 @@ fn a_fork_there_is_no_room_to_list_never_passes_as_scanned() {
 }
 
 #[test]
+fn a_volume_there_is_no_room_to_check_is_named_for_that_alone() {
+    let volume = written(
+        (0..300)
+            .map(|number| File::holding(&format!("file {number:03}"), b""))
+            .collect(),
+    );
+    assert_eq!(
+        holding_extra_content_of(&volume, 200_000).named(),
+        Vec::<String>::new()
+    );
+    for most_bytes_held in [1_000, 4_000, 10_000] {
+        assert_eq!(
+            holding_extra_content_of(&volume, most_bytes_held).named(),
+            [EXTRA_SIZE],
+            "{most_bytes_held}"
+        );
+    }
+}
+
+#[test]
 fn want_of_room_is_never_taken_for_damage() {
     let packed_in_attributes = written(
         (0..200)

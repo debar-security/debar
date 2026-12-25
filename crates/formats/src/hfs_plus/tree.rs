@@ -23,6 +23,7 @@ const FIRST_LEAF_AT: usize = 24;
 const NODE_SIZE_AT: usize = 32;
 const NODES_AT: usize = 36;
 const NODE_SIZES: std::ops::RangeInclusive<u16> = 512..=32768;
+const BYTES_OF_A_NODE_FOR_A_UNIT: u64 = 256;
 const UNITS_FOR_A_NODE: u64 = 16;
 const UNITS_FOR_A_RECORD: u64 = 4;
 
@@ -201,6 +202,7 @@ impl<'o> Tree<'o> {
 
     pub fn node(&self, number: u32) -> Result<Node, InputError> {
         self.charge_a_node()?;
+        self.charge(u64::from(self.node_size) / BYTES_OF_A_NODE_FOR_A_UNIT)?;
         let mut node = Node {
             number,
             bytes: vec![0; usize::from(self.node_size)],

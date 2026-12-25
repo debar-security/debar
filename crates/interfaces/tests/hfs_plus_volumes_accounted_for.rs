@@ -276,7 +276,7 @@ fn bytes_the_volume_does_not_give_to_a_file_are_scanned_or_named() {
     behind.behind_the_volume.clone_from(&hidden);
     let seen = VOLUMES.scanned(&hfs_plus_volume(&behind).bytes);
     assert_eq!(seen.times_holding(&hidden), 1);
-    assert_eq!(seen.named(), Vec::<String>::new());
+    assert_eq!(seen.named(), ["DamagedStructure"]);
 
     let mut slack = written(vec![File::holding("one", &text(1, 50))]).bytes;
     slack[BLOCK + 100..BLOCK + 800].copy_from_slice(&hidden);

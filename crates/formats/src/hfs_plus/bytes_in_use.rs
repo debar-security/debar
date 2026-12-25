@@ -30,7 +30,8 @@ pub fn blocks_allocated(
     }
     let mut own = ChargedList::within(accounts.memory());
     let mut has_room = true;
-    for header in headers_read(object, &volume)?.into_iter().flatten() {
+    let headers = headers_read(object, &volume)?;
+    for header in headers.into_iter().flatten() {
         has_room &= own.pushed(header);
     }
     let mut bitmap = None;
@@ -52,12 +53,21 @@ pub fn blocks_allocated(
         each(everything_in(object));
         return Ok(BytesInUse::Stated);
     };
-    let behind_the_volume = ObjectWindow {
-        offset: volume.length(),
-        length: object.length().saturating_sub(volume.length()),
-    };
-    if behind_the_volume.length > 0 && each(behind_the_volume) == AfterTheWindow::Stop {
-        return Ok(BytesInUse::Stated);
+    let [_, spare] = headers;
+    let ends_at = object.length();
+    let (spare_starts_at, spare_ends_at) =
+        spare.map_or((ends_at, ends_at), |spare| (spare.offset, spare.end()));
+    for (from, to) in [
+        (volume.length(), spare_starts_at),
+        (spare_ends_at.max(volume.length()), ends_at),
+    ] {
+        let behind_the_volume = ObjectWindow {
+            offset: from,
+            length: to.saturating_sub(from),
+        };
+        if behind_the_volume.length > 0 && each(behind_the_volume) == AfterTheWindow::Stop {
+            return Ok(BytesInUse::Stated);
+        }
     }
     own.sort_by_key(|window| window.offset);
     let mut stretches = Stretches {

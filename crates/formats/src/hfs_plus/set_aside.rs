@@ -13,7 +13,7 @@ pub struct BytesKept {
 
 #[derive(Debug, Clone, Copy)]
 pub struct BytesSetAside {
-    left: [ObjectWindow; 5],
+    left: [ObjectWindow; 6],
     next: usize,
 }
 
@@ -28,8 +28,10 @@ impl BytesSetAside {
             .block_holding(spare_at)
             .saturating_mul(block_size)
             .max(header_ends_at);
-        let spare_starts_at = spare_at.max(last_blocks_start_at);
-        let spare_ends_at = spare_header.map_or(spare_starts_at, |spare| spare.end());
+        let (spare_starts_at, spare_ends_at) =
+            spare_header.map_or((spare_at, spare_at), |spare| (spare.offset, spare.end()));
+        let spare_starts_at = spare_starts_at.max(last_blocks_start_at);
+        let spare_ends_at = spare_ends_at.max(last_blocks_start_at);
         let between = |from: u64, to: u64| {
             let from = from.min(object.length());
             ObjectWindow {
@@ -47,9 +49,10 @@ impl BytesSetAside {
                         .next_multiple_of(block_size)
                         .min(last_blocks_start_at.max(header_ends_at)),
                 ),
-                between(last_blocks_start_at, spare_starts_at),
-                between(spare_ends_at.max(header_ends_at), volume_ends_at),
-                between(volume_ends_at.max(header_ends_at), object.length()),
+                between(last_blocks_start_at, spare_starts_at.min(volume_ends_at)),
+                between(volume_ends_at.max(last_blocks_start_at), spare_starts_at),
+                between(spare_ends_at, volume_ends_at),
+                between(spare_ends_at.max(volume_ends_at), object.length()),
             ],
             next: 0,
         })
@@ -71,7 +74,7 @@ pub fn headers_read(
     object: &Object<'_>,
     volume: &Volume,
 ) -> Result<[Option<ObjectWindow>; 2], InputError> {
-    let [spare_at, _] = volume.places_of_a_spare_header(object);
+    let [_, spare_at] = volume.places_of_a_spare_header(object);
     Ok([
         header_read_at(object, volume, HEADER_AT)?,
         header_read_at(object, volume, spare_at)?,

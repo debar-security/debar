@@ -3,6 +3,7 @@ use debar_matching::WorkMeter;
 use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::hfs_plus::catalog_record::FileRecord;
 use crate::hfs_plus::checked::{Checked, Stopped, agreed, held};
 
 const FOLDER_OF_LINKED_FILES: &[u8] =
@@ -74,6 +75,8 @@ impl Links {
         let is_chained = big_endian_u16(record, FLAGS_AT) & IS_CHAINED != 0;
         let type_and_creator = record.get(TYPE_AND_CREATOR_AT..).unwrap_or_default();
         if type_and_creator.starts_with(TYPE_AND_CREATOR_OF_A_LINK) {
+            let data = FileRecord::at(record, 0).data;
+            agreed(data.length == 0 && data.blocks == 0)?;
             return held(self.found.pushed(Link {
                 leads_to: big_endian_u32(record, LINKED_NUMBER_AT),
                 number: file.number,
@@ -133,6 +136,7 @@ impl LinkedFile {
         if !self.is_chained && self.first_link == 0 && links.iter().all(stands_alone) {
             return Ok(());
         }
+        agreed(self.is_chained)?;
         let mut before = 0;
         let mut next = self.first_link;
         for _ in links {
