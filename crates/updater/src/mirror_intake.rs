@@ -15,7 +15,7 @@ use debar_platform::network::{
 };
 
 use crate::UpdateSettings;
-use crate::database_set::DatabaseRecord;
+use crate::database_set::{DatabaseRecord, may_be_absent};
 use crate::retry_later::{MirrorWait, RetryLaterTimes};
 use crate::staging::Staging;
 use crate::update_error::{REFUSAL_REMEDY, UpdateError};
@@ -108,7 +108,7 @@ impl fmt::Display for MirrorFailure {
             ),
             Self::HeldDatabaseNotFound { address } => write!(
                 formatter,
-                "{address} was not found, though the current generation holds that database"
+                "{address} was not found, though the current generation holds that database and update.optional-databases does not name it"
             ),
             Self::OlderThanHeld {
                 address,
@@ -274,7 +274,7 @@ impl<'a> PreparedMirrors<'a> {
                 &mut budget,
             ) {
                 Fetched::Found(answer) => answer,
-                Fetched::NotFound if held.is_none() => continue,
+                Fetched::NotFound if held.is_none() || may_be_absent(database, update) => continue,
                 Fetched::NotFound => {
                     return Ok(MirrorEnd::Unusable(MirrorFailure::HeldDatabaseNotFound {
                         address: address.to_string(),

@@ -45,6 +45,9 @@ pub enum UpdateError {
         floor_from: FloorSource,
     },
     NoDatabases,
+    MissingDatabases {
+        missing: Vec<&'static str>,
+    },
     NoSignedTime,
     NoSignedTimeFor {
         database: String,
@@ -109,6 +112,7 @@ impl UpdateError {
             | Self::NotAListedDatabase { .. }
             | Self::BelowItsFloor { .. }
             | Self::NoDatabases
+            | Self::MissingDatabases { .. }
             | Self::NoSignedTime
             | Self::NoSignedTimeFor { .. }
             | Self::DatabaseTooOld { .. }
@@ -181,6 +185,11 @@ impl fmt::Display for UpdateError {
             Self::NoDatabases => write!(
                 formatter,
                 "the source holds no whole signed database and there is no current generation"
+            ),
+            Self::MissingDatabases { missing } => write!(
+                formatter,
+                "the image would be without {}, which the source does not offer and no current generation holds, so files only they detect would scan clean; take the update from a source that holds every database of the publisher's, or name in update.optional-databases each one to do without",
+                missing.join(", ")
             ),
             Self::NoSignedTime => write!(
                 formatter,

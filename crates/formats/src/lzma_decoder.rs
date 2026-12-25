@@ -1,6 +1,8 @@
-use std::convert::Infallible;
+use debar_matching::{Codec, Decoded, SetupWork, WorkMeter};
+use debar_platform::input::InputError;
 
 use crate::decoder_history::DecoderMemory;
+use crate::decoding_tally::DecodingTally;
 use crate::lzma_history::History;
 use crate::lzma_range_coder::{BitCoder, LEARNS, LOOKS};
 
@@ -37,6 +39,7 @@ const RANGE_CODER_START_BYTES: usize = 5;
 pub const LONGEST_SYMBOL_INPUT: usize = 20;
 const SMALLEST_CHECKED_DICTIONARY: u64 = 4096;
 const LONGEST_MATCH: usize = 273;
+const BYTES_DECODED_BETWEEN_CHARGES: u64 = 4096;
 pub const LONGEST_EARLIER_READ: usize = LONGEST_MATCH + 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,11 +57,6 @@ impl LzmaProperties {
         self.literal_context_bits
             .saturating_add(self.literal_position_bits)
             .min(LARGEST_LITERAL_STATE_BITS)
-    }
-
-    #[must_use]
-    pub fn literal_coders(self) -> u64 {
-        u64::try_from(literal_states(self.literal_state_bits())).unwrap_or(u64::MAX)
     }
 
     #[must_use]
@@ -85,6 +83,12 @@ impl LzmaProperties {
             .saturating_add(self.literal_position_bits)
             <= CHUNK_LITERAL_STATE_BITS
     }
+}
+
+fn charge_a_model(literal_state_bits: u32, work: &WorkMeter) {
+    work.charge_setup(SetupWork::LzmaModel {
+        literal_coders: u64::try_from(literal_states(literal_state_bits)).unwrap_or(u64::MAX),
+    });
 }
 
 fn low_byte(node: usize) -> u8 {
@@ -145,17 +149,13 @@ pub enum EarlierRead {
 }
 
 pub trait EarlierOutput {
-    type Error;
-
-    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Self::Error>;
+    fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError>;
 }
 
 pub struct NoEarlierOutput;
 
 impl EarlierOutput for NoEarlierOutput {
-    type Error = Infallible;
-
-    fn read(&mut self, _position: u64, _into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+    fn read(&mut self, _position: u64, _into: &mut [u8]) -> Result<EarlierRead, InputError> {
         Ok(EarlierRead::NotKept)
     }
 }
@@ -283,7 +283,17 @@ impl Probabilities {
     }
 }
 
+#[derive(Default)]
+struct Untallied {
+    looks_ahead: u64,
+    copies: u64,
+    bytes_not_from_a_literal: u64,
+    produced_when_tallied: u64,
+}
+
 pub struct LzmaDecoder {
+    tally: DecodingTally,
+    untallied: Untallied,
     properties: LzmaProperties,
     probabilities: Box<Probabilities>,
     range: u32,
@@ -304,34 +314,39 @@ pub struct LzmaDecoder {
     output_ends_at: Option<u64>,
     byte_after_an_earlier_copy: Option<EarlierByte>,
     literal_lacking_its_match_byte: Option<u64>,
-    symbols_decoded: u64,
 }
 
 impl LzmaDecoder {
     pub fn new(
         properties: LzmaProperties,
         bounds: LzmaBounds,
+        work: WorkMeter,
     ) -> Result<Self, HistoryNotAllocated> {
-        Self::growing(properties, properties.literal_state_bits(), bounds)
+        let literal_state_bits = properties.literal_state_bits();
+        charge_a_model(literal_state_bits, &work);
+        Self::growing(properties, literal_state_bits, bounds, work)
     }
 
     pub(crate) fn for_chunks(
         dictionary: u32,
         bounds: LzmaBounds,
+        work: WorkMeter,
     ) -> Result<Self, HistoryNotAllocated> {
+        work.charge_setup(SetupWork::Lzma2Decoder);
         let properties = LzmaProperties {
             literal_context_bits: 0,
             literal_position_bits: 0,
             position_bits: 0,
             dictionary,
         };
-        Self::growing(properties, CHUNK_LITERAL_STATE_BITS, bounds)
+        Self::growing(properties, CHUNK_LITERAL_STATE_BITS, bounds, work)
     }
 
     fn growing(
         properties: LzmaProperties,
         literal_state_bits: u32,
         bounds: LzmaBounds,
+        work: WorkMeter,
     ) -> Result<Self, HistoryNotAllocated> {
         let reach = u64::from(properties.dictionary)
             .max(SMALLEST_CHECKED_DICTIONARY)
@@ -345,6 +360,7 @@ impl LzmaDecoder {
             properties,
             probabilities,
             History::growing(reach, bounds.history),
+            work,
         ))
     }
 
@@ -352,12 +368,14 @@ impl LzmaDecoder {
         properties: LzmaProperties,
         buffer: Vec<u8>,
         output_length: usize,
+        work: WorkMeter,
     ) -> Result<Self, Vec<u8>> {
+        charge_a_model(properties.literal_state_bits(), &work);
         let history = History::lent(buffer, output_length)?;
         let Some(probabilities) = Probabilities::new(properties.literal_state_bits()) else {
             return Err(history.into_bytes());
         };
-        let mut decoder = Self::with_parts(properties, probabilities, history);
+        let mut decoder = Self::with_parts(properties, probabilities, history, work);
         decoder.output_ends_at = u64::try_from(output_length).ok();
         Ok(decoder)
     }
@@ -371,8 +389,11 @@ impl LzmaDecoder {
         properties: LzmaProperties,
         probabilities: Box<Probabilities>,
         history: History,
+        work: WorkMeter,
     ) -> Self {
         Self {
+            tally: DecodingTally::new(work, Codec::Lzma),
+            untallied: Untallied::default(),
             properties,
             probabilities,
             range: u32::MAX,
@@ -393,7 +414,6 @@ impl LzmaDecoder {
             output_ends_at: None,
             byte_after_an_earlier_copy: None,
             literal_lacking_its_match_byte: None,
-            symbols_decoded: 0,
         }
     }
 
@@ -402,11 +422,13 @@ impl LzmaDecoder {
         self.history.reach()
     }
 
-    pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> LzmaDecoded {
-        match self.decode_reading_back(input, output, room, &mut NoEarlierOutput) {
-            Ok(decoded) => decoded,
-            Err(never) => match never {},
-        }
+    pub fn decode(
+        &mut self,
+        input: &[u8],
+        output: &mut Vec<u8>,
+        room: usize,
+    ) -> Result<LzmaDecoded, InputError> {
+        self.decode_reading_back(input, output, room, &mut NoEarlierOutput)
     }
 
     pub fn decode_reading_back<E: EarlierOutput>(
@@ -415,14 +437,13 @@ impl LzmaDecoder {
         output: &mut Vec<u8>,
         room: usize,
         earlier: &mut E,
-    ) -> Result<LzmaDecoded, E::Error> {
+    ) -> Result<LzmaDecoded, InputError> {
         let mut consumed = 0usize;
         let stop = self.decode_into(input, &mut consumed, output, room, earlier);
         self.history.hand_over(output);
-        Ok(LzmaDecoded {
-            consumed,
-            stop: stop?,
-        })
+        let stop = stop?;
+        self.tally_the_steps_since_the_last()?;
+        Ok(LzmaDecoded { consumed, stop })
     }
 
     pub(crate) fn reset_dictionary(&mut self) {
@@ -466,7 +487,37 @@ impl LzmaDecoder {
             return Some(self.stop(LzmaStop::HistoryOutgrown));
         }
         self.advanced(bytes.len());
+        self.not_from_literals(bytes.len());
         None
+    }
+
+    fn tally_the_steps_since_the_last(&mut self) -> Result<(), InputError> {
+        let untallied = std::mem::replace(
+            &mut self.untallied,
+            Untallied {
+                produced_when_tallied: self.produced,
+                ..Untallied::default()
+            },
+        );
+        let literals = self
+            .produced
+            .saturating_sub(untallied.produced_when_tallied)
+            .saturating_sub(untallied.bytes_not_from_a_literal);
+        self.tally.steps_taken(Decoded {
+            symbols: literals
+                .saturating_add(untallied.copies)
+                .saturating_add(untallied.looks_ahead),
+            matches: untallied.copies,
+            bytes_made: untallied.bytes_not_from_a_literal,
+            ..Decoded::default()
+        })
+    }
+
+    fn not_from_literals(&mut self, count: usize) {
+        self.untallied.bytes_not_from_a_literal = self
+            .untallied
+            .bytes_not_from_a_literal
+            .saturating_add(u64::try_from(count).unwrap_or(u64::MAX));
     }
 
     fn decode_into<E: EarlierOutput>(
@@ -476,7 +527,7 @@ impl LzmaDecoder {
         output: &mut Vec<u8>,
         room: usize,
         earlier: &mut E,
-    ) -> Result<LzmaStop, E::Error> {
+    ) -> Result<LzmaStop, InputError> {
         if let Some(stop) = self.stopped {
             return Ok(stop);
         }
@@ -514,6 +565,9 @@ impl LzmaDecoder {
             self.fetch_a_far_match_byte(earlier)?;
             let unread = input.get(*consumed..).unwrap_or_default();
             let near_the_end = unread.len() < LONGEST_SYMBOL_INPUT;
+            if near_the_end {
+                self.untallied.looks_ahead = self.untallied.looks_ahead.saturating_add(1);
+            }
             if near_the_end && !self.symbol_fits(unread) {
                 if self.literal_lacking_its_match_byte.take().is_some() {
                     return Ok(self.stop(LzmaStop::HistoryOutgrown));
@@ -526,11 +580,15 @@ impl LzmaDecoder {
                 self.pass_restarted_at = self.produced;
             }
             let mut coder = BitCoder::<LEARNS>::new(self.range, self.code, unread);
-            let stop = self.decode_symbols(&mut coder, output, end, alone);
+            let pause = end.min(self.produced.saturating_add(BYTES_DECODED_BETWEEN_CHARGES));
+            let stop = self.decode_symbols(&mut coder, output, end, pause, alone);
             let (range, code, read) = coder.finish();
             self.range = range;
             self.code = code;
             *consumed = consumed.saturating_add(read);
+            if self.produced >= pause {
+                self.tally_the_steps_since_the_last()?;
+            }
             if let Some(stop) = stop
                 && let Some(stop) = self.unless_copied_from_earlier(stop, output, end, earlier)?
             {
@@ -555,7 +613,6 @@ impl LzmaDecoder {
         if matches!(symbol, Symbol::EndMarker) && !coder.finished_cleanly() {
             return Some(self.stop(LzmaStop::EndMarkerUnfinished));
         }
-        self.symbols_decoded = self.symbols_decoded.wrapping_add(1);
         self.apply(symbol, output)
     }
 
@@ -564,6 +621,7 @@ impl LzmaDecoder {
         coder: &mut BitCoder<'_, LEARNS>,
         output: &mut Vec<u8>,
         end: u64,
+        pause: u64,
         alone: bool,
     ) -> Option<LzmaStop> {
         loop {
@@ -578,7 +636,7 @@ impl LzmaDecoder {
             {
                 return Some(stop);
             }
-            if self.produced >= end || coder.unread() < LONGEST_SYMBOL_INPUT {
+            if self.produced >= pause || coder.unread() < LONGEST_SYMBOL_INPUT {
                 return None;
             }
         }
@@ -587,11 +645,6 @@ impl LzmaDecoder {
     #[must_use]
     pub const fn produced(&self) -> u64 {
         self.produced
-    }
-
-    #[must_use]
-    pub const fn symbols_decoded(&self) -> u64 {
-        self.symbols_decoded
     }
 
     #[must_use]
@@ -800,6 +853,7 @@ impl LzmaDecoder {
             return Some(self.stop(LzmaStop::Corrupt));
         }
         self.copy_left = Some((distance, length));
+        self.untallied.copies = self.untallied.copies.wrapping_add(1);
         None
     }
 
@@ -826,7 +880,7 @@ impl LzmaDecoder {
         output: &mut Vec<u8>,
         end: u64,
         earlier: &mut E,
-    ) -> Result<Option<LzmaStop>, E::Error> {
+    ) -> Result<Option<LzmaStop>, InputError> {
         let waiting_for_earlier_output =
             stop == LzmaStop::HistoryOutgrown && self.stopped.is_none();
         let Some((distance, left)) = self.copy_left.filter(|_| waiting_for_earlier_output) else {
@@ -845,7 +899,7 @@ impl LzmaDecoder {
         count: usize,
         output: &mut Vec<u8>,
         earlier: &mut E,
-    ) -> Result<bool, E::Error> {
+    ) -> Result<bool, InputError> {
         if count == 0 {
             return Ok(true);
         }
@@ -877,7 +931,7 @@ impl LzmaDecoder {
     fn fetch_a_far_match_byte<E: EarlierOutput>(
         &mut self,
         earlier: &mut E,
-    ) -> Result<(), E::Error> {
+    ) -> Result<(), InputError> {
         if self.state < STATES_AFTER_A_LITERAL || self.match_byte().is_some() {
             return Ok(());
         }
@@ -912,6 +966,7 @@ impl LzmaDecoder {
 
     fn copied(&mut self, distance: u32, left: u32, count: usize) -> Option<LzmaStop> {
         self.advanced(count);
+        self.not_from_literals(count);
         let left = left.saturating_sub(u32::try_from(count).unwrap_or(u32::MAX));
         if left == 0 {
             self.copy_left = None;
@@ -948,7 +1003,8 @@ mod tests {
 
     use lzma_rust2::{LzmaOptions, LzmaWriter};
 
-    use std::convert::Infallible;
+    use debar_matching::WorkMeter;
+    use debar_platform::input::InputError;
 
     use super::{EarlierOutput, EarlierRead, LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
     use crate::decoder_history::DecoderMemory;
@@ -966,11 +1022,15 @@ mod tests {
         let (properties, stream) = compressed(&body, false);
         let mut buffer = vec![0xa5; body.len() + 100];
         buffer[body.len()..].fill(0x5a);
-        let mut decoder = LzmaDecoder::writing_into(properties, buffer, body.len()).unwrap();
+        let mut decoder =
+            LzmaDecoder::writing_into(properties, buffer, body.len(), WorkMeter::unlimited())
+                .unwrap();
         let mut consumed = 0;
         loop {
             let mut scratch = Vec::new();
-            let step = decoder.decode(&stream[consumed..], &mut scratch, 4096);
+            let step = decoder
+                .decode(&stream[consumed..], &mut scratch, 4096)
+                .unwrap();
             consumed += step.consumed;
             let output_full = matches!(
                 step.stop,
@@ -983,7 +1043,10 @@ mod tests {
         assert_eq!(decoder.produced(), u64::try_from(body.len()).unwrap());
         let mut scratch = Vec::new();
         assert_eq!(
-            decoder.decode(&stream[consumed..], &mut scratch, 4096).stop,
+            decoder
+                .decode(&stream[consumed..], &mut scratch, 4096)
+                .unwrap()
+                .stop,
             LzmaStop::OutputFull
         );
         assert_eq!(scratch, Vec::<u8>::new());
@@ -995,7 +1058,7 @@ mod tests {
     #[test]
     fn a_buffer_shorter_than_the_output_is_handed_back() {
         let (properties, _) = compressed(b"short", false);
-        let refused = LzmaDecoder::writing_into(properties, vec![7; 4], 5)
+        let refused = LzmaDecoder::writing_into(properties, vec![7; 4], 5, WorkMeter::unlimited())
             .err()
             .unwrap();
         assert_eq!(refused, vec![7; 4]);
@@ -1025,7 +1088,7 @@ mod tests {
         stream: &[u8],
         piece: usize,
     ) -> (Vec<u8>, LzmaStop) {
-        let mut decoder = LzmaDecoder::new(properties, bounds()).unwrap();
+        let mut decoder = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited()).unwrap();
         let mut output = Vec::new();
         let mut held = Vec::new();
         let mut fed = 0;
@@ -1033,7 +1096,7 @@ mod tests {
             let end = (fed + piece).min(stream.len());
             held.extend_from_slice(&stream[fed..end]);
             fed = end;
-            let result = decoder.decode(&held, &mut output, usize::MAX);
+            let result = decoder.decode(&held, &mut output, usize::MAX).unwrap();
             held.drain(..result.consumed);
             match result.stop {
                 LzmaStop::InputShort if fed < stream.len() => {}
@@ -1081,12 +1144,14 @@ mod tests {
     fn output_room_is_filled_exactly_and_decoding_resumes_inside_a_match() {
         let body = body();
         let (properties, stream) = compressed(&body, true);
-        let mut decoder = LzmaDecoder::new(properties, bounds()).unwrap();
+        let mut decoder = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited()).unwrap();
         let mut output = Vec::new();
         let mut consumed = 0;
         loop {
             let before = output.len();
-            let result = decoder.decode(&stream[consumed..], &mut output, 1000);
+            let result = decoder
+                .decode(&stream[consumed..], &mut output, 1000)
+                .unwrap();
             consumed += result.consumed;
             match result.stop {
                 LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => {
@@ -1104,12 +1169,14 @@ mod tests {
         let body = body();
         let (properties, stream) = compressed(&body, true);
         let dictionary = u64::from(properties.dictionary);
-        let mut decoder = LzmaDecoder::new(properties, bounds()).unwrap();
+        let mut decoder = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited()).unwrap();
         let mut output = Vec::new();
-        let first = decoder.decode(&stream, &mut output, 70_000);
+        let first = decoder.decode(&stream, &mut output, 70_000).unwrap();
         assert_eq!(decoder.produced(), 70_000);
         assert_eq!(decoder.pass_began_at(), dictionary);
-        decoder.decode(&stream[first.consumed..], &mut output, 1_000);
+        decoder
+            .decode(&stream[first.consumed..], &mut output, 1_000)
+            .unwrap();
         assert_eq!(decoder.produced(), 71_000);
         assert_eq!(decoder.pass_began_at(), 70_000);
     }
@@ -1123,11 +1190,10 @@ mod tests {
             (100, LzmaStop::OutputFullInsideAMatch),
         ] {
             let mut output = Vec::new();
-            let decoded =
-                LzmaDecoder::new(properties, bounds())
-                    .unwrap()
-                    .decode(&stream, &mut output, room);
-            assert_eq!(decoded.stop, stop, "room {room}");
+            let decoded = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited())
+                .unwrap()
+                .decode(&stream, &mut output, room);
+            assert_eq!(decoded.unwrap().stop, stop, "room {room}");
             assert_eq!(output, run[..room], "room {room}");
         }
     }
@@ -1137,12 +1203,10 @@ mod tests {
         let (properties, mut stream) = compressed(&body(), true);
         stream[0] = 1;
         let mut output = Vec::new();
-        let decoded = LzmaDecoder::new(properties, bounds()).unwrap().decode(
-            &stream,
-            &mut output,
-            usize::MAX,
-        );
-        assert_eq!(decoded.stop, LzmaStop::Corrupt);
+        let decoded = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited())
+            .unwrap()
+            .decode(&stream, &mut output, usize::MAX);
+        assert_eq!(decoded.unwrap().stop, LzmaStop::Corrupt);
         assert_eq!(output, Vec::<u8>::new());
     }
 
@@ -1156,12 +1220,10 @@ mod tests {
             (&[], LzmaStop::InputShort),
         ] {
             let mut output = Vec::new();
-            let decoded = LzmaDecoder::new(properties, bounds()).unwrap().decode(
-                start,
-                &mut output,
-                usize::MAX,
-            );
-            assert_eq!(decoded.stop, stop, "{start:?}");
+            let decoded = LzmaDecoder::new(properties, bounds(), WorkMeter::unlimited())
+                .unwrap()
+                .decode(start, &mut output, usize::MAX);
+            assert_eq!(decoded.unwrap().stop, stop, "{start:?}");
         }
     }
 
@@ -1171,9 +1233,7 @@ mod tests {
     }
 
     impl EarlierOutput for OutputSoFar {
-        type Error = Infallible;
-
-        fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, Infallible> {
+        fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
             let from = usize::try_from(position).unwrap();
             let Some(kept) = self.kept.get(from..from + into.len()) else {
                 return Ok(EarlierRead::NotKept);
@@ -1212,7 +1272,7 @@ mod tests {
     fn matches_beyond_the_recent_output_are_read_from_the_earlier_output() {
         let body = far_apart();
         let (properties, stream) = compressed(&body, true);
-        let mut decoder = LzmaDecoder::new(properties, recent()).unwrap();
+        let mut decoder = LzmaDecoder::new(properties, recent(), WorkMeter::unlimited()).unwrap();
         let mut output_so_far = OutputSoFar {
             kept: Vec::new(),
             reads: 0,
@@ -1242,9 +1302,12 @@ mod tests {
     fn without_earlier_output_a_match_beyond_the_recent_output_outgrows_the_history() {
         let body = far_apart();
         let (properties, stream) = compressed(&body, true);
-        let mut decoder = LzmaDecoder::new(properties, recent()).unwrap();
+        let mut decoder = LzmaDecoder::new(properties, recent(), WorkMeter::unlimited()).unwrap();
         let mut output = Vec::new();
-        let stopped = decoder.decode(&stream, &mut output, usize::MAX).stop;
+        let stopped = decoder
+            .decode(&stream, &mut output, usize::MAX)
+            .unwrap()
+            .stop;
         assert_eq!(stopped, LzmaStop::HistoryOutgrown);
         assert_eq!(output, body[..20_000]);
     }
