@@ -4,14 +4,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::executable_layout::where_whole_certificates_end;
 use crate::install_shield::encoded_files::{EncodedFile, NamesLie, PackageHeader, package_header};
 use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
-use crate::install_shield::marked_cabinets::check_of_a_cabinet;
 use crate::install_shield::packages::{FIRST_FILE_AT, PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::little_endian::read_within;
-use crate::module::{HeaderCheck, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
+use crate::module::{ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
-
-const UNITS_FOR_A_MARK: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupForm {
@@ -32,7 +29,7 @@ pub fn form_marked_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>,
     })
 }
 
-fn nothing_but_padding_and_certificates(
+pub fn nothing_but_padding_and_certificates(
     object: &Object<'_>,
     window: ObjectWindow,
 ) -> Result<bool, InputError> {
@@ -185,38 +182,15 @@ fn where_a_whole_package_ends(
         }
         next_at = file.data.end();
     }
-    let goes_on = EncodedFile::next_at(object, next_at, names_lie)?
+    let a_file_follows = EncodedFile::next_at(object, next_at, names_lie)?
         .is_some_and(|file| file.is_whole_in(object));
+    let goes_on = a_file_follows
+        && what_a_setup_is_followed_by(
+            object,
+            what_follows(next_at, object.length()),
+            UnmarkedFiles::CountInAnInstaller,
+        )? == FollowedBy::SomethingElse;
     Ok((!goes_on).then_some(next_at))
-}
-
-pub fn check_of_a_mark(from: &Object<'_>) -> Result<HeaderCheck, InputError> {
-    from.work().charge_within_the_budget(UNITS_FOR_A_MARK)?;
-    let (form, names_lie) = match form_marked_at(from, 0)? {
-        Some(form @ SetupForm::Package) => (form, NamesLie::InFieldsOfOneLength),
-        Some(form) => (form, NamesLie::BehindTheirOwnLength),
-        None => return check_of_a_cabinet(from),
-    };
-    let counts_files = match package_header(from, 0, names_lie)? {
-        PackageHeader::Counts(count) | PackageHeader::WithFieldsTheReferenceRefuses { count } => {
-            count > 0
-        }
-        PackageHeader::CutShort => false,
-    };
-    let starts_with_a_file = counts_files
-        && EncodedFile::next_at(from, FIRST_FILE_AT, names_lie)?.is_some_and(|file| {
-            file.is_named_plausibly() && file.is_encoded_in_a_known_way && file.is_whole_in(from)
-        });
-    if !starts_with_a_file {
-        return Ok(HeaderCheck::HoldsNothingOfItsFormat {
-            because: "a mark of a setup with no file behind it",
-        });
-    }
-    Ok(
-        where_whole_setups_end(from, 0, form)?.map_or(HeaderCheck::HoldsToTheEnd, |length| {
-            HeaderCheck::Holds { length }
-        }),
-    )
 }
 
 pub fn records_lead_to_the_end(

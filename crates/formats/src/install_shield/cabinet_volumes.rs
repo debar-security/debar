@@ -42,7 +42,6 @@ pub struct Volume {
     last_index: u32,
     first: Segment,
     last: Segment,
-    is_of_a_version_in_use: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,7 +117,6 @@ impl Volume {
                 last_index: fields.u32_at(12),
                 first: segment(short(16), short(20), short(24)),
                 last: segment(short(28), short(32), short(36)),
-                is_of_a_version_in_use: header.is_of_a_version_in_use,
             },
             Generation::InRecords => Self {
                 number,
@@ -131,30 +129,8 @@ impl Volume {
                 last_index: fields.u32_at(12),
                 first: segment(long(16), long(24), long(32)),
                 last: segment(long(40), long(48), long(56)),
-                is_of_a_version_in_use: header.is_of_a_version_in_use,
             },
         }))
-    }
-
-    pub const fn states_no_tables(&self) -> bool {
-        self.tables.length == 0
-    }
-
-    pub fn is_headed_as_written(&self) -> bool {
-        self.is_of_a_version_in_use
-            && self.tables.offset >= self.header_ends_at()
-            && self.data_at >= self.header_ends_at()
-            && self.data_at <= self.window.length
-            && self.first_index <= self.last_index.saturating_add(1)
-    }
-
-    pub fn where_its_tables_end(&self) -> u64 {
-        self.tables_stated.end()
-    }
-
-    pub fn where_its_piece_ends(&self, file: &ListedFile) -> u64 {
-        let piece = self.piece_of(file);
-        piece.at.saturating_add(piece.length_stated)
     }
 
     pub fn data_of_whole_files(&self) -> ObjectWindow {
@@ -286,7 +262,8 @@ impl Volume {
             {
                 continue;
             }
-            let mut unread = behind_it;
+            let up_to_the_first_file = read.first_data_at.unwrap_or(behind_it.end());
+            let mut unread = what_follows(behind_it.offset, up_to_the_first_file);
             if let Some(accounts) = accounts {
                 unread.length = 0;
                 accounts.each_gap_in(behind_it, &mut |gap| {
@@ -389,8 +366,6 @@ impl Volume {
                 PieceLies::PastItsEnd
             },
             is_cut,
-            at,
-            length_stated: length,
             window: ObjectWindow {
                 offset: self
                     .window
@@ -439,8 +414,6 @@ enum PieceLies {
 struct Piece {
     place: PieceLies,
     is_cut: bool,
-    at: u64,
-    length_stated: u64,
     window: ObjectWindow,
 }
 

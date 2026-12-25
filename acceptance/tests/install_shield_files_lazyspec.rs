@@ -49,7 +49,7 @@ struct Scanner {
 struct Native {
     verdict: String,
     detections: Vec<String>,
-    limits_named: Vec<String>,
+    named: Vec<String>,
     findings: Vec<Value>,
 }
 
@@ -98,7 +98,7 @@ impl Scanner {
         all.extend_from_slice(settings);
         let record = native_scan(self.image(), &all, &self.input(contents)).unwrap();
         let list = |field: &str| record[field].as_array().cloned().unwrap_or_default();
-        let texts = |field: &str, key: &str| {
+        let texts = |field: &str, key: &str| -> Vec<String> {
             list(field)
                 .iter()
                 .filter_map(|entry| entry[key].as_str().map(str::to_owned))
@@ -107,7 +107,7 @@ impl Scanner {
         Native {
             verdict: record["verdict"].as_str().unwrap().to_owned(),
             detections: texts("detections", "name"),
-            limits_named: texts("findings", "limit"),
+            named: [texts("findings", "limit"), texts("findings", "what")].concat(),
             findings: list("findings"),
         }
     }
@@ -117,17 +117,13 @@ impl Scanner {
     fn finds_the_member_and_names_nothing(&self, contents: &[u8], case: &str) {
         let native = self.native(contents, &[]);
         assert_eq!(native.detections, [MEMBER], "{case}: {:?}", native.findings);
-        assert!(
-            native.limits_named.is_empty(),
-            "{case}: {:?}",
-            native.findings
-        );
+        assert!(native.named.is_empty(), "{case}: {:?}", native.findings);
     }
 
     fn names(&self, contents: &[u8], limit: &str, case: &str) -> Native {
         let native = self.native(contents, &[]);
         assert!(
-            native.limits_named.iter().any(|named| named == limit),
+            native.named.iter().any(|named| named == limit),
             "{case}: {:?}",
             native.findings
         );
@@ -340,7 +336,7 @@ fn an_installshield_package_is_read_as_far_as_its_files_go_whatever_is_damaged()
         assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
         assert!(
             native
-                .limits_named
+                .named
                 .iter()
                 .any(|named| named == "damaged-structure"),
             "{REQUIREMENT}: {case}: {:?}",
@@ -1401,91 +1397,10 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     );
     after_certificates_longer_than_the_table_says(&scanner, REQUIREMENT);
     every_place_that_holds_a_setup(&scanner, REQUIREMENT);
-    setups_behind_bytes_of_no_file(&scanner, REQUIREMENT);
     places_within_records_already_read(&scanner, REQUIREMENT);
     files_without_a_mark(&scanner, REQUIREMENT);
     records_only_debar_looks_for(&scanner, REQUIREMENT);
-    setups_in_the_resources_of_a_program(&scanner, REQUIREMENT);
     a_package_with_more_files_than_it_counts(&scanner, REQUIREMENT);
-}
-
-fn in_the_resources_of_a_program(carried: &[u8]) -> Vec<u8> {
-    let mut resource = [unlike_anything(4, 90).as_slice(), carried].concat();
-    resource.extend(unlike_anything(3, 700));
-    resource.resize(resource.len().next_multiple_of(0x200), 0);
-    let length = 0x400 + resource.len();
-    let mut whole = program_of(vec![section(0x1000, 0x400, resource.len())], length);
-    whole[0x400..].copy_from_slice(&resource);
-    whole
-}
-
-fn setups_in_the_resources_of_a_program(scanner: &Scanner, requirement: &str) {
-    let first = unlike_anything(1, 3_000);
-    let second = holding_the_member(2, 2_000);
-    let third = unlike_anything(6, 2_500);
-    let volumes_at = 2_000;
-    let set = CabinetSet::of(
-        Edition::FilesInRecords,
-        &two_files(&first, &second),
-        volumes_at,
-    );
-    let stream = |contents: &[u8]| setup_stream(&[("c.exe", contents)]);
-    for (case, carried, files) in [
-        (
-            "a stream",
-            setup_stream(&[("a.exe", &first), ("b.exe", &second)]),
-            vec![&first, &second],
-        ),
-        (
-            "a package of stored files",
-            stored_package(&[("a.exe", &first), ("b.exe", &second)]),
-            vec![&first, &second],
-        ),
-        (
-            "a stream and a package",
-            [
-                stream(&first),
-                stored_package(&[("b.exe", &second), ("c.exe", &third)]),
-            ]
-            .concat(),
-            vec![&first, &second, &third],
-        ),
-        (
-            "a stream, a certificate and a set",
-            [stream(&third), certificate_of(37), records(&set.named())].concat(),
-            vec![&first, &second, &third],
-        ),
-        (
-            "a stream, a certificate, a record, a certificate and a set",
-            [
-                stream(&third),
-                certificate_of(37),
-                record("d.exe", &unlike_anything(7, 400)),
-                certificate_of(45),
-                records(&set.named()),
-            ]
-            .concat(),
-            vec![&first, &second, &third],
-        ),
-        (
-            "a stream and records with a certificate between them",
-            [
-                stream(&third),
-                certificate_of(37),
-                record("a.exe", &first),
-                certificate_of(45),
-                record("b.exe", &second),
-            ]
-            .concat(),
-            vec![&first, &second, &third],
-        ),
-    ] {
-        let whole = in_the_resources_of_a_program(&carried);
-        let case = format!("{requirement}: {case} in the resources of a program");
-        let files: Vec<&[u8]> = files.into_iter().map(Vec::as_slice).collect();
-        scanner.finds_the_member_and_names_nothing(&whole, &case);
-        scanner.scans_each_of(&whole, &files, &case);
-    }
 }
 
 fn a_package_with_more_files_than_it_counts(scanner: &Scanner, requirement: &str) {
@@ -1494,20 +1409,17 @@ fn a_package_with_more_files_than_it_counts(scanner: &Scanner, requirement: &str
     let second = holding_the_member(2, 2_000);
     let mut package = stored_package(&[("a.exe", &first), ("b.exe", &second)]);
     package[COUNT_AT] = 1;
-    let whole = in_the_resources_of_a_program(&package);
+    let whole = behind_a_program(&package);
     let case = format!("{requirement}: a package with more files than it counts");
     scanner.names(&whole, "damaged-structure", &case);
     scanner.scans_each_of(&whole, &[&first, &second], &case);
 
     let mut counting_one_more = setup_stream(&[("a.exe", &first)]);
     counting_one_more[COUNT_AT] = 2;
-    let last = setup_stream(&[("b.exe", &second)]);
-    let between = unlike_anything(8, 100);
-    let whole = in_the_resources_of_a_program(&[counting_one_more, between, last].concat());
-    let case = format!("{requirement}: a stream behind one that counts a file it does not hold");
-    let native = scanner.names(&whole, "damaged-structure", &case);
-    assert_eq!(native.detections, [MEMBER], "{case}");
-    scanner.scans_each_of(&whole, &[&first, &second], &case);
+    let whole = behind_a_program(&counting_one_more);
+    let case = format!("{requirement}: a stream that counts a file it does not hold");
+    scanner.names(&whole, "damaged-structure", &case);
+    scanner.scans_each_of(&whole, &[&first], &case);
 }
 
 fn program_of_64_bits() -> Vec<u8> {
@@ -1551,24 +1463,53 @@ fn setups_with_a_mark(files: &[(&str, &[u8])]) -> [(&'static str, Vec<u8>); 4] {
     ]
 }
 
-fn setups_behind_bytes_of_no_file(scanner: &Scanner, requirement: &str) {
+fn setups_behind_bytes_that_follow_a_whole_one(scanner: &Scanner, requirement: &str) {
     let first = unlike_anything(1, 3_000);
     let second = holding_the_member(2, 2_000);
     for program in [program_with_resources(&[]), program_of_64_bits()] {
-        for (form, setup) in setups_with_a_mark(&[("b.exe", &second)]) {
-            for stray in [1, 4, 9, 5_000] {
-                let stray_bytes = vec![7; stray];
-                let first_alone = setup_stream(&[("a.exe", &first)]);
-                for (place, before_it) in [
-                    ("the program", stray_bytes.clone()),
-                    ("a stream", [first_alone, stray_bytes].concat()),
-                ] {
-                    let installer =
-                        [program.as_slice(), before_it.as_slice(), setup.as_slice()].concat();
-                    let case = format!("{requirement}: {form} {stray} bytes behind {place}");
-                    scanner.finds_the_member_and_names_nothing(&installer, &case);
-                    scanner.scans_each_of(&installer, &[&second], &case);
+        for (form, whole) in [
+            ("a stream", setup_stream(&[("a.exe", &first)])),
+            (
+                "a package",
+                encoded_package(&[EncodedFile::holding("a.exe", &first)]),
+            ),
+        ] {
+            for (behind, setup) in setups_with_a_mark(&[("b.exe", &second)]) {
+                for stray in [1, 9, 5_000] {
+                    let installer = [
+                        program.clone(),
+                        whole.clone(),
+                        vec![7; stray],
+                        setup.clone(),
+                    ]
+                    .concat();
+                    let case = format!("{requirement}: {behind} {stray} bytes behind {form}");
+                    scanner.names(&installer, "installshield-installer", &case);
+                    scanner.scans_each_of(&installer, &[&first], &case);
                 }
+            }
+        }
+    }
+}
+
+fn packages_beside_what_is_read(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let package = encoded_package(&[EncodedFile::holding("a.exe", &first)]);
+    for program in [program_with_resources(&[]), program_of_64_bits()] {
+        for (form, setup) in setups_with_a_mark(&[("b.exe", &second)]) {
+            for before_it in [vec![7; 9], record("c.exe", &first)[..3_000].to_vec()] {
+                let installer = [
+                    program.clone(),
+                    before_it,
+                    setup.clone(),
+                    vec![9; 40],
+                    package.clone(),
+                ]
+                .concat();
+                let case = format!("{requirement}: {form} behind other bytes, then a package");
+                scanner.names(&installer, "installshield-installer", &case);
+                scanner.scans_each_of(&installer, &[&first], &case);
             }
         }
     }
@@ -1684,6 +1625,15 @@ fn places_within_records_already_read(scanner: &Scanner, requirement: &str) {
     }
 }
 
+fn within_another_program(carried: &[u8], followed_by: &[u8]) -> Vec<u8> {
+    let mut resource = [behind_a_program(carried).as_slice(), followed_by].concat();
+    resource.resize(resource.len().next_multiple_of(0x200), 0);
+    let length = 0x400 + resource.len();
+    let mut whole = program_of(vec![section(0x1000, 0x400, resource.len())], length);
+    whole[0x400..].copy_from_slice(&resource);
+    whole
+}
+
 fn installers_within_another_program(scanner: &Scanner, requirement: &str) {
     let first = unlike_anything(1, 3_000);
     let second = holding_the_member(2, 2_000);
@@ -1731,15 +1681,50 @@ fn installers_within_another_program(scanner: &Scanner, requirement: &str) {
             .concat(),
         ),
     ] {
-        let mut resource = behind_a_program(&carried);
-        resource.extend(unlike_anything(3, 700));
-        resource.resize(resource.len().next_multiple_of(0x200), 0);
-        let length = 0x400 + resource.len();
-        let mut whole = program_of(vec![section(0x1000, 0x400, resource.len())], length);
-        whole[0x400..].copy_from_slice(&resource);
         let case = format!("{requirement}: {form} of an installer within another program");
-        scanner.finds_the_member_and_names_nothing(&whole, &case);
-        scanner.scans_each_of(&whole, &[&first, &second], &case);
+        let alone = within_another_program(&carried, b"");
+        if form == "a package" {
+            scanner.names(&alone, "installshield-installer", &case);
+        } else {
+            scanner.finds_the_member_and_names_nothing(&alone, &case);
+        }
+        scanner.scans_each_of(&alone, &[&first, &second], &case);
+        let before_other_bytes = within_another_program(&carried, &unlike_anything(3, 700));
+        if form == "records" || form == "a set" {
+            scanner.finds_the_member_and_names_nothing(&before_other_bytes, &case);
+        } else {
+            let native = scanner.names(&before_other_bytes, "installshield-installer", &case);
+            assert_eq!(native.detections, [MEMBER], "{case}");
+        }
+        scanner.scans_each_of(&before_other_bytes, &[&first, &second], &case);
+    }
+}
+
+fn installers_within_another_program_not_read_whole(scanner: &Scanner, requirement: &str) {
+    const COUNT_AT: usize = 14;
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let mut counting_none = setup_stream(&[]);
+    counting_none.truncate(23);
+    let mut counting_one_more = stored_package(&[("a.exe", &first)]);
+    counting_one_more[COUNT_AT] = 2;
+    let whole = setup_stream(&[("a.exe", &first)]);
+    let last_cut_short = whole[..whole.len() - 1].to_vec();
+    for (case, first_setup) in [
+        ("counts no file and is cut short", counting_none),
+        ("counts a file it does not hold", counting_one_more),
+        ("ends within its last file", last_cut_short),
+    ] {
+        for (behind, setup) in setups_with_a_mark(&[("b.exe", &second)]) {
+            let carried = [first_setup.as_slice(), &setup].concat();
+            for followed_by in [Vec::new(), unlike_anything(3, 700)] {
+                let holder = within_another_program(&carried, &followed_by);
+                let case = format!(
+                    "{requirement}: a setup within another program that {case}, then {behind}"
+                );
+                scanner.names(&holder, "installshield-installer", &case);
+            }
+        }
     }
 }
 
@@ -1767,10 +1752,7 @@ fn files_without_a_mark(scanner: &Scanner, requirement: &str) {
             "{case}"
         );
         assert!(
-            scanner
-                .native(&behind(&carried), &[])
-                .limits_named
-                .is_empty(),
+            scanner.native(&behind(&carried), &[]).named.is_empty(),
             "{case}"
         );
     }
@@ -1911,31 +1893,6 @@ fn records_that_are_not_well_formed(scanner: &Scanner, requirement: &str) {
         let case = format!("{requirement}: a record with {case}");
         scanner.names(&behind_a_program(&carried), "damaged-structure", &case);
     }
-    let hidden = [
-        record_at("a", "", &[7; 60]),
-        vec![1, 2, 3, 4],
-        setup_stream(&[("a.msi", &second)]),
-    ]
-    .concat();
-    for program in [program_with_resources(&[]), program_of_64_bits()] {
-        let installer = [program, hidden.clone()].concat();
-        let case = format!("{requirement}: bytes before a setup stream");
-        scanner.finds_the_member_and_names_nothing(&installer, &case);
-    }
-    for edition in EDITIONS {
-        let set = CabinetSet::of(edition, &two_files(&first, &second), usize::MAX / 2);
-        let cabinet_first = record("data1.cab", &set.volumes[0]);
-        let cut_short = &cabinet_first[..cabinet_first.len() - 100];
-        let mut damaged = records(&set.named());
-        damaged["data1.hdr".len()] = b'x';
-        for (case, carried) in [
-            ("a cabinet longer than the file", cut_short),
-            ("a damaged first record", &damaged),
-        ] {
-            let case = format!("{requirement}: {edition:?}: {case}");
-            scanner.names(&behind_a_program(carried), "missing-volume", &case);
-        }
-    }
 }
 
 fn bytes_and_sizes_that_do_not_fit(scanner: &Scanner, requirement: &str) {
@@ -1998,7 +1955,7 @@ fn files_of_a_package_past_a_limit(scanner: &Scanner, requirement: &str) {
     ] {
         let native = scanner.native(&package, &[setting]);
         assert!(
-            native.limits_named.iter().any(|limit| limit == named),
+            native.named.iter().any(|limit| limit == named),
             "{requirement}: {setting}: {:?}",
             native.findings
         );
@@ -2058,7 +2015,7 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
             let native = scanner.native(&holder, &[]);
             assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
             assert!(
-                native.limits_named.iter().any(|limit| limit == named),
+                native.named.iter().any(|limit| limit == named),
                 "{REQUIREMENT}: {edition:?}: {case}: {:?}",
                 native.findings
             );
@@ -2069,15 +2026,15 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
             &["--memory.extra-content=20KiB"],
         );
         assert!(
-            native
-                .limits_named
-                .iter()
-                .any(|limit| limit == "extra-content"),
+            native.named.iter().any(|limit| limit == "extra-content"),
             "{REQUIREMENT}: {:?}",
             native.findings
         );
     }
     records_that_are_not_well_formed(&scanner, REQUIREMENT);
+    setups_behind_bytes_that_follow_a_whole_one(&scanner, REQUIREMENT);
+    packages_beside_what_is_read(&scanner, REQUIREMENT);
+    installers_within_another_program_not_read_whole(&scanner, REQUIREMENT);
     bytes_and_sizes_that_do_not_fit(&scanner, REQUIREMENT);
     files_of_a_package_past_a_limit(&scanner, REQUIREMENT);
 }
@@ -2118,9 +2075,6 @@ fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
     );
     let mut counting_no_file = setup_stream(&[("a.exe", &noise)]);
     counting_no_file[14] = 0;
-    let mut encoded_in_no_known_way = setup_stream(&[("a.exe", &noise)]);
-    encoded_in_no_known_way[50] = 8;
-    let unprintable = setup_stream(&[("a\u{1}.exe", &noise)]);
     let longer_than_the_file = setup_stream(&[("a.exe", &noise)]);
     let longer_than_the_file = &longer_than_the_file[..longer_than_the_file.len() - 1];
     for text in [
@@ -2132,8 +2086,6 @@ fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
         ]
         .concat(),
         of_an_unknown_version,
-        encoded_in_no_known_way,
-        unprintable,
     ] {
         for before_it in [b"".as_slice(), b"a line before it\n"] {
             for program in [program_with_resources(&[]), program_of_64_bits()] {
@@ -2146,6 +2098,11 @@ fn a_file_that_only_starts_like_an_installshield_cabinet_names_nothing() {
         let behind_other_bytes = [b"a line before it\n", damaged].concat();
         scanner.finds_nothing_to_name(&behind_a_program(&behind_other_bytes), REQUIREMENT);
         scanner.names(&behind_a_program(damaged), "damaged-structure", REQUIREMENT);
+    }
+    for length in 4..40 {
+        let text = b"ISc(value, 100);\nreturn value + length;\n";
+        scanner.finds_nothing_to_name(&text[..length], REQUIREMENT);
+        assert_eq!(scanner.hashes_below(&text[..length], &[UNPROVED]).len(), 0);
     }
     for lookalike in [
         b"ISc(".to_vec(),

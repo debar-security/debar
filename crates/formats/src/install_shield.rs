@@ -7,7 +7,6 @@ mod encoded_files;
 mod gaps;
 mod inflated_bytes;
 mod kept_cabinets;
-mod marked_cabinets;
 mod packages;
 mod programs;
 mod read_ahead;
@@ -28,7 +27,6 @@ use crate::install_shield::cabinet_sets::CabinetSet;
 use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
 use crate::install_shield::packages::{PACKAGE_MARK, Package, SETUP_STREAM_MARK};
 use crate::install_shield::records::{LastRecord, Records};
-use crate::install_shield::setups::check_of_a_mark;
 use crate::little_endian::read_within;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
@@ -45,7 +43,7 @@ pub static INSTALL_SHIELD_PACKAGES: InstallShieldPackages = InstallShieldPackage
 pub const FORMAT: Format = Format {
     name: "install_shield",
     kinds: &CLAIMED_KINDS,
-    found_inside: &[ObjectKind::InstallShieldSetupInAProgram],
+    found_inside: &[],
     opened_by: &[&INSTALL_SHIELD_PACKAGES],
 };
 
@@ -80,19 +78,6 @@ impl FormatModule for InstallShieldPackages {
                 because: "a mark with no cabinet header that holds behind it",
             }
         })
-    }
-
-    fn header_check_where_only_debar_finds_it(
-        &self,
-        found: ObjectKind,
-        from: &Object<'_>,
-        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
-    ) -> Result<HeaderCheck, ModuleError> {
-        if found == ObjectKind::InstallShieldSetupInAProgram {
-            Ok(check_of_a_mark(from)?)
-        } else {
-            self.header_check(from, entries)
-        }
     }
 
     fn ends_with_an_archive_found_beyond_the_reference(
@@ -131,13 +116,17 @@ impl FormatModule for InstallShieldPackages {
 }
 
 fn is_a_cabinet(from: &Object<'_>) -> Result<bool, InputError> {
-    let Some(start) = read_within(from, 0, COMMON_HEADER_BYTES)? else {
-        return Ok(true);
-    };
-    if !start.starts_with(CABINET_MARK) {
-        return Ok(true);
+    if let Some(start) = read_within(from, 0, COMMON_HEADER_BYTES)?
+        && let Some(header) = common_header(&start)
+    {
+        return Ok(header.is_of_a_known_version);
     }
-    Ok(common_header(&start).is_some_and(|header| header.is_of_a_known_version))
+    let mark = read_within(from, 0, as_count(CABINET_MARK.len()))?;
+    Ok(mark.is_some_and(|mark| mark != CABINET_MARK))
+}
+
+fn as_count(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
 }
 
 impl StatesBytesInUse for InstallShieldPackages {

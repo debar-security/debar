@@ -22,7 +22,6 @@ const NAMED_DATA_LENGTH_AT: usize = 10;
 pub const LONGEST_NAME_BYTES: u64 = 520;
 const MARK_GOES_ON_AT: u64 = 14 + 292;
 const MARK_GOES_ON_FOR: u64 = 21;
-const HIGHEST_KNOWN_FLAGS: u32 = 7;
 const PIECE_BYTES: usize = 8192;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 32;
 const UNITS_FOR_A_FILE: u64 = 192;
@@ -77,7 +76,6 @@ pub struct EncodedFile {
     pub fields_read: [ObjectWindow; 3],
     pub data: ObjectWindow,
     pub is_stored: bool,
-    pub is_encoded_in_a_known_way: bool,
     name: Vec<u8>,
 }
 
@@ -102,7 +100,6 @@ impl EncodedFile {
                 field(at, DATA_LENGTH_AT, 8),
             ],
             is_stored: fields.u32_at(FLAGS_AT) == 0,
-            is_encoded_in_a_known_way: fields.u32_at(FLAGS_AT) <= HIGHEST_KNOWN_FLAGS,
             data: ObjectWindow {
                 offset: at.saturating_add(FILE_HEADER_BYTES),
                 length: low | (high << 32),
@@ -145,7 +142,6 @@ impl EncodedFile {
                 length: u64::from(fields.u32_at(NAMED_DATA_LENGTH_AT)),
             },
             is_stored: fields.u32_at(NAMED_FLAGS_AT) == 0,
-            is_encoded_in_a_known_way: fields.u32_at(NAMED_FLAGS_AT) <= HIGHEST_KNOWN_FLAGS,
             name,
         }))
     }

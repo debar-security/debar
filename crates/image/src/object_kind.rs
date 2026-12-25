@@ -98,7 +98,6 @@ crate::listed_enum! {
         BinHexDataInAText,
         EncodedScriptInAText,
         BtrfsVolume,
-        InstallShieldSetupInAProgram,
     }
 }
 
@@ -112,11 +111,6 @@ impl ObjectKind {
     #[must_use]
     pub const fn may_start_the_object_it_is_found_in(self) -> bool {
         matches!(self, Self::InstallShieldCabinet)
-    }
-
-    #[must_use]
-    pub const fn is_read_in_its_place(self) -> bool {
-        matches!(self, Self::InstallShieldSetupInAProgram)
     }
 
     pub fn all_that_may_start_the_object_they_are_found_in() -> impl Iterator<Item = Self> {

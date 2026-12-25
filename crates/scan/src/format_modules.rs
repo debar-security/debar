@@ -48,22 +48,6 @@ impl<'r> FormatModules<'r> {
         Ok(HeaderCheck::NotNeeded)
     }
 
-    pub(crate) fn header_check_where_only_debar_finds(
-        self,
-        found: ObjectKind,
-        kind: ObjectKind,
-        from: &Object<'_>,
-        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
-    ) -> Result<HeaderCheck, ModuleError> {
-        for module in self.claiming(kind) {
-            let check = module.header_check_where_only_debar_finds_it(found, from, entries)?;
-            if check != HeaderCheck::NotNeeded {
-                return Ok(check);
-            }
-        }
-        Ok(HeaderCheck::NotNeeded)
-    }
-
     pub(crate) fn mark_ending_archives(self) -> Option<[u8; 4]> {
         self.modules
             .iter()

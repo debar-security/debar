@@ -7,10 +7,9 @@ use std::sync::OnceLock;
 use cap::Cap;
 use debar_fuzz::seen_alike_however_many_produced_bytes_are_held;
 use debar_image::{
-    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
-    ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded,
-    OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypeFinding, TypingRules,
+    ByteSet, Category, FoundBy, Image, ImageBuilder, Indicator, KindDescription, MagicTable,
+    MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature,
+    Placement, RecognitionRank, SignatureGroup, TypingRules,
 };
 use debar_scan::{
     DeepestLevel, ExtraContentLimits, Facts, FinishedObject, FormatModules, Limits, Matching,
@@ -32,7 +31,6 @@ const STARTS: [(&[u8], ObjectKind); 5] = [
     (b"ISc(\x00\x60\x00\x01", ObjectKind::InstallShieldCabinet),
 ];
 const PROGRAM_MARK: &[u8] = b"MZ";
-const MARKS_IN_A_PROGRAM: [&[u8]; 3] = [b"ISc(", b"InstallShield\0", b"ISSetupStream\0"];
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 
@@ -70,53 +68,6 @@ fn describe(builder: &mut ImageBuilder, kind: ObjectKind) {
 }
 
 #[expect(clippy::unwrap_used)]
-fn describe_setups_in_programs(builder: &mut ImageBuilder) {
-    builder.describe_object_kind(
-        ObjectKind::InstallShieldSetupInAProgram,
-        KindDescription {
-            format_name: "setup in a program".to_owned(),
-            groups: vec![GENERIC],
-            recognition: RecognitionRank {
-                left_for_the_full_scan: true,
-                found_by: FoundBy::DebarAlone,
-                ..RecognitionRank::default()
-            },
-            own_bytes: OwnBytes::Matched {
-                as_kind: None,
-                recognising_types: false,
-            },
-            matched_again_as: None,
-            found_in_full_scan_retypes: Vec::new(),
-            found_at_an_offset: Some(FoundAtAnOffset::Embedded {
-                object: EmbeddedObject {
-                    scanned_as: ObjectKind::InstallShieldMsi,
-                    starts_before_the_match: 0,
-                    recorded: OffsetsRecorded::UpToTheTypingRulesCount,
-                    held_starts: HeldStarts::CompletingStartFirst,
-                },
-                hosts: Hosts::OnlyIn(vec![ObjectKind::WindowsExecutable]),
-            }),
-            executable: false,
-        },
-    );
-    for mark in MARKS_IN_A_PROGRAM {
-        builder
-            .add_pattern_signature(&PatternSignature {
-                group: RECOGNITION,
-                category: Category::Malware,
-                placement: Placement::Anywhere,
-                report_rank: 0,
-                pattern: &exact(mark),
-                outcome: PatternOutcome::TypeFound(TypeFinding {
-                    found: ObjectKind::InstallShieldSetupInAProgram,
-                    required: None,
-                }),
-            })
-            .unwrap();
-    }
-}
-
-#[expect(clippy::unwrap_used)]
 fn compiled_image() -> &'static [u8] {
     static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
     IMAGE.get_or_init(|| {
@@ -148,7 +99,6 @@ fn compiled_image() -> &'static [u8] {
         ] {
             describe(&mut builder, kind);
         }
-        describe_setups_in_programs(&mut builder);
         builder
             .add_pattern_signature(&PatternSignature {
                 group: GENERIC,

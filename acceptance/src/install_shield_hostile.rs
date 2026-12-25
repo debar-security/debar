@@ -10,10 +10,6 @@ use crate::windows_executable::program_with_resources;
 const BYTES_FOR_ONE: usize = 256;
 const COUNT_IN_THE_TABLES_AT: usize = 512 + 0x28;
 const LONGEST_STRING: usize = 2000;
-const MARKS_LIE_APART: usize = 512;
-const COUNT_OF_A_STREAM_AT: usize = 14;
-const VERSION_AT: usize = 4;
-const TABLES_LENGTH_AT: usize = 16;
 const ONE_OF_ITS_CHUNKS: usize = 16;
 const SMALLEST_CERTIFICATE: [u8; 16] = [10, 0, 0, 0, 0, 2, 2, 0, 0x30, 0, 0, 0, 0, 0, 0, 0];
 
@@ -283,50 +279,6 @@ fn cabinet_sets(edition: Edition, count: usize) -> Vec<(&'static str, Vec<u8>)> 
             records(&CabinetSet::of(edition, &many, BYTES_FOR_ONE).named()),
         ),
     ]
-}
-
-#[must_use]
-pub fn hostile_marks(count: usize) -> Vec<HostileFile> {
-    let noise = unlike_anything(100);
-    let stream = setup_stream(&[("a.exe", &noise)]);
-    let cabinet = CabinetSet::in_one_cabinet(
-        Edition::FilesInRecords,
-        &[CabinetFile::holding("a.exe", &noise, Packed::InChunks)],
-    );
-    let mut counting_none = stream.clone();
-    counting_none[COUNT_OF_A_STREAM_AT] = 0;
-    let mut counting_most = stream.clone();
-    counting_most[COUNT_OF_A_STREAM_AT..][..2].fill(0xff);
-    let mut of_no_version = cabinet.clone();
-    of_no_version[VERSION_AT..][..4].fill(0x77);
-    let mut without_tables = cabinet.clone();
-    without_tables[TABLES_LENGTH_AT..][..4].fill(0);
-    [
-        ("marks alone", b"ISSetupStream\0".to_vec()),
-        ("marks of a stream that counts no file", counting_none),
-        (
-            "marks of a stream that counts the most files",
-            counting_most,
-        ),
-        ("marks of whole streams", stream),
-        (
-            "marks of packages cut short",
-            encoded_package(&[EncodedFile::holding("a.exe", &noise)]),
-        ),
-        ("marks of cabinets of no version", of_no_version),
-        ("marks of cabinets without tables", without_tables),
-        ("marks of cabinets cut short", cabinet),
-    ]
-    .into_iter()
-    .map(|(shape, one)| {
-        let mut one = one;
-        one.resize(MARKS_LIE_APART, 1);
-        HostileFile {
-            shape,
-            bytes: one.repeat(count),
-        }
-    })
-    .collect()
 }
 
 #[must_use]

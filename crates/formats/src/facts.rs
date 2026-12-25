@@ -21,10 +21,6 @@ pub enum Fact {
     BrokenStructure {
         at: u64,
     },
-    ReadInItsPlace {
-        offset: u64,
-        length: u64,
-    },
     BrokenUnlessOpenedAs {
         kind: ObjectKind,
         at: u64,
@@ -117,5 +113,6 @@ debar_image::listed_enum! {
         VbaProjectWithoutUnicodeModuleNames,
         VbaProjectCodePage,
         InnoSetupInstaller,
+        InstallShieldInstaller,
     }
 }

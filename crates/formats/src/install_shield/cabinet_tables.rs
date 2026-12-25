@@ -57,13 +57,6 @@ impl Generation {
 }
 
 const HIGHEST_FAMILY_OF_VERSIONS: u32 = 15;
-const HIGHEST_MAJOR_VERSION_IN_USE: u32 = 99;
-
-fn is_in_use(version: u32) -> bool {
-    matches!(version >> 16, 0x100 | 0x200 | 0x400)
-        && major_version(version) <= HIGHEST_MAJOR_VERSION_IN_USE
-        && (version >> 24 == 1 || major_version(version) > 0)
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CommonHeader {
@@ -72,7 +65,6 @@ pub struct CommonHeader {
     pub tables_length: u64,
     pub names_are_wide: bool,
     pub is_of_a_known_version: bool,
-    pub is_of_a_version_in_use: bool,
 }
 
 impl CommonHeader {
@@ -108,7 +100,6 @@ pub fn common_header(bytes: &[u8]) -> Option<CommonHeader> {
         tables_length: u64::from(fields.u32_at(TABLES_LENGTH_AT)),
         names_are_wide: major_version(fields.u32_at(VERSION_AT)) >= OLDEST_VERSION_WITH_WIDE_NAMES,
         is_of_a_known_version: fields.u32_at(VERSION_AT) >> 24 <= HIGHEST_FAMILY_OF_VERSIONS,
-        is_of_a_version_in_use: is_in_use(fields.u32_at(VERSION_AT)),
     })
 }
 

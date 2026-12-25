@@ -62,16 +62,6 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
-    fn header_check_where_only_debar_finds_it(
-        &self,
-        found: ObjectKind,
-        from: &Object<'_>,
-        entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
-    ) -> Result<HeaderCheck, ModuleError> {
-        let _ = found;
-        self.header_check(from, entries)
-    }
-
     fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
         None
     }

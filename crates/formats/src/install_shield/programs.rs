@@ -4,13 +4,14 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, DecodingEnd, ReadFrom, WhereItLies};
+use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::executable_layout::{
     PackingLayout, narrow_packing_layout, places_an_install_shield_setup_is_looked_for,
     where_certificates_at_the_end_start,
 };
-use crate::facts::Fact;
+use crate::facts::{Fact, Unsupported};
 use crate::install_shield::cabinet_sets::a_file_hides_behind_the_tables;
 use crate::install_shield::cabinet_tables::{CabinetTables, Generation};
 use crate::install_shield::cabinet_volumes::{FIRST_VOLUME, TablesRead, Volume};
@@ -21,9 +22,9 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, records_lead_to_the_end,
-    setup_read_by_the_format, setup_starting_at, what_a_setup_is_followed_by,
-    where_whole_setups_end,
+    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, nothing_but_padding_and_certificates,
+    records_lead_to_the_end, setup_read_by_the_format, setup_starting_at,
+    what_a_setup_is_followed_by, where_whole_setups_end,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -58,7 +59,6 @@ impl FormatModule for InstallShieldPrograms {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let records_start_at = narrow_packing_layout(&object)?
             .and_then(|layout| where_the_reference_reads_records(&layout, object.length()));
-        let certificates_at = where_certificates_at_the_end_start(&object)?;
         let step = match records_start_at {
             Some(at) => Step::Records(Records::starting_at(
                 object.clone(),
@@ -68,10 +68,11 @@ impl FormatModule for InstallShieldPrograms {
             None => Step::PlacesTheReferencePassesOver,
         };
         Ok(Box::new(Carried {
+            read_apart: read_beyond_the_reference(&object, context),
             object,
             records_start_at,
-            read_in_its_place: None,
-            certificates_at,
+            not_read_whole: None,
+            read_whole: Vec::new(),
             header: None,
             cabinets: KeptCabinets::none_yet(
                 context.regenerated_reading(),
@@ -137,9 +138,10 @@ enum StringsHold {
 
 struct Carried<'o> {
     object: Object<'o>,
+    read_apart: Object<'o>,
     records_start_at: Option<u64>,
-    read_in_its_place: Option<ObjectWindow>,
-    certificates_at: Option<u64>,
+    not_read_whole: Option<Unsupported>,
+    read_whole: Vec<ObjectWindow>,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
     position: u64,
@@ -164,11 +166,9 @@ impl<'o> PartSource<'o> for Carried<'o> {
             {
                 self.ended_early();
             }
-            if let Some(window) = self.read_in_its_place.take() {
-                return Ok(Some(ModuleOutput::Fact(Fact::ReadInItsPlace {
-                    offset: window.offset,
-                    length: window.length,
-                })));
+            if let Some(installer) = self.not_read_whole.take() {
+                let named = Fact::Unsupported(installer);
+                return Ok(Some(context.content_owed().named_by(named)));
             }
             if let Some((data, role)) = self.data_of_the_record.take() {
                 self.awaiting_a_part = true;
@@ -201,34 +201,40 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     None
                 }
                 Step::TheWholeChainByTheFormat => {
-                    if let Some(at) = self.records_start_at.filter(|_| self.left_to_the_format) {
-                        self.step = Step::PlacesTheReferencePassesOver;
-                        self.read_by_the_format_from(at, context)?
-                    } else {
-                        self.step = Step::PlacesTheReferencePassesOver;
-                        None
+                    self.step = Step::PlacesTheReferencePassesOver;
+                    match self.records_start_at.filter(|_| self.left_to_the_format) {
+                        Some(at) => {
+                            let setup = self.read_by_the_format_from(at, context);
+                            beyond_the_reference(setup, context)?.flatten()
+                        }
+                        None => None,
                     }
                 }
                 Step::PlacesTheReferencePassesOver => {
-                    self.step = if context.content_the_reference_passes_over_is_scanned() {
-                        Step::SetupsOnlyDebarFinds {
-                            places: self.places_not_read()?,
+                    self.step = Step::Finished;
+                    if context.content_the_reference_passes_over_is_scanned() {
+                        let places = self.places_not_read();
+                        if let Some(places) = beyond_the_reference(places, context)? {
+                            self.step = Step::SetupsOnlyDebarFinds { places };
                         }
-                    } else {
-                        Step::Finished
-                    };
+                    }
                     None
                 }
                 Step::SetupsOnlyDebarFinds { places } => {
                     let mut places = std::mem::take(places);
-                    let setup = self.found_only_by_debar(&mut places, context)?;
+                    let setup = self.found_only_by_debar(&mut places, context);
+                    let setup = beyond_the_reference(setup, context)?.flatten();
                     self.step = if setup.is_some() {
                         Step::SetupsOnlyDebarFinds { places }
                     } else {
+                        if self.a_package_lies_beside_what_was_read() {
+                            self.not_read_whole = Some(Unsupported::InstallShieldInstaller);
+                        }
                         Step::Finished
                     };
                     setup
                 }
+                Step::Finished if self.not_read_whole.is_some() => None,
                 Step::Finished => return Ok(None),
             };
             if output.is_some() {
@@ -291,37 +297,18 @@ impl<'o> Carried<'o> {
     fn records_ended(&mut self, context: &mut ModuleContext) -> Result<(), ModuleError> {
         if self.position == 0 {
             self.step = Step::TheWholeChainByTheFormat;
-            self.left_to_the_format = match self.records_start_at {
-                Some(at) => records_lead_to_the_end(&self.object, at, &mut self.evidence)?,
-                None => false,
-            };
+            if let Some(at) = self.records_start_at {
+                let lead_to_the_end =
+                    records_lead_to_the_end(&self.read_apart, at, &mut self.evidence);
+                self.left_to_the_format =
+                    beyond_the_reference(lead_to_the_end, context)?.unwrap_or(true);
+            }
             return Ok(());
         }
         if let Step::Records(records) = &self.step {
             let end = records.next_at();
-            self.read_in_its_place = self
-                .records_start_at
-                .map(|starts_at| what_follows(starts_at, end));
-            let after_them = what_follows(end, self.end_of_what_starts_at(end)?);
-            let unmarked = self.unmarked_files();
-            let goes_on = match what_a_setup_is_followed_by(&self.object, after_them, unmarked)? {
-                FollowedBy::NothingButPaddingAndCertificates => false,
-                FollowedBy::ASetup { .. } => {
-                    self.evidence.a_mark_was_seen();
-                    true
-                }
-                FollowedBy::SomethingElse => {
-                    let goes_on = self.records_go_on_at(after_them.offset)?;
-                    if !goes_on
-                        && self.evidence.is_enough()
-                        && self.lies_in == LiesIn::AFileOfItsOwn
-                    {
-                        context.reached_beyond_the_reference(Limit::DamagedStructure);
-                    }
-                    goes_on
-                }
-            };
-            self.left_to_the_format |= goes_on;
+            let goes_on = self.the_installer_goes_on_at(end, context);
+            self.left_to_the_format |= beyond_the_reference(goes_on, context)?.unwrap_or(true);
         }
         if self.strings_hold == StringsHold::MoreThanPaths && self.evidence.is_enough() {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
@@ -346,6 +333,37 @@ impl<'o> Carried<'o> {
         self.step = Step::SetFiles(items, Box::new(ChunkInflater::of(self.object.clone())));
         self.position = 0;
         Ok(())
+    }
+
+    fn the_installer_goes_on_at(
+        &mut self,
+        end: u64,
+        context: &mut ModuleContext,
+    ) -> Result<bool, InputError> {
+        if let Some(starts_at) = self.records_start_at {
+            self.read_whole.push(what_follows(starts_at, end));
+        }
+        let after_them = what_follows(end, self.end_of_what_starts_at(end)?);
+        let unmarked = self.unmarked_files();
+        Ok(
+            match what_a_setup_is_followed_by(&self.read_apart, after_them, unmarked)? {
+                FollowedBy::NothingButPaddingAndCertificates => false,
+                FollowedBy::ASetup { .. } => {
+                    self.evidence.a_mark_was_seen();
+                    true
+                }
+                FollowedBy::SomethingElse => {
+                    let goes_on = self.records_go_on_at(after_them.offset)?;
+                    if !goes_on
+                        && self.evidence.is_enough()
+                        && self.lies_in == LiesIn::AFileOfItsOwn
+                    {
+                        context.reached_beyond_the_reference(Limit::DamagedStructure);
+                    }
+                    goes_on
+                }
+            },
+        )
     }
 
     fn next_file_of_the_set(
@@ -379,8 +397,10 @@ impl<'o> Carried<'o> {
                 if self.is_odd {
                     self.records_are_handed_on_whole();
                 } else {
+                    let left = self.a_cabinet_holds_data_left_unread(last_name_at, context);
                     self.left_to_the_format |=
-                        self.a_cabinet_holds_data_left_unread(last_name_at, context)?;
+                        contained_beyond_the_reference(FoundBy::DebarAlone, left, context)?
+                            .unwrap_or(true);
                     self.step = Step::TheWholeChainByTheFormat;
                 }
                 return Ok(None);
@@ -428,7 +448,7 @@ impl<'o> Carried<'o> {
 
     fn records_go_on_at(&self, at: u64) -> Result<bool, InputError> {
         let mut to_the_end =
-            Records::starting_at(self.object.clone(), at, LastRecord::MayEndTheObject);
+            Records::starting_at(self.read_apart.clone(), at, LastRecord::MayEndTheObject);
         while to_the_end.next()?.is_some() {}
         Ok(to_the_end.next_at() > at)
     }
@@ -445,11 +465,11 @@ impl<'o> Carried<'o> {
             return Ok(true);
         }
         let header = match self.header {
-            Some(header) => Volume::read_from(&self.object, FIRST_VOLUME, header)?,
+            Some(header) => Volume::read_from(&self.read_apart, FIRST_VOLUME, header)?,
             None => None,
         };
         let listed = match self.header {
-            Some(header) => CabinetTables::listed_in(&self.object, header)?,
+            Some(header) => CabinetTables::listed_in(&self.read_apart, header)?,
             None => None,
         };
         let (Some(header), Some(mut listed)) = (header, listed) else {
@@ -464,14 +484,14 @@ impl<'o> Carried<'o> {
         let mut place = 0usize;
         while let Some(window) = self.cabinets.at(place) {
             place = place.saturating_add(1);
-            let Some(volume) = Volume::read_from(&self.object, FIRST_VOLUME, window)? else {
+            let Some(volume) = Volume::read_from(&self.read_apart, FIRST_VOLUME, window)? else {
                 return Ok(true);
             };
             if self.holds_data_left_unread(&volume, &tables, context)? {
                 return Ok(true);
             }
         }
-        a_file_hides_behind_the_tables(&self.object, &header, &tables, context)
+        a_file_hides_behind_the_tables(&self.read_apart, &header, &tables, context)
     }
 
     fn holds_data_left_unread(
@@ -480,13 +500,13 @@ impl<'o> Carried<'o> {
         tables: &TablesRead,
         context: &ModuleContext,
     ) -> Result<bool, ModuleError> {
-        let data = volume.where_data_may_lie(Some(tables), &self.object, context.accounts())?;
-        if holds_unlike_bytes(&self.object, data.behind_the_header)? {
+        let data = volume.where_data_may_lie(Some(tables), &self.read_apart, context.accounts())?;
+        if holds_unlike_bytes(&self.read_apart, data.behind_the_header)? {
             return Ok(true);
         }
         let mut gaps = Gaps::however_small_in(data.beside_the_tables);
         while let Some(gap) = gaps.next(context)? {
-            if holds_unlike_bytes(&self.object, gap)? {
+            if holds_unlike_bytes(&self.read_apart, gap)? {
                 return Ok(true);
             }
         }
@@ -505,12 +525,12 @@ impl<'o> Carried<'o> {
 
     fn end_of_what_starts_at(&self, at: u64) -> Result<u64, InputError> {
         let to_the_end = self.object.length();
-        let Some(certificates_at) = self.certificates_at.filter(|starts_at| *starts_at >= at)
-        else {
+        let certificates_at = where_certificates_at_the_end_start(&self.read_apart)?;
+        let Some(certificates_at) = certificates_at.filter(|starts_at| *starts_at >= at) else {
             return Ok(to_the_end);
         };
         let mut from_the_certificates = Records::starting_at(
-            self.object.clone(),
+            self.read_apart.clone(),
             certificates_at,
             LastRecord::MayEndTheObject,
         );
@@ -529,15 +549,54 @@ impl<'o> Carried<'o> {
             return Ok(None);
         }
         let to_the_end = self.end_of_what_starts_at(at)?;
-        let form = form_marked_at(&self.object, at)?.unwrap_or(SetupForm::Records);
-        let whole_ones_end_at =
-            where_whole_setups_end(&self.object, at, form)?.unwrap_or(to_the_end);
-        self.read_in_its_place = Some(what_follows(at, whole_ones_end_at));
+        let marked = form_marked_at(&self.read_apart, at)?;
+        let form = marked.unwrap_or(SetupForm::Records);
+        let whole_ones_end_at = self.where_those_read_whole_end(at, form)?;
         let ends_at = match self.lies_in {
-            LiesIn::AFileOfItsOwn => to_the_end.max(whole_ones_end_at),
-            LiesIn::AnotherFile => whole_ones_end_at,
+            LiesIn::AFileOfItsOwn => to_the_end.max(whole_ones_end_at.unwrap_or(to_the_end)),
+            LiesIn::AnotherFile => whole_ones_end_at.unwrap_or(to_the_end),
         };
+        if self.lies_in == LiesIn::AnotherFile
+            && marked.is_some()
+            && !self.is_read_whole_up_to(whole_ones_end_at, to_the_end)?
+        {
+            self.not_read_whole = Some(Unsupported::InstallShieldInstaller);
+        }
         Ok(Some(setup_read_by_the_format(what_follows(at, ends_at))))
+    }
+
+    fn where_those_read_whole_end(
+        &mut self,
+        at: u64,
+        form: SetupForm,
+    ) -> Result<Option<u64>, InputError> {
+        let ends_at = where_whole_setups_end(&self.read_apart, at, form)?;
+        self.read_whole
+            .extend(ends_at.map(|ends_at| what_follows(at, ends_at)));
+        Ok(ends_at)
+    }
+
+    fn a_package_lies_beside_what_was_read(&self) -> bool {
+        self.object
+            .where_the_reference_found(ObjectKind::InstallShieldMsi)
+            .any(|at| {
+                !self
+                    .read_whole
+                    .iter()
+                    .any(|read| (read.offset..read.end()).contains(&at))
+            })
+    }
+
+    fn is_read_whole_up_to(
+        &self,
+        whole_ones_end_at: Option<u64>,
+        to_the_end: u64,
+    ) -> Result<bool, InputError> {
+        let Some(ends_at) = whole_ones_end_at else {
+            return Ok(false);
+        };
+        let after_them = what_follows(ends_at, to_the_end);
+        nothing_but_padding_and_certificates(&self.read_apart, after_them)
     }
 
     fn unmarked_files(&self) -> UnmarkedFiles {
@@ -549,12 +608,13 @@ impl<'o> Carried<'o> {
     }
 
     fn places_not_read(&mut self) -> Result<BTreeSet<u64>, InputError> {
-        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&self.object)?
-            .into_iter()
-            .collect();
+        let mut places: BTreeSet<u64> =
+            places_an_install_shield_setup_is_looked_for(&self.read_apart)?
+                .into_iter()
+                .collect();
         let files_were_read_from_the_records = self.evidence.is_enough();
         for at in places.iter().copied().chain(self.records_start_at) {
-            if form_marked_at(&self.object, at)?.is_some() {
+            if form_marked_at(&self.read_apart, at)?.is_some() {
                 self.evidence.a_mark_was_seen();
             }
         }
@@ -582,12 +642,12 @@ impl<'o> Carried<'o> {
         places.remove(&starts_at);
         let mut leading_to = Vec::with_capacity(places.len());
         for place in places.iter() {
-            let mut from_there = Records::starting_at(self.object.clone(), *place, last_record);
+            let mut from_there = Records::starting_at(self.read_apart.clone(), *place, last_record);
             if let Some(record) = from_there.next()? {
                 leading_to.push((*place, record.data));
             }
         }
-        let mut records = Records::starting_at(self.object.clone(), starts_at, last_record);
+        let mut records = Records::starting_at(self.read_apart.clone(), starts_at, last_record);
         while !places.is_empty()
             && let Some(record) = records.next()?
         {
@@ -601,14 +661,20 @@ impl<'o> Carried<'o> {
         &mut self,
         places: &mut BTreeSet<u64>,
         context: &ModuleContext,
-    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+    ) -> Result<Option<ModuleOutput<'o>>, InputError> {
         while let Some(at) = places.pop_first() {
-            let form = setup_starting_at(&self.object, at, self.unmarked_files())?;
+            let form = setup_starting_at(&self.read_apart, at, self.unmarked_files())?;
             if form.is_some() {
                 self.evidence.a_mark_was_seen();
             }
             let is_read_by_the_format = match form {
-                Some(SetupForm::Package) => !is_opened_by_the_reference_at(&self.object, at)?,
+                Some(form @ SetupForm::Package)
+                    if is_opened_by_the_reference_at(&self.read_apart, at)? =>
+                {
+                    self.where_those_read_whole_end(at, form)?;
+                    false
+                }
+                Some(SetupForm::Package) => true,
                 Some(SetupForm::Stream) => true,
                 Some(SetupForm::Records) => {
                     self.are_read_with_the_records_at(at, LastRecord::MayEndTheObject, places)?;
@@ -617,11 +683,19 @@ impl<'o> Carried<'o> {
                 None => false,
             };
             if is_read_by_the_format {
-                return Ok(self.read_by_the_format_from(at, context)?);
+                return self.read_by_the_format_from(at, context);
             }
         }
         Ok(None)
     }
+}
+
+fn beyond_the_reference<T>(
+    read: Result<T, InputError>,
+    context: &mut ModuleContext,
+) -> Result<Option<T>, ModuleError> {
+    let read = read.map_err(ModuleError::from);
+    contained_beyond_the_reference(FoundBy::DebarAlone, read, context)
 }
 
 fn of_a_set(window: ObjectWindow) -> Option<(ObjectWindow, PartRole)> {

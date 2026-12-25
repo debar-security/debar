@@ -2,8 +2,10 @@ use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies, everything_in};
+use crate::beyond_the_reference::{contained_beyond_the_reference, read_beyond_the_reference};
 use crate::byte_store::released_unfinished;
 use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
+use crate::facts::{Fact, Unsupported};
 use crate::install_shield::encoded_files::{
     BeforeTheDamage, EncodedFile, MARK_BYTES, NamesLie, PACKAGE_HEADER_BYTES, PackageHeader,
     StreamEnd, Unpacked, package_header, unpack,
@@ -33,6 +35,7 @@ enum ReadAs {
 enum LeftOfAGap {
     ASetup(ObjectWindow),
     WhatFollowsTheFiles(ObjectWindow),
+    BytesOfNoSetup(ObjectWindow),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -274,7 +277,7 @@ impl<'o> Package<'o> {
             .is_some_and(|file| file.is_whole_in(&self.object));
         if self.files_left == 0 {
             let goes_on =
-                whole && (self.went_past_its_count || !self.a_setup_or_nothing_follows()?);
+                whole && (self.went_past_its_count || !self.a_setup_or_nothing_follows(context)?);
             if !goes_on {
                 return Ok(None);
             }
@@ -296,13 +299,24 @@ impl<'o> Package<'o> {
         Ok(file)
     }
 
-    fn a_setup_or_nothing_follows(&self) -> Result<bool, InputError> {
+    fn a_setup_or_nothing_follows(&self, context: &mut ModuleContext) -> Result<bool, ModuleError> {
         let after_the_files = what_follows(self.next_file_at, self.object.length());
-        Ok(what_a_setup_is_followed_by(
-            &self.object,
-            after_the_files,
-            UnmarkedFiles::CountInAnInstaller,
-        )? != FollowedBy::SomethingElse)
+        Ok(self.what_lies_in(after_the_files, context)? != FollowedBy::SomethingElse)
+    }
+
+    fn what_lies_in(
+        &self,
+        after_it: ObjectWindow,
+        context: &mut ModuleContext,
+    ) -> Result<FollowedBy, ModuleError> {
+        let read_apart = read_beyond_the_reference(&self.object, context);
+        let unmarked = UnmarkedFiles::CountInAnInstaller;
+        let followed_by =
+            what_a_setup_is_followed_by(&read_apart, after_it, unmarked).map_err(ModuleError::from);
+        Ok(
+            contained_beyond_the_reference(FoundBy::DebarAlone, followed_by, context)?
+                .unwrap_or(FollowedBy::SomethingElse),
+        )
     }
 
     fn unpacked(
@@ -404,7 +418,7 @@ impl<'o> Package<'o> {
             }
             return Ok(scanned_by_debar_alone(in_the_headers));
         }
-        match what_a_setup_is_followed_by(&self.object, gap, UnmarkedFiles::CountInAnInstaller)? {
+        match self.what_lies_in(gap, context)? {
             FollowedBy::ASetup { before_it, itself } if gap.offset > 0 => {
                 if before_it.length == 0 {
                     return Ok(setup_read_by_the_format(itself));
@@ -414,7 +428,12 @@ impl<'o> Package<'o> {
             }
             FollowedBy::NothingButPaddingAndCertificates => {}
             FollowedBy::SomethingElse
-                if self.ended == Ended::WithAWholeStream && !self.went_past_its_count => {}
+                if self.ended == Ended::WithAWholeStream && !self.went_past_its_count =>
+            {
+                self.left_of_a_gap = Some(LeftOfAGap::BytesOfNoSetup(gap));
+                let installer = Fact::Unsupported(Unsupported::InstallShieldInstaller);
+                return Ok(context.content_owed().named_by(installer));
+            }
             FollowedBy::ASetup { .. } | FollowedBy::SomethingElse => {
                 context.reached_silently(Limit::DamagedStructure);
             }
@@ -441,6 +460,9 @@ impl<'o> PartSource<'o> for Package<'o> {
                 }
                 Some(LeftOfAGap::WhatFollowsTheFiles(gap)) => {
                     return self.unread_handed_on(gap, context).map(Some);
+                }
+                Some(LeftOfAGap::BytesOfNoSetup(gap)) => {
+                    return Ok(Some(scanned_by_debar_alone(gap)));
                 }
                 None => {}
             }

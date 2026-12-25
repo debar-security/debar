@@ -194,9 +194,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         )),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
-        ObjectKind::InstallShieldMsi
-        | ObjectKind::InstallShieldCabinet
-        | ObjectKind::InstallShieldSetupInAProgram => INSTALL_SHIELD,
+        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => INSTALL_SHIELD,
         ObjectKind::XmlWord => Some(content("word-2003-xml-document")),
         ObjectKind::XmlSpreadsheet => Some(content("excel-2003-xml-document")),
         ObjectKind::XmlDataPackage => Some(content("xdp-package")),
@@ -265,9 +263,9 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MasterBootRecord => Some(EngineFeature::ArchiveMbr),
         ObjectKind::NullsoftInstaller => Some(EngineFeature::ArchiveNsis),
         ObjectKind::AutoIt => Some(EngineFeature::ArchiveAutoIt),
-        ObjectKind::InstallShieldMsi
-        | ObjectKind::InstallShieldCabinet
-        | ObjectKind::InstallShieldSetupInAProgram => Some(EngineFeature::ArchiveInstallShield),
+        ObjectKind::InstallShieldMsi | ObjectKind::InstallShieldCabinet => {
+            Some(EngineFeature::ArchiveInstallShield)
+        }
         ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
         ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
         ObjectKind::OneNote => Some(EngineFeature::DocumentOneNote),
@@ -450,6 +448,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
             Some(not_built("inno-setup-installer"))
         }
+        Fact::Unsupported(Unsupported::InstallShieldInstaller) => {
+            Some(not_built("installshield-installer"))
+        }
         Fact::Macros(MacroLanguage::SpreadsheetFormulas | MacroLanguage::VisualBasic)
         | Fact::Script(_)
         | Fact::ExecutableContent
@@ -460,7 +461,6 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::OverlappingParts
         | Fact::ObfuscatedNames
         | Fact::BrokenStructure { .. }
-        | Fact::ReadInItsPlace { .. }
         | Fact::BrokenUnlessOpenedAs { .. } => None,
     }
 }

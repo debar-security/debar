@@ -28,7 +28,7 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - One installer may hold one form after another: the files of each are scanned and nothing is named.
 - A record needs no path, and the last record, or the set, may end where the installer does.
 - Plain records have no mark. They are read right behind the sections of a 32-bit program, and at the other places of an installer where they hold or lead to a cabinet, a package or a setup stream, or where the program holds an InstallShield setup beside them. Elsewhere they are not (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
-- An installer that lies whole within another program is read the same, and the bytes of the other program behind it name nothing.
+- An installer that lies whole within another program is read the same. Where it holds a package, or a setup stream behind which the other program goes on, `installshield-installer` is named all the same: what lies beside it may be more of the installer. For plain records and a cabinet set nothing is named.
 - A setup that the certificate table only claims to hold is read, and a certificate at the end of an installer names nothing.
 - Only a whole certificate bounds a setup: a file that ends like the start of one is read to its end.
 
@@ -57,7 +57,6 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - This holds for a setup stream, and for a package whose files are stored without compression.
 - It holds wherever the installer keeps them: after the program, after its certificate table or its debug data, or where the sizes of its headers and sections add up to, which lies within its last section when its sections leave a gap.
 - This holds where the certificates are longer than the certificate table says.
-- A cabinet, a package or a setup stream behind other bytes, anywhere in a Windows program, is found by its mark and scanned, where its header is one an InstallShield setup has and its first file lies whole in the program.
 - Each file is extra content, and a comparison report leaves it out unless given `--unproved-extra-content`.
 
 ## What Debar Cannot Read Of An InstallShield Installer Is Named
@@ -67,11 +66,13 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - This holds for a set after a program too: a volume left out, or a cabinet cut right before its last file, is `missing-volume`.
 - A record after a program whose name or path holds a control character or more than 260 bytes is `damaged-structure`.
 - So are a stored file whose two sizes differ, and bytes after the records of a setup that form no record.
+- `installshield-installer` is named where a package or a setup stream is read whole and bytes behind it are no setup, no certificate and no padding, where a program holds a package beside the places its installer is read from, and where an installer within another program holds a package or a setup stream that is not whole.
+- A cabinet or a setup stream behind other bytes of a program is not looked for, and nothing is named for it where nothing before it was read (`docs/not-scanned/not-yet/installshield-setups-behind-other-bytes.md`).
 - Damage among plain records is named only where a cabinet, a package or a setup stream, or files already read, show that they are an InstallShield installer's. One file whose name has an extension and whose version is empty or in digits shows it, and so do two files in a row.
 - A damaged first record behind a program names nothing where no cabinet, package or setup stream lies behind it (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
 - A limit that leaves a file out is named.
 
 ## A File That Only Starts Like An InstallShield Cabinet Names Nothing
 
-- This holds for text or data that starts with `ISc(` without a known version after it, for a program followed by bytes that form no record, for a program followed by text that reads like one, and for a program followed by its symbol table.
-- It holds for a program that holds a mark and no setup behind it: text that names the marks, a cabinet of a version no InstallShield has, and a package or setup stream that counts no file, or whose first file has an unprintable name, an unknown encoding or an end behind the program's.
+- This holds for text or data that starts with `ISc(` without a known version after it, however short it is, for a program followed by bytes that form no record, for a program followed by text that reads like one, and for a program followed by its symbol table.
+- It holds for a program that holds text that names the marks, or a cabinet of a version no InstallShield has.
