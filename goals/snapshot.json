@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:28:37Z",
+ "generatedAt": "2026-12-25T11:35:40Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2562,7 +2562,7 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 7,
+    "open": 8,
     "closed14d": 3,
     "active": 0,
     "waiting": 0
@@ -2633,6 +2633,16 @@
      "number": 1031,
      "title": "What a release needs to run, and how to check where it came from, are not fully said",
      "url": "https://github.com/debar-security/debar/issues/1031",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1032,
+     "title": "A first update publishes an image from part of the publisher's databases and says nothing",
+     "url": "https://github.com/debar-security/debar/issues/1032",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2984,7 +2994,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 124,
+    "open": 125,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4225,6 +4235,16 @@
      "number": 1029,
      "title": "The RSA checks take a few encodings a strict reader refuses",
      "url": "https://github.com/debar-security/debar/issues/1029",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1033,
+     "title": "What an update accepted, and where it may be sent, could be said and bounded more tightly",
+     "url": "https://github.com/debar-security/debar/issues/1033",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
