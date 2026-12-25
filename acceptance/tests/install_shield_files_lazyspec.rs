@@ -1501,9 +1501,10 @@ fn setups_behind_bytes_that_follow_a_whole_one(scanner: &Scanner, requirement: &
                         setup.clone(),
                     ]
                     .concat();
+                    let left = &installer[program.len() + whole.len()..];
                     let case = format!("{requirement}: {behind} {stray} bytes behind {form}");
                     scanner.names(&installer, "installshield-installer", &case);
-                    scanner.scans_each_of(&installer, &[&first], &case);
+                    scanner.scans_each_of(&installer, &[&first, left], &case);
                 }
             }
         }
@@ -1713,8 +1714,90 @@ fn installers_within_another_program(scanner: &Scanner, requirement: &str) {
         } else {
             let native = scanner.names(&before_other_bytes, "installshield-installer", &case);
             assert_eq!(native.detections, [MEMBER], "{case}");
+            assert_eq!(native.named, ["installshield-installer"], "{case}");
         }
         scanner.scans_each_of(&before_other_bytes, &[&first, &second], &case);
+    }
+}
+
+fn setups_left_unread_behind_weak_records(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let stray = [0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88];
+    let stream = setup_stream(&[("b.exe", &second)]);
+    for program in [program_with_resources(&[]), program_of_64_bits()] {
+        for (form, whole) in setups_with_a_mark(&[("a.exe", &first)]).into_iter().take(3) {
+            for (named, weak) in [
+                ("without an extension", record("README", &first)),
+                ("holding nothing", record("c.txt", b"")),
+            ] {
+                let carried = [weak.as_slice(), &stray, &stream].concat();
+                let installer = [program.as_slice(), &whole, &carried].concat();
+                let case = format!("{requirement}: {form}, a file {named}, then a setup");
+                scanner.names(&installer, "installshield-installer", &case);
+                scanner.scans_each_of(&installer, &[&first], &case);
+            }
+        }
+    }
+}
+
+fn packages_within_files_already_read(scanner: &Scanner, requirement: &str) {
+    let member = holding_the_member(2, 2_000);
+    let package = encoded_package(&[EncodedFile::holding("b.exe", &member)]);
+    let carried = [record("a.bin", &package), record("c.exe", &member)].concat();
+    let case = format!("{requirement}: a package that is a file of the installer");
+    scanner.finds_the_member_and_names_nothing(&behind_a_program(&carried), &case);
+    let stream = setup_stream(&[("a.bin", &package)]);
+    let case = format!("{requirement}: a package that is a file of a setup stream");
+    scanner.finds_the_member_and_names_nothing(&behind_a_program(&stream), &case);
+}
+
+fn setups_left_unread_behind_two_places(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let before = record("a.exe", &first);
+    let stream = setup_stream(&[("b.exe", &second)]);
+    let carried = [
+        before.as_slice(),
+        &stream,
+        &[0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88],
+        &stream,
+    ]
+    .concat();
+    let program = program_with_resources(&[]);
+    let claimed_from = program.len();
+    let mut installer = [program, carried].concat();
+    for (at, field) in [(0, claimed_from), (4, before.len())] {
+        installer[CERTIFICATE_TABLE_AT + at..][..4]
+            .copy_from_slice(&u32::try_from(field).unwrap().to_le_bytes());
+    }
+    installer.resize(installer.len().next_multiple_of(0x200), 0);
+    let mut whole = program_of(
+        vec![section(0x1000, 0x400, installer.len())],
+        0x400 + installer.len(),
+    );
+    whole[0x400..].copy_from_slice(&installer);
+    for (place, holder) in [("alone", installer), ("within another program", whole)] {
+        let case = format!("{requirement}: a setup behind records, then another, {place}");
+        scanner.names(&holder, "installshield-installer", &case);
+        scanner.scans_each_of(&holder, &[&first, &second], &case);
+    }
+}
+
+fn setups_that_read_like_an_empty_file(scanner: &Scanner, requirement: &str) {
+    const COUNT_AT: usize = 14;
+    let first = unlike_anything(1, 60);
+    let second = unlike_anything(2, 60);
+    let mut counting_one_more = stored_package(&[("a.exe", &first)]);
+    counting_one_more[COUNT_AT] = 2;
+    for (form, setup) in [
+        ("a stream", setup_stream(&[("b.exe", &second)])),
+        ("a record", record("b.exe", &second)),
+    ] {
+        let carried = [counting_one_more.as_slice(), &setup, &[0; 300]].concat();
+        let installer = behind_a_program(&carried);
+        let case = format!("{requirement}: a package that counts {form} as its last file");
+        scanner.names(&installer, "installshield-installer", &case);
     }
 }
 
@@ -1726,11 +1809,14 @@ fn installers_within_another_program_not_read_whole(scanner: &Scanner, requireme
     counting_none.truncate(23);
     let mut counting_one_more = stored_package(&[("a.exe", &first)]);
     counting_one_more[COUNT_AT] = 2;
+    let mut counting_one_less = stored_package(&[("a.exe", &first), ("c.exe", &first[..900])]);
+    counting_one_less[COUNT_AT] = 1;
     let whole = setup_stream(&[("a.exe", &first)]);
     let last_cut_short = whole[..whole.len() - 1].to_vec();
     for (case, first_setup) in [
         ("counts no file and is cut short", counting_none),
         ("counts a file it does not hold", counting_one_more),
+        ("holds a file it does not count", counting_one_less),
         ("ends within its last file", last_cut_short),
     ] {
         for (behind, setup) in setups_with_a_mark(&[("b.exe", &second)]) {
@@ -2053,6 +2139,10 @@ fn what_debar_cannot_read_of_an_installshield_installer_is_named() {
     setups_behind_bytes_that_follow_a_whole_one(&scanner, REQUIREMENT);
     packages_beside_what_is_read(&scanner, REQUIREMENT);
     installers_within_another_program_not_read_whole(&scanner, REQUIREMENT);
+    setups_left_unread_behind_weak_records(&scanner, REQUIREMENT);
+    packages_within_files_already_read(&scanner, REQUIREMENT);
+    setups_left_unread_behind_two_places(&scanner, REQUIREMENT);
+    setups_that_read_like_an_empty_file(&scanner, REQUIREMENT);
     bytes_and_sizes_that_do_not_fit(&scanner, REQUIREMENT);
     files_of_a_package_past_a_limit(&scanner, REQUIREMENT);
 }

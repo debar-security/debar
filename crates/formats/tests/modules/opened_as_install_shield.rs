@@ -89,6 +89,15 @@ pub fn opened_keeping(
     being_scanned: ContentBeingScanned,
     work: &WorkMeter,
 ) -> Result<usize, ModuleError> {
+    opened_metered_apart(accounts, file, being_scanned, [work, work])
+}
+
+pub fn opened_metered_apart(
+    accounts: &Accounts,
+    file: Vec<u8>,
+    being_scanned: ContentBeingScanned,
+    [work, beyond_the_reference]: [&WorkMeter; 2],
+) -> Result<usize, ModuleError> {
     let module: &dyn FormatModule = if file.starts_with(b"MZ") {
         &INSTALL_SHIELD_PROGRAMS
     } else {
@@ -99,7 +108,7 @@ pub fn opened_keeping(
     } else {
         ObjectKind::InstallShieldMsi
     };
-    let beyond = BeyondTheReference(work.clone());
+    let beyond = BeyondTheReference(beyond_the_reference.clone());
     let held = ProducedBytesHeld::default();
     let paid_for = ModuleContext::new(
         ContextOfTheObject {

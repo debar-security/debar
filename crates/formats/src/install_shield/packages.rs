@@ -12,7 +12,8 @@ use crate::install_shield::encoded_files::{
 };
 use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone, what_follows};
 use crate::install_shield::setups::{
-    FollowedBy, UnmarkedFiles, setup_read_by_the_format, what_a_setup_is_followed_by,
+    FollowedBy, SetupForm, UnmarkedFiles, a_setup_starts_at, form_marked_at,
+    nothing_but_whole_setups, setup_read_by_the_format, what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -34,6 +35,10 @@ enum ReadAs {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LeftOfAGap {
     ASetup(ObjectWindow),
+    ASetupNotReadWhole {
+        before_it: ObjectWindow,
+        itself: ObjectWindow,
+    },
     WhatFollowsTheFiles(ObjectWindow),
     BytesOfNoSetup(ObjectWindow),
 }
@@ -289,6 +294,13 @@ impl<'o> Package<'o> {
             return Ok(file);
         }
         let holds_nothing = file.as_ref().is_some_and(EncodedFile::holds_nothing);
+        let is_a_setup = holds_nothing
+            && self.read_as == ReadAs::TheFormatDefines
+            && a_setup_starts_at(&self.object, self.next_file_at)?;
+        if is_a_setup {
+            self.left_unread_under(Limit::DamagedStructure, context);
+            return Ok(None);
+        }
         if self.read_as == ReadAs::TheReferenceReads {
             self.left_unread_under(Limit::DamagedStructure, context);
             return Ok(None);
@@ -317,6 +329,21 @@ impl<'o> Package<'o> {
             contained_beyond_the_reference(FoundBy::DebarAlone, followed_by, context)?
                 .unwrap_or(FollowedBy::SomethingElse),
         )
+    }
+
+    fn holds_nothing_but_whole_setups(
+        &self,
+        setups: ObjectWindow,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        let read_apart = read_beyond_the_reference(&self.object, context);
+        let whole = form_marked_at(&read_apart, setups.offset)
+            .and_then(|form| {
+                let form = form.unwrap_or(SetupForm::Records);
+                nothing_but_whole_setups(&read_apart, setups, form)
+            })
+            .map_err(ModuleError::from);
+        Ok(contained_beyond_the_reference(FoundBy::DebarAlone, whole, context)?.unwrap_or(true))
     }
 
     fn unpacked(
@@ -420,19 +447,24 @@ impl<'o> Package<'o> {
         }
         match self.what_lies_in(gap, context)? {
             FollowedBy::ASetup { before_it, itself } if gap.offset > 0 => {
-                if before_it.length == 0 {
-                    return Ok(setup_read_by_the_format(itself));
-                }
-                self.left_of_a_gap = Some(LeftOfAGap::ASetup(itself));
-                return Ok(scanned_by_debar_alone(before_it));
+                let is_whole = self.holds_nothing_but_whole_setups(itself, context)?;
+                self.left_of_a_gap = Some(match (is_whole, before_it.length) {
+                    (true, 0) => return Ok(setup_read_by_the_format(itself)),
+                    (true, _) => LeftOfAGap::ASetup(itself),
+                    (false, _) => LeftOfAGap::ASetupNotReadWhole { before_it, itself },
+                });
+                return Ok(if is_whole {
+                    scanned_by_debar_alone(before_it)
+                } else {
+                    named_as_not_read_whole(context)
+                });
             }
             FollowedBy::NothingButPaddingAndCertificates => {}
             FollowedBy::SomethingElse
                 if self.ended == Ended::WithAWholeStream && !self.went_past_its_count =>
             {
                 self.left_of_a_gap = Some(LeftOfAGap::BytesOfNoSetup(gap));
-                let installer = Fact::Unsupported(Unsupported::InstallShieldInstaller);
-                return Ok(context.content_owed().named_by(installer));
+                return Ok(named_as_not_read_whole(context));
             }
             FollowedBy::ASetup { .. } | FollowedBy::SomethingElse => {
                 context.reached_silently(Limit::DamagedStructure);
@@ -440,6 +472,11 @@ impl<'o> Package<'o> {
         }
         Ok(scanned_by_debar_alone(gap))
     }
+}
+
+fn named_as_not_read_whole<'o>(context: &ModuleContext) -> ModuleOutput<'o> {
+    let installer = Fact::Unsupported(Unsupported::InstallShieldInstaller);
+    context.content_owed().named_by(installer)
 }
 
 fn most_written(context: &ModuleContext) -> u64 {
@@ -455,6 +492,13 @@ impl<'o> PartSource<'o> for Package<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             match self.left_of_a_gap.take() {
+                Some(LeftOfAGap::ASetupNotReadWhole { before_it, itself }) => {
+                    if before_it.length == 0 {
+                        return Ok(Some(setup_read_by_the_format(itself)));
+                    }
+                    self.left_of_a_gap = Some(LeftOfAGap::ASetup(itself));
+                    return Ok(Some(scanned_by_debar_alone(before_it)));
+                }
                 Some(LeftOfAGap::ASetup(setup)) => {
                     return Ok(Some(setup_read_by_the_format(setup)));
                 }

@@ -22,7 +22,7 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, nothing_but_padding_and_certificates,
+    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, nothing_but_whole_setups,
     records_lead_to_the_end, setup_read_by_the_format, setup_starting_at,
     what_a_setup_is_followed_by, where_whole_setups_end,
 };
@@ -234,7 +234,6 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     };
                     setup
                 }
-                Step::Finished if self.not_read_whole.is_some() => None,
                 Step::Finished => return Ok(None),
             };
             if output.is_some() {
@@ -549,19 +548,12 @@ impl<'o> Carried<'o> {
             return Ok(None);
         }
         let to_the_end = self.end_of_what_starts_at(at)?;
-        let marked = form_marked_at(&self.read_apart, at)?;
-        let form = marked.unwrap_or(SetupForm::Records);
+        let form = form_marked_at(&self.read_apart, at)?.unwrap_or(SetupForm::Records);
         let whole_ones_end_at = self.where_those_read_whole_end(at, form)?;
         let ends_at = match self.lies_in {
             LiesIn::AFileOfItsOwn => to_the_end.max(whole_ones_end_at.unwrap_or(to_the_end)),
             LiesIn::AnotherFile => whole_ones_end_at.unwrap_or(to_the_end),
         };
-        if self.lies_in == LiesIn::AnotherFile
-            && marked.is_some()
-            && !self.is_read_whole_up_to(whole_ones_end_at, to_the_end)?
-        {
-            self.not_read_whole = Some(Unsupported::InstallShieldInstaller);
-        }
         Ok(Some(setup_read_by_the_format(what_follows(at, ends_at))))
     }
 
@@ -587,16 +579,13 @@ impl<'o> Carried<'o> {
             })
     }
 
-    fn is_read_whole_up_to(
+    fn holds_nothing_but_whole_setups_from(
         &self,
-        whole_ones_end_at: Option<u64>,
-        to_the_end: u64,
+        at: u64,
+        form: SetupForm,
     ) -> Result<bool, InputError> {
-        let Some(ends_at) = whole_ones_end_at else {
-            return Ok(false);
-        };
-        let after_them = what_follows(ends_at, to_the_end);
-        nothing_but_padding_and_certificates(&self.read_apart, after_them)
+        let up_to_the_end = what_follows(at, self.end_of_what_starts_at(at)?);
+        nothing_but_whole_setups(&self.read_apart, up_to_the_end, form)
     }
 
     fn unmarked_files(&self) -> UnmarkedFiles {
@@ -614,8 +603,13 @@ impl<'o> Carried<'o> {
                 .collect();
         let files_were_read_from_the_records = self.evidence.is_enough();
         for at in places.iter().copied().chain(self.records_start_at) {
-            if form_marked_at(&self.read_apart, at)?.is_some() {
+            if let Some(form) = form_marked_at(&self.read_apart, at)? {
                 self.evidence.a_mark_was_seen();
+                if self.not_read_whole.is_none()
+                    && !self.holds_nothing_but_whole_setups_from(at, form)?
+                {
+                    self.not_read_whole = Some(Unsupported::InstallShieldInstaller);
+                }
             }
         }
         if let Some(starts_at) = self.records_start_at {
