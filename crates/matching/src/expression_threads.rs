@@ -287,7 +287,7 @@ impl ThreadSearch {
         self.place_number = number;
     }
 
-    pub(crate) fn search(
+    pub(crate) async fn search(
         &mut self,
         subject: &mut impl SearchedBytes,
         from: usize,
@@ -312,19 +312,26 @@ impl ThreadSearch {
         self.waiting.clear();
         let mut at = from;
         let mut refused = None;
-        subject.visit_forward(from, |bytes| {
-            let walked = self.walked_through(&mut walk, (&mut at, &mut before), bytes, searched);
-            match walked {
-                Ok(()) if walk.is_over => ControlFlow::Break(()),
-                Ok(()) => ControlFlow::Continue(()),
-                Err(refusal) => {
-                    refused = Some(refusal);
-                    ControlFlow::Break(())
+        loop {
+            subject.visit_forward(at, |bytes| {
+                let walked =
+                    self.walked_through(&mut walk, (&mut at, &mut before), bytes, searched);
+                match walked {
+                    Ok(()) if walk.is_over || searched.turn_is_over() => ControlFlow::Break(()),
+                    Ok(()) => ControlFlow::Continue(()),
+                    Err(refusal) => {
+                        refused = Some(refusal);
+                        ControlFlow::Break(())
+                    }
                 }
+            })?;
+            if let Some(refusal) = refused.take() {
+                return Err(ExpressionSearchFailure::Input(refusal));
             }
-        })?;
-        if let Some(refusal) = refused {
-            return Err(ExpressionSearchFailure::Input(refusal));
+            if walk.is_over || !searched.turn_is_over() {
+                break;
+            }
+            searched.next_turn().await;
         }
         if !walk.is_over {
             let next = None;
@@ -341,7 +348,7 @@ impl ThreadSearch {
         bytes: &[u8],
         searched: &SearchedWork<'_>,
     ) -> Result<(), InputError> {
-        searched.searched(bytes.len())?;
+        let begun_at = *at;
         let mut ahead = bytes;
         while let Some((next, rest)) = ahead.split_first() {
             if self.waiting.is_empty() {
@@ -383,12 +390,12 @@ impl ThreadSearch {
             ahead = rest;
             if walk.visits >= VISITS_BETWEEN_CHARGES {
                 searched.expression_worked(walk.done_since_last_asked())?;
-                if searched.costs_more_than_it_may() {
-                    walk.is_over = true;
+                if searched.turn_is_over() {
                     break;
                 }
             }
         }
+        searched.searched(at.saturating_sub(begun_at))?;
         searched.expression_worked(walk.done_since_last_asked())
     }
 

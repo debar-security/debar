@@ -157,6 +157,9 @@ pub fn compile_text_lazily(text: &str) -> Result<LazyExpression, AutomatonMalfor
         .map_err(|_| AutomatonMalformed)
 }
 
+const MOST_BYTES_OF_STATES_OF_ALL_WAYS: usize = 8 * 1024 * 1024;
+const CACHES_OF_ALL_WAYS: usize = 5;
+
 pub(crate) fn lazily_compiled() -> thompson::Config {
     thompson::Config::new()
         .utf8(false)
@@ -170,6 +173,7 @@ pub(crate) fn lazily_built() -> hybrid::dfa::Config {
         .byte_classes(true)
         .minimum_cache_clear_count(Some(TIMES_CLEARED_BEFORE_GIVING_UP))
         .minimum_bytes_per_state(Some(FEWEST_BYTES_SEARCHED_FOR_A_STATE))
+        .cache_capacity(MOST_BYTES_OF_STATES_OF_ALL_WAYS / CACHES_OF_ALL_WAYS)
         .skip_cache_capacity_check(true)
 }
 

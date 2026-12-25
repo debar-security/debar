@@ -30,7 +30,6 @@ mod scan_stop;
 mod searched_work;
 mod second_pass_search;
 mod settled_bytes;
-mod shortcuts;
 mod starts_around_texts;
 mod starts_before_text;
 mod starts_tried;
@@ -42,7 +41,7 @@ mod types_found;
 
 mod verification;
 mod wanted_bytes;
-mod waste_allowance;
+mod ways_in_turn;
 mod whole_object;
 mod work_meter;
 

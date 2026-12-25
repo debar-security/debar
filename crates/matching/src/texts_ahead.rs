@@ -8,7 +8,6 @@ use crate::text_finder::TextFinder;
 use crate::work_meter::PARTS_OF_A_LAZY_STEP;
 
 const PLACES_COUNTED_AT_FIRST: usize = 16;
-const TIMES_RARER_TO_GO_BEFORE_THE_FIRST: usize = 4;
 
 struct TextAhead<'a> {
     required: &'a RequiredText,
@@ -25,7 +24,6 @@ pub(crate) struct TextsAhead<'a> {
 pub(crate) struct RarestText<'a> {
     pub(crate) required: &'a RequiredText,
     pub(crate) text: TextFinder<'a>,
-    pub(crate) is_much_rarer_than_the_first: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -36,13 +34,6 @@ struct Counted {
 }
 
 impl Counted {
-    const fn met_times(self, times: usize) -> Self {
-        Self {
-            met: self.met.saturating_mul(times),
-            ..self
-        }
-    }
-
     fn compared_by_how_often_met(self, other: Self, counted_from: usize) -> Ordering {
         let (met, bytes) = self.met_in_bytes(counted_from);
         let (other_met, other_bytes) = other.met_in_bytes(counted_from);
@@ -105,29 +96,25 @@ impl<'a> TextsAhead<'a> {
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Option<RarestText<'a>>, InputError> {
-        let counted = self.counted_from(from, searched)?;
-        let all = self.in_order.iter().zip(counted);
-        let first = all
-            .clone()
-            .find(|(ahead, _)| ahead.required.starts_a_match)
-            .map(|(_, counted)| counted);
-        let rarest = all
-            .filter(|(ahead, _)| !ahead.required.starts_a_match)
+        let inside: Vec<&TextAhead<'a>> = self
+            .in_order
+            .iter()
+            .filter(|ahead| !ahead.required.starts_a_match)
+            .collect();
+        let counted = self.counted_from(&inside, from, searched)?;
+        let rarest = inside
+            .into_iter()
+            .zip(counted)
             .min_by(|(_, one), (_, other)| one.compared_by_how_often_met(*other, from));
-        Ok(rarest.map(|(ahead, counted)| RarestText {
+        Ok(rarest.map(|(ahead, _)| RarestText {
             required: ahead.required,
             text: ahead.text.clone(),
-            is_much_rarer_than_the_first: first.is_none_or(|first| {
-                counted
-                    .met_times(TIMES_RARER_TO_GO_BEFORE_THE_FIRST)
-                    .compared_by_how_often_met(first, from)
-                    .is_lt()
-            }),
         }))
     }
 
     fn counted_from(
         &self,
+        texts: &[&TextAhead<'a>],
         from: usize,
         searched: &SearchedWork<'_>,
     ) -> Result<Vec<Counted>, InputError> {
@@ -136,7 +123,7 @@ impl<'a> TextsAhead<'a> {
             from,
             is_counted_to_the_end: false,
         };
-        let mut counted = vec![started; self.in_order.len()];
+        let mut counted = vec![started; texts.len()];
         let bytes = u64::try_from(self.object.len().saturating_sub(from)).unwrap_or(u64::MAX);
         let most_parts = searched
             .charged_parts()
@@ -146,7 +133,7 @@ impl<'a> TextsAhead<'a> {
             return Ok(counted);
         }
         'counting: while !counted.iter().any(|counted| counted.is_counted_to_the_end) {
-            for (ahead, counted) in self.in_order.iter().zip(&mut counted) {
+            for (ahead, counted) in texts.iter().zip(&mut counted) {
                 while counted.met < places && !counted.is_counted_to_the_end {
                     if searched.charged_parts() >= most_parts {
                         break 'counting;
@@ -216,19 +203,15 @@ mod tests {
         assert!(charged(1) < 2_000, "{}", charged(1));
     }
 
-    fn rarest(expression: &str, object: &[u8], from: usize) -> (Option<Vec<Vec<u8>>>, bool, u64) {
+    fn rarest(expression: &str, object: &[u8], from: usize) -> (Option<Vec<Vec<u8>>>, u64) {
         let texts = texts_of(expression).unwrap().in_order;
         let work = WorkMeter::unlimited();
         let ahead = TextsAhead::of(&texts, object);
         let rarest = ahead
             .rarest_inside(from, &SearchedWork::charging(&work))
             .unwrap();
-        let is_much_rarer = rarest
-            .as_ref()
-            .is_some_and(|rarest| rarest.is_much_rarer_than_the_first);
         (
             rarest.map(|rarest| rarest.required.one_of.clone()),
-            is_much_rarer,
             work.spent(),
         )
     }
@@ -237,14 +220,12 @@ mod tests {
     fn the_text_met_least_often_ahead_is_the_rarest_wherever_it_stands() {
         let object = [b"object ab ".repeat(2_000), b"# ab".to_vec()].concat();
         for expression in ["a.*object.*#", "ab.*#.*object", "[a-z].*#.*object.*ab"] {
-            let (text, is_much_rarer, _) = rarest(expression, &object, 0);
+            let (text, _) = rarest(expression, &object, 0);
             assert_eq!(text, Some(vec![b"#".to_vec()]), "{expression}");
-            assert!(is_much_rarer, "{expression}");
         }
-        let (text, is_much_rarer, _) = rarest("#.*object", &object, 0);
+        let (text, _) = rarest("#.*object", &object, 0);
         assert_eq!(text, Some(vec![b"object".to_vec()]));
-        assert!(!is_much_rarer);
-        let (text, _, _) = rarest("a.*object.*#.*ab", &object, object.len() - 3);
+        let (text, _) = rarest("a.*object.*#.*ab", &object, object.len() - 3);
         assert_eq!(text, Some(vec![b"object".to_vec()]));
         assert_eq!(rarest("ab[0-9]*", &object, 0).0, None);
         assert_eq!(rarest("[a-z]*", &object, 0).0, None);
@@ -253,7 +234,7 @@ mod tests {
     #[test]
     fn the_rarest_text_is_told_before_common_ones_are_counted_to_the_end() {
         let common = b"abcdefgh".repeat(100_000);
-        let units = |object: &[u8]| rarest("[a-z].*a.*b.*c.*d.*e.*f.*g.*#", object, 0).2;
+        let units = |object: &[u8]| rarest("[a-z].*a.*b.*c.*d.*e.*f.*g.*#", object, 0).1;
         let with_a_rare_one = [common.as_slice(), b"#"].concat();
         assert!(units(&with_a_rare_one) < 20_000);
         let as_common = b"abcdefg#".repeat(100_000);
