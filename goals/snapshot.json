@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T01:27:03Z",
+ "generatedAt": "2026-12-25T01:41:42Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -554,7 +554,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass-merges",
        "harness": "pending"
       }
@@ -2873,8 +2873,8 @@
    "counts": {
     "open": 13,
     "closed14d": 5,
-    "active": 2,
-    "waiting": 0
+    "active": 1,
+    "waiting": 1
    },
    "measurement": {
     "kind": "scan-speed",
@@ -3061,17 +3061,17 @@
      "url": "https://github.com/debar-security/debar/issues/873",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 955,
       "title": "Scan JPEGs of every size and coding at least twice as fast as the reference",
       "url": "https://github.com/debar-security/debar/pull/955",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
