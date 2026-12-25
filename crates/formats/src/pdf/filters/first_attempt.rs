@@ -279,18 +279,25 @@ impl<I: Inflater> FirstAttempt<I> {
         }
     }
 
-    fn find_the_next_line(&mut self, input: &[u8], mut after_a_line_end: bool) -> usize {
-        for (at, byte) in input.iter().enumerate() {
-            if matches!(byte, b'\n' | b'\r') {
-                after_a_line_end = true;
-            } else if after_a_line_end {
-                self.phase = Phase::Decoding(Attempt::Second);
-                return at;
-            } else {
-                self.first_line_blank &= is_white_space(*byte);
-            }
+    fn find_the_next_line(&mut self, input: &[u8], after_a_line_end: bool) -> usize {
+        let line_end = if after_a_line_end {
+            Some(0)
+        } else {
+            memchr::memchr2(b'\n', b'\r', input)
+        };
+        let (first_line, from_the_line_end) =
+            input.split_at(line_end.unwrap_or(input.len()).min(input.len()));
+        self.first_line_blank &= first_line.iter().copied().all(is_white_space);
+        let next_line = from_the_line_end
+            .iter()
+            .position(|byte| !matches!(byte, b'\n' | b'\r'));
+        if let Some(after_the_line_ends) = next_line {
+            self.phase = Phase::Decoding(Attempt::Second);
+            return first_line.len().saturating_add(after_the_line_ends);
         }
-        self.phase = Phase::FindingTheNextLine { after_a_line_end };
+        self.phase = Phase::FindingTheNextLine {
+            after_a_line_end: line_end.is_some(),
+        };
         input.len()
     }
 }

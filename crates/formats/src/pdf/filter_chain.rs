@@ -9,6 +9,7 @@ use crate::context::ModuleContext;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::pdf::ciphers::{Cipher, DecipheredSource};
+use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::filters::{
     Decoding, EndOfTheData, Resume, SourceFactory, StageOutcome, StageReport,
     as_the_reference_does, pipeline,
@@ -107,6 +108,7 @@ pub struct StreamWindow<'o> {
     pub length: u64,
     pub retry_points: Rc<[Option<u64>]>,
     cipher: Option<Cipher>,
+    kept_inflater: KeptInflater,
 }
 
 impl<'o> StreamWindow<'o> {
@@ -117,12 +119,20 @@ impl<'o> StreamWindow<'o> {
             length,
             retry_points: Rc::from([]),
             cipher: None,
+            kept_inflater: KeptInflater::default(),
         }
     }
 
     pub fn deciphered_with(self, cipher: Cipher) -> Self {
         Self {
             cipher: Some(cipher),
+            ..self
+        }
+    }
+
+    pub fn inflated_with(self, kept_inflater: KeptInflater) -> Self {
+        Self {
+            kept_inflater,
             ..self
         }
     }
@@ -164,6 +174,7 @@ impl<'o> StreamWindow<'o> {
             &self.document.work(),
             Resume {
                 retry_points: &self.retry_points,
+                kept_inflater: &self.kept_inflater,
                 retry_memory: None,
             },
         )
@@ -210,6 +221,7 @@ pub fn measure(
         &stream.document.work(),
         Resume {
             retry_points: &stream.retry_points,
+            kept_inflater: &stream.kept_inflater,
             retry_memory: Some(context.decoder_memory()),
         },
     );
@@ -319,6 +331,7 @@ fn decoded_beyond_the_reference(
         &stream.document.work(),
         Resume {
             retry_points: &stream.retry_points,
+            kept_inflater: &stream.kept_inflater,
             retry_memory: None,
         },
     );

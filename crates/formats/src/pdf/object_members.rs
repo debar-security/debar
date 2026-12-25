@@ -230,7 +230,8 @@ impl<'o> ObjectMembers<'o> {
                 continue;
             }
             let window =
-                StreamWindow::new(searched.document.object().clone(), read.start, read.length);
+                StreamWindow::new(searched.document.object().clone(), read.start, read.length)
+                    .inflated_with(searched.document.kept_inflater());
             let held = if dictionary.gives_the_first_member {
                 window_deciphered(window, surroundings.decryption, dictionary, id).map(|window| {
                     let first_at = dictionary.first_members_at.clone();

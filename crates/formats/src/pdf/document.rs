@@ -8,6 +8,7 @@ use memchr::{memchr, memchr2_iter, memmem};
 
 use crate::object::Object;
 use crate::pdf::encryption::EncryptKeyWatch;
+use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
@@ -62,6 +63,7 @@ pub struct DocumentBytes<'o> {
     bytes_examined_uncharged: Cell<u64>,
     reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
+    kept_inflater: KeptInflater,
 }
 
 struct Page {
@@ -80,6 +82,7 @@ impl<'o> DocumentBytes<'o> {
             bytes_examined_uncharged: Cell::new(0),
             reads_and_searches_uncharged: Cell::new(DocumentWalk::NONE),
             encrypt_key_watch: None,
+            kept_inflater: KeptInflater::for_a_document(),
         }
     }
 
@@ -92,6 +95,7 @@ impl<'o> DocumentBytes<'o> {
     pub fn read_beside(&self, document: Object<'o>) -> Self {
         let mut beside = Self::new(document);
         beside.pages_held_beside = Some(Rc::clone(&self.pages));
+        beside.kept_inflater = self.kept_inflater.clone();
         beside
     }
 
@@ -109,6 +113,10 @@ impl<'o> DocumentBytes<'o> {
         self.encrypt_key_watch
             .as_ref()
             .is_some_and(|watch| watch.borrow().seen())
+    }
+
+    pub fn kept_inflater(&self) -> KeptInflater {
+        self.kept_inflater.clone()
     }
 
     pub fn object(&self) -> &Object<'o> {

@@ -1,7 +1,7 @@
 mod ascii85;
 mod ascii_hex;
 mod first_attempt;
-mod flate;
+pub mod flate;
 mod lzw;
 mod pending_input;
 mod predictor;
@@ -14,6 +14,7 @@ use debar_matching::{ByteWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
+use crate::pdf::filters::flate::KeptInflater;
 use crate::pdf::filters::pending_input::PendingInput;
 pub use crate::pdf::filters::predictor::Prediction;
 use crate::pdf::objects::Filter;
@@ -185,11 +186,13 @@ struct Chain<'a> {
     limit: Option<u64>,
     work: WorkMeter,
     retry_memory: Option<DecoderMemory>,
+    kept_inflater: KeptInflater,
 }
 
 pub struct Resume<'r> {
     pub retry_points: &'r [Option<u64>],
     pub retry_memory: Option<DecoderMemory>,
+    pub kept_inflater: &'r KeptInflater,
 }
 
 struct RetryInput {
@@ -235,7 +238,7 @@ impl<'a> Chain<'a> {
     fn stages(self: &Rc<Self>, through: usize, reading: Reading) -> Box<dyn Pull + 'a> {
         let mut output = (self.source)(reading);
         for (position, place) in self.places.iter().enumerate().take(through) {
-            let mut decoder = decoder(place.decoding, self.limit, &self.work);
+            let mut decoder = decoder(place.decoding, self.limit, &self.work, &self.kept_inflater);
             let begins_again_at = place.begins_again_at.get();
             if let Some(offset) = begins_again_at {
                 decoder.begin_again_at(offset);
@@ -523,6 +526,7 @@ pub fn pipeline<'a>(
         limit,
         work: work.clone(),
         retry_memory: resume.retry_memory,
+        kept_inflater: resume.kept_inflater.clone(),
     });
     let reports = chain
         .places
@@ -542,7 +546,12 @@ pub fn pipeline<'a>(
     }
 }
 
-fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn Decoder> {
+fn decoder(
+    decoding: Decoding,
+    limit: Option<u64>,
+    work: &WorkMeter,
+    kept_inflater: &KeptInflater,
+) -> Box<dyn Decoder> {
     let filter = match decoding {
         Decoding::AsTheFormatDefines(Filter::AsciiHex) => {
             return Box::new(ascii_hex::AsciiHexOfTheFormat::new());
@@ -553,7 +562,7 @@ fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn 
             );
         }
         Decoding::AsTheFormatDefines(Filter::Flate) => {
-            return Box::new(flate::flate(limit, work).taking_empty_data());
+            return Box::new(flate::flate(limit, work, kept_inflater).taking_empty_data());
         }
         Decoding::AsTheFormatDefines(Filter::Lzw) => {
             return Box::new(lzw::lzw_of_the_format(limit));
@@ -566,7 +575,7 @@ fn decoder(decoding: Decoding, limit: Option<u64>, work: &WorkMeter) -> Box<dyn 
     match filter {
         Filter::AsciiHex => Box::new(ascii_hex::AsciiHex::new()),
         Filter::Ascii85 => Box::new(ascii85::Ascii85::passing_over(is_c_space)),
-        Filter::Flate => Box::new(flate::flate(limit, work)),
+        Filter::Flate => Box::new(flate::flate(limit, work, kept_inflater)),
         Filter::Lzw => Box::new(lzw::lzw(limit)),
         Filter::RunLength => Box::new(run_length::RunLength::new(limit, work)),
         Filter::LzwLeftEncoded | Filter::Fax | Filter::Dct | Filter::Jpx => {
@@ -615,19 +624,24 @@ mod tests {
     use std::rc::Rc;
 
     use super::{
-        Decoding, EndOfTheData, Pipeline, Resume, SourceFactory, StageOutcome, StageReport,
+        Decoding, EndOfTheData, KeptInflater, Pipeline, Resume, SourceFactory, StageOutcome,
+        StageReport,
     };
     use crate::decoder_history::DecoderMemory;
     use crate::pdf::filter_chain::verdict;
 
     const MOST_RETRY_INPUT_HELD: usize = 64 * 1024;
 
-    fn holding_retry_input(retry_points: &[Option<u64>]) -> Resume<'_> {
+    fn holding_retry_input<'r>(
+        retry_points: &'r [Option<u64>],
+        kept_inflater: &'r KeptInflater,
+    ) -> Resume<'r> {
         Resume {
             retry_points,
             retry_memory: Some(DecoderMemory::of_its_own(
                 u64::try_from(MOST_RETRY_INPUT_HELD).unwrap(),
             )),
+            kept_inflater,
         }
     }
     use crate::object::Object;
@@ -669,7 +683,7 @@ mod tests {
             limit,
             reading,
             work,
-            holding_retry_input(&[]),
+            holding_retry_input(&[], &KeptInflater::default()),
         )
     }
 
@@ -1017,7 +1031,7 @@ mod tests {
             None,
             Reading::First,
             &WorkMeter::unlimited(),
-            holding_retry_input(&[]),
+            holding_retry_input(&[], &KeptInflater::default()),
         );
 
         let output = decoded_to_the_end(&mut decoding);
@@ -1037,7 +1051,7 @@ mod tests {
             None,
             Reading::First,
             &WorkMeter::unlimited(),
-            holding_retry_input(&[]),
+            holding_retry_input(&[], &KeptInflater::default()),
         );
 
         let output = decoded_to_the_end(&mut decoding);
@@ -1067,7 +1081,7 @@ mod tests {
             None,
             Reading::Again,
             &WorkMeter::unlimited(),
-            holding_retry_input(&retry_points),
+            holding_retry_input(&retry_points, &KeptInflater::default()),
         );
         let output = decoded_to_the_end(&mut resumed);
 
@@ -1086,7 +1100,7 @@ mod tests {
             None,
             Reading::First,
             &work,
-            holding_retry_input(&[]),
+            holding_retry_input(&[], &KeptInflater::default()),
         );
         assert!(decoded_to_the_end(&mut decoding) == layers[0]);
         work.spent()

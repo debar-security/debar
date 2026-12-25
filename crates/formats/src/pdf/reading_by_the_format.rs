@@ -4,8 +4,8 @@ use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::context::ModuleContext;
 use crate::limits::Limit;
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
-use crate::object::Object;
 use crate::pdf::ciphers::{Deciphering, Decryption};
+use crate::pdf::document::DocumentBytes;
 use crate::pdf::extraction::Extraction;
 use crate::pdf::filter_chain::{
     BytesRead, ChainVerdict, Content, StreamWindow, read_as_the_format_defines,
@@ -460,7 +460,7 @@ impl<'o> Extraction<'_, 'o> {
         {
             objects.is_opened_on_its_own(end_of(read.start, read.length));
         }
-        let document = objects.text().object();
+        let document = objects.text();
         let is_deciphered = |read: &StreamRead| {
             !matches!(
                 deciphering(self.decryption, &read.dictionary, candidate.object.id),
@@ -503,7 +503,7 @@ impl<'o> Extraction<'_, 'o> {
 }
 
 fn read_otherwise<'o>(
-    document: &Object<'o>,
+    document: &DocumentBytes<'o>,
     read: StreamRead,
     candidate: &Candidate,
     attached: Attached,
@@ -527,7 +527,8 @@ fn read_otherwise<'o>(
     if read.length == 0 {
         return ReadAgain::TheSame(settled_as_the_reference_read_it(&read));
     }
-    let window = StreamWindow::new(document.clone(), read.start, read.length);
+    let window = StreamWindow::new(document.object().clone(), read.start, read.length)
+        .inflated_with(document.kept_inflater());
     let deciphering = deciphering(decryption, &read.dictionary, object.id);
     let by_the_reference = candidate
         .by_the_reference

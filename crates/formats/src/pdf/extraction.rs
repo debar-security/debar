@@ -109,7 +109,8 @@ impl<'o> Extraction<'_, 'o> {
             return Ok(Extracted::Nothing);
         }
         let layout = object_stream_layout(self.document, object.start, dictionary_length);
-        let window = StreamWindow::new(self.document.object().clone(), stream.start, length);
+        let window = StreamWindow::new(self.document.object().clone(), stream.start, length)
+            .inflated_with(self.document.kept_inflater());
         let filters = object.filters.as_slice();
         let mut keeping = if layout.is_some() {
             Keeping::AnObjectStream(context.keep_auxiliary_content())

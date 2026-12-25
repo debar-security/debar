@@ -70,6 +70,11 @@ impl Inflater {
         }
     }
 
+    pub fn begin_another(&mut self, format: InflatedFormat, work: WorkMeter) {
+        self.work = work;
+        self.reset(format);
+    }
+
     pub fn reset(&mut self, format: InflatedFormat) {
         self.decompressor.init();
         if let Some(written) = self.window.get_mut(..self.window_written_to) {
