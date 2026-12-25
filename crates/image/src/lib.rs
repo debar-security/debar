@@ -15,6 +15,7 @@ mod fuse_filter;
 mod hash_partition;
 mod icon_signatures;
 mod image;
+mod inner_text;
 mod layout;
 mod listed_enum;
 mod logical_expression;
@@ -28,6 +29,8 @@ mod pattern_group;
 mod pattern_program;
 mod plug_in_subsignatures;
 mod record_codec;
+mod required_run;
+mod required_text;
 mod seconds_since_the_epoch;
 mod selection_filters;
 mod signature_programs;
@@ -45,6 +48,7 @@ pub use backtracking_program::{
     LookInstruction, MOST_CAPTURE_GROUPS, RepeatedByte, compile_backtracking,
 };
 pub use builder::{BuildError, HashBucket, HashEntryId, ImageBuilder};
+pub use byte_rarity::rarity_of_any_byte;
 pub use certificate_rules::{
     CERTIFICATE_KEY_IDENTIFIER_LENGTH, CertificateRule, CertificateRules, CertificateTrust,
 };
@@ -68,6 +72,7 @@ pub use image::{
     DECLARED_LENGTH_PREFIX_BYTES, DetectsOnlyWith, Image, ImageError, SectionExtent,
     SelectionShape, declared_image_length,
 };
+pub use inner_text::{ExpressionTexts, InnerText, RequiredText, texts_of};
 pub use layout::SectionKind;
 pub use logical_expression::{DEEPEST_EXPRESSION, ExpressionNotCompiled, MOST_SUBSIGNATURES};
 pub use logical_group::{
@@ -109,6 +114,10 @@ pub use plug_in_subsignatures::{
     PlugInsNotBuilt, RecordedForm,
 };
 pub use record_codec::RecordMalformed;
+pub use required_run::{RequiredRun, RunLookedFor};
+pub use required_text::{
+    Alternative, PIECES_OF_AN_ALTERNATIVE, REQUIRED_PIECE_BYTES, RequiredPiece,
+};
 pub use seconds_since_the_epoch::{CivilTime, SecondsSinceTheEpoch};
 pub use selection_filters::{FiltersMalformed, SelectionFilter};
 pub use signature_programs::{

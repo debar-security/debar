@@ -302,7 +302,7 @@ fn scan_stopped_by(
         last_part_scanned: None,
         state_held_by_waiting_programs: 0,
         last_popped: LastPopped::NotScanned,
-        container_signature_tests: ContainerSignatureTests::default(),
+        container_signature_tests: ContainerSignatureTests::of(image),
     };
     let ended = scan.scan_top_level();
     scan.name_the_damage_no_other_part_was_scanned_for();
@@ -721,7 +721,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     last_part_scanned: Option<LastPart<'o>>,
     state_held_by_waiting_programs: u64,
     last_popped: LastPopped,
-    container_signature_tests: ContainerSignatureTests<'m>,
+    container_signature_tests: ContainerSignatureTests<'i, 'm>,
 }
 
 impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
@@ -2858,13 +2858,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         let every_match = self.settings.matching == Matching::EveryMatch;
         let work = self.ledger.shared_work();
-        let tested =
-            self.container_signature_tests
-                .of_entry(self.image, &tested, every_match, &work);
+        let tested = self
+            .container_signature_tests
+            .of_entry(&tested, every_match, &work);
         for detection in tested.detections {
             if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
                 == Flow::Abort
             {
+                if matches!(
+                    tested.ended,
+                    Err(debar_matching::ContainerEntryError::Input(
+                        InputError::WorkSpent
+                    ))
+                ) {
+                    let limit = self.as_reached(Limit::ScanTime);
+                    self.record_the_limit(limit);
+                }
                 return Ok(Flow::Abort);
             }
         }
