@@ -15,6 +15,7 @@ What a scan makes of a file that goes on where the format at its start has ended
 - Zero bytes and white space between the two are passed over, however many there are. A disk image or volume whose mark lies further on than its first byte is found where it starts.
 - Behind a ZIP archive this holds both for what follows the end record and for what follows the archive's comment, whatever the comment reads as, so a comment holding a whole archive is scanned as well.
 - An archive ends where its own structure says: at its end mark or end record, behind the header a 7z archive's first bytes lead to, behind the last sector an OLE2 document's allocation table says is in use, behind a PDF's last `%%EOF`, and behind the brace that closes the first group of an RTF document.
+- A ZIP archive that stands behind another file's end has a proved end where an end record leads back to the archive's first byte. Where none does, the file is named `damaged-structure`, and what stands behind every end record from there on is looked at all the same.
 - What is found there is asked the same question about its own end, up to `limits.depth`, and so is an archive there whose files Debar opened as files of the outer one.
 - Text, and bytes in no format Debar knows, leave no finding there, nor does a file of a known format behind them. Such bytes behind a format Debar opens are matched as part of the file that holds them.
 

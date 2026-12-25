@@ -29,6 +29,13 @@ pub struct EndOfOneInARow {
     pub ends_at: u64,
 }
 
+impl EndOfOneInARow {
+    #[must_use]
+    pub fn places(&self) -> [u64; 2] {
+        [self.structure_ends_at, self.ends_at]
+    }
+}
+
 pub struct EndsInARow {
     by_place: ChargedList<EndOfOneInARow>,
     by_start: ChargedList<EndOfOneInARow>,
@@ -55,22 +62,35 @@ impl EndsInARow {
         self
     }
 
+    #[must_use]
+    pub fn told_at(&self, place: usize) -> Option<EndOfOneInARow> {
+        self.by_place.as_slice().get(place).copied()
+    }
+
+    #[must_use]
+    pub fn one_leads_back_to(&self, start: u64) -> bool {
+        self.leading_back_to(start).next().is_some()
+    }
+
     pub fn of_the_one_starting_at(&self, start: u64) -> impl Iterator<Item = u64> {
+        let by_place = self.by_place.as_slice();
+        let first_behind = by_place.partition_point(|end| end.structure_ends_at <= start);
+        let the_next = by_place
+            .get(first_behind)
+            .filter(|_| !self.one_leads_back_to(start));
+        self.leading_back_to(start)
+            .chain(the_next)
+            .flat_map(EndOfOneInARow::places)
+    }
+
+    fn leading_back_to(&self, start: u64) -> impl Iterator<Item = &EndOfOneInARow> {
         let by_start = self.by_start.as_slice();
         let told_from = by_start.partition_point(|end| end.starts_at < Some(start));
-        let told = by_start
+        by_start
             .get(told_from..)
             .unwrap_or_default()
             .iter()
-            .take_while(move |end| end.starts_at == Some(start));
-        let by_place = self.by_place.as_slice();
-        let first_behind = by_place.partition_point(|end| end.structure_ends_at <= start);
-        let is_told = by_start
-            .get(told_from)
-            .is_some_and(|end| end.starts_at == Some(start));
-        let the_next = by_place.get(first_behind).filter(|_| !is_told).into_iter();
-        told.chain(the_next)
-            .flat_map(|end| [end.structure_ends_at, end.ends_at])
+            .take_while(move |end| end.starts_at == Some(start))
     }
 }
 

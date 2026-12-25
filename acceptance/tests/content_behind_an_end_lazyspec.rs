@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
-use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::zip_archive::{Member, end_record, zip_archive};
 use acceptance::{
     ScratchDirectory, compile, lowercase_hex, members_of_pinned_databases, pinned_databases,
     scratch_directory, write_file,
@@ -170,6 +170,7 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
     an_archive_taken_for_a_part_of_the_one_before_is_named(&bench, requirement);
     each_zip_archive_in_a_row_ends_where_its_own_end_record_says(&bench, requirement);
+    a_zip_archive_whose_end_is_not_proved_hides_nothing_and_is_named(&bench, requirement);
     an_archive_that_itself_starts_with_white_space_is_found(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
     a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
@@ -364,6 +365,158 @@ fn each_zip_archive_in_a_row_ends_where_its_own_end_record_says(bench: &Bench, r
                         [DETECTED],
                         "{requirement}: behind {rows} archives of {what} behind {name}, before {last:?}"
                     );
+                }
+            }
+        }
+    }
+}
+
+struct Directory {
+    order: [usize; 2],
+    offsets_count_from_the_file: bool,
+    length_said_is_over_by: usize,
+    is_told_by_zip64_records: bool,
+}
+
+const PLAIN_DIRECTORY: Directory = Directory {
+    order: [0, 1],
+    offsets_count_from_the_file: false,
+    length_said_is_over_by: 0,
+    is_told_by_zip64_records: false,
+};
+
+fn zip64_records(central: &[u8], central_offset: u32, stands_at: usize) -> Vec<u8> {
+    let length = u64::try_from(central.len()).unwrap();
+    let mut records = b"PK\x06\x06".to_vec();
+    records.extend_from_slice(&44u64.to_le_bytes());
+    records.extend_from_slice(&[45, 0, 45, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    for value in [2, 2, length, u64::from(central_offset)] {
+        records.extend_from_slice(&value.to_le_bytes());
+    }
+    records.extend_from_slice(b"PK\x06\x07\0\0\0\0");
+    records.extend_from_slice(&u64::try_from(stands_at).unwrap().to_le_bytes());
+    records.extend_from_slice(&1u32.to_le_bytes());
+    records
+}
+
+fn holding_an_archive_last(behind: usize, directory: &Directory) -> Vec<u8> {
+    let held = zip_archive(&[Member::deflated("held", b"plain words")]);
+    let members = [
+        Member::deflated("one", b"plain words"),
+        Member::stored("inner.zip", &held),
+    ];
+    let counted_from = if directory.offsets_count_from_the_file {
+        behind
+    } else {
+        0
+    };
+    let mut archive = members[0].local_record();
+    let starts = [counted_from, counted_from + archive.len()].map(|at| u32::try_from(at).unwrap());
+    archive.extend_from_slice(&members[1].local_record());
+    let central = directory
+        .order
+        .map(|index| members[index].central_record(starts[index]))
+        .concat();
+    let central_offset = u32::try_from(counted_from + archive.len()).unwrap();
+    archive.extend_from_slice(&central);
+    if directory.is_told_by_zip64_records {
+        let records = zip64_records(&central, central_offset, counted_from + archive.len());
+        archive.extend_from_slice(&records);
+        archive.extend_from_slice(b"PK\x05\x06\0\0\0\0");
+        archive.extend_from_slice(&[0xff; 12]);
+        archive.extend_from_slice(&[0, 0]);
+    } else {
+        let said = [&central[..], &vec![0; directory.length_said_is_over_by]].concat();
+        archive.extend_from_slice(&end_record(2, &said, central_offset));
+    }
+    archive
+}
+
+fn a_zip_archive_whose_end_is_not_proved_hides_nothing_and_is_named(
+    bench: &Bench,
+    requirement: &str,
+) {
+    let quiet = zip_archive(&[Member::deflated("one", b"plain words")]);
+    let hidden = hidden();
+    let from_the_file = Directory {
+        offsets_count_from_the_file: true,
+        ..PLAIN_DIRECTORY
+    };
+    let a_file_behind_one_it_holds = zip_archive(&[
+        Member::stored("inner.zip", &quiet),
+        Member::deflated("two", b"plain words"),
+    ]);
+    assert_eq!(
+        bench
+            .scan(&[RTF, &a_file_behind_one_it_holds].concat(), &[])
+            .named,
+        [""; 0],
+        "{requirement}: a member behind a stored archive"
+    );
+    for (what, directory, is_proved) in [
+        ("a directory in order", PLAIN_DIRECTORY, true),
+        ("offsets counted from the file", from_the_file, true),
+        (
+            "a directory in another order",
+            Directory {
+                order: [1, 0],
+                ..PLAIN_DIRECTORY
+            },
+            true,
+        ),
+        (
+            "a directory ZIP64 records tell",
+            Directory {
+                is_told_by_zip64_records: true,
+                ..PLAIN_DIRECTORY
+            },
+            true,
+        ),
+        (
+            "offsets counted from the file in another order",
+            Directory {
+                order: [1, 0],
+                offsets_count_from_the_file: true,
+                ..PLAIN_DIRECTORY
+            },
+            false,
+        ),
+        (
+            "a directory said to be longer than it is",
+            Directory {
+                length_said_is_over_by: 7,
+                ..PLAIN_DIRECTORY
+            },
+            false,
+        ),
+    ] {
+        for first in [RTF, PDF] {
+            let row = [first, &holding_an_archive_last(first.len(), &directory)].concat();
+            let named: &[&str] = if is_proved {
+                &[]
+            } else {
+                &["damaged-structure"]
+            };
+            let named_in = |file: &[u8]| {
+                let mut named = bench.scan(file, &[]).named;
+                named.dedup();
+                named
+            };
+            assert_eq!(
+                named_in(&row),
+                named,
+                "{requirement}: {what}, nothing behind"
+            );
+            for behind in [
+                hidden.clone(),
+                [&quiet[..], &hidden].concat(),
+                [&hidden[..], &quiet].concat(),
+            ] {
+                let file = [&row[..], &behind].concat();
+                let found = bench.scan(&file, &[]);
+                assert_eq!(found.detections, [DETECTED], "{requirement}: {what}");
+                if behind.ends_with(&hidden) {
+                    assert_eq!(named_in(&file), named, "{requirement}: {what}");
                 }
             }
         }

@@ -34,11 +34,38 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::ReadWhereItStarts,
         unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "apple_disk_image",
-            second: "autoit",
-            unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
-        }],
+        pairs: &[
+            Pair {
+                first: "autoit",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "cabinet",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "help_file",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "onenote",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "tar",
+                second: "autoit",
+                unread: None,
+            },
+            Pair {
+                first: "xar_archive",
+                second: "autoit",
+                unread: None,
+            },
+        ],
     },
 };
 

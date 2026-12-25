@@ -33,12 +33,46 @@ pub(crate) struct Recognised<'a, 'i, 'm, 'r> {
 struct Row {
     from: u64,
     ends: EndsInARow,
+    followed: usize,
+}
+
+impl Row {
+    fn next_followed_up_to(&mut self, most: Option<u64>) -> Option<[u64; 2]> {
+        let places = self
+            .ends
+            .told_at(self.followed)?
+            .places()
+            .map(|place| self.from.saturating_add(place));
+        if most.is_some_and(|most| places.iter().all(|place| *place > most)) {
+            return None;
+        }
+        self.followed = self.followed.saturating_add(1);
+        Some(places)
+    }
+}
+
+pub(crate) struct BehindTheEnds {
+    pub(crate) windows: Vec<ObjectWindow>,
+    pub(crate) each_end_is_proved: bool,
 }
 
 #[derive(Default)]
 struct Asked {
     kinds: BTreeSet<ObjectKind>,
     rows: BTreeMap<ObjectKind, Row>,
+    proved_up_to: u64,
+    one_has_no_proved_end: bool,
+}
+
+impl Asked {
+    fn next_end_of(&mut self, ends: &mut BTreeSet<u64>) -> Option<u64> {
+        for row in self.rows.values_mut() {
+            while let Some(places) = row.next_followed_up_to(ends.first().copied()) {
+                ends.extend(places);
+            }
+        }
+        ends.pop_first()
+    }
 }
 
 fn places_behind(
@@ -123,15 +157,12 @@ impl Recognised<'_, '_, '_, '_> {
         kind: ObjectKind,
         object: &Object<'_>,
         opened: &OpenedStretches,
-    ) -> Result<Vec<ObjectWindow>, ScanFailure> {
+    ) -> Result<BehindTheEnds, ScanFailure> {
         let mut ends = self.ends_told(kind, object, 0)?;
-        let mut asked = Asked {
-            kinds: BTreeSet::from([kind]),
-            rows: BTreeMap::new(),
-        };
+        let mut asked = Asked::default();
         let mut known = BTreeMap::new();
         let mut blanks_passed_up_to = 0;
-        while let Some(end) = ends.pop_first() {
+        while let Some(end) = asked.next_end_of(&mut ends) {
             if end <= blanks_passed_up_to {
                 continue;
             }
@@ -139,6 +170,7 @@ impl Recognised<'_, '_, '_, '_> {
                 break;
             };
             blanks_passed_up_to = blanks.first_other_byte_at;
+            asked.kinds.insert(kind);
             for window in starts_among_the_blanks(object, end, blanks)? {
                 match opened.end_of_the_one_opened_at(window.offset) {
                     Some(opened_until) => {
@@ -177,7 +209,10 @@ impl Recognised<'_, '_, '_, '_> {
                 ends.append(&mut told);
             }
         }
-        Ok(known.into_values().collect())
+        Ok(BehindTheEnds {
+            windows: known.into_values().collect(),
+            each_end_is_proved: !asked.one_has_no_proved_end,
+        })
     }
 
     fn ends_of_one_opened(
@@ -225,16 +260,22 @@ impl Recognised<'_, '_, '_, '_> {
                 not_asked.insert(Row {
                     from: starts_at,
                     ends,
+                    followed: 0,
                 })
             }
         };
         let start = starts_at.saturating_sub(row.from);
-        Ok(Some(
-            row.ends
-                .of_the_one_starting_at(start)
-                .map(|end| row.from.saturating_add(end))
-                .collect(),
-        ))
+        let told: BTreeSet<u64> = row
+            .ends
+            .of_the_one_starting_at(start)
+            .map(|end| row.from.saturating_add(end))
+            .collect();
+        if row.ends.one_leads_back_to(start) {
+            asked.proved_up_to = asked.proved_up_to.max(told.last().copied().unwrap_or(0));
+        } else if starts_at >= asked.proved_up_to {
+            asked.one_has_no_proved_end = true;
+        }
+        Ok(Some(told))
     }
 
     fn ends_told(

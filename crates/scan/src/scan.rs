@@ -1445,14 +1445,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             most_held: self.settings.limits.extra_content.most_bytes_held,
             work: &work,
         };
-        let windows = match recognised.behind_the_ends_of(kind, &bytes, opened) {
-            Ok(windows) => windows,
+        let behind = match recognised.behind_the_ends_of(kind, &bytes, opened) {
+            Ok(behind) => behind,
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
                 return Ok(Flow::Continue);
             }
         };
-        for window in windows {
+        for window in behind.windows {
             let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
                 continue;
             };
@@ -1460,6 +1460,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             if self.handed_on_by_debar_alone(behind)? == Flow::Abort {
                 return Ok(Flow::Abort);
             }
+        }
+        if !behind.each_end_is_proved {
+            return Ok(self.limit_reached_beyond_the_reference(Limit::DamagedStructure));
         }
         Ok(Flow::Continue)
     }
