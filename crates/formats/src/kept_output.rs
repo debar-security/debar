@@ -34,6 +34,10 @@ impl KeptOutput {
         self.refused
     }
 
+    pub fn producing(&self) -> Option<&dyn Production> {
+        self.production.as_deref()
+    }
+
     pub fn write(&mut self, bytes: &[u8]) -> Result<(), ModuleError> {
         self.length = self.length.saturating_add(bytes.length());
         let Some(production) = &mut self.production else {

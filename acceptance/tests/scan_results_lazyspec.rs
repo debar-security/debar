@@ -1558,7 +1558,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
-    ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
@@ -1582,7 +1581,8 @@ const CONTAINER_TYPES: &str = "\
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 
-const TYPES_FOUND_IN_AN_EXECUTABLE: [(&str, &str); 1] = [("CL_TYPE_NULSFT", "nsis-installer")];
+const TYPES_FOUND_IN_AN_EXECUTABLE: [(&str, &str); 1] =
+    [("CL_TYPE_ISHIELD_MSI", "installshield-installer")];
 
 fn mark_found_at_an_offset(index: usize) -> Vec<u8> {
     format!("FOUNDINSIDE{index:02}").into_bytes()

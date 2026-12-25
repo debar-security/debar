@@ -1,0 +1,7 @@
+# What the reference scanner goes past in an NSIS installer is scanned
+
+- **Debar reports**: in native mode, the detections in the files of an NSIS installer that the reference scanner does not extract: those compressed in a form of LZMA it does not take for one, those with stored zlib data written with the complement of its length, files at the end of data compressed as one, and what follows a damaged first header. An installer that is cut short or damaged names `damaged-structure`, so with nothing detected it is `incomplete`.
+- **The reference scanner reports**: only what the installer's own bytes and the files it extracts match, and nothing about damage.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/nullsoft-installers.lazyspec.md`, "What Else An NSIS Installer Holds Is Scanned In Native Mode As Extra Content" and "An NSIS Installer That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named".
+- **Never a false positive because**: the files scanned are unpacked from the installer as they were put into it. Stored zlib data is scanned in both of the ways versions of NSIS write it, and only one of the two is the file. The comparison harness's proof of each such detection is still outstanding (Constitution §1).

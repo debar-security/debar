@@ -1292,7 +1292,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if length <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Flow::Continue);
         }
-        if let Err(limit) = self.ledger.count(length) {
+        let is_no_file_of_its_own = given_kind == Some(ObjectKind::Untyped);
+        if !is_no_file_of_its_own && let Err(limit) = self.ledger.count(length) {
             return self.limit_reached(limit);
         }
         let (kind, first_bytes) = if let Some(kind) = given_kind {

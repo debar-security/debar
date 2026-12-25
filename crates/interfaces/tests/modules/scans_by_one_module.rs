@@ -8,7 +8,7 @@ use debar_scan::{
     ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 26] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 27] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"EGGA", ObjectKind::Egg),
     (0, b"ALZ\x01", ObjectKind::Alz),
@@ -40,6 +40,11 @@ const MAGICS: [(u32, &[u8], ObjectKind); 26] = [
         ObjectKind::XmlDataPackage,
     ),
     (0, b"xar!", ObjectKind::Xar),
+    (
+        4,
+        b"\xef\xbe\xad\xdeNullsoftInst",
+        ObjectKind::NullsoftInstaller,
+    ),
     (0, b"SZDD", ObjectKind::MicrosoftSzdd),
     (
         0,
@@ -87,6 +92,8 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::CpioNewc,
         ObjectKind::CpioCrc,
         ObjectKind::Xar,
+        ObjectKind::NullsoftInstaller,
+        ObjectKind::Untyped,
         ObjectKind::XmlWord,
         ObjectKind::XmlHangul,
         ObjectKind::XmlDataPackage,

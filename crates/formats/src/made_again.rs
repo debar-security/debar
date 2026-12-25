@@ -2,6 +2,7 @@ use std::cell::RefCell;
 
 use debar_platform::input::{FileChange, InputError, ObjectBytes};
 
+use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::object::Regenerable;
 
@@ -31,6 +32,14 @@ pub trait MadeFromPlaces {
     fn making_from(&self, place: usize) -> Option<Self::Making>;
 
     fn most_state_bytes(&self) -> u64;
+
+    fn waits_holding_only_its_place(&self) -> bool {
+        false
+    }
+
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
+        None
+    }
 }
 
 struct Noted<P> {
@@ -299,6 +308,14 @@ impl<F: MadeFromPlaces> Regenerable for MadeAgain<F> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         as_length(MADE_BYTES_COPIED_AS_THEY_GROW).saturating_add(self.form.most_state_bytes())
+    }
+
+    fn waits_holding_only_its_place(&self) -> bool {
+        self.form.waits_holding_only_its_place()
+    }
+
+    fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
+        self.form.where_it_lies()
     }
 }
 

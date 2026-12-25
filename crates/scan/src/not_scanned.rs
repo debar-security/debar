@@ -315,6 +315,7 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
             LeftByASwitch::XmlDataPackage => "xdp-package",
             LeftByASwitch::XarArchive => "xar-archive",
+            LeftByASwitch::NullsoftInstaller => "nsis-installer",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",

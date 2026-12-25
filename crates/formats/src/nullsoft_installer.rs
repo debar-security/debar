@@ -1,10 +1,305 @@
-use debar_image::ObjectKind;
+mod block_by_block;
+mod block_stream;
+mod compression;
+mod first_header;
+mod in_place;
+mod kept_run;
+mod length_words;
+mod lzma_block;
+mod one_block;
+mod one_stream;
+mod packed;
+mod parts;
+mod read_ahead;
 
+use std::collections::VecDeque;
+
+use debar_image::{EngineFeature, ObjectKind};
+use debar_platform::input::{InputError, ObjectBytes as _};
+
+use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
+use crate::context::ModuleContext;
+use crate::facts::LeftByASwitch;
 use crate::formats::Format;
+use crate::limits::Limit;
+use crate::module::{
+    FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage,
+};
+use crate::nullsoft_installer::block_by_block::{BlockByBlock, coding_at};
+use crate::nullsoft_installer::compression::{
+    COMPRESSED, Coding, Layout, guessed_as_the_reference_does,
+};
+use crate::nullsoft_installer::first_header::FirstHeader;
+use crate::nullsoft_installer::length_words::LengthWords;
+use crate::nullsoft_installer::one_stream::{OneStream, ReadBy, StreamWalk};
+use crate::nullsoft_installer::parts::{HeaderBlock, Ready};
+use crate::object::Object;
 
 pub const FORMAT: Format = Format {
     name: "nullsoft_installer",
-    kinds: &[ObjectKind::NullsoftInstaller],
+    kinds: &CLAIMED_KINDS,
     found_inside: &[],
-    opened_by: &[],
+    opened_by: &[&NULLSOFT_INSTALLERS],
 };
+
+const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::NullsoftInstaller];
+
+pub struct NullsoftInstallers;
+
+pub static NULLSOFT_INSTALLERS: NullsoftInstallers = NullsoftInstallers;
+
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "the type of the switch asks for it"
+)]
+const fn left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
+    Ok(Some(LeftByASwitch::NullsoftInstaller))
+}
+
+impl FormatModule for NullsoftInstallers {
+    fn kinds(&self) -> &[ObjectKind] {
+        &CLAIMED_KINDS
+    }
+
+    fn stage(&self) -> Stage {
+        Stage::BeforeOwnBytes
+    }
+
+    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
+        AccountsForItself::ByItsPartsAndItsBytesInUse(self)
+    }
+
+    fn feature_switch(&self) -> Option<FeatureSwitch> {
+        Some(FeatureSwitch {
+            feature: EngineFeature::ArchiveNsis,
+            left_unopened_when_off: left_unopened,
+        })
+    }
+
+    fn open<'o>(
+        &self,
+        object: Object<'o>,
+        _: &mut ModuleContext,
+    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        Ok(Box::new(InstallerParts {
+            header: FirstHeader::read(&object)?,
+            installer: object,
+            header_block: None,
+            walks: Walks::NotChosen,
+            ready: VecDeque::new(),
+        }))
+    }
+}
+
+impl StatesBytesInUse for NullsoftInstallers {
+    fn bytes_in_use(
+        &self,
+        installer: &Object<'_>,
+        _: &Accounts,
+        each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+    ) -> Result<BytesInUse, InputError> {
+        if let Some(header) = FirstHeader::read(installer)?
+            && is_an_installer(installer, &header)?
+        {
+            let _ = each(header.blocks());
+        }
+        Ok(BytesInUse::Stated)
+    }
+}
+
+struct InstallerParts<'o> {
+    installer: Object<'o>,
+    header: Option<FirstHeader>,
+    header_block: Option<HeaderBlock>,
+    walks: Walks<'o>,
+    ready: Ready<'o>,
+}
+
+enum Walks<'o> {
+    NotChosen,
+    Chosen(VecDeque<Walk<'o>>),
+}
+
+enum Walk<'o> {
+    BlockByBlock(Box<BlockByBlock>),
+    OneStream(Box<OneStream<'o>>),
+}
+
+impl<'o> PartSource<'o> for InstallerParts<'o> {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        loop {
+            if let Some(output) = self.ready.pop_front() {
+                return Ok(Some(output));
+            }
+            let Some(header) = self.header else {
+                context.reached_silently(Limit::DamagedStructure);
+                self.header = None;
+                return Ok(None);
+            };
+            let Walks::Chosen(walks) = &mut self.walks else {
+                let is_one = is_an_installer(&self.installer, &header)?;
+                if is_one && (header.is_cut_short() || !header.may_state_blocks()) {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+                self.walks = Walks::Chosen(if is_one {
+                    chosen(&self.installer, header, context)?
+                } else {
+                    let guessed = guessed_as_the_reference_does(&self.installer, &header)?;
+                    let walk = as_guessed(&self.installer, header, guessed, context)?;
+                    walk.into_iter().collect()
+                });
+                continue;
+            };
+            let goes_on = match walks.front_mut() {
+                None => return Ok(None),
+                Some(Walk::BlockByBlock(walk)) => walk.goes_on(
+                    &self.installer,
+                    &mut self.header_block,
+                    context,
+                    &mut self.ready,
+                )?,
+                Some(Walk::OneStream(walk)) => {
+                    match walk.goes_on(
+                        &self.installer,
+                        &header,
+                        &mut self.header_block,
+                        context,
+                        &mut self.ready,
+                    )? {
+                        StreamWalk::GoesOn => true,
+                        StreamWalk::Over => false,
+                        StreamWalk::OverButForAnotherReading(again) => {
+                            walks.push_back(Walk::OneStream(again));
+                            false
+                        }
+                    }
+                }
+            };
+            if !goes_on {
+                walks.pop_front();
+            }
+        }
+    }
+}
+
+fn chosen<'o>(
+    installer: &Object<'o>,
+    header: FirstHeader,
+    context: &mut ModuleContext,
+) -> Result<VecDeque<Walk<'o>>, ModuleError> {
+    let guessed = guessed_as_the_reference_does(installer, &header)?;
+    let written = as_written(installer, header, guessed, context)?;
+    let blocks = |walk| Walk::BlockByBlock(Box::new(walk));
+    let stream = |walk| Walk::OneStream(Box::new(walk));
+    let mut walks = VecDeque::new();
+    match (guessed, written) {
+        (Some(Layout::BlockByBlock(coding)), Written::BlockByBlock) => {
+            walks.push_back(blocks(BlockByBlock::as_both_read(coding, header)));
+        }
+        (None, Written::BlockByBlock) => {
+            walks.push_back(blocks(BlockByBlock::as_written(header)));
+        }
+        (_, Written::OneStreamTheReferenceReads(both)) => walks.push_back(stream(both)),
+        (_, Written::BlocksTheReferenceTakesForAStream(guess)) => {
+            walks.push_back(stream(guess.read_by_the_reference_alone()));
+            walks.push_back(blocks(BlockByBlock::as_written(header)));
+        }
+        (guessed, written) => {
+            walks.extend(as_guessed(installer, header, guessed, context)?);
+            match written {
+                Written::OneStream(own) => walks.push_back(stream(own)),
+                _ => walks.push_back(blocks(BlockByBlock::as_written(header))),
+            }
+        }
+    }
+    Ok(walks)
+}
+
+fn as_guessed<'o>(
+    installer: &Object<'o>,
+    header: FirstHeader,
+    guessed: Option<Layout>,
+    context: &mut ModuleContext,
+) -> Result<Option<Walk<'o>>, ModuleError> {
+    Ok(match guessed {
+        Some(Layout::BlockByBlock(coding)) => Some(Walk::BlockByBlock(Box::new(
+            BlockByBlock::as_the_reference_reads(coding, header),
+        ))),
+        Some(Layout::OneStream(coding)) => {
+            let read_by = ReadBy::TheReferenceAlone;
+            OneStream::starting(installer, &header, coding, read_by, context)?
+                .map(|walk| Walk::OneStream(Box::new(walk)))
+        }
+        None => None,
+    })
+}
+
+fn is_an_installer(installer: &Object<'_>, header: &FirstHeader) -> Result<bool, InputError> {
+    if header.has_only_known_flags() && header.may_state_blocks() {
+        return Ok(true);
+    }
+    let blocks = header.blocks();
+    let Some(word) = first_word(installer, header)? else {
+        return Ok(false);
+    };
+    let length = u64::from(word & !COMPRESSED);
+    let may_be_a_block = length > 0 && length < blocks.length;
+    let is_a_block = word & COMPRESSED != 0 || word == header.header_length;
+    Ok((may_be_a_block && is_a_block) || matches!(coding_at(installer, blocks)?, Coding::Lzma(_)))
+}
+
+fn first_word(installer: &Object<'_>, header: &FirstHeader) -> Result<Option<u32>, InputError> {
+    let blocks = header.blocks();
+    let read = |at, into: &mut [u8]| installer.read_at(at, into);
+    LengthWords::none_read().at(blocks.offset, blocks.end(), read)
+}
+
+enum Written<'o> {
+    BlockByBlock,
+    OneStream(OneStream<'o>),
+    OneStreamTheReferenceReads(OneStream<'o>),
+    BlocksTheReferenceTakesForAStream(OneStream<'o>),
+}
+
+fn as_written<'o>(
+    installer: &Object<'o>,
+    header: FirstHeader,
+    guessed: Option<Layout>,
+    context: &mut ModuleContext,
+) -> Result<Written<'o>, ModuleError> {
+    let blocks = header.blocks();
+    let word = first_word(installer, &header)?;
+    let Some(word) = word.filter(|word| *word != header.header_length) else {
+        return Ok(Written::BlockByBlock);
+    };
+    let coding = coding_at(installer, blocks)?;
+    let may_be_a_length = word & COMPRESSED != 0 && !matches!(coding, Coding::Lzma(_));
+    let is_guessed_alike =
+        matches!(guessed, Some(Layout::OneStream(guess)) if guess.is_the_same_form_as(coding));
+    let read_by = if is_guessed_alike {
+        ReadBy::Both
+    } else {
+        ReadBy::DebarAlone
+    };
+    let Some(mut stream) = OneStream::starting(installer, &header, coding, read_by, context)?
+    else {
+        return Ok(Written::BlockByBlock);
+    };
+    if is_guessed_alike {
+        let is_blocks = may_be_a_length && !stream.starts_with(installer, &header, context)?;
+        return Ok(if is_blocks {
+            Written::BlocksTheReferenceTakesForAStream(stream)
+        } else {
+            Written::OneStreamTheReferenceReads(stream)
+        });
+    }
+    let guessed_in_blocks = matches!(guessed, Some(Layout::BlockByBlock(_)));
+    let is_doubtful = may_be_a_length || guessed_in_blocks;
+    if is_doubtful && !stream.starts_with(installer, &header, context)? {
+        return Ok(Written::BlockByBlock);
+    }
+    Ok(Written::OneStream(stream))
+}

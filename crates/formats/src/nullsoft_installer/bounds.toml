@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/nullsoft_installer/in_place.rs"
+name = "MOST_BYTES_AN_INFLATING_DECODER_HOLDS"
+security = "an inflating decoder made again whose window, tables and pieces are stated too small would hold more than the setting for memory allows"
+
+[[bound]]
+path = "crates/formats/src/nullsoft_installer/lzma_block.rs"
+name = "LARGEST_DICTIONARY"
+format = "makensis refuses a SetCompressorDictSize over 1024 MiB"
