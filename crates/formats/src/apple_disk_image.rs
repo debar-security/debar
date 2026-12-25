@@ -327,14 +327,16 @@ impl<'o> DiskImage<'o> {
         let Some(trailer) = Trailer::of(&self.image)? else {
             return Ok(Phase::Finished);
         };
-        if trailer.segments > 1 {
+        let property_list = trailer.property_list_within(&self.image);
+        let is_damaged = property_list.is_none() && trailer.property_list.length > 0;
+        if trailer.segments > 1 && !is_damaged {
             context.reached_beyond_the_reference(Limit::MissingVolume);
         }
         self.data_fork_starts_at = trailer.data_fork.offset;
         self.sectors_of_the_disk = trailer.sectors_of_the_disk;
         let resource_fork = trailer.resource_fork_within();
-        let Some(window) = trailer.property_list_within(&self.image) else {
-            if trailer.property_list.length > 0 || trailer.resource_fork.length == 0 {
+        let Some(window) = property_list else {
+            if is_damaged || trailer.resource_fork.length == 0 {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
             }
             return self.resource_fork_opened(resource_fork, context);

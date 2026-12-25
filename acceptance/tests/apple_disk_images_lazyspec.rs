@@ -728,4 +728,14 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
             seen.named
         );
     }
+
+    let mark_and_no_trailer = [&[b'.'; SECTOR][..], b"koly", &[b'.'; SECTOR - 4]].concat();
+    let seen = scanned(&directory, &compiled.image, &mark_and_no_trailer);
+    assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}");
+    let names = |named: &str| seen.named.contains(&named.to_owned());
+    assert!(
+        names("damaged-structure") && !names("missing-volume"),
+        "{REQUIREMENT}: {:?}",
+        seen.named
+    );
 }
