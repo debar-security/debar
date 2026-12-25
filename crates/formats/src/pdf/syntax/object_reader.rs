@@ -477,13 +477,13 @@ pub fn after_the_white_space_at<T: Searchable + ?Sized>(text: &T, start: u64) ->
 fn after_a_keyword_cut_short_at<T: Searchable + ?Sized>(text: &T, end: u64) -> u64 {
     let start = after_the_white_space_at(text, end);
     let mut at = start;
-    let mut letters = 0;
+    let mut letters: usize = 0;
     for letter in END_OF_A_STREAM {
         if text.byte(at) != Some(*letter) {
             break;
         }
         at = at.saturating_add(1);
-        letters += 1;
+        letters = letters.saturating_add(1);
     }
     let is_cut_short =
         (FEWEST_LETTERS_OF_A_KEYWORD_CUT_SHORT..END_OF_A_STREAM.len()).contains(&letters);
