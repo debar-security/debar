@@ -1274,6 +1274,120 @@ fn an_archive_carried_as_it_stands_is_read_once_where_it_is_carried_and_names_no
 }
 
 #[test]
+fn an_end_record_a_block_boundary_cuts_names_nothing_where_the_archive_ends_soundly() {
+    let inner = archive_of(&[AnyMember::stored("photo.jpg", &incompressible(1, 900))]);
+    let cut = |from_the_end: usize| {
+        let data = in_stored_blocks_of(inner.len() - from_the_end, &inner);
+        archive_of(&[compressed_as("inner.zip", 8, &data, inner.len())])
+    };
+    let files: Vec<Vec<u8>> = (1..=90).map(cut).collect();
+    let files: Vec<&[u8]> = files.iter().map(Vec::as_slice).collect();
+    for (from_the_end, named) in named_in_each("zip-end-records-cut", &files, EVERY_MATCH)
+        .iter()
+        .enumerate()
+    {
+        assert!(
+            named.is_empty(),
+            "cut {} from the end: {named:?}",
+            from_the_end + 1
+        );
+    }
+    let in_its_offset = cut(4);
+    check_each(
+        "zip-end-records-cut-more-bytes-behind",
+        &[case(
+            "cut, more bytes behind",
+            [&in_its_offset[..], b"more bytes"].concat(),
+            &[DAMAGED],
+        )],
+    );
+}
+
+const HIDDEN_AT: usize = 30 + "a.txt".len() + 4;
+
+enum Around {
+    NoEndRecord,
+    ItsEndRecord { comment: usize },
+}
+
+fn sound_where_it_is_carried(
+    ended: impl Fn(&Hiding, &AnyMember, &[u8], usize) -> Vec<u8>,
+    is_compressed: bool,
+    around: &Around,
+) -> Vec<u8> {
+    let decoy = AnyMember::stored(&second_name(), &text("plain words "));
+    let hiding = Hiding::in_an_extra_field(b"", &second());
+    let before_the_data = 30 + "inner.zip".len() + if is_compressed { 5 } else { 0 };
+    let data_at = hiding.bytes.len() + before_the_data;
+    let inner = ended(&hiding, &decoy, &decoy.local_record(), data_at);
+    let holder = holding(&inner, is_compressed);
+    let bytes = [&hiding.bytes[..], &holder.local_record()].concat();
+    let Around::ItsEndRecord { comment } = around else {
+        return bytes;
+    };
+    let listed = [
+        &hiding.of_the_first[..],
+        &holder.central_record(hiding.bytes.len()),
+    ]
+    .concat();
+    let end = end_of(2, listed.len(), bytes.len(), &vec![b'c'; *comment]);
+    [bytes, listed, end].concat()
+}
+
+fn second_name() -> String {
+    String::from_utf8(second().local.name).unwrap()
+}
+
+#[test]
+fn an_end_record_sound_where_it_is_carried_may_lead_elsewhere_in_the_file_around_it() {
+    let by_the_member = |_: &Hiding, decoy: &AnyMember, bytes: &[u8], _: usize| {
+        let listed = decoy.central_record(HIDDEN_AT);
+        let end = end_of(1, listed.len(), bytes.len() + HIDDEN_AT, b"");
+        [bytes, &listed, &end].concat()
+    };
+    let by_the_directory = |hiding: &Hiding, decoy: &AnyMember, bytes: &[u8], at: usize| {
+        let other = &hiding.of_the_hidden;
+        let bytes = [&other[..], bytes].concat();
+        let listed = decoy.central_record(at + other.len());
+        let end = end_of(1, listed.len(), at, b"");
+        [&bytes[..], &listed, &end].concat()
+    };
+    check_each(
+        "zip-end-records-sound-where-carried",
+        &[
+            case(
+                "to another member",
+                sound_where_it_is_carried(by_the_member, false, &Around::NoEndRecord),
+                &[DAMAGED],
+            ),
+            case(
+                "to another member, a long comment behind",
+                sound_where_it_is_carried(
+                    by_the_member,
+                    false,
+                    &Around::ItsEndRecord { comment: 65_000 },
+                ),
+                &[DAMAGED],
+            ),
+            case(
+                "to another member, in a stored block",
+                sound_where_it_is_carried(
+                    by_the_member,
+                    true,
+                    &Around::ItsEndRecord { comment: 0 },
+                ),
+                &[DAMAGED],
+            ),
+            case(
+                "to another directory",
+                sound_where_it_is_carried(by_the_directory, false, &Around::NoEndRecord),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
 fn a_member_told_of_from_a_copy_it_does_not_lie_in_is_named() {
     let hidden = second();
     let in_the_comment = |member: &AnyMember| {
