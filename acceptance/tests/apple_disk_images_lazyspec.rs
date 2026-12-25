@@ -739,3 +739,39 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         seen.named
     );
 }
+
+#[test]
+fn a_dmg_whose_first_bytes_are_an_xz_stream_is_damaged_unless_the_databases_know_a_dmg() {
+    const REQUIREMENT: &str = "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It";
+    let first = one_run("first", Holding::Lzma, &text_of("nothing", 3));
+    let image = apple_disk_image(&DiskImage::of(vec![first])).bytes;
+    let directory = scratch_directory("dmg-behind-xz").unwrap();
+    let verdict_with = |types: &str, name: &str| {
+        let databases = directory.join(name);
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("types.ftm"), types.as_bytes()).unwrap();
+        write_file(&databases.join("local.ndb"), BODIES.as_bytes()).unwrap();
+        let compiled = compile(&databases, &directory, name).unwrap();
+        let seen = scanned(&directory, &compiled.image, &image);
+        (seen.verdict, seen.named)
+    };
+    let without_the_mark: String = FILE_TYPES
+        .lines()
+        .filter(|line| !line.contains("CL_TYPE_DMG"))
+        .flat_map(|line| [line, "\n"])
+        .collect();
+
+    assert_eq!(
+        verdict_with(FILE_TYPES, "known"),
+        ("clean".to_owned(), Vec::new()),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        verdict_with(&without_the_mark, "unknown"),
+        (
+            "incomplete".to_owned(),
+            vec!["damaged-structure".to_owned()]
+        ),
+        "{REQUIREMENT}"
+    );
+}

@@ -455,6 +455,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         | Fact::Expansion { .. }
         | Fact::OverlappingParts
         | Fact::ObfuscatedNames
-        | Fact::BrokenStructure { .. } => None,
+        | Fact::BrokenStructure { .. }
+        | Fact::BrokenUnlessOpenedAs { .. } => None,
     }
 }

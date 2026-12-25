@@ -55,8 +55,8 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, Embedding, FoundChild, Layer, Layers, Naming, OwnBytesPass, PlaceInTheTree,
-    ProgramExecutable,
+    Arrival, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming, OwnBytesPass,
+    PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
@@ -2926,6 +2926,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
+        if let Fact::BrokenUnlessOpenedAs { kind, at } = fact {
+            self.the_module_named_what_it_left_out();
+            self.current_mut().broken_unless_opened_as = Some(BrokenUnlessOpenedAs { kind, at });
+            return Ok(Flow::Continue);
+        }
         self.record_fact(fact);
         if matches!(fact, Fact::BrokenStructure { .. }) {
             if self.ledger.charges_signature_trust() {
@@ -4091,7 +4096,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: ObjectKind,
         recognised_at: Option<u64>,
     ) -> Result<Flow, ScanFailure> {
-        self.current_mut().kind = Some(kind);
+        let current = self.current_mut();
+        current.kind = Some(kind);
+        current
+            .broken_unless_opened_as
+            .take_if(|broken| broken.kind == kind);
         self.note_a_kind_left_unopened(kind, None)?;
         self.current_mut()
             .bytes
@@ -5030,6 +5039,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn finish_layer_after(&mut self, flow: &Result<Flow, ScanFailure>) {
+        if let Some(broken) = self.current_mut().broken_unless_opened_as.take() {
+            self.record_fact(Fact::BrokenStructure { at: broken.at });
+            self.limit_reached_silently(Limit::DamagedStructure);
+        }
         if flow.is_err() || self.ledger.scan_time_spent() {
             self.layers.mark_each_from_the_current_up_not_to_be_cached();
         }
@@ -5213,6 +5226,7 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::KindDisagreesWithName
         | Fact::Expansion { .. }
         | Fact::BrokenStructure { .. }
+        | Fact::BrokenUnlessOpenedAs { .. }
         | Fact::Unsupported(_) => None,
     }
 }

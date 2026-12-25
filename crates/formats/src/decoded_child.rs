@@ -1,4 +1,4 @@
-use debar_image::FoundBy;
+use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 use std::marker::PhantomData;
 
@@ -6,6 +6,7 @@ use crate::apple_disk_image::is_an_apple_disk_image;
 use crate::byte_store::{Production, released_unfinished};
 use crate::byte_stream::ByteStream;
 use crate::context::ModuleContext;
+use crate::facts::Fact;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
@@ -51,6 +52,7 @@ pub struct DecodedChild<'o, S> {
 enum Step {
     Decoding,
     Damaged { at: u64 },
+    DamagedUnlessADiskImage { at: u64 },
     Padding { from: u64 },
     Finished,
 }
@@ -75,6 +77,13 @@ impl<'o, S: DecodedStream<'o> + 'o> PartSource<'o> for DecodedChild<'o, S> {
             Step::Damaged { at } => {
                 self.step = Step::Finished;
                 Err(ModuleError::Damaged { at })
+            }
+            Step::DamagedUnlessADiskImage { at } => {
+                self.step = Step::Finished;
+                Ok(Some(ModuleOutput::Fact(Fact::BrokenUnlessOpenedAs {
+                    kind: ObjectKind::AppleDiskImage,
+                    at,
+                })))
             }
             Step::Padding { from } => {
                 self.step = Step::Finished;
@@ -120,10 +129,10 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
             self.step = Step::Padding { from };
         }
         let damaged = match damaged_at {
-            Some(_)
+            Some(at)
                 if stream.what_is_damaged_follows_it() && is_an_apple_disk_image(&self.source)? =>
             {
-                Step::Finished
+                Step::DamagedUnlessADiskImage { at }
             }
             Some(at) => Step::Damaged { at },
             None => self.step,

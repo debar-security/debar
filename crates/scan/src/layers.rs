@@ -99,10 +99,17 @@ pub(crate) struct Layer<'o> {
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
     pub(crate) naming: Naming,
+    pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BrokenUnlessOpenedAs {
+    pub(crate) kind: ObjectKind,
+    pub(crate) at: u64,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -176,6 +183,7 @@ impl<'o> Layer<'o> {
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,
             naming: Naming::NothingYet,
+            broken_unless_opened_as: None,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),
             place: None,
             program_executable: ProgramExecutable::NotRead,
