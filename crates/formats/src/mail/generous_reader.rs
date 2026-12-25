@@ -54,6 +54,7 @@ pub struct GenerousReader<'o> {
     sections: OpenSections,
     at: At,
     blocks: BlockSearch,
+    binhex_file_follows: bool,
     left: VecDeque<Unaccounted<ContentLeft>>,
     facts: Facts,
     read_up_to: u64,
@@ -215,6 +216,7 @@ impl<'o> GenerousReader<'o> {
             sections: OpenSections::default(),
             at: At::Start,
             blocks: BlockSearch::default(),
+            binhex_file_follows: false,
             left: VecDeque::new(),
             facts: Facts::default(),
             read_up_to: 0,
@@ -792,9 +794,7 @@ impl<'o> GenerousReader<'o> {
         for fact in &stated.facts {
             self.facts.note(*fact);
         }
-        if stated.is_a_binhex_file {
-            self.binhex_file_starts_at(from, context);
-        }
+        self.binhex_file_follows |= stated.is_a_binhex_file;
         for limit in &stated.limits {
             context.reached_silently(*limit);
         }
@@ -1098,6 +1098,10 @@ impl<'o> GenerousReader<'o> {
         };
         if line.text.is_empty() && self.blocks.a_blank_line_changes_nothing() {
             return Ok(());
+        }
+        if self.binhex_file_follows && !line.text.trim_ascii().is_empty() {
+            self.binhex_file_follows = false;
+            self.binhex_file_starts_at(line.start, context);
         }
         let unquoted = without_marks_of_a_quoted_line(&line.text);
         let is_a_binhex_notice = is_a_binhex_notice(&self.object, unquoted)?;
