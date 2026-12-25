@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T02:32:15Z",
+ "generatedAt": "2026-12-25T02:39:12Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -849,7 +849,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1464,7 +1464,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 38,
+    "open": 40,
     "closed14d": 20,
     "active": 12,
     "waiting": 4
@@ -1876,6 +1876,26 @@
      "number": 975,
      "title": "A help file whose pages lie in several intervals in turn can use up the scan time",
      "url": "https://github.com/debar-security/debar/issues/975",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 978,
+     "title": "What a OneNote section kept on a disk holds beside its embedded files is not scanned",
+     "url": "https://github.com/debar-security/debar/issues/978",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 979,
+     "title": "A OneNote notebook's table of contents (.onetoc2) is named, not opened",
+     "url": "https://github.com/debar-security/debar/issues/979",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
