@@ -38,6 +38,7 @@ Test.Third:0:*:5448495244424f4459
 const FIRST: &str = "FIRSTBODY";
 const SECOND: &str = "SECONDBODY";
 const THIRD: &str = "THIRDBODY";
+const XZ_INPUT_PIECE: usize = 262_144;
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
 fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
@@ -596,6 +597,12 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
             compressed_xz_file(&first, Check::Crc32).unwrap()
         })
         .terminated();
+    let mut two_streams = compressed_xz_file(&text_of("nothing", 3), Check::Crc32).unwrap();
+    two_streams.resize(XZ_INPUT_PIECE, 0);
+    two_streams.extend(compressed_xz_file(&first, Check::Crc32).unwrap());
+    let two_streams_in_a_block = Partition::named("two streams")
+        .followed_by(Holding::Lzma, 7, two_streams)
+        .terminated();
     let broken = Partition::named("broken")
         .followed_by(Holding::Bzip2, 1, vec![0; 90])
         .terminated();
@@ -632,6 +639,10 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
             DiskImage::of(vec![one_run("first", Holding::Lzfse, &first)]),
         ),
         ("LZMA", DiskImage::of(vec![across_a_gap])),
+        (
+            "LZMA of two streams",
+            DiskImage::of(vec![two_streams_in_a_block]),
+        ),
         (
             "after the end",
             DiskImage::of(vec![broken, one_run("first", Holding::Zlib, &first)]),
@@ -799,10 +810,10 @@ fn hfs_plus_volume() -> Vec<u8> {
     volume
 }
 
-fn wrapped(mark: &[u8; 2]) -> Vec<u8> {
+fn wrapped(mark: [u8; 2]) -> Vec<u8> {
     let volume = hfs_plus_volume();
     let mut wrapper = vec![0; 16 * SECTOR];
-    wrapper[1024..1026].copy_from_slice(mark);
+    wrapper[1024..1026].copy_from_slice(&mark);
     wrapper[1024 + 124..1024 + 126].copy_from_slice(b"H+");
     [wrapper, volume].concat()
 }
@@ -831,8 +842,8 @@ fn a_partition_debar_does_not_recognise_makes_a_dmg_incomplete() {
             [vec![0; 4096], hfs_plus_volume()].concat(),
         ),
         ("behind noise", [noise, hfs_plus_volume()].concat()),
-        ("in a wrapper without its mark", wrapped(&[0, 0])),
-        ("in a wrapper with its mark swapped", wrapped(b"DB")),
+        ("in a wrapper without its mark", wrapped([0, 0])),
+        ("in a wrapper with its mark swapped", wrapped(*b"DB")),
         ("with its bytes swapped", swapped),
         ("beside an archive", as_an_archive),
     ];

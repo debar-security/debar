@@ -807,4 +807,22 @@ mod tests {
         let streams = u64::try_from(STREAMS - 1).unwrap();
         assert!(more / streams >= LEAST_UNITS_FOR_A_STREAM, "{more}");
     }
+
+    #[test]
+    fn a_block_holding_its_history_reads_on_where_the_reference_would_stop() {
+        const WHERE_THE_REFERENCE_STOPS: usize = 262_144;
+        let work = WorkMeter::unlimited();
+        let mut streams = STREAM_OF_NOTHING.to_vec();
+        streams.resize(WHERE_THE_REFERENCE_STOPS, 0);
+        streams.extend_from_slice(STREAM_OF_NOTHING);
+        let length = u64::try_from(streams.len()).unwrap();
+        let object = Object::held(streams, work);
+        let mut unpacked =
+            Unpacked::holding_its_history(&object, DecoderMemory::of_its_own(u64::MAX));
+
+        let filled = unpacked.fill(&mut [0; 1]).unwrap();
+
+        assert_eq!(filled.decoding, Decoding::Ended);
+        assert_eq!(unpacked.bytes_taken(), length);
+    }
 }

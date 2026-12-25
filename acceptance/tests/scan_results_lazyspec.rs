@@ -2446,6 +2446,8 @@ fn listed_as_a_false_positive() -> Vec<u8> {
 }
 
 const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
+const PARTITION_ENTRIES_AT: usize = 446;
+const ONE_PARTITION: &[u8] = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
 const MBR_MARK_OFFSET: usize = 510;
 const MBR_MARK: &[u8] = b"\x55\xaa";
 
@@ -2822,6 +2824,23 @@ fn content_a_database_switch_leaves_unopened_names_the_switch(
         }]),
         "{requirement}"
     );
+    write_file(&databases.join("own.cfg"), b"ARCHIVE:0x3fffdfff\n")?;
+    let without_autoit = compile(databases, directory, "autoit-switched-off")?;
+    let both = directory.join("switched-off.lha");
+    write_file(
+        &both,
+        &disk_image(&[(0, LHA_ARCHIVE_OF_ONE_WORD), (200, AUTOIT_MARK)]),
+    )?;
+    let (_, records) = scanned(debar_scan(&without_autoit.image)?.arg(&both))?;
+    let record = record_for(&records, &both)?;
+    assert_eq!(
+        content_findings(record)?,
+        [
+            ("lha-archive".to_owned(), "not-built".to_owned()),
+            ("autoit-script".to_owned(), "database-switch".to_owned()),
+        ],
+        "{requirement}: {record}"
+    );
     Ok(())
 }
 
@@ -2992,6 +3011,15 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         ("fat-12", boot_sector(54, b"FAT12   "), Some("fat-volume")),
         ("fat-16", boot_sector(54, b"FAT16   "), Some("fat-volume")),
         ("fat-32", boot_sector(82, b"FAT32   "), Some("fat-volume")),
+        (
+            "gpt-behind-its-protective-mbr",
+            disk_image(&[
+                (PARTITION_ENTRIES_AT, ONE_PARTITION),
+                (MBR_MARK_OFFSET, MBR_MARK),
+                (512, b"EFI PART"),
+            ]),
+            Some("gpt-partition-table"),
+        ),
         ("zeros", disk_image(&[]), None),
         (
             "apfs-mark-without-a-block-size",
@@ -3427,7 +3455,6 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
     const FREE_IN_EACH: usize = 200;
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-behind-a-mark")?;
-    let one_partition = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
     let hfs_plus = [(1_024, b"H+\0\x04".as_slice()), (1_064, b"\0\0\x10\0")];
     let hfs = [
         (1_024, b"BD".as_slice()),
@@ -3449,7 +3476,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         ("gpt-partition-table", &[(4_096, b"EFI PART")]),
         (
             "mbr-partition-table",
-            &[(446, one_partition), (510, b"\x55\xaa")],
+            &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
     let behind_the_autoit_mark: [Marked<'_>; 6] = [

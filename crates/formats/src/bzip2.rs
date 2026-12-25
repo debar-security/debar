@@ -3,7 +3,7 @@ mod written_out;
 use debar_image::ObjectKind;
 
 use crate::accounts::AccountsForItself;
-use crate::bzip2::written_out::WrittenOut;
+pub use crate::bzip2::written_out::WrittenOut;
 use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};

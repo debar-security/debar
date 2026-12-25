@@ -39,7 +39,7 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 ## What The Reference Scanner Passes Over In A DMG Is Scanned Too
 
 - A scan also scans, and `debar comparison-report` leaves out, each of these:
-- A partition with blocks compressed with LZFSE or LZMA, or with gaps between its blocks, or whose blocks unpack to another size than they declare, each block at the place its first sector says, or right after the block before it where the two overlap.
+- A partition with blocks compressed with LZFSE or LZMA, or with gaps between its blocks, or whose blocks unpack to another size than they declare, each block at the place its first sector says, or right after the block before it where the two overlap. A block compressed with LZMA is unpacked from every xz stream it holds, wherever in the block one ends.
 - The partitions after the one that ends the image, and those of block tables the reference scanner does not read, in a damaged property list or in the image's resource fork.
 - The disk that the partitions make up side by side, each at the first sector its block table states, when a volume or a partition of that disk is not one of the partitions, such as a file system that lies across two of them. So too when no partition map of the disk says which volumes it holds and no single partition is the whole disk. An image whose partitions overlap on that disk names `damaged-structure`.
 - The other data of the property list and of the resource fork, such as a licence, each once, and a block table's data as a whole when it goes on behind its last block.

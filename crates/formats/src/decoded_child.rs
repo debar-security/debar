@@ -292,3 +292,252 @@ fn first_check_past(room: Option<u64>, checked_every: u64) -> u64 {
             .saturating_mul(checked_every)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+    use crate::BoundedMemory;
+    use crate::byte_store::{ByteStore, ProducedInMemory};
+    use crate::bzip2::WrittenOut;
+    use crate::context::{ContextOfTheObject, ScannedFor, WorkBeyondTheReference};
+    use crate::held_bytes::ProducedBytesHeld;
+    use crate::limits::{Reached, Room};
+    use crate::xz::Unpacked;
+
+    const FIVE_BYTES_IN_BZIP2: &[u8] = b"BZh91AY&SY\xb29\x0b\xdd\x00\x00\x00\x01\x80\x01 \x1c\x00 \x00!\x83A\x9a\x02\x5cqw$S\x85\x09\x0b#\x90\xbd\xd0";
+    const A_HUNDRED_THOUSAND_BYTES_IN_BZIP2: &[u8] = b"BZh91AY&SYCQ\xd9\xf5\x00\x00\xc6\x11\x00\x84\x00 \x00\x00\x08 \x000\xcc\x05)\xa7\x18B\xd8\x10\xbc]\xc9\x14\xe1BA\x0dGg\xd4";
+    const FIVE_BYTES_IN_XZ: &[u8] = b"\xfd7zXZ\x00\x00\x01i\x22\xde6\x02\x00!\x01\x16\x00\x00\x00t/\xe5\xa3\x01\x00\x04first\x00\x00\x00\x00W\xeeq\x92\x00\x01\x19\x05\xbc\xe8\xec\xcb\x90B\x99\x0d\x01\x00\x00\x00\x00\x01YZ";
+    const XZ_WHOSE_TWO_FILTERS_HOLD_A_HISTORY: &[u8] = b"\xfd7zXZ\x00\x00\x01i\x22\xde6\x03\x02\x03\x01\x03\x04\x00!\x01\x16\x00\x00\xfd\x9f\x1d\x8e\xe0?\xff\x009]\x00\x00\x00RP\x0a\xa0\xef\x9cT\xaa\x09\xdf\xd5\x01\xd3\xad\x98\xe2\x0b\xe0Yd\xf4\x0c\x83\x08\xd5\x5cE\x8f\xebL\x1b\xc8M\x03\xb4jH^:\xb7\xef\xd5e\xa9\xf7\xe0'\x9dI\xea\xed\x97\xd9\xf2*\x00\x00\x00\x00\xf0\x22\x17\xe8\x00\x01U\x80\x80\x01\x00\x00\x07!k\xc2>0\x0d\x8b\x02\x00\x00\x00\x00\x01YZ";
+    const WHERE_THE_REFERENCE_STOPS_READING_XZ: usize = 262_144;
+
+    struct InMemory;
+
+    impl ByteStore for InMemory {
+        fn produce(&self) -> Result<Box<dyn Production>, StoreError> {
+            Ok(Box::new(ProducedInMemory::default()))
+        }
+
+        fn memory_it_can_give_back(&self) -> u64 {
+            0
+        }
+
+        fn give_back_memory(&self, _bytes: u64) {}
+    }
+
+    struct ExtraWork(WorkMeter);
+
+    impl WorkBeyondTheReference for ExtraWork {
+        fn meter(&self) -> WorkMeter {
+            self.0.clone()
+        }
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    enum Seen {
+        Part(FoundBy, u64),
+        Damaged(u64),
+        DamagedUnlessADiskImage(u64),
+    }
+
+    #[derive(Default)]
+    struct Surroundings {
+        largest_file: Option<u64>,
+        no_place_because: Option<Limit>,
+        content_of_the_reference_alone: bool,
+    }
+
+    struct Decoded {
+        seen: Vec<Seen>,
+        reached: Vec<Reached>,
+        work: u64,
+        extra_work: u64,
+    }
+
+    fn decoded<S>(contents: Vec<u8>, surroundings: &Surroundings) -> Decoded
+    where
+        S: DecodedStream<'static> + 'static,
+    {
+        let (work, extra_work) = (WorkMeter::unlimited(), ExtraWork(WorkMeter::unlimited()));
+        let held = ProducedBytesHeld::default();
+        let mut context = ModuleContext::new(
+            ContextOfTheObject {
+                room: Room {
+                    scan_time_spent: false,
+                    largest_file: surroundings.largest_file,
+                    scan_bytes_left: None,
+                    files_left: None,
+                },
+                room_to_produce: 0,
+                most_files: None,
+                deepest_level: 16,
+                most_decoded_script_bytes: None,
+                largest_page_normalised: None,
+                largest_page_without_tags: None,
+                largest_text_normalised: None,
+                largest_vba_module: None,
+                deepest_rtf_object_data: crate::DEFAULT_DEEPEST_RTF_OBJECT_DATA,
+                largest_decoder_history: 0,
+                found_inside_another: false,
+                facts_wanted: false,
+                records_wanted: false,
+                current_kind: ObjectKind::Bzip2,
+                text_normalised_in_pieces_of: None,
+            },
+            None,
+            work.clone(),
+            &held,
+            &crate::DecoderHistoryHeld::default(),
+            &BoundedMemory::default(),
+        )
+        .keeping_produced_bytes_in(&InMemory)
+        .keeping_bytes_beyond_the_reference_in(&InMemory)
+        .reading_beyond_the_reference_within(BoundedMemory::default())
+        .leaving_no_place_beyond_the_reference(surroundings.no_place_because);
+        if !surroundings.content_of_the_reference_alone {
+            context = context
+                .metering_work_beyond_the_reference_by(&extra_work)
+                .scanned_for(ScannedFor::NativeMode);
+        }
+        let mut child = DecodedChild::<S>::new(Object::held(contents, work.clone()));
+        let mut seen = Vec::new();
+        loop {
+            match child.next(&mut context) {
+                Ok(Some(ModuleOutput::Part(Part {
+                    bytes: PartBytes::Kept(bytes),
+                    role: PartRole::Child { found_by, .. },
+                }))) => seen.push(Seen::Part(found_by, bytes.length())),
+                Ok(Some(ModuleOutput::Fact(Fact::BrokenUnlessOpenedAs { at, .. }))) => {
+                    seen.push(Seen::DamagedUnlessADiskImage(at));
+                }
+                Ok(Some(_)) => panic!("neither a part nor damage"),
+                Ok(None) => break,
+                Err(ModuleError::Damaged { at }) => seen.push(Seen::Damaged(at)),
+                Err(failure) => panic!("{failure:?}"),
+            }
+        }
+        Decoded {
+            seen,
+            reached: context.into_refusals(),
+            work: work.spent(),
+            extra_work: extra_work.0.spent(),
+        }
+    }
+
+    fn two_bzip2_streams() -> Vec<u8> {
+        [FIVE_BYTES_IN_BZIP2, A_HUNDRED_THOUSAND_BYTES_IN_BZIP2].concat()
+    }
+
+    fn as_offset(length: usize) -> u64 {
+        u64::try_from(length).unwrap()
+    }
+
+    const FIRST_STREAM_ALONE: Seen = Seen::Part(FoundBy::TheReference, 5);
+
+    #[test]
+    fn reading_every_stream_costs_the_scans_own_work_nothing() {
+        let every = decoded::<WrittenOut<'static>>(two_bzip2_streams(), &Surroundings::default());
+        let alone = decoded::<WrittenOut<'static>>(
+            two_bzip2_streams(),
+            &Surroundings {
+                content_of_the_reference_alone: true,
+                ..Surroundings::default()
+            },
+        );
+
+        assert_eq!(
+            every.seen,
+            [FIRST_STREAM_ALONE, Seen::Part(FoundBy::DebarAlone, 100_005)]
+        );
+        assert_eq!(every.work, alone.work);
+        assert!(every.extra_work > 0);
+    }
+
+    #[test]
+    fn every_stream_longer_than_the_largest_file_is_left_out_and_named() {
+        let decoded = decoded::<WrittenOut<'static>>(
+            two_bzip2_streams(),
+            &Surroundings {
+                largest_file: Some(1_000),
+                ..Surroundings::default()
+            },
+        );
+
+        assert_eq!(decoded.seen, [FIRST_STREAM_ALONE]);
+        assert_eq!(
+            decoded.reached,
+            [Reached::BeyondTheReference(Limit::LargestFile)]
+        );
+    }
+
+    #[test]
+    fn every_stream_is_not_read_where_extra_content_has_no_place() {
+        let decoded = decoded::<WrittenOut<'static>>(
+            two_bzip2_streams(),
+            &Surroundings {
+                no_place_because: Some(Limit::ExtraFiles),
+                ..Surroundings::default()
+            },
+        );
+
+        assert_eq!(decoded.seen, [FIRST_STREAM_ALONE]);
+        assert_eq!(
+            decoded.reached,
+            [Reached::BeyondTheReference(Limit::ExtraFiles)]
+        );
+        assert_eq!(decoded.extra_work, 0);
+    }
+
+    #[test]
+    fn a_later_stream_whose_history_is_too_large_is_named() {
+        let mut contents = FIVE_BYTES_IN_XZ.to_vec();
+        contents.resize(WHERE_THE_REFERENCE_STOPS_READING_XZ, 0);
+        contents.extend_from_slice(XZ_WHOSE_TWO_FILTERS_HOLD_A_HISTORY);
+
+        let decoded = decoded::<Unpacked<'static>>(contents, &Surroundings::default());
+
+        assert_eq!(decoded.seen, [FIRST_STREAM_ALONE]);
+        assert_eq!(
+            decoded.reached,
+            [Reached::BeyondTheReference(Limit::LargestDecoderHistory)]
+        );
+    }
+
+    #[test]
+    fn a_disk_image_with_bytes_behind_its_first_stream_is_damaged_only_as_a_compressed_file() {
+        let mut trailer = b"koly".to_vec();
+        trailer.resize(512, 0);
+
+        let decoded = decoded::<WrittenOut<'static>>(
+            [FIVE_BYTES_IN_BZIP2, &trailer].concat(),
+            &Surroundings::default(),
+        );
+
+        assert_eq!(
+            decoded.seen,
+            [
+                FIRST_STREAM_ALONE,
+                Seen::DamagedUnlessADiskImage(as_offset(FIVE_BYTES_IN_BZIP2.len()))
+            ]
+        );
+    }
+
+    #[test]
+    fn bytes_that_only_begin_like_a_stream_are_damage() {
+        let decoded = decoded::<WrittenOut<'static>>(
+            [FIVE_BYTES_IN_BZIP2, b"BZ, and no stream"].concat(),
+            &Surroundings::default(),
+        );
+
+        assert_eq!(
+            decoded.seen,
+            [
+                FIRST_STREAM_ALONE,
+                Seen::Damaged(as_offset(FIVE_BYTES_IN_BZIP2.len()))
+            ]
+        );
+    }
+}

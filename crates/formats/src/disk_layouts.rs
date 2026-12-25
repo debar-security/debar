@@ -11,6 +11,7 @@ const APPLE_BLOCK_SIZES: [u64; 4] = [512, 1024, 2048, 4096];
 const APPLE_PARTITION_MARK: &[u8] = b"PM\0\0";
 const BTRFS_MARK: &[u8] = b"_BHRfS_M";
 const BTRFS_MARK_AT: u64 = 65_600;
+const BYTES_HOLDING_THE_MARKS_NEAR_THE_START: usize = 1152;
 const DISC_DESCRIPTORS_AT: u64 = 32_768;
 const DISC_SECTOR_BYTES: u64 = 2048;
 const PRIMARY_VOLUME: u8 = 1;
@@ -22,16 +23,13 @@ pub struct DiskLayouts {
 
 type HeldBy = fn(&dyn ObjectBytes) -> Result<bool, InputError>;
 
-const KINDS_MARKED_ANYWHERE_BUT_THE_START: [(ObjectKind, HeldBy); 6] = [
+const TABLES_MARKED_NEAR_THE_START: [(ObjectKind, HeldBy); 3] = [
     (
         ObjectKind::MasterBootRecord,
         an_mbr_partition_table_lays_out_a_partition,
     ),
-    (ObjectKind::GuidPartitionTable, holds_a_guid_partition_table),
     (ObjectKind::ApplePartitionMap, holds_an_apple_partition_map),
-    (ObjectKind::Iso9660, holds_an_iso_9660_volume),
-    (ObjectKind::Udf, holds_a_udf_volume),
-    (ObjectKind::BtrfsVolume, holds_a_btrfs_volume),
+    (ObjectKind::GuidPartitionTable, holds_a_guid_partition_table),
 ];
 
 pub fn disk_layouts_of(object: &dyn ObjectBytes) -> Result<DiskLayouts, InputError> {
@@ -39,18 +37,62 @@ pub fn disk_layouts_of(object: &dyn ObjectBytes) -> Result<DiskLayouts, InputErr
         volume: None,
         kinds: Vec::new(),
     };
-    let mut start = [0u8; BOOT_SECTOR_BYTES];
-    if object.length() <= u64::try_from(start.len()).unwrap_or(u64::MAX) {
+    if object.length() <= u64::try_from(BOOT_SECTOR_BYTES).unwrap_or(u64::MAX) {
         return Ok(layouts);
     }
-    object.read_at(0, &mut start)?;
-    layouts.volume = file_system_volume(&start, object)?;
-    for (kind, is_held_by) in KINDS_MARKED_ANYWHERE_BUT_THE_START {
+    let object = &StartHeld::of(object)?;
+    layouts.volume = file_system_volume(&object.start, object)?;
+    for (kind, is_held_by) in TABLES_MARKED_NEAR_THE_START {
         if is_held_by(object)? {
             layouts.kinds.push(kind);
         }
     }
+    let disc = disc_described_in(object)?;
+    if disc.holds_an_iso_9660_volume {
+        layouts.kinds.push(ObjectKind::Iso9660);
+    }
+    if disc.holds_a_udf_volume {
+        layouts.kinds.push(ObjectKind::Udf);
+    }
+    if holds_at(object, BTRFS_MARK_AT, BTRFS_MARK)? {
+        layouts.kinds.push(ObjectKind::BtrfsVolume);
+    }
     Ok(layouts)
+}
+
+struct StartHeld<'o> {
+    object: &'o dyn ObjectBytes,
+    start: Vec<u8>,
+}
+
+impl<'o> StartHeld<'o> {
+    fn of(object: &'o dyn ObjectBytes) -> Result<Self, InputError> {
+        let present = usize::try_from(object.length())
+            .unwrap_or(usize::MAX)
+            .min(BYTES_HOLDING_THE_MARKS_NEAR_THE_START);
+        let mut start = vec![0u8; present];
+        object.read_at(0, &mut start)?;
+        Ok(Self { object, start })
+    }
+}
+
+impl ObjectBytes for StartHeld<'_> {
+    fn length(&self) -> u64 {
+        self.object.length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let held = usize::try_from(offset)
+            .ok()
+            .and_then(|from| self.start.get(from..from.checked_add(into.len())?));
+        match held {
+            Some(held) => {
+                into.copy_from_slice(held);
+                Ok(())
+            }
+            None => self.object.read_at(offset, into),
+        }
+    }
 }
 
 fn holds_a_guid_partition_table(object: &dyn ObjectBytes) -> Result<bool, InputError> {
@@ -74,24 +116,6 @@ fn holds_an_apple_partition_map(object: &dyn ObjectBytes) -> Result<bool, InputE
     Ok(false)
 }
 
-fn holds_a_btrfs_volume(object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    holds_at(object, BTRFS_MARK_AT, BTRFS_MARK)
-}
-
-fn holds_an_iso_9660_volume(object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    a_disc_descriptor_is(object, |descriptor| match descriptor {
-        DiscDescriptor::Iso9660 { kind } => kind == PRIMARY_VOLUME,
-        DiscDescriptor::Udf | DiscDescriptor::OfEither => false,
-    })
-}
-
-fn holds_a_udf_volume(object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    a_disc_descriptor_is(object, |descriptor| match descriptor {
-        DiscDescriptor::Udf => true,
-        DiscDescriptor::Iso9660 { .. } | DiscDescriptor::OfEither => false,
-    })
-}
-
 #[derive(Clone, Copy)]
 enum DiscDescriptor {
     Iso9660 { kind: u8 },
@@ -110,18 +134,29 @@ impl DiscDescriptor {
     }
 }
 
-fn a_disc_descriptor_is(
-    object: &dyn ObjectBytes,
-    wanted: fn(DiscDescriptor) -> bool,
-) -> Result<bool, InputError> {
+#[derive(Default)]
+struct DiscDescribed {
+    holds_an_iso_9660_volume: bool,
+    holds_a_udf_volume: bool,
+}
+
+fn disc_described_in(object: &dyn ObjectBytes) -> Result<DiscDescribed, InputError> {
+    let mut disc = DiscDescribed::default();
     let mut at = DISC_DESCRIPTORS_AT;
     while let Some(descriptor) = bytes_at(object, at)?.and_then(DiscDescriptor::read_from) {
-        if wanted(descriptor) {
-            return Ok(true);
+        match descriptor {
+            DiscDescriptor::Iso9660 { kind } => {
+                disc.holds_an_iso_9660_volume |= kind == PRIMARY_VOLUME;
+            }
+            DiscDescriptor::Udf => disc.holds_a_udf_volume = true,
+            DiscDescriptor::OfEither => {}
+        }
+        if disc.holds_an_iso_9660_volume && disc.holds_a_udf_volume {
+            break;
         }
         at = at.saturating_add(DISC_SECTOR_BYTES);
     }
-    Ok(false)
+    Ok(disc)
 }
 
 pub fn holds_at(object: &dyn ObjectBytes, at: u64, mark: &[u8]) -> Result<bool, InputError> {
@@ -155,10 +190,45 @@ mod tests {
         clippy::arithmetic_side_effects
     )]
 
+    use std::cell::Cell;
+
     use debar_matching::WorkMeter;
 
     use super::*;
     use crate::object::Object;
+
+    struct ReadForward {
+        length: u64,
+        last_read_ended_at: Cell<u64>,
+    }
+
+    impl ObjectBytes for ReadForward {
+        fn length(&self) -> u64 {
+            self.length
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            assert!(
+                offset >= self.last_read_ended_at.get(),
+                "read again: {offset}"
+            );
+            into.fill(0);
+            self.last_read_ended_at.set(offset + into.length());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_marks_are_looked_for_in_one_reading_forward() {
+        for length in [513, 1000, 1152, 4096, 32_774, 65_608, 1 << 20] {
+            let object = ReadForward {
+                length,
+                last_read_ended_at: Cell::new(0),
+            };
+            let layouts = disk_layouts_of(&object).unwrap();
+            assert!(layouts.volume.is_none() && layouts.kinds.is_empty());
+        }
+    }
 
     fn kinds_marked(marks: &[(usize, &[u8])]) -> Vec<ObjectKind> {
         let end = marks.iter().map(|(at, mark)| at + mark.len()).max();
