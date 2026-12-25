@@ -10,6 +10,8 @@ A function scans one object per invocation by running `debar scan` in a process 
 
 Debar maps an image in place only from a filesystem no other party can change beneath it. On any other, it copies the image into `image.copy-directory` first, which costs a cold start the copy and the temporary space it takes. A container image whose root filesystem is overlay maps in place with `image.map-overlay-in-place = true`, on your word that nothing else writes the image's lower layers, which holds for a function's own image.
 
+A pipeline that starts from an empty `update.directory` each time needs every one of the publisher's databases in its source each time: an update that lacks one is refused and the pipeline fails ([a source that lacks a database](./signature-databases.md#a-source-that-lacks-one-of-the-publishers-databases)).
+
 ## Settings
 
 ```toml

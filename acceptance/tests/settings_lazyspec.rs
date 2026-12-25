@@ -380,6 +380,30 @@ fn an_unknown_setting_or_a_value_it_cannot_take_is_refused_naming_it() {
             "matching.every-match",
             "environment DEBAR_MATCHING__EVERY_MATCH",
         ),
+        (
+            vec!["--update.optional-databases=main,dayly"],
+            vec![],
+            "update.optional-databases",
+            "command line",
+        ),
+        (
+            vec![],
+            vec![("DEBAR_UPDATE__OPTIONAL_DATABASES", "Main")],
+            "update.optional-databases",
+            "environment DEBAR_UPDATE__OPTIONAL_DATABASES",
+        ),
+        (
+            vec!["--update.optional-databases=none,main"],
+            vec![],
+            "update.optional-databases",
+            "command line",
+        ),
+        (
+            vec!["--update.minimum-versions=dayly:28200"],
+            vec![],
+            "update.minimum-versions",
+            "command line",
+        ),
     ] {
         let (code, printed, error) = refusal(&arguments, &environment);
         assert_eq!(
