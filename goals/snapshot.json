@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T08:31:16Z",
+ "generatedAt": "2026-12-25T08:54:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -442,7 +442,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 27,
+    "open": 28,
     "closed14d": 6,
     "active": 11,
     "waiting": 0
@@ -608,20 +608,9 @@
      "url": "https://github.com/debar-security/debar/issues/899",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "Open",
      "claim": null,
-     "pr": {
-      "number": 954,
-      "title": "Open disk images by their MBR, GPT or Apple partition map",
-      "url": "https://github.com/debar-security/debar/pull/954",
-      "draft": true,
-      "conflicts": true,
-      "gates": {
-       "ci": "pending",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
+     "pr": null
     },
     {
      "number": 927,
@@ -856,10 +845,22 @@
      "title": "Open HFS+ volumes in disk images",
      "url": "https://github.com/debar-security/debar/pull/926",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "stale",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 954,
+     "title": "Open disk images by their MBR, GPT or Apple partition map",
+     "url": "https://github.com/debar-security/debar/pull/954",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pass-merges",
       "harness": "pending"
      }
     },
@@ -1221,7 +1222,7 @@
    "counts": {
     "open": 12,
     "closed14d": 10,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -1353,12 +1354,20 @@
      "url": "https://github.com/debar-security/debar/issues/1006",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1011,
+      "title": "Refuse a database signed with an expired certificate unless a setting allows it",
+      "url": "https://github.com/debar-security/debar/pull/1011",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 18,
@@ -1482,8 +1491,8 @@
    "counts": {
     "open": 38,
     "closed14d": 27,
-    "active": 12,
-    "waiting": 0
+    "active": 11,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1921,17 +1930,17 @@
      "url": "https://github.com/debar-security/debar/issues/1003",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 1004,
       "title": "Every format is tested beside every other",
       "url": "https://github.com/debar-security/debar/pull/1004",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "none"
       }
      }
@@ -3839,10 +3848,10 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 13,
+    "open": 16,
     "closed14d": 10,
-    "active": 1,
-    "waiting": 1
+    "active": 2,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -3952,17 +3961,17 @@
      "url": "https://github.com/debar-security/debar/issues/1008",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 1009,
       "title": "Branches that open formats no longer conflict in the release goals",
       "url": "https://github.com/debar-security/debar/pull/1009",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "stale",
        "harness": "none"
       }
      }
@@ -3971,6 +3980,19 @@
      "number": 1010,
      "title": "CI repeats checks already made and leaves its machines mostly idle",
      "url": "https://github.com/debar-security/debar/issues/1010",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
+     "pr": null
+    },
+    {
+     "number": 1014,
+     "title": "Two branches that open formats conflict in the bounds and reasons",
+     "url": "https://github.com/debar-security/debar/issues/1014",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4093,6 +4115,30 @@
       "review": "none",
       "harness": "none"
      }
+    },
+    {
+     "number": 1012,
+     "title": "Fuzz as many targets at once as the machine has processors",
+     "url": "https://github.com/debar-security/debar/pull/1012",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1013,
+     "title": "Check the files of a merge once, and all of main every night",
+     "url": "https://github.com/debar-security/debar/pull/1013",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
     }
    ]
   },
@@ -4153,7 +4199,7 @@
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
-  "#1010 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#1006 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+  "#1014 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#1010 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
