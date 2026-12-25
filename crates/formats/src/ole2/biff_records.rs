@@ -7,6 +7,9 @@ const BYTES_READ_PAST_THE_LONGEST_RECORD: usize = 4;
 const RECORD_HEADER_BYTES: u64 = 4;
 const READ_AHEAD_BYTES: usize = 64 * 1024;
 const DRAWING_GROUP: u16 = 0x00eb;
+const BEGINNING: u16 = 0x0809;
+const END: u16 = 0x000a;
+const SHEET: u16 = 0x0085;
 const CONTINUED: u16 = 0x003c;
 const LARGEST_DRAWING_GROUP: u64 = 1 << 30;
 
@@ -19,6 +22,7 @@ pub struct BiffRecords<S> {
     previous_opcode: Option<u16>,
     drawing_group_length: Option<u64>,
     record_is_drawing_group: bool,
+    sheets: Sheets,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,32 @@ pub enum RecordDamage {
     LongerThanAnyRecord,
     CutShort,
     DrawingGroupNotHeld,
+}
+
+#[derive(Debug, Default)]
+struct Sheets {
+    open: u64,
+    furthest_begins_at: u32,
+    have_ended: bool,
+}
+
+impl Sheets {
+    fn note(&mut self, opcode: u16, data: &[u8], ended_at: u64) {
+        match opcode {
+            BEGINNING => self.open = self.open.saturating_add(1),
+            SHEET if !self.have_ended => {
+                if let Some(begins_at) = data.first_chunk::<4>() {
+                    self.furthest_begins_at =
+                        self.furthest_begins_at.max(u32::from_le_bytes(*begins_at));
+                }
+            }
+            END => {
+                self.open = self.open.saturating_sub(1);
+                self.have_ended |= self.open == 0 && u64::from(self.furthest_begins_at) < ended_at;
+            }
+            _ => {}
+        }
+    }
 }
 
 pub struct RecordBuffer {
@@ -73,6 +103,7 @@ impl<S: ObjectBytes> BiffRecords<S> {
             previous_opcode: None,
             drawing_group_length: None,
             record_is_drawing_group: false,
+            sheets: Sheets::default(),
         }
     }
 
@@ -82,6 +113,10 @@ impl<S: ObjectBytes> BiffRecords<S> {
 
     pub const fn record_is_drawing_group(&self) -> bool {
         self.record_is_drawing_group
+    }
+
+    pub const fn sheets_have_ended(&self) -> bool {
+        self.sheets.have_ended
     }
 
     fn note_drawing_group(&mut self, opcode: u16, length: u16) -> bool {
@@ -129,6 +164,7 @@ impl<S: ObjectBytes> BiffRecords<S> {
         if !self.note_drawing_group(opcode, length) {
             return Ok(NextRecord::Damaged(RecordDamage::DrawingGroupNotHeld));
         }
+        self.sheets.note(opcode, self.record.data(), self.at);
         Ok(NextRecord::Record { opcode, length })
     }
 
