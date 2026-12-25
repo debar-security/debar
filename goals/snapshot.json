@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T20:25:42Z",
+ "generatedAt": "2026-12-25T21:10:52Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -337,7 +337,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -520,7 +520,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -541,7 +541,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -562,7 +562,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -980,9 +980,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 5,
+    "open": 6,
     "closed14d": 12,
-    "active": 1,
+    "active": 3,
     "waiting": 0
    },
    "measurement": null,
@@ -1044,9 +1044,20 @@
      "url": "https://github.com/debar-security/debar/issues/1080",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1082,
+      "title": "Find what the expression library's slowest engine finds",
+      "url": "https://github.com/debar-security/debar/pull/1082",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 18,
@@ -1169,7 +1180,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 1081,
+     "title": "Load .db, .sdb, .zmd and .rmd signature files",
+     "url": "https://github.com/debar-security/debar/pull/1081",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "unscanned",
@@ -1239,7 +1263,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1832,7 +1856,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2758,7 +2782,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2810,7 +2834,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
