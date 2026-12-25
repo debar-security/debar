@@ -512,6 +512,24 @@ fn a_partition_is_read_in_larger_sectors_whatever_the_unused_entries_say() {
 }
 
 #[test]
+fn a_partition_cut_short_in_larger_sectors_is_no_whole_reading() {
+    let whole_in_none = [slot(0x83, 2, 2), slot(0x83, 5, 4), slot(0, 9_000, 4)];
+    let seen = BOOT_RECORDS.scanned(&record_on_a_disk(&whole_in_none, &[]));
+    assert_eq!(seen.named(), NOBODY, "whole in small sectors");
+    let cut_in_both = [slot(0x83, 2, 2), slot(0x83, 7, 60)];
+    let seen = BOOT_RECORDS.scanned(&record_on_a_disk(&cut_in_both, &[]));
+    assert_eq!(seen.named(), [DAMAGED], "cut in every size of sector");
+}
+
+#[test]
+fn a_disk_with_no_partition_on_it_in_larger_sectors_is_read_in_small_ones_only() {
+    let disk = record_on_a_disk(&[slot(0x83, 40, 4), slot(0, 50, 9)], &[]);
+    let seen = BOOT_RECORDS.scanned(&disk);
+    assert_each_is_an_object(&seen, &disk, &[40..44], "in small sectors");
+    assert_eq!(seen.named(), NOBODY);
+}
+
+#[test]
 fn a_disk_its_partitions_fill_is_read_in_small_sectors_only() {
     let disk = record_on_a_disk(
         &[
