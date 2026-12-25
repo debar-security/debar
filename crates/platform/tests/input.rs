@@ -185,3 +185,18 @@ fn a_directory_is_not_scanned_as_a_file() {
 
     assert!(matches!(refused, Err(InputError::Directory { .. })));
 }
+
+#[test]
+#[cfg(target_os = "linux")]
+#[cfg_attr(miri, ignore = "Miri cannot open what the system serves under /proc")]
+fn an_error_of_the_read_at_the_stated_end_is_said_as_one_and_never_taken_for_the_end() {
+    let file = ScannedFile::open(std::path::Path::new("/proc/self/mem"), u64::MAX).unwrap();
+    assert_eq!(file.length(), 0);
+
+    for _ in 0..2 {
+        assert!(matches!(
+            file.as_stated_when_opened(),
+            Err(InputError::StateUnreadable { .. })
+        ));
+    }
+}

@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used)]
 
 use std::fs::{self, File};
-use std::os::unix::fs::{FileTypeExt as _, MetadataExt as _};
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -75,6 +75,8 @@ impl Scene {
         names
     }
 }
+
+type Making<'a> = &'a dyn Fn(&Path);
 
 fn debar(arguments: &[&str]) -> Command {
     let mut command = Command::new(&release_binaries().unwrap().debar);
@@ -229,69 +231,79 @@ fn an_output_path_that_is_not_a_regular_file_is_refused_and_left_as_it_was() {
             report,
         ]
     };
-    let made_by = |program: &str, arguments: &[&str]| {
+    let pointed_to = scene.root.join("pointed-to");
+    let made_by = |program: &str, path: &Path, arguments: &[&str]| {
         let made = Command::new(program)
-            .arg(&output)
+            .arg(path)
             .args(arguments)
             .status()
             .unwrap();
         assert!(made.success(), "{program}");
     };
+    let state = |path: &Path| {
+        fs::symlink_metadata(path)
+            .ok()
+            .map(|found| (found.ino(), found.mode(), found.rdev(), found.size()))
+    };
 
-    let making: [(&str, &dyn Fn()); 3] = [
-        ("a device", &|| made_by("mknod", &["c", "1", "3"])),
-        ("a FIFO", &|| made_by("mkfifo", &[])),
-        ("a folder", &|| fs::create_dir(&output).unwrap()),
+    let making: [(&str, Making<'_>); 5] = [
+        ("a device", &|path| made_by("mknod", path, &["c", "1", "3"])),
+        ("a FIFO", &|path| made_by("mkfifo", path, &[])),
+        ("a folder", &|path| fs::create_dir(path).unwrap()),
+        ("a file", &|path| write_file(path, b"kept").unwrap()),
+        ("nothing", &|_| {}),
     ];
     for (what, make) in making {
-        make();
-        let names = scene.names();
-        let before = fs::symlink_metadata(&output).unwrap();
-        for mut command in writers() {
-            let refused = command.output().unwrap();
-            assert_eq!(
-                refused.status.code(),
-                Some(1),
-                "{REQUIREMENT}: {what}: {refused:?}"
-            );
-            assert!(
-                text(&refused.stderr).contains(output.to_str().unwrap()),
-                "{REQUIREMENT}: {what}: {refused:?}"
-            );
-            let after = fs::symlink_metadata(&output).unwrap();
-            assert_eq!(
-                (after.ino(), after.mode(), after.rdev()),
-                (before.ino(), before.mode(), before.rdev()),
-                "{REQUIREMENT}: {what}"
-            );
-            assert_eq!(scene.names(), names, "{REQUIREMENT}: {what}");
-        }
-        if before.is_dir() {
-            fs::remove_dir(&output).unwrap();
-        } else {
-            assert!(before.file_type().is_fifo() || before.file_type().is_char_device());
-            fs::remove_file(&output).unwrap();
+        for a_link in [false, true] {
+            if a_link {
+                make(&pointed_to);
+                std::os::unix::fs::symlink(&pointed_to, &output).unwrap();
+            } else if ["a file", "nothing"].contains(&what) {
+                continue;
+            } else {
+                make(&output);
+            }
+            let names = scene.names();
+            let before = (state(&output), state(&pointed_to));
+            for mut command in writers() {
+                let refused = command.output().unwrap();
+                assert_eq!(
+                    refused.status.code(),
+                    Some(1),
+                    "{REQUIREMENT}: {what}, a link {a_link}: {refused:?}"
+                );
+                let said = text(&refused.stderr);
+                assert!(
+                    said.contains(output.to_str().unwrap())
+                        && said.contains("name the file itself") == a_link,
+                    "{REQUIREMENT}: {what}, a link {a_link}: {refused:?}"
+                );
+                assert_eq!(
+                    (state(&output), state(&pointed_to)),
+                    before,
+                    "{REQUIREMENT}: {what}, a link {a_link}"
+                );
+                assert_eq!(scene.names(), names, "{REQUIREMENT}: {what}");
+            }
+            for made in [&output, &pointed_to] {
+                match fs::symlink_metadata(made) {
+                    Ok(found) if found.is_dir() => fs::remove_dir(made).unwrap(),
+                    Ok(_) => fs::remove_file(made).unwrap(),
+                    Err(_) => {}
+                }
+            }
         }
     }
 
-    let pointed_to = scene.root.join("pointed-to");
     for mut command in writers() {
-        write_file(&pointed_to, b"kept").unwrap();
-        for a_link in [false, true] {
-            if a_link {
-                std::os::unix::fs::symlink(&pointed_to, &output).unwrap();
-            } else {
-                write_file(&output, b"replaced").unwrap();
-            }
-            let written = command.output().unwrap();
-            assert!(written.status.success(), "{REQUIREMENT}: {written:?}");
-            assert!(
-                fs::symlink_metadata(&output).unwrap().is_file(),
-                "{REQUIREMENT}"
-            );
-            assert_ne!(fs::read(&output).unwrap(), b"replaced", "{REQUIREMENT}");
-            fs::remove_file(&output).unwrap();
-        }
-        assert_eq!(fs::read(&pointed_to).unwrap(), b"kept", "{REQUIREMENT}");
+        write_file(&output, b"replaced").unwrap();
+        let written = command.output().unwrap();
+        assert!(written.status.success(), "{REQUIREMENT}: {written:?}");
+        assert!(
+            fs::symlink_metadata(&output).unwrap().is_file(),
+            "{REQUIREMENT}"
+        );
+        assert_ne!(fs::read(&output).unwrap(), b"replaced", "{REQUIREMENT}");
+        fs::remove_file(&output).unwrap();
     }
 }

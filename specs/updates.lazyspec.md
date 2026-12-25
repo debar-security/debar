@@ -153,7 +153,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 ## An Update Refuses To Publish Over An Image No Generation In update.directory Accounts For
 
 - The refusal names `--replace-unaccounted-image`, and `image.path` is left as it was.
-- With `--replace-unaccounted-image`, the update publishes over it, but never over anything that is not a regular file or a symbolic link, such as a FIFO: the update is refused and it is left as it was.
+- With `--replace-unaccounted-image`, the update publishes over it, but never over anything that is not a regular file, such as a FIFO or a symbolic link, whatever the link leads to: the update is refused before anything is written, and it is left as it was.
 
 ## An update.directory Serves One image.path
 

@@ -571,9 +571,11 @@ fn update_command(options: &[OsString]) -> ExitCode {
                         .map(|switched| format!("debar: {switched}")),
                 );
             }
-            for allowed in databases_allowed_out_of_date(&outcome) {
-                println!("debar: {}", terminal_safe(allowed));
-            }
+            report.extend(
+                databases_allowed_out_of_date(&outcome)
+                    .iter()
+                    .map(|allowed| format!("debar: {allowed}")),
+            );
             let warnings = match &outcome {
                 UpdateOutcome::PublishedWithWarnings { warnings, .. }
                 | UpdateOutcome::NothingNew { warnings, .. } => warnings.as_slice(),

@@ -314,22 +314,31 @@ pub fn make_file_read_only_by_all(path: &Path) -> Result<u64, FilesystemError> {
 }
 
 pub fn replace_file(from: &Path, to: &Path) -> Result<(), FilesystemError> {
-    refuse_unless_replaceable(to, Operation::Rename)?;
+    refuse_unless_replaceable_by(Operation::Rename, to)?;
     std::fs::rename(from, to).map_err(failed(Operation::Rename, to))
 }
 
-fn refuse_unless_replaceable(path: &Path, operation: Operation) -> Result<(), FilesystemError> {
+pub fn refuse_unless_replaceable(path: &Path) -> Result<(), FilesystemError> {
+    refuse_unless_replaceable_by(Operation::Write, path)
+}
+
+fn refuse_unless_replaceable_by(operation: Operation, path: &Path) -> Result<(), FilesystemError> {
     let found = match std::fs::symlink_metadata(path) {
         Ok(found) => found.file_type(),
         Err(reason) if reason.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(reason) => return Err(failed(operation, path)(reason)),
     };
-    if found.is_file() || found.is_symlink() {
+    if found.is_file() {
         return Ok(());
     }
+    let why = if found.is_symlink() {
+        "it is a symbolic link, so it is left as it is; name the file itself"
+    } else {
+        "it exists and is not a regular file, so it is left as it is"
+    };
     Err(failed(operation, path)(io::Error::new(
         io::ErrorKind::InvalidInput,
-        "it exists and is not a regular file, so it is left as it is",
+        why,
     )))
 }
 
@@ -349,7 +358,7 @@ impl PreparedFile {
     }
 
     fn made(path: &Path, permissions: u32) -> Result<Self, FilesystemError> {
-        refuse_unless_replaceable(path, Operation::Write)?;
+        refuse_unless_replaceable(path)?;
         let partial = partial_path(path);
         match std::fs::remove_file(&partial) {
             Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
@@ -378,6 +387,10 @@ impl PreparedFile {
     #[must_use]
     pub fn unfinished(&self) -> &Path {
         &self.partial
+    }
+
+    pub fn refuse_unless_still_replaceable(&self) -> Result<(), FilesystemError> {
+        refuse_unless_replaceable_by(Operation::Rename, &self.path)
     }
 
     pub fn abandon(self) -> Result<(), FilesystemError> {

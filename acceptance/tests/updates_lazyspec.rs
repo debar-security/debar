@@ -1995,6 +1995,41 @@ fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_
         "{REQUIREMENT}: {refused:?}"
     );
     assert_eq!(onto_a_fifo.published(), before, "{REQUIREMENT}");
+
+    let onto_a_link = Deployment::new("link-in-the-way", &SMALLEST_SIGNED_SET);
+    let pointed_to = onto_a_link.root.join("pointed-to");
+    for leads_to_a_file in [false, true] {
+        if leads_to_a_file {
+            fs::write(&pointed_to, b"kept").unwrap();
+        } else {
+            std::os::unix::fs::symlink(&pointed_to, &onto_a_link.image_path).unwrap();
+        }
+        let refused = onto_a_link.update(&["--replace-unaccounted-image"]);
+        assert_eq!(
+            refused.status.code(),
+            Some(REFUSED),
+            "{REQUIREMENT}: {refused:?}"
+        );
+        assert!(
+            text(&refused.stderr).contains("name the file itself"),
+            "{REQUIREMENT}: {refused:?}"
+        );
+        assert_eq!(
+            fs::read_link(&onto_a_link.image_path).unwrap(),
+            pointed_to,
+            "{REQUIREMENT}"
+        );
+        assert_eq!(
+            fs::read(&pointed_to).ok(),
+            leads_to_a_file.then(|| b"kept".to_vec()),
+            "{REQUIREMENT}"
+        );
+        assert_eq!(
+            fs::read_dir(&onto_a_link.directory).unwrap().count(),
+            0,
+            "{REQUIREMENT}"
+        );
+    }
 }
 
 #[test]
@@ -2282,11 +2317,22 @@ fn folder_of_length(root: &Path, letter: char, length: usize) -> PathBuf {
 #[test]
 fn a_publication_refused_before_its_rename_leaves_no_unpublished_generation() {
     let deployment = Deployment::new("publication-refused", &SMALLEST_SIGNED_SET);
-    fs::create_dir(&deployment.image_path).unwrap();
-    fs::write(deployment.image_path.join("in-the-way"), b"").unwrap();
-    let before = deployment.published();
-    let output = deployment.update(&["--replace-unaccounted-image"]);
-    assert_refused_and_unchanged(&deployment, &output, before, "publication refused");
+    let database = deployment.source.join("bytecode.cvd");
+    fs::remove_file(&database).unwrap();
+    run(Command::new("mkfifo").arg(&database)).unwrap();
+    let once_the_update_reads_it = r#"exec 3> "$1"; mkdir "$2"; cat "$3" >&3"#;
+    let mut writer = Command::new("sh")
+        .args(["-c", once_the_update_reads_it, "sh"])
+        .args([&database, &deployment.image_path])
+        .arg(pinned_databases().unwrap().join("bytecode.cvd"))
+        .spawn()
+        .unwrap();
+    let output = deployment.update(&[]);
+    let _ = writer.kill();
+    let _ = writer.wait();
+    assert!(deployment.image_path.is_dir(), "{output:?}");
+    let in_the_way = deployment.published();
+    assert_refused_and_unchanged(&deployment, &output, in_the_way, "publication refused");
     assert!(
         text(&output.stderr).contains("move into place"),
         "the refusal comes from the publishing rename: {output:?}"

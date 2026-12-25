@@ -20,6 +20,7 @@ What Debar's commands do when their messages, their results or their output file
 
 ## An Output Path That Is Not A Regular File Is Refused, And Left As It Was
 
-- `debar-compiler --image` and `--account`, and the REPORT of `debar comparison-report`, naming a device, a FIFO or a folder, are refused naming the path.
-- The path is left as it was, and no unfinished or other output is left beside it.
-- A regular file there is replaced whole, and so is a symbolic link, never what it points to.
+- `debar-compiler --image` and `--account`, and the REPORT of `debar comparison-report`, naming a device, a FIFO, a folder or a symbolic link, are refused naming the path.
+- A symbolic link is refused whatever it leads to, a regular file or nothing included, and the message says to name the file itself.
+- The path, and what a link there leads to, are left as they were, and no unfinished or other output is left beside it.
+- A regular file there is replaced whole.

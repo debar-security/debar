@@ -87,7 +87,8 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 ## A File Holding More Than The Size It Stated Gets An Error Record, And Is Never Clean
 
 - A regular file that gives a byte past the size it stated when it was opened, as one under `/proc` that states 0 bytes does, gets an error record of kind `longer-than-stated`, not retryable, with no `verdict` when nothing was detected, and `debar scan` exits 3.
-- It gets that record whether it is named, met inside a directory or handed to the library opened, and `debar comparison-report` writes no report of it and exits 1.
+- A regular file whose read at that size fails, as that of `/proc/self/mem` does, gets an error record of kind `unreadable` instead, with no `verdict`, and `debar scan` exits 3.
+- A file longer than it stated gets its record whether it is named, met inside a directory or handed to the library opened, and `debar comparison-report` writes no report of it and exits 1.
 - An empty file is `clean`.
 
 ## A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean

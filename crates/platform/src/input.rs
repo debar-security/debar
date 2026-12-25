@@ -239,6 +239,23 @@ impl FileState {
         }
     }
 
+    fn still_so_once<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, InputError>,
+        file: &File,
+    ) -> Result<T, InputError> {
+        let read = read()?;
+        let now = file
+            .metadata()
+            .map_err(|reason| InputError::StateUnreadable { reason })?;
+        match self.first_difference_from(&Self::of(&now)) {
+            Some(part) => Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                part,
+            ))),
+            None => Ok(read),
+        }
+    }
+
     fn first_difference_from(&self, now: &Self) -> Option<PartOfTheFileState> {
         [
             (self.size != now.size, PartOfTheFileState::Size),
@@ -537,15 +554,10 @@ impl ScannedFile {
         else {
             return Ok(());
         };
-        let ends = ends_as_stated.get() || self.gives_no_byte_past_its_length(file)?;
-        let metadata = file
-            .metadata()
-            .map_err(|reason| InputError::StateUnreadable { reason })?;
-        if let Some(part) = opened_as.first_difference_from(&FileState::of(&metadata)) {
-            return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
-                part,
-            )));
-        }
+        let ends = opened_as.still_so_once(
+            || Ok(ends_as_stated.get() || self.gives_no_byte_past_its_length(file)?),
+            file,
+        )?;
         ends_as_stated.set(ends);
         if ends {
             Ok(())
@@ -862,6 +874,34 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
         assert!(matches!(
             opened.as_stated_when_opened(),
+            Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
+                PartOfTheFileState::Size
+            )))
+        ));
+    }
+
+    #[test]
+    fn a_file_that_grows_after_its_end_was_read_is_changed_and_not_as_stated() {
+        let path = std::env::temp_dir().join(format!("debar-grows-{}", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let opened = ScannedFile::open(&path, u64::MAX).unwrap();
+        let Content::File {
+            file, opened_as, ..
+        } = &opened.content
+        else {
+            panic!("a regular file is not held as a stream");
+        };
+        let ends_then_grows = || {
+            let ends = opened.gives_no_byte_past_its_length(file)?;
+            std::fs::write(&path, b"more").unwrap();
+            Ok(ends)
+        };
+
+        let judged = opened_as.still_so_once(ends_then_grows, file);
+
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            judged,
             Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
                 PartOfTheFileState::Size
             )))

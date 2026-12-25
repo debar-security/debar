@@ -764,6 +764,16 @@ fn a_file_holding_more_than_the_size_it_stated_gets_an_error_record_and_is_never
     holder.wait()?;
     judged?;
 
+    let end_unreadable = Path::new("/proc/self/mem");
+    let (code, records) = scanned(debar_scan(&compiled.image)?.arg(end_unreadable))?;
+    assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+    let record = record_for(&records, end_unreadable)?;
+    assert_eq!(
+        record["error"]["kind"], "unreadable",
+        "{REQUIREMENT}: {record}"
+    );
+    assert_eq!(record["verdict"], Value::Null, "{REQUIREMENT}: {record}");
+
     let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&empty))?;
     assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
     assert_eq!(
