@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T22:45:11Z",
+ "generatedAt": "2026-12-25T22:45:58Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -39,23 +39,13 @@
    "label": "goal: Detection: text and web pages",
    "state": "not-started",
    "counts": {
-    "open": 2,
+    "open": 1,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 881,
-     "title": "Seven rare things in web pages are read differently from ClamAV",
-     "url": "https://github.com/debar-security/debar/issues/881",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 1037,
      "title": "Scripts encoded with Microsoft's Script Encoder are not decoded",
@@ -884,9 +874,9 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 9,
     "closed14d": 12,
-    "active": 4,
+    "active": 6,
     "waiting": 0
    },
    "measurement": null,
@@ -1101,6 +1091,30 @@
      "number": 1090,
      "title": "Match macro subsignatures and boundaries inside a body",
      "url": "https://github.com/debar-security/debar/pull/1090",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1094,
+     "title": "Read oddly spelled web pages as the supported format reads them",
+     "url": "https://github.com/debar-security/debar/pull/1094",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1095,
+     "title": "Leave room for the signature programs after a costly one",
+     "url": "https://github.com/debar-security/debar/pull/1095",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -3119,7 +3133,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 140,
+    "open": 139,
     "closed14d": 0,
     "active": 1,
     "waiting": 0
@@ -4177,16 +4191,6 @@
      "pr": null
     },
     {
-     "number": 949,
-     "title": "One signature program can use up the allowance all programs of a scan share",
-     "url": "https://github.com/debar-security/debar/issues/949",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 962,
      "title": "The lists of limits and facts in the scan core cost work that grows with the square of their length",
      "url": "https://github.com/debar-security/debar/issues/962",
@@ -4541,11 +4545,58 @@
    "pullRequests": []
   }
  ],
- "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [],
+ "issuesWithoutGoal": [
+  {
+   "number": 881,
+   "title": "Seven rare things in web pages are read differently from ClamAV",
+   "url": "https://github.com/debar-security/debar/issues/881",
+   "state": "open",
+   "closedAt": null,
+   "progress": "Open",
+   "claim": null,
+   "pr": null
+  },
+  {
+   "number": 949,
+   "title": "One signature program can use up the allowance all programs of a scan share",
+   "url": "https://github.com/debar-security/debar/issues/949",
+   "state": "open",
+   "closedAt": null,
+   "progress": "In Progress",
+   "claim": null,
+   "pr": {
+    "number": 1095,
+    "title": "Leave room for the signature programs after a costly one",
+    "url": "https://github.com/debar-security/debar/pull/1095",
+    "draft": true,
+    "conflicts": false,
+    "gates": {
+     "ci": "pending",
+     "review": "pending",
+     "harness": "pending"
+    }
+   }
+  }
+ ],
+ "pullRequestsWithoutGoal": [
+  {
+   "number": 1096,
+   "title": "Charge 7z headers, RTF and LZW clear codes for what reading them costs",
+   "url": "https://github.com/debar-security/debar/pull/1096",
+   "draft": true,
+   "conflicts": false,
+   "gates": {
+    "ci": "pending",
+    "review": "none",
+    "harness": "none"
+   }
+  }
+ ],
  "problems": [
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#820 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+  "#820 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#949 has more than one goal label",
+  "#881 has more than one goal label"
  ]
 }
