@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T10:55:43Z",
+ "generatedAt": "2026-12-25T11:00:01Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2562,7 +2562,7 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 4,
+    "open": 6,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
@@ -2603,6 +2603,26 @@
      "number": 1023,
      "title": "Deep security review of every piece before the first release",
      "url": "https://github.com/debar-security/debar/issues/1023",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1025,
+     "title": "A settings file another user may write is obeyed, and an empty walk.exclude leaves everything unscanned",
+     "url": "https://github.com/debar-security/debar/issues/1025",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1026,
+     "title": "A file that holds more than its stated size is reported clean, and a message that cannot be written changes the exit code",
+     "url": "https://github.com/debar-security/debar/issues/1026",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
