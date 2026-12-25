@@ -115,7 +115,7 @@ Each case is one `##` section with the same fields, in this order:
 - **The reference scanner reports**: for such a stream, only what the bytes it reads match. It scans any other decoded, as Debar does.
 - **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the stream is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
 - **Proved by**: `specs/pdf-documents.lazyspec.md`, "A PDF Stream Is Scanned As Its Decoded Data, Wherever The Reference Starts Reading It".
-- **Never a false positive because**: the bytes are the ones a PDF reader decodes when it takes one of the objects the document gives, and the ones the reference scanner scans for a stream it reads from the right place.
+- **Never a false positive because**: the bytes are the ones a PDF reader decodes when it takes one of the objects the document gives or follows a length shorter than the data, and the ones the reference scanner scans for a stream it reads from the right place.
 - **Admitted by**: the comparison harness's verified cause `pdf-stream`: qpdf, a reader independent of both scanners, decodes the stream, and each detection in it passes only when its SHA-256 equals that extraction's and the reference scanner makes the detection on it under the document's trust and context.
 
 ## Streams of an OLE2 document the reference scanner does not reach or reads in part are scanned
