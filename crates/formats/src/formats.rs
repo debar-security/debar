@@ -67,13 +67,45 @@ pub const FORMATS: &[Format] = &[
     crate::windows_executables::FORMAT,
 ];
 
+type MarkedAway = (&'static [ObjectKind], KindShownByItsMarks);
+
+const MARKED_AWAY_FROM_THE_FIRST_BYTE: &[MarkedAway] = {
+    const HOW_MANY: usize = {
+        let mut formats = FORMATS;
+        let mut count = 0_usize;
+        while let [format, rest @ ..] = formats {
+            if format.marked_away_from_its_first_byte.is_some() {
+                count = count.saturating_add(1);
+            }
+            formats = rest;
+        }
+        count
+    };
+    const MARKED: [MarkedAway; HOW_MANY] = {
+        let mut marked: [MarkedAway; HOW_MANY] = [(&[], shows_no_kind); HOW_MANY];
+        let mut places: &mut [MarkedAway] = &mut marked;
+        let mut formats = FORMATS;
+        while let [format, rest @ ..] = formats {
+            if let Some(kind_shown_in) = format.marked_away_from_its_first_byte
+                && let [place, free @ ..] = places
+            {
+                *place = (format.kinds, kind_shown_in);
+                places = free;
+            }
+            formats = rest;
+        }
+        marked
+    };
+    &MARKED
+};
+
+fn shows_no_kind(_: &Object<'_>) -> Result<Option<ObjectKind>, InputError> {
+    Ok(None)
+}
+
 pub fn formats_marked_away_from_the_first_byte()
 -> impl Iterator<Item = (&'static [ObjectKind], KindShownByItsMarks)> {
-    FORMATS.iter().filter_map(|format| {
-        format
-            .marked_away_from_its_first_byte
-            .map(|kind_shown_in| (format.kinds, kind_shown_in))
-    })
+    MARKED_AWAY_FROM_THE_FIRST_BYTE.iter().copied()
 }
 
 pub const BUILT_IN_MODULES: &[&dyn FormatModule] = {
