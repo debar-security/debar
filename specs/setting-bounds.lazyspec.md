@@ -240,6 +240,11 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - An RTF document whose records do not fit scans the objects read before they stopped fitting, and `container-reading` is named among the limits reached.
 - A web page's list of the files its data URIs hold, a part of the page at a time, and the arguments of a script's tag are held within `memory.container-reading`.
 - A web page whose list does not fit scans the files that fit, one whose script's tag does not fit is matched with the arguments that fit, and either way `container-reading` is named among the limits reached and the page's own bytes are still matched.
+- A CAB archive's catalogue of its folders and files is held within `memory.container-reading` for as long as its files are scanned.
+- A CAB archive whose catalogue does not fit scans the files that fit, and its later files are not scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- What a CAB, 7z, RAR or help file's decoder holds between the parts it hands on, beside the history and the tables `memory.decoder` counts, is held within `memory.container-reading` until the decoder is let go.
+- A folder or file whose decoder does not fit is not decoded, and the archive's other files are still scanned; `container-reading` is named among the limits reached and the scan is not wholly scanned.
+- 7z archives compressed with LZMA2 behind an x86 filter, each holding the next and nested 16 deep, as deep as the default `limits.depth` scans, are all decoded at the default `memory.container-reading`, and the innermost file's signature is detected.
 - `memory.produced-bytes` does not change what fits, 0B among its values.
 
 ## image.largest-copied Bounds The Image Copied Before It Is Mapped

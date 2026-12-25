@@ -7,6 +7,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::{DecodedRun, DecodingEnd, ReadFrom, WhereItLies};
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome};
+use crate::held_bytes::ChargedRoom;
 use crate::help_file::chain::{MemberRead, ReadBy, SectionReading};
 use crate::help_file::header::{Header, HeaderRead, header_of};
 use crate::help_file::intervals::interval_of;
@@ -47,6 +48,7 @@ struct Walk<'o> {
     read_again: Option<ReadAgain>,
     beside_a_gap: Vec<BesideAGap>,
     chunks_read: Vec<ObjectWindow>,
+    _chunk_charged: ChargedRoom,
 }
 
 struct HandedOnOfBothSections {
@@ -120,7 +122,16 @@ impl<'o> PartSource<'o> for HelpFileMembers<'o> {
                     HeaderRead::Damaged => return Err(damaged(context)),
                     HeaderRead::Holds(header) => {
                         let the_reference_opens_it = header.the_reference_opens_it;
-                        let Some(mut walk) = Walk::opened(&self.file, header, context)? else {
+                        let Some(chunk_charged) = context
+                            .regenerated_reading()
+                            .room_for(u64::from(header.chunk_bytes))
+                        else {
+                            let _named = context.left_out_under(Limit::RegeneratedReadingMemory);
+                            return Ok(None);
+                        };
+                        let Some(mut walk) =
+                            Walk::opened(&self.file, header, chunk_charged, context)?
+                        else {
                             return Err(damaged(context));
                         };
                         self.state = if the_reference_opens_it {
@@ -169,6 +180,7 @@ impl<'o> Walk<'o> {
     fn opened(
         file: &Object<'o>,
         header: Header,
+        chunk_charged: ChargedRoom,
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, InputError> {
         let mut system = SystemFiles::default();
@@ -232,6 +244,7 @@ impl<'o> Walk<'o> {
             read_again: None,
             beside_a_gap: Vec::new(),
             chunks_read: Vec::new(),
+            _chunk_charged: chunk_charged,
         }))
     }
 
@@ -716,7 +729,18 @@ impl<'o> Walk<'o> {
                 beyond.reached_silently(limit);
                 return Ok(Step::LimitReached);
             }
-            reading.intervals.whole_run_from(at, end, &file.work())?
+            match reading.intervals.whole_run_from(
+                at,
+                end,
+                &file.work(),
+                beyond.regenerated_reading(),
+            )? {
+                Ok(run) => run,
+                Err(limit) => {
+                    beyond.reached_silently(limit);
+                    return Ok(Step::LimitReached);
+                }
+            }
         } else {
             match reading.read_from_the_beginning(file, at, end, beyond)? {
                 MemberRead::Bytes { bytes, length, .. } => Some((bytes, length)),
@@ -877,12 +901,19 @@ impl<'o> Walk<'o> {
             beyond.reached_silently(limit);
             return Ok(Step::LimitReached);
         }
-        let Some((bytes, _)) =
-            reading
-                .intervals
-                .whole_run_from(window.offset, window.end(), &file.work())?
-        else {
-            return Ok(Step::On);
+        let run = reading.intervals.whole_run_from(
+            window.offset,
+            window.end(),
+            &file.work(),
+            beyond.regenerated_reading(),
+        )?;
+        let bytes = match run {
+            Ok(Some((bytes, _))) => bytes,
+            Ok(None) => return Ok(Step::On),
+            Err(limit) => {
+                beyond.reached_silently(limit);
+                return Ok(Step::LimitReached);
+            }
         };
         if let Some(gap_at) = unless_one_byte_is_repeated_from {
             let from = gap_at.saturating_sub(window.offset);

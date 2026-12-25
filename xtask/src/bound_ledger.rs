@@ -1441,13 +1441,6 @@ pub const LEDGER: &[RecordedBound] = &[
     },
     RecordedBound {
         path: "crates/formats/src/help_file/header.rs",
-        name: "LARGEST_CHUNK_BYTES",
-        basis: Basis::Observed {
-            note: "knowledge/format-modules-chm.md",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/help_file/header.rs",
         name: "MOST_CHUNKS",
         basis: Basis::Observed {
             note: "knowledge/format-modules-chm.md",

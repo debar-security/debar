@@ -103,6 +103,10 @@ pub struct GrowingRoom {
 }
 
 impl GrowingRoom {
+    pub(crate) const fn memory(&self) -> &BoundedMemory {
+        &self.memory
+    }
+
     #[must_use]
     pub fn grown_by(&mut self, bytes: u64) -> bool {
         let Some(held_with_it) = self.memory.held.bytes().checked_add(bytes) else {

@@ -21,6 +21,10 @@ impl<T> ChargedList<T> {
         }
     }
 
+    pub const fn memory(&self) -> &BoundedMemory {
+        self.room.memory()
+    }
+
     #[must_use]
     pub fn pushed(&mut self, item: T) -> bool {
         if !self.room_for_one_more() {

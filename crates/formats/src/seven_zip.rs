@@ -71,8 +71,3 @@ impl StatesBytesInUse for SevenZipArchives {
         bytes_in_use::bytes_in_use(object, each)
     }
 }
-
-const PIECES_HELD_PER_CODER: usize = 2;
-
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    archive_header::MOST_CODERS * PIECES_HELD_PER_CODER * coder_bytes::PIECE_BYTES;

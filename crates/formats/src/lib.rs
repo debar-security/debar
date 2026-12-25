@@ -77,6 +77,7 @@ mod module;
 mod nspack_packed_executables;
 mod nullsoft_installer;
 mod object;
+mod object_windows;
 mod ole1_package;
 mod ole2;
 mod ole2_behind_its_size;
@@ -117,7 +118,6 @@ mod utf_16;
 mod utf_16_pages;
 mod uuencoded_files;
 mod volume_behind_another_mark;
-mod walk_state;
 mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -177,6 +177,7 @@ pub use module::{
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
+pub use object_windows::ObjectWindows;
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
@@ -229,7 +230,6 @@ pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
-pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,

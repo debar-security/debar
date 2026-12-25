@@ -9,7 +9,7 @@ use crate::byte_store::{StoreError, StoreFault};
 use crate::html::view_work::ViewWork;
 use crate::module::ModuleError;
 
-const WINDOW_BYTES: u64 = 8192;
+const WINDOW_BYTES: u64 = 4096;
 const FIRST_CLUSTER_CHUNK_BYTES: usize = 64;
 
 pub struct KeptText {

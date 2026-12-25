@@ -5,7 +5,7 @@ use crate::decoder_history::DecoderMemory;
 use crate::lzma_history::OutputSoFar;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading};
-use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
+use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource, held_for_pieces_of};
 use crate::seven_zip::folder::{Decoding, Folder, FourStreamPlan, MainCoder};
 use crate::seven_zip::four_streams::{FourStreamBytes, FourStreamSource, SubStream};
 use crate::seven_zip::packed_read::PackedRead;
@@ -121,6 +121,14 @@ impl FolderSource {
             }) if packed.length == length => Some(packed),
             Self::OneCoder(_) | Self::FourStreams(_) => None,
         }
+    }
+
+    pub fn held_to_decode_it(self) -> u64 {
+        let (length, held_by_the_coders) = match self {
+            Self::OneCoder(source) => (source.length, source.held_outside_the_decoder_memory()),
+            Self::FourStreams(source) => (source.length, source.held_outside_the_decoder_memory()),
+        };
+        held_for_pieces_of(length).saturating_add(held_by_the_coders)
     }
 
     pub const fn has_branches(self) -> bool {

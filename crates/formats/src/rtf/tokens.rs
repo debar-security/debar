@@ -1,4 +1,4 @@
-pub const WINDOW_BYTES: usize = 8192;
+pub const WINDOW_BYTES: usize = 4096;
 
 const LONGEST_CONTROL_WORD: usize = 32;
 const OBJECT_WORD: &[u8] = b"object";

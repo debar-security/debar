@@ -38,7 +38,6 @@ const SMALLEST_CHUNK: u32 = 22;
 const MOST_CHUNKS: u32 = 100_000;
 const NO_INDEX: u32 = 0xffff_ffff;
 const LARGEST_CHUNK: u32 = 8192;
-pub const LARGEST_CHUNK_BYTES: usize = 8192;
 
 pub struct Header {
     pub the_reference_opens_it: bool,

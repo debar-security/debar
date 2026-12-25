@@ -3,11 +3,13 @@ use std::rc::Rc;
 use debar_matching::{DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::kept_window::KeptWindow;
+use crate::limits::Limit;
 
-#[derive(Default)]
 pub struct FolderKept {
-    stretches: Vec<Stretch>,
+    stretches: ChargedList<Stretch>,
     end: u64,
 }
 
@@ -17,24 +19,37 @@ struct Stretch {
 }
 
 impl FolderKept {
+    pub fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            stretches: ChargedList::within(memory),
+            end: 0,
+        }
+    }
+
     pub const fn end(&self) -> u64 {
         self.end
     }
 
-    pub fn extended_by(&mut self, unit: Rc<dyn ObjectBytes>) {
+    pub fn extended_by(&mut self, unit: Rc<dyn ObjectBytes>) -> Result<(), Limit> {
         let length = unit.length();
         if length == 0 {
-            return;
+            return Ok(());
         }
-        self.stretches.push(Stretch {
-            start: self.end,
-            unit,
-        });
-        self.end = self.end.saturating_add(length);
+        let start = self.end;
+        if !self.stretches.pushed(Stretch { start, unit }) {
+            return Err(Limit::RegeneratedReadingMemory);
+        }
+        self.end = start.saturating_add(length);
+        Ok(())
+    }
+
+    pub fn start_over(&mut self) {
+        self.stretches.clear();
+        self.end = 0;
     }
 
     #[cfg(test)]
-    pub const fn stretches(&self) -> usize {
+    pub fn stretches(&self) -> usize {
         self.stretches.len()
     }
 
@@ -47,18 +62,16 @@ impl FolderKept {
                 length: self.end,
             });
         }
-        let first = self
-            .stretches
-            .partition_point(|stretch| stretch.end() <= offset);
-        let beyond = self
-            .stretches
-            .partition_point(|stretch| stretch.start < offset.saturating_add(wanted));
+        let stretches = self.stretches.as_slice();
+        let first = stretches.partition_point(|stretch| stretch.end() <= offset);
+        let beyond =
+            stretches.partition_point(|stretch| stretch.start < offset.saturating_add(wanted));
         work.charge_decoding_within_the_budget(DecodingWork::KeptStretchesRead {
             stretches: u64::try_from(beyond.saturating_sub(first)).unwrap_or(u64::MAX),
         })?;
         let mut at = offset;
         let mut filled = 0usize;
-        for stretch in self.stretches.get(first..).unwrap_or_default() {
+        for stretch in stretches.get(first..).unwrap_or_default() {
             if filled == into.len() {
                 break;
             }
@@ -82,38 +95,30 @@ impl FolderKept {
         offset: u64,
         length: u64,
         work: &WorkMeter,
-    ) -> Option<Rc<dyn ObjectBytes>> {
-        let end = offset.checked_add(length).filter(|end| *end <= self.end)?;
-        let first = self
-            .stretches
-            .partition_point(|stretch| stretch.end() <= offset);
-        let mut windows = Vec::new();
-        for stretch in self.stretches.get(first..)? {
-            if stretch.start >= end {
-                break;
-            }
+    ) -> Result<Rc<dyn ObjectBytes>, Limit> {
+        let end = offset
+            .checked_add(length)
+            .filter(|end| *end <= self.end)
+            .ok_or(Limit::DamagedStructure)?;
+        let stretches = self.stretches.as_slice();
+        let first = stretches.partition_point(|stretch| stretch.end() <= offset);
+        let beyond = stretches.partition_point(|stretch| stretch.start < end);
+        work.charge_decoding(DecodingWork::KeptStretchesJoined {
+            stretches: u64::try_from(beyond.saturating_sub(first)).unwrap_or(u64::MAX),
+        });
+        let mut joined = JoinedWindows::within(self.stretches.memory());
+        for stretch in stretches.get(first..beyond).unwrap_or_default() {
             let from = offset.max(stretch.start);
             let to = end.min(stretch.end());
-            windows.push(KeptWindow::of(
+            let window = KeptWindow::of(
                 &stretch.unit,
                 from.saturating_sub(stretch.start),
                 to.saturating_sub(from),
-            )?);
+            )
+            .ok_or(Limit::DamagedStructure)?;
+            joined.add(window)?;
         }
-        work.charge_decoding(DecodingWork::KeptStretchesJoined {
-            stretches: u64::try_from(windows.len()).unwrap_or(u64::MAX),
-        });
-        Some(joined(windows))
-    }
-}
-
-pub fn joined(mut windows: Vec<KeptWindow>) -> Rc<dyn ObjectBytes> {
-    match windows.pop() {
-        Some(only) if windows.is_empty() => Rc::new(only),
-        last => {
-            windows.extend(last);
-            Rc::new(JoinedWindows::of(windows))
-        }
+        Ok(joined.finished())
     }
 }
 
@@ -123,27 +128,46 @@ impl Stretch {
     }
 }
 
-struct JoinedWindows {
-    windows: Vec<KeptWindow>,
-    ends: Vec<u64>,
+pub struct JoinedWindows {
+    windows: ChargedList<JoinedWindow>,
     length: u64,
 }
 
+struct JoinedWindow {
+    window: KeptWindow,
+    end: u64,
+}
+
 impl JoinedWindows {
-    fn of(windows: Vec<KeptWindow>) -> Self {
-        let ends: Vec<u64> = windows
-            .iter()
-            .scan(0u64, |end, window| {
-                *end = end.saturating_add(window.length());
-                Some(*end)
-            })
-            .collect();
-        let length = ends.last().copied().unwrap_or(0);
+    pub fn within(memory: &BoundedMemory) -> Self {
         Self {
-            windows,
-            ends,
-            length,
+            windows: ChargedList::within(memory),
+            length: 0,
         }
+    }
+
+    pub fn add(&mut self, window: KeptWindow) -> Result<(), Limit> {
+        let end = self.length.saturating_add(window.length());
+        if !self.windows.pushed(JoinedWindow { window, end }) {
+            return Err(Limit::RegeneratedReadingMemory);
+        }
+        self.length = end;
+        Ok(())
+    }
+
+    pub fn finished(mut self) -> Rc<dyn ObjectBytes> {
+        if self.windows.len() == 1
+            && let Some(only) = self.windows.pop()
+        {
+            return Rc::new(only.window);
+        }
+        Rc::new(self)
+    }
+
+    fn ending_by(&self, offset: u64) -> usize {
+        self.windows
+            .as_slice()
+            .partition_point(|joined| joined.end <= offset)
     }
 
     fn each_part(
@@ -163,24 +187,20 @@ impl JoinedWindows {
                 length: self.length,
             });
         }
-        let first = self.ends.partition_point(|end| *end <= offset);
+        let windows = self.windows.as_slice();
+        let first = self.ending_by(offset);
         let mut window_start = first
             .checked_sub(1)
-            .and_then(|before| self.ends.get(before))
-            .copied()
-            .unwrap_or(0);
+            .and_then(|before| windows.get(before))
+            .map_or(0, |before| before.end);
         let mut at = offset;
         let mut filled = 0usize;
-        let windows = self.windows.get(first..).unwrap_or_default();
-        for (window, window_end) in windows
-            .iter()
-            .zip(self.ends.get(first..).unwrap_or_default())
-        {
+        for JoinedWindow { window, end } in windows.get(first..).unwrap_or_default() {
             if filled == into.len() {
                 break;
             }
             let within = at.saturating_sub(window_start);
-            let taken = usize::try_from(window_end.saturating_sub(at))
+            let taken = usize::try_from(end.saturating_sub(at))
                 .unwrap_or(usize::MAX)
                 .min(into.len().saturating_sub(filled));
             let part = into
@@ -189,7 +209,7 @@ impl JoinedWindows {
             read(window, within, part)?;
             filled = filled.saturating_add(taken);
             at = at.saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
-            window_start = *window_end;
+            window_start = *end;
         }
         Ok(())
     }
@@ -210,22 +230,26 @@ impl ObjectBytes for JoinedWindows {
 
     fn bytes_held_to_join_it(&self) -> u64 {
         u64::try_from(
-            size_of_val(self.windows.as_slice()).saturating_add(size_of_val(self.ends.as_slice())),
+            self.windows
+                .capacity()
+                .saturating_mul(size_of::<JoinedWindow>()),
         )
         .unwrap_or(u64::MAX)
     }
 
     fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
-        let first = self.ends.partition_point(|end| *end <= offset);
+        let first = self.ending_by(offset);
+        let end = offset.saturating_add(length);
         let last = self
-            .ends
-            .partition_point(|end| *end < offset.saturating_add(length));
+            .windows
+            .as_slice()
+            .partition_point(|joined| joined.end < end);
         u64::try_from(last.saturating_sub(first).saturating_add(1)).unwrap_or(u64::MAX)
     }
 
     fn start_over(&self) {
-        for window in &self.windows {
-            window.start_over();
+        for joined in self.windows.as_slice() {
+            joined.window.start_over();
         }
     }
 }
@@ -241,6 +265,8 @@ mod tests {
 
     use super::FolderKept;
     use crate::byte_store::{ProducedInMemory, Production as _};
+    use crate::held_bytes::BoundedMemory;
+    use crate::limits::Limit;
     use crate::object::Object;
 
     fn unit(bytes: &[u8]) -> Rc<dyn ObjectBytes> {
@@ -251,11 +277,11 @@ mod tests {
 
     #[test]
     fn a_window_across_the_units_a_folder_kept_reads_them_as_one_run() {
-        let mut kept = FolderKept::default();
-        kept.extended_by(unit(b"0123"));
-        kept.extended_by(unit(b""));
-        kept.extended_by(unit(b"45"));
-        kept.extended_by(unit(b"6789"));
+        let mut kept = FolderKept::within(&BoundedMemory::default());
+        kept.extended_by(unit(b"0123")).unwrap();
+        kept.extended_by(unit(b"")).unwrap();
+        kept.extended_by(unit(b"45")).unwrap();
+        kept.extended_by(unit(b"6789")).unwrap();
         assert_eq!(kept.end(), 10);
 
         let across = kept.window(2, 7, &WorkMeter::unlimited()).unwrap();
@@ -271,7 +297,7 @@ mod tests {
         let mut last = [0u8; 4];
         within.read_at(0, &mut last).unwrap();
         assert_eq!(&last, b"6789");
-        assert!(kept.window(8, 3, &WorkMeter::unlimited()).is_none());
+        assert!(kept.window(8, 3, &WorkMeter::unlimited()).is_err());
 
         let mut read = [0u8; 6];
         kept.read(3, &mut read, &WorkMeter::unlimited()).unwrap();
@@ -282,9 +308,9 @@ mod tests {
     #[test]
     fn a_read_far_into_many_kept_units_starts_at_the_unit_holding_it() {
         const UNITS: u8 = 200;
-        let mut kept = FolderKept::default();
+        let mut kept = FolderKept::within(&BoundedMemory::default());
         for unit_number in 0..UNITS {
-            kept.extended_by(unit(&[unit_number, unit_number]));
+            kept.extended_by(unit(&[unit_number, unit_number])).unwrap();
         }
         let across = kept
             .window(1, u64::from(UNITS) * 2 - 1, &WorkMeter::unlimited())
@@ -305,13 +331,13 @@ mod tests {
     #[test]
     fn a_window_is_charged_for_every_unit_it_joins() {
         const UNITS: u64 = 200;
-        let mut kept = FolderKept::default();
+        let mut kept = FolderKept::within(&BoundedMemory::default());
         for _ in 0..UNITS {
-            kept.extended_by(unit(b"01"));
+            kept.extended_by(unit(b"01")).unwrap();
         }
         let charged = |units: u64| {
             let work = WorkMeter::unlimited();
-            assert!(kept.window(0, units * 2, &work).is_some());
+            assert!(kept.window(0, units * 2, &work).is_ok());
             work.spent()
         };
         assert!(charged(1) > 0);
@@ -367,7 +393,7 @@ mod tests {
     #[test]
     fn a_part_of_a_joined_file_is_charged_for_the_units_it_lies_in_alone() {
         let mut kept = kept_in(UNITS);
-        kept.extended_by(unit(&[b'A'; 400]));
+        kept.extended_by(unit(&[b'A'; 400])).unwrap();
         let work = WorkMeter::unlimited();
         let joined = joined_from(&kept, &work);
         let of_one_unit = joined.window(UNITS * 2, 400).unwrap();
@@ -382,9 +408,9 @@ mod tests {
     const UNITS: u64 = 200;
 
     fn kept_in(units: u64) -> FolderKept {
-        let mut kept = FolderKept::default();
+        let mut kept = FolderKept::within(&BoundedMemory::default());
         for _ in 0..units {
-            kept.extended_by(unit(b"01"));
+            kept.extended_by(unit(b"01")).unwrap();
         }
         kept
     }
@@ -397,5 +423,31 @@ mod tests {
         let before = work.spent();
         read();
         work.spent() - before
+    }
+
+    #[test]
+    fn units_kept_and_the_windows_joining_them_are_charged_and_refused_past_their_memory() {
+        let memory = BoundedMemory::bounded_by(Some(400));
+        let mut kept = FolderKept::within(&memory);
+        for _ in 0..8 {
+            kept.extended_by(unit(b"01")).unwrap();
+        }
+        assert!(memory.held() > 0);
+        let held_by_the_folder = memory.held();
+        let joined = kept.window(0, 8, &WorkMeter::unlimited()).unwrap();
+        assert!(memory.held() > held_by_the_folder);
+        assert!(matches!(
+            kept.window(0, 16, &WorkMeter::unlimited()),
+            Err(Limit::RegeneratedReadingMemory)
+        ));
+        assert!(matches!(
+            kept.extended_by(unit(b"01")),
+            Err(Limit::RegeneratedReadingMemory)
+        ));
+        assert_eq!(kept.end(), 16);
+        drop(joined);
+        assert_eq!(memory.held(), held_by_the_folder);
+        drop(kept);
+        assert_eq!(memory.held(), 0);
     }
 }

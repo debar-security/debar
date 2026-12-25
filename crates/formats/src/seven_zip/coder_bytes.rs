@@ -3,7 +3,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
 
-use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
+use crate::branch_checkpoints::{
+    BranchCheckpoints, SequentialBranches, SequentialConversion, checkpoints_held_bytes,
+};
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::filter_chain::FilterChain;
@@ -21,6 +23,9 @@ use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 pub const PIECE_BYTES: usize = 64 * 1024;
 const MOST_END_MARKER_BYTES: u64 = 21;
 const SMALLEST_HISTORY: u64 = 4096;
+const BUFFERS_GROW_TO: u64 = 2;
+const LZMA2_CHUNK_STATE_HELD_BYTES: u64 = 32 * 1024;
+const PPMD_STREAM_HELD_BYTES: u64 = 24 * 1024;
 const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
 const LZMA_LITERAL_POSITION_VALUES: u8 = 5;
 
@@ -90,7 +95,45 @@ enum Decompressed {
     HistoryOutgrown,
 }
 
+pub fn held_for_pieces_of(length: u64) -> u64 {
+    let piece = u64::try_from(PIECE_BYTES).unwrap_or(u64::MAX);
+    length.min(piece).saturating_mul(BUFFERS_GROW_TO)
+}
+
 impl CoderSource {
+    pub fn held_outside_the_decoder_memory(self) -> u64 {
+        let input = held_for_pieces_of(self.packed.length);
+        let reads_back = self.history == CoderHistory::ReadBackFromTheFolder;
+        let window = if reads_back {
+            self.length.clamp(SMALLEST_HISTORY, RECENT_OUTPUT_BYTES)
+        } else {
+            0
+        };
+        let (coder, dictionary) = match self.main {
+            Some(MainCoder::Lzma { dictionary, .. }) => (input.saturating_add(window), dictionary),
+            Some(MainCoder::Lzma2 { dictionary }) => (
+                input
+                    .saturating_add(window)
+                    .saturating_add(LZMA2_CHUNK_STATE_HELD_BYTES),
+                dictionary,
+            ),
+            Some(MainCoder::Ppmd { .. }) => (input.saturating_add(PPMD_STREAM_HELD_BYTES), 0),
+            Some(MainCoder::Copy) | None => (0, 0),
+        };
+        let branches = match self.branches {
+            Some(BranchFilter::X86) if reads_back && dictionary > 0 => {
+                held_for_pieces_of(self.length)
+                    .saturating_mul(2)
+                    .saturating_add(checkpoints_held_bytes(
+                        u64::from(dictionary).min(self.length),
+                    ))
+            }
+            Some(_) => held_for_pieces_of(self.length),
+            None => 0,
+        };
+        coder.saturating_add(branches)
+    }
+
     fn history_window(self, decoder_memory: &DecoderMemory) -> u64 {
         let held = match self.history {
             CoderHistory::ReadBackFromTheFolder => RECENT_OUTPUT_BYTES,
