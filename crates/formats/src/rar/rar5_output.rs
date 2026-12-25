@@ -253,6 +253,7 @@ impl Releases {
         if let Some(holding) = holding
             && self.border == one_window_past_the_released
         {
+            output.charge_a_walk_over(holding)?;
             self.unchanged_by_a_release_before = self.unchanged_while_held_by(window, holding);
         }
         Ok(())
@@ -359,6 +360,9 @@ impl<'s> EntryOutput<'s> {
         from: u64,
         to: u64,
     ) -> Result<(), ModuleError> {
+        if from >= to {
+            return Ok(());
+        }
         let start = at.position_of(from);
         let length = to.saturating_sub(from);
         let to_the_end = window.size().saturating_sub(start & window.mask());
@@ -514,12 +518,21 @@ mod tests {
         let delta = FilteredBlock::Transformed(FilterKind::Delta { channels: 1 });
         let calls = FilteredBlock::Transformed(FilterKind::X86Calls);
         let due_later = vec![((100_000, 1), delta); usize::try_from(WAITING).unwrap()];
+        let due_at_once = std::iter::repeat_n(((0, 0), delta), due_later.len())
+            .chain(std::iter::once(((0, 200_000), delta)))
+            .collect();
         for (name, filters, decoded, charges) in [
             (
                 "waiting filters are walked at every release",
                 due_later,
                 vec![10, 20, 30],
                 vec![walked(WAITING), walked(WAITING), walked(WAITING)],
+            ),
+            (
+                "filters before a block not yet whole are walked again for the next release",
+                due_at_once,
+                vec![40_000],
+                vec![walked(WAITING + 1), walked(WAITING)],
             ),
             (
                 "a delta filter",

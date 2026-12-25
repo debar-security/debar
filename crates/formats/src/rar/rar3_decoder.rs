@@ -365,7 +365,6 @@ impl Rar3Decoder {
             return self.ppmd_failed(packed, ppmd);
         };
         if symbol != self.escape {
-            packed.charge_decoded(1)?;
             self.lz.put(symbol, bits);
             return Ok(Step::Going);
         }
@@ -402,7 +401,6 @@ impl Rar3Decoder {
                 Ok(Step::Going)
             }
             _ => {
-                packed.charge_decoded(1)?;
                 self.lz.put(self.escape, bits);
                 Ok(Step::Going)
             }
