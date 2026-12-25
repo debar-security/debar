@@ -31,8 +31,14 @@ pub struct Entries<'o> {
     headers: KnownEntries,
     passed_over: Option<HeadersPassedOver>,
     of_headers_passed_over: VecDeque<ObjectWindow>,
+    after_the_last_header: Option<AfterAHeader>,
     awaiting_the_member: bool,
     finished: bool,
+}
+
+enum AfterAHeader {
+    Nothing,
+    BlocksThatAreNoHeaderFrom(u64),
 }
 
 enum Header {
@@ -61,6 +67,7 @@ impl<'o> Entries<'o> {
             headers: KnownEntries::default(),
             passed_over: None,
             of_headers_passed_over: VecDeque::new(),
+            after_the_last_header: None,
             awaiting_the_member: false,
             finished: false,
         }
@@ -148,8 +155,12 @@ impl<'o> Entries<'o> {
         }
         if !checksum_holds(&block) {
             context.reached_silently(Limit::DamagedStructure);
+            if let Some(after @ AfterAHeader::Nothing) = &mut self.after_the_last_header {
+                *after = AfterAHeader::BlocksThatAreNoHeaderFrom(header_at);
+            }
             return Ok(Header::Skipped);
         }
+        self.after_the_last_header = Some(AfterAHeader::Nothing);
         if self.posix && !has_posix_magic(&block) {
             return Ok(Header::Damaged { at: header_at });
         }
@@ -217,6 +228,9 @@ impl<'o> Entries<'o> {
                     length: size.min(self.object.length().saturating_sub(data_at)),
                 });
             }
+        }
+        if let Some(AfterAHeader::BlocksThatAreNoHeaderFrom(first)) = self.after_the_last_header {
+            end = first;
         }
         let after = after_the_end(&self.object, end, &accounts)?;
         self.after_the_end.add_all(after.handed_on);

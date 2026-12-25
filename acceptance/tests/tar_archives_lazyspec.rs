@@ -9,6 +9,7 @@ use std::path::Path;
 
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -16,7 +17,11 @@ use acceptance::{
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-const FILE_TYPES: &str = "0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR\n";
+const FILE_TYPES: &str = "\
+0:257:7573746172:TAR-POSIX:CL_TYPE_ANY:CL_TYPE_POSIX_TAR
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
+";
 const BODIES: &str = "\
 Test.Member:0:*:4d454d424552424f4459
 Test.Inner:0:*:494e4e4552424f445954455854
@@ -394,6 +399,23 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
         assert!(
             reported[0]["limits"].as_array().is_none_or(Vec::is_empty),
             "{REQUIREMENT}: {what}"
+        );
+    }
+    let long = [marked("ONESTART"), vec![b'x'; 3 * BLOCK + 100]].concat();
+    for (what, behind) in [
+        ("bytes", long.clone()),
+        ("a ZIP", zip_archive(&[Member::stored("one", &long)])),
+    ] {
+        let native = native_scan(
+            &directory,
+            &compiled.image,
+            &[first.as_slice(), &behind].concat(),
+        )
+        .unwrap();
+        assert_eq!(
+            native.found,
+            ["Test.StartsOne.UNOFFICIAL"],
+            "{REQUIREMENT}: {what} where the closing zeros are missing"
         );
     }
 }
