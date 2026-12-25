@@ -11,16 +11,17 @@ context=target/serverless-recipe
 image=debar-serverless-recipe
 detected_name=Serverless.Recipe.Detected
 function_memory=1536m
-function_temporary_space=1g
+function_temporary_space=512m
+smallest_function_memory=1g
 longest_sandbox_seconds=600
 blocks_of_one_spill_step=4112
 
 settings_of_the_page() {
     awk -v part="$1" '
-        /^## / { on_gvisor = ($0 == "## On gVisor") }
+        /^## / { on = ($0 == "## Settings") ? "linux" : ($0 == "## On gVisor") ? "gvisor" : "" }
         /^ *```toml$/ { inside = 1; next }
         /^ *```$/ { inside = 0 }
-        inside && on_gvisor == (part == "gvisor")
+        inside && on == part
     ' docs/serverless.md
 }
 
@@ -260,6 +261,10 @@ check_recipe() {
     '
     kill_an_invocation_while_it_scans_an_object
     expect "the invocation after it is unaffected" 1 "$detected_name" detected
+    stop_sandbox
+
+    start_sandbox "$smallest_function_memory" "$function_temporary_space" "$platform"
+    expect "a function of 1 GiB starts at the default settings" 1 "$detected_name" detected
     stop_sandbox
 
     start_sandbox 256m "$function_temporary_space" "$platform"

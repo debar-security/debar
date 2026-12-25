@@ -11,9 +11,16 @@ use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
+use acceptance::seven_zip_archive::{
+    Archive, Entry, Folder, Method, PPMD_MEMORY, seven_zip_archive,
+};
 use acceptance::{
     CompiledImage, ScratchDirectory, compile, debar_scan_under_massif, instruction_counter,
     lowercase_hex, official_image, peak_heap_of, release_binaries, scratch_directory, write_file,
+};
+use debar::{
+    EffectiveSettings, Environment, FreeSpaceUnread, GivenSettings, MemoryBudget, MemorySetBy,
+    MemoryThisProcessMayUse, PeakMemory, SettingsWarning, SpillSpace,
 };
 use flate2::{Compress, Compression, Crc, FlushCompress};
 use md5::{Digest as _, Md5};
@@ -24,7 +31,10 @@ const DETECTED: i32 = 1;
 const CHECK_AT_START: &str = "--spill.check-at-start=true";
 const RECIPE: &str = "docs/serverless.md";
 const RECIPE_PAGE: &str = include_str!("../../docs/serverless.md");
-const RECIPE_FOR_GVISOR: &str = "\n## On gVisor\n";
+const SETTINGS_OF_THE_RECIPE: &str = "\n## Settings\n";
+const SMALLER_FUNCTION_OF_THE_RECIPE: &str = "**A function of 512 MiB**";
+const SETTING_OF_A_SMALLER_FUNCTION: &str = "--memory.picture-or-script=160MiB";
+const SEVEN_ZIP_FILE_TYPE: &str = "0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n";
 const GZIP_FILE_TYPE: &str = "0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ\n";
 const CLEAN_CONTENTS: &[u8] = b"a small clean file to scan\n";
 const CLEAN: i32 = 0;
@@ -37,7 +47,14 @@ const BOMB_DECODES_TO_MEBIBYTES: u32 = 400;
 const READY_BUDGET_INSTRUCTIONS: u64 = 50_000_000;
 const PRIVATE_MEMORY_ONCE_READY_BYTES: u64 = 64 * 1024 * 1024;
 const FUNCTION_MEMORY_BYTES: u64 = 1024 * 1024 * 1024;
-const FUNCTION_MEMORY_HOLDING_ITS_TEMPORARY_SPACE_BYTES: u64 = 1536 * 1024 * 1024;
+const SMALLER_FUNCTION_MEMORY_BYTES: u64 = 512 * 1024 * 1024;
+const TEMPORARY_SPACE_BYTES: u64 = 512 * 1024 * 1024;
+const BUDGET_AT_AUTO_BYTES: u64 = 880_803_840;
+const SPILL_SPACE_AT_AUTO_BYTES: u64 = 454_754_304;
+const FILE_OF_A_SOLID_ARCHIVE: usize = 95 * MEBIBYTE;
+const FILES_THE_DEFAULTS_SCAN_WHOLE: usize = 3;
+const FILES_PAST_THE_TEMPORARY_SPACE: usize = 5;
+const ROOM_FOR_EVERY_FILE: &str = "--limits.scan-size=1GiB";
 const MORE_THAN_ANY_DISK: &str = "--spill.space=1048576TiB";
 const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
 const MORE_THAN_ANY_MACHINE: &str = "--memory.produced-bytes=1048576TiB";
@@ -49,12 +66,7 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     CHECK_AT_START,
     "--threads.scans=1",
     "--spill.space=64MiB",
-    "--limits.scan-size=100MiB",
-    "--limits.file-size=50MiB",
-    "--limits.objects=1000",
-    "--limits.decoded-solid-archive-size=128MiB",
-    "--memory.picture-or-script=64MiB",
-    "--memory.type-finds=16384",
+    SETTING_OF_A_SMALLER_FUNCTION,
 ];
 
 struct Function {
@@ -120,12 +132,7 @@ impl Function {
     }
 
     fn recipe_settings_file(&self, image: &Path) -> PathBuf {
-        let (recipe, _) = RECIPE_PAGE.split_once(RECIPE_FOR_GVISOR).unwrap();
-        let settings: String = recipe
-            .split("```toml\n")
-            .skip(1)
-            .map(|block| block.split("```").next().unwrap())
-            .collect();
+        let settings = settings_given_after(SETTINGS_OF_THE_RECIPE);
         let spill_directory = format!("\"{}\"", self.spill_directory.display());
         let file = self.directory.join("debar.toml");
         write_file(
@@ -174,6 +181,12 @@ impl Function {
         std::fs::set_permissions(&left, std::fs::Permissions::from_mode(0o700)).unwrap();
         left
     }
+}
+
+fn settings_given_after(place: &str) -> &'static str {
+    let (_, recipe) = RECIPE_PAGE.split_once(place).unwrap();
+    let (_, settings) = recipe.split_once("```toml\n").unwrap();
+    settings.split("```").next().unwrap()
 }
 
 fn said(output: &Output) -> String {
@@ -420,15 +433,21 @@ fn the_recipes_settings_match_a_web_page_with_a_script_of_10_mebibytes_through_e
         ],
     );
 
-    let detected = page_with_a_large_script_declaring("'ab'");
-    write_file(&function.object, detected.as_bytes()).unwrap();
-    assert_detected(REQUIREMENT, &function.scan(SIZED_FOR_ANY_TEST_MACHINE));
+    let recipe = function.recipe_settings_file(&function.image.image);
+    let recipe = recipe.to_str().unwrap();
+    for settings in [
+        &["--settings-file", recipe][..],
+        &["--settings-file", recipe, SETTING_OF_A_SMALLER_FUNCTION][..],
+    ] {
+        let detected = page_with_a_large_script_declaring("'ab'");
+        write_file(&function.object, detected.as_bytes()).unwrap();
+        assert_detected(REQUIREMENT, &function.scan(settings));
 
-    let clean = page_with_a_large_script_declaring("'cd'");
-    write_file(&function.object, clean.as_bytes()).unwrap();
-    let scanned = function.scan(SIZED_FOR_ANY_TEST_MACHINE);
-    let result: Value = serde_json::from_slice(&scanned.stdout).unwrap();
-    assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
+        let clean = page_with_a_large_script_declaring("'cd'");
+        write_file(&function.object, clean.as_bytes()).unwrap();
+        let result = record_of(&function.scan(settings));
+        assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
+    }
 }
 
 fn gzip_bomb() -> Vec<u8> {
@@ -524,15 +543,168 @@ fn described_bytes(settings: &str, name: &str) -> u64 {
         .unwrap()
 }
 
-fn listed_mebibytes(settings: &str, name: &str) -> u64 {
-    settings
-        .lines()
-        .find_map(|line| line.strip_prefix(&format!("{name} = \"")))
-        .and_then(|line| line.split_once("MiB\""))
+struct SmallFunction;
+
+impl Environment for SmallFunction {
+    fn memory_this_process_may_use(&self) -> Result<MemoryThisProcessMayUse, String> {
+        Ok(MemoryThisProcessMayUse {
+            bytes: FUNCTION_MEMORY_BYTES,
+            set_by: MemorySetBy::MachineMemory,
+        })
+    }
+
+    fn free_bytes_for_this_user(&self, _directory: &Path) -> Result<u64, FreeSpaceUnread> {
+        Ok(TEMPORARY_SPACE_BYTES)
+    }
+}
+
+fn value_of(effective: &EffectiveSettings, name: &str) -> debar::Value {
+    effective
+        .settings()
+        .iter()
+        .find(|entry| entry.setting().name() == name)
         .unwrap()
-        .0
-        .parse()
+        .value()
+        .clone()
+}
+
+fn spill_space_of_512_mebibytes() -> String {
+    format!("--spill.space={SPILL_SPACE_AT_AUTO_BYTES}B")
+}
+
+#[test]
+fn the_default_settings_start_in_a_function_of_1_gib_with_a_512_mib_tmp() {
+    const REQUIREMENT: &str =
+        "The Default Settings Start In A Function Of 1 GiB With A 512 MiB /tmp";
+    for threads in ["1", "4"] {
+        let given = GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("threads.scans".to_owned(), threads.to_owned())],
+        };
+        let effective = EffectiveSettings::from_given_in(&given, &SmallFunction).unwrap();
+        assert_eq!(
+            value_of(&effective, "memory.budget"),
+            debar::Value::MemoryBudget(MemoryBudget::Bounded(BUDGET_AT_AUTO_BYTES)),
+            "{REQUIREMENT}: {threads} threads"
+        );
+        assert!(
+            matches!(
+                effective.one_scans_peak_memory(),
+                PeakMemory::Bounded(peak) if peak <= BUDGET_AT_AUTO_BYTES
+            ),
+            "{REQUIREMENT}: {:?}",
+            effective.one_scans_peak_memory()
+        );
+        assert_eq!(
+            effective.most_scans_at_once().scans,
+            1,
+            "{REQUIREMENT}: {threads} threads"
+        );
+        assert_eq!(
+            value_of(&effective, "spill.space"),
+            debar::Value::SpillSpace(SpillSpace::Bounded(SPILL_SPACE_AT_AUTO_BYTES)),
+            "{REQUIREMENT}: {threads} threads"
+        );
+        assert!(
+            !effective
+                .warnings_in(&SmallFunction)
+                .iter()
+                .any(|warning| matches!(
+                    warning,
+                    SettingsWarning::MemoryBudgetRaisedToOneScansPeak { .. }
+                )),
+            "{REQUIREMENT}: a shortage of memory is warned of"
+        );
+    }
+
+    let function = Function::in_scratch("serverless-defaults-start");
+    assert_detected(
+        REQUIREMENT,
+        &function.scan(&[
+            CHECK_AT_START,
+            "--threads.scans=1",
+            &spill_space_of_512_mebibytes(),
+        ]),
+    );
+}
+
+fn solid_archive_ending_in(files: usize, last: &[u8]) -> Vec<u8> {
+    let zeros = vec![0; FILE_OF_A_SOLID_ARCHIVE];
+    let mut entries: Vec<Entry> = (0..files)
+        .map(|file| Entry::file(&format!("zeros-{file}"), &zeros, 0))
+        .collect();
+    entries.push(Entry::file("last", last, 0));
+    let method = Method::Ppmd {
+        memory: PPMD_MEMORY,
+    };
+    seven_zip_archive(&Archive::new(&[Folder::of(method)], entries))
         .unwrap()
+        .bytes
+}
+
+#[test]
+fn what_a_512_mib_tmp_does_not_hold_is_named_spill_space_and_leaves_the_file_incomplete() {
+    const REQUIREMENT: &str =
+        "What A 512 MiB /tmp Does Not Hold Is Named spill-space And Leaves The File Incomplete";
+    let hash = format!(
+        "{}:{}:{SIGNATURE_NAME}\n",
+        lowercase_hex(&Md5::digest(DETECTED_CONTENTS)),
+        DETECTED_CONTENTS.len()
+    );
+    let function = Function::with_the_databases(
+        "serverless-spill-space-named",
+        &[
+            ("serverless.hdb", hash.as_str()),
+            ("types.ftm", SEVEN_ZIP_FILE_TYPE),
+        ],
+    );
+    let of_512_mebibytes = spill_space_of_512_mebibytes();
+    let in_a_small_tmp = [
+        CHECK_AT_START,
+        "--threads.scans=1",
+        of_512_mebibytes.as_str(),
+    ];
+    assert_detected(REQUIREMENT, &function.scan(&in_a_small_tmp));
+
+    let names_spill_space = |record: &Value| {
+        record["findings"].as_array().unwrap().contains(
+            &serde_json::json!({"kind": "not-scanned", "limit": "spill-space", "setting": "spill.space"}),
+        )
+    };
+
+    write_file(
+        &function.object,
+        &solid_archive_ending_in(FILES_THE_DEFAULTS_SCAN_WHOLE, CLEAN_CONTENTS),
+    )
+    .unwrap();
+    let record = record_of(&function.scan(&in_a_small_tmp));
+    assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
+    assert_eq!(record["findings"], serde_json::json!([]), "{REQUIREMENT}");
+
+    write_file(
+        &function.object,
+        &solid_archive_ending_in(FILES_PAST_THE_TEMPORARY_SPACE, DETECTED_CONTENTS),
+    )
+    .unwrap();
+    let short = function.scan(&[&in_a_small_tmp[..], &[ROOM_FOR_EVERY_FILE]].concat());
+    let record = record_of(&short);
+    assert_eq!(
+        short.status.code(),
+        Some(NOT_WHOLLY_SCANNED),
+        "{REQUIREMENT}: {record}"
+    );
+    assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
+    assert!(names_spill_space(&record), "{REQUIREMENT}: {record}");
+
+    let roomy = function.scan(&[
+        "--threads.scans=1",
+        "--spill.space=1GiB",
+        ROOM_FOR_EVERY_FILE,
+    ]);
+    assert_detected(REQUIREMENT, &roomy);
+    let record = record_of(&roomy);
+    assert!(!names_spill_space(&record), "{REQUIREMENT}: {record}");
 }
 
 #[test]
@@ -541,42 +713,64 @@ fn one_serverless_invocations_peak_memory_stays_within_the_function_the_recipe_s
         "One Serverless Invocation's Peak Memory Stays Within The Function The Recipe Sizes";
     let function = Function::in_scratch("serverless-peak-memory");
     let settings_file = function.recipe_settings_file(&function.image.image);
-    let described = Command::new(&release_binaries().unwrap().debar)
-        .env_clear()
-        .args(["settings", "--describe", "--spill.space=unbounded"])
-        .arg("--settings-file")
-        .arg(&settings_file)
-        .output()
-        .unwrap();
-    let described = String::from_utf8(described.stdout).unwrap();
-    let ready_and_scanning =
-        described_bytes(&described, "one scan's peak memory") + PRIVATE_MEMORY_ONCE_READY_BYTES;
-    let kept = described_bytes(
-        &described,
-        "one scan's kept content, in memory and its spill together",
-    );
-    let largest_object = listed_mebibytes(&described, "limits.file-size") * 1024 * 1024;
+    let described = |lowered: &[&str]| {
+        let output = Command::new(&release_binaries().unwrap().debar)
+            .env_clear()
+            .args(["settings", "--describe", "--spill.space=unbounded"])
+            .arg("--settings-file")
+            .arg(&settings_file)
+            .args(lowered)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let ready_and_scanning_with = |lowered: &[&str]| {
+        described_bytes(&described(lowered), "one scan's peak memory")
+            + PRIVATE_MEMORY_ONCE_READY_BYTES
+    };
+    let ready_and_scanning = ready_and_scanning_with(&[]);
 
     assert!(
-        described
+        described(&[])
             .lines()
             .any(|line| line.starts_with("threads.scans = 1 ")),
         "{REQUIREMENT}: more than one scan at a time"
     );
+    let smaller = settings_given_after(SMALLER_FUNCTION_OF_THE_RECIPE);
     assert!(
-        ready_and_scanning <= FUNCTION_MEMORY_BYTES,
-        "{REQUIREMENT}: {ready_and_scanning} bytes"
+        smaller.contains("[memory]\npicture-or-script = \"160MiB\""),
+        "{REQUIREMENT}: the page lowers {smaller}"
     );
-    assert!(
-        ready_and_scanning + kept + largest_object
-            <= FUNCTION_MEMORY_HOLDING_ITS_TEMPORARY_SPACE_BYTES,
-        "{REQUIREMENT}: {ready_and_scanning} bytes, {kept} kept and an object of {largest_object}"
-    );
+    for (what, bytes, function, function_holding_its_temporary_space) in [
+        (
+            "the settings",
+            ready_and_scanning,
+            FUNCTION_MEMORY_BYTES,
+            FUNCTION_MEMORY_BYTES + SMALLER_FUNCTION_MEMORY_BYTES,
+        ),
+        (
+            "what the page lowers",
+            ready_and_scanning_with(&[SETTING_OF_A_SMALLER_FUNCTION]),
+            SMALLER_FUNCTION_MEMORY_BYTES,
+            FUNCTION_MEMORY_BYTES,
+        ),
+    ] {
+        assert!(bytes <= function, "{REQUIREMENT}: {what}: {bytes} bytes");
+        assert!(
+            bytes + TEMPORARY_SPACE_BYTES <= function_holding_its_temporary_space,
+            "{REQUIREMENT}: {what}: {bytes} bytes and a full /tmp"
+        );
+    }
 
-    assert!(
-        RECIPE_PAGE.contains("Where `/tmp` is memory, what it holds counts against the function's memory too, and the start check does not add the two: give the function 1.5 GiB."),
-        "{REQUIREMENT}: the page does not say what a function holding its temporary space needs"
-    );
+    for sentence in [
+        "the start check does not add the two: with a `/tmp` of 512 MiB give the function 1.5 GiB.",
+        "Where `/tmp` is memory, with 512 MiB of it, give that function 1 GiB.",
+    ] {
+        assert!(
+            RECIPE_PAGE.contains(sentence),
+            "{REQUIREMENT}: the page does not say: {sentence}"
+        );
+    }
 
     for (what, object, verdict) in [
         ("a detected object", DETECTED_CONTENTS.to_vec(), "detected"),
@@ -638,7 +832,11 @@ fn a_decompression_bomb_ends_its_own_serverless_invocation_not_wholly_scanned() 
     for (settings, limit) in [
         (&[][..], "file-size"),
         (
-            &["--limits.file-size=300MiB", "--memory.produced-bytes=0B"][..],
+            &[
+                "--limits.file-size=300MiB",
+                "--limits.scan-size=200MiB",
+                "--memory.produced-bytes=0B",
+            ][..],
             "scan-size",
         ),
     ] {

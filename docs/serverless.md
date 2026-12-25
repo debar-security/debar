@@ -35,28 +35,38 @@ copy-directory = "/tmp"
 
 **The defaults fit a function with 4 GiB of memory and the default 512 MiB `/tmp`.** Both sizing settings default to `auto`, resolved from what the function has when `debar scan` starts:
 
-- `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 4 GiB that is 3,699,376,128 bytes, above one scan's peak at the defaults, 2,739,114,116 bytes. At 10 GiB it is 9,336,520,704.
-- `spill.space` takes one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes; 4 GiB gives 223 steps; 10 GiB gives the whole worst case. Content a scan produces past those steps and `memory.produced-bytes` is not scanned, and `spill-space` is named among the limits reached.
+- `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 1 GiB that is 880,803,840 bytes, above one scan's peak at the defaults, 816,295,328 bytes. At 4 GiB it is 3,699,376,128 and at 10 GiB 9,336,520,704, more than one scan ever takes.
+- `spill.space` takes one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes; 4 GiB gives 223 steps; 10 GiB gives the whole worst case. Content a scan produces past those steps and `memory.produced-bytes` is not scanned, `spill-space` is named among the limits reached, and a file with nothing detected is then `incomplete`, never clean.
 
 `debar settings` prints both resolved values and where they came from. A result's settings digest covers `spill.space`, the one of the two that can change a result, so a verdict is reproduced elsewhere by setting those bytes explicitly.
 
-**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture-or-script` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 441,812,356 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Where `/tmp` is memory, what it holds counts against the function's memory too, and the start check does not add the two: give the function 1.5 GiB. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
+## How large the function must be
+
+**1 GiB of memory and a 512 MiB `/tmp` run the defaults as they are**, where `/tmp` is a disk. No limit needs lowering.
+
+A 512 MiB `/tmp` keeps 27 spill steps and `memory.produced-bytes`, 448 MiB of produced content at once. A scan writes to `/tmp` only what it keeps beyond 16 MiB, and the default `limits.scan-size` ends a scan once the objects it decoded and their views add up to 400 MiB, so few files need more: a 7z archive whose files are compressed together and decode to 285 MiB is scanned whole. What can need more is content a format keeps beside what is scanned, in archives nested in each other, or a `limits.scan-size` you raise. What does not fit is named `spill-space`, never silent. The worst case at the default limits, 4,092,788,736 bytes, is what every kind of content could need at once; a larger `/tmp` comes closer to it, and one of 4.7 GB holds it. A `/tmp` also holds the object when it is too large to stream, so a 100 MiB object leaves that much less.
+
+**Where `/tmp` is memory**, what it holds counts against the function's memory too, and the start check does not add the two: with a `/tmp` of 512 MiB give the function 1.5 GiB. That is the 64 MiB of the ready process, one scan's peak and the whole of `/tmp`, 1,420,275,104 bytes, and leaves room for the image pages a scan touches. Each 512 MiB more of `/tmp` needs 512 MiB more of memory.
+
+**A function of 512 MiB** needs one setting lowered:
 
 ```toml
-[limits]
-scan-size = "100MiB"
-file-size = "50MiB"
-objects = 1000
-decoded-solid-archive-size = "128MiB"
-
 [memory]
-picture-or-script = "64MiB"
-type-finds = 16384
+picture-or-script = "160MiB"
 ```
 
-Text and web pages up to `file-size` are matched whole at these settings, but for one thing: a script inside a web page needs memory of up to about six times its size, with what it unpacks, to normalise, or fifteen where it is nearly all declarations. This `picture-or-script` is enough for a script of 10 MiB of ordinary code that unpacks nothing, and for any of 4 MiB. A page with one that needs more is `incomplete`, naming `memory.picture-or-script`. Raise it, and the function's memory by as much, if you scan such pages.
+One scan's peak is then 404,068,772 bytes, within the 411,041,792 that `memory.budget` takes at `auto` in 512 MiB. Where `/tmp` is memory, with 512 MiB of it, give that function 1 GiB. What is lost is named, never silent: a picture or a script inside a web page that needs more leaves its file `incomplete`, naming `memory.picture-or-script`. A script needs up to about six times its size, with what it unpacks, or fifteen where it is nearly all declarations, so 160 MiB is enough for a script of 26 MiB of ordinary code, and for any of 10 MiB.
 
-To find what a set of settings needs, run `debar settings --describe` with them (its last lines give one scan's peak memory and temporary space; [sizing-memory-and-disk.md](./sizing-memory-and-disk.md) explains each figure), or run `debar scan --spill.check-at-start=true` with them in a sandbox smaller than the peak: the refusal names the memory the process may use and the peak, or the free space and `spill.space`, in bytes. Making the defaults fit a common function size is open work, [#694](https://github.com/debar-security/debar/issues/694).
+**Larger pictures need more than the defaults.** The default `memory.picture-or-script`, 576 MiB, fingerprints every PNG, GIF, BMP and baseline JPEG of one scan that the signatures can test, and every progressive JPEG at 4:2:0. A progressive JPEG at 4:4:4 fits up to about 94 megapixels, one at 4:2:2 up to about 141, and a colour JPEG whose components arrive in separate scans up to about 66. A larger one leaves its file `incomplete`, naming `picture`. The case to know is **an A4 page scanned at 1200 dpi**, about 139 megapixels, that scanner software saved as a progressive JPEG: it fits at 4:2:0, and at 4:4:4 it ends `incomplete` until the setting is raised:
+
+```toml
+[memory]
+picture-or-script = "1GiB"
+```
+
+That takes one scan's peak to 1,286,057,376 bytes, so give the function 1.5 GiB, or 2 GiB where a `/tmp` of 512 MiB is memory. At `2GiB` every picture the signatures can test fits, unless its file is very large; the peak is then 2,359,799,200 bytes, for a function of 3 GiB. [sizing-memory-and-disk.md](./sizing-memory-and-disk.md#pictures) gives each kind of picture at each value.
+
+To find what a set of settings needs, run `debar settings --describe` with them (its last lines give one scan's peak memory and temporary space; [sizing-memory-and-disk.md](./sizing-memory-and-disk.md) explains each figure), or run `debar scan --spill.check-at-start=true` with them in a sandbox smaller than the peak: the refusal names the memory the process may use and the peak, or the free space and `spill.space`, in bytes.
 
 ## How long a scan may take
 
@@ -99,7 +109,7 @@ gVisor, which some function platforms run containers in, gives a function less t
 
 ## Try the recipe in a container
 
-`serverless-recipe/check [RUNTIME...]` builds a function's container image from the settings on this page and starts it as a function would run: no network, a user other than root, 1.5 GiB of memory and a 1 GiB `/tmp` that counts against it. It scans a detected object, a clean one, one too large to stream and a decompression bomb, kills an invocation while it spills and scans again in the same sandbox, and checks that a function with too little memory or temporary space, or that cannot be confined, is refused at start. `RUNTIME` is `runc`, the default, or `runsc`, gVisor. It needs Docker, and builds Debar in the toolchain image. CI runs it under both, on amd64 and arm64.
+`serverless-recipe/check [RUNTIME...]` builds a function's container image from the settings on this page and starts it as a function would run: no network, a user other than root, 1.5 GiB of memory and a 512 MiB `/tmp` that counts against it. It scans a detected object, a clean one, one too large to stream and a decompression bomb, kills an invocation while it spills and scans again in the same sandbox, and checks that a function with too little memory or temporary space, or that cannot be confined, is refused at start. `RUNTIME` is `runc`, the default, or `runsc`, gVisor. It needs Docker, and builds Debar in the toolchain image. CI runs it under both, on amd64 and arm64.
 
 ## Isolation
 
