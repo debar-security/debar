@@ -22,6 +22,7 @@ pub mod hangul_document;
 mod held_bytes_losses;
 pub mod help_file;
 pub mod hfs_plus_volume;
+pub mod hostile_nullsoft_installers;
 pub mod hostile_onenote_files;
 pub mod hostile_pages;
 pub mod hostile_xar_archives;
