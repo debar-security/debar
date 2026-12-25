@@ -58,11 +58,10 @@ impl HandedOn {
     #[must_use]
     pub fn records_left_out(&mut self, output: &Output) -> bool {
         match output {
-            Output::Lines { lines, decoding } => self.left_out.noted(
-                lines.from.position,
-                Some(lines.to),
-                reading_of(*decoding),
-            ),
+            Output::Lines { lines, decoding } => {
+                self.left_out
+                    .noted(lines.from.position, Some(lines.to), reading_of(*decoding))
+            }
             Output::Uudecoded { from } => self.left_out.noted(*from, None, Reading::Uuencoded),
             Output::Bounce { .. } | Output::TypedBounce { .. } | Output::TextPart { .. } => false,
         }

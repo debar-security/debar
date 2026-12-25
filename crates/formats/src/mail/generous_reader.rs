@@ -12,7 +12,7 @@ use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::lines_read::{AlreadyRead, ReadBecause};
-use crate::mail::accounts::{reading_of, Accounts, AlreadyScanned, Unaccounted};
+use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted, reading_of};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
 };

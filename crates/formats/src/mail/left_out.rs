@@ -50,7 +50,10 @@ impl LeftOut {
     }
 
     pub fn any_was_never_read(&self) -> bool {
-        self.parts.as_slice().iter().any(|part| !part.was_read_since)
+        self.parts
+            .as_slice()
+            .iter()
+            .any(|part| !part.was_read_since)
     }
 
     fn starting_from(&mut self, first: u64, end: u64) -> impl Iterator<Item = &mut PartLeftOut> {
