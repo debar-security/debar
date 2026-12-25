@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T08:25:43Z",
+ "generatedAt": "2026-12-25T08:31:16Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -729,7 +729,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1724,7 +1724,7 @@
       "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
       "url": "https://github.com/debar-security/debar/pull/995",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1856,7 +1856,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1877,7 +1877,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -3335,9 +3335,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "4f93610d383b0c745c8ff6242996bad03d900474",
-     "committedAt": "2026-12-25T07:29:13Z",
-     "commitsBehindMain": 2,
+     "sha": "cff2a96f2dfc49139e9afdba58ac2608cb5f1502",
+     "committedAt": "2026-12-25T07:57:21Z",
+     "commitsBehindMain": 1,
      "mainHead": "1e92d75a07a1e189e0dac878fbcd4bfb0d521dc3"
     },
     "checks": {
@@ -3839,7 +3839,7 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 13,
     "closed14d": 10,
     "active": 1,
     "waiting": 1
@@ -3966,6 +3966,19 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 1010,
+     "title": "CI repeats checks already made and leaves its machines mostly idle",
+     "url": "https://github.com/debar-security/debar/issues/1010",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
+     "pr": null
     },
     {
      "number": 101,
@@ -4140,6 +4153,7 @@
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
+  "#1010 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1006 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
