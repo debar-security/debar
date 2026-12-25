@@ -4177,8 +4177,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !was_opened_at_a_mark {
             self.current_mut().opened_at_a_mark_as.push(kind);
         }
-        self.current_mut().kind = Some(kind);
-        self.note_a_kind_left_unopened(kind, None)?;
+        self.is_typed_again_as(kind);
+        if !KINDS_THEIR_MODULE_NAMES_AT_A_MARK.contains(&kind) {
+            self.note_a_kind_left_unopened(kind, None)?;
+        }
         self.current_mut()
             .bytes
             .note_the_mark_it_was_recognised_by(Some(recognised_at));
@@ -4188,6 +4190,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .bytes
             .note_the_mark_it_was_recognised_by(None);
         flow
+    }
+
+    fn is_typed_again_as(&mut self, kind: ObjectKind) {
+        let current = self.current_mut();
+        current.kind = Some(kind);
+        current
+            .broken_unless_opened_as
+            .take_if(|broken| broken.kind == kind);
     }
 
     fn opened_at_a_mark(
@@ -4317,11 +4327,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: ObjectKind,
         recognised_at: Option<u64>,
     ) -> Result<Flow, ScanFailure> {
-        let current = self.current_mut();
-        current.kind = Some(kind);
-        current
-            .broken_unless_opened_as
-            .take_if(|broken| broken.kind == kind);
+        self.is_typed_again_as(kind);
         self.note_a_kind_left_unopened(kind, None)?;
         self.current_mut()
             .bytes
@@ -5568,6 +5574,12 @@ pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
     matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord)
         || volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named
 }
+
+const KINDS_THEIR_MODULE_NAMES_AT_A_MARK: [ObjectKind; 3] = [
+    ObjectKind::MasterBootRecord,
+    ObjectKind::GuidPartitionTable,
+    ObjectKind::ApplePartitionMap,
+];
 
 const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 4] = [
     ObjectKind::HfsPlusPartition,

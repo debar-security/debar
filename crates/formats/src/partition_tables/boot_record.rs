@@ -27,6 +27,7 @@ const EXTENDED_OF_LINUX: u8 = 0x85;
 const GUID_TABLE: u8 = 0xee;
 const GUID_TABLE_WITH_A_REAL_BOOT_RECORD: u8 = 0xed;
 const PARTITIONS_OF_A_CHAINED_RECORD: usize = 2;
+const ENTRIES_THAT_MUST_START_ON_THE_DISK: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Entry {
@@ -60,6 +61,10 @@ impl Entry {
 
     pub const fn end(&self) -> u64 {
         self.first.saturating_add(self.sectors)
+    }
+
+    fn first_the_other_way_round(&self) -> u64 {
+        u32::try_from(self.first).map_or(u64::MAX, |first| u64::from(first.swap_bytes()))
     }
 
     pub const fn has_a_known_status(&self) -> bool {
@@ -158,12 +163,23 @@ impl BootRecord {
             .is_some_and(Entry::stands_for_a_guid_table)
     }
 
-    pub fn lists_something_in_either_order(&self) -> bool {
-        (self.is_marked || self.is_marked_the_other_way_round)
-            && self
-                .entries
+    pub fn is_read_whatever_its_statuses_on(&self, disk_length: u64) -> bool {
+        let lists_something_there = |starts_at: fn(&Entry) -> u64| {
+            let starts_there =
+                |entry: &Entry| starts_at(entry).saturating_mul(SECTOR_BYTES) < disk_length;
+            self.entries
                 .iter()
-                .any(|entry| !entry.says_nothing() || entry.holds != NOTHING && entry.sectors != 0)
+                .take(ENTRIES_THAT_MUST_START_ON_THE_DISK)
+                .all(starts_there)
+                && self
+                    .entries
+                    .iter()
+                    .any(|entry| entry.sectors != 0 && starts_there(entry))
+        };
+        (self.is_marked || self.is_marked_the_other_way_round)
+            && lists_something_there(|entry| entry.first)
+            || self.is_marked_the_other_way_round
+                && lists_something_there(Entry::first_the_other_way_round)
     }
 
     pub fn is_believed_on(&self, disk_length: u64) -> bool {

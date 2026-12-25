@@ -5,56 +5,60 @@ use crate::partition_tables::apple_map;
 use crate::partition_tables::boot_record::{self, MARK_IN_THE_FIRST_SECTOR, SHORTEST_DISK};
 use crate::partition_tables::guid_header::{self, SECTOR_SIZES};
 
-const BYTES_BEHIND_THE_BOOT_RECORD_AT: usize = boot_record::MARK.len();
-const BYTES_READ: usize = BYTES_BEHIND_THE_BOOT_RECORD_AT + guid_header::MARK.len();
-
 pub fn holds_the_mark_of_a_partition_table(disk: &Object<'_>) -> Result<bool, InputError> {
-    let length = disk.length();
-    if length < SHORTEST_DISK {
+    if disk.length() < SHORTEST_DISK {
         return Ok(false);
     }
-    let mut first = [0u8; BYTES_READ];
-    disk.read_at(MARK_IN_THE_FIRST_SECTOR, &mut first)?;
-    if first.starts_with(boot_record::MARK)
-        || first.starts_with(boot_record::MARK_THE_OTHER_WAY_ROUND)
-        || starts_a_table(
-            first
-                .get(BYTES_BEHIND_THE_BOOT_RECORD_AT..)
-                .unwrap_or_default(),
-        )
-    {
-        return Ok(true);
-    }
+    let mut mark = [0u8; boot_record::MARK.len()];
+    disk.read_at(MARK_IN_THE_FIRST_SECTOR, &mut mark)?;
+    Ok(mark == boot_record::MARK
+        || mark == boot_record::MARK_THE_OTHER_WAY_ROUND
+        || is_marked_where_tables_start(disk, starts_a_table)?
+        || apple_map::is_marked_where_its_driver_map_says(disk)?)
+}
+
+pub fn holds_a_guid_table_the_other_way_round(disk: &Object<'_>) -> Result<bool, InputError> {
+    is_marked_where_tables_start(disk, |bytes| bytes == guid_header::MARK_THE_OTHER_WAY_ROUND)
+}
+
+fn is_marked_where_tables_start(
+    disk: &Object<'_>,
+    is_a_mark: impl Fn(&[u8]) -> bool,
+) -> Result<bool, InputError> {
+    let length = disk.length();
     for sector_size in SECTOR_SIZES {
-        let is_the_last_sector = length <= sector_size.saturating_mul(2);
-        if sector_size > boot_record::SECTOR_BYTES && marks_a_table(disk, sector_size)? {
+        if is_marked_at(disk, sector_size, &is_a_mark)? {
             return Ok(true);
         }
-        if is_the_last_sector {
+        if length <= sector_size.saturating_mul(2) {
             break;
         }
         let behind_the_last_sector = length.checked_rem(sector_size).unwrap_or(0);
         let last_sector = length
             .saturating_sub(behind_the_last_sector)
             .saturating_sub(sector_size);
-        if marks_a_table(disk, last_sector)? {
+        if is_marked_at(disk, last_sector, &is_a_mark)? {
             return Ok(true);
         }
     }
-    apple_map::is_marked_where_its_driver_map_says(disk)
+    Ok(false)
 }
 
-fn marks_a_table(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
+fn is_marked_at(
+    disk: &Object<'_>,
+    at: u64,
+    is_a_mark: impl Fn(&[u8]) -> bool,
+) -> Result<bool, InputError> {
     let mut mark = [0u8; guid_header::MARK.len()];
     if at.saturating_add(mark.length()) > disk.length() {
         return Ok(false);
     }
     disk.read_at(at, &mut mark)?;
-    Ok(starts_a_table(&mark))
+    Ok(is_a_mark(&mark))
 }
 
 fn starts_a_table(bytes: &[u8]) -> bool {
-    bytes.starts_with(guid_header::MARK)
-        || bytes.starts_with(apple_map::MARK)
+    bytes == guid_header::MARK
+        || bytes == guid_header::MARK_THE_OTHER_WAY_ROUND
         || apple_map::starts_in_either_order(bytes)
 }

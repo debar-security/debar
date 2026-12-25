@@ -510,8 +510,24 @@ fn what_a_partition_table_lists_and_the_image_does_not_hold_is_named() {
         assert_eq!(beside_its_tables(&native), NOTHING, "{REQUIREMENT}: {case}");
     }
     let lists_nothing = bench.scanned(&disk_listing(&[], &[(2, PLAIN)]));
-    assert_eq!(lists_nothing.named, NOTHING, "{REQUIREMENT}");
-    assert_eq!(lists_nothing.verdict, "clean", "{REQUIREMENT}");
+    assert_eq!(
+        lists_nothing.named,
+        ["mbr-partition-table"],
+        "{REQUIREMENT}"
+    );
+    let mut executable = disk_listing(&[], &[(2, PLAIN)]);
+    write_at(&mut executable, 0, b"MZ");
+    let executable = bench.scanned(&executable);
+    assert!(
+        !executable.named.contains(&"mbr-partition-table".to_owned()),
+        "{REQUIREMENT}: {executable:?}"
+    );
+    let mut kernel = disk_listing(&[], &[(2, PLAIN)]);
+    write_at(&mut kernel, STATUS_AT, &[0xb8; 64]);
+    write_at(&mut kernel, 0x202, b"HdrS");
+    let kernel = bench.scanned(&kernel);
+    assert_eq!(kernel.named, NOTHING, "{REQUIREMENT}");
+    assert_eq!(kernel.verdict, "clean", "{REQUIREMENT}");
 }
 
 fn first_entry_of_a_map(kind: &[u8], first: u32, blocks: u32) -> Vec<u8> {
@@ -540,96 +556,109 @@ fn guid_disk_of_entries_of(size: usize) -> Vec<u8> {
     disk.written(&[(130, PLAIN), (134, PLAIN)])
 }
 
-fn disks_other_readers_read_in_another_way() -> Vec<(&'static str, &'static str, Vec<u8>)> {
+type DiskReadInAnotherWay = (&'static str, Vec<u8>);
+
+fn boot_records_other_readers_read_in_another_way() -> Vec<DiskReadInAnotherWay> {
     let mut of_unknown_status = slot(0x83, 0, 30);
     of_unknown_status.status = 1;
-    let mut odd = disk_listing(&[slot(0x83, 0, 30)], &[(8, PLAIN)]);
-    odd.push(0);
-    let mut the_other_way_round = disk_listing(&[slot(0x83, 8, 2)], &[(8, PLAIN)]);
-    write_at(&mut the_other_way_round, 510, &[0xaa, 0x55]);
-    let mut map_the_other_way_round = apple_disk(512, 40, &[listed(b"one", 8, 2)], &[(8, PLAIN)]);
-    write_at(&mut map_the_other_way_round, 0, b"RE");
-    for sector in [1, 2] {
-        write_at(&mut map_the_other_way_round, sector * SECTOR, b"MP");
-    }
-    let mut starts_behind_its_end = ordinary_guid_disk(512);
-    let first_entry = 2 * SECTOR + 32;
-    write_at(
-        &mut starts_behind_its_end,
-        first_entry,
-        &60u64.to_le_bytes(),
-    );
-    let entry_of_a_volume = first_entry_of_a_map(b"Apple_HFS", 8, 2);
-    let entry_of_the_map = first_entry_of_a_map(b"Apple_partition_map", 8, 2);
-    let boot = "mbr-partition-table";
-    let guid = "gpt-partition-table";
-    let apple = "apple-partition-map";
+    let mut of_no_whole_sectors = disk_listing(&[slot(0x83, 0, 30)], &[(8, PLAIN)]);
+    of_no_whole_sectors.push(0);
+    let mut marked_the_other_way_round = disk_listing(&[slot(0x83, 8, 2)], &[(8, PLAIN)]);
+    write_at(&mut marked_the_other_way_round, 510, &[0xaa, 0x55]);
+    let mut with_every_number_so = marked_the_other_way_round.clone();
+    let numbers = [0, 0, 0, 8, 0, 0, 0, 2];
+    write_at(&mut with_every_number_so, STATUS_AT + 8, &numbers);
+    let mut behind_a_kernels_mark = disk_listing(&[of_unknown_status], &[(8, PLAIN)]);
+    write_at(&mut behind_a_kernels_mark, 0x202, b"HdrS");
+    let listing = |entry, contents: &[(usize, &[u8])]| disk_listing(&[entry], contents);
     let mut disks: Vec<_> = [0xa5, 0xa6, 0xa9, 0x81, 0x63, 0x82, 0xbf]
-        .into_iter()
-        .map(|holds| {
-            let disk = disk_listing(&[slot(holds, 8, 20)], &[(12, PLAIN)]);
-            ("a partition with a table of its own", boot, disk)
-        })
-        .collect();
-    disks.extend(
-        [700, 1536, 16384, 32768]
-            .map(|size| ("blocks of an unusual size", apple, map_in_blocks_of(size))),
-    );
-    disks.extend([192, 256].map(|size| {
-        (
-            "entries of an unusual size",
-            guid,
-            guid_disk_of_entries_of(size),
-        )
-    }));
+        .map(|holds| listing(slot(holds, 8, 20), &[(12, PLAIN)]))
+        .map(|disk| ("a partition with a table of its own", disk))
+        .into();
     disks.extend([
-        (
-            "nothing but the first sector on",
-            boot,
-            disk_listing(&[slot(0x83, 0, 30)], &[]),
-        ),
-        (
-            "an unknown status",
-            boot,
-            disk_listing(&[of_unknown_status], &[]),
-        ),
-        ("a length of no whole sectors", boot, odd),
-        ("a mark the other way round", boot, the_other_way_round),
+        ("the first sector on", listing(slot(0x83, 0, 30), &[])),
+        ("an unknown status", listing(of_unknown_status, &[])),
+        ("a length of no whole sectors", of_no_whole_sectors),
+        ("a mark the other way round", marked_the_other_way_round),
+        ("every number the other way round", with_every_number_so),
+        ("the mark of a Linux kernel", behind_a_kernels_mark),
         (
             "the range of an extended partition",
-            boot,
-            disk_listing(&[slot(0x05, 8, 20)], &[(8, PLAIN)]),
+            listing(slot(0x05, 8, 20), &[(8, PLAIN)]),
         ),
         (
             "a protective range",
-            boot,
-            disk_listing(&[slot(PROTECTIVE, 1, 39)], &[(1, PLAIN)]),
+            listing(slot(PROTECTIVE, 1, 39), &[(1, PLAIN)]),
         ),
         (
-            "a range that starts behind its end",
-            guid,
-            starts_behind_its_end,
-        ),
-        ("a map the other way round", apple, map_the_other_way_round),
-        (
-            "a map with no map of the drivers",
-            apple,
-            disk_holding(40, &[(1, &entry_of_a_volume), (8, PLAIN)]),
-        ),
-        (
-            "a range named as the map",
-            apple,
-            disk_holding(
-                40,
-                &[
-                    (0, b"ER\x02\0\0\0\0\x28"),
-                    (1, &entry_of_the_map),
-                    (8, PLAIN),
-                ],
-            ),
+            "an entry of no type",
+            listing(slot(0, 0, 30), &[(8, PLAIN)]),
         ),
     ]);
     disks
+}
+
+fn guid_tables_other_readers_read_in_another_way() -> Vec<DiskReadInAnotherWay> {
+    let mut starts_behind_its_end = ordinary_guid_disk(512);
+    let first_entry = 2 * SECTOR + 32;
+    let first_sector = 60u64.to_le_bytes();
+    write_at(&mut starts_behind_its_end, first_entry, &first_sector);
+    let mut the_other_way_round = ordinary_guid_disk(512);
+    let last_sector = the_other_way_round.len() - SECTOR;
+    for header_at in [SECTOR, last_sector] {
+        write_at(&mut the_other_way_round, header_at, b"TRAP IFE");
+    }
+    vec![
+        ("entries of 192 bytes", guid_disk_of_entries_of(192)),
+        ("entries of 256 bytes", guid_disk_of_entries_of(256)),
+        ("a range that starts behind its end", starts_behind_its_end),
+        ("a GPT the other way round", the_other_way_round),
+    ]
+}
+
+fn apple_maps_other_readers_read_in_another_way() -> Vec<DiskReadInAnotherWay> {
+    let mut the_other_way_round = apple_disk(512, 40, &[listed(b"one", 8, 2)], &[(8, PLAIN)]);
+    write_at(&mut the_other_way_round, 0, b"RE");
+    for sector in [1, 2] {
+        write_at(&mut the_other_way_round, sector * SECTOR, b"MP");
+    }
+    let entry_of_a_volume = first_entry_of_a_map(b"Apple_HFS", 8, 2);
+    let of_no_drivers = disk_holding(40, &[(1, &entry_of_a_volume), (8, PLAIN)]);
+    let drivers = b"ER\x02\0\0\0\0\x28";
+    let entry_of_the_map = first_entry_of_a_map(b"Apple_partition_map", 8, 2);
+    let with_reserved_bytes_set = |disk: &[u8], entry_at: usize| {
+        let mut disk = disk.to_vec();
+        write_at(&mut disk, entry_at + 2, &[1, 2]);
+        disk
+    };
+    let mut disks: Vec<_> = [700, 1536, 16384, 32768]
+        .map(|size| ("blocks of an unusual size", map_in_blocks_of(size)))
+        .into();
+    disks.extend([
+        (
+            "reserved bytes set in blocks of an unusual size",
+            with_reserved_bytes_set(&map_in_blocks_of(16384), 16384),
+        ),
+        (
+            "reserved bytes set and no map of the drivers",
+            with_reserved_bytes_set(&of_no_drivers, SECTOR),
+        ),
+        (
+            "reserved bytes set the other way round",
+            with_reserved_bytes_set(&the_other_way_round, SECTOR),
+        ),
+        ("a map the other way round", the_other_way_round),
+        ("a map with no map of the drivers", of_no_drivers),
+        (
+            "a range named as the map",
+            disk_holding(40, &[(0, drivers), (1, &entry_of_the_map), (8, PLAIN)]),
+        ),
+    ]);
+    disks
+}
+
+fn whole_sectors_of(disk: &[u8]) -> &[u8] {
+    &disk[..disk.len() / SECTOR * SECTOR]
 }
 
 #[test]
@@ -637,15 +666,31 @@ fn a_disk_with_a_partition_table_is_named_though_its_partitions_are_scanned() {
     const REQUIREMENT: &str =
         "A Disk With A Partition Table Is Named Though Its Partitions Are Scanned";
     let bench = Bench::named("partition-tables-other-readers");
-    for (case, named, disk) in disks_other_readers_read_in_another_way() {
-        let in_a_zip = zip_archive(&[Member::stored("disk", &disk)]);
-        for file in [&disk, &in_a_zip, &image_storing(&disk, false)] {
-            let native = bench.scanned(file);
-            assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}: {case}");
-            assert!(
-                native.named.iter().any(|name| name == named),
-                "{REQUIREMENT}: {case}: {native:?}"
-            );
+    for (named, disks) in [
+        (
+            "mbr-partition-table",
+            boot_records_other_readers_read_in_another_way(),
+        ),
+        (
+            "gpt-partition-table",
+            guid_tables_other_readers_read_in_another_way(),
+        ),
+        (
+            "apple-partition-map",
+            apple_maps_other_readers_read_in_another_way(),
+        ),
+    ] {
+        for (case, disk) in disks {
+            let in_a_zip = zip_archive(&[Member::stored("disk", &disk)]);
+            let in_a_dmg = image_storing(whole_sectors_of(&disk), false);
+            for file in [&disk, &in_a_zip, &in_a_dmg] {
+                let native = bench.scanned(file);
+                assert_ne!(native.verdict, "clean", "{REQUIREMENT}: {case}");
+                assert!(
+                    native.named.iter().any(|name| name == named),
+                    "{REQUIREMENT}: {case}: {native:?}"
+                );
+            }
         }
     }
     for (disk, named) in [

@@ -3031,12 +3031,22 @@ fn only_what_is_named_is_left(
     contents: &[u8],
     named: Option<(&str, &str)>,
 ) -> Checked<()> {
+    only_these_are_left(requirement, image, file, contents, named.as_slice())
+}
+
+fn only_these_are_left(
+    requirement: &str,
+    image: &Path,
+    file: &Path,
+    contents: &[u8],
+    named: &[(&str, &str)],
+) -> Checked<()> {
     write_file(file, contents)?;
     let (exit, records) = scanned(debar_scan(image)?.arg(file))?;
     let record = records.first().ok_or("no record")?;
     let expected: Vec<(String, String)> = named
-        .into_iter()
-        .map(|(what, cause)| (what.to_owned(), cause.to_owned()))
+        .iter()
+        .map(|(what, cause)| ((*what).to_owned(), (*cause).to_owned()))
         .collect();
     assert_eq!(
         content_findings(record)?,
@@ -3044,9 +3054,10 @@ fn only_what_is_named_is_left(
         "{requirement}: {}: {record}",
         file.display()
     );
-    let (verdict, code) = match named {
-        Some(_) => ("incomplete", 2),
-        None => ("clean", 0),
+    let (verdict, code) = if named.is_empty() {
+        ("clean", 0)
+    } else {
+        ("incomplete", 2)
     };
     assert_eq!(
         record["verdict"],
@@ -3491,12 +3502,18 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
     }
     for (what, marks) in behind_any {
         for (by, contents) in documents_holding(marks)? {
-            only_what_is_named_is_left(
+            let mut named = vec![(what, NOT_BUILT)];
+            let its_first_sector_starts_a_document =
+                what == "mbr-partition-table" && by == "ole2-behind-its-size";
+            if its_first_sector_starts_a_document {
+                named.push(("bytes-in-use", "not-accounted-for"));
+            }
+            only_these_are_left(
                 requirement,
                 &official.image,
                 &directory.join(format!("{what}-in-{by}")),
                 &contents,
-                Some((what, NOT_BUILT)),
+                &named,
             )?;
         }
     }

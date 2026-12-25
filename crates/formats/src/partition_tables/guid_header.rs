@@ -7,6 +7,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 
 pub const MARK: &[u8] = b"EFI PART";
+pub const MARK_THE_OTHER_WAY_ROUND: &[u8] = b"TRAP IFE";
 pub const SECTOR_SIZES_THE_REFERENCE_READS: [u64; 4] = [512, 1024, 2048, 4096];
 pub const SECTOR_SIZES: [u64; 5] = [512, 1024, 2048, 4096, 8192];
 pub const HEADER_BYTES: u64 = 92;

@@ -14,7 +14,7 @@ const BLOCK_SIZE_AT: usize = 2;
 const BLOCKS_AT: usize = 4;
 const MARK_AS_TYPED: &[u8] = b"PM\0\0";
 pub const MARK: &[u8] = b"PM";
-const MARK_THE_OTHER_WAY_ROUND: &[u8] = b"MP\0\0";
+const MARK_THE_OTHER_WAY_ROUND: &[u8] = b"MP";
 const ENTRY_BYTES: u64 = 136;
 const ENTRIES_AT: usize = 4;
 const FIRST_BLOCK_AT: usize = 8;
@@ -93,7 +93,7 @@ pub fn holds_a_map_somebody_reads(
     stated: BlockSizeStated,
 ) -> Result<bool, InputError> {
     for block_size in stated.block_sizes() {
-        if is_marked_in_either_order_at(disk, block_size)?
+        if starts_a_map_in_either_order(disk, block_size, stated)?
             || MapEntry::starts_a_map_of(disk, block_size, stated)?.is_some()
         {
             return Ok(true);
@@ -102,13 +102,26 @@ pub fn holds_a_map_somebody_reads(
     Ok(false)
 }
 
-fn is_marked_in_either_order_at(disk: &Object<'_>, at: u64) -> Result<bool, InputError> {
-    Ok(read_within(disk, at, MARK_AS_TYPED.length())?
-        .is_some_and(|bytes| starts_in_either_order(&bytes)))
+fn starts_a_map_in_either_order(
+    disk: &Object<'_>,
+    block_size: u64,
+    stated: BlockSizeStated,
+) -> Result<bool, InputError> {
+    let Some(entry) = read_within(disk, block_size, ENTRY_BYTES)? else {
+        return Ok(false);
+    };
+    let blocks = disk.length().checked_div(block_size).unwrap_or_default();
+    let first_block = big_endian_u32(&entry, FIRST_BLOCK_AT);
+    let starts_there = |first_block: u32| u64::from(first_block) < blocks;
+    Ok(entry.starts_with(MARK_AS_TYPED)
+        || starts_in_either_order(&entry)
+            && (stated != BlockSizeStated::Nowhere
+                || starts_there(first_block)
+                || starts_there(first_block.swap_bytes())))
 }
 
 pub fn starts_in_either_order(bytes: &[u8]) -> bool {
-    bytes.starts_with(MARK_AS_TYPED) || bytes.starts_with(MARK_THE_OTHER_WAY_ROUND)
+    bytes.starts_with(MARK) || bytes.starts_with(MARK_THE_OTHER_WAY_ROUND)
 }
 
 pub fn is_marked_where_its_driver_map_says(disk: &Object<'_>) -> Result<bool, InputError> {
@@ -116,7 +129,8 @@ pub fn is_marked_where_its_driver_map_says(disk: &Object<'_>) -> Result<bool, In
         return Ok(false);
     };
     let block_size = u64::from(drivers.block_size);
-    Ok(block_size > SMALLEST_BLOCK && is_marked_in_either_order_at(disk, block_size)?)
+    let mark = read_within(disk, block_size, MARK.length())?;
+    Ok(block_size > SMALLEST_BLOCK && mark.is_some_and(|mark| starts_in_either_order(&mark)))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

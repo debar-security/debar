@@ -5,6 +5,7 @@ use crate::object::Object;
 use crate::partition_tables::apple_map::{BlockSizeStated, holds_a_map_somebody_reads};
 use crate::partition_tables::boot_record::{BootRecord, SHORTEST_DISK};
 use crate::partition_tables::everything_listed::{TablesToRead, holds_a_guid_header};
+use crate::partition_tables::marks::holds_a_guid_table_the_other_way_round;
 
 pub fn tables_marked_and_not_left_by_a_switch(
     disk: &Object<'_>,
@@ -18,7 +19,9 @@ pub fn tables_marked_and_not_left_by_a_switch(
     {
         marked.push(PartitionTable::BootRecord);
     }
-    if is_left_open(LeftByASwitch::GuidPartitionTable) && holds_a_guid_table {
+    if is_left_open(LeftByASwitch::GuidPartitionTable)
+        && (holds_a_guid_table || holds_a_guid_table_the_other_way_round(disk)?)
+    {
         marked.push(PartitionTable::Guid);
     }
     if is_left_open(LeftByASwitch::ApplePartitionMap)
@@ -41,6 +44,7 @@ fn holds_a_boot_record_somebody_reads(
     };
     let stands_for_the_guid_table = beside_a_guid_table && record.lists_a_guid_table_first();
     Ok(!stands_for_the_guid_table
-        && record.lists_something_in_either_order()
-        && !record.is_code_of_a_linux_kernel_on(disk)?)
+        && (record.is_read_whatever_its_statuses_on(disk.length())
+            || record.is_believed_on(disk.length())
+                && !record.is_code_of_a_linux_kernel_on(disk)?))
 }
