@@ -92,7 +92,7 @@
       "have": [
         "Byte store with encrypted spill",
         "Error and not-scanned records",
-        "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections"
+        "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections, ISO 9660 and UDF images, HFS+ volumes, disks by their partition table, Word 2003 XML, HWPML and XDP documents, XAR"
       ],
       "gaps": [
         "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
