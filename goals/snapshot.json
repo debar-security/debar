@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:35:40Z",
+ "generatedAt": "2026-12-25T11:48:40Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -332,13 +332,26 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 16,
+    "open": 17,
     "closed14d": 8,
     "active": 10,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 820,
+     "title": "The files inside NSIS installers are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/820",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
+     "pr": null
+    },
     {
      "number": 893,
      "title": "Scan the files of ISO 9660 disk images",
@@ -1019,7 +1032,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 21,
+    "open": 20,
     "closed14d": 30,
     "active": 8,
     "waiting": 0
@@ -1082,16 +1095,6 @@
      "number": 807,
      "title": "Ordinary installers are never scanned whole at the default settings",
      "url": "https://github.com/debar-security/debar/issues/807",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 820,
-     "title": "The files inside NSIS installers are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/820",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4258,6 +4261,7 @@
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
  "problems": [
-  "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+  "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
+  "#820 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
 }
