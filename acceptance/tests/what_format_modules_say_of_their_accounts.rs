@@ -55,7 +55,7 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     ("zip.rs", "a ZIP mark with no local header after it"),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_AC15S: [(&str, &str); 15] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 15] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
     ("flash.rs", "Flash"),
@@ -78,7 +78,7 @@ const NOT_YET_ON_THE_AC15S: [(&str, &str); 15] = [
     ),
     ("xz.rs", "xz"),
 ];
-const WHERE_THE_AC15S_ARE_KEPT: &str = "accounts.rs";
+const WHERE_THE_ACCOUNTS_ARE_KEPT: &str = "accounts.rs";
 const NEVER_OF_THIS_FORMAT: &str = ".was_never_of_this_format(";
 const HOLDS_NOTHING_OF_ITS_FORMAT: &str = "HeaderCheck::HoldsNothingOfItsFormat {";
 const FREE_IN_A_RUN: &str = ".is_free(";
@@ -108,7 +108,7 @@ fn sources_of_the_format_modules() -> Vec<(String, String)> {
             let name = path.strip_prefix(&modules).unwrap().to_str().unwrap();
             (name.to_owned(), fs::read_to_string(path).unwrap())
         })
-        .filter(|(name, _)| name != WHERE_THE_AC15S_ARE_KEPT)
+        .filter(|(name, _)| name != WHERE_THE_ACCOUNTS_ARE_KEPT)
         .collect();
     sources.sort_unstable();
     sources
@@ -159,7 +159,10 @@ fn each_place_that_frees_part_of_a_decoded_run_is_listed_with_its_reason() {
 #[test]
 fn each_module_not_yet_on_the_accounts_is_listed_by_name() {
     let sources = sources_of_the_format_modules();
-    assert_eq!(reasons_given_after(&sources, NOT_YET), NOT_YET_ON_THE_AC15S);
+    assert_eq!(
+        reasons_given_after(&sources, NOT_YET),
+        NOT_YET_ON_THE_ACCOUNTS
+    );
 }
 
 #[test]
