@@ -10,11 +10,11 @@ What a scan makes of a file that goes on where the format at its start has ended
 
 ## What Stands Directly Behind The End Of An Archive Or A Document Is Scanned
 
-- An archive, a document, a compressed file, a web page, a mail message, a program or a disk image that stands directly behind the end of a ZIP, RAR, 7z, ARJ, LHA, EGG or ALZ archive, a compiled AutoIt script, an OLE2, PDF or RTF document or a Flash file is extra content (`specs/extra-content.lazyspec.md`), opened as it would be by itself. Where Debar does not open its format, or a limit leaves it out, it is named.
+- An archive, a document, a compressed file, a web page, a mail message, a program or a disk image that stands directly behind the end of a ZIP, RAR, 7z, ARJ, LHA, EGG or ALZ archive, a compiled AutoIt script, an OLE2, PDF or RTF document or a Flash file is extra content (`specs/extra-content.lazyspec.md`), scanned as an object of its own. Where Debar does not open its format there, or a limit leaves it out, it is named, as most disk images are.
 - Zero bytes and white space between the two are passed over, however many there are. A disk image or volume whose mark lies further on than its first byte is found where it starts.
-- Behind a ZIP archive this holds both for what follows the end record and for what follows the archive's comment, so a comment holding a whole archive is scanned as well.
+- Behind a ZIP archive this holds both for what follows the end record and for what follows the archive's comment, whatever the comment reads as, so a comment holding a whole archive is scanned as well.
 - An archive ends where its own structure says: at its end mark or end record, behind the header a 7z archive's first bytes lead to, behind the last sector an OLE2 document's allocation table says is in use, behind a PDF's last `%%EOF`, and behind the brace that closes the first group of an RTF document.
-- What is found there is asked the same question about its own end, up to `limits.depth`.
+- What is found there is asked the same question about its own end, up to `limits.depth`, and so is an archive there whose files Debar opened as files of the outer one.
 - Text, and bytes in no format Debar knows, leave no finding there, nor does a file of a known format behind them. Such bytes behind a format Debar opens are matched as part of the file that holds them.
 
 ## An LHA Or Tar Archive Or A DMG Image That Starts As Another Format Is Scanned As What It Is

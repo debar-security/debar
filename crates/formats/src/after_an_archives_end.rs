@@ -1,15 +1,17 @@
 use std::collections::VecDeque;
 
 use debar_image::ObjectKind;
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::charged_instructions::charge_instructions;
 use crate::little_endian::read_within;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const PIECE: u64 = 64 * 1024;
+const INSTRUCTIONS_FOR_A_PIECE: u64 = 600;
+const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER: u64 = 12;
 const BYTES_OF_A_FIRST_MARK: u64 = 6;
 const FIRST_MARKS_BEHIND_ZEROS: [(&[u8], u64); 5] = [
     (b"\x01CD001", 32_768),
@@ -117,7 +119,14 @@ pub fn first_byte_neither_zero_nor_white_space(
     object: &Object<'_>,
     from: u64,
 ) -> Result<Option<u64>, InputError> {
-    first_byte_not_among(b"\0\t\n\r ", object, from)
+    first_byte_not_among(b"\0\t\n\x0c\r ", object, from)
+}
+
+pub fn first_byte_not_white_space(
+    object: &Object<'_>,
+    from: u64,
+) -> Result<Option<u64>, InputError> {
+    first_byte_not_among(b"\t\n\x0c\r ", object, from)
 }
 
 fn first_byte_not_among(
@@ -130,9 +139,11 @@ fn first_byte_not_among(
     while at < object.length() {
         let taken = object.length().saturating_sub(at).min(PIECE);
         piece.resize(usize::try_from(taken).unwrap_or(0), 0);
-        object
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Decoded, taken)?;
+        charge_instructions(
+            &object.work(),
+            INSTRUCTIONS_FOR_A_PIECE
+                .saturating_add(taken.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER)),
+        )?;
         object.read_at(at, &mut piece)?;
         if let Some(found) = piece.iter().position(|byte| !passed_over.contains(byte)) {
             return Ok(Some(

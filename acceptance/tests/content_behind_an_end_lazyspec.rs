@@ -22,6 +22,7 @@ use acceptance::{
 };
 use flate2::Compression;
 use flate2::write::{GzEncoder, ZlibEncoder};
+use lzma_rust2::{LzmaOptions, LzmaWriter};
 use samples::lha::planted_lha_archives;
 use samples::{Marks, text_starting_with};
 
@@ -88,7 +89,25 @@ fn hidden() -> Vec<u8> {
     gzip(&text_starting_with(MARK, 400))
 }
 
-fn flash_files() -> [(&'static str, Vec<u8>); 2] {
+fn lzma_flash_file(body: &[u8]) -> Vec<u8> {
+    let mut options = LzmaOptions::with_preset(6);
+    options.dict_size = 1 << 16;
+    let mut writer = LzmaWriter::new_no_header(Vec::new(), &options, true).unwrap();
+    let properties = writer.props();
+    writer.write_all(body).unwrap();
+    let data = writer.finish().unwrap();
+    [
+        b"ZWS\x0d",
+        &u32::try_from(body.len() + 8).unwrap().to_le_bytes()[..],
+        &u32::try_from(data.len()).unwrap().to_le_bytes(),
+        &[properties],
+        &options.dict_size.to_le_bytes(),
+        &data,
+    ]
+    .concat()
+}
+
+fn flash_files() -> [(&'static str, Vec<u8>); 3] {
     let body = [&[0x08, 0x00, 0x00, 0x0c, 0x01, 0x00][..], &[0u8; 40]].concat();
     let length = u32::try_from(body.len() + 8).unwrap().to_le_bytes();
     let mut packed = ZlibEncoder::new(Vec::new(), Compression::best());
@@ -99,6 +118,7 @@ fn flash_files() -> [(&'static str, Vec<u8>); 2] {
             "packed flash",
             [b"CWS\x08", &length[..], &packed.finish().unwrap()].concat(),
         ),
+        ("lzma flash", lzma_flash_file(&body)),
     ]
 }
 
@@ -143,7 +163,11 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
         );
     }
     a_whole_archive_in_a_comment_is_scanned(&bench, requirement);
+    what_a_comment_reads_as_hides_nothing_behind_it(&bench, requirement);
+    an_archive_found_behind_an_end_ends_too(&bench, requirement);
+    white_space_before_an_archive_hides_nothing(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
+    a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
 }
 
 fn a_whole_archive_in_a_comment_is_scanned(bench: &Bench, requirement: &str) {
@@ -154,6 +178,75 @@ fn a_whole_archive_in_a_comment_is_scanned(bench: &Bench, requirement: &str) {
     let archive = [archive, hidden].concat();
     let found = bench.scan(&archive, &[]);
     assert_eq!(found.detections, [DETECTED], "{requirement}: a comment");
+}
+
+fn what_a_comment_reads_as_hides_nothing_behind_it(bench: &Bench, requirement: &str) {
+    for comment in [&b"words"[..], b"MZ words", PAGE, b"{\\rtf1 x}words"] {
+        let mut archive = zip_archive(&[Member::deflated("one", b"plain words")]);
+        let length_at = archive.len() - 2;
+        archive[length_at..].copy_from_slice(&u16::try_from(comment.len()).unwrap().to_le_bytes());
+        let found = bench.scan(&[&archive, comment, &hidden()].concat(), &[]);
+        assert_eq!(
+            found.detections,
+            [DETECTED],
+            "{requirement}: behind the comment {comment:?}"
+        );
+    }
+}
+
+fn an_archive_found_behind_an_end_ends_too(bench: &Bench, requirement: &str) {
+    let archive = zip_archive(&[
+        Member::stored("folder/", b""),
+        Member::deflated("one", b"plain words"),
+        Member::deflated("none", b""),
+        Member::deflated("two", b"more plain words"),
+    ]);
+    for (name, first) in files_that_tell_their_end() {
+        for between in [&b""[..], &[0; 700], b"\n"] {
+            let quiet = [&first, between, &archive].concat();
+            assert_eq!(
+                bench.scan(&quiet, &[]).verdict,
+                "clean",
+                "{requirement}: a ZIP archive behind {name}"
+            );
+            let found = bench.scan(&[&quiet, between, &hidden()].concat(), &[]);
+            assert_eq!(
+                found.detections,
+                [DETECTED],
+                "{requirement}: behind a ZIP archive behind {name}"
+            );
+        }
+    }
+}
+
+fn white_space_before_an_archive_hides_nothing(bench: &Bench, requirement: &str) {
+    let of_a_page = samples::lha::stored_archive(&[("a.htm", PAGE), ("b.gz", &hidden())]);
+    let named_as_a_page = tar_archive(&[
+        Entry::file("<html><head><body>", PAGE),
+        Entry::file("b.gz", &hidden()),
+    ]);
+    for between in [&b"\n"[..], b"\r\n", b" \x0c\t", b"\n\0\0 "] {
+        for archive in [&of_a_page, &named_as_a_page] {
+            let found = bench.scan(&[RTF, between, archive].concat(), &[]);
+            assert_eq!(
+                found.detections,
+                [DETECTED],
+                "{requirement}: behind {between:?}"
+            );
+        }
+    }
+}
+
+fn a_file_that_only_ends_spends_no_work_beyond_its_own(bench: &Bench, requirement: &str) {
+    let archive = zip_archive(&[Member::deflated("one", b"plain words")]);
+    for file in [&archive[..], PDF, RTF, PAGE, b"plain words"] {
+        let found = bench.scan(file, &["--limits.extra-content-work=0ms"]);
+        assert_eq!(found.verdict, "clean", "{requirement}: {:?}", found.named);
+        assert_eq!(found.named, [""; 0], "{requirement}");
+    }
+    let followed = [PDF, &hidden()].concat();
+    let found = bench.scan(&followed, &["--limits.extra-content-work=0ms"]);
+    assert_eq!(found.named, ["extra-content-work"], "{requirement}");
 }
 
 fn a_chain_is_followed_to_the_depth_allowed(bench: &Bench, requirement: &str) {

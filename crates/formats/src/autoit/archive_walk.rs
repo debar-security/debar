@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::AfterTheWindow;
+use crate::after_an_archives_end::first_byte_neither_zero_nor_white_space;
 use crate::autoit::members::{Archive, DIGEST_AT, Found, Member, MemberKind, Storage, Version};
 use crate::autoit::onward::first_mark_from;
 use crate::held_bytes::BoundedMemory;
@@ -120,24 +121,59 @@ pub fn passed_over_as_too_small(member: &Member) -> bool {
     member.storage == Storage::Packed && (1..LEAST_PACKED_BYTES).contains(&member.data.length)
 }
 
-pub fn end_of_an_archive(object: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
-    each_window_in_use(object, &mut |_| AfterTheWindow::GoOn).map(|end| end.into_iter().collect())
+pub fn ends_no_further_archive_follows(
+    object: &Object<'_>,
+    _: &BoundedMemory,
+) -> Result<Vec<u64>, InputError> {
+    let mut ends = Vec::new();
+    let mut next = archive_from(object, 0)?;
+    while let Some(archive) = next {
+        let end = end_of_the_members(object, &archive, &mut |_| AfterTheWindow::GoOn)?;
+        let Some(end) = end else {
+            break;
+        };
+        if archive.member_at(object, end)? == Found::BrokenMember {
+            break;
+        }
+        next = archive_from(object, end)?;
+        let followed_by = first_byte_neither_zero_nor_white_space(object, end)?;
+        let an_archive_follows = next
+            .as_ref()
+            .is_some_and(|next| followed_by == Some(next.starts_at));
+        if !an_archive_follows {
+            ends.truncate(1);
+            ends.push(end);
+        }
+    }
+    Ok(ends)
+}
+
+fn archive_from(object: &Object<'_>, from: u64) -> Result<Option<Archive>, InputError> {
+    match first_mark_from(object, from)? {
+        Some(mark) => Archive::at(object, mark),
+        None => Ok(None),
+    }
 }
 
 pub fn each_window_in_use(
     object: &Object<'_>,
     each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
 ) -> Result<Option<u64>, InputError> {
-    let Some(mark) = first_mark_from(object, 0)? else {
+    let Some(archive) = archive_from(object, 0)? else {
         return Ok(None);
     };
-    let Some(archive) = Archive::at(object, mark)? else {
-        return Ok(None);
-    };
-    let end = object.length();
     if archive.starts_at > 0 && each(between(0, archive.starts_at)) == AfterTheWindow::Stop {
         return Ok(None);
     }
+    end_of_the_members(object, &archive, each)
+}
+
+fn end_of_the_members(
+    object: &Object<'_>,
+    archive: &Archive,
+    each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
+) -> Result<Option<u64>, InputError> {
+    let end = object.length();
     let mut at = archive.first_member_at();
     while let Found::Member(member) = archive.member_at(object, at)? {
         let data = between(member.data.offset.min(end), member.data.end().min(end));
@@ -199,6 +235,27 @@ mod tests {
         })
         .unwrap();
         assert_eq!(stated, windows);
+    }
+
+    #[test]
+    fn only_an_end_no_further_archive_follows_is_told() {
+        let (archive, _) = archive_of(&[7, 300]);
+        let length = archive.as_slice().length();
+        let ends_of = |parts: &[&[u8]]| {
+            let object = Object::held(parts.concat(), WorkMeter::unlimited());
+            ends_no_further_archive_follows(&object, &BoundedMemory::bounded_by(None)).unwrap()
+        };
+        assert_eq!(ends_of(&[b"words"]), []);
+        assert_eq!(ends_of(&[&archive, b"tail"]), [length]);
+        assert_eq!(ends_of(&[&archive, &archive, b"tail"]), [length * 2]);
+        assert_eq!(
+            ends_of(&[&archive, b" \0\n", &archive, b"tail"]),
+            [length * 2 + 3]
+        );
+        assert_eq!(
+            ends_of(&[&archive, b"tail", &archive, b"tail", &archive]),
+            [length, length * 3 + 8]
+        );
     }
 
     #[test]

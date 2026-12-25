@@ -5889,6 +5889,35 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
     with_a_damaged_main_header[zip_length + RAR5_MARKER_LENGTH] ^= 1;
     let mut with_a_damaged_file_header = appended.to_vec();
     with_a_damaged_file_header[zip_length + rar5_first_file_header_at(rar5)] ^= 1;
+    for (carrier, named, what) in [
+        (&followed, &[][..], "followed"),
+        (
+            &with_a_damaged_main_header,
+            &["damaged-structure"],
+            "an end block after a damaged main header",
+        ),
+        (
+            &with_a_damaged_file_header,
+            &["damaged-structure"],
+            "an end block after a file header failing its checksum",
+        ),
+    ] {
+        for (options, held, named) in [
+            (&[][..], 0, &[][..]),
+            (&["--unproved-extra-content"], held, named),
+        ] {
+            let found = objects(directory, image, carrier, options);
+            assert_eq!(limits(&found[0]), named, "{REQUIREMENT} {what} {options:?}");
+            assert_eq!(
+                found
+                    .iter()
+                    .filter(|object| object["sha256"] == sha256(file).as_str())
+                    .count(),
+                held,
+                "{REQUIREMENT} {what} {options:?}"
+            );
+        }
+    }
     let held_in_a_zip = zip_archive(&[Member::stored("inner.rar", rar5)]);
     let held_too_many = zip_archive(&[
         Member::stored("first.rar", rar5),
@@ -5901,18 +5930,7 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
         TarEntry::file("third.rar", rar5),
     ]);
     for (carrier, held, what) in [
-        (&followed, 0, "followed"),
         (&without_a_marker, 0, "an end block without a marker"),
-        (
-            &with_a_damaged_main_header,
-            0,
-            "an end block after a damaged main header",
-        ),
-        (
-            &with_a_damaged_file_header,
-            0,
-            "an end block after a file header failing its checksum",
-        ),
         (&held_in_a_zip, 1, "held"),
         (&held_too_many, 3, "held past extra-files"),
         (&held_in_a_tar, 3, "held in a tar"),

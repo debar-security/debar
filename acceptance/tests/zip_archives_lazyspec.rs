@@ -983,7 +983,7 @@ fn with_bytes_in_no_member(first: &Member, second: &Member) -> [(Vec<u8>, &'stat
 }
 
 fn bytes_in_no_member_are_named_behind_other_bytes_too(
-    named: &dyn Fn(&[u8]) -> (String, Vec<String>),
+    named: impl Fn(&[u8]) -> (String, Vec<String>),
     requirement: &str,
 ) {
     let [first, second] = plain_members();
@@ -1079,7 +1079,7 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
         clean,
         "{REQUIREMENT}: bytes behind the end record"
     );
-    bytes_in_no_member_are_named_behind_other_bytes_too(&named, REQUIREMENT);
+    bytes_in_no_member_are_named_behind_other_bytes_too(named, REQUIREMENT);
     for (file, what, says) in where_other_end_records_or_headers_lie(&archive, &first, &second) {
         assert_eq!(
             named(&file),

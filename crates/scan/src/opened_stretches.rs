@@ -72,6 +72,10 @@ impl OpenedStretches {
         self.ends_by_start.get(&starts_at).copied()
     }
 
+    pub(crate) fn first_start_from(&self, offset: u64) -> Option<u64> {
+        self.ends_by_start.range(offset..).next().map(|(at, _)| *at)
+    }
+
     pub(crate) fn everything_is_named_from(&mut self, offset: u64) {
         self.named_from.get_or_insert(offset);
     }

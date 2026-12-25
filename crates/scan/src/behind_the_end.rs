@@ -1,8 +1,12 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use debar_formats::{
-    Object, ObjectWindow, WhereAVolumeIsSought, disk_layouts_of,
-    first_byte_neither_zero_nor_white_space, what_stands_behind,
+    BoundedMemory, Object, ObjectWindow, WhereAVolumeIsSought, disk_layouts_of,
+    ends_told_by_the_format_of, first_byte_neither_zero_nor_white_space,
+    first_byte_not_white_space, formats_marked_away_from_the_first_byte,
+    starts_a_compiled_autoit_script, what_stands_behind,
 };
-use debar_image::Image;
+use debar_image::{Image, ObjectKind};
 use debar_matching::{MatchingBounds, WorkMeter};
 use debar_platform::input::ObjectBytes as _;
 
@@ -19,71 +23,154 @@ pub(crate) struct Recognised<'a, 'i, 'm, 'r> {
     pub(crate) image: &'i Image<'m>,
     pub(crate) modules: FormatModules<'r>,
     pub(crate) matching: &'a MatchingBounds,
+    pub(crate) memory: &'a BoundedMemory,
     pub(crate) work: &'a WorkMeter,
 }
 
+fn places_behind(object: &Object<'_>, end: u64) -> Result<Vec<ObjectWindow>, ScanFailure> {
+    if end == 0 {
+        return Ok(Vec::new());
+    }
+    let behind_every_blank =
+        first_byte_neither_zero_nor_white_space(object, end)?.map(|offset| ObjectWindow {
+            offset,
+            length: object.length().saturating_sub(offset),
+        });
+    let behind_white_space = first_byte_not_white_space(object, end)?
+        .map(|offset| what_stands_behind(object, offset, NO_BLOCKS))
+        .transpose()?;
+    let mut places = Vec::new();
+    for place in [
+        behind_every_blank,
+        what_stands_behind(object, end, NO_BLOCKS)?,
+        behind_white_space.flatten(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !places.contains(&place) {
+            places.push(place);
+        }
+    }
+    Ok(places)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    AsAKind(ObjectKind),
+    ByMarksOfItsOwn,
+}
+
 impl Recognised<'_, '_, '_, '_> {
-    pub(crate) fn first_behind_any_of(
+    pub(crate) fn behind_the_ends_of(
         &self,
-        ends: &[u64],
+        kind: ObjectKind,
         object: &Object<'_>,
         opened: &OpenedStretches,
-    ) -> Result<Option<ObjectWindow>, ScanFailure> {
-        for end in ends {
-            if let Some(window) = self.behind(*end, object, opened)? {
-                return Ok(Some(window));
-            }
-        }
-        Ok(None)
-    }
-
-    fn behind(
-        &self,
-        end: u64,
-        object: &Object<'_>,
-        opened: &OpenedStretches,
-    ) -> Result<Option<ObjectWindow>, ScanFailure> {
-        let mut behind = what_stands_behind(object, end, NO_BLOCKS)?;
-        while let Some(window) = behind {
-            let Some(opened_until) = opened.end_of_the_one_opened_at(window.offset) else {
-                return self.known_from(object, window);
-            };
-            if opened_until <= window.offset {
-                return Ok(None);
-            }
-            behind = what_stands_behind(object, opened_until, NO_BLOCKS)?;
-        }
-        Ok(None)
-    }
-
-    fn known_from(
-        &self,
-        object: &Object<'_>,
-        window: ObjectWindow,
-    ) -> Result<Option<ObjectWindow>, ScanFailure> {
-        if self.is_known_in(object, window)? {
-            return Ok(Some(window));
-        }
-        let behind_white_space = first_byte_neither_zero_nor_white_space(object, window.offset)?
-            .filter(|offset| *offset > window.offset)
-            .map(|offset| ObjectWindow {
-                offset,
-                length: window.end().saturating_sub(offset),
+    ) -> Result<Vec<ObjectWindow>, ScanFailure> {
+        let mut ends = self.ends_told(kind, object, 0)?;
+        let mut kinds_asked = BTreeSet::from([kind]);
+        let mut known = BTreeMap::new();
+        while let Some(end) = ends.pop_first() {
+            let places = places_behind(object, end)?;
+            let opened_there = places.iter().find_map(|place| {
+                let opened_until = opened.end_of_the_one_opened_at(place.offset)?;
+                Some((*place, opened_until))
             });
-        match behind_white_space {
-            Some(window) if self.is_known_in(object, window)? => Ok(Some(window)),
-            Some(_) | None => Ok(None),
+            let Some((place, opened_until)) = opened_there else {
+                for (window, shown) in self.known_among(object, &places)? {
+                    let mut told =
+                        self.ends_of_one_opened_in_parts(shown, object, window, opened)?;
+                    if told.is_empty() {
+                        known.insert(window.offset, window);
+                    }
+                    ends.append(&mut told);
+                }
+                continue;
+            };
+            let Some(rest) = object.window(place.offset, place.length) else {
+                continue;
+            };
+            let kind = self.kind_of(&rest)?.0;
+            let mut told = if kinds_asked.insert(kind) {
+                self.ends_told(kind, &rest, place.offset)?
+            } else {
+                BTreeSet::new()
+            };
+            told.retain(|end| *end > place.offset);
+            if told.is_empty() && opened_until > place.offset {
+                told.insert(opened_until);
+            }
+            ends.append(&mut told);
         }
+        Ok(known.into_values().collect())
     }
 
-    fn is_known_in(&self, object: &Object<'_>, at: ObjectWindow) -> Result<bool, ScanFailure> {
-        let Some(rest) = object.window(at.offset, at.length) else {
-            return Ok(false);
+    fn ends_told(
+        &self,
+        kind: ObjectKind,
+        object: &Object<'_>,
+        starts_at: u64,
+    ) -> Result<BTreeSet<u64>, ScanFailure> {
+        let Some(ends_of) = ends_told_by_the_format_of(kind) else {
+            return Ok(BTreeSet::new());
         };
-        let layouts = disk_layouts_of(&rest, WhereAVolumeIsSought::AtTheStartAlone)?;
-        if layouts.volume.is_some() || !layouts.kinds.is_empty() {
-            return Ok(true);
+        Ok(ends_of(object, self.memory)?
+            .into_iter()
+            .map(|end| starts_at.saturating_add(end))
+            .collect())
+    }
+
+    fn known_among(
+        &self,
+        object: &Object<'_>,
+        places: &[ObjectWindow],
+    ) -> Result<Vec<(ObjectWindow, Shown)>, ScanFailure> {
+        let mut known: Vec<(ObjectWindow, Shown)> = Vec::new();
+        for place in places.iter().copied() {
+            let Some(shown) = self.shown_at(object, place)? else {
+                continue;
+            };
+            let is_the_same_behind_blanks = matches!(shown, Shown::AsAKind(_))
+                && known.iter().any(|(_, earlier)| *earlier == shown);
+            if !is_the_same_behind_blanks {
+                known.push((place, shown));
+            }
         }
+        Ok(known)
+    }
+
+    fn ends_of_one_opened_in_parts(
+        &self,
+        shown: Shown,
+        object: &Object<'_>,
+        at: ObjectWindow,
+        opened: &OpenedStretches,
+    ) -> Result<BTreeSet<u64>, ScanFailure> {
+        let Shown::AsAKind(kind) = shown else {
+            return Ok(BTreeSet::new());
+        };
+        let Some(first_opened_at) = opened.first_start_from(at.offset) else {
+            return Ok(BTreeSet::new());
+        };
+        let Some(rest) = object.window(at.offset, at.length) else {
+            return Ok(BTreeSet::new());
+        };
+        let ends = self.ends_told(kind, &rest, at.offset)?;
+        if ends.first().is_none_or(|end| first_opened_at >= *end) {
+            return Ok(BTreeSet::new());
+        }
+        let length = object.length().saturating_sub(first_opened_at);
+        let Some(part) = object.window(first_opened_at, length) else {
+            return Ok(BTreeSet::new());
+        };
+        if self.kind_of(&part)?.0 != kind {
+            return Ok(BTreeSet::new());
+        }
+        Ok(ends)
+    }
+
+    fn kind_of(&self, rest: &Object<'_>) -> Result<(ObjectKind, Vec<u8>), ScanFailure> {
         let rules = self
             .image
             .object_kinds()
@@ -101,7 +188,40 @@ impl Recognised<'_, '_, '_, '_> {
             &|first_bytes| self.modules.kind_in_binary_data(first_bytes),
         )?
         .kind;
-        Ok(kind_left_unopened(kind).is_some()
-            || left_unopened_by_its_own_marks(kind, &first_bytes, &rest)?.is_some())
+        let is_opened_by_the_one_before_it =
+            kind == ObjectKind::AutoIt && !starts_a_compiled_autoit_script(&first_bytes);
+        let kind = if is_opened_by_the_one_before_it {
+            ObjectKind::BinaryData
+        } else {
+            kind
+        };
+        Ok((kind, first_bytes))
+    }
+
+    fn shown_at(
+        &self,
+        object: &Object<'_>,
+        at: ObjectWindow,
+    ) -> Result<Option<Shown>, ScanFailure> {
+        let Some(rest) = object.window(at.offset, at.length) else {
+            return Ok(None);
+        };
+        let layouts = disk_layouts_of(&rest, WhereAVolumeIsSought::AtTheStartAlone)?;
+        if layouts.volume.is_some() || !layouts.kinds.is_empty() {
+            return Ok(Some(Shown::ByMarksOfItsOwn));
+        }
+        for (_, kind_shown_in) in formats_marked_away_from_the_first_byte() {
+            if kind_shown_in(&rest)?.is_some() {
+                return Ok(Some(Shown::ByMarksOfItsOwn));
+            }
+        }
+        let (kind, first_bytes) = self.kind_of(&rest)?;
+        if kind_left_unopened(kind).is_some() {
+            return Ok(Some(Shown::AsAKind(kind)));
+        }
+        Ok(
+            left_unopened_by_its_own_marks(kind, &first_bytes, &rest)?
+                .map(|_| Shown::AsAKind(kind)),
+        )
     }
 }

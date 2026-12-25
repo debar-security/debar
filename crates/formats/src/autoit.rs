@@ -8,11 +8,11 @@ mod unpacking;
 mod words;
 
 use debar_image::ObjectKind;
-use debar_matching::{INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::autoit::entries::Entries;
+use crate::autoit::members::MARK;
 use crate::context::ModuleContext;
 use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
@@ -28,7 +28,7 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[],
     opened_by: &[&AUTOIT_SCRIPTS],
-    ends: WhereItEnds::WhereItsStructureEnds(archive_walk::end_of_an_archive),
+    ends: WhereItEnds::WhereItsStructureEnds(archive_walk::ends_no_further_archive_follows),
     marked_away_from_its_first_byte: None,
 };
 
@@ -68,6 +68,7 @@ impl StatesBytesInUse for AutoItScripts {
     }
 }
 
-fn charge_instructions(work: &WorkMeter, instructions: u64) -> Result<(), InputError> {
-    work.charge_within_the_budget(instructions.div_ceil(INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS))
+#[must_use]
+pub fn starts_a_compiled_autoit_script(first_bytes: &[u8]) -> bool {
+    first_bytes.starts_with(MARK)
 }

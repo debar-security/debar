@@ -1,11 +1,13 @@
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_instructions::charge_instructions;
 use crate::held_bytes::BoundedMemory;
 use crate::object::Object;
 
 const END_MARK: &[u8] = b"%%EOF";
 const SEARCHED_AT_ONCE: u64 = 16 * 1024;
+const INSTRUCTIONS_FOR_A_PIECE: u64 = 600;
+const INSTRUCTIONS_FOR_A_BYTE: u64 = 8;
 
 pub fn end_of_a_document(document: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
     let mut end = document.length();
@@ -14,11 +16,12 @@ pub fn end_of_a_document(document: &Object<'_>, _: &BoundedMemory) -> Result<Vec
         let start = end.saturating_sub(SEARCHED_AT_ONCE);
         let length = end.saturating_sub(start);
         piece.resize(usize::try_from(length).unwrap_or(0), 0);
-        document
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Searched, length)?;
+        charge_instructions(
+            &document.work(),
+            INSTRUCTIONS_FOR_A_PIECE.saturating_add(length.saturating_mul(INSTRUCTIONS_FOR_A_BYTE)),
+        )?;
         document.read_at(start, &mut piece)?;
-        if let Some(found) = memchr::memmem::rfind(&piece, END_MARK) {
+        if let Some(found) = memchr::memmem::find_iter(&piece, END_MARK).last() {
             let behind = found.saturating_add(END_MARK.len());
             return Ok(vec![
                 start.saturating_add(u64::try_from(behind).unwrap_or(u64::MAX)),

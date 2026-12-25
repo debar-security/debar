@@ -21,6 +21,7 @@ mod byte_stream;
 mod bzip2;
 mod bzip2_stream;
 mod cabinet;
+mod charged_instructions;
 mod charged_list;
 pub use charged_list::ChargedItems;
 mod compressed_bits;
@@ -146,7 +147,9 @@ pub use accounts::{
     Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
     everything_in,
 };
-pub use after_an_archives_end::{first_byte_neither_zero_nor_white_space, what_stands_behind};
+pub use after_an_archives_end::{
+    first_byte_neither_zero_nor_white_space, first_byte_not_white_space, what_stands_behind,
+};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
@@ -203,7 +206,7 @@ pub use udf::{UDF_IMAGES, UdfImages};
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use arj::{ARJ_ARCHIVES, ArjArchives};
-pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
+pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts, starts_a_compiled_autoit_script};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};

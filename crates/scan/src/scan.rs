@@ -1383,11 +1383,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 continue;
             }
             let parent = current.id;
-            let read_apart = current
-                .bytes
-                .clone()
-                .read_again_and_metered_by(self.work_beyond_the_reference());
-            let kind = match kind_shown_in(&read_apart) {
+            let bytes = current.bytes.clone();
+            let kind = match kind_shown_in(&bytes) {
                 Ok(Some(kind)) => kind,
                 Ok(None) => continue,
                 Err(failure) => {
@@ -1396,7 +1393,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     continue;
                 }
             };
-            let bytes = self.current().bytes.clone();
             let whole = FoundChild {
                 kind: Some(kind),
                 ..handed_on_by_debar_alone(bytes, Embedding::TheObjectAsAnotherFormat)
@@ -1428,19 +1424,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(Flow::Continue);
         }
         let kind = self.current_kind();
-        let Some(ends_of) = ends_told_by_the_format_of(kind) else {
+        if ends_told_by_the_format_of(kind).is_none() {
             return Ok(Flow::Continue);
-        };
+        }
         if !self.modules.claim(kind) || self.switch_leaving_unopened(kind)?.is_some() {
             return Ok(Flow::Continue);
         }
         let parent = self.current().id;
         let work = self.work_beyond_the_reference();
-        let read_apart = self
-            .current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(work.clone());
+        let bytes = self.current().bytes.clone();
         let memory = BoundedMemory::sharing(
             &self.held_beyond_the_reference,
             self.settings.limits.extra_content.most_bytes_held,
@@ -1449,23 +1441,26 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             image: self.image,
             modules: self.modules,
             matching: &self.settings.limits.matching,
+            memory: &memory,
             work: &work,
         };
-        let stands = ends_of(&read_apart, &memory)
-            .map_err(ScanFailure::from)
-            .and_then(|ends| recognised.first_behind_any_of(&ends, &read_apart, opened));
-        let window = match stands {
-            Ok(Some(window)) => window,
-            Ok(None) => return Ok(Flow::Continue),
+        let windows = match recognised.behind_the_ends_of(kind, &bytes, opened) {
+            Ok(windows) => windows,
             Err(failure) => {
                 self.left_out_of_the_queue(extra_content_left_out_by(failure)?, parent);
                 return Ok(Flow::Continue);
             }
         };
-        let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
-            return Ok(Flow::Continue);
-        };
-        self.handed_on_by_debar_alone(handed_on_by_debar_alone(bytes, Embedding::ObjectOfItsOwn))
+        for window in windows {
+            let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
+                continue;
+            };
+            let behind = handed_on_by_debar_alone(bytes, Embedding::ObjectOfItsOwn);
+            if self.handed_on_by_debar_alone(behind)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn archives_inside_settled(&mut self) -> Result<(), ScanFailure> {

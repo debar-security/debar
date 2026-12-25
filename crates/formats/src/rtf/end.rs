@@ -1,10 +1,12 @@
-use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_instructions::charge_instructions;
 use crate::held_bytes::BoundedMemory;
 use crate::object::Object;
 
 const SEARCHED_AT_ONCE: u64 = 16 * 1024;
+const INSTRUCTIONS_FOR_A_PIECE: u64 = 600;
+const INSTRUCTIONS_FOR_A_MARK: u64 = 130;
 const BINARY_DATA: &[u8] = b"bin";
 const MOST_DIGITS_OF_A_LENGTH: usize = 10;
 
@@ -15,10 +17,18 @@ pub fn end_of_a_document(document: &Object<'_>, _: &BoundedMemory) -> Result<Vec
     while at < document.length() {
         let taken = document.length().saturating_sub(at).min(SEARCHED_AT_ONCE);
         piece.resize(usize::try_from(taken).unwrap_or(0), 0);
-        document
-            .work()
-            .charge_bytes_within_the_budget(ByteWork::Decoded, taken)?;
+        charge_instructions(
+            &document.work(),
+            INSTRUCTIONS_FOR_A_PIECE.saturating_add(taken),
+        )?;
         document.read_at(at, &mut piece)?;
+        let marks = memchr::memchr3_iter(b'{', b'}', b'\\', &piece).count();
+        charge_instructions(
+            &document.work(),
+            u64::try_from(marks)
+                .unwrap_or(u64::MAX)
+                .saturating_mul(INSTRUCTIONS_FOR_A_MARK),
+        )?;
         let mut passed_up_to = 0usize;
         let mut goes_on_at = at.saturating_add(taken);
         for found in memchr::memchr3_iter(b'{', b'}', b'\\', &piece) {
