@@ -185,7 +185,7 @@ impl<'a> Intake<'a> {
         Self {
             settings,
             stopwatch: Stopwatch::start(),
-            bytes_left: settings.download_size.min(settings.disk_space),
+            bytes_left: settings.download_size,
         }
     }
 

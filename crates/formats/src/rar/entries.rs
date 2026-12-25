@@ -2,6 +2,7 @@ use debar_image::FoundBy;
 use std::collections::VecDeque;
 use std::rc::Rc;
 
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
@@ -534,6 +535,16 @@ impl<'o> Entries<'o> {
         walked_by: FoundBy,
         context: &mut ModuleContext,
     ) -> Result<Option<CommentRead<'o>>, ModuleError> {
+        let work = match (walked_by, context.work_beyond_the_reference()) {
+            (FoundBy::DebarAlone, Some(work)) => work,
+            (FoundBy::DebarAlone, None) | (FoundBy::TheReference, _) => self.object.work(),
+        };
+        let charged = work
+            .charge_setup_within_the_budget(SetupWork::RarComment)
+            .map_err(ModuleError::Input);
+        if contained_beyond_the_reference(walked_by, charged, context)?.is_none() {
+            return Ok(None);
+        }
         match comment.data.content {
             Content::Stored => {
                 self.stored_comment_read(comment, broken_while_opening, walked_by, context)

@@ -1,14 +1,35 @@
+use std::io::Write as _;
+
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
+};
+use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
+use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::tar_archive::{self, tar_archive};
+use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::zip_archive::{self, zip_archive};
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 
+use crate::arj_archive::{self, arj_archive};
 use crate::cpio_archive::{self, Variant, cpio_archive};
+use crate::lha_archive::{self, lha_archive};
 use crate::rar_archive::{self, Format, rar_archive};
 
 const PATH_SEPARATOR: char = '/';
 const DEEPEST_STORAGE: usize = 256;
+const BYTES_IN_AN_LZFSE_BLOCK: usize = 40_000;
+const HOLDINGS: [Holding; 6] = [
+    Holding::Zlib,
+    Holding::Bzip2,
+    Holding::Lzfse,
+    Holding::Lzma,
+    Holding::Adc,
+    Holding::Stored,
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FilePart {
@@ -29,11 +50,17 @@ pub enum Assembly {
     SevenZipSolid,
     Rar4,
     Rar5,
+    LhaStored,
+    LhaCompressed,
+    ArjStored,
+    ArjCompressed,
     Ole2,
+    DiskImage,
+    DiskImageOfOnePartition,
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 13] = [
+pub const EVERY_ASSEMBLY: [Assembly; 19] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -45,7 +72,13 @@ pub const EVERY_ASSEMBLY: [Assembly; 13] = [
     Assembly::SevenZipSolid,
     Assembly::Rar4,
     Assembly::Rar5,
+    Assembly::LhaStored,
+    Assembly::LhaCompressed,
+    Assembly::ArjStored,
+    Assembly::ArjCompressed,
     Assembly::Ole2,
+    Assembly::DiskImage,
+    Assembly::DiskImageOfOnePartition,
     Assembly::SignaturesAndAnObject,
 ];
 
@@ -77,9 +110,60 @@ impl Assembly {
             Self::CabinetDeflated => cabinet_of(parts, cabinet::Compression::Mszip),
             Self::SevenZipStored => seven_zip(parts, seven_zip_archive::Method::Copy),
             Self::SevenZipSolid => seven_zip(parts, seven_zip_archive::Method::Lzma2),
+            Self::LhaStored => lha_archive(
+                &parts
+                    .iter()
+                    .map(|part| lha_archive::Entry::stored(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::LhaCompressed => lha_archive(
+                &parts
+                    .iter()
+                    .zip(["-lh5-", "-lh1-"].into_iter().cycle())
+                    .map(|(part, method)| {
+                        lha_archive::Entry::compressed(&text(&part.name), method, &part.contents)
+                    })
+                    .collect::<Vec<_>>(),
+            ),
+            Self::ArjStored => arj_archive(
+                &parts
+                    .iter()
+                    .map(|part| arj_archive::Entry::stored(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::ArjCompressed => arj_archive(
+                &parts
+                    .iter()
+                    .zip([1, 4].into_iter().cycle())
+                    .map(|(part, method)| {
+                        arj_archive::Entry::compressed(&text(&part.name), method, &part.contents)
+                    })
+                    .collect::<Vec<_>>(),
+            ),
             Self::Rar4 => rar(parts, Format::Rar4),
             Self::Rar5 => rar(parts, Format::Rar5),
             Self::Ole2 => ole2_document(&nodes(parts)),
+            Self::DiskImage => {
+                apple_disk_image(&DiskImage::of(
+                    runs(parts)
+                        .map(|(name, holding, sectors, packed)| {
+                            Partition::named(&name)
+                                .followed_by(holding, sectors, packed)
+                                .terminated()
+                        })
+                        .collect(),
+                ))
+                .bytes
+            }
+            Self::DiskImageOfOnePartition => {
+                let whole = runs(parts).fold(
+                    Partition::named("whole"),
+                    |partition, (_, holding, sectors, packed)| {
+                        partition.followed_by(holding, sectors, packed)
+                    },
+                );
+                apple_disk_image(&DiskImage::of(vec![whole.terminated()])).bytes
+            }
         }
     }
 }
@@ -95,6 +179,38 @@ fn zip(parts: &[FilePart], member: fn(&str, &[u8]) -> zip_archive::Member) -> Ve
             .map(|part| member(&text(&part.name), &part.contents))
             .collect::<Vec<_>>(),
     )
+}
+
+fn runs(parts: &[FilePart]) -> impl Iterator<Item = (String, Holding, usize, Vec<u8>)> {
+    parts
+        .iter()
+        .zip(HOLDINGS.iter().cycle())
+        .map(|(part, holding)| {
+            let mut contents = part.contents.clone();
+            contents.resize(contents.len().next_multiple_of(SECTOR), 0);
+            let sectors = contents.len().div_euclid(SECTOR);
+            let packed = match holding {
+                Holding::Zlib => zlib(&contents),
+                Holding::Bzip2 => bzip2_file(&contents),
+                Holding::Lzfse => lzfse_stream(
+                    &contents,
+                    &[BlockKind::PackedWeights, BlockKind::Lzvn],
+                    BYTES_IN_AN_LZFSE_BLOCK,
+                ),
+                Holding::Lzma => compressed_xz_file(&contents, Check::Crc32).unwrap_or_default(),
+                Holding::Adc => adc_run(&contents),
+                _ => contents,
+            };
+            (text(&part.name), *holding, sectors, packed)
+        })
+}
+
+fn zlib(contents: &[u8]) -> Vec<u8> {
+    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+    encoder
+        .write_all(contents)
+        .and_then(|()| encoder.finish())
+        .unwrap_or_default()
 }
 
 fn cabinet_of(parts: &[FilePart], compression: cabinet::Compression) -> Vec<u8> {

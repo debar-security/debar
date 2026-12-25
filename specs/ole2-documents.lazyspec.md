@@ -63,29 +63,29 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A VBA Project Is Matched Whatever Its Module Sources Decompress To Within The Module Size Limit
 
-- `limits.vba-module-size`, 1 GiB by default, bounds the bytes one module stream is decompressed into for one module.
+- One module stream is decompressed into at most 1 GiB for one module. The size is fixed, since it decides what a signature sees, and no setting changes it.
 - The file-size limit and what remains of the scan-size limit apply to the project text as written, after conversion and normalisation. Past either, the text is not matched and that limit is the one reported.
 
 ## A VBA Module Stream Decompressing Past The Module Size Limit Gives No Source
 
-- A module stream whose decompressed source passes `limits.vba-module-size` gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
-- A module cut by `limits.vba-module-size` names `vba-module-size` among the limits reached and raises no limit alert.
-- A source whose conversion to UTF-8 needs more than `limits.vba-module-size` is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
+- A module stream whose decompressed source passes the module size limit gives its module no source, unless that source ends on a 4,096-byte window; then the windows within the limit are kept.
+- A module cut by the module size limit names `vba-module-size` among the limits reached, with no setting, and raises no limit alert.
+- A source whose conversion to UTF-8 needs more than the module size limit is written as `<Error decoding module data>`. The conversion needs one byte more than the source in US-ASCII and UTF-8; in any other codepage twice the source plus one, or four times the source plus one when the converted text is more than twice the source.
 
-## Decompressing A VBA Project Counts Against The Scan Time Limit
+## Decompressing A VBA Project Counts Against The Scan Work Limit
 
-- Every position a module or `dir` stream is decompressed through counts against the scan time limit each time it is checked or written into the project text, whether or not its bytes are written out.
+- Every position a module or `dir` stream is decompressed through counts against the scan work limit each time it is checked or written into the project text, whether or not its bytes are written out.
 - Each record of a `dir` stream counts against it each time it is read, whatever it holds.
 - A project's names and its modules' sources count against it too as they are converted from their code page and normalised, by the byte and for each name or stretch of text, before each is done.
 - A stream many modules name is checked once, wherever in it each module's source begins, but for the bytes read before the sources run together.
 - A decompression counts however it ends: at the stream's end, at damage, past a bound on what it writes out, or left part way.
-- A project whose decompression passes the scan time limit stops the scan as that limit does.
+- A project whose decompression passes the scan work limit stops the scan as that limit does.
 - A `dir` stream is bounded by the bytes it is decompressed into, never by the positions it passes through.
 
 ## A VBA Project's Decompression Counts For Less Than The Reference Scanner's Time
 
-- What one read of a project counts against the scan time limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
-- Such a project, read by the reference scanner within its scan time limit, is matched within the same limit, however many triggered expressions read its text again.
+- What one read of a project counts against the scan work limit is less than the reference scanner's measured time to decompress that project once, however many times its text is read again, when its module streams write out every position they pass through.
+- Such a project, read by the reference scanner within its scan work limit, is matched within the same limit, however many triggered expressions read its text again.
 
 ## An Excel Workbook's Macro Sheet Is Matched As Its Record Listing
 
@@ -106,7 +106,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - One of those streams whose bytes 4 and 5 are `78 9c` is scanned as its inflated bytes too, unless it inflates to nothing.
 - One that does not inflate whole names `damaged-structure`, and everything it inflates to before the damage is scanned.
 - Those streams are extra content (`extra-content`): one the extra-content limits leave out names its limit, and the scan is not wholly scanned.
-- Finding them, and holding them until they are scanned, takes nothing of `memory.regenerated-reading` or `limits.scan-time` from the rest of the file.
+- Finding them, and holding them until they are scanned, takes nothing of `memory.container-reading` or `limits.scan-work` from the rest of the file.
 - A comparison report neither scans nor names them, as the reference scanner does neither; `debar comparison-report --unproved-extra-content` scans them.
 
 ## Every Stream Of A Document With 4,096-Byte Sectors Is Scanned In Native Mode
@@ -121,7 +121,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 - A stream whose name cannot be read is scanned; an entry marked unused is no stream, and is not named.
 - `damaged-structure` is named among the limits reached for a stream that holds fewer bytes than it declares, for an entry of an unknown kind or a second root that declares bytes, for a link past the directory's last entry, and for a directory cut short; what such a stream still holds is scanned.
 - What an entry holds depends on that entry alone: a sector several streams share is read for each of them, in whatever order the directory lists them, and streams only native mode reads that share one name `damaged-structure`.
-- Shared sectors are read again for at most the document's length and `limits.extra-size` bytes together; a stream that would pass that is left out and names `extra-size`. A stream that shares no sector is always read.
+- Shared sectors are read again for at most the document's length and `memory.extra-content` bytes together; a stream that would pass that is left out and names `extra-content`. A stream that shares no sector is always read.
 - A comparison report names none of it, as the reference scanner does not.
 
 ## Work On An OLE2 Directory Grows With The File, Whatever The Directory Says
@@ -139,7 +139,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## No Compressed OLE2 Stream Goes Unscanned In Native Mode
 
 - Where the reference scanner scans a stream whose bytes 4 and 5 are `78 9c` only as it is stored, native mode scans what it inflates to as well, as extra content (`extra-content`), once, whatever storages hold it.
-- Where the reference scanner scans only what such a stream inflates to, native mode scans it as it is stored as well, as extra content, so bytes after its compressed data are scanned.
+- Where the reference scanner scans only what such a stream inflates to, native mode scans it as it is stored as well, as extra content, so bytes after its compressed data are scanned. The raw deflate streams of an HWP 5 document are not marked so, and only what follows their compressed data is scanned as it is stored (`specs/hangul-documents.lazyspec.md`, "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode").
 - A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
 
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches

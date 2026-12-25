@@ -3,7 +3,7 @@ mod lookup_table;
 
 use std::sync::LazyLock;
 
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::{DecodingWork, SetupWork, WorkMeter};
 
 use crate::deflate_decoder::history::{
     HISTORY_BYTES, History, WINDOW_BYTES_BEFORE_A_SLIDE, as_count,
@@ -300,7 +300,14 @@ fn adler_after(adler: (u32, u32), bytes: &[u8]) -> (u32, u32) {
     (low, high)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wrapping {
+    Zlib,
+    Raw,
+}
+
 pub struct DeflateDecoder {
+    wrapping: Wrapping,
     held: Vec<u8>,
     bit_at: usize,
     state: State,
@@ -316,13 +323,25 @@ pub struct DeflateDecoder {
 impl DeflateDecoder {
     #[must_use]
     pub fn zlib(work: WorkMeter) -> Self {
+        Self::wrapped(Wrapping::Zlib, State::ZlibHeader, History::empty(), work)
+    }
+
+    #[must_use]
+    pub fn raw(work: WorkMeter) -> Self {
+        let mut history = History::empty();
+        history.start();
+        Self::wrapped(Wrapping::Raw, State::BlockHeader, history, work)
+    }
+
+    const fn wrapped(wrapping: Wrapping, state: State, history: History, work: WorkMeter) -> Self {
         Self {
+            wrapping,
             held: Vec::new(),
             bit_at: 0,
-            state: State::ZlibHeader,
+            state,
             last_block: false,
             pending: None,
-            history: History::empty(),
+            history,
             adler: (1, 0),
             adler_from: 0,
             stopped: None,
@@ -332,9 +351,16 @@ impl DeflateDecoder {
 
     pub fn decode(&mut self, input: &[u8], output: &mut Vec<u8>, room: usize) -> DeflateDecoded {
         let mut used = 0usize;
-        self.adler_from = output.len();
-        let stop = self.decode_into(input, &mut used, output, room);
+        let held_before = output.len();
+        self.adler_from = held_before;
+        let mut stop = self.decode_into(input, &mut used, output, room);
         self.adler_caught_up(output);
+        let made = DecodingWork::MadeByDeflateSymbols {
+            bytes: as_count(output.len().saturating_sub(held_before)),
+        };
+        if self.work.charge_decoding_within_the_budget(made).is_err() {
+            stop = self.stop(DeflateStop::WorkSpent);
+        }
         DeflateDecoded { used, stop }
     }
 
@@ -599,6 +625,9 @@ impl DeflateDecoder {
     }
 
     fn adler_caught_up(&mut self, output: &[u8]) {
+        if self.wrapping == Wrapping::Raw {
+            return;
+        }
         let fresh = output.get(self.adler_from..).unwrap_or_default();
         self.adler = adler_after(self.adler, fresh);
         self.adler_from = output.len();
@@ -622,7 +651,10 @@ impl DeflateDecoder {
                 None => Some(Unit::Corrupt),
             },
             State::Dynamic(codes) => Self::coded(&mut bits, codes, self.history.reachable()),
-            State::Trailer => Self::trailer(&mut bits, self.adler),
+            State::Trailer => match self.wrapping {
+                Wrapping::Zlib => Self::trailer(&mut bits, self.adler),
+                Wrapping::Raw => Some(Unit::StreamEnded),
+            },
             State::StoredData { .. } => Some(Unit::Corrupt),
         };
         let touched = bits.touched();

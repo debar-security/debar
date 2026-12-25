@@ -17,6 +17,9 @@ mod rar20_compression;
 #[path = "rar3_compression.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::panic)]
 mod rar3_compression;
+#[path = "rar3_ppmd_encoding.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::panic, unreachable_pub)]
+mod rar3_ppmd_encoding;
 #[path = "rar5_compression.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::panic)]
 mod rar5_compression;
@@ -341,6 +344,41 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         format: "RAR",
         input: "RAR 3.x repeats of no match",
         build: costly_archives::rar3_of_repeats_of_no_match,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of noise",
+        build: costly_archives::rar3_ppmd_of_noise,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content that makes a context at every order",
+        build: costly_archives::rar3_ppmd_of_contexts_at_every_order,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of irregular letters past its declared size",
+        build: costly_archives::rar3_ppmd_of_letters_past_the_declared_size,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of the escape byte",
+        build: costly_archives::rar3_ppmd_of_the_escape_byte,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of the shortest runs",
+        build: costly_archives::rar3_ppmd_of_the_shortest_runs,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd blocks that each restart the model",
+        build: costly_archives::rar3_ppmd_of_models_restarted,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd blocks that each make a model of another size",
+        build: costly_archives::rar3_ppmd_of_models_of_two_sizes_in_turn,
     },
     CostlyInput {
         format: "RAR",

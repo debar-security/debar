@@ -12,6 +12,7 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleOutput, ObjectWindow, Part};
 use crate::object::Object;
+use crate::places_handed_on::PlaceOfAPart;
 
 const UNITS_FOR_A_WINDOW: u64 = 4;
 const UNITS_FOR_A_RUN: u64 = 128;
@@ -88,7 +89,7 @@ impl Accounts {
 
     fn content_owed(&self) -> ContentOwed {
         self.one_more_is_open();
-        ContentOwed(Some(self.clone()))
+        ContentOwed::to(Some(self.clone()))
     }
 
     fn decoded_run(&self, length: u64) -> DecodedRun {
@@ -139,7 +140,7 @@ impl Accounts {
 impl ModuleContext<'_> {
     pub fn content_owed(&self) -> ContentOwed {
         self.accounts()
-            .map_or(ContentOwed(None), Accounts::content_owed)
+            .map_or(ContentOwed::to(None), Accounts::content_owed)
     }
 
     #[must_use]
@@ -170,9 +171,24 @@ impl Named {
 }
 
 #[must_use]
-pub struct ContentOwed(Option<Accounts>);
+pub struct ContentOwed {
+    accounts: Option<Accounts>,
+    lies_at: Option<Box<PlaceOfAPart>>,
+}
 
 impl ContentOwed {
+    const fn to(accounts: Option<Accounts>) -> Self {
+        Self {
+            accounts,
+            lies_at: None,
+        }
+    }
+
+    pub fn lying_at(mut self, place: PlaceOfAPart) -> Self {
+        self.lies_at = Some(Box::new(place));
+        self
+    }
+
     #[must_use]
     pub fn handed_on_as(self, part: Part<'_>) -> ModuleOutput<'_> {
         self.settled_with(Settlement::Part(part))
@@ -184,7 +200,7 @@ impl ContentOwed {
     }
 
     fn settled_with(self, settlement: Settlement<'_>) -> ModuleOutput<'_> {
-        if self.0.is_some() {
+        if self.accounts.is_some() || self.lies_at.is_some() {
             ModuleOutput::Settling {
                 owed: self,
                 settlement,
@@ -199,7 +215,17 @@ impl ContentOwed {
     }
 
     pub fn settled_by_the_scan(mut self) {
-        if let Some(accounts) = self.0.take() {
+        self.no_longer_open();
+    }
+
+    #[must_use]
+    pub fn settled_by_a_part_the_scan_took(mut self) -> Option<PlaceOfAPart> {
+        self.no_longer_open();
+        self.lies_at.take().map(|place| *place)
+    }
+
+    fn no_longer_open(&mut self) {
+        if let Some(accounts) = self.accounts.take() {
             accounts.one_fewer_is_open();
         }
     }
@@ -207,7 +233,7 @@ impl ContentOwed {
 
 impl Drop for ContentOwed {
     fn drop(&mut self) {
-        if let Some(accounts) = &self.0 {
+        if let Some(accounts) = &self.accounts {
             accounts.0.content_left_unsaid.set(true);
             accounts.one_fewer_is_open();
         }
@@ -458,6 +484,13 @@ impl WhereItLies {
 
     pub const fn now_holds(&mut self, holds: Holds) {
         self.holds = holds;
+    }
+
+    #[must_use]
+    pub fn in_the_order_read(&self) -> &[ObjectWindow] {
+        self.in_the_order_read
+            .as_ref()
+            .map_or(&[], ChargedList::as_slice)
     }
 
     #[must_use]

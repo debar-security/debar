@@ -1,12 +1,16 @@
-use debar_image::FoundBy;
+use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 use std::marker::PhantomData;
 
+use crate::apple_disk_image::is_an_apple_disk_image;
 use crate::byte_store::{Production, released_unfinished};
 use crate::byte_stream::ByteStream;
 use crate::context::ModuleContext;
+use crate::facts::Fact;
 use crate::limits::Limit;
-use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
+use crate::module::{
+    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+};
 use crate::object::Object;
 
 const DECODED_WINDOW_BYTES: usize = 64 * 1024;
@@ -23,8 +27,14 @@ pub trait DecodedStream<'o>: ByteStream<'o> {
 
     fn damaged_at(&self) -> Option<u64>;
 
+    fn read_to(&self) -> u64;
+
     fn damaged_content(&self) -> DamagedContent {
         DamagedContent::ScannedUpToTheDamage
+    }
+
+    fn what_is_damaged_follows_it(&self) -> bool {
+        false
     }
 
     fn history_outgrown(&self) -> bool {
@@ -46,6 +56,7 @@ pub struct DecodedChild<'o, S> {
 enum Step {
     Decoding,
     Damaged { at: u64 },
+    DamagedUnlessADiskImage { at: u64 },
     Padding { from: u64 },
     Finished,
 }
@@ -70,6 +81,13 @@ impl<'o, S: DecodedStream<'o> + 'o> PartSource<'o> for DecodedChild<'o, S> {
             Step::Damaged { at } => {
                 self.step = Step::Finished;
                 Err(ModuleError::Damaged { at })
+            }
+            Step::DamagedUnlessADiskImage { at } => {
+                self.step = Step::Finished;
+                Ok(Some(ModuleOutput::Fact(Fact::BrokenUnlessOpenedAs {
+                    kind: ObjectKind::AppleDiskImage,
+                    at,
+                })))
             }
             Step::Padding { from } => {
                 self.step = Step::Finished;
@@ -114,22 +132,33 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
         if let Some(from) = stream.padding_from() {
             self.step = Step::Padding { from };
         }
+        let damaged = match damaged_at {
+            Some(at)
+                if stream.what_is_damaged_follows_it() && is_an_apple_disk_image(&self.source)? =>
+            {
+                Step::DamagedUnlessADiskImage { at }
+            }
+            Some(at) => Step::Damaged { at },
+            None => self.step,
+        };
         if stream.history_outgrown() && production.kept_whole().is_ok() {
             context.reached_silently(Limit::LargestDecoderHistory);
         }
         let scanned = damaged_at.is_none()
             || stream.damaged_content() == DamagedContent::ScannedUpToTheDamage;
         if length == 0 || !scanned {
-            if let Some(at) = damaged_at {
-                self.step = Step::Damaged { at };
-            }
+            self.step = damaged;
             return Ok(left_without_a_part(production));
         }
         if context.admit_a_part(length).is_err() {
             return Ok(left_without_a_part(production));
         }
-        if let Some(at) = damaged_at {
-            self.step = Step::Damaged { at };
+        self.step = damaged;
+        if let Some(accounts) = context.accounts() {
+            accounts.scanned_window(ObjectWindow {
+                offset: 0,
+                length: damaged_at.map_or(stream.read_to(), |at| at.min(stream.read_to())),
+            });
         }
         Ok(Some(PartBytes::Kept(production.finished())))
     }

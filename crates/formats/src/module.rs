@@ -241,6 +241,20 @@ pub struct Part<'o> {
     pub role: PartRole,
 }
 
+impl Part<'_> {
+    #[must_use]
+    pub const fn is_read_as_any_other_reading_of_its_place(&self) -> bool {
+        matches!(self.role, PartRole::Child { kind: None, .. })
+            && !matches!(
+                self.bytes,
+                PartBytes::Decoded {
+                    ended: DecodingEnd::BeforeIt,
+                    ..
+                }
+            )
+    }
+}
+
 pub enum PartBytes<'o> {
     Window {
         offset: u64,
@@ -307,7 +321,7 @@ impl PartBytes<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObjectWindow {
     pub offset: u64,
     pub length: u64,
@@ -325,6 +339,9 @@ pub enum PartRole {
     Child {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
+    },
+    ReadingOfOtherParts {
+        kind: Option<ObjectKind>,
     },
     NormalisedChild,
     View {

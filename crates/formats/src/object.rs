@@ -1,10 +1,12 @@
 use std::rc::{Rc, Weak};
 
+use debar_image::FoundBy;
 use debar_matching::{ByteWork, ChargedObjectBytes, DecodingWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::WhereItLies;
 use crate::held_bytes::{BoundedMemory, ChargedRoom, HeldBytes};
+use crate::places_handed_on::{PlaceOfAPart, PlacesHandedOn};
 
 pub trait Regenerable: ObjectBytes {
     fn release_reading_state(&self);
@@ -84,8 +86,15 @@ pub struct Object<'o> {
     read_from_the_scanned_file: bool,
     start: u64,
     length: u64,
+    told_to_its_runs: Option<Rc<ToldToTheRuns>>,
     work: WorkMeter,
     read_again_charging_instead_of: Option<WorkMeter>,
+}
+
+#[derive(Clone, Default)]
+struct ToldToTheRuns {
+    recognised_at: Option<u64>,
+    handed_on_by_earlier_runs: Vec<Rc<PlacesHandedOn>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,6 +156,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: false,
             start: 0,
             length,
+            told_to_its_runs: None,
             work,
             read_again_charging_instead_of: None,
         }
@@ -246,6 +256,43 @@ impl<'o> Object<'o> {
         }
     }
 
+    pub fn note_the_mark_it_was_recognised_by(&mut self, at: Option<u64>) {
+        if at != self.recognised_at() {
+            self.told_to_later_runs().recognised_at = at;
+        }
+    }
+
+    #[must_use]
+    pub fn recognised_at(&self) -> Option<u64> {
+        self.told_to_its_runs.as_ref()?.recognised_at
+    }
+
+    pub fn note_a_run_that_handed_on(&mut self, places: PlacesHandedOn) {
+        self.told_to_later_runs()
+            .handed_on_by_earlier_runs
+            .push(places.of_a_run_that_ended());
+    }
+
+    pub fn was_handed_on(
+        &self,
+        place: &PlaceOfAPart,
+        found_by: FoundBy,
+    ) -> Result<bool, InputError> {
+        let Some(told) = &self.told_to_its_runs else {
+            return Ok(false);
+        };
+        for run in &told.handed_on_by_earlier_runs {
+            if run.spare_handing_on(place, found_by, &self.work)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn told_to_later_runs(&mut self) -> &mut ToldToTheRuns {
+        Rc::make_mut(self.told_to_its_runs.get_or_insert_default())
+    }
+
     #[must_use]
     pub fn window(&self, offset: u64, length: u64) -> Option<Self> {
         if offset.checked_add(length)? > self.length {
@@ -259,6 +306,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start.checked_add(offset)?,
             length,
+            told_to_its_runs: None,
             work: self.work.clone(),
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         })
@@ -274,6 +322,7 @@ impl<'o> Object<'o> {
             read_from_the_scanned_file: self.read_from_the_scanned_file,
             start: self.start,
             length: self.length,
+            told_to_its_runs: self.told_to_its_runs.clone(),
             work,
             read_again_charging_instead_of: self.read_again_charging_instead_of.clone(),
         }

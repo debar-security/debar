@@ -3487,7 +3487,8 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
                 .unwrap()
                 .iter()
                 .any(|finding| {
-                    finding["kind"] == "extra-not-scanned" && finding["limit"] == "extra-files"
+                    finding["kind"] == "extra-not-scanned"
+                        && finding["limit"] == "extra-content-objects"
                 })
         };
         assert!(
@@ -3495,7 +3496,7 @@ fn an_encrypted_rar_file_is_tested_and_not_scanned() {
             "{REQUIREMENT} {format:?} split"
         );
         assert!(
-            left_out_for_extra_files(&["--limits.extra-files=0"]),
+            left_out_for_extra_files(&["--limits.extra-content-objects=0"]),
             "{REQUIREMENT} {format:?} split, no extra files"
         );
     }
@@ -4273,7 +4274,7 @@ fn a_rar_ends_at_a_header_it_cannot_read() {
         an_archive_that_ends_before_its_main_header_names_the_damage(format, &directory, &compiled);
 
         if format == Format::Rar5 {
-            damage_is_named_with_the_scan_time_limit_when_it_is_also_reached(
+            damage_is_named_with_the_scan_work_limit_when_it_is_also_reached(
                 &directory,
                 &compiled.image,
             );
@@ -4343,7 +4344,7 @@ fn a_main_header_shorter_than_its_fixed_fields_names_the_damage(
     }
 }
 
-fn damage_is_named_with_the_scan_time_limit_when_it_is_also_reached(
+fn damage_is_named_with_the_scan_work_limit_when_it_is_also_reached(
     directory: &Path,
     image: &Path,
 ) {
@@ -5697,13 +5698,18 @@ fn rar4_markers_in_a_searched_file_hold_no_place_among_its_extra_files(
         Format::Rar5,
         &[Entry::file("inside.txt", file)],
     ));
-    let native = debar_scan(directory, image, &carrier, &["--limits.extra-files=3"]);
+    let native = debar_scan(
+        directory,
+        image,
+        &carrier,
+        &["--limits.extra-content-objects=3"],
+    );
     assert!(
         native["findings"]
             .as_array()
             .unwrap()
             .iter()
-            .all(|finding| finding["limit"] != "extra-files"),
+            .all(|finding| finding["limit"] != "extra-content-objects"),
         "{REQUIREMENT} {native}"
     );
     assert_eq!(
@@ -5845,7 +5851,7 @@ fn a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
     for (holding_a_member, holding_none, what) in carriers {
         let mut named_by_setting = Vec::new();
         for most_extra_files in 1..=4 {
-            let setting = format!("--limits.extra-files={most_extra_files}");
+            let setting = format!("--limits.extra-content-objects={most_extra_files}");
             let named = limits_named(&holding_a_member, &setting);
             assert_eq!(
                 named,
@@ -5856,7 +5862,7 @@ fn a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
         }
         assert_eq!(
             named_by_setting.first().unwrap(),
-            &["extra-files"],
+            &["extra-content-objects"],
             "{REQUIREMENT} {what}"
         );
         assert!(
@@ -5926,9 +5932,9 @@ fn no_other_rar5_marker_in_such_a_carrier_names_a_limit(
             );
         }
         for setting in [
-            "--limits.extra-files=0",
-            "--limits.extra-files=2",
-            "--limits.added-scan-time=0ms",
+            "--limits.extra-content-objects=0",
+            "--limits.extra-content-objects=2",
+            "--limits.extra-content-work=0ms",
         ] {
             let native = debar_scan(directory, image, carrier, &[setting]);
             assert_ne!(
@@ -6666,7 +6672,7 @@ fn a_utf_16_comments_text_over_a_limit_is_named(file: &Entry) {
     assert_eq!(whole["verdict"], json!("clean"), "{REQUIREMENT}");
     for (settings, named) in [
         (&["--limits.file-size=50000B"][..], "file-size"),
-        (&["--limits.extra-size=50000B"], "extra-size"),
+        (&["--memory.extra-content=50000B"], "extra-content"),
     ] {
         let limited = debar_scan(&directory, &compiled.image, &archive, settings);
         assert_eq!(limited["verdict"], json!("incomplete"), "{REQUIREMENT}");

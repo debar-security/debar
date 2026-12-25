@@ -27,8 +27,8 @@ copy-directory = "/tmp"
 ```
 
 - `spill.directory = "/tmp"`: the function's temporary space holds what a scan spills.
-- `threads.scans = 1`: one object, one scan. The start check sizes for every scan `threads.scans` lets run at once, so at its default, one for each core, a function is asked for that many times one scan's room.
-- `spill.check-at-start = true`: before it scans, `debar scan` removes the spill directories an earlier invocation left (one killed at its time limit, for example), then refuses to start when the memory the process may use is below one scan's peak for each scan `threads.scans` runs at once (at most `memory.budget`), or when `/tmp` has less free space than `spill.space` for each of them. At `auto`, both are sized from what the function has (below), so it refuses only when even the minimum cannot fit: memory below one scan's peak, or a `/tmp` too small to give each scan one 16 MiB spill step. Memory or free space it cannot read, such as a control group limit it is not allowed to read, refuses the start too. A refused start scans nothing, exits 4 and names both amounts. Without it, an under-sized function fails only on the large object that needs the room.
+- `threads.scans = 1`: one object, one scan. The start check sizes for every scan that can run at once: as many as `threads.scans` allows, or fewer where `memory.budget` holds fewer of one scan's peaks. At its default, one for each core, a function can be asked for several times one scan's room.
+- `spill.check-at-start = true`: before it scans, `debar scan` removes the spill directories an earlier invocation left (one killed at its time limit, for example), then refuses to start when the memory the process may use is below one scan's peak for each scan that can run at once (at most `memory.budget`), or when `/tmp` has less free space than `spill.space` for each of them. At `auto`, both are sized from what the function has (below), so it refuses only when even the minimum cannot fit: memory below one scan's peak, or a `/tmp` too small to give each scan one 16 MiB spill step. Memory or free space it cannot read, such as a control group limit it is not allowed to read, refuses the start too. A refused start scans nothing, exits 4 and names both amounts. Without it, an under-sized function fails only on the large object that needs the room.
 - `confinement.required` stays on where the platform offers Landlock and seccomp. A platform that does not makes `debar scan` refuse to start, naming what is missing; turn it off there only knowing that a parser a crafted object exploits is then not confined ([gVisor](#on-gvisor) is one).
 
 ## How large the function must be
@@ -38,30 +38,33 @@ copy-directory = "/tmp"
 - `memory.budget` takes 7/8 of the memory the function may use, after 64 MiB for the ready process. The eighth left over is for the image pages a scan touches. At 4 GiB that is 3,699,376,128 bytes, above one scan's peak at the defaults, 2,819,186,820 bytes. At 10 GiB it is 9,336,520,704.
 - `spill.space` takes one scan's worst case, 4,092,788,736 bytes, at most 7/8 of the free space in `spill.directory` for each scan at once, in whole 16,842,752-byte steps. The default 512 MiB `/tmp` gives 27 steps, 454,754,304 bytes; 4 GiB gives 223 steps; 10 GiB gives the whole worst case. Content a scan produces past those steps and `memory.produced-bytes` is not scanned, and `spill-space` is named among the limits reached.
 
-`debar settings` prints both resolved values and where they came from. A result's settings digest covers them, so a verdict is reproduced elsewhere by setting those bytes explicitly.
+`debar settings` prints both resolved values and where they came from. A result's settings digest covers `spill.space`, the one of the two that can change a result, so a verdict is reproduced elsewhere by setting those bytes explicitly.
 
-**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 521,885,060 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Where `/tmp` is memory, what it holds counts against the function's memory too, and the start check does not add the two: give the function 1.5 GiB. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
+**A function with 1 or 2 GiB of memory** is still refused at the defaults: 7/8 of it is 880,803,840 or 1,820,327,936 bytes, below one scan's peak. Until `memory.picture-or-script` also sizes itself from the function ([#725](https://github.com/debar-security/debar/issues/725)), lower the limits. Every limit lowered leaves an object past it not wholly scanned, always reported with the limit it reached, never clean. For example, these hold one scan within 521,885,060 bytes of memory, which fits `memory.budget` at `auto` in a function of 1 GiB (880,803,840 bytes) or more. Where `/tmp` is memory, what it holds counts against the function's memory too, and the start check does not add the two: give the function 1.5 GiB. Their worst-case spill is 960,036,864 bytes. A `/tmp` of at least 1.1 GB holds it whole, and a smaller one gives a share of it, as above:
 
 ```toml
 [limits]
 scan-size = "100MiB"
 file-size = "50MiB"
-files = 1000
-extra-files = 1000
-solid-blocks-kept = "128MiB"
+objects = 1000
+decoded-solid-archive-size = "128MiB"
 
 [memory]
-picture = "64MiB"
+picture-or-script = "64MiB"
 type-finds = 16384
 ```
+
+Text and web pages up to `file-size` are matched whole at these settings, but for one thing: a script inside a web page needs memory of up to about six times its size, with what it unpacks, to normalise, or fifteen where it is nearly all declarations. This `picture-or-script` is enough for a script of 10 MiB of ordinary code that unpacks nothing, and for any of 4 MiB. A page with one that needs more is `incomplete`, naming `memory.picture-or-script`. Raise it, and the function's memory by as much, if you scan such pages.
 
 To find what a set of settings needs, run `debar settings --describe` with them (its last lines give one scan's peak memory and temporary space; [sizing-memory-and-disk.md](./sizing-memory-and-disk.md) explains each figure), or run `debar scan --spill.check-at-start=true` with them in a sandbox smaller than the peak: the refusal names the memory the process may use and the peak, or the free space and `spill.space`, in bytes. Making the defaults fit a common function size is open work, [#694](https://github.com/debar-security/debar/issues/694).
 
 ## How long a scan may take
 
-A function killed at its time limit returns no result, so set `limits.scan-time` below it: a scan that spends it ends with a result saying it was not wholly scanned. As a start, give it a third of the function's time limit, and `limits.added-scan-time`, which counts extra content's work apart, no more than that: `limits.scan-time = "100s"` and `limits.added-scan-time = "100s"` for a function of 300 s.
+A function killed at its time limit returns no result, so set `limits.scan-work` below it: a scan that spends it ends with a result saying it was not wholly scanned. As a start, give it a third of the function's time limit, and `limits.extra-content-work`, which counts extra content's work apart, no more than that: `limits.scan-work = "100s"` and `limits.extra-content-work = "100s"` for a function of 300 s.
 
-These settings count work, not the clock. One second of either took about 0.1 s on a fast processor and 0.15 to 0.25 s on a 2.1 GHz cloud server, so at a third each, with the default 10 s of `limits.certificate-trust-time`, a scan of a function of 300 s takes at most about 55 s on such a server, and stays within the function's time on a processor share three or four times slower, with room left for the start and for fetching the object. Lower limits leave more large files not wholly scanned: an ordinary 60 MB installer needs about 150 s of `limits.scan-time`.
+The signature programs a scan runs have an allowance of their own, `limits.all-programs-work`, which comes on top: `limits.all-programs-work = "50s"` for the same function.
+
+These settings count work, not the clock. One second of any of them took about 0.1 s on a fast processor and 0.15 to 0.25 s on a 2.1 GHz cloud server, so with these, and the default 10 s of `limits.certificate-trust-work`, a scan of a function of 300 s takes at most about 65 s on such a server, and stays within the function's time on a processor share three or four times slower, with room left for the start and for fetching the object. Lower limits leave more large files not wholly scanned: an ordinary 60 MB installer needs about 150 s of `limits.scan-work`.
 
 ## The handler
 

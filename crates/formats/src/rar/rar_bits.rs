@@ -16,6 +16,7 @@ pub struct PackedBits<'o> {
     held_count: u32,
     consumed: u64,
     bits_in_the_data: u64,
+    a_byte_past_the_data: u64,
     tally: DecodingTally,
 }
 
@@ -29,6 +30,7 @@ impl<'o> PackedBits<'o> {
             held_count: 0,
             consumed: 0,
             bits_in_the_data,
+            a_byte_past_the_data: bits_in_the_data.saturating_add(BYTES_BITS_U64),
             tally,
         }
     }
@@ -46,7 +48,7 @@ impl<'o> PackedBits<'o> {
     }
 
     pub const fn beyond_the_data(&self) -> bool {
-        self.consumed / BYTES_BITS_U64 > self.bits_in_the_data / BYTES_BITS_U64
+        self.consumed >= self.a_byte_past_the_data
     }
 
     pub const fn read_past_the_data(&self) -> bool {
@@ -76,6 +78,17 @@ impl<'o> PackedBits<'o> {
         let value = self.peek(count)?;
         self.skip(count);
         Ok(value)
+    }
+
+    #[inline]
+    pub fn byte(&mut self) -> Result<u8, InputError> {
+        if self.held_count == 0 {
+            let byte = self.bytes.next_byte()?.unwrap_or(0);
+            self.consumed = self.consumed.saturating_add(BYTES_BITS_U64);
+            self.tally.bytes_taken(1)?;
+            return Ok(byte);
+        }
+        Ok(u8::try_from(self.bits(BYTE_BITS)?).unwrap_or(0))
     }
 
     pub fn wide_bits(&mut self, count: u32) -> Result<u64, InputError> {

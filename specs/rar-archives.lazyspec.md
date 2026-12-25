@@ -135,7 +135,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 ## An Encrypted RAR File Is Tested And Not Scanned
 
 - An encrypted file is tested with the encrypted flag and is not an object, and the files after it are scanned.
-- In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-files=0` leaves them unscanned.
+- In an archive marked as a volume, the files after an encrypted file that continues into a later volume are extra content, so `limits.extra-content-objects=0` leaves them unscanned.
 - An archive whose headers are encrypted has no entry tested or scanned.
 - `encrypted` is named among the limits reached, and the scan is not wholly scanned.
 - An encrypted file a size limit refuses names `encrypted` as well as that limit.
@@ -160,7 +160,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - A header whose checksum fails is read all the same, and the damage is named.
 - A RAR 1.5 to 4.x main header declaring 7 to 12 bytes is read all the same, its missing fields taken as 0, and the damage is named; one declaring fewer than 7 bytes is not read, the walk ends there, and the damage is named.
 - `damaged-structure` is named among the limits reached, and the scan is not wholly scanned.
-- It is named together with `scan-time` when the scan-time limit is also reached.
+- It is named together with `scan-work` when the scan work limit is also reached.
 - A file whose data the archive cuts short is scanned as far as it goes, and the damage is named.
 - A header whose data runs past the archive's end names the damage, whatever the header holds.
 - A packed or declared size with its top bit set is tested against container signatures as it is stored, is scanned as 0, and the damage is named.
@@ -214,7 +214,7 @@ What a scan finds inside a RAR archive (RAR 1.3 and 1.4, RAR 1.5 to 4.x and RAR 
 - ZIP, gzip, tar, old CPIO, Office Open XML, Hangul, TNEF and partition objects are not searched so.
 - One of them that was not itself found at an offset in another object's bytes, and that a RAR 1.5 to 4.x or RAR 5 archive ends, its marker, main header and every header up to its end block whole and its end block the object's last bytes, has that archive one level below it, from its marker to the object's end, scanned as extra content (`extra-content`) in every scan; nothing is named for it.
 - When that object is a partition object, it names `not-built` instead, and the archive is scanned only by `debar comparison-report --unproved-extra-content`.
-- No other RAR marker in one of them is acted on or named, and none counts against a limit, so a RAR 1.5 to 4.x archive appended to one without an end block, or with one longer than its 20 bytes of defined fields, is not found (`docs/not-scanned.md`).
+- No other RAR marker in one of them is acted on or named, and none counts against a limit, so a RAR 1.5 to 4.x archive appended to one without an end block, or with one longer than its 20 bytes of defined fields, is not found (`docs/not-scanned/`).
 - A RAR 1.5 to 4.x or RAR 5 archive lying whole in the bytes one scanned file of the object carries unchanged, such as a stored file of a 7z, CAB, ZIP or tar, is neither acted on nor named in the object, and counts against no limit, when that file's own scan finds it there: the file is opened as that archive, a type found in the file's bytes, whichever it is, finds the archive where it starts, or the archive ends it and it is one of the objects above.
 - Where the archive's end cannot be read, that file holds its whole marker and a type found in its bytes finds the archive where it starts.
 - Which bytes each such file carries is held within `memory.produced-bytes`; a file whose record does not fit leaves every archive in it to be found and named as above.

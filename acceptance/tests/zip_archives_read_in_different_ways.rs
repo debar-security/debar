@@ -2409,7 +2409,7 @@ fn what_lies_in_a_file_and_is_not_opened_is_named_unless_it_holds_nothing() {
 fn a_directory_there_was_no_time_to_check_is_named() {
     let file = in_a_file(&archive_of(&[unknown_to_a_carver()]));
     for milliseconds in 1..=4 {
-        let limit = format!("--limits.scan-time={milliseconds}ms");
+        let limit = format!("--limits.scan-work={milliseconds}ms");
         let named = named_in_each("zip-no-time-to-check", &[&file], &limit);
         assert_ne!(named, [Vec::<String>::new()], "{limit}");
     }

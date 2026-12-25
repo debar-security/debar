@@ -8,13 +8,17 @@ use crate::scan_stop::{ScanStop, StopReason};
 mod byte_work;
 mod decoding_work;
 mod instructions;
+mod lzfse_work;
 mod matching_work;
+mod page_work;
 mod picture_work;
 mod setup_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
 pub use decoding_work::{Codec, Decoded, DecodingWork, RarFilter};
 pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
+pub use lzfse_work::LzfseWork;
+pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
 pub use setup_work::SetupWork;
 
@@ -35,6 +39,7 @@ const MOST_PARTS_CHARGED_AT_ONCE: u64 = MOST_UNITS_CHARGED_AT_ONCE * PARTS_OF_A_
 struct Tally {
     spent_parts: Cell<u64>,
     reserved_parts: Cell<u64>,
+    set_aside_parts: Cell<u64>,
     charging: Cell<bool>,
     stopping: Cell<bool>,
     checked_past: Cell<u64>,
@@ -64,8 +69,36 @@ impl ReservedWork<'_> {
 #[derive(Debug, Clone)]
 pub struct WorkMeter {
     tally: Rc<Tally>,
-    allowed: Option<u64>,
     allowed_parts: Option<u64>,
+}
+
+#[derive(Debug)]
+pub struct WorkSetAside {
+    meter: WorkMeter,
+    parts: u64,
+}
+
+impl WorkSetAside {
+    #[must_use]
+    pub fn is_all_that_is_left(&self) -> bool {
+        self.meter.refused_before_any_stop()
+            && self.meter.stopped_for().is_none()
+            && self.meter.allowance_once_taken_up(self) > self.meter.spent_in_parts()
+    }
+}
+
+impl Drop for WorkSetAside {
+    fn drop(&mut self) {
+        let was_all_that_was_left = self.is_all_that_is_left();
+        let tally = &self.meter.tally;
+        tally
+            .set_aside_parts
+            .set(tally.set_aside_parts.get().saturating_sub(self.parts));
+        if was_all_that_was_left {
+            tally.spent_parts.set(self.meter.spent_in_parts());
+        }
+        self.meter.check_past();
+    }
 }
 
 impl WorkMeter {
@@ -95,6 +128,7 @@ impl WorkMeter {
             tally: Rc::new(Tally {
                 spent_parts: Cell::new(0),
                 reserved_parts: Cell::new(0),
+                set_aside_parts: Cell::new(0),
                 charging: Cell::new(true),
                 stopping: Cell::new(true),
                 checked_past: Cell::new(allowed_parts.unwrap_or(u64::MAX).min(next_stop_check)),
@@ -104,7 +138,6 @@ impl WorkMeter {
                 charged_instead: RefCell::new(None),
                 redirected: Cell::new(false),
             }),
-            allowed,
             allowed_parts,
         };
         work.stop_seen_now();
@@ -155,8 +188,42 @@ impl WorkMeter {
         Some(reason)
     }
 
+    #[must_use]
+    pub fn set_aside(&self, units: u64) -> Option<WorkSetAside> {
+        let charged_here = self.tally.charging.get() && self.tally.stopping.get();
+        if !charged_here || self.ran_out() {
+            return None;
+        }
+        let left = self
+            .allowed_parts_now()?
+            .saturating_sub(self.spent_in_parts());
+        let parts = units.saturating_mul(PARTS_OF_A_UNIT).min(left);
+        self.tally
+            .set_aside_parts
+            .set(self.tally.set_aside_parts.get().saturating_add(parts));
+        self.check_past();
+        Some(WorkSetAside {
+            meter: self.clone(),
+            parts,
+        })
+    }
+
+    fn allowance_once_taken_up(&self, set_aside: &WorkSetAside) -> u64 {
+        self.allowed_parts_now()
+            .map_or(u64::MAX, |allowed| allowed.saturating_add(set_aside.parts))
+    }
+
+    fn allowed_parts_now(&self) -> Option<u64> {
+        self.allowed_parts
+            .map(|allowed| allowed.saturating_sub(self.tally.set_aside_parts.get()))
+    }
+
+    fn spent_in_parts(&self) -> u64 {
+        self.tally.spent_parts.get() & !WORK_REFUSED
+    }
+
     fn check_past(&self) {
-        let allowance = match self.allowed_parts {
+        let allowance = match self.allowed_parts_now() {
             Some(allowed) if self.tally.stopping.get() => allowed,
             Some(_) | None => u64::MAX,
         };
@@ -197,7 +264,7 @@ impl WorkMeter {
             return 0;
         }
         let spent = self.tally.spent_parts.get();
-        let room = match self.allowed_parts {
+        let room = match self.allowed_parts_now() {
             Some(allowed) if charging => allowed.saturating_sub(spent),
             Some(_) | None => u64::MAX,
         };
@@ -233,7 +300,7 @@ impl WorkMeter {
 
     fn drawn_from_the_reservation(&self, spent: u64) -> bool {
         let reserved = self.tally.reserved_parts.get();
-        let Some(allowed) = self.allowed_parts else {
+        let Some(allowed) = self.allowed_parts_now() else {
             return false;
         };
         if spent.saturating_sub(reserved) > allowed {
@@ -364,17 +431,36 @@ impl WorkMeter {
 
     #[inline]
     fn spent_past_the_allowance(&self, spent: u64) -> bool {
-        self.allowed_parts.is_some_and(|allowed| spent > allowed)
+        self.allowed_parts_now()
+            .is_some_and(|allowed| spent > allowed)
     }
 
     fn charge_parts(&self, parts: u64) {
         if self.tally.charging.get() {
+            if self.tally.set_aside_parts.get() > 0 {
+                self.charge_leaving_what_is_set_aside(parts);
+                return;
+            }
             self.tally
                 .spent_parts
                 .set(self.tally.spent_parts.get().saturating_add(parts));
         } else if self.tally.redirected.get() {
             self.charged_to_the_meter_instead(parts);
         }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn charge_leaving_what_is_set_aside(&self, parts: u64) {
+        let before = self.tally.spent_parts.get();
+        let spent = before.saturating_add(parts);
+        let allowed = self.allowed_parts_now().unwrap_or(u64::MAX);
+        let into_what_is_set_aside = self.tally.stopping.get() && spent > allowed;
+        self.tally.spent_parts.set(if into_what_is_set_aside {
+            self.spent_in_parts().max(allowed) | WORK_REFUSED
+        } else {
+            spent
+        });
     }
 
     #[cold]
@@ -476,13 +562,13 @@ impl WorkMeter {
 
     #[must_use]
     pub fn spent(&self) -> u64 {
-        (self.tally.spent_parts.get() & !WORK_REFUSED) / PARTS_OF_A_UNIT
+        self.spent_in_parts() / PARTS_OF_A_UNIT
     }
 
     #[must_use]
     pub fn left(&self) -> Option<u64> {
-        self.allowed
-            .map(|allowed| allowed.saturating_sub(self.spent()))
+        self.allowed_parts_now()
+            .map(|allowed| (allowed / PARTS_OF_A_UNIT).saturating_sub(self.spent()))
     }
 
     #[must_use]
@@ -896,5 +982,72 @@ mod tests {
         assert!(matches!(after_it, Err(InputError::WorkSpent)));
         assert_eq!(work.spent(), 0);
         assert!(work.ran_out());
+    }
+
+    #[test]
+    fn work_set_aside_is_left_once_all_beside_it_is_spent() {
+        let charges: [fn(&WorkMeter, u64); 4] = [
+            |work, units| work.charge(units),
+            |work, units| drop(work.charge_within_the_budget(units)),
+            |work, units| drop((0..units).try_for_each(|_| work.charge_within_the_budget(1))),
+            |work, _| work.refuse_further_work(),
+        ];
+        for charge in charges {
+            let work = WorkMeter::allowing(1_000);
+            let set_aside = work.set_aside(300).unwrap();
+            assert_eq!(work.left(), Some(700));
+            assert!(!set_aside.is_all_that_is_left());
+
+            charge(&work, 10_000);
+
+            assert!(work.ran_out());
+            assert!(set_aside.is_all_that_is_left());
+            drop(set_aside);
+            assert!(!work.ran_out());
+            assert!(work.left().is_some_and(|left| left >= 300));
+            assert!(work.charge_within_the_budget(300).is_ok());
+            assert!(work.charge_within_the_budget(1_000).is_err());
+            assert!(work.ran_out());
+        }
+    }
+
+    #[test]
+    fn work_set_aside_inside_another_leaves_the_others() {
+        let work = WorkMeter::allowing(1_000);
+        let outer = work.set_aside(400).unwrap();
+        let inner = work.set_aside(5_000).unwrap();
+        assert_eq!(work.left(), Some(0));
+        work.charge(50);
+        assert!(inner.is_all_that_is_left());
+        drop(inner);
+        assert_eq!(work.left(), Some(600));
+        assert!(!work.ran_out());
+
+        work.charge(601);
+
+        assert!(work.ran_out());
+        assert!(work.set_aside(1).is_none());
+        assert!(outer.is_all_that_is_left());
+        drop(outer);
+        assert_eq!(work.left(), Some(400));
+    }
+
+    #[test]
+    fn work_set_aside_is_not_taken_up_once_the_scan_was_asked_to_stop() {
+        let stop = ScanStop::new();
+        let work = WorkMeter::stopped_by(Some(1_000), Some(stop.clone()));
+        let set_aside = work.set_aside(400).unwrap();
+        stop.request(StopReason::ShuttingDown);
+        assert!(work.charge_within_the_budget(601).is_err());
+
+        assert!(!set_aside.is_all_that_is_left());
+        drop(set_aside);
+
+        assert!(work.ran_out());
+    }
+
+    #[test]
+    fn work_without_an_allowance_needs_none_set_aside() {
+        assert!(WorkMeter::unlimited().set_aside(1).is_none());
     }
 }

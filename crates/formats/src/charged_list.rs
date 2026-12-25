@@ -68,6 +68,10 @@ impl<T> ChargedList<T> {
         &self.items
     }
 
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        &mut self.items
+    }
+
     pub fn len(&self) -> usize {
         self.items.len()
     }
@@ -96,6 +100,13 @@ impl<T> ChargedList<T> {
         if start < end && end <= self.items.len() {
             self.items.drain(start..end);
         }
+    }
+
+    pub fn sort_unstable(&mut self)
+    where
+        T: Ord,
+    {
+        self.items.sort_unstable();
     }
 
     pub fn sort_by_key<K: Ord>(&mut self, key: impl Fn(&T) -> K) {

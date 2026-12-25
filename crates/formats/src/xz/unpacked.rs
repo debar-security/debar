@@ -1,15 +1,18 @@
+use std::rc::Rc;
+
 use debar_matching::{ByteWork, SetupWork, WorkMeter};
-use debar_platform::input::{InputError, ObjectBytes as _};
+use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
 
 use crate::branch_checkpoints::{BranchCheckpoints, SequentialBranches, SequentialConversion};
 use crate::branch_conversion::{BranchesConverted, LocalBranches};
-use crate::byte_store::Production;
+use crate::byte_store::{Production, StoreError, StoreFault};
 use crate::byte_stream::ByteStream;
 use crate::compressed_bits::CompressedBytes;
 use crate::decoded_child::{DamagedContent, DecodedStream};
 use crate::decoder_history::DecoderMemory;
+use crate::decoding::{Decoding, Filled};
 use crate::filter_chain::FilterChain;
 use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::lzma_history::{OutputKept, RECENT_OUTPUT_BYTES};
@@ -52,12 +55,22 @@ pub struct Unpacked<'o> {
     input: CompressedBytes<'o>,
     length: u64,
     decoder_memory: DecoderMemory,
+    history_kept: HistoryKept,
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
+    a_whole_stream_was_read: bool,
+    follows_a_whole_stream: bool,
     decoded: Vec<u8>,
     handed_out: u64,
+    entropy_coded: u64,
     work: WorkMeter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HistoryKept {
+    WithTheContent,
+    InMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -115,11 +128,15 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             input: CompressedBytes::new(source.clone()),
             length: source.length(),
             decoder_memory,
+            history_kept: HistoryKept::WithTheContent,
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
+            a_whole_stream_was_read: false,
+            follows_a_whole_stream: false,
             decoded: Vec::new(),
             handed_out: 0,
+            entropy_coded: 0,
             work: source.work(),
         }
     }
@@ -152,6 +169,10 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
         }
     }
 
+    fn read_to(&self) -> u64 {
+        self.input.taken()
+    }
+
     fn damaged_content(&self) -> DamagedContent {
         match self.ending {
             Ending::Damaged { content, .. } => content,
@@ -161,8 +182,79 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
         }
     }
 
+    fn what_is_damaged_follows_it(&self) -> bool {
+        self.follows_a_whole_stream
+    }
+
     fn history_outgrown(&self) -> bool {
         self.ending == Ending::HistoryOutgrown
+    }
+}
+
+struct NothingKept;
+
+impl Production for NothingKept {
+    fn write(&mut self, _: &[u8]) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    fn length(&self) -> u64 {
+        0
+    }
+
+    fn read_back(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        Err(InputError::BeyondTheEnd {
+            offset,
+            wanted: into.length(),
+            length: 0,
+        })
+    }
+
+    fn kept_whole(&self) -> Result<(), &StoreFault> {
+        Ok(())
+    }
+
+    fn finished(self: Box<Self>) -> Rc<dyn ObjectBytes> {
+        Rc::new(NothingKept)
+    }
+}
+
+impl ObjectBytes for NothingKept {
+    fn length(&self) -> u64 {
+        0
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.read_back(offset, into)
+    }
+}
+
+impl<'o> Unpacked<'o> {
+    pub fn holding_its_history(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
+        Self {
+            history_kept: HistoryKept::InMemory,
+            ..Self::from_the_start(source, decoder_memory)
+        }
+    }
+
+    pub const fn entropy_coded_bytes_taken(&self) -> u64 {
+        self.entropy_coded
+    }
+
+    pub fn bytes_taken(&self) -> u64 {
+        self.input.taken()
+    }
+
+    pub fn fill(&mut self, into: &mut [u8]) -> Result<Filled, InputError> {
+        let written = self.next_bytes(into, &NothingKept)?;
+        Ok(Filled {
+            written,
+            decoding: match self.ending {
+                Ending::Going => Decoding::Going,
+                Ending::Whole => Decoding::Ended,
+                Ending::HistoryOutgrown | Ending::Damaged { .. } => Decoding::Failed,
+            },
+        })
     }
 }
 
@@ -177,7 +269,10 @@ impl Unpacked<'_> {
                     flags,
                     blocks: BlocksSummary::default(),
                 }),
-                Read::Damaged(found) => self.damaged(at, found),
+                Read::Damaged(found) => {
+                    self.follows_a_whole_stream = self.a_whole_stream_was_read;
+                    self.damaged(at, found)
+                }
                 Read::InputEnded => self.input_ended(at),
             },
             Phase::BlockOrIndex(stream) => self.block_or_index(stream)?,
@@ -196,7 +291,10 @@ impl Unpacked<'_> {
                     Read::InputEnded => self.input_ended(at),
                 }
             }
-            Phase::StreamPadding => self.stream_padding()?,
+            Phase::StreamPadding => {
+                self.a_whole_stream_was_read = true;
+                self.stream_padding()?
+            }
         };
         Ok(Made::Nothing)
     }
@@ -210,6 +308,7 @@ impl Unpacked<'_> {
                 match block(
                     &header,
                     stream.flags.check,
+                    self.history_kept,
                     &self.decoder_memory,
                     self.handed_out,
                 ) {
@@ -261,6 +360,7 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
         self.decoded.clear();
+        let plain_before = block.decoder.plain_bytes();
         let step = match &block.history {
             BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
                 input,
@@ -279,6 +379,11 @@ impl Unpacked<'_> {
                 block.decoder.decode(input, &mut self.decoded, into.len())
             }
         };
+        let plain = block.decoder.plain_bytes().saturating_sub(plain_before);
+        self.entropy_coded = self
+            .entropy_coded
+            .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX))
+            .saturating_sub(plain);
         for _ in 0..step.chunks_begun {
             self.work
                 .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
@@ -376,7 +481,10 @@ impl Unpacked<'_> {
             for _ in 0..STREAM_PADDING_BYTES {
                 match self.input.next_byte()? {
                     Some(0) => {}
-                    Some(_) => return Ok(self.damaged(at, FoundAt::TheLastByteRead)),
+                    Some(_) => {
+                        self.follows_a_whole_stream = true;
+                        return Ok(self.damaged(at, FoundAt::TheLastByteRead));
+                    }
                     None => return Ok(self.input_ended(at)),
                 }
             }
@@ -465,10 +573,16 @@ enum BlockRefused {
 fn block(
     header: &BlockHeader,
     check: CheckKind,
+    history_kept: HistoryKept,
     decoder_memory: &DecoderMemory,
     starts_at: u64,
 ) -> Result<Block, BlockRefused> {
-    let (dictionary, filters, history) = block_settings(header).ok_or(BlockRefused::Unreadable)?;
+    let (dictionary, filters, read_back) =
+        block_settings(header).ok_or(BlockRefused::Unreadable)?;
+    let history = match history_kept {
+        HistoryKept::WithTheContent => read_back,
+        HistoryKept::InMemory => BlockHistory::HeldInMemory,
+    };
     let history_held = match history {
         BlockHistory::ReadBackFromTheKeptContent(_) => {
             DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES)

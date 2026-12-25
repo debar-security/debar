@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
     HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
-    LogicalSignature, MagicTable, MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome,
+    LogicalSignature, MagicTable, PartMemory, Pattern, PatternElement, PatternOutcome,
     PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
     SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
     TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
@@ -1392,9 +1392,9 @@ impl Loader<'_> {
         let database_steps = self
             .proof_steps
             .entry(source.file_name())
-            .or_insert_with(|| DatabaseProofSteps::for_one_database(&self.proof_bounds));
+            .or_insert_with(|| DatabaseProofSteps::for_one_database(self.proof_bounds));
         let proven_inert =
-            program_inertness::proven_inert(parsed, &self.proof_bounds, database_steps);
+            program_inertness::proven_inert(parsed, self.proof_bounds, database_steps);
         let (body, readiness) = if proven_inert {
             (None, ProgramReadiness::Inert)
         } else {
@@ -1508,27 +1508,25 @@ impl Loader<'_> {
 
     fn recognise_kinds_beyond_the_reference(&mut self) -> Result<(), DatabaseError> {
         for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
-            let pattern = Pattern {
-                before: None,
-                elements: found
-                    .mark
-                    .iter()
-                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
-                    .collect(),
-                after: None,
-            };
-            for group in [TYPE_RECOGNITION_GROUP, GENERIC_GROUP] {
-                self.add_pattern(
-                    group,
-                    Category::Malware,
-                    found.mark_at,
-                    &pattern,
-                    true,
-                    PatternOutcome::TypeFound(TypeFinding {
-                        found: found.kind,
-                        required: None,
-                    }),
-                )?;
+            for mark in found.marks() {
+                let pattern = Pattern {
+                    before: None,
+                    elements: mark.into_iter().map(PatternElement::Byte).collect(),
+                    after: None,
+                };
+                for group in found.groups_searching_for_it() {
+                    self.add_pattern(
+                        *group,
+                        Category::Malware,
+                        found.mark_at,
+                        &pattern,
+                        true,
+                        PatternOutcome::TypeFound(TypeFinding {
+                            found: found.kind,
+                            required: None,
+                        }),
+                    )?;
+                }
             }
         }
         Ok(())

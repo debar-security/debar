@@ -246,6 +246,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "hangul_documents"
+path = "../crates/formats/fuzz_targets/hangul_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hangul_3_documents"
+path = "../crates/formats/fuzz_targets/hangul_3_documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "html_pages"
 path = "../crates/formats/fuzz_targets/html_pages.rs"
 test = false
@@ -311,6 +325,13 @@ bench = false
 [[bin]]
 name = "lzma2_decoder"
 path = "../crates/formats/fuzz_targets/lzma2_decoder.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lzfse_stream"
+path = "../crates/formats/fuzz_targets/lzfse_stream.rs"
 test = false
 doc = false
 bench = false
@@ -428,6 +449,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "apple_disk_images"
+path = "../crates/formats/fuzz_targets/apple_disk_images.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "arj_archives"
+path = "../crates/formats/fuzz_targets/arj_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cabinet_quantum"
 path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
 test = false
@@ -435,8 +470,22 @@ doc = false
 bench = false
 
 [[bin]]
+name = "autoit_scripts"
+path = "../crates/formats/fuzz_targets/autoit_scripts.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cpio_archives"
 path = "../crates/formats/fuzz_targets/cpio_archives.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lha_archives"
+path = "../crates/formats/fuzz_targets/lha_archives.rs"
 test = false
 doc = false
 bench = false
@@ -556,6 +605,13 @@ bench = false
 [[bin]]
 name = "szdd_files"
 path = "../crates/formats/fuzz_targets/szdd_files.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tnef_files"
+path = "../crates/formats/fuzz_targets/tnef_files.rs"
 test = false
 doc = false
 bench = false

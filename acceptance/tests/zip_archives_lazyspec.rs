@@ -14,14 +14,19 @@ use std::path::Path;
 use std::process::Command;
 
 use crate::cpio_archive::{Entry, Variant, cpio_archive};
+use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{
     ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
 };
+use acceptance::seven_zip_archive::{self, seven_zip_archive};
+use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{Member, end_record, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -378,7 +383,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
             "{REQUIREMENT}: {case}: {scanned}"
         );
 
-        let left_out = native(&archive, &["--limits.extra-files=0"]);
+        let left_out = native(&archive, &["--limits.extra-content-objects=0"]);
         assert_eq!(
             left_out["verdict"], "incomplete",
             "{REQUIREMENT}: {case}: {left_out}"
@@ -386,7 +391,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
         assert_eq!(
             named_limits(&left_out),
             if proved {
-                &["damaged-structure", "extra-files"][..]
+                &["damaged-structure", "extra-content-objects"][..]
             } else {
                 &["damaged-structure"]
             },
@@ -441,7 +446,7 @@ fn what_the_limits_leave_of_a_damaged_member_is_named(requirement: &str) {
             .collect::<Vec<_>>()
     };
     assert_eq!(
-        limits_named_for(b"small", "--limits.extra-files=0"),
+        limits_named_for(b"small", "--limits.extra-content-objects=0"),
         ["damaged-structure"],
         "{requirement}: too few bytes to scan"
     );
@@ -1186,9 +1191,9 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
     let found = scan(&settled, &[]);
     assert_eq!(found["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(named(&found), Vec::<String>::new(), "{REQUIREMENT}");
-    let found = scan(&settled, &["--limits.extra-files=0"]);
+    let found = scan(&settled, &["--limits.extra-content-objects=0"]);
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
-    assert_eq!(named(&found), ["extra-files"], "{REQUIREMENT}");
+    assert_eq!(named(&found), ["extra-content-objects"], "{REQUIREMENT}");
     let found = scan(&unsettled, &[]);
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(named(&found), ["damaged-structure"], "{REQUIREMENT}");
@@ -1203,6 +1208,122 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
         assert!(
             in_a_report(file, &["--unproved-extra-content"]),
             "{REQUIREMENT}"
+        );
+    }
+}
+
+#[test]
+fn a_member_only_the_directory_tells_of_is_scanned_in_a_zip_held_in_another_archive() {
+    const REQUIREMENT: &str =
+        "Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode";
+    const SEVEN_ZIP_TYPE: &str = "0:0:377abcaf271c:7-Zip:CL_TYPE_ANY:CL_TYPE_7Z\n";
+    let directory = scratch_directory("zip-told-of-in-a-member").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [
+        ("types.ftm", [FILE_TYPES, SEVEN_ZIP_TYPE].concat()),
+        ("local.ndb", BODIES.to_owned()),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let contents = text_holding(MEMBER_BODY, "a member behind a program").repeat(4);
+    let mut archive = zip_archive(&[Member::deflated("a.bin", &contents)]);
+    archive[FLAGS_AT] = 8;
+    archive[COMPRESSED_SIZE_AT..REAL_SIZE_AT + 4].fill(0);
+    let program = [&b"MZ\x90\0"[..], &[0x90; 600], &archive].concat();
+    let in_seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
+        &[seven_zip_archive::Folder::of(
+            seven_zip_archive::Method::Lzma2,
+        )],
+        vec![seven_zip_archive::Entry::file("program.exe", &program, 0)],
+    ))
+    .unwrap()
+    .bytes;
+
+    for (holder, file) in [
+        (
+            "a ZIP",
+            zip_archive(&[Member::deflated("program.exe", &program)]),
+        ),
+        ("a 7z", in_seven_zip),
+    ] {
+        let input = directory.join("input");
+        write_file(&input, &file).unwrap();
+
+        let result = native_scan(&compiled.image, &input, &[]);
+
+        assert_eq!(result["verdict"], "detected", "{REQUIREMENT}: {holder}");
+        assert_eq!(
+            named_limits(&result),
+            Vec::<&str>::new(),
+            "{REQUIREMENT}: {holder}"
+        );
+    }
+}
+
+#[test]
+fn an_archive_a_compressed_file_stores_in_blocks_names_nothing_in_that_files_own_bytes() {
+    const REQUIREMENT: &str = "An Archive Found Inside Another File And Not Opened Is Named";
+    const COMPRESSED_TYPES: &str = "\
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+0:0:fd377a585a00:XZ container file:CL_TYPE_ANY:CL_TYPE_XZ
+0:0:425a68:BZip:CL_TYPE_ANY:CL_TYPE_BZ
+0:0:377abcaf271c:7-Zip:CL_TYPE_ANY:CL_TYPE_7Z
+";
+    let directory = scratch_directory("zip-stored-in-blocks").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [
+        ("types.ftm", [FILE_TYPES, COMPRESSED_TYPES].concat()),
+        ("local.ndb", BODIES.to_owned()),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let named = |contents: &[u8]| named_by_a_native_scan(&compiled.image, &directory, contents);
+
+    let members: Vec<Member> = (0..8usize)
+        .map(|number| {
+            let contents: Vec<u8> = (0..20_000usize)
+                .map(|at| {
+                    Sha256::digest([number, at / 32].map(usize::to_le_bytes).concat())[at % 32]
+                })
+                .collect();
+            Member::stored(&format!("{number}.bin"), &contents)
+        })
+        .collect();
+    let whole = zip_archive(&members);
+    let mut gzip = GzEncoder::new(Vec::new(), Compression::none());
+    gzip.write_all(&whole).unwrap();
+    let gzip = gzip.finish().unwrap();
+    let seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
+        &[seven_zip_archive::Folder::of(
+            seven_zip_archive::Method::Lzma2Stored { cut_after: None },
+        )],
+        vec![seven_zip_archive::Entry::file("whole.zip", &whole, 0)],
+    ))
+    .unwrap()
+    .bytes;
+
+    for (holder, file) in [
+        ("a gzip file", gzip),
+        ("an xz file", xz_file(&whole, Check::Crc32)),
+        ("a 7z", seven_zip.clone()),
+    ] {
+        assert_eq!(
+            named(&file),
+            ("clean".to_owned(), Vec::new()),
+            "{REQUIREMENT}: {holder}"
+        );
+    }
+
+    let hidden = with_the_first_header(&[HOST, &zip_archive(&plain_members())].concat(), 3, &[5]);
+    for (holder, file) in [("a 7z", seven_zip), ("a bzip2 file", bzip2_file(HOST))] {
+        assert_eq!(
+            named(&[file, hidden.clone()].concat()).0,
+            "incomplete",
+            "{REQUIREMENT}: an archive behind {holder}"
         );
     }
 }
