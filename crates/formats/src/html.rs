@@ -1361,6 +1361,221 @@ mod tests {
         assert!(without_comments.ends_with(b"</style>"));
     }
 
+    fn assert_views(pages: &[(&[u8], &[u8], &[u8], &[u8])]) {
+        for (page, without_comments, without_tags, scripts) in pages {
+            let views =
+                every_view_in_one_pass(&Object::held(page.to_vec(), WorkMeter::unlimited()));
+            assert_eq!(
+                views.each_ref().map(|view| view.escape_ascii().to_string()),
+                [without_comments, without_tags, scripts]
+                    .map(|view| view.escape_ascii().to_string()),
+                "{}",
+                page.escape_ascii()
+            );
+        }
+    }
+
+    #[test]
+    fn the_byte_after_a_tag_opening_in_a_script_or_a_style_is_written_as_it_stands() {
+        assert_views(&[
+            (
+                b"<html><style>B<&quot;-->",
+                b"<html><style>b<&quot;-->",
+                b" ",
+                b"",
+            ),
+            (b"<html><style>B<'-->", b"<html><style>b<'-->", b" ", b""),
+            (
+                b"<html><style><\xc3\xa9b",
+                b"<html><style><\xc3\xa9b",
+                b" \x00",
+                b"",
+            ),
+            (
+                b"<html><script>a<</script>b",
+                b"<html><script>a<</script>b",
+                b" ",
+                b"<script>a<</script>",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_reference_is_hexadecimal_when_an_x_follows_nothing_but_zeros() {
+        assert_views(&[
+            (b"<html>a&#0x41;b", b"<html>aab", b" a b", b""),
+            (b"<html>&#00X42;b", b"<html>bb", b" b", b""),
+            (b"<html>&#xx43;b", b"<html>cb", b" b", b""),
+            (b"<html>a&#1x41;b", b"<html>a\x01x41;b", b" a x41;b", b""),
+        ]);
+    }
+
+    #[test]
+    fn a_reference_too_large_for_its_radix_goes_on_as_the_supported_format_goes_on() {
+        assert_views(&[
+            (b"<html>&#x800000000000000;b", b"<html>b", b" b", b""),
+            (
+                b"<html>&#x7ffffffffffffff;b",
+                b"<html>&#xffff;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#x7ffffffffffffff1;b",
+                b"<html>&#xfff7;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#xbbbbbbbbbbbbbbb1;b",
+                b"<html>&#x554f;b",
+                b" b",
+                b"",
+            ),
+            (b"<html>&#x800000000000000f;b", b"<html>\x0fb", b" b", b""),
+            (
+                b"<html>&#922337203685477580;b",
+                b"<html>&#xcccc;b",
+                b" b",
+                b"",
+            ),
+            (
+                b"<html>&#9223372036854775807;b",
+                b"<html>\xcc;b",
+                b" ;b",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_letter_a_link_names_by_number_keeps_its_case_in_the_page_without_tags() {
+        assert_views(&[(
+            b"<html><a href=\"&#65;BC&#x44;\">x",
+            b"<html><a href=\"abcd\">x",
+            b" ABCD x",
+            b"",
+        )]);
+    }
+
+    #[test]
+    fn two_bytes_make_a_full_stop_in_a_link_as_they_do_in_text() {
+        assert_views(&[
+            (
+                b"<html><a href=\"a\xa1Cb\">x",
+                b"<html><a href=\"a.b\">x",
+                b" a.b x",
+                b"",
+            ),
+            (
+                b"<html><a href=\xa1D\xa1Ob>x",
+                b"<html><a href=..b>x",
+                b" ..b x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn the_quotes_of_a_link_are_read_as_the_supported_format_reads_them() {
+        assert_views(&[
+            (
+                b"<html><a href=\"one<b>\"\"two'>x",
+                b"<html><a href=\"one<b>\"\"two\">x",
+                b" one<b>\"\"two x",
+                b"",
+            ),
+            (
+                b"<html><a href=\"a'b\">x",
+                b"<html><a href=\"a\"b\">x",
+                b" a\"b x",
+                b"",
+            ),
+            (
+                b"<html><a href=\xe9\"b c\">x",
+                b"<html><a href=\"\xe9b c\">x",
+                b" \xe9b c x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_data_uri_starts_at_the_byte_after_its_scheme_however_the_scheme_is_written() {
+        assert_views(&[
+            (
+                b"<html><a href=\"data:",
+                b"<html><a href=\"data:",
+                b" ",
+                b"",
+            ),
+            (
+                b"<html><a href=\"data&#58;text/plain,hi\">x",
+                b"<html><a href=\"data\">x",
+                b" x",
+                b"",
+            ),
+        ]);
+        for page in [
+            b"<html><a href=\"data&#58;text/plain,hi\">x".as_slice(),
+            b"<html><a href=&quot;data:text/plain,hi>x",
+            b"<html><a href=d&#97;ta:text/plain,hi>x",
+        ] {
+            assert_eq!(
+                data_uri_files_of(page),
+                [b"From html-normalise\nContent-type: text/plain\n\nhi".to_vec()]
+            );
+        }
+    }
+
+    #[test]
+    fn an_argument_after_a_data_uri_that_ends_in_its_media_type_has_a_name_of_its_own() {
+        assert_views(&[
+            (
+                b"<html><img a=data:text src=b>x",
+                b"<html><img a=data src=b>x",
+                b" b x",
+                b"",
+            ),
+            (
+                b"<html><img a='data:' src='b'>x",
+                b"<html><img a=\"data\" src=\"b\">x",
+                b" b x",
+                b"",
+            ),
+            (
+                b"<html><img a=data:,b src=b>x",
+                b"<html><img a=datasrc=b>x",
+                b" x",
+                b"",
+            ),
+        ]);
+    }
+
+    #[test]
+    fn a_script_is_read_up_to_the_first_byte_after_its_end_tag_that_is_not_whitespace() {
+        assert_views(&[
+            (
+                b"<html><script>'</script>  \t\r\n x",
+                b"<html><script>\"</script>x",
+                b" x",
+                b"<script>\"</script>      \"</script>",
+            ),
+            (
+                b"<html><script>'</script> \n",
+                b"<html><script>\"</script>",
+                b" ",
+                b"<script>\"</script>  \"</script>",
+            ),
+            (
+                b"<html><script>'</script  >x",
+                b"<html><script>\"</script>x",
+                b" >x",
+                b"<script>\"</script  \"</script>",
+            ),
+        ]);
+    }
+
     #[test]
     fn data_uris_are_written_as_the_supported_format_writes_them() {
         let page = b"<html><img src=\"data:Text/Plain;base64,SGVsbG8gZGF0YQ==\">\
@@ -1388,6 +1603,29 @@ Content-transfer-encoding: base64\n\nQUJD"
         assert_eq!(
             data_uri_files_of(b"<html><a x=\"data:,%z%\\\"y\" b>"),
             [b"From html-normalise\nContent-type: \n\n%0%0\"y".to_vec()]
+        );
+    }
+
+    #[test]
+    fn line_ends_right_after_the_comma_of_a_data_uri_are_read_as_text() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,\r\n\r\nb\" y=data:,\rc>"),
+            [
+                b"From html-normalise\nContent-type: \n\n \r\nb".to_vec(),
+                b"From html-normalise\nContent-type: \n\nc".to_vec()
+            ]
+        );
+    }
+
+    #[test]
+    fn a_data_uri_that_ends_the_page_at_its_comma_or_in_an_escape_holds_no_more() {
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,"),
+            Vec::<Vec<u8>>::new()
+        );
+        assert_eq!(
+            data_uri_files_of(b"<html><a x=\"data:,b%41"),
+            [b"From html-normalise\nContent-type: \n\nb".to_vec()]
         );
     }
 

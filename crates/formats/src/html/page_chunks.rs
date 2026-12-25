@@ -489,7 +489,7 @@ impl<'o> PageInChunks<'o> {
         if edges.closed {
             if let (Some(from), Some(open)) = (script_text_from.take(), self.open_script.as_mut()) {
                 open.script
-                    .read(self.chunk.get(from..=at).unwrap_or_default());
+                    .read(self.chunk.get(from..at).unwrap_or_default());
             }
             self.finish_the_open_script();
         }
