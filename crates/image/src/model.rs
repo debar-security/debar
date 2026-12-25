@@ -187,6 +187,7 @@ pub struct ContextTest {
     pub sequences: Vec<Vec<ByteSet>>,
     pub negated: bool,
     pub satisfied_at_object_edge: bool,
+    pub seen_where_the_object_ends_inside_it: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,6 +207,8 @@ pub enum PatternElement {
         width: u32,
         excluded: Vec<Vec<MaskedByte>>,
     },
+    PrecededBy(ContextTest),
+    FollowedBy(ContextTest),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

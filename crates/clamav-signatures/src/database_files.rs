@@ -892,10 +892,6 @@ impl Loader<'_> {
                     self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
                     LineOutcome::NeverReports
                 }
-                ReadExtendedLine::BodyNotYetCompiled { loaded, .. } => {
-                    self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
-                    LineOutcome::NotYetCompiled
-                }
                 ReadExtendedLine::Signature(signature) => {
                     let name = if source.official {
                         signature.name
@@ -1099,10 +1095,6 @@ impl Loader<'_> {
             ReadFileTypeLine::NeverReports { longest_part } => {
                 self.lengthen(TYPE_RECOGNITION_GROUP, longest_part);
                 LineOutcome::NeverReports
-            }
-            ReadFileTypeLine::BodyNotYetCompiled { longest_part, .. } => {
-                self.lengthen(TYPE_RECOGNITION_GROUP, longest_part);
-                LineOutcome::NotYetCompiled
             }
             ReadFileTypeLine::Magic(magic) => {
                 self.magic.push(magic);

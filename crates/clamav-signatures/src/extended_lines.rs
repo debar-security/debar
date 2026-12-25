@@ -2,7 +2,7 @@ use std::fmt;
 
 use debar_image::{Category, ExecutableAnchor, Indicator, Pattern, Placement};
 
-use crate::body_pattern::{MalformedBody, ReadBody, UnsupportedBody, read_body};
+use crate::body_pattern::{MalformedBody, ReadBody, read_body};
 use crate::ignore_list::IgnoreList;
 use crate::name_classes::indicator_named;
 use crate::numbers::{outside_the_functionality_level, scanned_number, whole_number};
@@ -77,10 +77,6 @@ pub enum ReadExtendedLine<'a> {
     OutsideFunctionalityLevel,
     TargetNotLoaded,
     NeverReports(LoadedBody),
-    BodyNotYetCompiled {
-        reason: UnsupportedBody,
-        loaded: LoadedBody,
-    },
     Signature(ExtendedSignature<'a>),
 }
 
@@ -159,24 +155,13 @@ pub fn read_line<'a>(
         longest_part,
     };
     let Some(name) = name else {
-        return Ok(ReadExtendedLine::NeverReports(loaded(body.longest_part())));
+        return Ok(ReadExtendedLine::NeverReports(loaded(body.longest_part)));
     };
-    let (pattern, plain_bytes, longest_part) = match body {
-        ReadBody::Pattern {
-            pattern,
-            plain_bytes,
-            longest_part,
-        } => (pattern, plain_bytes, longest_part),
-        ReadBody::Unsupported {
-            reason,
-            longest_part,
-        } => {
-            return Ok(ReadExtendedLine::BodyNotYetCompiled {
-                reason,
-                loaded: loaded(longest_part),
-            });
-        }
-    };
+    let ReadBody {
+        pattern,
+        plain_bytes,
+        longest_part,
+    } = body;
     let placement = match offset {
         Offset::MacroGroup => {
             return Ok(ReadExtendedLine::NeverReports(loaded(longest_part)));

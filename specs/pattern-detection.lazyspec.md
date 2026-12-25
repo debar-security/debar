@@ -16,6 +16,12 @@ What a scan reports for a file holding the bytes an extended signature describes
 - Wildcards, gaps and alternatives in the body match as the signature format defines them.
 - The verdict is a strong indicator.
 
+## A Boundary Class At The Edge Of A Part Of A Body Is Tested Beside That Part
+
+- `(B)`, `(L)` or `(W)` as the first element of a part asks that the byte before the part is a word boundary, ends a line or is no letter or digit; as the last element, that the bytes after the part are. `!` before one at the end of a part asks that they are not.
+- The bytes tested belong to no part: they count in the distance to the next part, and the next part may begin with them.
+- Beside a lone byte at a distance, `aa[n-m]`, the class is tested beside the rest of the part, not beside the lone byte.
+
 ## A Body Is Detected Wherever It Lies In A Large File
 
 - A body spanning a 128 KiB boundary of the file is detected.
