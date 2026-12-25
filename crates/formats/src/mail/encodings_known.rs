@@ -1,6 +1,6 @@
 use crate::mail::header_text::{with_encoded_words_decoded, without_comments_or_as_is};
 
-pub const SEPARATORS_AFTER_A_NAME: &[u8] = b"()<>@,;:\\\"/[]?=";
+const SEPARATORS_AFTER_A_NAME: &[u8] = b"()<>@,;:\\\"/[]?=";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownEncoding {

@@ -9,7 +9,6 @@ use crate::object::Object;
 const FIRST_READ: u64 = 128;
 const BYTES_READ_AT_ONCE: u64 = 64 * 1024;
 const LINE_START_BYTES_KEPT: usize = 1024;
-const TWO_RETURNS_BEFORE_A_LINE_FEED: &[u8] = b"\r\r\n";
 const LINES_A_CONTENT_LINE_COSTS: u64 = 5;
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 const MAILBOX_SEPARATOR: &[u8] = b"From ";
@@ -46,6 +45,10 @@ pub fn may_begin_a_message(first_bytes: &[u8]) -> bool {
         return true;
     };
     let whole_lines = first_bytes.get(..=last_line_end).unwrap_or_default();
+    let last_returns = whole_lines.iter().rev().take_while(|byte| **byte == b'\r');
+    let whole_lines = whole_lines
+        .get(..whole_lines.len().saturating_sub(last_returns.count()))
+        .unwrap_or_default();
     let whole_lines = Object::held(whole_lines.to_vec(), WorkMeter::unlimited());
     !matches!(message_start_in(&whole_lines), Ok(MessageStart::Nowhere))
 }
@@ -111,7 +114,8 @@ fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputE
             HeaderStep::Going if header.unfinished.is_some() => lines.ahead.count_a_content_line(),
             HeaderStep::Going => {}
             HeaderStep::StatesWhatItHolds => return Ok(MessageStart::Found { starts_at }),
-            HeaderStep::NotAHeader if !is_the_first && has_a_name_only_some_readers_take(line) => {}
+            HeaderStep::NotAHeader if !is_the_first && only_some_readers_take_for_a_field(line) => {
+            }
             HeaderStep::NotAHeader => return Ok(MessageStart::Nowhere),
         }
     }
@@ -228,10 +232,12 @@ pub fn field_of(line: &[u8]) -> Option<(&[u8], &[u8])> {
     is_a_name.then_some((name, value))
 }
 
-fn has_a_name_only_some_readers_take(line: &[u8]) -> bool {
-    memchr(b':', line)
-        .and_then(|colon| line.get(..colon))
-        .is_some_and(|name| name.trim_ascii_end().iter().all(u8::is_ascii_graphic))
+fn only_some_readers_take_for_a_field(line: &[u8]) -> bool {
+    let is_a_separator = line.trim_prefix(b">").starts_with(MAILBOX_SEPARATOR);
+    is_a_separator
+        || memchr(b':', line)
+            .and_then(|colon| line.get(..colon))
+            .is_some_and(|name| name.trim_ascii_end().iter().all(u8::is_ascii_graphic))
 }
 
 impl ContentStated {
@@ -316,9 +322,10 @@ impl<'a, 'o> LineStarts<'a, 'o> {
                 continue;
             };
             let text = bytes.get(..end).unwrap_or_default();
-            if anything_read
-                || end.saturating_add(TWO_RETURNS_BEFORE_A_LINE_FEED.len()) > bytes.len()
-            {
+            let is_held_past_its_end = bytes
+                .get(end.saturating_add(1)..)
+                .is_some_and(|after| after.iter().any(|byte| *byte != b'\r'));
+            if anything_read || !is_held_past_its_end {
                 keep_the_start(&mut self.line, text);
                 self.ahead.go_past(end);
                 self.a_blank_line_is_next = self.ahead.go_past_a_line_end()?;
@@ -386,22 +393,29 @@ impl BytesAhead<'_, '_> {
 
     fn go_past_a_line_end(&mut self) -> Result<bool, InputError> {
         self.lines_uncharged = self.lines_uncharged.saturating_add(1);
-        let ended_by = self.bytes()?.first().copied();
-        self.go_past(1);
-        let next = self.bytes()?.first().copied();
-        if next.is_some_and(ends_a_line) && next != ended_by {
+        if self.bytes()?.first() == Some(&b'\n') {
             self.go_past(1);
+            if self.bytes()?.first() == Some(&b'\r') {
+                self.go_past(1);
+            }
             return Ok(false);
         }
-        if next != Some(b'\r') || ended_by != next {
-            return Ok(false);
+        let mut returns = 0usize;
+        loop {
+            let bytes = self.bytes()?;
+            let more = bytes.iter().take_while(|byte| **byte == b'\r').count();
+            let next = bytes.get(more).copied();
+            let nothing_left = bytes.is_empty();
+            returns = returns.saturating_add(more);
+            self.go_past(more);
+            if next == Some(b'\n') {
+                self.go_past(1);
+                return Ok(false);
+            }
+            if next.is_some() || nothing_left {
+                return Ok(returns > 1);
+            }
         }
-        self.go_past(1);
-        let ends_one_line = self.bytes()?.first() == Some(&b'\n');
-        if ends_one_line {
-            self.go_past(1);
-        }
-        Ok(!ends_one_line)
     }
 
     fn held_from(&self, start: u64, length: usize) -> &[u8] {
@@ -596,7 +610,12 @@ mod tests {
         for first in [": a", "X\"-Odd: 1", "{\"a\": 1,"] {
             assert_eq!(opened_from(format!("{first}\n{encoded}").as_bytes()), None);
         }
-        for second in [": a", "X\"-Two: a"] {
+        for second in [
+            ": a",
+            "X\"-Two: a",
+            "From a@b.test Mon",
+            ">From a@b.test Mon",
+        ] {
             let message = format!("X-Odd: 1\n{second}\n{encoded}");
             assert_eq!(opened_from(message.as_bytes()), Some(0), "{second}");
         }
@@ -666,15 +685,19 @@ mod tests {
     }
 
     #[test]
-    fn two_returns_before_a_line_feed_end_one_line_and_two_alone_end_two() {
-        for padding in 0..140 {
+    fn any_returns_before_a_line_feed_end_one_line_and_two_alone_end_two() {
+        for padding in (0..140).chain(960..1040) {
             let first = format!("X-Odd: {}", "w".repeat(padding));
             let message = |line_end: &str| {
                 format!("{first}\nContent-Transfer-Encoding: base64\n\nQUJD\n")
                     .replace('\n', line_end)
             };
-            assert_eq!(opened_from(message("\r\r\n").as_bytes()), Some(0));
-            assert_eq!(opened_from(message("\r").as_bytes()), Some(0));
+            for line_end in ["\r", "\r\r\n", "\r\r\r\n", "\r\r\r\r\r\n"] {
+                let message = message(line_end);
+                assert_eq!(opened_from(message.as_bytes()), Some(0));
+                let first_bytes = &message.as_bytes()[..message.len().min(1024)];
+                assert!(may_begin_a_message(first_bytes), "{padding} {line_end:?}");
+            }
             let ended = format!("{first}\r\rContent-Transfer-Encoding: base64\r\rQUJD");
             assert_eq!(opened_from(ended.as_bytes()), None, "{padding}");
         }

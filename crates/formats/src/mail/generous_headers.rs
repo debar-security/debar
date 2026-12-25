@@ -1,9 +1,7 @@
 use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::mail::encodings_known::{
-    KnownEncoding, SEPARATORS_AFTER_A_NAME, encoding_a_mail_reader_knows,
-};
+use crate::mail::encodings_known::{KnownEncoding, encoding_a_mail_reader_knows};
 use crate::mail::header_text::{
     starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
 };
@@ -56,6 +54,8 @@ const PARAMETERS_OF_CONTENT: [&[u8]; 17] = [
     b"start-info",
     b"type",
 ];
+const ENDS_OF_A_BOUNDARY: &[u8] = b"\"\\,*";
+const ENDS_OF_A_WORD: &[u8] = b"()<>@,;:\\\"/[]?=*";
 const START_OF_A_PRIVATE_NAME: &[u8] = b"x-";
 const KNOWN_PLAIN_ENCODINGS: [&[u8]; 3] = [b"7bit", b"8bit", b"binary"];
 
@@ -438,7 +438,9 @@ fn is_a_parameter(line: &[u8]) -> bool {
         .into_iter()
         .any(|known| known.eq_ignore_ascii_case(name))
         || starts_with_ignoring_case(name, START_OF_A_PRIVATE_NAME)
-            && !name.iter().any(u8::is_ascii_whitespace)
+            && name
+                .iter()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 fn names_a_header_of_mail(line: &[u8]) -> bool {
@@ -527,6 +529,11 @@ fn add_boundaries_in(value: &[u8], boundaries: &mut Boundaries) {
         rest = after;
         if marker.is_empty() {
             add_values(value, boundaries);
+            for cut in as_readers_that_differ_take_it(stated) {
+                if cut.iter().any(|byte| *byte != b'-') {
+                    boundaries.add(cut);
+                }
+            }
             continue;
         }
         let extended = marker.last() == Some(&b'*') || marker == b"*";
@@ -560,7 +567,6 @@ fn add_values(value: Value, boundaries: &mut Boundaries) {
     match value {
         Value::Quoted(text) => {
             boundaries.add(text.trim_ascii_end().to_vec());
-            boundaries.add(without_what_is_not_seen_after_it(&text).to_vec());
         }
         Value::Bare(text) => {
             let first_word = text
@@ -569,27 +575,77 @@ fn add_values(value: Value, boundaries: &mut Boundaries) {
                 .unwrap_or_default();
             boundaries.add(first_word.to_vec());
             boundaries.add(text.trim_ascii_end().to_vec());
-            let up_to_a_separator = up_to_a_separator(&text);
-            if up_to_a_separator.iter().any(|byte| *byte != b'-') {
-                boundaries.add(up_to_a_separator.to_vec());
-            }
         }
     }
 }
 
-fn without_what_is_not_seen_after_it(text: &[u8]) -> &[u8] {
-    let seen = text.iter().rposition(u8::is_ascii_graphic);
-    text.get(..seen.map_or(0, |last| last.saturating_add(1)))
+fn as_readers_that_differ_take_it(stated: &[u8]) -> [Vec<u8>; 5] {
+    let mut length = 0usize;
+    let mut in_quotes = false;
+    let mut escaped = false;
+    let mut without_marks = Vec::new();
+    for &byte in stated {
+        if escaped {
+            escaped = false;
+            without_marks.push(byte);
+        } else {
+            match byte {
+                b';' if !in_quotes => break,
+                b'"' => in_quotes = !in_quotes,
+                b'\\' => escaped = true,
+                _ => without_marks.push(byte),
+            }
+        }
+        length = length.saturating_add(1);
+    }
+    let raw = seen_in(stated.get(..length).unwrap_or_default());
+    let without_marks = seen_in(&without_marks);
+    let kept_as_written = raw
+        .strip_prefix(b"\"")
+        .and_then(|raw| raw.strip_suffix(b"\""))
+        .map_or_else(
+            || raw.to_vec(),
+            |quoted| seen_in(&without_escaped_marks(quoted)).to_vec(),
+        );
+    let up_to = |ends: &[u8]| {
+        raw.split(|byte| !byte.is_ascii_graphic() || ends.contains(byte))
+            .next()
+            .unwrap_or_default()
+            .to_vec()
+    };
+    let in_single_quotes = without_marks
+        .strip_prefix(b"'")
+        .and_then(|quoted| quoted.strip_suffix(b"'"))
+        .unwrap_or_default();
+    [
+        without_marks.to_vec(),
+        kept_as_written,
+        up_to(ENDS_OF_A_BOUNDARY),
+        up_to(ENDS_OF_A_WORD),
+        in_single_quotes.to_vec(),
+    ]
+}
+
+fn seen_in(text: &[u8]) -> &[u8] {
+    let from = text.iter().position(u8::is_ascii_graphic);
+    let last = text.iter().rposition(u8::is_ascii_graphic);
+    from.zip(last)
+        .and_then(|(from, last)| text.get(from..=last))
         .unwrap_or_default()
 }
 
-fn up_to_a_separator(text: &[u8]) -> &[u8] {
-    let separates = |byte: &u8| {
-        !byte.is_ascii_graphic() || *byte == b'\'' || SEPARATORS_AFTER_A_NAME.contains(byte)
-    };
-    let from = text.iter().position(|byte| !separates(byte));
-    let named = from.and_then(|from| text.get(from..)).unwrap_or_default();
-    named.split(separates).next().unwrap_or_default()
+fn without_escaped_marks(quoted: &[u8]) -> Vec<u8> {
+    let mut text = Vec::with_capacity(quoted.len());
+    let mut bytes = quoted.iter().peekable();
+    while let Some(&byte) = bytes.next() {
+        let escaped = if byte == b'\\' {
+            bytes.next_if(|next| matches!(next, b'"' | b'\\'))
+        } else {
+            None
+        };
+        text.push(escaped.copied().unwrap_or(byte));
+    }
+    text
 }
 
 fn parameter_value(stated: &[u8]) -> (Value, &[u8]) {
@@ -682,7 +738,7 @@ mod tests {
             ["abcd"]
         );
         assert_eq!(boundaries_in("x; boundary*=us-ascii''a%62"), ["ab"]);
-        assert_eq!(boundaries_in("x; boundary=\"q"), ["q"]);
+        assert_eq!(boundaries_in("x; boundary=\"q"), ["q", "\"q"]);
         assert_eq!(boundaries_in("x; boundary=a b; c=d"), ["a", "a b"]);
     }
 
@@ -696,7 +752,13 @@ mod tests {
             ("ab\u{a0}", &["ab\u{a0}", "ab"]),
             ("'ab'", &["'ab'", "ab"]),
             ("\"ab\u{b}\"", &["ab\u{b}", "ab"]),
+            ("\"a\\b\"", &["ab", "a\\b"]),
+            ("\"ab", &["ab", "\"ab"]),
+            ("a\"b", &["a\"b", "ab", "a"]),
             ("----=_Part_1", &["----=_Part_1"]),
+            ("----=_Part_1\"", &["----=_Part_1\"", "----=_Part_1"]),
+            ("Mail=_1,", &["Mail=_1,", "Mail=_1", "Mail"]),
+            ("\"\u{e9}\"", &["\u{e9}"]),
         ] {
             assert_eq!(boundaries_in(&format!("x; boundary={stated}")), taken);
         }

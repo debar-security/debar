@@ -2058,7 +2058,7 @@ fn a_file_known_as_mail_by_its_header_is_decoded_as_mail_readers_decode_it() {
                 format!("X-Odd: 1\nContent-Type: message/rfc822\n\n{message}"),
             ),
         ] {
-            for line_end in ["\n", "\r\n", "\r\r\n"] {
+            for line_end in ["\n", "\r\n", "\r\r\n", "\r\r\r\r\n"] {
                 let file = file.replace('\n', line_end);
                 let found = found_in(&image, file.as_bytes());
                 if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
@@ -2259,25 +2259,33 @@ fn a_boundary_is_used_as_each_mail_reader_cuts_it() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
     let mut wrong = Vec::new();
-    for stated in [
-        "ab\"",
-        "ab\\",
-        "ab,",
-        "ab\u{b}",
-        "ab\u{1f}",
-        "'ab'",
-        "ab=cd",
-        "ab:cd",
-        "\"ab\u{b}\"",
-    ] {
-        for first in ["X-Odd: 1", "From: a@b.test"] {
-            let message = format!(
-                "{first}\nContent-Type: multipart/mixed; boundary={stated}\n\n--ab\n\
-Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--ab--\n"
-            );
-            let found = found_in(&image, message.as_bytes());
-            if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
-                wrong.push(format!("{found:?}: {message:?}"));
+    for boundary in ["ab", "----=_Part_1", "=_ab"] {
+        for (stated, delimits) in [
+            ("@\"", "@"),
+            ("@\\", "@"),
+            ("@,", "@"),
+            ("ab=@", "ab"),
+            ("ab[@", "ab"),
+            ("@\u{b}", "@"),
+            ("@\u{1f}", "@"),
+            ("@\u{a0}", "@"),
+            ("'@'", "@"),
+            ("\"@\u{b}\"", "@"),
+            ("\"@\\cd\"", "@\\cd"),
+            ("\"@\\cd\"", "@cd"),
+            ("\"@", "\"@"),
+        ] {
+            let stated = stated.replace('@', boundary);
+            let delimits = delimits.replace('@', boundary);
+            for first in ["X-Odd: 1", "From: a@b.test"] {
+                let message = format!(
+                    "{first}\nContent-Type: multipart/mixed; boundary={stated}\n\n--{delimits}\n\
+Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--{delimits}--\n"
+                );
+                let found = found_in(&image, message.as_bytes());
+                if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                    wrong.push(format!("{found:?}: {message:?}"));
+                }
             }
         }
     }
@@ -2285,20 +2293,32 @@ Content-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--ab--\n"
 }
 
 #[test]
-fn a_body_that_begins_like_a_parameter_below_an_encoding_is_named() {
+fn a_body_that_begins_like_a_parameter_below_an_encoding_is_read_as_a_body() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
+    let in_quoted_printable = "Content-Transfer-Encoding: quoted-printable\n";
+    let body = format!("Content-Type: a/b;\nname=3D1 {MARKER_ESCAPED}\n");
+    let mut wrong = Vec::new();
     for first in ["X-Odd: 1", "From: a@b.test"] {
-        let message = format!(
-            "{first}\nContent-Type: multipart/mixed; boundary=abcd\n\n--abcd\n\
-Content-Transfer-Encoding: base64\nContent-Type: a/b;\nname={MARKER_IN_BASE64}\n--abcd--\n"
-        );
-        let found = found_in(&image, message.as_bytes());
-        assert!(
-            matches!(found, Found::Named | Found::DetectedAndNamed),
-            "{found:?}: {message:?}"
-        );
+        for message in [
+            format!("{first}\n{in_quoted_printable}{body}"),
+            format!("{first}\nContent-Type: message/rfc822\n\n{in_quoted_printable}{body}"),
+            format!(
+                "{first}\nContent-Type: multipart/mixed; boundary=abcd\n\n--abcd\n\
+{in_quoted_printable}{body}--abcd--\n"
+            ),
+            format!(
+                "{first}\n{in_quoted_printable}Content-Type: multipart/mixed; boundary=abcd\n\n\
+--abcd\n{body}--abcd--\n"
+            ),
+        ] {
+            let found = found_in(&image, message.as_bytes());
+            if !matches!(found, Found::Detected | Found::DetectedAndNamed) {
+                wrong.push(format!("{found:?}: {message:?}"));
+            }
+        }
     }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 #[test]

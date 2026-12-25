@@ -430,7 +430,15 @@ impl<'o> GenerousReader<'o> {
             charge_a_header_line(&self.object, line.text.len())?;
         }
         let previous_ended_by = std::mem::replace(&mut self.previous_ended_by, line.ended_by);
-        if line.text.is_empty() && previous_ended_by == b"\r" && line.ended_by == b"\r\n" {
+        let ends_what_a_return_began = line.text.is_empty()
+            && previous_ended_by == b"\r"
+            && (line.ended_by == b"\r\n"
+                || self.manner == Manner::OnlyWhatIsFound
+                    && line.ended_by == b"\r"
+                    && self.lines.goes_past_returns_and_a_line_feed()?);
+        if ends_what_a_return_began {
+            self.previous_ended_by = b"\r\n";
+            self.read_up_to = self.lines.position();
             if let At::Content(content) = &mut self.at {
                 content.irregular.the_line_end_goes_on();
             }
@@ -846,10 +854,8 @@ impl<'o> GenerousReader<'o> {
             self.may_be_read_in_another_way();
         }
         let is_folded = matches!(text.first(), Some(b' ' | b'\t'));
-        let continues = is_folded || headers.read.goes_on_with_a_parameter(text);
-        if continues && !is_folded && headers.read.stated_an_encoding_above() {
-            self.may_be_read_in_another_way();
-        }
+        let may_be_encoded = headers.within.is_encoded() || headers.read.stated_an_encoding_above();
+        let continues = is_folded || !may_be_encoded && headers.read.goes_on_with_a_parameter(text);
         let ended_at = headers.ended_by_blanks_at.take();
         let may_be_a_delimiter =
             continues && headers.read.any_line() && text.trim_ascii_start().starts_with(b"--");
