@@ -12,7 +12,7 @@ use debar_scan::{
 
 const RECOGNITION: SignatureGroup = SignatureGroup(15);
 const CABINET_MARK: &[u8] = b"ISc(";
-const MAGICS: [(u32, &[u8], ObjectKind); 5] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 9] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"InstallShield\0", ObjectKind::InstallShieldMsi),
     (0, b"SZDD", ObjectKind::MicrosoftSzdd),
@@ -22,6 +22,14 @@ const MAGICS: [(u32, &[u8], ObjectKind); 5] = [
         ObjectKind::AutoIt,
     ),
     (2, b"-lh", ObjectKind::Lha),
+    (0, b"7z\xbc\xaf\x27\x1c", ObjectKind::SevenZip),
+    (0, b"\x78\x9f\x3e\x22", ObjectKind::Tnef),
+    (
+        0,
+        b"HWP Document File V3.00 \x1a\x01\x02\x03\x04\x05",
+        ObjectKind::Hangul3,
+    ),
+    (0, b"\x60\xea", ObjectKind::Arj),
 ];
 
 fn image_knowing_each_format() -> Vec<u8> {
@@ -48,12 +56,16 @@ fn image_knowing_each_format() -> Vec<u8> {
         builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
     for kind in [
+        ObjectKind::Hangul3,
         ObjectKind::Ole2,
         ObjectKind::InstallShieldMsi,
         ObjectKind::InstallShieldCabinet,
         ObjectKind::MicrosoftSzdd,
         ObjectKind::AutoIt,
         ObjectKind::Lha,
+        ObjectKind::SevenZip,
+        ObjectKind::Tnef,
+        ObjectKind::Arj,
         ObjectKind::Text,
         ObjectKind::Script,
         ObjectKind::TextUtf8,

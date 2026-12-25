@@ -170,7 +170,7 @@ fn own_bytes_are_matched(kind: ObjectKind, enabled: &[EngineFeature]) -> bool {
     }
 }
 
-const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
+const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 12] = [
     ObjectKind::Gzip,
     ObjectKind::CpioOld,
     ObjectKind::Zip,
@@ -182,6 +182,7 @@ const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 11] = [
     ObjectKind::OldTar,
     ObjectKind::Tnef,
     ObjectKind::AnyPartition,
+    ObjectKind::HfsPlusPartition,
 ];
 
 const MATCHED_AS: [(ObjectKind, ObjectKind); 1] = [(ObjectKind::Text, ObjectKind::Untyped)];
@@ -412,7 +413,7 @@ enum ActionAtAnOffset {
 const HOSTS_SEARCHED_FOR_EXECUTABLES: [ObjectKind; 2] =
     [ObjectKind::WindowsExecutable, ObjectKind::Ole2];
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 17] = [
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 18] = [
     (
         ObjectKind::WindowsExecutable,
         ActionAtAnOffset::EachHeldStartEmbeddedIn(&HOSTS_SEARCHED_FOR_EXECUTABLES),
@@ -455,6 +456,10 @@ const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 17] = [
     (
         ObjectKind::CabinetSelfExtracting,
         ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::MicrosoftCabinet),
+    ),
+    (
+        ObjectKind::ArjSelfExtracting,
+        ActionAtAnOffset::EmbeddedOutsideItsOwnKind(ObjectKind::Arj),
     ),
     (
         ObjectKind::SevenZipSelfExtracting,

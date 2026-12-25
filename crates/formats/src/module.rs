@@ -281,6 +281,9 @@ pub enum PartRole {
     ChildAnotherPartOpensAs {
         format: ObjectKind,
     },
+    ReadingOfOtherParts {
+        kind: Option<ObjectKind>,
+    },
     NormalisedChild,
     View {
         matched_as: ObjectKind,

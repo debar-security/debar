@@ -27,7 +27,7 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - The files of a cabinet set are scanned in place of its header and its cabinets. The header and the cabinets are scanned too where a file of the set cannot be read whole.
 - One installer may hold one form after another: the files of each are scanned and nothing is named.
 - A record needs no path, and the last record, or the set, may end where the installer does.
-- Plain records have no mark. They are read right behind the sections of a 32-bit program, and at the other places of an installer where they hold or lead to a cabinet, a package or a setup stream, or where the program holds an InstallShield setup beside them. Elsewhere they are not (`docs/not-scanned.md`).
+- Plain records have no mark. They are read right behind the sections of a 32-bit program, and at the other places of an installer where they hold or lead to a cabinet, a package or a setup stream, or where the program holds an InstallShield setup beside them. Elsewhere they are not (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
 - An installer that lies whole within another program is read the same, and the bytes of the other program behind it name nothing.
 - A setup that the certificate table only claims to hold is read, and a certificate at the end of an installer names nothing.
 - Only a whole certificate bounds a setup: a file that ends like the start of one is read to its end.
@@ -66,7 +66,7 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - A record after a program whose name or path holds a control character or more than 260 bytes is `damaged-structure`.
 - So are a stored file whose two sizes differ, and bytes after the records of a setup that form no record.
 - Damage among plain records is named only where a cabinet, a package or a setup stream, or files already read, show that they are an InstallShield installer's. One file whose name has an extension and whose version is empty or in digits shows it, and so do two files in a row.
-- Behind a program in which no InstallShield file is read, the mark and header of a cabinet, or of a setup stream that counts a file and names its first, within 2,048 bytes of a place where one would start, or where the files or certificates from there end, is `damaged-structure`; so is one within 2,048 bytes behind a package or setup stream: a first record cut short or damaged, or other bytes, hide it. A damaged first record without such a mark behind it names nothing (`docs/not-scanned.md`).
+- Behind a program in which no InstallShield file is read, the mark and header of a cabinet, or of a setup stream that counts a file and names its first, within 2,048 bytes of a place where one would start, or where the files or certificates from there end, is `damaged-structure`; so is one within 2,048 bytes behind a package or setup stream: a first record cut short or damaged, or other bytes, hide it. A damaged first record without such a mark behind it names nothing (`docs/not-scanned/not-planned/files-without-a-mark-behind-a-program.md`).
 - A limit that leaves a file out is named.
 
 ## A File That Only Starts Like An InstallShield Cabinet Names Nothing

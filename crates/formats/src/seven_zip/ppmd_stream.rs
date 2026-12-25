@@ -1,5 +1,6 @@
 use std::io::Read;
 
+use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use ppmd_rust::Ppmd7Decoder;
 
@@ -44,6 +45,9 @@ impl<'o> PpmdStream<'o> {
         reading: Reading,
     ) -> Result<PpmdStart<'o>, InputError> {
         archive.charge_decoded(usize::try_from(memory).unwrap_or(usize::MAX))?;
+        archive
+            .work()
+            .charge_setup_within_the_budget(SetupWork::PpmdModel)?;
         let input = PackedInput {
             archive: archive.clone(),
             reading,
@@ -179,37 +183,62 @@ mod tests {
     const ORDER: u8 = 6;
     const MEMORY: u32 = 1 << 16;
     const FOLLOWING_BYTES: usize = 256 * 1024;
-    const PARTS_OF_A_UNIT: usize = 1024;
-    const DECODED_PARTS_A_BYTE: usize = 4;
-    const SLACK_UNITS: usize = 8;
+    const UNITS_FOR_A_MODEL: u64 = 2_000;
 
     #[test]
-    fn a_ppmd_pack_followed_by_more_of_the_archive_decodes_within_a_budget_for_the_pack_alone() {
+    fn a_ppmd_pack_followed_by_more_of_the_archive_costs_what_the_pack_alone_does() {
         let contents: Vec<u8> = (0..20_000u32)
             .map(|at| b'a' + u8::try_from(at % 23).unwrap())
             .collect();
         let mut encoder = Ppmd7Encoder::new(Vec::new(), u32::from(ORDER), MEMORY).unwrap();
         encoder.write_all(&contents).unwrap();
         let pack = encoder.finish(false).unwrap();
-        let mut archive = pack.clone();
-        archive.resize(pack.len() + FOLLOWING_BYTES, 0x5a);
-        let needed_parts = usize::try_from(MEMORY).unwrap() * DECODED_PARTS_A_BYTE + pack.len();
-        let units = needed_parts / PARTS_OF_A_UNIT + SLACK_UNITS;
-        let object = Object::held(archive, WorkMeter::allowing(u64::try_from(units).unwrap()));
         let packed = PackedStream {
             offset: 0,
             length: u64::try_from(pack.len()).unwrap(),
         };
-
-        let PpmdStart::Started(mut stream) =
-            PpmdStream::start(&object, packed, ORDER, MEMORY, Reading::First).unwrap()
-        else {
-            panic!("the stream did not start");
+        let decoded_with = |archive: Vec<u8>, work: WorkMeter| {
+            let object = Object::held(archive, work);
+            let PpmdStart::Started(mut stream) =
+                PpmdStream::start(&object, packed, ORDER, MEMORY, Reading::First).unwrap()
+            else {
+                panic!("the stream did not start");
+            };
+            let mut decoded = Vec::new();
+            let step = stream.decode(&mut decoded, contents.len(), true).unwrap();
+            assert!(matches!(step, PpmdStep::Going));
+            decoded
         };
-        let mut decoded = Vec::new();
-        let step = stream.decode(&mut decoded, contents.len(), true).unwrap();
 
-        assert!(matches!(step, PpmdStep::Going));
-        assert_eq!(decoded, contents);
+        let for_the_pack_alone = WorkMeter::unlimited();
+        assert_eq!(
+            decoded_with(pack.clone(), for_the_pack_alone.clone()),
+            contents
+        );
+
+        let mut followed = pack.clone();
+        followed.resize(pack.len() + FOLLOWING_BYTES, 0x5a);
+        let for_the_pack_followed = WorkMeter::unlimited();
+        assert_eq!(
+            decoded_with(followed, for_the_pack_followed.clone()),
+            contents
+        );
+        assert_eq!(for_the_pack_followed.spent(), for_the_pack_alone.spent());
+    }
+
+    #[test]
+    fn starting_a_ppmd_stream_is_charged_the_setting_up_of_its_model_whatever_its_memory() {
+        const SMALLEST_MEMORY: u32 = 2_048;
+        const NOTHING_PACKED: [u8; 5] = [0; 5];
+        let packed = PackedStream {
+            offset: 0,
+            length: u64::try_from(NOTHING_PACKED.len()).unwrap(),
+        };
+        let work = WorkMeter::unlimited();
+        let object = Object::held(NOTHING_PACKED.to_vec(), work.clone());
+        for started in 1..=3 {
+            PpmdStream::start(&object, packed, ORDER, SMALLEST_MEMORY, Reading::First).unwrap();
+            assert!(work.spent() >= started * UNITS_FOR_A_MODEL);
+        }
     }
 }

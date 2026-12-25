@@ -139,7 +139,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## No Compressed OLE2 Stream Goes Unscanned In Native Mode
 
 - Where the reference scanner scans a stream whose bytes 4 and 5 are `78 9c` only as it is stored, native mode scans what it inflates to as well, as extra content (`extra-content`), once, whatever storages hold it.
-- Where the reference scanner scans only what such a stream inflates to, native mode scans it as it is stored as well, as extra content, so bytes after its compressed data are scanned.
+- Where the reference scanner scans only what such a stream inflates to, native mode scans it as it is stored as well, as extra content, so bytes after its compressed data are scanned. The raw deflate streams of an HWP 5 document are not marked so, and only what follows their compressed data is scanned as it is stored (`specs/hangul-documents.lazyspec.md`, "No Stream Of An HWP 5 Document Goes Unscanned In Native Mode").
 - A comparison report holds what the reference scanner scans; `debar comparison-report --unproved-extra-content` adds the rest.
 
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches

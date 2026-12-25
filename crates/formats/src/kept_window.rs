@@ -57,6 +57,11 @@ impl ObjectBytes for KeptWindow {
             .read_again_at(self.offset.saturating_add(offset), into)
     }
 
+    fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+        self.unit
+            .pieces_a_read_crosses(self.offset.saturating_add(offset), length)
+    }
+
     fn start_over(&self) {
         self.unit.start_over();
     }
@@ -74,7 +79,7 @@ mod tests {
 
     use std::rc::Rc;
 
-    use debar_platform::input::ObjectBytes;
+    use debar_platform::input::{InputError, ObjectBytes};
 
     use super::KeptWindow;
     use crate::byte_store::{ProducedInMemory, Production as _};
@@ -90,5 +95,29 @@ mod tests {
         assert_eq!(&read, b"3456");
         assert!(window.read_at(1, &mut read).is_err());
         assert!(KeptWindow::of(&unit, 8, 3).is_none());
+    }
+
+    #[test]
+    fn a_window_crosses_the_pieces_its_unit_does_where_it_lies() {
+        struct JoinedUpTo(u64);
+
+        impl ObjectBytes for JoinedUpTo {
+            fn length(&self) -> u64 {
+                100
+            }
+
+            fn read_at(&self, _offset: u64, _into: &mut [u8]) -> Result<(), InputError> {
+                Ok(())
+            }
+
+            fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
+                self.0.saturating_sub(offset).min(length)
+            }
+        }
+
+        let unit: Rc<dyn ObjectBytes> = Rc::new(JoinedUpTo(50));
+        let window = KeptWindow::of(&unit, 40, 60).unwrap();
+        assert_eq!(window.pieces_a_read_crosses(3, 5), 5);
+        assert_eq!(window.pieces_a_read_crosses(3, 50), 7);
     }
 }

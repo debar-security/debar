@@ -171,7 +171,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **Decoding A Picture Never Costs More Than Twice What It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
-`docs/not-scanned.md` held a section for each format not yet built, and has none now that the last has landed; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
+`docs/not-scanned/` held a section for each format not yet built, and has none now that the last has landed; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
 
 ## Evidence from the comparison harness
 

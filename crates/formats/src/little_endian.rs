@@ -24,6 +24,14 @@ impl<'b> Fields<'b> {
         }
         u32::from_le_bytes(field)
     }
+
+    pub fn u64_at(&self, at: usize) -> u64 {
+        let mut field = [0u8; 8];
+        if let Some(found) = at.checked_add(8).and_then(|end| self.bytes.get(at..end)) {
+            field.copy_from_slice(found);
+        }
+        u64::from_le_bytes(field)
+    }
 }
 
 pub fn read_within(
