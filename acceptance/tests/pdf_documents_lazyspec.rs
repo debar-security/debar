@@ -2097,13 +2097,26 @@ fn data_is_read_from_every_place_it_may_start(requirement: &str) {
             ));
         }
     }
+    for (filter, data) in [("/AHx", hex(&body)), ("/A85", ascii85(&body))] {
+        let image = [
+            format!("@5 0 obj\n<< /Subtype /Image /Filter {filter} >>stream").as_bytes(),
+            &data,
+            CLOSED.as_bytes(),
+        ]
+        .concat();
+        documents.push((
+            attached_and_beside(&image, &[]),
+            Expected::Found,
+            "text codes right after the keyword",
+        ));
+    }
     each_is_as_expected(requirement, documents);
     data_after_blanks_is_read_from_the_places_readers_start_at(requirement);
     each_end_two_lengths_state_is_read_to(requirement);
 }
 
 fn data_after_blanks_is_read_from_the_places_readers_start_at(requirement: &str) {
-    let text = b"a file with no filter, which stands after blanks. ".repeat(4);
+    let text = b"a file with no filter, which stands after blanks.".repeat(4);
     let after_the_blanks = &text[..];
     let past_one_byte = &text[1..];
     let from_the_second_blank = [&b"\t\n"[..], &text].concat();
@@ -2137,12 +2150,12 @@ fn data_after_blanks_is_read_from_the_places_readers_start_at(requirement: &str)
     let input = directory.join("blanks.pdf");
     for (before_the_data, is_named) in [
         ("\n", false),
-        ("\n ", false),
+        ("\n ", true),
         ("\t\n", true),
         ("\t\n ", true),
     ] {
         let keys = format!(
-            "@5 0 obj\n<< /Length {} >>stream",
+            "@5 0 obj\n<< /Desc (stream) /Length {} >>stream",
             from_the_last_blank.len()
         );
         let stream = [

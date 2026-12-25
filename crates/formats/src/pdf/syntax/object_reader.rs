@@ -603,6 +603,10 @@ mod tests {
                 b"<</Length 9>>stream  data\nendstream",
                 &[b"  data", b"data", b"ata"],
             ),
+            (
+                b"<</Length 5>>stream\n\n\ndata\nendstream",
+                &[b"\ndata", b"data\n", b"\n\ndata", b"\n\ndat"],
+            ),
             (b"<</Length 4>>stream\ndata\nendstream", &[b"data"]),
         ] {
             let neighbours = Neighbours {
