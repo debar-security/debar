@@ -12,7 +12,9 @@ use crate::zip::headers::{DEFLATED, DEFLATED_64};
 
 const LONGEST_STORED_BLOCK: usize = 65_535;
 const DECODED_AT_ONCE: usize = 32 * 1024;
+const TOLD_BY_AN_END_RECORD: u64 = END_RECORD_LENGTH - 2;
 const COMPARED_AT_ONCE: u64 = 1024;
+const COMPARED_FOR_EACH_BYTE: u64 = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataOfAMember {
@@ -22,6 +24,12 @@ pub struct DataOfAMember {
 }
 
 impl DataOfAMember {
+    const fn most_compared(&self) -> u64 {
+        self.ends_at
+            .saturating_sub(self.starts_at)
+            .saturating_mul(COMPARED_FOR_EACH_BYTE)
+    }
+
     pub const fn holds(&self, at: u64) -> bool {
         self.starts_at <= at && at < self.ends_at
     }
@@ -30,6 +38,7 @@ impl DataOfAMember {
 pub struct CopiedOut<'a, 'o> {
     archive: &'a Object<'o>,
     of: Option<DecodedAgain<'o>>,
+    compared: u64,
     last_copy: Option<FoundCopied>,
 }
 
@@ -55,6 +64,7 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
         Self {
             archive,
             of: None,
+            compared: 0,
             last_copy: None,
         }
     }
@@ -66,14 +76,16 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
     ) -> Result<Option<Range<u64>>, InputError> {
         let archive = self.archive;
         let last_copy = self.last_copy;
-        let record = read_within(archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
+        let record = read_within(archive, at, TOLD_BY_AN_END_RECORD)?.unwrap_or_default();
         while let Some(copy) = self.next_mark_decoded_from(data)? {
             if !copy.from_the_mark.starts_with(&record) || record.is_empty() {
                 continue;
             }
-            let known = last_copy.filter(|last| last.goes_on_at(data, at, copy.decoded_at));
+            let mark_decoded_at = copy.decoded_at;
+            let known = last_copy.filter(|last| last.goes_on_at(data, at, mark_decoded_at));
             let not_compared = known.map_or(data.starts_at, |last| last.mark_at)..at;
             let alike_from = bytes_alike_from(archive, not_compared.clone(), copy.before_the_mark)?;
+            self.compared = self.compared.saturating_add(at.saturating_sub(alike_from));
             let starts_at = known
                 .filter(|_| alike_from == not_compared.start)
                 .map_or(alike_from, |last| last.starts_at);
@@ -81,7 +93,7 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
                 data,
                 starts_at,
                 mark_at: at,
-                mark_decoded_at: copy.decoded_at,
+                mark_decoded_at,
             });
             return Ok(Some(
                 starts_at..at.saturating_add(record.as_slice().length()),
@@ -96,8 +108,10 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
     ) -> Result<Option<AroundAMark<'_>>, InputError> {
         if self.of.as_ref().is_none_or(|decoded| decoded.data != data) {
             self.of = DecodedAgain::of(self.archive, data);
+            self.compared = 0;
         }
         match self.of.as_mut() {
+            Some(_) if self.compared > data.most_compared() => Ok(None),
             Some(decoded) => decoded.next_mark(self.archive),
             None => Ok(None),
         }

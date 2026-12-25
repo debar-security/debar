@@ -218,6 +218,13 @@ impl Statement {
             || u64::from(self.end_record.directory_length) <= self.end_record.at
     }
 
+    fn is_read_alike_from_either_end(&self, archive: &Object<'_>) -> bool {
+        matches!(
+            self.leads_to,
+            LeadsTo::OneDirectory { directory, .. } if directory.is_where_it_is_said_to_be()
+        ) && self.end_record.ends_at() == archive.length()
+    }
+
     fn directories(&self) -> &[Directory] {
         match &self.leads_to {
             LeadsTo::NoDirectory => &[],
@@ -270,6 +277,7 @@ pub fn settled(
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
         end_records_followed_to: 0,
+        left_to_find_nothing_in: archive.length(),
     }
     .settled()
 }
@@ -286,6 +294,7 @@ struct Settling<'a, 'o> {
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
     end_records_followed_to: u64,
+    left_to_find_nothing_in: u64,
 }
 
 struct CentralRecord {
@@ -312,10 +321,15 @@ impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
         let mut last: Option<Statement> = None;
         let mut lists_bytes_twice: Option<u64> = None;
+        let mut tells_of_nothing: Option<u64> = None;
         while let Some(end_record) = self.next_end_record()? {
             let at = end_record.at;
             let statement = Statement::of(self.archive, end_record)?;
             if self.is_read_whole_in_a_copy(&statement)? {
+                continue;
+            }
+            if self.tells_of_nothing_in_packed_data(&statement)? {
+                tells_of_nothing.get_or_insert(at);
                 continue;
             }
             match &statement.leads_to {
@@ -340,10 +354,15 @@ impl Settling<'_, '_> {
             self.last_statement_at = at;
             last = Some(statement);
         }
-        if let Some(last) = last
-            && self.leaves_its_archive_untold(&last)?
+        if let Some(last) = &last
+            && self.leaves_its_archive_untold(last)?
         {
-            return self.contradicted(&last);
+            return self.contradicted(last);
+        }
+        if let Some(at) = tells_of_nothing
+            && !last.is_some_and(|last| last.is_read_alike_from_either_end(self.archive))
+        {
+            return Ok(Settled::Contradicted { at });
         }
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
@@ -453,6 +472,53 @@ impl Settling<'_, '_> {
             self.listing_only_what_lies_in = Some((*directory, copy.clone()));
         }
         Ok(lists_only_that)
+    }
+
+    fn tells_of_nothing_in_packed_data(
+        &mut self,
+        statement: &Statement,
+    ) -> Result<bool, InputError> {
+        let is_in_packed_data = !statement.directories().is_empty()
+            && self
+                .data_holding(statement.end_record.at)?
+                .is_some_and(|data| data.method != STORED);
+        if !is_in_packed_data {
+            return Ok(false);
+        }
+        for directory in statement.directories() {
+            let mut at = directory.starts_at;
+            while let Some(record) = self.central_record_at(at)? {
+                let Some(left) = self.left_to_find_nothing_in.checked_sub(record.length) else {
+                    return Ok(false);
+                };
+                self.left_to_find_nothing_in = left;
+                at = at.saturating_add(record.length);
+                let Some(told_at) = record.local_header_at else {
+                    return Ok(false);
+                };
+                for place in [Some(told_at), directory.place_of(told_at)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !self.holds_no_member_named_as(&record, place)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn holds_no_member_named_as(
+        &mut self,
+        record: &CentralRecord,
+        place: u64,
+    ) -> Result<bool, InputError> {
+        let Some(header) = self.local_header_at(place)? else {
+            return Ok(true);
+        };
+        Ok(!self.a_header_lies_unread_at(place)?
+            && !self.names_agree(record, place, &Fields::of(&header))?)
     }
 
     fn a_header_lies_unread_at(&self, at: u64) -> Result<bool, InputError> {
