@@ -460,9 +460,9 @@ fn a_certificate_that_reads_like_one_more_file(scanner: &Scanner, requirement: &
     let first = unlike_anything(1, 3_000);
     let second = holding_the_member(2, 2_000);
     let mut certificate = certificates();
-    certificate.resize(512, 0);
-    certificate[..4].copy_from_slice(&512u32.to_le_bytes());
-    certificate[10..12].copy_from_slice(&500u16.to_be_bytes());
+    certificate.resize(520, 0);
+    certificate[..4].copy_from_slice(&520u32.to_le_bytes());
+    certificate[10..12].copy_from_slice(&508u16.to_be_bytes());
     certificate[LENGTH_OF_ITS_DATA_AT] = 100;
     for (form, write) in &FORMS[..2] {
         for (after, write_after) in FORMS {
@@ -903,29 +903,29 @@ fn hidden_whatever_holds_the_cabinet(scanner: &Scanner, requirement: &str, editi
     }
     hidden_right_behind_a_volume_header(scanner, requirement, edition);
     files_linked_to_the_same_data(scanner, requirement, edition);
-    deleted_where_another_file_lies(scanner, requirement, edition);
+    listed_where_another_file_lies(scanner, requirement, edition);
     data_no_table_lists(scanner, requirement, edition);
 }
 
-fn deleted_where_another_file_lies(scanner: &Scanner, requirement: &str, edition: Edition) {
+fn listed_where_another_file_lies(scanner: &Scanner, requirement: &str, edition: Edition) {
     let member = holding_the_member(2, 2_000);
-    let deleted = CabinetFile::holding("b.dll", &member, Packed::InChunks).flagged(INVALID);
-    let listed = CabinetFile::holding("a.exe", &deleted.data, Packed::NotAtAll);
+    let compressed = CabinetFile::holding("b.dll", &member, Packed::InChunks);
+    let stored = CabinetFile::holding("a.exe", &compressed.data, Packed::NotAtAll);
     let files = [
         CabinetFile {
             data: Vec::new(),
-            ..deleted
+            ..compressed
         },
-        listed.clone(),
+        stored.clone(),
     ];
     let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
-    let data_at = set.volumes[0].len() - listed.data.len();
+    let data_at = set.volumes[0].len() - stored.data.len();
     place_in_the_cabinet(&mut set.header, edition, files.len(), 0, data_at);
-    compressed_to(&mut set.header, edition, files.len(), 0, listed.data.len());
+    compressed_to(&mut set.header, edition, files.len(), 0, stored.data.len());
     let holder = behind_a_program_as_records(&set);
-    let case = format!("{requirement}: {edition:?}: a deleted file where another file lies");
+    let case = format!("{requirement}: {edition:?}: a file where another one is stored");
     scanner.finds_the_member_and_names_nothing(&holder, &case);
-    scanner.scans_each_of(&holder, &[&listed.data, &member], &case);
+    scanner.scans_each_of(&holder, &[&stored.data, &member], &case);
 }
 
 fn hidden_right_behind_a_volume_header(scanner: &Scanner, requirement: &str, edition: Edition) {
