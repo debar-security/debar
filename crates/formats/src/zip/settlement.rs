@@ -1,18 +1,25 @@
+use std::collections::BTreeSet;
+use std::ops::Range;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
-    ListedMember, MembersReadInside, ObjectWindow, Settled, ToldByItsListing, ToldInSeveralWays,
+    ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
 };
 use crate::object::Object;
+use crate::zip::copied_out::{CopiedOut, DataOfAMember};
 use crate::zip::directories::{
     CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
-    LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
-    central_record_length, charge_a_structure, holds_the_magic, last_end_record,
+    LOCAL_HEADER_LENGTH, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR, central_record_length,
+    charge_a_structure, holds_the_magic, last_end_record,
 };
-use crate::zip::headers::{DeclaredSizes, alike_but_for_separators, holds_nothing_as_told};
+use crate::zip::headers::{
+    DeclaredSizes, LOCAL_HEADER_MAGIC, alike_but_for_separators, holds_nothing_as_told,
+};
 use crate::zip::listed_sizes::told_by_a_central_record;
 use crate::zip::marks::MarksOf;
+use crate::zip::passed_over::may_be_passed_over;
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
 
@@ -33,6 +40,9 @@ pub enum HowRead {
     NamedAsLeftOut,
 }
 
+const READ_FOR_CARRIED_DATA_FOR_EACH_BYTE: u64 = 4;
+const MOST_TOLD_OUTRIGHT: usize = 4096;
+
 pub trait MembersRead {
     fn first_from(&self, at: u64) -> Option<(u64, HowRead)>;
 
@@ -40,9 +50,9 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
-    fn scanned_apart(&self, at: u64) -> bool;
+    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>>;
 
-    fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow>;
+    fn part_waiting_around(&self, at: u64) -> Option<Range<u64>>;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -67,12 +77,12 @@ impl MembersRead for MembersReadInside<'_> {
         false
     }
 
-    fn scanned_apart(&self, at: u64) -> bool {
-        (self.scanned_apart)(at)
+    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>> {
+        (self.scanned_apart_around)(at)
     }
 
-    fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow> {
-        (self.part_waiting_with)(at)
+    fn part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
+        (self.part_waiting_around)(at)
     }
 }
 
@@ -80,6 +90,7 @@ impl MembersRead for MembersReadInside<'_> {
 pub struct Directory {
     pub starts_at: u64,
     said_to_start_at: u64,
+    is_told_by_its_length: bool,
 }
 
 impl Directory {
@@ -145,9 +156,13 @@ impl Statement {
         };
         let mut directories: Vec<Directory> = Vec::new();
         let mut found = |directory: Directory| -> Result<(), InputError> {
-            if !directories.contains(&directory)
-                && holds_the_magic(archive, directory.starts_at, CENTRAL_RECORD_MAGIC)?
-            {
+            let told_already = directories.iter_mut().find(|told| {
+                (told.starts_at, told.said_to_start_at)
+                    == (directory.starts_at, directory.said_to_start_at)
+            });
+            if let Some(told) = told_already {
+                told.is_told_by_its_length |= directory.is_told_by_its_length;
+            } else if holds_the_magic(archive, directory.starts_at, CENTRAL_RECORD_MAGIC)? {
                 directories.push(directory);
             }
             Ok(())
@@ -156,6 +171,7 @@ impl Statement {
             found(Directory {
                 starts_at: *start,
                 said_to_start_at: *start,
+                is_told_by_its_length: false,
             })?;
             for starts_at in lengths
                 .iter()
@@ -164,6 +180,7 @@ impl Statement {
                 found(Directory {
                     starts_at,
                     said_to_start_at: *start,
+                    is_told_by_its_length: true,
                 })?;
             }
         }
@@ -217,6 +234,20 @@ impl Statement {
             LeadsTo::OneDirectory { directory, .. } if directory.is_where_it_is_said_to_be()
         ) && self.end_record.ends_at() == archive.length()
     }
+
+    fn directories(&self) -> &[Directory] {
+        match &self.leads_to {
+            LeadsTo::NoDirectory => &[],
+            LeadsTo::OneDirectory { directory, .. } => std::slice::from_ref(directory),
+            LeadsTo::Several(several) => several,
+        }
+    }
+
+    fn lies_whole_in(&self, copy: &Range<u64>) -> bool {
+        self.zip64.are_sound
+            && copy.contains(&self.end_record.at)
+            && self.zip64.found.iter().all(|wide| copy.contains(&wide.at))
+    }
 }
 
 pub struct EndOfTheArchive {
@@ -250,9 +281,16 @@ pub fn settled(
         told_in_several_ways,
         not_read,
         end_records: MarksOf::of(archive, END_RECORD_MAGIC),
+        end_records_copied: CopiedOut::of(archive),
         records: ReadInPieces::of(archive),
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
+        end_records_followed_to: 0,
+        scanned_apart_with_it: None,
+        reads_for_carried_data: false,
+        left_for_carried_data: most_read_for_carried_data(archive),
+        told_outright: BTreeSet::new(),
+        hands_on: true,
     }
     .settled()
 }
@@ -263,22 +301,30 @@ struct Settling<'a, 'o> {
     told_in_several_ways: ToldInSeveralWays,
     not_read: &'a mut dyn FnMut(ListedMember),
     end_records: MarksOf<'a, 'o>,
+    end_records_copied: CopiedOut<'a, 'o>,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
+    end_records_followed_to: u64,
+    scanned_apart_with_it: Option<Range<u64>>,
+    reads_for_carried_data: bool,
+    left_for_carried_data: u64,
+    told_outright: BTreeSet<u64>,
+    hands_on: bool,
 }
 
-#[derive(Clone, Copy)]
-struct DataOfAMember {
-    starts_at: u64,
-    ends_at: u64,
-    is_stored: bool,
+fn most_read_for_carried_data(archive: &Object<'_>) -> u64 {
+    archive
+        .length()
+        .saturating_mul(READ_FOR_CARRIED_DATA_FOR_EACH_BYTE)
 }
 
-impl DataOfAMember {
-    const fn holds(&self, at: u64) -> bool {
-        self.starts_at <= at && at < self.ends_at
-    }
+enum FromCarriedData {
+    TellsOnlyOfItsCopy,
+    TellsOfNothing,
+    LeadsNowhere,
+    Contradicts,
+    IsSound,
 }
 
 struct CentralRecord {
@@ -304,35 +350,40 @@ enum Standing {
 impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
         let mut last: Option<Statement> = None;
-        let mut told_in_compressed_data: Option<u64> = None;
         let mut lists_bytes_twice: Option<u64> = None;
+        let mut tells_of_nothing: Option<u64> = None;
+        let mut contradicted_from_carried_data: Option<u64> = None;
+        let mut last_carried_to_nowhere: Option<Statement> = None;
         let mut before: Option<u64> = None;
-        let mut next = self.next_end_record(0)?;
+        let mut next = self.next_end_record()?;
         while let Some(end_record) = next.take() {
             let at = end_record.at;
-            next = self.next_end_record(at.saturating_add(1))?;
+            next = self.next_end_record()?;
             let after = next.as_ref().map(|next| next.at);
-            let beside = [before.replace(at), after];
-            if self.is_read_apart(at, beside) {
-                continue;
-            }
+            self.scanned_apart_with_it = self.scanned_apart_around(at, [before.replace(at), after]);
             let statement = Statement::of(self.archive, end_record)?;
-            if let Some(data) = self.data_holding(at)? {
-                match self.about_its_own_member(&statement, data)? {
-                    AboutItsOwnMember::ReadWithIt => {}
-                    AboutItsOwnMember::ReadOnlyBesideIt => {
-                        told_in_compressed_data.get_or_insert(at);
-                    }
-                    AboutItsOwnMember::No => return self.contradicted(&statement),
+            self.told_outright.clear();
+            match self.told_from_carried_data(&statement)? {
+                Some(FromCarriedData::TellsOnlyOfItsCopy) => continue,
+                Some(FromCarriedData::TellsOfNothing) => {
+                    tells_of_nothing.get_or_insert(at);
+                    continue;
                 }
-                continue;
+                Some(FromCarriedData::Contradicts) => {
+                    contradicted_from_carried_data.get_or_insert(at);
+                    continue;
+                }
+                Some(FromCarriedData::LeadsNowhere) => {
+                    last_carried_to_nowhere = Some(statement);
+                    continue;
+                }
+                Some(FromCarriedData::IsSound) | None => {}
             }
             match &statement.leads_to {
                 LeadsTo::NoDirectory => {}
                 LeadsTo::Several(_) => return self.contradicted(&statement),
                 LeadsTo::OneDirectory { directory, ends_at } => {
-                    let followed = self.followed(directory, *ends_at, None)?;
-                    match followed {
+                    match self.followed(directory, *ends_at)? {
                         Followed::ToItsEnd {
                             listed,
                             some_share_bytes,
@@ -349,67 +400,337 @@ impl Settling<'_, '_> {
             }
             self.last_statement_at = at;
             last = Some(statement);
+            last_carried_to_nowhere = None;
         }
-        let Some(last) = last else {
-            return Ok(told_in_compressed_data
-                .map_or(Settled::EveryListedMemberIsAccountedFor, |at| {
-                    Settled::Contradicted { at }
-                }));
-        };
-        if self.leaves_its_archive_untold(&last)? {
-            return self.contradicted(&last);
+        if let Some(last) = &last
+            && self.leaves_its_archive_untold(last)?
+        {
+            return self.contradicted(last);
+        }
+        if let Some(at) = tells_of_nothing
+            && !last.is_some_and(|last| last.is_read_alike_from_either_end(self.archive))
+        {
+            contradicted_from_carried_data.get_or_insert(at);
+        }
+        if let Some(at) = self.a_header_told_outright_that_no_directory_lists()? {
+            contradicted_from_carried_data.get_or_insert(at);
+        }
+        if let Some(carried) = &last_carried_to_nowhere
+            && self.leaves_its_archive_untold(carried)?
+        {
+            contradicted_from_carried_data.get_or_insert(carried.end_record.at);
+        }
+        if let Some(at) = contradicted_from_carried_data {
+            return Ok(Settled::ContradictedFromCarriedData { at });
         }
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
         }
-        Ok(match told_in_compressed_data {
-            Some(at) if !last.is_read_alike_from_either_end(self.archive) => {
-                Settled::Contradicted { at }
-            }
-            _ => Settled::EveryListedMemberIsAccountedFor,
-        })
-    }
-
-    fn is_read_apart(&self, at: u64, end_records_beside_it: [Option<u64>; 2]) -> bool {
-        let Some(part) = self.read.part_waiting_with(at) else {
-            return self.read.scanned_apart(at);
-        };
-        !end_records_beside_it
-            .into_iter()
-            .flatten()
-            .any(|beside| part.offset <= beside && beside < part.end())
-    }
-
-    fn next_end_record(&mut self, from: u64) -> Result<Option<EndRecord>, InputError> {
-        let mut at = from;
-        while let Some(found) = self.end_records.next_from(at)? {
-            let fixed = read_within(self.archive, found, END_RECORD_LENGTH)?.unwrap_or_default();
-            if let Some(end_record) = EndRecord::at_the_start_of(&fixed, found) {
-                return Ok(Some(end_record));
-            }
-            at = found.saturating_add(1);
+        if let Some((at, _)) = self.read.first_from(0)
+            && may_be_passed_over(self.archive, at)?
+        {
+            return Ok(Settled::ItsFirstHeaderMayBePassedOver { at });
         }
-        Ok(None)
+        Ok(Settled::EveryListedMemberIsAccountedFor)
+    }
+
+    fn next_end_record(&mut self) -> Result<Option<EndRecord>, InputError> {
+        let Some(at) = self.end_records.next_from(self.end_records_followed_to)? else {
+            return Ok(None);
+        };
+        self.end_records_followed_to = at.saturating_add(1);
+        let fixed = read_within(self.archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
+        Ok(EndRecord::at_the_start_of(&fixed, at))
+    }
+
+    fn is_carried(&mut self, at: u64) -> Result<bool, InputError> {
+        Ok(self.scanned_apart_with_it.is_some() || self.data_holding(at)?.is_some())
+    }
+
+    fn scanned_apart_around(
+        &self,
+        at: u64,
+        end_records_beside_it: [Option<u64>; 2],
+    ) -> Option<Range<u64>> {
+        let Some(part) = self.read.part_waiting_around(at) else {
+            return self.read.scanned_apart_around(at);
+        };
+        let holds_several = end_records_beside_it
+            .iter()
+            .flatten()
+            .any(|beside| part.contains(beside));
+        (!holds_several).then_some(part)
+    }
+
+    fn told_from_carried_data(
+        &mut self,
+        statement: &Statement,
+    ) -> Result<Option<FromCarriedData>, InputError> {
+        if !self.is_carried(statement.end_record.at)? {
+            return Ok(None);
+        }
+        if matches!(statement.leads_to, LeadsTo::NoDirectory) {
+            return Ok(Some(FromCarriedData::LeadsNowhere));
+        }
+        if statement.directories().is_empty() {
+            return Ok(Some(FromCarriedData::Contradicts));
+        }
+        self.reads_for_carried_data = true;
+        let told = self.what_it_tells_from_carried_data(statement);
+        self.reads_for_carried_data = false;
+        let told = told?;
+        Ok(Some(if self.left_for_carried_data == 0 {
+            FromCarriedData::Contradicts
+        } else {
+            told
+        }))
+    }
+
+    fn what_it_tells_from_carried_data(
+        &mut self,
+        statement: &Statement,
+    ) -> Result<FromCarriedData, InputError> {
+        if self.is_read_whole_in_a_copy(statement)? {
+            return Ok(FromCarriedData::TellsOnlyOfItsCopy);
+        }
+        self.told_outright.clear();
+        if self.tells_of_nothing_in_packed_data(statement)? {
+            return Ok(FromCarriedData::TellsOfNothing);
+        }
+        let is_sound = match &statement.leads_to {
+            LeadsTo::NoDirectory | LeadsTo::Several(_) => false,
+            LeadsTo::OneDirectory { directory, ends_at } => {
+                self.hands_on = false;
+                let followed = self.followed(directory, *ends_at);
+                self.hands_on = true;
+                matches!(
+                    followed?,
+                    Followed::ToItsEnd { listed, .. } if statement.lists_as_many_as(listed)
+                )
+            }
+        };
+        if is_sound {
+            return Ok(FromCarriedData::IsSound);
+        }
+        self.each_way_it_tells_of_handed_on(statement)?;
+        Ok(FromCarriedData::Contradicts)
+    }
+
+    fn a_whole_copy_around(&mut self, at: u64) -> Result<Option<Range<u64>>, InputError> {
+        if let Some(part) = &self.scanned_apart_with_it {
+            return Ok(Some(part.clone()));
+        }
+        Ok(self
+            .data_holding(at)?
+            .filter(|data| data.method == STORED)
+            .map(|data| data.starts_at..data.ends_at))
+    }
+
+    fn is_read_whole_in_a_copy(&mut self, statement: &Statement) -> Result<bool, InputError> {
+        let at = statement.end_record.at;
+        if let Some(copy) = self.a_whole_copy_around(at)? {
+            return self.tells_only_of(&copy, statement);
+        }
+        let Some(data) = self.data_holding(at)? else {
+            return Ok(false);
+        };
+        while let Some(copy) = self
+            .end_records_copied
+            .next_copy_around_an_end_record(data, at)?
+        {
+            if self.tells_only_of(&copy, statement)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn tells_only_of(
+        &mut self,
+        copy: &Range<u64>,
+        statement: &Statement,
+    ) -> Result<bool, InputError> {
+        if !statement.lies_whole_in(copy) {
+            return Ok(false);
+        }
+        self.told_outright.clear();
+        for directory in statement.directories() {
+            let tells_only_of_it = if directory.is_told_by_its_length {
+                self.lists_only_what_lies_in(copy, directory)?
+            } else {
+                self.is_refused_as_the_directory_of(statement, directory)?
+            };
+            if !tells_only_of_it {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn lists_only_what_lies_in(
+        &mut self,
+        copy: &Range<u64>,
+        directory: &Directory,
+    ) -> Result<bool, InputError> {
+        let mut at = directory.starts_at;
+        while let Some(record) = self.central_record_at(at)? {
+            let next = at.saturating_add(record.length);
+            if at < copy.start || next > copy.end {
+                return Ok(false);
+            }
+            at = next;
+            let Some(told_at) = record.local_header_at else {
+                return Ok(false);
+            };
+            let place = directory.place_of(told_at);
+            if let Some(outside) = place.filter(|place| !copy.contains(place))
+                && self.a_header_lies_unread_at(outside)?
+            {
+                return Ok(false);
+            }
+            if place != Some(told_at) && !self.noted_if_a_header_lies_unread_at(told_at)? {
+                return Ok(false);
+            }
+        }
+        Ok(directory.starts_at >= copy.start)
+    }
+
+    fn is_refused_as_the_directory_of(
+        &mut self,
+        statement: &Statement,
+        directory: &Directory,
+    ) -> Result<bool, InputError> {
+        let mut at = directory.starts_at;
+        let mut listed = 0u64;
+        while let Some(record) = self.central_record_at(at)? {
+            at = at.saturating_add(record.length);
+            listed = listed.saturating_add(1);
+            let is_as_long_as_told = !statement.zip64.found.is_empty()
+                || at.saturating_sub(directory.starts_at)
+                    == u64::from(statement.end_record.directory_length);
+            if is_as_long_as_told && statement.lists_as_many_as(listed) {
+                return Ok(false);
+            }
+            let is_noted = match record.local_header_at {
+                Some(told_at) => self.noted_if_a_header_lies_unread_at(told_at)?,
+                None => false,
+            };
+            if !is_noted {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn noted_if_a_header_lies_unread_at(&mut self, told_at: u64) -> Result<bool, InputError> {
+        if self.a_header_lies_unread_at(told_at)? {
+            if self.told_outright.len() >= MOST_TOLD_OUTRIGHT {
+                return Ok(false);
+            }
+            self.told_outright.insert(told_at);
+        }
+        Ok(true)
+    }
+
+    fn a_header_told_outright_that_no_directory_lists(
+        &mut self,
+    ) -> Result<Option<u64>, InputError> {
+        if self.told_outright.is_empty() {
+            return Ok(None);
+        }
+        self.left_for_carried_data = most_read_for_carried_data(self.archive);
+        self.reads_for_carried_data = true;
+        self.end_records_followed_to = 0;
+        while let Some(end_record) = self.next_end_record()? {
+            let statement = Statement::of(self.archive, end_record)?;
+            for directory in statement
+                .directories()
+                .iter()
+                .filter(|directory| directory.is_told_by_its_length)
+            {
+                let mut at = directory.starts_at;
+                while let Some(record) = self.central_record_at(at)? {
+                    at = at.saturating_add(record.length);
+                    if let Some(place) = record
+                        .local_header_at
+                        .and_then(|told_at| directory.place_of(told_at))
+                    {
+                        self.told_outright.remove(&place);
+                    }
+                }
+            }
+            if self.told_outright.is_empty() || self.left_for_carried_data == 0 {
+                break;
+            }
+        }
+        self.reads_for_carried_data = false;
+        Ok(self.told_outright.first().copied())
+    }
+
+    fn tells_of_nothing_in_packed_data(
+        &mut self,
+        statement: &Statement,
+    ) -> Result<bool, InputError> {
+        let is_in_packed_data = self
+            .data_holding(statement.end_record.at)?
+            .is_some_and(|data| data.method != STORED);
+        if !is_in_packed_data {
+            return Ok(false);
+        }
+        for directory in statement.directories() {
+            let mut at = directory.starts_at;
+            while let Some(record) = self.central_record_at(at)? {
+                at = at.saturating_add(record.length);
+                let Some(told_at) = record.local_header_at else {
+                    return Ok(false);
+                };
+                for place in [Some(told_at), directory.place_of(told_at)]
+                    .into_iter()
+                    .flatten()
+                {
+                    if !self.holds_no_member_named_as(&record, place)? {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn holds_no_member_named_as(
+        &mut self,
+        record: &CentralRecord,
+        place: u64,
+    ) -> Result<bool, InputError> {
+        let Some(header) = self.local_header_at(place)? else {
+            return Ok(true);
+        };
+        Ok(!self.a_header_lies_unread_at(place)?
+            && !self.names_agree(record, place, &Fields::of(&header))?)
+    }
+
+    fn a_header_lies_unread_at(&self, at: u64) -> Result<bool, InputError> {
+        let is_read = self
+            .read
+            .first_from(at)
+            .is_some_and(|(read_at, _)| read_at == at);
+        Ok(!is_read && holds_the_magic(self.archive, at, &LOCAL_HEADER_MAGIC)?)
     }
 
     fn contradicted(&mut self, statement: &Statement) -> Result<Settled, InputError> {
-        if self.told_in_several_ways == ToldInSeveralWays::HandedOn {
-            let one;
-            let directories = match &statement.leads_to {
-                LeadsTo::NoDirectory => &[],
-                LeadsTo::OneDirectory { directory, .. } => {
-                    one = [*directory];
-                    one.as_slice()
-                }
-                LeadsTo::Several(several) => several.as_slice(),
-            };
-            for directory in directories {
-                self.what_one_way_tells_of_handed_on(directory)?;
-            }
-        }
+        self.each_way_it_tells_of_handed_on(statement)?;
         Ok(Settled::Contradicted {
             at: statement.end_record.at,
         })
+    }
+
+    fn each_way_it_tells_of_handed_on(&mut self, statement: &Statement) -> Result<(), InputError> {
+        if self.told_in_several_ways == ToldInSeveralWays::HandedOn {
+            for directory in statement.directories() {
+                self.what_one_way_tells_of_handed_on(directory)?;
+            }
+        }
+        Ok(())
     }
 
     fn what_one_way_tells_of_handed_on(&mut self, directory: &Directory) -> Result<(), InputError> {
@@ -430,7 +751,9 @@ impl Settling<'_, '_> {
     }
 
     fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, length: u64) {
-        if let Some(sizes) = record.sizes {
+        if let Some(sizes) = record.sizes
+            && self.hands_on
+        {
             (self.not_read)(ListedMember {
                 starts_at,
                 length,
@@ -443,12 +766,7 @@ impl Settling<'_, '_> {
         }
     }
 
-    fn followed(
-        &mut self,
-        directory: &Directory,
-        ends_at: u64,
-        only_within: Option<DataOfAMember>,
-    ) -> Result<Followed, InputError> {
+    fn followed(&mut self, directory: &Directory, ends_at: u64) -> Result<Followed, InputError> {
         let mut listed = 0u64;
         let mut at = directory.starts_at;
         let mut found_after = self.last_statement_at;
@@ -464,14 +782,7 @@ impl Settling<'_, '_> {
             let Some(told_at) = record.local_header_at else {
                 return Ok(Followed::Contradicted);
             };
-            let place = directory.place_of(told_at);
-            if let Some(data) = only_within {
-                if place.is_some_and(|place| data.holds(place)) {
-                    continue;
-                }
-                return Ok(Followed::Contradicted);
-            }
-            let place = place.unwrap_or(u64::MAX);
+            let place = directory.place_of(told_at).unwrap_or(u64::MAX);
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
                 Standing::NotRead { data_at, length } => {
@@ -484,7 +795,7 @@ impl Settling<'_, '_> {
                 Standing::ToldOtherwise { .. } => return Ok(Followed::Contradicted),
                 Standing::NothingLiesThere => {
                     let another_program_finds_one = !directory.is_where_it_is_said_to_be()
-                        && holds_the_magic(self.archive, told_at, LOCAL_HEADER_MAGIC)?;
+                        && holds_the_magic(self.archive, told_at, &LOCAL_HEADER_MAGIC)?;
                     if another_program_finds_one {
                         return Ok(Followed::Contradicted);
                     }
@@ -533,6 +844,13 @@ impl Settling<'_, '_> {
         }
         charge_a_structure(self.archive)?;
         let fields = Fields::of(&fixed);
+        if self.reads_for_carried_data {
+            let length = central_record_length(&fields);
+            self.left_for_carried_data = self.left_for_carried_data.saturating_sub(length);
+            if self.left_for_carried_data == 0 {
+                return Ok(None);
+            }
+        }
         let told = told_by_a_central_record(self.archive, at, &fields)?;
         Ok(Some(CentralRecord {
             at,
@@ -612,7 +930,7 @@ impl Settling<'_, '_> {
 
     fn local_header_at(&mut self, at: u64) -> Result<Option<[u8; 30]>, InputError> {
         let header = self.headers.read::<30>(at)?;
-        Ok(header.filter(|header| header.starts_with(LOCAL_HEADER_MAGIC)))
+        Ok(header.filter(|header| header.starts_with(&LOCAL_HEADER_MAGIC)))
     }
 
     fn names_agree(
@@ -649,43 +967,9 @@ impl Settling<'_, '_> {
         let data = DataOfAMember {
             starts_at: data_at,
             ends_at: data_at.saturating_add(packed),
-            is_stored: method == STORED,
+            method,
         };
         Ok(data.holds(at).then_some(data))
-    }
-
-    fn about_its_own_member(
-        &mut self,
-        statement: &Statement,
-        data: DataOfAMember,
-    ) -> Result<AboutItsOwnMember, InputError> {
-        if matches!(statement.leads_to, LeadsTo::NoDirectory) {
-            return Ok(AboutItsOwnMember::ReadWithIt);
-        }
-        if !data.is_stored {
-            return Ok(AboutItsOwnMember::ReadOnlyBesideIt);
-        }
-        let stays_inside = match &statement.leads_to {
-            LeadsTo::NoDirectory => true,
-            LeadsTo::OneDirectory { directory, ends_at } => {
-                data.holds(directory.starts_at)
-                    && matches!(
-                        self.followed(directory, *ends_at, Some(data))?,
-                        Followed::ToItsEnd { .. }
-                    )
-            }
-            LeadsTo::Several(several) => {
-                !several.is_empty()
-                    && several.iter().all(|directory| {
-                        data.holds(directory.starts_at) && !directory.is_where_it_is_said_to_be()
-                    })
-            }
-        };
-        Ok(if stays_inside {
-            AboutItsOwnMember::ReadWithIt
-        } else {
-            AboutItsOwnMember::No
-        })
     }
 
     fn leaves_its_archive_untold(&self, last: &Statement) -> Result<bool, InputError> {
@@ -732,13 +1016,14 @@ impl Settling<'_, '_> {
                 let moved_as_the_directory_is = Directory {
                     starts_at: found,
                     said_to_start_at: from,
+                    is_told_by_its_length: false,
                 }
                 .place_of(listed_at);
                 for place in [Some(listed_at), moved_as_the_directory_is]
                     .into_iter()
                     .flatten()
                 {
-                    if holds_the_magic(self.archive, place, LOCAL_HEADER_MAGIC)? {
+                    if holds_the_magic(self.archive, place, &LOCAL_HEADER_MAGIC)? {
                         return Ok(true);
                     }
                 }
@@ -747,12 +1032,6 @@ impl Settling<'_, '_> {
         }
         Ok(false)
     }
-}
-
-enum AboutItsOwnMember {
-    ReadWithIt,
-    ReadOnlyBesideIt,
-    No,
 }
 
 const NOTHING: DeclaredSizes = DeclaredSizes {

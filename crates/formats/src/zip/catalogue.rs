@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -7,7 +8,7 @@ use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::module::{ContainerEntry, ListedMember, ObjectWindow, Settled, ToldInSeveralWays};
+use crate::module::{ContainerEntry, ListedMember, Settled, ToldInSeveralWays};
 use crate::object::Object;
 use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
 use crate::zip::headers::{
@@ -449,13 +450,18 @@ impl Catalogue {
             context.reached_silently(Limit::DamagedStructure);
         }
         match settled {
-            Settled::Contradicted { .. } | Settled::BytesAreListedTwice { .. }
+            Settled::Contradicted { .. }
+            | Settled::BytesAreListedTwice { .. }
+            | Settled::ContradictedFromCarriedData { .. }
+            | Settled::ItsFirstHeaderMayBePassedOver { .. }
                 if context.records_wanted() =>
             {
                 context.reached_silently(Limit::DamagedStructure);
             }
             Settled::Contradicted { .. }
             | Settled::BytesAreListedTwice { .. }
+            | Settled::ContradictedFromCarriedData { .. }
+            | Settled::ItsFirstHeaderMayBePassedOver { .. }
             | Settled::EveryListedMemberIsAccountedFor => {}
         }
         Ok(())
@@ -521,11 +527,11 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
         true
     }
 
-    fn scanned_apart(&self, _at: u64) -> bool {
-        false
+    fn scanned_apart_around(&self, _at: u64) -> Option<Range<u64>> {
+        None
     }
 
-    fn part_waiting_with(&self, _at: u64) -> Option<ObjectWindow> {
+    fn part_waiting_around(&self, _at: u64) -> Option<Range<u64>> {
         None
     }
 }

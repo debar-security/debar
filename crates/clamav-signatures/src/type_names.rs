@@ -398,7 +398,7 @@ enum ActionAtAnOffset {
 const HOSTS_SEARCHED_FOR_EXECUTABLES: [ObjectKind; 2] =
     [ObjectKind::WindowsExecutable, ObjectKind::Ole2];
 
-const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 18] = [
+const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 19] = [
     (
         ObjectKind::WindowsExecutable,
         ActionAtAnOffset::EachHeldStartEmbeddedIn(&HOSTS_SEARCHED_FOR_EXECUTABLES),
@@ -422,6 +422,10 @@ const ACTIONS_AT_AN_OFFSET: [(ObjectKind, ActionAtAnOffset); 18] = [
     ),
     (
         ObjectKind::AppleDiskImage,
+        ActionAtAnOffset::RetypesAnyObject,
+    ),
+    (
+        ObjectKind::MasterBootRecord,
         ActionAtAnOffset::RetypesAnyObject,
     ),
     (ObjectKind::Iso9660, ActionAtAnOffset::RetypesAnyObject),

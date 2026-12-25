@@ -47,6 +47,22 @@ impl<'o> CompressedBytes<'o> {
         self.chunk_used = self.chunk_used.saturating_add(count).min(self.chunk.len());
     }
 
+    pub fn skip_zeros(&mut self) -> Result<Option<u8>, InputError> {
+        loop {
+            let unused = self.unused()?;
+            if unused.is_empty() {
+                return Ok(None);
+            }
+            let other = unused.iter().position(|byte| *byte != 0);
+            let zeros = other.unwrap_or(unused.len());
+            let found = other.and_then(|at| unused.get(at).copied());
+            self.consume(zeros);
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+    }
+
     #[cold]
     #[inline(never)]
     fn refill(&mut self) -> Result<bool, InputError> {
@@ -150,6 +166,12 @@ impl<'o> HighBitsFirst<'o> {
 
     pub fn bytes_taken(&self) -> u64 {
         self.bytes.taken()
+    }
+
+    pub fn more_than_zeros_follow_the_byte_begun(&mut self) -> Result<bool, InputError> {
+        self.held = 0;
+        self.held_count = 0;
+        Ok(self.bytes.skip_zeros()?.is_some())
     }
 
     pub fn bits(&mut self, count: u32) -> Result<Option<u32>, InputError> {

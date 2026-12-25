@@ -1,5 +1,6 @@
 mod bytes_in_use;
 mod catalogue;
+mod copied_out;
 mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
@@ -11,6 +12,7 @@ mod marks;
 mod members;
 mod members_left_out;
 mod office_open;
+mod passed_over;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;

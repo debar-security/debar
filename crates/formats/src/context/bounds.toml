@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/context.rs"
+name = "LARGEST_OBJECT_LEFT_UNSCANNED"
+observed = "knowledge/scan-limits.md"

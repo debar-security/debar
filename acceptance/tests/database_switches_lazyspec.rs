@@ -51,6 +51,9 @@ use acceptance::tnef_file::{data, title, tnef_file};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{self, zip_archive};
 
+use acceptance::partition_tables::{
+    AppleRange, GuidDisk, apple_disk, boot_record, disk_holding, slot,
+};
 use acceptance::{
     ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
     release_binaries, scratch_directory, write_file,
@@ -807,17 +810,119 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
-    let never_opened = databases.image("xar-off", &[("own.cfg", "ARCHIVE:0x3ff7ffff")]);
-    let xar = [&b"xar!"[..], &[0; 40]].concat();
+    let never_opened = databases.image("cryptff-off", &[("own.cfg", "OTHER:0x7faf")]);
+    let cryptff = [&b"\xb6\xb9\xac\xae\xfe\xff\xff\xff"[..], &[0; 40]].concat();
     assert_eq!(
-        databases.native(&never_opened, &xar)["findings"],
-        databases.native(&every_one, &xar)["findings"],
+        databases.native(&never_opened, &cryptff)["findings"],
+        databases.native(&every_one, &cryptff)["findings"],
         "{REQUIREMENT}: content Debar never opens"
     );
     assert_eq!(
-        databases.native(&never_opened, &xar)["findings"][0]["cause"],
+        databases.native(&never_opened, &cryptff)["findings"][0]["cause"],
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
+    );
+}
+
+fn disks_a_switch_leaves_unopened() -> Vec<Unopened> {
+    let body = [MARK, &[0; 512][MARK.len()..]].concat();
+    let record = boot_record(b"", &[slot(0x83, 8, 2)]);
+    let apple = |block_size| {
+        let range = AppleRange {
+            name: b"one",
+            holds: b"Apple_HFS",
+            first: 8,
+            blocks: 2,
+        };
+        apple_disk(block_size, 24, &[range], &[(8, &body)])
+    };
+    let mut files = vec![unopened(
+        disk_holding(24, &[(0, &record), (8, &body)]),
+        "ARCHIVE:0xFF7FFFFF:0:255",
+        "mbr-partition-table",
+        "archive-mbr",
+    )];
+    for block_size in [512, 2048] {
+        files.push(unopened(
+            apple(block_size),
+            "ARCHIVE:0xFDFFFFFF:0:255",
+            "apple-partition-map",
+            "archive-apm",
+        ));
+    }
+    for sector_size in [512, 4096] {
+        let mut without_a_boot_record = GuidDisk::of(sector_size, 80, &[(40, 41)]);
+        without_a_boot_record.boot_record = vec![0; 512];
+        for disk in [
+            GuidDisk::of(sector_size, 80, &[(40, 41)]),
+            without_a_boot_record,
+        ] {
+            files.push(unopened(
+                disk.written(&[(40, &body)]),
+                "ARCHIVE:0xFEFFFFFF:0:255",
+                "gpt-partition-table",
+                "archive-gpt",
+            ));
+        }
+    }
+    files
+}
+
+#[test]
+fn a_disk_a_switch_line_leaves_unopened_is_named_whatever_else_it_starts_as() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-disks",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let every_one = databases.image("on", &[]);
+    for (at, disk) in disks_a_switch_leaves_unopened().iter().enumerate() {
+        let named = format!("{REQUIREMENT}: {at} {}", disk.what);
+        assert_eq!(
+            databases.native(&every_one, &disk.file)["verdict"],
+            "detected",
+            "{named}"
+        );
+        let image = databases.image(&format!("off-{at}"), &[("own.cfg", disk.line)]);
+        let result = databases.native(&image, &disk.file);
+        assert_eq!(result["verdict"], "incomplete", "{named}: {result}");
+        assert_eq!(
+            result["findings"],
+            json!([finding(disk.what, disk.switch)]),
+            "{named}"
+        );
+    }
+}
+
+#[test]
+fn a_partition_only_a_table_left_unopened_lists_is_not_scanned_through_another_table() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-beside-another-table",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let mut disk = GuidDisk::of(512, 80, &[(36, 37)]);
+    disk.boot_record = boot_record(b"", &[slot(0xee, 1, 33), slot(0x83, 41, 2)]);
+    let disk = disk.written(&[(36, b"plain"), (40, b"bytes in no partition"), (41, MARK)]);
+    let on = databases.native(&databases.image("on", &[]), &disk);
+    assert_eq!(on["verdict"], "detected", "{REQUIREMENT}: {on}");
+    let without_boot_records = databases.image("off", &[("own.cfg", "ARCHIVE:0xFF7FFFFF:0:255")]);
+    let off = databases.native(&without_boot_records, &disk);
+    assert_eq!(off["verdict"], "incomplete", "{REQUIREMENT}: {off}");
+    assert!(
+        off["findings"]
+            .as_array()
+            .unwrap()
+            .contains(&finding("mbr-partition-table", "archive-mbr")),
+        "{REQUIREMENT}: {off}"
     );
 }
 

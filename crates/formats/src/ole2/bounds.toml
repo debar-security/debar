@@ -1,0 +1,64 @@
+[[bound]]
+path = "crates/formats/src/ole2/compressed_container.rs"
+name = "MOST_LENGTH_BITS"
+format = "the compressed-container copy token's length field is at most 12 bits"
+
+[[bound]]
+path = "crates/formats/src/ole2/project_text.rs"
+name = "LONGEST_PROJECT_NAME"
+observed = "knowledge/format-modules-vba-xlm.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/project_text.rs"
+name = "LONGEST_DOCSTRING"
+observed = "knowledge/format-modules-vba-xlm.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/project_text.rs"
+name = "LONGEST_HELP_FILE_PATH"
+observed = "knowledge/format-modules-vba-xlm.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/biff_records.rs"
+name = "LONGEST_RECORD"
+observed = "knowledge/format-modules-vba-xlm.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/biff_records.rs"
+name = "LARGEST_DRAWING_GROUP"
+observed = "knowledge/format-modules-vba-xlm.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/directory.rs"
+name = "LONGEST_DECODED_NAME_SOURCE"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/walk.rs"
+name = "DEEPEST_WALKED_LEVEL"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/walk.rs"
+name = "MOST_STREAMS_WALKED"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/header.rs"
+name = "LARGEST_SECTOR_SHIFT"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/header.rs"
+name = "LARGEST_DOCUMENT"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/sectors.rs"
+name = "LARGEST_OFFSET"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/performance_cache.rs"
+name = "MOST_MODULES"
+observed = "knowledge/format-modules-vba-xlm.md"

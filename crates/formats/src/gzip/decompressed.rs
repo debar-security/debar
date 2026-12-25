@@ -79,7 +79,7 @@ impl<'o> DecodedStream<'o> for Decompressed<'o> {
         self.input.taken()
     }
 
-    fn padding_from(&self) -> Option<u64> {
+    fn ended_before(&self) -> Option<u64> {
         self.padding_from
     }
 }
