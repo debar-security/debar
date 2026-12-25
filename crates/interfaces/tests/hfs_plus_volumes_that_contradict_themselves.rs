@@ -18,12 +18,17 @@ use debar_formats::HFS_PLUS_VOLUMES;
 use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, Written, hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
+};
+const VOLUMES_WITHOUT_THE_FIRST_HEADER: OneFormat = OneFormat {
+    typed_by: (1024, &[0; 2]),
+    ..VOLUMES
 };
 const HIDDEN: &[u8] = b"content that is there to be found";
 const HEADER_BYTES: usize = 512;
@@ -61,7 +66,7 @@ impl Disk {
             Packed::InTheAttribute(zlib(b"plain")),
         ));
         let mut volume = HfsPlusVolume::of(files);
-        volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+        volume.boot_blocks = vec![0; HEADER_AT];
         let catalog = other_catalog.catalog.clone();
         volume.blocks_of_nothing = vec![other_catalog.bytes.drain(catalog).collect()];
         let written = hfs_plus_volume(&volume);
@@ -112,7 +117,12 @@ impl Disk {
     }
 
     fn scanned(&self) -> Scanned {
-        VOLUMES.scanned(&self.bytes)
+        let marked = if self.bytes[HEADER_AT] == MARK[0] {
+            VOLUMES
+        } else {
+            VOLUMES_WITHOUT_THE_FIRST_HEADER
+        };
+        marked.scanned(&self.bytes)
     }
 }
 

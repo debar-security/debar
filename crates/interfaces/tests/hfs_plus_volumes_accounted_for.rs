@@ -23,12 +23,13 @@ use hfs_plus_volume::{
     chunks_between_offsets, chunks_in_a_resource, hfs_plus_volume,
 };
 use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 const DAMAGED: &str = "DamagedStructure";
 const UNDECODED: &str = "UndecodedCompression";
@@ -78,7 +79,7 @@ fn packed_by(method: u32, contents: &[u8]) -> Packed {
 }
 
 fn marked(mut volume: HfsPlusVolume) -> HfsPlusVolume {
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     volume
 }
 
@@ -469,10 +470,8 @@ fn bytes_on_every_side_of_both_headers_are_scanned() {
         file[at..at + hidden.len()].copy_from_slice(&hidden);
         let seen = VOLUMES.scanned(&file);
         assert_eq!(seen.times_holding(&file[starts_at..ends_at]), 1, "{at}");
-        let is_typed_as_a_volume_again = file[starts_at..].starts_with(&MARK);
-        if !is_typed_as_a_volume_again {
-            assert_eq!(seen.named(), Vec::<String>::new(), "{at}");
-        }
+        let named: &[&str] = if starts_at == 0 { &["NotBuilt"] } else { &[] };
+        assert_eq!(seen.named(), named, "{at}");
     }
 }
 

@@ -19,12 +19,13 @@ use hfs_plus_volume::{
     BLOCK, Chained, File, Folder, HEADER_AT, HfsPlusVolume, Link, NODE, Value, Written,
     hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat};
+use one_format_scans::OneFormat;
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 const DAMAGED: &str = "DamagedStructure";
 const NOT_BUILT: &str = "NotBuilt";
@@ -44,7 +45,7 @@ fn named(volume: &[u8]) -> Vec<String> {
 }
 
 fn sound(mut volume: HfsPlusVolume) -> Written {
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     hfs_plus_volume(&volume)
 }
 
@@ -260,9 +261,48 @@ fn a_volume_is_judged_by_what_its_format_lets_it_say() {
 
 #[test]
 fn a_volume_with_bytes_ahead_of_its_header_may_be_the_start_of_another_format() {
-    let mut volume = sound(with_folders()).bytes;
-    volume[HEADER_AT - 1] = b'x';
-    assert!(named(&volume).contains(&NOT_BUILT.to_owned()));
+    let whole = sound(with_folders()).bytes;
+    for filled in [
+        0..HEADER_AT,
+        0..1,
+        511..512,
+        512..513,
+        HEADER_AT - 1..HEADER_AT,
+    ] {
+        let mut volume = whole.clone();
+        volume[filled.clone()].fill(1);
+        assert_eq!(named(&volume), [NOT_BUILT], "{filled:?}");
+    }
+}
+
+#[test]
+fn content_behind_a_header_left_where_the_volume_ends_is_scanned_by_itself() {
+    let whole = sound(with_folders()).bytes;
+    let left_at = whole.len() - SPARE_FROM_THE_END;
+    let header = whole[left_at..left_at + HEADER_BYTES].to_vec();
+    let hidden: Vec<u8> = (1..=200).collect();
+    for behind in (0..=7).map(|sectors| sectors * 512) {
+        for (case, in_both_places) in [("both", true), ("only the old place", false)] {
+            let mut volume = whole.clone();
+            volume.resize(whole.len() + behind, 0);
+            let spare_at = volume.len() - SPARE_FROM_THE_END;
+            if in_both_places {
+                volume[spare_at..spare_at + HEADER_BYTES].copy_from_slice(&header);
+            }
+            let hidden_at = left_at + HEADER_BYTES;
+            if in_both_places && hidden_at == spare_at {
+                continue;
+            }
+            volume[hidden_at..hidden_at + hidden.len()].copy_from_slice(&hidden);
+            let seen = VOLUMES.scanned(&volume);
+            assert!(
+                seen.objects
+                    .iter()
+                    .any(|object| object.starts_with(&hidden)),
+                "{case}, {behind}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -275,8 +315,11 @@ fn folders_that_lead_to_one_another_and_not_to_the_root_are_named() {
 
 #[test]
 fn a_spare_header_lies_at_the_end_of_the_partition() {
+    const CREATED_AT: usize = 16;
+    let mut created = Changed::of(with_folders());
+    created.put_in_both(CREATED_AT, &[1, 2, 3, 4]);
     for behind in (1..=7).map(|sectors| sectors * 512) {
-        let mut volume = sound(with_folders()).bytes;
+        let mut volume = created.written.bytes.clone();
         let spare_at = volume.len() - SPARE_FROM_THE_END;
         let spare = volume[spare_at..spare_at + HEADER_BYTES].to_vec();
         volume.resize(volume.len() + behind, 0);
@@ -322,7 +365,39 @@ fn a_key_of_an_index_may_differ_from_its_leaf_in_case() {
     let name = volume.at(b"\0f\0i\0l\0e", in_the_root..in_the_root + NODE);
     volume.put(name, b"\0F");
     assert_eq!(named(&volume.written.bytes), Vec::<String>::new());
-    volume.put(name, b"\0g");
+    let last = volume.written.bytes[in_the_root..in_the_root + NODE]
+        .windows(8)
+        .rposition(|window| window == b"\0f\0i\0l\0e")
+        .unwrap();
+    volume.put(in_the_root + last, b"\0g");
+    assert_eq!(named(&volume.written.bytes), [DAMAGED]);
+}
+
+#[test]
+fn the_names_of_a_volume_that_regards_case_are_in_the_order_of_their_units() {
+    for (names, expected) in [(["a", "b"], &[][..]), (["a", "B"], &[DAMAGED])] {
+        let files = names.map(|name| File::holding(name, b"x")).to_vec();
+        let mut volume = Changed::of(HfsPlusVolume::of(files));
+        volume.put_in_both(0, b"HX\0\x05");
+        volume.put(volume.written.catalog.start + COMPARED_AS_AT, &[0xbc]);
+        assert_eq!(named(&volume.written.bytes), expected, "{names:?}");
+    }
+}
+
+#[test]
+fn a_file_links_lead_to_says_that_they_are_in_a_chain() {
+    let mut volume = Changed::of(with_links(
+        vec![
+            leading_to("a", 18, Some(chained(0, 0, 17))),
+            leading_to("b", 18, Some(chained(0, 16, 0))),
+        ],
+        vec![linked_file("iNode18", 2, Some(chained(16, 0, 0)))],
+    ));
+    assert_eq!(named(&volume.written.bytes), Vec::<String>::new());
+    let folder = volume.body_in_the_catalog(2, LINKED_FILES);
+    let its_number = volume.word(folder + 8);
+    let body = volume.body_in_the_catalog(its_number, "iNode18");
+    volume.put(body + 2, &[0, 2]);
     assert_eq!(named(&volume.written.bytes), [DAMAGED]);
 }
 

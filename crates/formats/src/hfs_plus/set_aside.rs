@@ -11,9 +11,12 @@ pub struct BytesKept {
     pub behind_its_zeros: Option<ObjectWindow>,
 }
 
+const CUTS_OF_THE_TAIL: usize = 7;
+const PIECES_SET_ASIDE: usize = 8;
+
 #[derive(Debug, Clone, Copy)]
 pub struct BytesSetAside {
-    left: [ObjectWindow; 6],
+    left: [ObjectWindow; PIECES_SET_ASIDE],
     next: usize,
 }
 
@@ -23,15 +26,28 @@ impl BytesSetAside {
         let block_size = u64::from(volume.block_size);
         let volume_ends_at = volume.length();
         let header_ends_at = header.map_or(HEADER_AT, |header| header.end());
-        let [spare_at, _] = volume.places_of_a_spare_header(object);
+        let [older_spare_at, spare_at] = volume.places_of_a_spare_header(object);
         let last_blocks_start_at = volume
-            .block_holding(spare_at)
+            .block_holding(older_spare_at)
             .saturating_mul(block_size)
             .max(header_ends_at);
-        let (spare_starts_at, spare_ends_at) =
-            spare_header.map_or((spare_at, spare_at), |spare| (spare.offset, spare.end()));
-        let spare_starts_at = spare_starts_at.max(last_blocks_start_at);
-        let spare_ends_at = spare_ends_at.max(last_blocks_start_at);
+        let older_spare_header = header_read_at(object, volume, older_spare_at)?;
+        let ends_of = |header: Option<ObjectWindow>, at: u64| {
+            header.map_or([at, at], |header| [header.offset, header.end()])
+        };
+        let [spare_starts_at, spare_ends_at] = ends_of(spare_header, spare_at);
+        let [older_starts_at, older_ends_at] = ends_of(older_spare_header, last_blocks_start_at);
+        let mut cuts: [u64; CUTS_OF_THE_TAIL] = [
+            last_blocks_start_at,
+            older_starts_at,
+            older_ends_at,
+            volume_ends_at,
+            spare_starts_at,
+            spare_ends_at,
+            object.length(),
+        ]
+        .map(|cut| cut.max(last_blocks_start_at));
+        cuts.sort_unstable();
         let between = |from: u64, to: u64| {
             let from = from.min(object.length());
             ObjectWindow {
@@ -39,23 +55,30 @@ impl BytesSetAside {
                 length: to.min(object.length()).saturating_sub(from),
             }
         };
-        Ok(Self {
-            left: [
-                between(0, HEADER_AT),
-                between(
-                    header_ends_at,
-                    header_ends_at
-                        .saturating_add(1)
-                        .next_multiple_of(block_size)
-                        .min(last_blocks_start_at.max(header_ends_at)),
-                ),
-                between(last_blocks_start_at, spare_starts_at.min(volume_ends_at)),
-                between(volume_ends_at.max(last_blocks_start_at), spare_starts_at),
-                between(spare_ends_at, volume_ends_at),
-                between(spare_ends_at.max(volume_ends_at), object.length()),
-            ],
-            next: 0,
-        })
+        let mut left = [between(0, 0); PIECES_SET_ASIDE];
+        let ahead_of_the_tail = [
+            between(0, HEADER_AT),
+            between(
+                header_ends_at,
+                header_ends_at
+                    .saturating_add(1)
+                    .next_multiple_of(block_size)
+                    .min(last_blocks_start_at),
+            ),
+        ];
+        let is_the_spare_header =
+            |from: u64, to: u64| spare_starts_at <= from && to <= spare_ends_at;
+        let in_the_tail = cuts.windows(2).filter_map(|cut| match cut {
+            [from, to] if !is_the_spare_header(*from, *to) => Some(between(*from, *to)),
+            _ => None,
+        });
+        for (place, window) in left
+            .iter_mut()
+            .zip(ahead_of_the_tail.into_iter().chain(in_the_tail))
+        {
+            *place = window;
+        }
+        Ok(Self { left, next: 0 })
     }
 
     pub fn next(&mut self, object: &Object<'_>) -> Result<Option<BytesKept>, InputError> {

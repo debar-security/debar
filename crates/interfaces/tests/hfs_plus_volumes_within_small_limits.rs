@@ -21,12 +21,13 @@ use hfs_plus_records::{COUNT_OF_BLOCKS_AT, put, put_half, put_word};
 use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
 };
 const EXTRA_SIZE: &str = "ExtraSize";
 const EXTENTS_FORK_AT: usize = 192;
@@ -40,7 +41,7 @@ fn text(of: &str, bytes: usize) -> Vec<u8> {
 
 fn written(files: Vec<File>) -> Vec<u8> {
     let mut volume = HfsPlusVolume::of(files);
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     hfs_plus_volume(&volume).bytes
 }
 

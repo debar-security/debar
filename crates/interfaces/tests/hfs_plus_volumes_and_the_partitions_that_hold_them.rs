@@ -16,12 +16,21 @@ use debar_formats::{HFS_PLUS_VOLUMES, PARTITIONS_OF_ANY_KIND};
 use debar_image::ObjectKind;
 use debar_scan::Limits;
 use hfs_plus_volume::{BLOCK, File, HEADER_AT, HfsPlusVolume, hfs_plus_volume};
-use one_format_scans::{MARK, OneFormat};
+use one_format_scans::OneFormat;
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
+};
+const WRAPPERS: OneFormat = OneFormat {
+    typed_by: (1024, b"BD"),
+    ..VOLUMES
+};
+const VOLUMES_WITHOUT_THE_FIRST_HEADER: OneFormat = OneFormat {
+    typed_by: (1024, &[0; 2]),
+    ..VOLUMES
 };
 const ALLOCATION_FIRST_BLOCK_AT: usize = 112 + 16;
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
@@ -30,13 +39,12 @@ const WRAPPED_AT: usize = 4 * WRAPPED_BLOCK + 2 * WRAPPED_BLOCK;
 
 fn volume() -> Vec<u8> {
     let mut volume = HfsPlusVolume::of(vec![File::holding("one", b"contents of one")]);
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     hfs_plus_volume(&volume).bytes
 }
 
 fn in_a_wrapper(volume: &[u8], mark: &[u8], bitmap_starts_at: u16, blocks: usize) -> Vec<u8> {
     let mut wrapper = vec![0; WRAPPED_AT];
-    wrapper[..MARK.len()].copy_from_slice(&MARK);
     let mut put = |at: usize, bytes: &[u8]| {
         wrapper[HEADER_AT + at..HEADER_AT + at + bytes.len()].copy_from_slice(bytes);
     };
@@ -53,9 +61,8 @@ fn in_a_wrapper(volume: &[u8], mark: &[u8], bitmap_starts_at: u16, blocks: usize
 
 #[test]
 fn a_volume_typed_as_one_without_a_header_to_read_is_named() {
-    let mut file = vec![0; 2 * BLOCK];
-    file[..MARK.len()].copy_from_slice(&MARK);
-    assert_eq!(VOLUMES.scanned(&file).named(), ["DamagedStructure"]);
+    let seen = VOLUMES_WITHOUT_THE_FIRST_HEADER.scanned(&[0; 2 * BLOCK]);
+    assert_eq!(seen.named(), ["DamagedStructure"]);
 }
 
 #[test]
@@ -77,7 +84,7 @@ fn a_volume_a_wrapper_holds_is_handed_on_as_far_as_the_wrapper_reaches() {
         ("more than there is", b"H+", 3, blocks + 40),
     ] {
         let wrapper = in_a_wrapper(&volume, mark, bitmap_starts_at, said);
-        let seen = VOLUMES.scanned_typed_as(ObjectKind::AnyPartition, &wrapper);
+        let seen = WRAPPERS.scanned_typed_as(ObjectKind::AnyPartition, &wrapper);
         assert_eq!(seen.objects, [wrapper, volume.clone()], "{case}");
     }
 }
@@ -91,7 +98,7 @@ fn a_volume_a_wrapper_holds_is_handed_on_whatever_mark_stands_before_it() {
     ] {
         let mut wrapper = in_a_wrapper(&volume, b"H+", 3, said);
         wrapper[32..40].copy_from_slice(mark);
-        let seen = VOLUMES.scanned_typed_as(ObjectKind::AnyPartition, &wrapper);
+        let seen = WRAPPERS.scanned_typed_as(ObjectKind::AnyPartition, &wrapper);
         assert_eq!(seen.objects, [wrapper, volume.clone()], "{case}");
     }
 }
@@ -101,7 +108,7 @@ fn a_partition_read_only_as_the_reference_reads_it_names_nothing() {
     const PARTITIONS: OneFormat = OneFormat {
         modules: &[&PARTITIONS_OF_ANY_KIND],
         for_any_kind: &[],
-        typed_by: (0, &MARK),
+        typed_by: (1024, b"BD"),
     };
     let volume = volume();
     let wrapper = in_a_wrapper(&volume, b"H+", 3, volume.len() / WRAPPED_BLOCK);
@@ -113,7 +120,7 @@ fn a_partition_read_only_as_the_reference_reads_it_names_nothing() {
 #[test]
 fn bytes_behind_a_volume_read_only_as_the_reference_reads_it_are_in_use() {
     let mut behind = HfsPlusVolume::of(vec![File::holding("one", b"contents of one")]);
-    behind.boot_blocks = vec![MARK[0]; HEADER_AT];
+    behind.boot_blocks = vec![0; HEADER_AT];
     let alone = hfs_plus_volume(&behind).bytes;
     let seen = VOLUMES.compared_within(&alone, &Limits::default());
     assert_eq!(seen.named(), Vec::<String>::new());
@@ -126,7 +133,7 @@ fn bytes_behind_a_volume_read_only_as_the_reference_reads_it_are_in_use() {
 #[test]
 fn content_in_the_last_stretch_of_blocks_in_use_is_named() {
     let mut volume = HfsPlusVolume::of(vec![File::holding("one", &vec![7; BLOCK])]);
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     volume.blocks_of_nothing = vec![b"claimed by nobody".to_vec()];
     let mut file = hfs_plus_volume(&volume).bytes;
     let started_at = HEADER_AT + ALLOCATION_FIRST_BLOCK_AT;
@@ -157,7 +164,7 @@ fn what_an_own_file_keeps_for_nobody_is_cut_where_nothing_is() {
         ("another value", 0xaa, vec![15, whole_window, BLOCK]),
     ] {
         let mut volume = HfsPlusVolume::of(vec![File::holding("one", b"contents of one")]);
-        volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+        volume.boot_blocks = vec![0; HEADER_AT];
         volume.blocks_of_nothing = vec![vec![1; 4 * BLOCK]];
         let written = hfs_plus_volume(&volume);
         let mut file = written.bytes;

@@ -23,7 +23,7 @@ const FIRST_LEAF_AT: usize = 24;
 const NODE_SIZE_AT: usize = 32;
 const NODES_AT: usize = 36;
 const NODE_SIZES: std::ops::RangeInclusive<u16> = 512..=32768;
-const BYTES_OF_A_NODE_FOR_A_UNIT: u64 = 256;
+const BYTES_OF_A_NODE_FOR_A_UNIT: u64 = 64;
 const UNITS_FOR_A_NODE: u64 = 16;
 const UNITS_FOR_A_RECORD: u64 = 4;
 

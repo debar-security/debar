@@ -24,12 +24,17 @@ use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, Written, chunks_between_offsets,
     chunks_in_a_resource, hfs_plus_volume,
 };
-use one_format_scans::{MARK, OneFormat, Scanned};
+use one_format_scans::{OneFormat, Scanned};
 
+const MARK: [u8; 1] = *b"H";
 const VOLUMES: OneFormat = OneFormat {
     modules: &[&HFS_PLUS_VOLUMES],
     for_any_kind: &[],
-    typed_by: (0, &MARK),
+    typed_by: (1024, &MARK),
+};
+const VOLUMES_WITHOUT_THE_FIRST_HEADER: OneFormat = OneFormat {
+    typed_by: (1024, &[0; 2]),
+    ..VOLUMES
 };
 const DAMAGED: &str = "DamagedStructure";
 const HEADER_BYTES: usize = 512;
@@ -61,7 +66,7 @@ fn zlib(contents: &[u8]) -> Vec<u8> {
 
 fn written(files: Vec<File>) -> Written {
     let mut volume = HfsPlusVolume::of(files);
-    volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+    volume.boot_blocks = vec![0; HEADER_AT];
     hfs_plus_volume(&volume)
 }
 
@@ -90,7 +95,7 @@ fn a_volume_shorter_than_its_partition_is_read_from_a_header_at_the_partition_s_
     let contents = text("found", 900);
     let bytes =
         with_its_header_only_at_the_end_of_a_longer_partition(vec![File::holding("f", &contents)]);
-    let seen = VOLUMES.scanned(&bytes);
+    let seen = VOLUMES_WITHOUT_THE_FIRST_HEADER.scanned(&bytes);
     assert_eq!(seen.times_holding(&contents), 1);
     assert_named(&seen, &[DAMAGED], "the first header is gone");
 }
@@ -229,7 +234,6 @@ fn a_volume_whose_blocks_are_of_whole_sectors_is_read() {
 fn a_boot_record_beside_a_volume_is_named() {
     let mut volume = HfsPlusVolume::of(vec![File::holding("f", b"contents")]);
     volume.boot_blocks = vec![0; HEADER_AT];
-    volume.boot_blocks[..MARK.len()].copy_from_slice(&MARK);
     volume.boot_blocks[446 + 4] = 0x83;
     volume.boot_blocks[446 + 8] = 9;
     volume.boot_blocks[446 + 12] = 2;
@@ -463,7 +467,7 @@ fn only_sixteen_zeros_or_more_are_passed_over_before_content() {
     let kept = text("behind", 90);
     for (value, count, is_an_object) in [(0, 16, true), (0, 15, false), (7, 40, false)] {
         let mut volume = HfsPlusVolume::of(vec![File::holding("f", b"contents")]);
-        volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+        volume.boot_blocks = vec![0; HEADER_AT];
         volume.behind_the_volume = [vec![value; count], kept.clone()].concat();
         let seen = VOLUMES.scanned(&hfs_plus_volume(&volume).bytes);
         assert_eq!(
@@ -479,7 +483,6 @@ fn what_stands_behind_zeros_beside_the_volume_is_an_object_of_its_own() {
     let kept = text("behind zeros", 90);
     let mut volume = HfsPlusVolume::of(vec![File::holding("f", b"contents")]);
     volume.boot_blocks = vec![0; HEADER_AT];
-    volume.boot_blocks[..MARK.len()].copy_from_slice(&MARK);
     volume.behind_the_volume = [vec![0; 300], kept.clone()].concat();
     let mut bytes = hfs_plus_volume(&volume).bytes;
     put(&mut bytes, HEADER_AT + HEADER_BYTES + 700, &kept);

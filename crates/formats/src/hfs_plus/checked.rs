@@ -136,8 +136,7 @@ impl<'o> VolumeChecked<'_, 'o> {
     fn nothing_else_starts_where_it_does(&self) -> Checked<()> {
         let mut ahead = [0u8; BYTES_AHEAD_OF_THE_HEADER];
         self.object.read_at(0, &mut ahead)?;
-        let [first, others @ ..] = ahead;
-        if others.iter().all(|byte| *byte == first) {
+        if ahead.iter().all(|byte| *byte == 0) {
             Ok(())
         } else {
             Err(Stopped::NotBuilt)
