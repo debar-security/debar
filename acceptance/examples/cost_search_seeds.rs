@@ -782,6 +782,58 @@ fn xar_archives() {
     out("xar", "archive.xar", &members.archive().unwrap());
 }
 
+fn nsis_installers() {
+    use acceptance::nullsoft_installers::{Method, installer, solid_installer};
+    let files = [TEXT, CSV, C_SOURCE, TEXT];
+    let tiny: Vec<Vec<u8>> = (0..32)
+        .map(|number| format!("file {number}").into_bytes())
+        .collect();
+    let tiny: Vec<&[u8]> = tiny.iter().map(Vec::as_slice).collect();
+    let empty_among_them: [&[u8]; 6] = [TEXT, b"", CSV, b"", b"", C_SOURCE];
+    for (name, method) in [
+        ("stored", Method::Stored),
+        ("deflated", Method::Deflate),
+        ("stored_by_lengths", Method::DeflateStoredByLengthsAlone),
+        ("bzip2", Method::Bzip2),
+        ("lzma", Method::USUAL_LZMA),
+        (
+            "filtered_lzma",
+            Method::LzmaBehindAFilterByte { is_filtered: true },
+        ),
+    ] {
+        out(
+            "nsis",
+            &format!("{name}.nsis"),
+            &installer(&files, method).unwrap(),
+        );
+        out(
+            "nsis",
+            &format!("solid_{name}.nsis"),
+            &solid_installer(&files, method).unwrap(),
+        );
+    }
+    out(
+        "nsis",
+        "empty_blocks.nsis",
+        &installer(&empty_among_them, Method::Deflate).unwrap(),
+    );
+    out(
+        "nsis",
+        "solid_empty_blocks.nsis",
+        &solid_installer(&empty_among_them, Method::USUAL_LZMA).unwrap(),
+    );
+    out(
+        "nsis",
+        "tiny_files.nsis",
+        &installer(&tiny, Method::Deflate).unwrap(),
+    );
+    out(
+        "nsis",
+        "solid_tiny_files.nsis",
+        &solid_installer(&tiny, Method::Bzip2).unwrap(),
+    );
+}
+
 fn xml_documents() {
     use acceptance::xml_document::Language;
     for (name, language) in [
@@ -1012,6 +1064,7 @@ fn main() {
     rtf();
     onenote();
     xar_archives();
+    nsis_installers();
     xml_documents();
     pdf_encrypted();
     pictures();
