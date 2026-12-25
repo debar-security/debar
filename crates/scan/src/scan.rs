@@ -473,7 +473,7 @@ enum TypesSought {
 impl TypesSought {
     const fn of(recognising_types: bool, arrival: Arrival) -> Self {
         match (recognising_types, arrival) {
-            (_, Arrival::Embedded(_)) => Self::NotAny,
+            (_, Arrival::Embedded(_) | Arrival::OwnBytesOnly) => Self::NotAny,
             (true, _) => Self::Every,
             (false, _) => Self::BeyondTheReferenceEndingTheObject,
         }
@@ -1384,11 +1384,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &MembersReadInside {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
-                scanned_apart_around: &|at| {
+                scanned_apart_around: &|record| {
                     scan.borrow_mut()
-                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, at)
+                        .the_part_searched_around(FOUND_AS_ONE_MEMBER, record)
                 },
-                part_waiting_around: &|at| scan.borrow().current().the_part_waiting_around(at),
+                part_waiting_around: &|record| {
+                    scan.borrow().current().the_part_waiting_around(record)
+                },
             },
             told_in_several_ways,
             &mut |member| {
@@ -1827,6 +1829,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let child = if matches!(
             part.role,
             PartRole::Child { .. }
+                | PartRole::OwnBytesOnlyBeyondTheReference
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
         ) && self.nested_in_a_certificate_table()
@@ -1891,7 +1894,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child {
                     found_by: FoundBy::DebarAlone,
                     ..
-                }
+                } | PartRole::OwnBytesOnlyBeyondTheReference
             )
     }
 
@@ -2232,6 +2235,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && matches!(
                 part.role,
                 PartRole::Child { .. }
+                    | PartRole::OwnBytesOnlyBeyondTheReference
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
             )
@@ -2533,7 +2537,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
                 its_own_windows.as_slice()
             }
-            PartRole::NormalisedChild | PartRole::View { .. } => &[],
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => &[],
         };
         let places = self.places_of(&part, &its_own_windows);
         self.last_popped = LastPopped::NotScanned;
@@ -2606,7 +2612,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     &self.accounts,
                 );
             }
-            PartRole::NormalisedChild | PartRole::View { .. } => {}
+            PartRole::OwnBytesOnlyBeyondTheReference
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => {}
         }
         places
     }
@@ -2727,7 +2735,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if fragments.contains(&find.starts_at) {
             Embedding::FragmentOfAMemberAPartScanned
         } else if self
-            .the_part_searched_around(find.scanned_as, find.starts_at)
+            .the_part_searched_around(
+                find.scanned_as,
+                &(find.starts_at..find.starts_at.saturating_add(1)),
+            )
             .is_some()
         {
             Embedding::InBytesAPartWasScannedFrom
@@ -2782,30 +2793,32 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
         let tables_read = self.tables_read_of_a_part(&part.bytes);
-        if let PartRole::Child {
-            kind,
-            found_by: FoundBy::DebarAlone,
-        } = part.role
+        let beyond_the_reference = match part.role {
+            PartRole::Child {
+                kind,
+                found_by: FoundBy::DebarAlone,
+            } => Some((Arrival::Part, kind)),
+            PartRole::OwnBytesOnlyBeyondTheReference => {
+                Some((Arrival::OwnBytesOnly, Some(ObjectKind::BinaryData)))
+            }
+            PartRole::Child {
+                found_by: FoundBy::TheReference,
+                ..
+            }
+            | PartRole::ReadingOfOtherParts { .. }
+            | PartRole::NormalisedChild
+            | PartRole::View { .. } => None,
+        };
+        if let Some((arrival, kind)) = beyond_the_reference
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
-            self.current_mut().windows_of_parts_waiting.extend(
-                windows
-                    .iter()
-                    .map(|window| (window.offset, window.offset.saturating_add(window.length))),
-            );
+            self.current_mut().a_part_waits_in(&windows);
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            return self.left_waiting(
-                Arrival::Part,
-                kind,
-                bytes,
-                None,
-                tables_read,
-                places.read_from,
-            );
+            return self.left_waiting(arrival, kind, bytes, None, tables_read, places.read_from);
         }
         if let Some(refused) =
             self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
@@ -2840,6 +2853,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     reading_of_other_parts: places.begins,
                 },
             ),
+            PartRole::OwnBytesOnlyBeyondTheReference => self.found_child(
+                FoundBy::DebarAlone,
+                FoundChild {
+                    arrival: Arrival::OwnBytesOnly,
+                    kind: Some(ObjectKind::BinaryData),
+                    bytes,
+                    held,
+                    tables_read,
+                    reading_of_other_parts: None,
+                },
+            ),
             PartRole::NormalisedChild => self.found_child(
                 FoundBy::TheReference,
                 FoundChild {
@@ -2867,6 +2891,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Option<Child>, ScanFailure> {
         match role {
             PartRole::Child { .. }
+            | PartRole::OwnBytesOnlyBeyondTheReference
             | PartRole::ReadingOfOtherParts { .. }
             | PartRole::NormalisedChild => {
                 if self.nested_in_a_certificate_table() {
@@ -4439,7 +4464,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters()
             || self.embedding_of(find) == Embedding::FragmentOfAMemberAPartScanned
             || self
-                .the_part_searched_around(find.scanned_as, find.starts_at)
+                .the_part_searched_around(
+                    find.scanned_as,
+                    &(find.starts_at..find.starts_at.saturating_add(1)),
+                )
                 .is_some()
         {
             return Flow::Continue;
@@ -4465,11 +4493,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn the_part_searched_around(&mut self, kind: ObjectKind, at: u64) -> Option<Range<u64>> {
+    fn the_part_searched_around(
+        &mut self,
+        kind: ObjectKind,
+        sought: &Range<u64>,
+    ) -> Option<Range<u64>> {
         let carrying = self
             .current_mut()
             .bytes_its_parts_carry
-            .holding_whole(at, at.saturating_add(1));
+            .holding_whole(sought.start, sought.end);
         let was_searched = |carrying: &CarriedStretch| {
             carrying.part.archives == Some(ArchivesSought::AtEveryOffset)
                 || self
@@ -4482,7 +4514,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .map(|carrying| carrying.start..carrying.end)
             .or_else(|| {
                 let account = self.current().account.as_ref()?;
-                account.what_its_parts_scanned_around(at)
+                account.what_its_parts_scanned_around(sought)
             })
     }
 

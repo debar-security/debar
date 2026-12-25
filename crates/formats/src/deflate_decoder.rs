@@ -395,6 +395,12 @@ impl DeflateDecoder {
         }
     }
 
+    #[cfg(test)]
+    #[must_use]
+    pub const fn has_read_its_last_block(&self) -> bool {
+        matches!(self.state, State::Trailer)
+    }
+
     #[must_use]
     pub fn lenient(work: WorkMeter) -> Self {
         let mut decoder = Self {

@@ -159,8 +159,8 @@ pub enum ToldInSeveralWays {
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
-    pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
-    pub part_waiting_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+    pub scanned_apart_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
+    pub part_waiting_around: &'a dyn Fn(&Range<u64>) -> Option<Range<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,6 +362,7 @@ pub enum PartRole {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
     },
+    OwnBytesOnlyBeyondTheReference,
     ReadingOfOtherParts {
         kind: Option<ObjectKind>,
     },
