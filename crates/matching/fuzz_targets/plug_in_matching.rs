@@ -50,11 +50,11 @@ fn opened_image() -> Image<'static> {
 
 #[expect(clippy::expect_used)]
 fn matched_entry(image: &Image<'_>, entry: &ContainerEntry<'_>, potentially_unwanted: bool) {
-    let mut tests = ContainerSignatureTests::default();
+    let mut tests = ContainerSignatureTests::of(image);
     let work = WorkMeter::unlimited();
     for _ in 0..2 {
         tests
-            .of_entry(image, entry, potentially_unwanted, &work)
+            .of_entry(entry, potentially_unwanted, &work)
             .ended
             .expect("container entries match");
     }

@@ -48,6 +48,7 @@ const UNITS_FOR_A_START: u64 = 2;
 const BYTES_TRIED_BEFORE_LOOKING_THROUGH: usize = 8;
 const PARTS_FOR_MORE_THAN_A_BYTE_TEST: u64 = 2 * PARTS_OF_A_UNIT;
 const PARTS_FOR_ANOTHER_TRY: u64 = 9 * PARTS_OF_A_UNIT;
+const PARTS_FOR_LOOKING_THROUGH: u64 = PARTS_OF_A_UNIT;
 const NEWLINE: u8 = b'\n';
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +167,9 @@ enum Entry {
     },
 }
 
-struct Machine<'p, 'm, 's, S> {
+pub(crate) struct Machine<'p, 'm, 's, S> {
+    may_start: Option<(ByteSet, WantedBytes)>,
+    last_looked_back_for: Option<(u32, WantedBytes)>,
     program: &'p BacktrackingProgram<'m>,
     subject: &'s mut S,
     slots: Vec<usize>,
@@ -193,7 +196,7 @@ enum Flow {
 }
 
 impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
-    fn new(
+    pub(crate) fn new(
         program: &'p BacktrackingProgram<'m>,
         subject: &'s mut S,
         bounds: BacktrackingBounds,
@@ -206,6 +209,10 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
         let instructions_per_step = instruction_count.saturating_add(1);
         Ok(Self {
+            may_start: program
+                .start_bytes()
+                .map(|bytes| (bytes, WantedBytes::in_the_set(&bytes))),
+            last_looked_back_for: None,
             program,
             subject,
             slots: vec![UNSET; slot_count],
@@ -226,7 +233,11 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         })
     }
 
-    fn search(
+    pub(crate) const fn subject(&mut self) -> &mut S {
+        self.subject
+    }
+
+    pub(crate) fn search(
         &mut self,
         from: usize,
         anchored: bool,
@@ -257,17 +268,15 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         } else {
             self.subject.length()
         };
-        let start_bytes = self.program.start_bytes();
-        let may_start = start_bytes.map(|bytes| WantedBytes::in_the_set(&bytes));
         let mut start = from;
         while start <= last {
-            let starts_here = start_bytes.is_some_and(|bytes| {
+            let starts_here = self.may_start.is_some_and(|(bytes, _)| {
                 self.subject
                     .byte(start)
                     .is_some_and(|byte| bytes.contains(byte))
             });
             if !starts_here {
-                let Some(next) = self.next_start(work, start, last, may_start)? else {
+                let Some(next) = self.next_start(work, start, last)? else {
                     break;
                 };
                 start = next;
@@ -286,9 +295,8 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
         work: &WorkMeter,
         from: usize,
         last: usize,
-        may_start: Option<WantedBytes>,
     ) -> Result<Option<usize>, Halt> {
-        let Some(wanted) = may_start else {
+        let Some((_, wanted)) = self.may_start else {
             return Ok(Some(from));
         };
         self.first_between(work, from, last.saturating_add(1), wanted)
@@ -429,6 +437,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         if wanted == WantedBytes::None {
             return Ok(None);
         }
+        Self::charge(work, PARTS_FOR_LOOKING_THROUGH)?;
         let mut at = from;
         while at < to {
             let end = at.saturating_add(BYTES_LOOKED_THROUGH_AT_A_TIME).min(to);
@@ -453,6 +462,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         if wanted == WantedBytes::None {
             return Ok(None);
         }
+        Self::charge(work, PARTS_FOR_LOOKING_THROUGH)?;
         let mut end = to;
         while end > from {
             let start = end.saturating_sub(BYTES_LOOKED_THROUGH_AT_A_TIME).max(from);
@@ -543,7 +553,11 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         {
             return Ok(Some(next_shorter));
         }
-        let wanted = WantedBytes::in_the_set(&goes_on);
+        let wanted = match self.last_looked_back_for {
+            Some((looked_from, wanted)) if looked_from == pc => wanted,
+            _ => WantedBytes::in_the_set(&goes_on),
+        };
+        self.last_looked_back_for = Some((pc, wanted));
         let from = at
             .saturating_sub(self.tries_left().saturating_add(1))
             .max(lowest);
@@ -1221,5 +1235,86 @@ mod tests {
             ),
             BacktrackingSearch::GaveUp(BacktrackingBound::Steps)
         );
+    }
+
+    fn found_by(machine: &mut Machine<'_, '_, '_, &[u8]>, from: usize) -> Option<(usize, usize)> {
+        match machine
+            .search(from, false, &mut WorkMeter::unlimited())
+            .unwrap()
+        {
+            BacktrackingSearch::Found { start, end } => Some((start, end)),
+            other => {
+                assert_eq!(other, BacktrackingSearch::NotFound);
+                None
+            }
+        }
+    }
+
+    fn letters_up_to(last: &[u8]) -> ExpressionTree {
+        ExpressionTree::Concat(vec![
+            ExpressionTree::Repetition(Box::new(TreeRepetition {
+                min: 0,
+                max: None,
+                greed: Greed::Greedy,
+                item: ExpressionTree::Byte(ByteSet::of(b'a'..=b'z')),
+            })),
+            ExpressionTree::literal(last),
+        ])
+    }
+
+    #[test]
+    fn a_machine_that_searches_again_remembers_nothing_of_the_match_before() {
+        let a_group_or_another = ExpressionTree::Concat(vec![
+            ExpressionTree::Alternation(vec![
+                ExpressionTree::Capture {
+                    group: 1,
+                    item: Box::new(ExpressionTree::literal(b"a")),
+                },
+                ExpressionTree::literal(b"b"),
+            ]),
+            ExpressionTree::Backreference {
+                group: 1,
+                caseless: false,
+            },
+        ]);
+        let compiled = compile_backtracking(&a_group_or_another).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let mut subject = b"aabaaa".as_slice();
+        let mut machine =
+            Machine::new(&program, &mut subject, BacktrackingBounds::default()).unwrap();
+        assert_eq!(found_by(&mut machine, 0), Some((0, 2)));
+        assert_eq!(found_by(&mut machine, 2), Some((3, 5)));
+        assert_eq!(found_by(&mut machine, 5), None);
+    }
+
+    #[test]
+    fn a_machine_looks_back_for_what_each_repeat_must_be_followed_by() {
+        let two_repeats = ExpressionTree::Concat(vec![letters_up_to(b"q"), letters_up_to(b"z")]);
+        let compiled = compile_backtracking(&two_repeats).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let mut subject = b"aaqaazaaa.bbzbbqbbb.ccqcczccc".as_slice();
+        let mut machine =
+            Machine::new(&program, &mut subject, BacktrackingBounds::default()).unwrap();
+        assert_eq!(found_by(&mut machine, 0), Some((0, 6)));
+        assert_eq!(found_by(&mut machine, 6), Some((20, 26)));
+        assert_eq!(found_by(&mut machine, 0), Some((0, 6)));
+    }
+
+    #[test]
+    fn every_match_has_all_that_one_start_may_take() {
+        let compiled = compile_backtracking(&letters_up_to(b"1")).unwrap();
+        let program = BacktrackingProgram::read(&compiled).unwrap();
+        let object = b"abcdefgh1".repeat(1_000);
+        let mut subject = object.as_slice();
+        let bounds = BacktrackingBounds {
+            steps_per_start: Some(20),
+            live_choices: Some(4),
+            stack_entries: 8,
+        };
+        let mut machine = Machine::new(&program, &mut subject, bounds).unwrap();
+        for matched in 0..1_000 {
+            let start = matched * 9;
+            assert_eq!(found_by(&mut machine, start), Some((start, start + 9)));
+        }
     }
 }
