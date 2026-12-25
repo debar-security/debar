@@ -76,7 +76,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 22] = [
     },
     UnsafeModule {
         path: "crates/platform/src/directory_descriptor.rs",
-        blocks: 5,
+        blocks: 6,
     },
     UnsafeModule {
         path: "crates/platform/src/directory_listing.rs",

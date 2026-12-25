@@ -149,6 +149,12 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - `update.directory` writable by others is refused, naming it.
 - While another updater holds the lock, an update ends at once, naming the lock.
 
+## An Update Refuses A Folder Reached Through Another User's Link
+
+- An update whose `update.directory`, `update.own-databases` or `image.path`'s folder is reached, at any step of its path, through a symbolic link made by a user other than the one it runs as and the administrator is refused, naming the link, its owner and what to do, and `image.path` keeps the image it had.
+- A link made by one of those two is followed.
+- `update.own-databases` is judged again when it is read, and read from the folder that was judged.
+
 ## debar scan Maps The Image At image.path Unless --image Names Another
 
 - Without `--image`, `debar scan` maps the image at `image.path`.

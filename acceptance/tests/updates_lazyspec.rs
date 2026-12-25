@@ -9,9 +9,10 @@
 use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, File, Permissions};
+use std::io::Write as _;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acceptance::{
@@ -1765,6 +1766,126 @@ fn an_update_refuses_folders_other_users_could_write_and_runs_only_once_at_a_tim
         text(&output.stderr).contains("holds the lock"),
         "{REQUIREMENT}: {output:?}"
     );
+}
+
+const ANOTHER_USER: u32 = 54_321;
+
+fn link_of(owner: u32, link: &Path, to: &Path) -> PathBuf {
+    std::os::unix::fs::symlink(to, link).unwrap();
+    std::os::unix::fs::lchown(link, Some(owner), None).unwrap();
+    link.to_path_buf()
+}
+
+fn assert_refused_for_the_link(
+    deployment: &Deployment,
+    output: &Output,
+    link: &Path,
+    before: Option<(u64, u64)>,
+) {
+    assert_refused_and_unchanged(deployment, output, before, &link.display().to_string());
+    let said = text(&output.stderr);
+    assert!(
+        said.contains(&format!(
+            "through {}, a symbolic link of user {ANOTHER_USER}",
+            link.display()
+        )) && said.contains("give the setting the folder itself"),
+        "{output:?}"
+    );
+}
+
+fn led_elsewhere_while_it_runs(deployment: &Deployment, own: &Path, elsewhere: &Path) -> Output {
+    let database = deployment.source.join(SMALLEST_SIGNED_SET[0]);
+    let contents = fs::read(&database).unwrap();
+    fs::remove_file(&database).unwrap();
+    run(Command::new("mkfifo").arg(&database)).unwrap();
+    let update = deployment
+        .command(&[&format!("--update.own-databases={}", own.display())])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut read_once_the_folders_were_judged =
+        File::options().write(true).open(&database).unwrap();
+    fs::rename(own, own.with_extension("moved")).unwrap();
+    link_of(ANOTHER_USER, own, elsewhere);
+    read_once_the_folders_were_judged
+        .write_all(&contents)
+        .unwrap();
+    drop(read_once_the_folders_were_judged);
+    update.wait_with_output().unwrap()
+}
+
+#[test]
+fn an_update_refuses_a_folder_reached_through_another_user_s_link() {
+    const REQUIREMENT: &str = "An Update Refuses A Folder Reached Through Another User's Link";
+    let (deployment, own, own_setting) =
+        deployment_with_own_databases("anothers-link", Deployment::new, &SMALLEST_SIGNED_SET);
+    fs::write(
+        own.join("own.hdb"),
+        format!("{}:1:{OWN_SIGNATURE_NAME}\n", "0".repeat(32)),
+    )
+    .unwrap();
+    let above = deployment.root.join("above");
+    fs::create_dir(&above).unwrap();
+    fs::set_permissions(&above, Permissions::from_mode(0o777)).unwrap();
+    let this_user = fs::metadata(&own).unwrap().uid();
+
+    let to_root = link_of(this_user, &above.join("operators"), &deployment.root);
+    let from_the_operators_link = to_root.join("above/../own");
+    for (case, reached) in [
+        ("the operator's link", from_the_operators_link.clone()),
+        ("a trailing slash", from_the_operators_link.join("")),
+        (
+            "a relative link of the operator's",
+            link_of(
+                this_user,
+                &above.join("relative"),
+                Path::new("operators/own"),
+            ),
+        ),
+    ] {
+        let output = deployment.update(&[&format!("--update.own-databases={}", reached.display())]);
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "{REQUIREMENT}: {case}: {output:?}"
+        );
+        let held = deployment
+            .generation_of_the_published_image()
+            .expect(REQUIREMENT);
+        assert!(
+            held.join("own-databases/own.hdb").is_file(),
+            "{REQUIREMENT}: {case}"
+        );
+    }
+    let before = deployment.published();
+
+    let anothers = link_of(ANOTHER_USER, &above.join("anothers"), &deployment.root);
+    let onwards = link_of(this_user, &above.join("onwards"), Path::new("anothers/own"));
+    for (setting, reached) in [
+        ("update.own-databases", anothers.join("own")),
+        ("update.own-databases", onwards),
+        ("update.directory", anothers.join("updates/")),
+        ("update.directory", anothers.join("above/../updates")),
+        ("image.path", anothers.join("published/image")),
+    ] {
+        let output =
+            deployment.update(&[&own_setting, &format!("--{setting}={}", reached.display())]);
+        assert_refused_for_the_link(&deployment, &output, &anothers, before);
+    }
+    let empty = deployment.root.join("empty");
+    fs::create_dir(&empty).unwrap();
+    let the_folder_itself = link_of(ANOTHER_USER, &above.join("own"), &empty);
+    let output = deployment.update(&[&format!(
+        "--update.own-databases={}",
+        the_folder_itself.display()
+    )]);
+    assert_refused_for_the_link(&deployment, &output, &the_folder_itself, before);
+
+    fs::remove_file(&the_folder_itself).unwrap();
+    fs::rename(&own, &the_folder_itself).unwrap();
+    let output = led_elsewhere_while_it_runs(&deployment, &the_folder_itself, &empty);
+    assert_refused_for_the_link(&deployment, &output, &the_folder_itself, before);
 }
 
 #[test]

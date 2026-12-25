@@ -70,7 +70,7 @@ impl Staging {
     ) -> Result<(), UpdateError> {
         let received = self.folder.join(RECEIVED_FOLDER);
         let mut intake = Intake::of_one_source(settings);
-        let names = intake.names_in(source)?;
+        let names = intake.names_in(source, source)?;
         let mut databases = Vec::new();
         for name in &names {
             match update_file(name) {
@@ -82,12 +82,14 @@ impl Staging {
             }
         }
         for database in databases {
-            let contents = intake.read(&source.join(database))?;
+            let database_path = source.join(database);
+            let contents = intake.read(&database_path, &database_path)?;
             let signature =
                 detached_signature_name(database, &contents).map_err(UpdateError::NotVerified)?;
             keep(&received, database, &contents, settings)?;
             if names.binary_search(&signature).is_ok() {
-                let detached = intake.read(&source.join(&signature))?;
+                let signature_path = source.join(&signature);
+                let detached = intake.read(&signature_path, &signature_path)?;
                 keep(&received, &signature, &detached, settings)?;
             }
         }
@@ -215,9 +217,14 @@ impl<'a> Intake<'a> {
         }
     }
 
-    pub(crate) fn names_in(&mut self, folder: &Path) -> Result<Vec<String>, UpdateError> {
-        let mut names = text_names_in_within(folder, self.bytes_left, self.time_left(folder)?)
-            .map_err(|error| self.against_the_whole_deadline(error))?;
+    pub(crate) fn names_in(
+        &mut self,
+        folder: &Path,
+        through: &Path,
+    ) -> Result<Vec<String>, UpdateError> {
+        let mut names =
+            text_names_in_within(folder, through, self.bytes_left, self.time_left(folder)?)
+                .map_err(|error| self.against_the_whole_deadline(error))?;
         names.sort_unstable();
         let name_bytes = names
             .iter()
@@ -231,9 +238,10 @@ impl<'a> Intake<'a> {
         Ok(names)
     }
 
-    pub(crate) fn read(&mut self, path: &Path) -> Result<Vec<u8>, UpdateError> {
-        let contents = read_file_or_pipe_within(path, self.bytes_left, self.time_left(path)?)
-            .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
+    pub(crate) fn read(&mut self, path: &Path, through: &Path) -> Result<Vec<u8>, UpdateError> {
+        let contents =
+            read_file_or_pipe_within(path, through, self.bytes_left, self.time_left(path)?)
+                .map_err(|error| self.against_the_whole_deadline(UpdateError::SourceRead(error)))?;
         self.bytes_left = self
             .bytes_left
             .saturating_sub(u64::try_from(contents.len()).unwrap_or(u64::MAX));
@@ -258,10 +266,11 @@ fn time_left_of_one_deadline(
 
 fn text_names_in_within(
     folder: &Path,
+    through: &Path,
     most_name_bytes: u64,
     time: Duration,
 ) -> Result<Vec<String>, UpdateError> {
-    names_in_within(folder, most_name_bytes, time)
+    names_in_within(folder, through, most_name_bytes, time)
         .map_err(UpdateError::SourceRead)?
         .into_iter()
         .map(|name| {

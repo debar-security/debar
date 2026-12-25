@@ -6,10 +6,10 @@ use std::time::Duration;
 use debar_clamav_update_rules::{CertificateDatesRule, NamedAs, named_as};
 use debar_image::SignaturesLeftOut;
 use debar_platform::filesystem::{
-    BoundedReadError, FileIdentity, folders_in, hard_link, identity_of, make_file_read_only_by_all,
-    make_folder_read_only, make_private_folder, publish_read_only_file, read_file_of_at_most,
-    read_file_or_pipe_within, remove_file, remove_folder_and_contents, rename, sync_folder,
-    write_new_read_only_file,
+    BoundedReadError, FileIdentity, folders_in, hard_link, hold_folder_only_this_user_may_write,
+    identity_of, make_file_read_only_by_all, make_folder_read_only, make_private_folder,
+    publish_read_only_file, read_file_of_at_most, read_file_or_pipe_within, remove_file,
+    remove_folder_and_contents, rename, sync_folder, write_new_read_only_file,
 };
 
 use crate::certificate_dates::databases_allowed_out_of_date;
@@ -293,8 +293,9 @@ impl Generation {
         settings: &UpdateSettings,
     ) -> Result<Vec<DatabaseRecord>, UpdateError> {
         let path = self.folder.join(RECORD_FILE);
-        let text = read_file_or_pipe_within(&path, settings.download_size, settings.download_time)
-            .map_err(UpdateError::SourceRead)?;
+        let text =
+            read_file_or_pipe_within(&path, &path, settings.download_size, settings.download_time)
+                .map_err(UpdateError::SourceRead)?;
         let malformed = || UpdateError::GenerationRecordMalformed { path: path.clone() };
         let text = String::from_utf8(text).map_err(|_| malformed())?;
         text.lines()
@@ -406,10 +407,13 @@ impl OwnDatabases {
     }
 
     fn read_folder(folder: &Path, settings: &UpdateSettings) -> Result<Self, UpdateError> {
+        let held =
+            hold_folder_only_this_user_may_write(folder).map_err(UpdateError::FolderRefused)?;
+        let through = held.path_to_what_is_held();
         let mut intake = Intake::of_one_source(settings);
         let mut files = Vec::new();
-        for name in intake.names_in(folder)? {
-            let contents = intake.read(&folder.join(&name))?;
+        for name in intake.names_in(folder, &through)? {
+            let contents = intake.read(&folder.join(&name), &through.join(&name))?;
             files.push((name, contents));
         }
         Ok(Self { files })
