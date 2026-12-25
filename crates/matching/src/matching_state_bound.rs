@@ -13,6 +13,7 @@ pub const DEFAULT_MATCHING_STATE_BYTES: u64 = 128 * 1024 * 1024;
 const BITS_PER_BYTE: u64 = 8;
 const MAP_ENTRY_BYTES: u64 = 128;
 const COUNTED_START_BYTES: u64 = 16;
+const RANGE_OF_PART_ENDS_BYTES: u64 = 48;
 const ARMED_IN_ORDER_BYTES: u64 = 8;
 const ARMED_CANDIDATE_BYTES: u64 = 8;
 const BITSETS_PER_SIGNATURE: u64 = 2;
@@ -99,6 +100,9 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
         counts
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .part_ends_in_reach
+            .saturating_mul(RANGE_OF_PART_ENDS_BYTES),
         counts.armed_programs.saturating_mul(held_per_armed_part()),
         counts
             .armed_at_one_position

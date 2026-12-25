@@ -1,6 +1,6 @@
 use std::ops::ControlFlow;
 
-use zerocopy::little_endian::{U16, U32};
+use zerocopy::little_endian::{U16, U32, U64};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::logical_group::{LogicalSignatureId, MatchingPass};
@@ -21,6 +21,8 @@ const LARGEST_FILTER_BITS: u32 = 30;
 const SMALLEST_BUCKET_BITS: u32 = 4;
 const SHORT_FILTER_BYTES: usize = 1 << 13;
 const TABLE_PART_COUNT: usize = 9;
+pub const STARTS_PER_BLOCK: u64 = 4096;
+const BYTES_FROM_ONE_RANGE_OF_ENDS_TO_THE_NEXT: u64 = 2;
 const PART_COUNT: usize = 2 * TABLE_PART_COUNT + 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +103,7 @@ struct GroupHeader {
     programs_at_one_position: U32,
     armed_programs: U32,
     armed_at_one_position: U32,
+    part_ends_in_reach: U64,
     parts: [PartExtent; PART_COUNT],
 }
 
@@ -418,6 +421,13 @@ impl PendingTables {
     }
 }
 
+const fn latest_part_ends(memory: PartMemory) -> u32 {
+    match memory {
+        PartMemory::EarliestEnd => 0,
+        PartMemory::FirstAndLatestEnds { latest } => latest,
+    }
+}
+
 fn most_sharing_one_anchor<A: Ord>(anchors: impl Iterator<Item = A>) -> u32 {
     let mut anchors: Vec<A> = anchors.collect();
     anchors.sort_unstable();
@@ -461,6 +471,7 @@ struct PlacedPrograms {
     executable_placements: bool,
     version_information_placements: bool,
     armed_anchors: Vec<[u8; SHORT_ANCHOR_LENGTH]>,
+    part_ends_in_reach: u64,
 }
 
 pub fn build(
@@ -484,6 +495,7 @@ pub fn build(
         executable_placements,
         version_information_placements,
         armed_anchors,
+        part_ends_in_reach,
     } = placed;
     program_starts.push(U32::new(
         u32::try_from(programs.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
@@ -530,10 +542,7 @@ pub fn build(
                 0
             },
         ),
-        latest_part_ends: U32::new(match part_memory {
-            PartMemory::EarliestEnd => 0,
-            PartMemory::FirstAndLatestEnds { latest } => latest,
-        }),
+        latest_part_ends: U32::new(latest_part_ends(part_memory)),
         programs_at_one_position: U32::new(
             main.programs_at_one_position
                 .max(second.programs_at_one_position),
@@ -542,6 +551,7 @@ pub fn build(
             u32::try_from(armed_anchors.len()).map_err(|_| GroupNotBuilt::TooLarge)?,
         ),
         armed_at_one_position: U32::new(most_sharing_one_anchor(armed_anchors.into_iter())),
+        part_ends_in_reach: U64::new(part_ends_in_reach),
         parts: [PartExtent {
             offset: U32::new(0),
             length: U32::new(0),
@@ -630,6 +640,11 @@ impl PlacedPrograms {
             first_program: U32::new(first_program),
             segment_count: U32::new(segment_count),
         });
+        if !matches!(signature.outcome, RecordedOutcome::TypeFound(_)) {
+            self.part_ends_in_reach = self
+                .part_ends_in_reach
+                .saturating_add(part_ends_in_reach(signature, &fields));
+        }
         let mut predecessor_found_on_its_own = false;
         for (segment_index, segment) in signature.segments.iter().enumerate() {
             let successor = signature.segments.get(segment_index.saturating_add(1));
@@ -733,6 +748,41 @@ impl PlacedPrograms {
     }
 }
 
+fn part_ends_in_reach(signature: &PendingPatternSignature, placement: &PlacementFields) -> u64 {
+    signature
+        .segments
+        .iter()
+        .zip(signature.segments.iter().skip(1))
+        .enumerate()
+        .filter(|(_, (_, successor))| successor.gap_most.is_some())
+        .map(|(index, (segment, successor))| {
+            let starts_weighed_together = if index == 0 {
+                placement.starts_weighed_together()
+            } else if matches!(segment.anchor, Anchor::Everywhere) {
+                STARTS_PER_BLOCK
+            } else {
+                1
+            };
+            let farthest_successor_anchor = match successor.anchor {
+                Anchor::Long { displacement, .. } | Anchor::Short { displacement, .. } => {
+                    displacement.farthest
+                }
+                Anchor::Everywhere => 0,
+            };
+            [
+                successor.gap_before,
+                farthest_successor_anchor,
+                segment.longest,
+            ]
+            .into_iter()
+            .map(u64::from)
+            .fold(starts_weighed_together, u64::saturating_add)
+            .div_ceil(BYTES_FROM_ONE_RANGE_OF_ENDS_TO_THE_NEXT)
+            .saturating_add(1)
+        })
+        .fold(0, u64::saturating_add)
+}
+
 pub(crate) fn placed_by_offset(placement: Placement, segment_index: u32) -> bool {
     segment_index == 0 && placement_fields(placement).code != PLACEMENT_ANYWHERE
 }
@@ -759,6 +809,19 @@ pub(crate) struct PlacementFields {
     pub shift: u32,
     pub section: u32,
     pub in_executable: bool,
+}
+
+impl PlacementFields {
+    fn starts_weighed_together(&self) -> u64 {
+        match self.code {
+            PLACEMENT_WHOLE_SECTION | PLACEMENT_WHOLE_SECTION_BUT_ITS_START_IN_LARGE_OBJECTS => {
+                STARTS_PER_BLOCK
+            }
+            _ => u64::from(self.shift)
+                .saturating_add(1)
+                .min(STARTS_PER_BLOCK),
+        }
+    }
 }
 
 pub(crate) fn placement_fields(placement: Placement) -> PlacementFields {
@@ -1292,6 +1355,7 @@ pub struct PatternGroup<'m> {
     programs_at_one_position: u32,
     armed_programs: u32,
     armed_at_one_position: u32,
+    part_ends_in_reach: u64,
     executable_placements: bool,
     version_information_placements: bool,
     part_memory: PartMemory,
@@ -1334,6 +1398,7 @@ impl<'m> PatternGroup<'m> {
             programs_at_one_position: header.programs_at_one_position.get(),
             armed_programs: header.armed_programs.get(),
             armed_at_one_position: header.armed_at_one_position.get(),
+            part_ends_in_reach: header.part_ends_in_reach.get(),
             executable_placements: header.executable_placement_kinds.get()
                 & PLACEMENTS_IN_AN_EXECUTABLE
                 != 0,
@@ -1490,6 +1555,11 @@ impl<'m> PatternGroup<'m> {
     #[must_use]
     pub fn armed_at_one_position(&self) -> u32 {
         self.armed_at_one_position
+    }
+
+    #[must_use]
+    pub fn part_ends_in_reach(&self) -> u64 {
+        self.part_ends_in_reach
     }
 
     #[must_use]

@@ -242,11 +242,15 @@ impl PositionSet {
         self.ranges().flat_map(Clone::clone)
     }
 
-    fn ranges(&self) -> impl Iterator<Item = &Range<u64>> {
+    pub(crate) fn contains(&self, position: u64) -> bool {
+        self.ranges().any(|range| range.contains(&position))
+    }
+
+    pub(crate) fn ranges(&self) -> impl Iterator<Item = &Range<u64>> {
         self.first.iter().chain(&self.later)
     }
 
-    fn add(&mut self, range: Range<u64>) {
+    pub(crate) fn add(&mut self, range: Range<u64>) {
         if range.is_empty() {
             return;
         }
@@ -265,7 +269,7 @@ impl PositionSet {
         }
     }
 
-    fn of_unordered(mut ranges: Vec<Range<u64>>) -> Self {
+    pub(crate) fn of_unordered(mut ranges: Vec<Range<u64>>) -> Self {
         ranges.sort_by_key(|range| range.start);
         let mut merged = Self::default();
         for range in ranges {
@@ -333,6 +337,18 @@ pub fn earliest_end(
         return Err(Unverified::WorkSpent);
     }
     Ok(earliest)
+}
+
+pub fn every_end(
+    program: &ProgramView<'_>,
+    bytes: &RetainedBytes<'_>,
+    starts: &PositionSet,
+) -> Result<PositionSet, Unverified> {
+    let ends = match_ends(program, bytes, starts)?;
+    if bytes.examined.refused() {
+        return Err(Unverified::WorkSpent);
+    }
+    Ok(ends)
 }
 
 pub enum StartsFound {

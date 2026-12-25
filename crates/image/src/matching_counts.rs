@@ -13,9 +13,10 @@ pub struct MatchingCounts {
     pub program_trigger_subsignatures: u64,
     pub armed_programs: u64,
     pub armed_at_one_position: u64,
+    pub part_ends_in_reach: u64,
 }
 
-pub(crate) const COUNTED_FIELDS: usize = 10;
+pub(crate) const COUNTED_FIELDS: usize = 11;
 
 impl MatchingCounts {
     #[must_use]
@@ -39,6 +40,7 @@ impl MatchingCounts {
             armed_programs: pattern.map_or(0, |view| u64::from(view.armed_programs())),
             armed_at_one_position: pattern
                 .map_or(0, |view| u64::from(view.armed_at_one_position())),
+            part_ends_in_reach: pattern.map_or(0, PatternGroup::part_ends_in_reach),
         }
     }
 
@@ -70,6 +72,7 @@ impl MatchingCounts {
             self.program_trigger_subsignatures,
             self.armed_programs,
             self.armed_at_one_position,
+            self.part_ends_in_reach,
         ]
         .into_iter()
     }
@@ -87,6 +90,7 @@ impl MatchingCounts {
             program_trigger_subsignatures: next(),
             armed_programs: next(),
             armed_at_one_position: next(),
+            part_ends_in_reach: next(),
         }
     }
 }

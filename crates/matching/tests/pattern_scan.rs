@@ -1119,6 +1119,48 @@ fn random_chained_model(random: &mut Random, count: usize) -> Model {
     }
 }
 
+fn chunks_and_bounds() -> [(&'static [usize], MatchingBounds); 3] {
+    [
+        (&[usize::MAX], MatchingBounds::DEFAULT),
+        (&[7, 1, 64], MatchingBounds::DEFAULT),
+        (
+            &[100],
+            MatchingBounds {
+                queued_reach: Some(16),
+                ..MatchingBounds::DEFAULT
+            },
+        ),
+    ]
+}
+
+#[test]
+fn chains_of_random_parts_are_found_as_a_naive_matcher_finds_them() {
+    let mut random = Random(0x0b0d);
+    let mut found_in_all = 0;
+    for _ in 0..1_500 {
+        let model = random_chained_model(&mut random, 12);
+        let image = model.image();
+        let image = Image::open(&image).unwrap();
+        let object = random_object(&mut random);
+        let expected = naive_detections(&model, &object);
+        found_in_all += expected.len();
+        for (chunks, bounds) in chunks_and_bounds() {
+            let found: BTreeSet<String> =
+                engine_detections_within(&image, &object, chunks, true, &bounds)
+                    .into_iter()
+                    .collect();
+            for (name, pattern) in model.names.iter().zip(&model.patterns) {
+                assert_eq!(
+                    found.contains(name),
+                    expected.contains(name),
+                    "{name} {pattern:?} fed by {chunks:?} in {object:?}"
+                );
+            }
+        }
+    }
+    assert!(found_in_all > 1_000, "{found_in_all}");
+}
+
 #[test]
 fn candidates_waiting_beside_the_queue_give_the_detections_of_verifying_in_anchor_order() {
     let in_anchor_order = MatchingBounds {
