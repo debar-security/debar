@@ -9,6 +9,7 @@ use std::process::{Command, Output};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
+const ONLY_ON_MAIN: &str = "\n    if: github.event_name == 'push'\n";
 const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
     "failed=0",
     "if [ \"$PART\" = 1/2 ]; then",
@@ -78,7 +79,7 @@ fn commands_ci_runs() -> BTreeSet<String> {
     let mut commands = BTreeSet::new();
     for job in jobs
         .split("\n\n")
-        .filter(|job| job.contains("actions/checkout@"))
+        .filter(|job| job.contains("actions/checkout@") && !job.contains(ONLY_ON_MAIN))
     {
         let mut block_indent = None;
         for line in job.lines() {

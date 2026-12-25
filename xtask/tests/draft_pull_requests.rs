@@ -14,12 +14,45 @@ const NAMES_A_MERGE_NEEDS: [&str; 5] = [
     "the same image on amd64 and arm64",
 ];
 
-const NAMES_OF_JUDGES: [&str; 4] = [
-    "cargo xtask check (ubuntu-24.04)",
-    "cargo xtask check (ubuntu-24.04-arm)",
-    "cargo xtask fuzz",
-    "the same image on amd64 and arm64",
-];
+const EARLIER_PROOF: &str = "earlier-proof";
+const NOTHING_PROVED_EARLIER: &str = "!needs.earlier-proof.outputs.run";
+const EXPECTED: &str = "EXPECTED: ${{ needs.earlier-proof.outputs.run && 'skipped' || 'success' }}";
+
+const WHEN_CHECKS_RUN: &str = r#"on:
+  push:
+    branches: [main]
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+  schedule:
+    - cron: "41 4 * * *"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.event_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+"#;
+
+const THE_JOB_THAT_LOOKS_FOR_AN_EARLIER_PROOF: &str = r"  earlier-proof:
+    name: an earlier run that checked these files
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read # reads the run of Checks on the branch merged
+      pull-requests: read # reads which branch was merged, and into what it was ever proposed
+    outputs:
+      run: ${{ steps.look.outputs.run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Look for a run that checked exactly the files main now holds
+        id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I .github/scripts/earlier_proof.py";
 
 const COMPARES_WHAT_THE_JOB_BEFORE_IT_MADE: [(&str, &str); 1] =
     [("release-archives.yml", "build-again")];
@@ -186,14 +219,14 @@ fn a_job_a_draft_leaves_out_never_reports_under_its_own_name() {
 fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
     let judges: Vec<Job> = jobs_a_pull_request_reaches()
         .into_iter()
-        .filter(|job| !job.waits_for.is_empty())
+        .filter(|job| job.waits_for.iter().any(|needed| needed != EARLIER_PROOF))
         .filter(|job| {
             !COMPARES_WHAT_THE_JOB_BEFORE_IT_MADE
                 .contains(&(job.workflow.as_str(), job.key.as_str()))
         })
         .collect();
 
-    for judge in NAMES_OF_JUDGES {
+    for judge in NAMES_A_MERGE_NEEDS {
         let name = name_left_out_of_drafts(judge);
         assert!(judges.iter().any(|job| job.name == name), "{judge}");
     }
@@ -206,14 +239,15 @@ fn a_job_that_judges_others_passes_only_when_each_of_them_succeeded() {
             .find_map(|line| line.trim().strip_prefix("run: "))
             .unwrap();
         let mut expected = Vec::new();
-        for judged in &job.waits_for {
+        assert!(job.text.contains(EXPECTED), "{place}");
+        for judged in job.waits_for.iter().filter(|job| *job != EARLIER_PROOF) {
             let result = format!(": ${{{{ needs.{judged}.result }}}}");
             let variable = job
                 .text
                 .lines()
                 .find_map(|line| line.trim().strip_suffix(&result))
                 .unwrap();
-            expected.push(format!("test \"${variable}\" = success"));
+            expected.push(format!("test \"${variable}\" = \"$EXPECTED\""));
         }
         assert_eq!(judgement, expected.join(" && "), "{place}");
     }
@@ -257,7 +291,15 @@ fn no_step_of_the_required_checks_is_skipped_or_run_in_a_shell_that_hides_failur
         .map(str::trim)
         .collect();
 
-    assert_eq!(steps_with_conditions, ["if: ${{ matrix.part == '1/2' }}"]);
+    let unless_proved = format!("if: ${{{{ {NOTHING_PROVED_EARLIER} }}}}");
+    assert_eq!(
+        steps_with_conditions,
+        [
+            "if: ${{ matrix.part == '1/2' }}",
+            &unless_proved,
+            &unless_proved
+        ]
+    );
     assert!(
         workflow
             .lines()
@@ -272,5 +314,33 @@ fn no_step_of_the_required_checks_is_skipped_or_run_in_a_shell_that_hides_failur
         if let Some(part) = line.strip_prefix("PART: ") {
             assert_eq!(part, "${{ matrix.part }}");
         }
+    }
+}
+
+#[test]
+fn only_a_push_to_main_believes_an_earlier_run_and_the_night_repeats_everything() {
+    let workflow = fs::read_to_string(workflows_directory().join("checks.yml")).unwrap();
+    let (before_the_jobs, jobs) = workflow.split_once("\njobs:\n").unwrap();
+    let (looks, others) = jobs.split_once("\n\n").unwrap();
+
+    assert_eq!(looks, THE_JOB_THAT_LOOKS_FOR_AN_EARLIER_PROOF);
+    assert_eq!(
+        before_the_jobs,
+        format!("name: Checks\n\n{WHEN_CHECKS_RUN}")
+    );
+    for job in others.split("\n\n").filter(|job| job.starts_with("  ")) {
+        let condition = job
+            .lines()
+            .find_map(|line| line.strip_prefix("    if: "))
+            .unwrap();
+        let worker =
+            format!("${{{{ !cancelled() && {NOT_A_DRAFT} && {NOTHING_PROVED_EARLIER} }}}}");
+        let judge = format!("${{{{ always() && {NOT_A_DRAFT} }}}}");
+        assert!(condition == worker || condition == judge, "{job}");
+        assert!(
+            job.contains("\n    needs: earlier-proof\n")
+                || job.contains("\n    needs: [earlier-proof, "),
+            "{job}"
+        );
     }
 }
