@@ -244,10 +244,24 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: A file only Debar recognises needs a kind of its own, as RAR 4 archives found by Debar alone have.
 - **Status**: Not yet. Roadmap piece 6.
 
+## ARJ files Debar cannot decode
+
+- **What**: Encrypted ("garbled") files of an ARJ archive, files compressed by a method other than 0 to 4, files that go on in another volume, and files whose content does not decode or does not match the size and check their header lists. Also what an ARJ behind a program holds past the place where the reference scanner ends it.
+- **What Debar does instead**: Each file the reference scanner reads is tested against container signatures, the archive's other files are scanned, and what decodes of a damaged file is scanned as far as the scanner whose signatures Debar supports hands it on. The archive is reported not wholly scanned, naming `encrypted`, `undecoded-compression`, `missing-volume` or `damaged-structure`, or `arj-archive` with the cause `damage` for an archive behind a program (`specs/arj-archives.lazyspec.md`).
+- **Why**: An encrypted file needs a password. No ARJ release is known to write another method. A volume holds only its own part of a file.
+- **Status**: Never silent. Encrypted files: with password support for the other archives.
+
+## ARJ archives no type signature recognises
+
+- **What**: An archive whose first two bytes are damaged, and an archive behind a program whose main header lacks one of the bytes the type signature asks for: its mark, its type and its security version. Of an ARJ that is recognised but whose own main header is damaged, and behind the end mark of any that is recognised, only what has no header left whose check holds: the main header and every file header are damaged. For an archive of one file two changed bytes are enough, one in each header; one changed byte is not.
+- **What Debar does instead**: The file is matched as its own bytes; the archive is neither opened nor named, as in the scanner whose signatures Debar supports. Any other archive or file behind a recognised one is opened or named, however far behind and whatever was opened between them, unless it lies within the size another embedded file, such as a cabinet, declares for itself: no scan of the outer file looks there.
+- **Why**: Debar finds archives by the type signatures, and what stands in the rest of the file by a header whose check holds.
+- **Status**: Not yet.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, ALZ, EGG, XAR, CHM, TNEF, BinHex and SIS files.
-- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ or EGG self-extractor found inside another file.
+- **What**: ALZ, EGG, XAR, CHM, BinHex and SIS files.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `xar-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an EGG self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -260,10 +274,17 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Disk images and file systems
 
-- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, DMG images, sparse and encrypted ones among them, and partition tables (MBR, GPT and APM). Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies; an encrypted DMG image has the cause `encrypted`. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, and partition tables (MBR, GPT and APM), in a disk image or inside a DMG. Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## Apple disk images that are encrypted, sparse, not whole or not known as one
+
+- **What**: Encrypted DMG images, sparse images and sparse bundles, one segment of a DMG in several, a DMG whose trailer is cut off, damaged at its mark, followed by other bytes or at the front of the file, and a DMG whose first bytes are those of another format.
+- **What Debar does instead**: A segment is opened as far as it goes, naming `missing-volume`, or `damaged-structure` where its trailer states a property list that does not lie in the file, and is `incomplete` with nothing detected (`specs/apple-disk-images.lazyspec.md`, "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It"). An encrypted image and a sparse one are matched as their own bytes and named `dmg-image`, with the cause `encrypted` or `not-built`. The others, and the bands of a sparse bundle, are not recognised as disk images: they are matched as their own bytes, a DMG that starts as another format is opened as that format, and nothing says the image was not opened. The checksum tables of a DMG are matched as part of it, and nothing says when one is damaged.
+- **Why**: The scanner the signatures were written for knows a DMG only by the last 512 bytes of the file, and only where its first bytes are of no other format.
+- **Status**: Not yet. The images that start as another format: [#927](https://github.com/debar-security/debar/issues/927).
 
 ## Objects found in a file after ten others
 
@@ -336,8 +357,8 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Other document formats
 
-- **What**: HWP documents, but for one saved as XML, and OneNote files.
-- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as, such as an OLE2 compound file; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, `hwp-document`, `hwp-ole2-document` for an HWP document in an OLE2 file, or `onenote-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: OneNote files.
+- **What Debar does instead**: The file is matched as its own bytes, and read as whatever container Debar already reads it as; the format's own parts are not extracted. With nothing detected, the file is reported not wholly scanned, naming the format, `onenote-document` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules) is in progress and has no issue for these yet.
 - **Status**: Not yet. Roadmap piece 6.
 
