@@ -1,6 +1,8 @@
 use debar_platform::input::InputError;
 use memchr::memchr2;
 
+pub use crate::lines_read::Decoded;
+use crate::lines_read::{LinesRead, ReadBecause};
 use crate::mail::encoded_blocks::may_announce_a_block;
 use crate::mail::handed_on::Reading;
 use crate::mail::line_decoding::{
@@ -8,22 +10,11 @@ use crate::mail::line_decoding::{
     yenc_with_both_shifts,
 };
 use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
-use crate::object::{Object, ReadBesideIt};
+use crate::object::Object;
 
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
 const WORK_OF_LOOKING_AT_A_PIECE_IN_BYTES: usize = 48;
 const BYTES_LOOKED_AT_OF_A_LINE: usize = 1024;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Decoded {
-    AsWritten,
-    Base64,
-    Base64StartedAgainAfterPadding,
-    Base64WithPaddingPassedOver,
-    QuotedPrintable,
-    Uuencoded,
-    YEnc,
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContentLeft {
@@ -31,7 +22,18 @@ pub struct ContentLeft {
     pub to: u64,
     pub decoded: Decoded,
     pub is_a_message: bool,
-    pub read_beside_it: ReadBesideIt,
+    pub because: ReadBecause,
+}
+
+impl ContentLeft {
+    pub const fn lines_read(&self) -> LinesRead {
+        LinesRead {
+            from: self.from,
+            to: self.to,
+            decoded: self.decoded,
+            because: self.because,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

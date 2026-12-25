@@ -17,7 +17,7 @@ use crate::scan::{
 pub(crate) struct EndingArchiveSearch {
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
-    left_unopened: RefCell<Vec<ObjectKind>>,
+    left_unopened: RefCell<Vec<(ObjectKind, u64)>>,
 }
 
 impl EndingArchiveSearch {
@@ -29,13 +29,13 @@ impl EndingArchiveSearch {
         Ok(cut_short)
     }
 
-    pub(crate) fn kinds_left_unopened(&self) -> Vec<ObjectKind> {
+    pub(crate) fn marks_left_unopened(&self) -> Vec<(ObjectKind, u64)> {
         self.left_unopened.take()
     }
 
-    fn shown_by_its_mark(&self, kind: ObjectKind, shown: Result<bool, InputError>) {
+    fn shown_by_its_mark(&self, kind: ObjectKind, at: u64, shown: Result<bool, InputError>) {
         match shown {
-            Ok(true) => self.left_unopened.borrow_mut().push(kind),
+            Ok(true) => self.left_unopened.borrow_mut().push((kind, at)),
             Ok(false) => {}
             Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
         }
@@ -175,6 +175,7 @@ pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
     image: &'a Image<'m>,
     host_kind: ObjectKind,
     mut named_in_the_object: MarksNamedIn<'a>,
+    each_may_be_decoded: bool,
     search: &'a EndingArchiveSearch,
 ) -> Box<AdmitsBeyondTheReference<'a>> {
     Box::new(move |kind, offset| {
@@ -182,8 +183,14 @@ pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
             return false;
         }
         if let Some(mark) = MarkNaming::of(kind) {
-            if !search.left_unopened.borrow().contains(&kind) {
-                search.shown_by_its_mark(kind, named_in_the_object.shows(mark, offset));
+            let is_named_once = !each_may_be_decoded || kind != ObjectKind::UuencodedDataInAText;
+            let is_named = search
+                .left_unopened
+                .borrow()
+                .iter()
+                .any(|(named, _)| *named == kind);
+            if !(is_named_once && is_named) {
+                search.shown_by_its_mark(kind, offset, named_in_the_object.shows(mark, offset));
             }
             return false;
         }

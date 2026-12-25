@@ -24,6 +24,7 @@ const MARKS_OF_A_QUOTED_LINE: &[u8] = b"> |:\t";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EncodedBlock {
+    pub announced_at: u64,
     pub from: u64,
     pub to: u64,
     pub decoded: Decoded,
@@ -58,6 +59,7 @@ struct UuencodedSearch {
 
 #[derive(Debug, Clone, Copy)]
 struct UuencodedBlock {
+    announced_at: u64,
     from: u64,
     decoded_a_line: bool,
     damaged: bool,
@@ -66,12 +68,14 @@ struct UuencodedBlock {
 
 #[derive(Debug, Clone, Copy)]
 struct Base64Block {
+    announced_at: u64,
     from: u64,
     irregular: Irregular,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
 struct YencBlock {
+    announced_at: u64,
     from: Option<u64>,
     has_another_reading: bool,
 }
@@ -129,14 +133,18 @@ impl BlockSearch {
         if start.marks > 0 {
             self.quoted = Some(start);
         } else if start.kind == Kind::YEnc {
-            self.yenc = Some(YencBlock::default());
+            self.yenc = Some(YencBlock {
+                announced_at: line.start,
+                ..YencBlock::default()
+            });
         } else if start.kind == Kind::Base64 && !is_decoded_first {
             self.base64 = Some(Base64Block {
+                announced_at: line.start,
                 from: after,
                 irregular: Irregular::default(),
             });
         } else if start.kind == Kind::Uuencoded && !is_decoded_first {
-            self.uuencoded.starts(after);
+            self.uuencoded.starts(line.start, after);
         }
     }
 
@@ -195,6 +203,7 @@ impl BlockSearch {
         if let Some(block) = self.base64.take() {
             self.ended.push(BlockEnded::Block {
                 block: EncodedBlock {
+                    announced_at: block.announced_at,
                     from: block.from,
                     to,
                     decoded: Decoded::Base64,
@@ -229,6 +238,7 @@ impl BlockSearch {
         if let Some(from) = block.from {
             self.ended.push(BlockEnded::Block {
                 block: EncodedBlock {
+                    announced_at: block.announced_at,
                     from,
                     to,
                     decoded: Decoded::YEnc,
@@ -244,9 +254,10 @@ impl BlockSearch {
 }
 
 impl UuencodedSearch {
-    fn starts(&mut self, from: u64) {
+    fn starts(&mut self, announced_at: u64, from: u64) {
         self.after_a_line_of_no_data = false;
         self.open = Some(UuencodedBlock {
+            announced_at,
             from,
             decoded_a_line: false,
             damaged: false,
@@ -300,6 +311,7 @@ impl UuencodedSearch {
         self.after_a_line_of_no_data = false;
         if uuencoded(text) == UuencodedLine::Decodes {
             self.open = Some(UuencodedBlock {
+                announced_at: line.start,
                 from: line.start,
                 decoded_a_line: true,
                 damaged: true,
@@ -317,6 +329,7 @@ impl UuencodedSearch {
         if block.decoded_a_line {
             ended.push(BlockEnded::Block {
                 block: EncodedBlock {
+                    announced_at: block.announced_at,
                     from: block.from,
                     to,
                     decoded: Decoded::Uuencoded,
@@ -333,10 +346,6 @@ impl UuencodedSearch {
 
 pub fn may_announce_a_block(text: &[u8]) -> bool {
     start_of_a_block(text).is_some() || starts_encrypted_text(text) || names_binhex(text)
-}
-
-pub fn starts_a_block_a_mail_reader_decodes(text: &[u8]) -> bool {
-    start_of_a_block(text).is_some_and(|start| start.marks == 0)
 }
 
 pub fn starts_a_block(text: &[u8]) -> bool {
@@ -513,6 +522,7 @@ mod tests {
     fn block(from: u64, to: u64, decoded: Decoded, damaged: bool) -> BlockEnded {
         BlockEnded::Block {
             block: EncodedBlock {
+                announced_at: block.announced_at,
                 from,
                 to,
                 decoded,

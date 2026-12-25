@@ -4,8 +4,9 @@ use std::rc::Rc;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, ChargedRoom, GrowingRoom};
+use crate::lines_read::LinesRead;
 use crate::mail::content_left::{ContentLeft, Decoding, Resumed};
-use crate::object::{Object, ReadBesideIt, Regenerable};
+use crate::object::{Object, Regenerable};
 
 const BYTES_BETWEEN_PLACES: u64 = 32 * 1024;
 const READERS_GOING_ON_IN_TURN: usize = 2;
@@ -268,59 +269,8 @@ impl Regenerable for DecodedText<'_> {
         true
     }
 
-    fn is_read_beside_it(&self) -> ReadBesideIt {
-        self.content.read_beside_it
-    }
-}
-
-pub struct WrittenText<'o> {
-    object: Object<'o>,
-    content: ContentLeft,
-}
-
-impl<'o> WrittenText<'o> {
-    pub fn of(object: &Object<'o>, content: ContentLeft) -> Self {
-        Self {
-            object: object.clone(),
-            content,
-        }
-    }
-}
-
-impl ObjectBytes for WrittenText<'_> {
-    fn length(&self) -> u64 {
-        self.content.to.saturating_sub(self.content.from)
-    }
-
-    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
-        if offset
-            .checked_add(ObjectBytes::length(&*into))
-            .is_none_or(|end| end > self.length())
-        {
-            return Err(InputError::BeyondTheEnd {
-                offset,
-                wanted: ObjectBytes::length(&*into),
-                length: self.length(),
-            });
-        }
-        self.object
-            .read_again_at(self.content.from.saturating_add(offset), into)
-    }
-}
-
-impl Regenerable for WrittenText<'_> {
-    fn release_reading_state(&self) {}
-
-    fn most_reading_state_bytes(&self) -> u64 {
-        0
-    }
-
-    fn waits_holding_only_its_place(&self) -> bool {
-        true
-    }
-
-    fn is_read_beside_it(&self) -> ReadBesideIt {
-        self.content.read_beside_it
+    fn lines_read(&self) -> Option<LinesRead> {
+        Some(self.content.lines_read())
     }
 }
 
@@ -349,7 +299,7 @@ mod tests {
             to: ObjectBytes::length(text),
             decoded,
             is_a_message: false,
-            read_beside_it: ReadBesideIt::Nothing,
+            because: crate::lines_read::ReadBecause::ItMayBeReadSoToo,
         }
     }
 

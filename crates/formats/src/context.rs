@@ -15,6 +15,7 @@ use crate::held_bytes::{
 };
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
+use crate::lines_read::AlreadyRead;
 use crate::mail::MessagesOpened;
 use crate::module::ModuleError;
 use crate::module::ToldByItsListing;
@@ -45,6 +46,8 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    already_read: Vec<AlreadyRead>,
+    opening: Option<u64>,
     held_without_a_live_room: u64,
     kept_beyond_without_a_live_room: u64,
     live_room: Option<&'s dyn ScanRoom>,
@@ -341,6 +344,8 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
+            already_read: Vec::new(),
+            opening: None,
             held_without_a_live_room: 0,
             kept_beyond_without_a_live_room: 0,
             live_room: None,
@@ -604,6 +609,8 @@ impl<'s> ModuleContext<'s> {
             regenerated_reading: memory,
             store: self.store_beyond_the_reference,
             refusals: Vec::new(),
+            already_read: Vec::new(),
+            opening: None,
             ..self.clone()
         })
     }
@@ -613,6 +620,7 @@ impl<'s> ModuleContext<'s> {
             match reached {
                 Reached::Alerting(limit)
                 | Reached::Silently(limit)
+                | Reached::InTheLinesAt { limit, .. }
                 | Reached::CuttingShort(limit)
                 | Reached::BeyondTheReference(limit) => {
                     self.reached_beyond_the_reference(match limit {
@@ -724,6 +732,28 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::Silently(limit));
     }
 
+    pub fn reached_in_the_lines_at(&mut self, place: u64, limit: Limit) {
+        self.record(Reached::InTheLinesAt { limit, place });
+    }
+
+    pub fn was_already_read(&mut self, read: AlreadyRead) {
+        self.already_read.push(read);
+    }
+
+    pub fn take_already_read(&mut self) -> Vec<AlreadyRead> {
+        std::mem::take(&mut self.already_read)
+    }
+
+    #[must_use]
+    pub const fn opening_it_as(mut self, opening: Option<u64>) -> Self {
+        self.opening = opening;
+        self
+    }
+
+    pub(crate) const fn opening(&self) -> Option<u64> {
+        self.opening
+    }
+
     pub fn cut_short_by(&mut self, limit: Limit) {
         self.record(Reached::CuttingShort(limit));
     }
@@ -747,6 +777,9 @@ impl<'s> ModuleContext<'s> {
         self.refusals.iter().any(|reached| match reached {
             Reached::Alerting(recorded)
             | Reached::Silently(recorded)
+            | Reached::InTheLinesAt {
+                limit: recorded, ..
+            }
             | Reached::CuttingShort(recorded)
             | Reached::BeyondTheReference(recorded) => *recorded == limit,
             Reached::DecliningTrust(_) => false,

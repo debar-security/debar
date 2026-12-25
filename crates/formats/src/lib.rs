@@ -62,6 +62,7 @@ mod kept_output;
 mod kept_window;
 mod lha;
 mod limits;
+mod lines_read;
 mod little_endian;
 mod lzfse;
 mod lzma2_decoder;
@@ -163,6 +164,7 @@ pub use held_bytes::{
     bytes_held_by,
 };
 pub use limits::{Limit, Reached, Room};
+pub use lines_read::{AlreadyRead, Decoded, LinesRead, OpenedMessage, ReadBecause};
 pub use lzfse::Lzfse;
 pub use lzma_decoder::{
     EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
@@ -177,7 +179,7 @@ pub use module::{
     PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing, ToldInSeveralWays,
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, ReadApart, ReadBesideIt, ReadingCharged, Regenerable, ReleasedLater};
+pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };

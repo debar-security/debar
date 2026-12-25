@@ -25,6 +25,7 @@ mod scan_time;
 mod section_digests;
 mod settings;
 mod sightings;
+mod texts_read;
 mod typing;
 
 pub use debar_formats::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, Limit, StoreFault, UnprovedExtraContent};

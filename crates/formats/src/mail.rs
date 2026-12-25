@@ -36,12 +36,12 @@ use debar_platform::input::InputError;
 use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::formats::Format;
 use crate::limits::Limit;
-pub use crate::mail::encoded_blocks::starts_a_block_a_mail_reader_decodes;
+use crate::lines_read::AlreadyRead;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::lines::Reading;
 use crate::mail::message::{MailboxSeparators, Opened, open_message_file};
-use crate::mail::messages_opened::StatedContent;
+use crate::mail::messages_opened::{OpenedBefore, StatedContent};
 use crate::mail::output::{Output, Planned, Written, produce, produced_whole};
 use crate::mail::stored::{StoredLines, UuencodedBlocks};
 use crate::mail::typed_bounces::LineTyping;
@@ -49,7 +49,7 @@ use crate::mail::walk::{Plan, Walker};
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
-use crate::object::{Object, ReadBesideIt};
+use crate::object::Object;
 
 pub const DEEPEST_MIME_NESTING: u32 = 64;
 const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
@@ -126,9 +126,7 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     }
                     let plan = self.planned(context)?;
                     for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
-                        if !is_named_by_what_is_read_beside(&self.object, *limit) {
-                            context.reached_silently(*limit);
-                        }
+                        context.reached_silently(*limit);
                     }
                     self.state = match plan {
                         Some(plan) => plan_outputs(plan),
@@ -266,10 +264,6 @@ fn next_uuencoded_block<'o>(
     Ok(found)
 }
 
-fn is_named_by_what_is_read_beside(object: &Object<'_>, limit: Limit) -> bool {
-    limit == Limit::DamagedStructure && object.is_read_beside_it() == ReadBesideIt::ItsDecoding
-}
-
 fn deepest_mime_nesting(context: &ModuleContext) -> u32 {
     match context.deepest_level() {
         0 => DEEPEST_MIME_NESTING,
@@ -284,7 +278,7 @@ impl<'o> MessageParts<'o> {
         Some(StatedContent::of(&object))
     }
 
-    fn was_opened_before(&self, context: &ModuleContext) -> Result<bool, ModuleError> {
+    fn was_opened_before(&self, context: &mut ModuleContext) -> Result<bool, ModuleError> {
         if context.content_being_scanned() == ContentBeingScanned::Required {
             return Ok(false);
         }
@@ -293,14 +287,22 @@ impl<'o> MessageParts<'o> {
         else {
             return Ok(false);
         };
-        Ok(!opened.is_the_first_to_open(stated.map_err(ModuleError::Input)?))
+        let stated = stated.map_err(ModuleError::Input)?;
+        let before = opened.opened_before_or_now(stated, context.opening());
+        if let OpenedBefore::As(Some(before)) = before {
+            context.was_already_read(AlreadyRead::TheSameMessage {
+                before,
+                content_from: stated.from(),
+            });
+        }
+        Ok(before != OpenedBefore::Not)
     }
 
     fn note_that_it_was_opened(&self, context: &ModuleContext) {
         if let (Some(opened), Some(Ok(stated))) =
             (context.messages_opened(), self.stated_content(context))
         {
-            opened.is_the_first_to_open(stated);
+            opened.opened_before_or_now(stated, context.opening());
         }
     }
 

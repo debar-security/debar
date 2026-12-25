@@ -1,9 +1,11 @@
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
+use crate::lines_read::OpenedMessage;
 use crate::mail::generous_headers::{is_a_content_header, is_a_header};
 use crate::mail::lines::{LineReader, Reading, charge_work_on};
 use crate::mail::mailbox_separator::MAILBOX_SEPARATOR;
@@ -13,21 +15,48 @@ const BYTES_DIGESTED_AT_A_TIME: usize = 64 * 1024;
 
 #[derive(Debug, Default)]
 pub struct MessagesOpened {
-    contents: RefCell<BTreeSet<StatedContent>>,
+    contents: RefCell<BTreeMap<[u8; 32], Option<OpenedMessage>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct StatedContent([u8; 32]);
+pub(crate) struct StatedContent {
+    digest: [u8; 32],
+    from: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OpenedBefore {
+    Not,
+    As(Option<OpenedMessage>),
+}
 
 impl MessagesOpened {
-    pub(crate) fn is_the_first_to_open(&self, content: StatedContent) -> bool {
-        self.contents.borrow_mut().insert(content)
+    pub(crate) fn opened_before_or_now(
+        &self,
+        content: StatedContent,
+        opening: Option<u64>,
+    ) -> OpenedBefore {
+        match self.contents.borrow_mut().entry(content.digest) {
+            Entry::Occupied(before) => OpenedBefore::As(*before.get()),
+            Entry::Vacant(place) => {
+                place.insert(opening.map(|opening| OpenedMessage {
+                    opening,
+                    content_from: content.from,
+                }));
+                OpenedBefore::Not
+            }
+        }
     }
 }
 
 impl StatedContent {
+    pub(crate) const fn from(self) -> u64 {
+        self.from
+    }
+
     pub(crate) fn of(message: &Object<'_>) -> Result<Self, InputError> {
-        let mut from = first_content_header_of(message)?;
+        let starts = first_content_header_of(message)?;
+        let mut from = starts;
         let mut digest = Sha256::new();
         let mut bytes = Vec::new();
         while from < message.length() {
@@ -38,7 +67,10 @@ impl StatedContent {
             digest.update(&bytes);
             from = from.saturating_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
         }
-        Ok(Self(digest.finalize().into()))
+        Ok(Self {
+            digest: digest.finalize().into(),
+            from: starts,
+        })
     }
 }
 
@@ -65,9 +97,9 @@ mod tests {
 
     use super::*;
 
-    fn content_of(message: &str) -> StatedContent {
+    fn content_of(message: &str) -> [u8; 32] {
         let message = Object::held(message.as_bytes().to_vec(), WorkMeter::unlimited());
-        StatedContent::of(&message).unwrap()
+        StatedContent::of(&message).unwrap().digest
     }
 
     #[test]

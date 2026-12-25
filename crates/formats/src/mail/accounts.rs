@@ -107,10 +107,10 @@ mod tests {
 
     use super::*;
     use crate::held_bytes::BoundedMemory;
+    use crate::lines_read::ReadBecause;
     use crate::mail::line_decoding::Decoding;
     use crate::mail::output::Output;
     use crate::mail::stored::{LinesGiven, Mark, Span, Storing};
-    use crate::object::ReadBesideIt;
 
     const ENDS: u64 = 100;
 
@@ -120,7 +120,7 @@ mod tests {
             to: ENDS,
             decoded,
             is_a_message: false,
-            read_beside_it: ReadBesideIt::Nothing,
+            because: ReadBecause::ItMayBeReadSoToo,
         }
     }
 

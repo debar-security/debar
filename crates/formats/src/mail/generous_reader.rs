@@ -11,11 +11,12 @@ use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
+use crate::lines_read::{AlreadyRead, ReadBecause};
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
 };
-use crate::mail::decoded_text::{DecodedLast, DecodedText, WrittenText};
+use crate::mail::decoded_text::{DecodedLast, DecodedText};
 use crate::mail::encoded_blocks::{
     BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
 };
@@ -34,7 +35,7 @@ use crate::mail::open_sections::{
 };
 use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
-use crate::object::{Object, ReadBesideIt};
+use crate::object::Object;
 
 const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 12;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
@@ -65,7 +66,7 @@ pub struct GenerousReader<'o> {
     uncertain: Option<(Delimiter, u64)>,
     headers_broken_off: BrokenOff,
     possible_message: Option<PossibleMessage>,
-    damage: Damage,
+    opened_for: OpenedFor,
     undeclared: Option<UndeclaredDelimiter>,
 }
 
@@ -77,9 +78,9 @@ struct UndeclaredDelimiter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Damage {
-    IsNamed,
-    IsNamedWhereItsDecodingIsRead,
+enum OpenedFor {
+    WhatItStates,
+    TheBlocksOfAText,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -170,7 +171,7 @@ struct Content {
     irregular: Irregular,
     holds: Holds,
     after_an_encoding_it_states: bool,
-    uuencoded_data_was_read: bool,
+    only_one_decoding_is_stated: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -194,10 +195,13 @@ impl<'o> GenerousReader<'o> {
             Some(work) => object.clone().read_again_and_metered_by(work),
             None => object.clone(),
         };
-        let damage = if object.is_read_beside_it() == ReadBesideIt::ItsDecoding {
-            Damage::IsNamedWhereItsDecodingIsRead
+        let opened_for = if object
+            .lines_read()
+            .is_some_and(|read| read.because == ReadBecause::ItsBlocksAreSought)
+        {
+            OpenedFor::TheBlocksOfAText
         } else {
-            Damage::IsNamed
+            OpenedFor::WhatItStates
         };
         Self {
             lines: LineReader::new(&object, 0, object.length(), Pass::Again),
@@ -223,7 +227,7 @@ impl<'o> GenerousReader<'o> {
             uncertain: None,
             headers_broken_off: BrokenOff::No,
             possible_message: None,
-            damage,
+            opened_for,
             undeclared: None,
         }
     }
@@ -295,14 +299,11 @@ impl<'o> GenerousReader<'o> {
         } else {
             None
         };
-        let bytes = match (left.decoded, left.read_beside_it) {
-            (Decoded::AsWritten, ReadBesideIt::Nothing) => PartBytes::Window {
+        let bytes = match left.decoded {
+            Decoded::AsWritten => PartBytes::Window {
                 offset: left.from,
                 length: left.to.saturating_sub(left.from),
             },
-            (Decoded::AsWritten, _) => {
-                PartBytes::Regenerable(Box::new(WrittenText::of(&self.object, *left)))
-            }
             _ => PartBytes::Regenerable(Box::new(self.decoded_as_it_is_read(*left)?)),
         };
         Ok(Part {
@@ -514,11 +515,11 @@ impl<'o> GenerousReader<'o> {
     }
 
     fn reached(&self, limit: Limit, context: &mut ModuleContext) {
-        let is_named_elsewhere = self.damage == Damage::IsNamedWhereItsDecodingIsRead
-            && limit == Limit::DamagedStructure;
-        if !is_named_elsewhere {
-            context.reached_silently(limit);
-        }
+        context.reached_silently(limit);
+    }
+
+    fn damage_in_the_lines_at(&self, place: u64, context: &mut ModuleContext) {
+        context.reached_in_the_lines_at(place, Limit::DamagedStructure);
     }
 
     fn name_the_sections_never_read(&self, closed: &[Closed], context: &mut ModuleContext) {
@@ -635,7 +636,7 @@ impl<'o> GenerousReader<'o> {
                 return self.part_behind(delimiter, line, context);
             }
             self.blocks.end(line.start);
-            self.blocks_ended(context)?;
+            self.blocks_ended(line.start.saturating_sub(1), context)?;
             if let Some(text) = encoded {
                 self.content_ended(&text, line.start, context)?;
             }
@@ -950,7 +951,7 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         self.blocks.end(at);
-        self.blocks_ended(context)?;
+        self.blocks_ended(content_ends.saturating_sub(1), context)?;
         match std::mem::replace(&mut self.at, OUTSIDE_EVERY_PART) {
             At::Headers(headers) => {
                 self.headers_ended(headers, at, context)?;
@@ -1003,7 +1004,7 @@ impl<'o> GenerousReader<'o> {
                 to,
                 decoded,
                 is_a_message: part.holds == Holds::AMessage,
-                read_beside_it: part.read_beside(reading),
+                because: self.why_read(part, reading),
             };
             let scanned = match part.holds {
                 Holds::TextOfTheFileItself => {
@@ -1032,6 +1033,20 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
+    fn why_read(&self, part: &Content, reading: Reading) -> ReadBecause {
+        let is_stated = self.opened_for == OpenedFor::WhatItStates
+            && part.only_one_decoding_is_stated
+            && part.holds == Holds::AMessage
+            && reading != Reading::AsWritten;
+        let has_a_fault =
+            reading != Reading::QuotedPrintable || part.irregular.holds_a_malformed_escape();
+        if is_stated && !has_a_fault {
+            ReadBecause::TheHeadersStateOnlyThis
+        } else {
+            ReadBecause::ItMayBeReadSoToo
+        }
+    }
+
     fn look_for_blocks(
         &mut self,
         line: &RawLine,
@@ -1057,17 +1072,14 @@ impl<'o> GenerousReader<'o> {
         let read_in_more_than_one_way =
             self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
         if read_in_more_than_one_way && self.blocks.any_block_is_open() {
-            self.reached(Limit::DamagedStructure, context);
+            self.damage_in_the_lines_at(line.start, context);
         }
-        self.blocks_ended(context)
+        self.blocks_ended(line.start, context)
     }
 
-    fn blocks_ended(&mut self, context: &mut ModuleContext) -> Result<(), InputError> {
+    fn blocks_ended(&mut self, place: u64, context: &mut ModuleContext) -> Result<(), InputError> {
         for ended in self.blocks.take_ended() {
-            if let (BlockEnded::Block { block, .. }, At::Content(part)) = (&ended, &mut self.at) {
-                part.uuencoded_data_was_read |= block.decoded != Decoded::YEnc;
-            }
-            self.block_ended(ended, context)?;
+            self.block_ended(ended, place, context)?;
         }
         Ok(())
     }
@@ -1075,14 +1087,19 @@ impl<'o> GenerousReader<'o> {
     fn account_for_what_goes_on_after_padding(
         &mut self,
         found: ContentLeft,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         if found.decoded == Decoded::Base64 {
             for decoded in [
                 Decoded::Base64StartedAgainAfterPadding,
                 Decoded::Base64WithPaddingPassedOver,
             ] {
-                self.account_for(ContentLeft { decoded, ..found }, None, context)?;
+                let another = ContentLeft {
+                    decoded,
+                    because: ReadBecause::ItMayBeReadSoToo,
+                    ..found
+                };
+                self.account_for(another, None, context)?;
             }
         }
         Ok(())
@@ -1092,7 +1109,7 @@ impl<'o> GenerousReader<'o> {
         &mut self,
         found: ContentLeft,
         scanned: Option<AlreadyScanned>,
-        context: &ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let is_an_object_of_its_own = scanned.is_none();
         let its_blocks_are_read_apart = found.decoded != Decoded::AsWritten
@@ -1101,18 +1118,17 @@ impl<'o> GenerousReader<'o> {
             && !(is_an_object_of_its_own && self.typed_as_mail(&found, context)?);
         let as_a_message = its_blocks_are_read_apart.then_some(ContentLeft {
             is_a_message: true,
+            because: ReadBecause::ItsBlocksAreSought,
             ..found
         });
-        let left = self.accounts.found(ContentLeft {
-            read_beside_it: if its_blocks_are_read_apart {
-                ReadBesideIt::ItsUuencodedData
-            } else {
-                found.read_beside_it
-            },
-            ..found
-        });
+        let left = self.accounts.found(found);
         match scanned {
-            Some(scanned) => left.already_scanned(scanned),
+            Some(scanned) => {
+                left.already_scanned(scanned);
+                if found.because != ReadBecause::ItMayBeReadSoToo {
+                    context.was_already_read(AlreadyRead::LinesScannedInAPart(found.lines_read()));
+                }
+            }
             None => self.left.push_back(left),
         }
         if let Some(as_a_message) = as_a_message {
@@ -1124,6 +1140,7 @@ impl<'o> GenerousReader<'o> {
     fn block_ended(
         &mut self,
         ended: BlockEnded,
+        place: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         match ended {
@@ -1132,24 +1149,32 @@ impl<'o> GenerousReader<'o> {
             BlockEnded::QuotedTextNotDecoded => self
                 .facts
                 .note(Fact::Unsupported(Unsupported::UuencodedText)),
-            BlockEnded::Damaged => self.reached(Limit::DamagedStructure, context),
+            BlockEnded::Damaged => self.damage_in_the_lines_at(place, context),
             BlockEnded::Block { block, damaged } => {
                 if damaged {
-                    self.reached(Limit::DamagedStructure, context);
+                    self.damage_in_the_lines_at(block.announced_at, context);
                 }
-                return self.block(block, context);
+                return self.block(block, !damaged, context);
             }
         }
         Ok(())
     }
 
-    fn block(&mut self, block: EncodedBlock, context: &ModuleContext) -> Result<(), InputError> {
+    fn block(
+        &mut self,
+        block: EncodedBlock,
+        whole: bool,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
         let found = ContentLeft {
             from: block.from,
             to: block.to,
             decoded: block.decoded,
             is_a_message: false,
-            read_beside_it: ReadBesideIt::Nothing,
+            because: ReadBecause::ABlockIsAnnounced {
+                at: block.announced_at,
+                whole,
+            },
         };
         let taken_out = AlreadyScanned::in_a_part_handed_on(&self.handed_on, &found, block.from);
         let left_in_the_object_around_it =
@@ -1198,22 +1223,8 @@ impl Content {
             irregular: Irregular::default(),
             holds,
             after_an_encoding_it_states: false,
-            uuencoded_data_was_read: false,
-        }
-    }
-
-    fn read_beside(&self, reading: Reading) -> ReadBesideIt {
-        let is_a_message = self.holds == Holds::AMessage;
-        if reading == Reading::AsWritten
-            && is_a_message
-            && self.encodings.quoted_printable
-            && !self.irregular.holds_a_malformed_escape()
-        {
-            ReadBesideIt::ItsDecoding
-        } else if reading == Reading::AsWritten && !is_a_message && self.uuencoded_data_was_read {
-            ReadBesideIt::ItsUuencodedData
-        } else {
-            ReadBesideIt::Nothing
+            only_one_decoding_is_stated: encodings.base64 != encodings.quoted_printable
+                && !encodings.as_written,
         }
     }
 }

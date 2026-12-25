@@ -18,6 +18,7 @@ use crate::program_runs::BlocksRead;
 use crate::readings_of_other_parts::ReadingId;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
+use crate::texts_read::{TextId, Within};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Embedding {
@@ -132,6 +133,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) naming: Naming,
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) within: Within,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
@@ -149,6 +151,7 @@ pub(crate) struct PlaceInTheTree {
     nearest_object: LayerId,
     kinds_above: Vec<ObjectKind>,
     reading_of_other_parts: Option<ReadingId>,
+    within: Within,
 }
 
 impl PlaceInTheTree {
@@ -163,12 +166,18 @@ pub(crate) enum ProgramExecutable {
     Read(Option<Rc<ExecutableFacts>>),
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Begins {
+    pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) text: Option<TextId>,
+}
+
 pub(crate) struct FoundChild<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
-    pub(crate) reading_of_other_parts: Option<ReadingId>,
+    pub(crate) begins: Begins,
 }
 
 impl<'o> FoundChild<'o> {
@@ -182,7 +191,7 @@ impl<'o> FoundChild<'o> {
             kind: Some(kind),
             bytes: opened.into_bytes(),
             held: None,
-            reading_of_other_parts: None,
+            begins: Begins::default(),
         }
     }
 }
@@ -219,6 +228,14 @@ impl<'o> Layer<'o> {
             naming: Naming::NothingYet,
             broken_unless_opened_as: None,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),
+            within: parent.map_or(Within::Nothing, |parent| match arrival {
+                Arrival::Retyped => parent.within,
+                Arrival::TopLevel
+                | Arrival::Part
+                | Arrival::NormalisedPart
+                | Arrival::View
+                | Arrival::Embedded(_) => parent.within.of_a_part(),
+            }),
             place: None,
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,
@@ -310,6 +327,7 @@ impl<'o> Layers<'o> {
         child.parent = Some(place.parent);
         child.depth = place.parent_depth.saturating_add(1);
         child.reading_of_other_parts = place.reading_of_other_parts;
+        child.within = place.within;
         child.place = Some(place);
         self.take_up(child, work);
     }
@@ -365,6 +383,7 @@ impl<'o> Layers<'o> {
             nearest_object: self.nearest_object(),
             kinds_above: chain.object_kinds_up().collect(),
             reading_of_other_parts: current.reading_of_other_parts,
+            within: current.within.of_a_part(),
         }
     }
 
