@@ -10,11 +10,11 @@ use debar_image::{
     AnchorBytes, AnchorCase, AnchorTables, AnchoredProgram, ArmedAnchor, Category, Displacement,
     ExecutableAnchor, GroupMalformed, HeldStarts, Image, ImageError, Indicator, KindsMalformed,
     LONG_ANCHOR_LENGTH, LogicalGroup, LogicalSignatureId, LongAnchorFilter, LongAnchorTable,
-    MatchingCounts, MatchingPass, ObjectKind, ObjectKinds, OffsetAction, PartMemory, PatternGroup,
-    PatternSignatureId, PatternSignatureRecord, Placement, PlugInSubsignatures, ProgramHeader,
-    ProgramId, ProgramView, RecordedOutcome, ReportWindows, SHORT_ANCHOR_LENGTH, SelectionFilter,
-    SelectionShape, ShortAnchorEntries, ShortAnchorEntriesView, ShortAnchorFilter,
-    ShortAnchorSearch, SignatureGroup, ascii_lowercase,
+    MacroGroup, MacroSubsignatures, MatchingCounts, MatchingPass, ObjectKind, ObjectKinds,
+    OffsetAction, PartMemory, PatternGroup, PatternSignatureId, PatternSignatureRecord, Placement,
+    PlugInSubsignatures, ProgramHeader, ProgramId, ProgramView, RecordedOutcome, ReportWindows,
+    SHORT_ANCHOR_LENGTH, SelectionFilter, SelectionShape, ShortAnchorEntries,
+    ShortAnchorEntriesView, ShortAnchorFilter, ShortAnchorSearch, SignatureGroup, ascii_lowercase,
 };
 
 use debar_platform::input::{InputError, ObjectBytes};
@@ -33,12 +33,14 @@ use crate::logical_state::{
     CountedMatches, LogicalFindings, LogicalState, ObjectContext, StartsLeftToCount,
     UnwantedCategories,
 };
+use crate::macro_turns::{MacroTurns, Meeting, MetBy, PartsMatched};
 use crate::matching_bounds::MatchingBounds;
 use crate::part_ends::RememberedEnds;
 use crate::plug_in_matching::{PlugInRequest, RegularExpressions, match_plug_ins};
 use crate::released_bytes::{
     ObjectSource, Reach, each_window_of_released, each_window_of_starts, starts_held,
 };
+use crate::report_windows::{combined_report_windows, report_window, window_end};
 use crate::second_pass_search::{ArmedGroup, SearchWork, SecondPassSearch};
 use crate::settled_bytes::{BytesBeside, FedBytes, ObjectStart, SettledPositions, oldest_beside};
 use crate::types_found::{
@@ -1661,6 +1663,47 @@ struct SelectedGroup<'m> {
     awake: RefCell<AwakePrograms>,
 }
 
+impl<'m> SelectedGroup<'m> {
+    fn of(
+        views: &SelectedViews<'m>,
+        position: usize,
+        finds_types: bool,
+        (report_windows, object_length): (Option<ReportWindows>, u64),
+    ) -> Self {
+        let SelectedViews {
+            group,
+            view,
+            logical,
+            macros,
+            plug_ins,
+        } = *views;
+        Self {
+            id: group,
+            position,
+            finds_types,
+            found_types: false,
+            reached_a_backtracking_bound: false,
+            plug_ins,
+            view,
+            tables: view.anchor_tables(MatchingPass::Main),
+            logical: logical.map(|logical| {
+                let macros =
+                    macros.map(|macros| MacroTurns::new(macros, report_windows, object_length));
+                LogicalState::new(logical, macros, group)
+            }),
+            chains: BTreeMap::new(),
+            first_part_starts: BTreeMap::new(),
+            deferred: BTreeMap::new(),
+            resting_first_parts: BTreeMap::new(),
+            detected: IndexBits::sized_for(view.signature_count()),
+            programs_with_candidates: IndexBits::sized_for(view.program_count()),
+            programs_resting: IndexBits::sized_for(view.program_count()),
+            programs_awaiting_predecessor: IndexBits::sized_for(view.program_count()),
+            awake: RefCell::default(),
+        }
+    }
+}
+
 impl SelectedGroup<'_> {
     fn note_candidate(&mut self, program: &ProgramHeader, id: ProgramId) {
         if program.successor_found_on_its_own() {
@@ -1863,14 +1906,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             selected
                 .groups
                 .iter()
-                .filter_map(|(_, view, _, _)| view.report_windows()),
+                .filter_map(|group| group.view.report_windows()),
         );
         let reusable = matched_before.reusable_for(&request, selected.layout);
         let mut groups = Vec::with_capacity(selected.groups.len());
         let mut found = Vec::new();
         let mut logical_before = Vec::new();
-        for (position, (group, view, logical, plug_ins)) in selected.groups.into_iter().enumerate()
-        {
+        for (position, selected_views) in selected.groups.into_iter().enumerate() {
+            let group = selected_views.group;
             if let Some(earlier) = matched_before.group(group).filter(|_| reusable) {
                 found.extend(earlier.found.iter().map(|earlier_found| {
                     let mut moved = earlier_found.clone();
@@ -1881,26 +1924,12 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 logical_before.push((position, earlier.logical.clone()));
                 continue;
             }
-            groups.push(SelectedGroup {
-                id: group,
+            groups.push(SelectedGroup::of(
+                &selected_views,
                 position,
-                finds_types: selected.types_found_in == Some(group),
-                found_types: false,
-                reached_a_backtracking_bound: false,
-                plug_ins,
-                view,
-                tables: view.anchor_tables(MatchingPass::Main),
-                logical: logical.map(|logical| LogicalState::new(logical, group)),
-                chains: BTreeMap::new(),
-                first_part_starts: BTreeMap::new(),
-                deferred: BTreeMap::new(),
-                resting_first_parts: BTreeMap::new(),
-                detected: IndexBits::sized_for(view.signature_count()),
-                programs_with_candidates: IndexBits::sized_for(view.program_count()),
-                programs_resting: IndexBits::sized_for(view.program_count()),
-                programs_awaiting_predecessor: IndexBits::sized_for(view.program_count()),
-                awake: RefCell::default(),
-            });
+                selected.types_found_in == Some(group),
+                (report_windows, request.object_length),
+            ));
         }
         let matched_ids: Vec<SignatureGroup> = groups.iter().map(|group| group.id).collect();
         let selection_filter = image.selection_filter(&matched_ids)?;
@@ -2048,6 +2077,9 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 }
                 advanced => advanced?,
             }
+        }
+        if self.pass == MatchingPass::Main {
+            self.end_the_walk_of_macros();
         }
         if self.pass == MatchingPass::Main && !self.stopped && self.needs_second_pass() {
             self.start_second_pass()?;
@@ -2263,6 +2295,11 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                 backtracking_bounds_reached: self.regular_expressions.bounds_reached,
                 second_pass: self.second_pass,
             });
+        }
+        for group in &mut self.groups {
+            if let Some(macros) = group.logical.as_mut().and_then(LogicalState::macros) {
+                macros.test_every_macro_once_more();
+            }
         }
         let each_group_logical = self.each_group_logical_findings()?;
         let logical = self.logical_findings(&each_group_logical);
@@ -3365,15 +3402,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             self.remember_part_end(candidate.group, header, earliest_end);
             return self.arm_next_part(candidate, earliest_end);
         }
-        if let RecordedOutcome::Subsignature { logical, index } = record.outcome {
-            let matches = if record.segment_count > 1 {
-                CountedMatches::Completion {
-                    first_part_start: self.first_part_start(candidate.group, signature),
-                }
-            } else {
-                self.each_start_counted(candidate, header, &program, &starts, logical, index)?
+        if !record.outcome.is_reported() {
+            let last_part = LastPart {
+                header,
+                program: &program,
+                starts: &starts,
+                end: earliest_end,
             };
-            return self.count_subsignature(candidate.group, signature, logical, index, &matches);
+            return self.matched_for_logical_signatures(candidate, &last_part, &record);
         }
         let order = ReportOrder {
             window: report_window(self.report_windows, earliest_end),
@@ -3382,13 +3418,163 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             position: first_start,
             signature,
         };
-        let matched = match record.outcome {
-            RecordedOutcome::TypeFound(_) => {
-                self.start_of_a_type_mark(candidate, header, &program, &starts, earliest_end)?
-            }
-            RecordedOutcome::Detection(_) | RecordedOutcome::Subsignature { .. } => first_start,
+        let matched = if matches!(record.outcome, RecordedOutcome::TypeFound(_)) {
+            self.start_of_a_type_mark(candidate, header, &program, &starts, earliest_end)?
+        } else {
+            first_start
         }..earliest_end;
         self.matched(candidate, signature, &record, order, &matched)
+    }
+
+    #[inline]
+    fn matched_for_logical_signatures(
+        &mut self,
+        candidate: &Candidate,
+        last_part: &LastPart<'_, '_>,
+        record: &PatternSignatureRecord,
+    ) -> Result<(), PatternScanError> {
+        let (logical, index) = match record.outcome {
+            RecordedOutcome::SeenByMacros(macros) => {
+                return self.met_by_macros(candidate, last_part, macros);
+            }
+            RecordedOutcome::Subsignature { logical, index } => (logical, index),
+            RecordedOutcome::Detection(_) | RecordedOutcome::TypeFound(_) => return Ok(()),
+        };
+        let signature = last_part.header.signature.get();
+        let matches = if record.segment_count > 1 {
+            CountedMatches::Completion {
+                first_part_start: self.first_part_start(candidate.group, signature),
+            }
+        } else {
+            self.each_start_counted(
+                candidate,
+                last_part.header,
+                last_part.program,
+                last_part.starts,
+                logical,
+                index,
+            )?
+        };
+        if self.a_macro_follows(candidate.group, logical, index) {
+            self.meet_before_a_macro(candidate, last_part, (logical, index), &matches)?;
+        }
+        self.count_subsignature(candidate.group, signature, logical, index, &matches)
+    }
+
+    fn a_macro_follows(&self, group: usize, logical: LogicalSignatureId, index: u16) -> bool {
+        self.groups
+            .get(group)
+            .and_then(|group| group.logical.as_ref())
+            .is_some_and(|state| state.a_macro_follows(logical, index))
+    }
+
+    #[inline(never)]
+    fn met_by_macros(
+        &mut self,
+        candidate: &Candidate,
+        last_part: &LastPart<'_, '_>,
+        macros: MacroGroup,
+    ) -> Result<(), PatternScanError> {
+        let mut met = Vec::new();
+        each_start_matching(
+            (last_part.program, candidate.program),
+            &self.retained_bytes(),
+            &self.object,
+            self.reach_of(last_part.header),
+            last_part.starts,
+            |start| {
+                met.push((start, start));
+                ControlFlow::Continue(())
+            },
+        )?;
+        self.meet(candidate, last_part.header, MetBy::Macros(macros), &met)
+    }
+
+    #[inline(never)]
+    fn meet_before_a_macro(
+        &mut self,
+        candidate: &Candidate,
+        last_part: &LastPart<'_, '_>,
+        (signature, index): (LogicalSignatureId, u16),
+        matches: &CountedMatches,
+    ) -> Result<(), PatternScanError> {
+        let (parts, met) = match matches {
+            CountedMatches::Once => return Ok(()),
+            CountedMatches::EachStart(starts) => (
+                PartsMatched::One,
+                starts.iter().map(|start| (*start, *start)).collect(),
+            ),
+            CountedMatches::Completion { first_part_start } => {
+                let part_start = match_start(
+                    last_part.program,
+                    candidate.program,
+                    &self.retained_bytes(),
+                    &self.object,
+                    self.reach_of(last_part.header),
+                    last_part.starts,
+                    last_part.end,
+                )?;
+                (
+                    PartsMatched::Many,
+                    first_part_start
+                        .iter()
+                        .copied()
+                        .zip(part_start)
+                        .collect::<Vec<_>>(),
+                )
+            }
+        };
+        let met_by = MetBy::Subsignature {
+            signature,
+            index,
+            parts,
+        };
+        self.meet(candidate, last_part.header, met_by, &met)
+    }
+
+    fn meet(
+        &mut self,
+        candidate: &Candidate,
+        header: &ProgramHeader,
+        met_by: MetBy,
+        starts_with_the_starts_of_their_last_parts: &[(u64, u64)],
+    ) -> Result<(), PatternScanError> {
+        let Some(macros) = self
+            .groups
+            .get_mut(candidate.group)
+            .and_then(|group| group.logical.as_mut())
+            .and_then(LogicalState::macros)
+        else {
+            return Ok(());
+        };
+        macros.take_turns_before(candidate.anchor);
+        let mut turns: usize = 0;
+        for (start, part_start) in starts_with_the_starts_of_their_last_parts {
+            turns = turns.saturating_add(
+                macros.meet(&Meeting {
+                    pattern: PatternSignatureId(header.signature.get()),
+                    met_by,
+                    start: *start,
+                    part_start: *part_start,
+                    part_end: part_start
+                        .saturating_add(u64::from(header.longest.get()))
+                        .min(self.object_length),
+                }),
+            );
+        }
+        self.work
+            .charge_candidates_within_the_budget(CandidateWork::MatchesTakingTurns {
+                matches: as_count(turns),
+            })
+            .map_err(PatternScanError::Input)
+    }
+
+    fn end_the_walk_of_macros(&mut self) {
+        for group in &mut self.groups {
+            if let Some(macros) = group.logical.as_mut().and_then(LogicalState::macros) {
+                macros.take_every_turn();
+            }
+        }
     }
 
     #[inline(never)]
@@ -3868,14 +4054,14 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
             return Ok(false);
         };
         match outcome {
-            RecordedOutcome::Subsignature { logical, .. } => Ok(group
+            RecordedOutcome::Subsignature { logical, index } => Ok(group
                 .logical
                 .as_ref()
-                .map(|state| state.runs_a_program(logical))
+                .map(|state| state.wants_each_first_start(logical, index))
                 .transpose()?
                 .unwrap_or(false)),
             RecordedOutcome::TypeFound(_) => Ok(group.finds_types),
-            RecordedOutcome::Detection(_) => Ok(false),
+            RecordedOutcome::Detection(_) | RecordedOutcome::SeenByMacros(_) => Ok(false),
         }
     }
 
@@ -4075,7 +4261,7 @@ impl<'i, 'm, 'r> PatternScan<'i, 'm, 'r> {
                     self.weigh_type_found(group_index, signature, finding.found)?;
                 }
             }
-            RecordedOutcome::Subsignature { .. } => {}
+            RecordedOutcome::Subsignature { .. } | RecordedOutcome::SeenByMacros(_) => {}
         }
         Ok(())
     }
@@ -4183,15 +4369,16 @@ enum LayoutNeed {
     Executable,
 }
 
-type SelectedViews<'m> = Vec<(
-    SignatureGroup,
-    PatternGroup<'m>,
-    Option<LogicalGroup<'m>>,
-    Option<PlugInSubsignatures<'m>>,
-)>;
+struct SelectedViews<'m> {
+    group: SignatureGroup,
+    view: PatternGroup<'m>,
+    logical: Option<LogicalGroup<'m>>,
+    macros: Option<MacroSubsignatures<'m>>,
+    plug_ins: Option<PlugInSubsignatures<'m>>,
+}
 
 struct Selected<'m> {
-    groups: SelectedViews<'m>,
+    groups: Vec<SelectedViews<'m>>,
     layout: LayoutNeed,
     types_found_in: Option<SignatureGroup>,
 }
@@ -4202,7 +4389,7 @@ impl Selected<'_> {
             && self
                 .groups
                 .iter()
-                .any(|(_, view, _, _)| view.has_version_information_placements());
+                .any(|selected| selected.view.has_version_information_placements());
         if wanted {
             VersionInformationNeed::Wanted
         } else {
@@ -4215,14 +4402,13 @@ pub fn selection_tests_picture_fingerprints(
     image: &Image<'_>,
     selection: GroupSelection,
 ) -> Result<bool, PatternScanError> {
-    Ok(selected_groups(image, selection)?
-        .groups
-        .iter()
-        .any(|(_, _, _, plug_ins)| {
+    Ok(selected_groups(image, selection)?.groups.iter().any(
+        |SelectedViews { plug_ins, .. }| {
             plug_ins
                 .as_ref()
                 .is_some_and(|plug_ins| plug_ins.image_hash_count() > 0)
-        }))
+        },
+    ))
 }
 
 fn selected_groups<'m>(
@@ -4282,12 +4468,13 @@ fn selected_groups<'m>(
     let mut groups = Vec::with_capacity(wanted.len());
     for group in wanted {
         if let Some(view) = image.pattern_group(group)? {
-            groups.push((
+            groups.push(SelectedViews {
                 group,
                 view,
-                image.logical_group(group)?,
-                image.plug_in_subsignatures(group)?,
-            ));
+                logical: image.logical_group(group)?,
+                macros: image.macro_subsignatures(group)?,
+                plug_ins: image.plug_in_subsignatures(group)?,
+            });
         }
     }
     if let Some(kind) = unchecked {
@@ -4306,7 +4493,7 @@ fn check_matching_counts(
     image: &Image<'_>,
     kind: ObjectKind,
     selection: GroupSelection,
-    groups: &SelectedViews<'_>,
+    groups: &[SelectedViews<'_>],
 ) -> Result<(), PatternScanError> {
     let kinds = image.object_kinds()?;
     let description = kinds
@@ -4317,7 +4504,13 @@ fn check_matching_counts(
         .flatten();
     let held = groups
         .iter()
-        .map(|(_, view, logical, _)| MatchingCounts::of_a_group(Some(view), logical.as_ref()))
+        .map(|group| {
+            MatchingCounts::of_a_group(
+                Some(&group.view),
+                group.logical.as_ref(),
+                group.macros.as_ref(),
+            )
+        })
         .fold(MatchingCounts::default(), MatchingCounts::and);
     let declared = match description {
         Some(description) => held.within(description.matching_counts()),
@@ -4350,35 +4543,6 @@ fn within_a_described_kind(
         }
     }
     Ok(false)
-}
-
-fn combined_report_windows(
-    each_group: impl Iterator<Item = ReportWindows>,
-) -> Option<ReportWindows> {
-    each_group.reduce(|combined, windows| ReportWindows {
-        length: combined.length.max(windows.length),
-        overlap: combined.overlap.max(windows.overlap),
-    })
-}
-
-fn report_window(windows: Option<ReportWindows>, match_end: u64) -> u64 {
-    let Some(windows) = windows else {
-        return 0;
-    };
-    let step = u64::from(windows.length.saturating_sub(windows.overlap)).max(1);
-    match_end
-        .saturating_sub(u64::from(windows.length))
-        .div_ceil(step)
-}
-
-fn window_end(windows: Option<ReportWindows>, window: u64) -> u64 {
-    let Some(windows) = windows else {
-        return u64::MAX;
-    };
-    let step = u64::from(windows.length.saturating_sub(windows.overlap)).max(1);
-    window
-        .saturating_mul(step)
-        .saturating_add(u64::from(windows.length))
 }
 
 fn deferrable_until(
@@ -4489,6 +4653,13 @@ fn candidate_starts(
         });
         (first, last)
     })))
+}
+
+struct LastPart<'p, 'm> {
+    header: &'p ProgramHeader,
+    program: &'p ProgramView<'m>,
+    starts: &'p PositionSet,
+    end: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

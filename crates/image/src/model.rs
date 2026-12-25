@@ -277,6 +277,7 @@ pub struct PatternSignature<'a> {
 pub enum PatternOutcome<'a> {
     Detection { name: &'a str, indicator: Indicator },
     TypeFound(TypeFinding),
+    SeenByMacros(MacroGroup),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -422,6 +423,34 @@ impl<Name> IconGroupNames<Name> {
     }
 }
 
+pub const MACRO_GROUPS: u8 = 32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct MacroGroup(u8);
+
+impl MacroGroup {
+    #[must_use]
+    pub const fn numbered(number: u8) -> Option<Self> {
+        if number < MACRO_GROUPS {
+            Some(Self(number))
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn number(self) -> u8 {
+        self.0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MacroSubsignature {
+    pub group: MacroGroup,
+    pub minimum: u16,
+    pub maximum: u16,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContentSubsignature {
     pub placement: Placement,
@@ -503,6 +532,7 @@ pub struct ByteComparison {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Subsignature {
     Content(ContentSubsignature),
+    Macro(MacroSubsignature),
     RegularExpression(RegularExpressionSubsignature),
     ByteComparison(ByteComparison),
     ImageFuzzyHash(u64),

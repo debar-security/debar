@@ -16,6 +16,8 @@ const COUNTED_START_BYTES: u64 = 16;
 const ARMED_IN_ORDER_BYTES: u64 = 8;
 const ARMED_CANDIDATE_BYTES: u64 = 8;
 const BITSETS_PER_SIGNATURE: u64 = 2;
+const TALLIES_OF_A_MACRO: u64 = 2;
+const MATCH_WAITING_ITS_TURN_BYTES: u64 = 128;
 
 #[derive(Debug)]
 pub enum MatchingStateUnreadable {
@@ -100,6 +102,13 @@ fn matching_state_of(counts: MatchingCounts) -> u64 {
             .program_trigger_subsignatures
             .saturating_mul(MAP_ENTRY_BYTES),
         counts.armed_programs.saturating_mul(held_per_armed_part()),
+        counts
+            .macro_subsignatures
+            .saturating_mul(TALLIES_OF_A_MACRO)
+            .saturating_mul(MAP_ENTRY_BYTES),
+        counts
+            .macro_matches_held_at_most
+            .saturating_mul(MATCH_WAITING_ITS_TURN_BYTES),
         counts
             .armed_at_one_position
             .saturating_mul(widened(HELD_PER_PROGRAM_HIT_IN_A_PASS)),

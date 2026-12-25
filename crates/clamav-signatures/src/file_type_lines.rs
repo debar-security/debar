@@ -162,7 +162,7 @@ pub fn read_recognition(
             required,
             found,
         }),
-        Offset::MacroGroup => ReadFileTypeLine::NeverReports { longest_part },
+        Offset::SeenByMacros(_) => ReadFileTypeLine::NeverReports { longest_part },
     })
 }
 

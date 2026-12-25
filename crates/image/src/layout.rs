@@ -69,6 +69,7 @@ pub enum SectionKind {
     SignaturesLeftOut,
     SwitchedOff,
     TopLevelDomains,
+    MacroSubsignatures,
 }
 
 impl SectionKind {
@@ -97,6 +98,7 @@ impl SectionKind {
             Self::SignaturesLeftOut => 20,
             Self::SwitchedOff => 22,
             Self::TopLevelDomains => 21,
+            Self::MacroSubsignatures => 23,
         }
     }
 
@@ -125,6 +127,7 @@ impl SectionKind {
             20 => Some(Self::SignaturesLeftOut),
             22 => Some(Self::SwitchedOff),
             21 => Some(Self::TopLevelDomains),
+            23 => Some(Self::MacroSubsignatures),
             _ => None,
         }
     }

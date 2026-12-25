@@ -37,12 +37,12 @@ use debar_image::{
     GroupMalformed, HashPurpose, HashSignature, HashedSize, HeldStarts, HookRules, Hosts,
     IconGroup, IconGroupNames, IconGroups, IconMetrics, IconPoint, IconSignature, Image,
     ImageBuilder, Indicator, KindDescription, KindsMalformed, LogicalConditions, LogicalOutcome,
-    LogicalSignature, LookDirection, MagicTable, MaskedByte, MatchingCounts, NameClasses,
-    ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement, PatternOutcome,
-    PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules, RecognitionRank,
-    RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup, SignatureProgram,
-    SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition, TypeFinding, TypingRules,
-    ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
+    LogicalSignature, LookDirection, MacroGroup, MacroSubsignature, MagicTable, MaskedByte,
+    MatchingCounts, NameClasses, ObjectKind, OffsetsRecorded, OwnBytes, Pattern, PatternElement,
+    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramKind, ProgramRules,
+    RecognitionRank, RegularExpressionSubsignature, SectionKind, SectionRecord, SignatureGroup,
+    SignatureProgram, SignatureProgramId, Subsignature, TextNormalisation, TreeRepetition,
+    TypeFinding, TypingRules, ValueComparison, WithItsOptionsSwitchedOff, X86InstructionRecord,
 };
 use debar_matching::{
     DEFAULT_WAITING_CANDIDATES, DigestNeed, GroupSelection, MeasuredIcon, MeasuredPoint,
@@ -9039,6 +9039,14 @@ fn image_whose_kinds_need_every_count() -> Vec<u8> {
             ])),
         ),
     ];
+    let counted_by_a_macro = vec![
+        content(b"BEFORE-A-MACRO"),
+        Subsignature::Macro(MacroSubsignature {
+            group: MacroGroup::numbered(0).unwrap(),
+            minimum: 0,
+            maximum: 8,
+        }),
+    ];
     logical_image_and_bodies(
         &[
             (
@@ -9050,6 +9058,11 @@ fn image_whose_kinds_need_every_count() -> Vec<u8> {
                 FOUND_BY_A_TRIGGER,
                 Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
                 triggered,
+            ),
+            (
+                "Test.CountedByAMacro",
+                Expression::All(Box::new(leaf(0)), Box::new(leaf(1))),
+                counted_by_a_macro,
             ),
         ],
         &[(PLAIN_BODY, b"PLAINBODY")],
@@ -9063,7 +9076,7 @@ fn declared_counts_bytes(counts: MatchingCounts) -> Vec<u8> {
         .collect()
 }
 
-const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
+const fn counted_fields(counts: MatchingCounts) -> [u64; 12] {
     [
         counts.pattern_signatures,
         counts.programs_at_one_position,
@@ -9075,6 +9088,8 @@ const fn counted_fields(counts: MatchingCounts) -> [u64; 10] {
         counts.program_trigger_subsignatures,
         counts.armed_programs,
         counts.armed_at_one_position,
+        counts.macro_subsignatures,
+        counts.macro_matches_held_at_most,
     ]
 }
 
@@ -9210,7 +9225,7 @@ fn memory_matching_state_is_never_passed_by_an_image_understating_what_its_kinds
     type_recognition_of_an_undescribed_kind_is_checked_against_the_described_kinds(REQUIREMENT);
 }
 
-const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
+const fn counts_of_fields(fields: [u64; 12]) -> MatchingCounts {
     MatchingCounts {
         pattern_signatures: fields[0],
         programs_at_one_position: fields[1],
@@ -9222,6 +9237,8 @@ const fn counts_of_fields(fields: [u64; 10]) -> MatchingCounts {
         program_trigger_subsignatures: fields[7],
         armed_programs: fields[8],
         armed_at_one_position: fields[9],
+        macro_subsignatures: fields[10],
+        macro_matches_held_at_most: fields[11],
     }
 }
 

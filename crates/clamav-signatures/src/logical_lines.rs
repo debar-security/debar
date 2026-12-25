@@ -13,6 +13,7 @@ use crate::byte_comparison_subsignatures::{MalformedByteComparison, read_byte_co
 use crate::extended_lines::{MalformedExtendedLine, Offset, read_offset, without_trailer};
 use crate::ignore_list::IgnoreList;
 use crate::logical_expression::{MalformedExpression, parse_expression};
+use crate::macro_subsignatures::{is_a_macro, read_macro};
 use crate::name_classes::indicator_named;
 use crate::numbers::whole_number;
 use crate::regular_expression_subsignatures::{
@@ -41,7 +42,6 @@ const EXECUTABLE_TARGETS: [u32; 3] = [1, 6, 9];
 const PORTABLE_EXECUTABLE_TARGET: u32 = 1;
 const REGULAR_EXPRESSION_MARK: u8 = b'/';
 const ESCAPE: u8 = b'\\';
-const MACRO_MARK: u8 = b'$';
 const BYTE_COMPARISON_MARKS: (u8, u8) = (b'(', b'#');
 const IMAGE_FUZZY_HASH_PREFIX: &[u8] = b"fuzzy_img#";
 const IMAGE_FUZZY_HASH_SEPARATOR: u8 = b'#';
@@ -88,6 +88,7 @@ pub enum MalformedSubsignature {
     RegularExpression(MalformedRegularExpressionSubsignature),
     ByteComparison(MalformedByteComparison),
     ImageFuzzyHash,
+    Macro,
 }
 
 impl fmt::Display for MalformedLogicalLine {
@@ -149,6 +150,9 @@ impl fmt::Display for MalformedLogicalLine {
                         write!(formatter, "{reason}")
                     }
                     MalformedSubsignature::ByteComparison(reason) => write!(formatter, "{reason}"),
+                    MalformedSubsignature::Macro => formatter.write_str(
+                        "a macro is not ${minimum-maximum}group$ with a group from 0 to 31",
+                    ),
                     MalformedSubsignature::ImageFuzzyHash => formatter.write_str(
                         "an image fuzzy hash is not 16 hexadecimal digits with distance 0",
                     ),
@@ -160,7 +164,6 @@ impl fmt::Display for MalformedLogicalLine {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SubsignatureNotYetCompiled {
-    Macro,
     RegularExpression(UnsupportedConstruct),
 }
 
@@ -548,7 +551,7 @@ enum SubsignatureKind {
 }
 
 fn kind_of_subsignature(field: &[u8]) -> SubsignatureKind {
-    if field.first() == Some(&MACRO_MARK) {
+    if is_a_macro(field) {
         return SubsignatureKind::Macro;
     }
     if field.contains(&REGULAR_EXPRESSION_MARK) {
@@ -580,10 +583,9 @@ fn read_subsignature(
 ) -> Result<ReadSubsignature, MalformedSubsignature> {
     match kind_of_subsignature(field) {
         SubsignatureKind::Macro => {
-            return Ok(ReadSubsignature::NotYetCompiled {
-                reason: SubsignatureNotYetCompiled::Macro,
-                longest_part: 0,
-            });
+            return read_macro(field)
+                .map(|subsignature| compiled(Subsignature::Macro(subsignature)))
+                .ok_or(MalformedSubsignature::Macro);
         }
         SubsignatureKind::RegularExpression => {
             return match read_regular_expression(field, index, target)
@@ -675,11 +677,10 @@ fn read_content_subsignature(
         None => Placement::Anywhere,
         Some(offset) => match read_offset(offset, target).map_err(MalformedSubsignature::Offset)? {
             Offset::Placed(placement) => placement,
-            Offset::MacroGroup => {
-                return Ok(ReadSubsignature::NotYetCompiled {
-                    reason: SubsignatureNotYetCompiled::Macro,
-                    longest_part: 0,
-                });
+            Offset::SeenByMacros(_) => {
+                return Err(MalformedSubsignature::Offset(
+                    MalformedExtendedLine::OffsetMalformed,
+                ));
             }
         },
     };
@@ -826,14 +827,14 @@ fn folded_set(set: &ByteSet) -> ByteSet {
     }))
 }
 
-fn folded_test(test: ContextTest) -> ContextTest {
+fn folded_test(test: &ContextTest) -> ContextTest {
     ContextTest {
         sequences: test
             .sequences
             .iter()
             .map(|sequence| sequence.iter().map(folded_set).collect())
             .collect(),
-        ..test
+        ..test.clone()
     }
 }
 
@@ -849,8 +850,8 @@ fn case_folded(pattern: Pattern) -> Pattern {
                 width,
                 excluded: folded_strings(excluded),
             },
-            PatternElement::PrecededBy(test) => PatternElement::PrecededBy(folded_test(test)),
-            PatternElement::FollowedBy(test) => PatternElement::FollowedBy(folded_test(test)),
+            PatternElement::PrecededBy(test) => PatternElement::PrecededBy(folded_test(&test)),
+            PatternElement::FollowedBy(test) => PatternElement::FollowedBy(folded_test(&test)),
             PatternElement::Gap { minimum, maximum } => PatternElement::Gap { minimum, maximum },
             PatternElement::PartBreak { minimum, maximum } => {
                 PatternElement::PartBreak { minimum, maximum }

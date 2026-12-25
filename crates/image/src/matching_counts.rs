@@ -1,4 +1,5 @@
 use crate::logical_group::LogicalGroup;
+use crate::macro_subsignatures::MacroSubsignatures;
 use crate::pattern_group::PatternGroup;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -13,15 +14,18 @@ pub struct MatchingCounts {
     pub program_trigger_subsignatures: u64,
     pub armed_programs: u64,
     pub armed_at_one_position: u64,
+    pub macro_subsignatures: u64,
+    pub macro_matches_held_at_most: u64,
 }
 
-pub(crate) const COUNTED_FIELDS: usize = 10;
+pub(crate) const COUNTED_FIELDS: usize = 12;
 
 impl MatchingCounts {
     #[must_use]
     pub fn of_a_group(
         pattern: Option<&PatternGroup<'_>>,
         logical: Option<&LogicalGroup<'_>>,
+        macros: Option<&MacroSubsignatures<'_>>,
     ) -> Self {
         let widened = |count: usize| u64::try_from(count).unwrap_or(u64::MAX);
         Self {
@@ -39,6 +43,8 @@ impl MatchingCounts {
             armed_programs: pattern.map_or(0, |view| u64::from(view.armed_programs())),
             armed_at_one_position: pattern
                 .map_or(0, |view| u64::from(view.armed_at_one_position())),
+            macro_subsignatures: macros.map_or(0, |view| widened(view.macro_count())),
+            macro_matches_held_at_most: macros.map_or(0, MacroSubsignatures::matches_held_at_most),
         }
     }
 
@@ -70,6 +76,8 @@ impl MatchingCounts {
             self.program_trigger_subsignatures,
             self.armed_programs,
             self.armed_at_one_position,
+            self.macro_subsignatures,
+            self.macro_matches_held_at_most,
         ]
         .into_iter()
     }
@@ -87,6 +95,8 @@ impl MatchingCounts {
             program_trigger_subsignatures: next(),
             armed_programs: next(),
             armed_at_one_position: next(),
+            macro_subsignatures: next(),
+            macro_matches_held_at_most: next(),
         }
     }
 }

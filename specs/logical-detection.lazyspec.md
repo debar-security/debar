@@ -61,3 +61,9 @@ What a scan reports for a file whose content a logical signature describes.
 - A lookahead or lookbehind, positive or negative, tests without consuming.
 - An atomic group never gives back what it matched.
 - Such an expression that exhausts 100,000 steps from one start, or 2,000 open choices, does not match.
+
+## A Macro Subsignature Counts The Matches Of The Subsignature Before It That A Body Of Its Group Follows
+
+- A macro, `${minimum-maximum}group$`, belongs to the subsignature written before it. A body belongs to a group when a line of an extended signature file for the same target gives it at the offset `$group$`; it is reported under no name of its own.
+- A match of that subsignature is tested once a second one is found, and once more at the end of the file: it holds when the last body of the group found so far starts between the minimum and the maximum of bytes after the start of the match. A match that holds adds one to the macro's count; one that does not is taken from the count of its subsignature.
+- Of one match alone a macro counts nothing, and a macro written first in its signature never counts.

@@ -892,6 +892,18 @@ impl Loader<'_> {
                     self.lengthen(SignatureGroup(loaded.target), loaded.longest_part);
                     LineOutcome::NeverReports
                 }
+                ReadExtendedLine::SeenByMacros(body) => {
+                    self.lengthen(SignatureGroup(body.target), body.longest_part);
+                    self.add_pattern(
+                        SignatureGroup(body.target),
+                        body.category,
+                        Placement::Anywhere,
+                        &body.pattern,
+                        false,
+                        PatternOutcome::SeenByMacros(body.group),
+                    )?;
+                    LineOutcome::NeverReports
+                }
                 ReadExtendedLine::Signature(signature) => {
                     let name = if source.official {
                         signature.name

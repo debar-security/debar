@@ -3,8 +3,9 @@
 
 use debar_image::{
     Category, ContentSubsignature, CountComparison, CountTest, Expression, Image, ImageBuilder,
-    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MaskedByte,
-    ObjectKind, OwnBytes, Pattern, PatternElement, Placement, RecognitionRank, SignatureGroup,
+    Indicator, KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MacroGroup,
+    MacroSubsignature, MaskedByte, ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, RecognitionRank, ReportWindows, SignatureGroup,
     SignatureProgramId, Subsignature,
 };
 use debar_matching::{
@@ -15,6 +16,9 @@ use debar_platform::input::ObjectBytes;
 
 const GENERIC: SignatureGroup = SignatureGroup(0);
 const SUBSIGNATURES: [&[u8]; 4] = [b"abc", b"bcab", b"cabca", b"ABC"];
+const BODIES_OF_GROUPS: [&[u8]; 4] = [b"ca", b"bca", b"abcab", b"cc"];
+const GROUPS: u8 = 2;
+const WINDOW_OVERLAP: u32 = 6;
 const DEEPEST: u32 = 6;
 
 struct Choices<'d> {
@@ -139,6 +143,48 @@ fn outcome_from(choices: &mut Choices<'_>, index: u32) -> LogicalOutcome {
     }
 }
 
+fn group_from(choices: &mut Choices<'_>) -> Option<MacroGroup> {
+    MacroGroup::numbered(choices.next() % GROUPS)
+}
+
+fn macro_from(choices: &mut Choices<'_>) -> Option<Subsignature> {
+    let minimum = u16::from(choices.next() % 8);
+    Some(Subsignature::Macro(MacroSubsignature {
+        group: group_from(choices)?,
+        minimum,
+        maximum: minimum.saturating_add(u16::from(choices.next() % 16)),
+    }))
+}
+
+fn add_bodies_of_groups(builder: &mut ImageBuilder, choices: &mut Choices<'_>) -> Option<()> {
+    for body in BODIES_OF_GROUPS {
+        let shape = shape_from(choices);
+        let group = group_from(choices)?;
+        for pattern in &subsignature(body, false, shape).patterns {
+            builder
+                .add_pattern_signature(&PatternSignature {
+                    group: GENERIC,
+                    category: Category::Malware,
+                    placement: Placement::Anywhere,
+                    report_rank: 0,
+                    pattern,
+                    outcome: PatternOutcome::SeenByMacros(group),
+                })
+                .ok()?;
+        }
+    }
+    if choices.next().is_multiple_of(2) {
+        builder.set_report_windows(
+            GENERIC,
+            ReportWindows {
+                length: WINDOW_OVERLAP.saturating_add(1 + u32::from(choices.next() % 32)),
+                overlap: WINDOW_OVERLAP,
+            },
+        );
+    }
+    Some(())
+}
+
 fn image_from(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
     let mut builder = ImageBuilder::new();
     let names: Vec<String> = (0..4)
@@ -149,9 +195,14 @@ fn image_from(choices: &mut Choices<'_>) -> Option<Vec<u8>> {
         .map(|bytes| {
             let folded = choices.next().is_multiple_of(2);
             let shape = shape_from(choices);
-            Subsignature::Content(subsignature(bytes, folded, shape))
+            if choices.next().is_multiple_of(3) {
+                macro_from(choices)
+            } else {
+                Some(Subsignature::Content(subsignature(bytes, folded, shape)))
+            }
         })
-        .collect();
+        .collect::<Option<_>>()?;
+    add_bodies_of_groups(&mut builder, choices)?;
     let conditions = LogicalConditions::default();
     for (index, name) in (0u32..).zip(&names) {
         let expression = expression_from(choices, 0);
@@ -234,7 +285,7 @@ fn fuzzed(data: &[u8]) {
     let Some((&shape_length, rest)) = data.split_first() else {
         return;
     };
-    let shape_length = usize::from(shape_length % 64).min(rest.len());
+    let shape_length = usize::from(shape_length % 128).min(rest.len());
     let (shape, object) = rest.split_at(shape_length);
     let mut choices = Choices { bytes: shape };
     let Some(bytes) = image_from(&mut choices) else {
@@ -244,10 +295,9 @@ fn fuzzed(data: &[u8]) {
     let whole = logical_findings(&image, object, object.len());
     for trigger in whole.program_triggers() {
         assert!(trigger.subsignatures.iter().all(|facts| {
-            facts.first_start.is_some() == (facts.count > 0)
-                && facts
-                    .first_start
-                    .is_none_or(|start| start < ObjectBytes::length(object))
+            facts
+                .first_start
+                .is_none_or(|start| facts.count > 0 && start < ObjectBytes::length(object))
         }));
     }
     let chunk = usize::from(choices.next()).max(1);

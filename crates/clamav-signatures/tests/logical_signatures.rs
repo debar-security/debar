@@ -75,7 +75,7 @@ Test.Compiled;Engine:51-255,Target:0;0&1;41424344;45464748::i
             LineOutcome::NotLoaded,
             LineOutcome::Compiled,
             LineOutcome::Compiled,
-            LineOutcome::NotYetCompiled,
+            LineOutcome::Compiled,
             LineOutcome::Compiled,
         ]
     );

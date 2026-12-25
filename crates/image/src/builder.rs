@@ -24,13 +24,14 @@ use crate::logical_group::{
     self, LogicalGroup, LogicalGroupNotBuilt, LogicalSignatureId, MatchingPass,
     PendingLogicalSignature, PendingSubsignature,
 };
+use crate::macro_subsignatures::{self, MacroSubsignatures, MeetingRun, PendingMacros};
 use crate::matching_counts::MatchingCounts;
 use crate::model::SignatureProgramId;
 use crate::model::{
-    Category, ContainerSignature, DatabaseRecord, Digest, Expression, HashSignature, HashedSize,
-    Indicator, LogicalConditions, LogicalOutcome, LogicalSignature, PartMemory, PatternOutcome,
-    PatternSignature, Placement, Provenance, ReportWindows, SignatureGroup, Subsignature,
-    TypeFinding, UnwantedCategory,
+    Category, ContainerSignature, ContentSubsignature, DatabaseRecord, Digest, Expression,
+    HashSignature, HashedSize, Indicator, LogicalConditions, LogicalOutcome, LogicalSignature,
+    MacroGroup, PartMemory, PatternOutcome, PatternSignature, Placement, Provenance, ReportWindows,
+    SignatureGroup, Subsignature, TypeFinding, UnwantedCategory,
 };
 use crate::names::{self, NameId};
 use crate::object_kind::ObjectKind;
@@ -268,6 +269,8 @@ struct PendingContainer {
 struct PendingGroup {
     patterns: Vec<PendingPattern>,
     logical: Vec<PendingLogical>,
+    macros: PendingMacros,
+    seen_by_macros: Vec<SeenByMacros>,
     plug_ins: PendingPlugIns,
     report_windows: Option<ReportWindows>,
     part_memory: PartMemory,
@@ -278,11 +281,87 @@ impl Default for PendingGroup {
         Self {
             patterns: Vec::new(),
             logical: Vec::new(),
+            macros: PendingMacros::default(),
+            seen_by_macros: Vec::new(),
             plug_ins: PendingPlugIns::default(),
             report_windows: None,
             part_memory: PartMemory::EarliestEnd,
         }
     }
+}
+
+impl PendingGroup {
+    fn follow_for_macros(
+        &mut self,
+        content: &ContentSubsignature,
+        segments_of_patterns: &[Vec<Segment>],
+    ) -> Result<(), BuildError> {
+        let ids = self.patterns.len()..;
+        for (id, (pattern, segments)) in ids.zip(content.patterns.iter().zip(segments_of_patterns))
+        {
+            let id = u32::try_from(id).map_err(|_| BuildError::TooManySignatures)?;
+            self.macros.meetings.push((
+                PatternSignatureId(id),
+                MeetingRun::of_the_last_part(pattern),
+            ));
+            let longest = segments.last().map_or(0, |segment| segment.longest);
+            self.macros.longest_part = self.macros.longest_part.max(longest);
+        }
+        Ok(())
+    }
+
+    fn seek_what_macros_wait_for(&mut self) -> Result<(), BuildError> {
+        let waited_for: BTreeSet<MacroGroup> = self
+            .macros
+            .macros
+            .iter()
+            .map(|record| record.subsignature.group)
+            .collect();
+        for seen in std::mem::take(&mut self.seen_by_macros) {
+            if !waited_for.contains(&seen.group) {
+                continue;
+            }
+            let id =
+                u32::try_from(self.patterns.len()).map_err(|_| BuildError::TooManySignatures)?;
+            self.macros
+                .meetings
+                .push((PatternSignatureId(id), seen.run));
+            self.macros.longest_part = self.macros.longest_part.max(seen.segment.longest);
+            self.patterns.push(PendingPattern {
+                outcome: PendingOutcome::SeenByMacros(seen.group),
+                category: seen.category,
+                placement: Placement::Anywhere,
+                report_rank: 0,
+                pass: MatchingPass::Main,
+                segments: vec![seen.segment],
+            });
+        }
+        Ok(())
+    }
+}
+
+fn placed_anywhere(subsignatures: &[Subsignature]) -> Vec<bool> {
+    subsignatures
+        .iter()
+        .map(|subsignature| {
+            matches!(subsignature, Subsignature::Content(content) if content.placement == Placement::Anywhere)
+        })
+        .collect()
+}
+
+fn a_macro_follows(signature: &LogicalSignature<'_>, index: u16) -> bool {
+    let next = usize::from(index).saturating_add(1);
+    matches!(
+        signature.subsignatures.get(next),
+        Some(Subsignature::Macro(_))
+    )
+}
+
+struct SeenByMacros {
+    group: MacroGroup,
+    category: Category,
+    run: MeetingRun,
+    segment: Segment,
 }
 
 enum PendingOutcome {
@@ -292,6 +371,7 @@ enum PendingOutcome {
         logical: LogicalSignatureId,
         index: u16,
     },
+    SeenByMacros(MacroGroup),
 }
 
 struct PendingPattern {
@@ -417,6 +497,7 @@ impl ImageBuilder {
                 name: match signature.outcome {
                     PatternOutcome::Detection { name, .. } => name.to_owned(),
                     PatternOutcome::TypeFound(finding) => format!("{finding:?}"),
+                    PatternOutcome::SeenByMacros(group) => format!("{group:?}"),
                 },
                 reason,
             })?;
@@ -425,6 +506,19 @@ impl ImageBuilder {
                 PendingOutcome::Detection(self.add_name(name, indicator)?)
             }
             PatternOutcome::TypeFound(finding) => PendingOutcome::TypeFound(finding),
+            PatternOutcome::SeenByMacros(group) => {
+                self.groups
+                    .entry(signature.group)
+                    .or_default()
+                    .seen_by_macros
+                    .extend(segments.into_iter().next().map(|segment| SeenByMacros {
+                        group,
+                        category: signature.category,
+                        run: MeetingRun::of_the_first_part(signature.pattern),
+                        segment,
+                    }));
+                return Ok(());
+            }
         };
         self.groups
             .entry(signature.group)
@@ -471,6 +565,10 @@ impl ImageBuilder {
         let logical = LogicalSignatureId(
             u32::try_from(group.logical.len()).map_err(|_| BuildError::TooManySignatures)?,
         );
+        group
+            .macros
+            .record(logical, signature.subsignatures)
+            .map_err(|_| BuildError::TooManySignatures)?;
         let mut subsignatures = Vec::with_capacity(subsignature_count);
         for (index, (subsignature, patterns)) in
             signature.subsignatures.iter().zip(segmented).enumerate()
@@ -504,6 +602,9 @@ impl ImageBuilder {
             );
             let pattern_count =
                 u8::try_from(patterns.len()).map_err(|_| BuildError::TooManySignatures)?;
+            if a_macro_follows(signature, index) {
+                group.follow_for_macros(content, &patterns)?;
+            }
             for segments in patterns {
                 group.patterns.push(PendingPattern {
                     outcome: PendingOutcome::Subsignature { logical, index },
@@ -530,13 +631,7 @@ impl ImageBuilder {
             conditions: signature.conditions.clone(),
             holds_with_no_matches: holds_without_matches,
             gated_by: gate.is_some().then(|| signature.expression.clone()),
-            placed_anywhere: signature
-                .subsignatures
-                .iter()
-                .map(|subsignature| {
-                    matches!(subsignature, Subsignature::Content(content) if content.placement == Placement::Anywhere)
-                })
-                .collect(),
+            placed_anywhere: placed_anywhere(signature.subsignatures),
         });
         Ok(())
     }
@@ -942,7 +1037,8 @@ fn plug_in_aware_ceilings(expression: &Expression, subsignatures: &[Subsignature
                     *ceiling = (*ceiling).max(RECORDED_STARTS_OF_A_COMPARED_SUBSIGNATURE);
                 }
             }
-            Subsignature::Content(_) | Subsignature::ImageFuzzyHash(_) => {}
+            Subsignature::Content(_) | Subsignature::Macro(_) | Subsignature::ImageFuzzyHash(_) => {
+            }
         }
     }
     ceilings
@@ -990,7 +1086,7 @@ fn add_plug_in(
             subsignature,
             hash: *hash,
         }),
-        Subsignature::Content(_) => {}
+        Subsignature::Content(_) | Subsignature::Macro(_) => {}
     }
 }
 
@@ -1201,6 +1297,7 @@ fn matching_counts_of_groups(
 ) -> Result<BTreeMap<SignatureGroup, MatchingCounts>, BuildError> {
     let patterns = sections_of_kind(pattern_sections, SectionKind::PatternGroup);
     let logicals = sections_of_kind(logical_sections, SectionKind::LogicalGroup);
+    let macros = sections_of_kind(logical_sections, SectionKind::MacroSubsignatures);
     patterns
         .keys()
         .chain(logicals.keys())
@@ -1219,9 +1316,16 @@ fn matching_counts_of_groups(
                         .map_err(|_| BuildError::GroupUnreadAfterBuilding(*group))
                 })
                 .transpose()?;
+            let macros = macros
+                .get(group)
+                .map(|bytes| {
+                    MacroSubsignatures::read(bytes)
+                        .map_err(|_| BuildError::GroupUnreadAfterBuilding(*group))
+                })
+                .transpose()?;
             Ok((
                 *group,
-                MatchingCounts::of_a_group(pattern.as_ref(), logical.as_ref()),
+                MatchingCounts::of_a_group(pattern.as_ref(), logical.as_ref(), macros.as_ref()),
             ))
         })
         .collect()
@@ -1241,6 +1345,7 @@ fn pattern_sections(
         } else {
             MatchedContent::AnyBytes
         };
+        pending_group.seek_what_macros_wait_for()?;
         let shared = windows_shared_between_segments(&pending_group.patterns);
         let sharing_penalty = |window: &[u8]| sharing_penalty_of(&shared, window);
         for pattern in &mut pending_group.patterns {
@@ -1251,6 +1356,21 @@ fn pattern_sections(
         choose_gates_again(&mut pending_group, content, &sharing_penalty);
         if !pending_group.logical.is_empty() {
             logical_sections.push(logical_section(group, pending_group.logical, name_ids)?);
+        }
+        if !pending_group.macros.macros.is_empty() {
+            logical_sections.push(Section {
+                kind: SectionKind::MacroSubsignatures,
+                qualifier: group.0,
+                item_count: u64::try_from(pending_group.macros.macros.len())
+                    .map_err(|_| BuildError::TooManySignatures)?,
+                bytes: macro_subsignatures::build(
+                    pending_group.macros,
+                    pending_group
+                        .report_windows
+                        .map_or(0, |windows| windows.overlap),
+                )
+                .map_err(|_| BuildError::TooManySignatures)?,
+            });
         }
         if !pending_group.plug_ins.is_empty() {
             logical_sections.push(Section {
@@ -1285,6 +1405,7 @@ fn pattern_sections(
                         PendingOutcome::Subsignature { logical, index } => {
                             RecordedOutcome::Subsignature { logical, index }
                         }
+                        PendingOutcome::SeenByMacros(group) => RecordedOutcome::SeenByMacros(group),
                     },
                     category: pattern.category,
                     placement: pattern.placement,
@@ -1626,7 +1747,9 @@ fn kinds_found_have_distinct_priorities(
         .flat_map(|group| &group.patterns)
         .filter_map(|pattern| match pattern.outcome {
             PendingOutcome::TypeFound(finding) => Some(finding.found),
-            PendingOutcome::Detection(_) | PendingOutcome::Subsignature { .. } => None,
+            PendingOutcome::Detection(_)
+            | PendingOutcome::Subsignature { .. }
+            | PendingOutcome::SeenByMacros(_) => None,
         })
         .collect();
     let mut found_with_priority: BTreeMap<u32, ObjectKind> = BTreeMap::new();

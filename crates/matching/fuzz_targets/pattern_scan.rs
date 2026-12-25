@@ -50,13 +50,33 @@ fn line_end() -> ContextTest {
     }
 }
 
-fn fixed_patterns() -> Vec<(Pattern, Placement)> {
-    let word_edge = ContextTest {
+fn word_edge() -> ContextTest {
+    ContextTest {
         sequences: vec![vec![ByteSet::of(*b" .")]],
         negated: false,
         satisfied_at_object_edge: true,
         seen_where_the_object_ends_inside_it: false,
-    };
+    }
+}
+
+fn tested_between_parts() -> Vec<PatternElement> {
+    let mut elements = exact(b"zeta");
+    elements.extend([
+        PatternElement::FollowedBy(line_end()),
+        PatternElement::FollowedBy(word_edge()),
+        PatternElement::PartBreak {
+            minimum: 0,
+            maximum: Some(5),
+        },
+        PatternElement::PrecededBy(word_edge()),
+    ]);
+    elements.extend(exact(b"eta"));
+    elements.push(PatternElement::FollowedBy(line_end()));
+    elements.push(PatternElement::OneOf(ByteSet::of(0..=u8::MAX)));
+    elements
+}
+
+fn fixed_patterns() -> Vec<(Pattern, Placement)> {
     let mut gapped = exact(b"MZ");
     gapped.push(PatternElement::Gap {
         minimum: 2,
@@ -74,30 +94,17 @@ fn fixed_patterns() -> Vec<(Pattern, Placement)> {
         maximum: None,
     });
     chained.extend(exact(b"gamma"));
-    let mut tested_between_parts = exact(b"zeta");
-    tested_between_parts.extend([
-        PatternElement::FollowedBy(line_end()),
-        PatternElement::FollowedBy(word_edge.clone()),
-        PatternElement::PartBreak {
-            minimum: 0,
-            maximum: Some(5),
-        },
-        PatternElement::PrecededBy(word_edge.clone()),
-    ]);
-    tested_between_parts.extend(exact(b"eta"));
-    tested_between_parts.push(PatternElement::FollowedBy(line_end()));
-    tested_between_parts.push(PatternElement::OneOf(ByteSet::of(0..=u8::MAX)));
     let mixed = mixed_elements();
     vec![
         plain(exact(b"EICAR-LIKE"), Placement::Anywhere),
         plain(gapped, Placement::Anywhere),
         plain(chained, Placement::Anywhere),
-        plain(tested_between_parts, Placement::Anywhere),
+        plain(tested_between_parts(), Placement::Anywhere),
         (
             Pattern {
-                before: Some(word_edge.clone()),
+                before: Some(word_edge()),
                 elements: mixed,
-                after: Some(word_edge),
+                after: Some(word_edge()),
             },
             Placement::Anywhere,
         ),

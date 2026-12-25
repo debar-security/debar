@@ -33,6 +33,7 @@ const INSTRUCTIONS_FOR_A_RANGE_COMPARED: u64 = 3;
 const INSTRUCTIONS_FOR_A_BACKTRACKING_PROGRAM_OPENED: u64 = 2_000;
 const INSTRUCTIONS_FOR_EACH_STATE_IN_A_STATE_MADE: u64 = 75;
 const INSTRUCTIONS_FOR_A_TYPE_FOUND: u64 = 3_900;
+const INSTRUCTIONS_FOR_A_MATCH_TAKING_ITS_TURN: u64 = 3_800;
 const INSTRUCTIONS_FOR_AN_EXPRESSION_CONSIDERED: u64 = 700;
 const INSTRUCTIONS_FOR_A_REQUIRED_TEXT_LOOKED_FOR: u64 = 30;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_RUN_EXAMINED: u64 = 10;
@@ -60,6 +61,7 @@ pub(crate) enum CandidateWork {
     Placed { signatures: u64 },
     Found { candidates: u64 },
     TypeFound,
+    MatchesTakingTurns { matches: u64 },
     Examined(Examined),
     Verified { examined: Examined, kept: Kept },
 }
@@ -105,6 +107,9 @@ impl CandidateWork {
                 candidates.saturating_mul(INSTRUCTIONS_FOR_A_SIGNATURE_CANDIDATE),
             ),
             Self::TypeFound => parts_for_instructions(INSTRUCTIONS_FOR_A_TYPE_FOUND),
+            Self::MatchesTakingTurns { matches } => parts_for_instructions(
+                matches.saturating_mul(INSTRUCTIONS_FOR_A_MATCH_TAKING_ITS_TURN),
+            ),
             Self::Examined(examined) => parts_for_instructions(examined.instructions()),
             Self::Verified { examined, kept } => {
                 parts_for_instructions(examined.instructions().saturating_add(kept.instructions()))

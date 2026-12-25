@@ -420,3 +420,54 @@ fn a_logical_signature_whose_regular_expression_holds_a_backreference_or_lookaro
     assert!(found(b"MARK aaab", "Test.Exhausting"), "{REQUIREMENT}");
     assert!(!found(&exhausting, "Test.Exhausting"), "{REQUIREMENT}");
 }
+
+const MACRO_SUBSIGNATURES: &str = "\
+Test.Followed;Target:0;1;414243;${3-6}1$
+Test.FollowedTwice;Target:0;1>1;414243;${3-6}1$
+Test.TwoLeft;Target:0;0=2&(1=0|1>0);414243;${3-6}1$
+Test.WrittenFirst;Target:0;0&1;${3-6}1$;5a5a5a5a
+";
+
+const GROUP_BODIES: &str = "\
+Test.Group:0:$1$:5859
+Test.AnotherGroup:0:$2$:5657
+Test.AnotherTarget:3:$1$:5657
+";
+
+#[test]
+fn a_macro_subsignature_counts_the_matches_of_the_subsignature_before_it_that_a_body_of_its_group_follows()
+ {
+    const REQUIREMENT: &str = "A Macro Subsignature Counts The Matches Of The Subsignature Before It That A Body Of Its Group Follows";
+    const FOLLOWED: &str = "Test.Followed.UNOFFICIAL";
+    const FOLLOWED_TWICE: &str = "Test.FollowedTwice.UNOFFICIAL";
+    const TWO_LEFT: &str = "Test.TwoLeft.UNOFFICIAL";
+    let (directory, compiled) = loose_databases(
+        "logical-macros",
+        &[
+            ("local.ldb", MACRO_SUBSIGNATURES),
+            ("local.ndb", GROUP_BODIES),
+        ],
+    );
+    for (pieces, names) in [
+        (&[&b"ABCXY"[..]][..], &[][..]),
+        (&[b"XY"], &[]),
+        (&[b"ABCXY", b"ABCXY"], &[FOLLOWED]),
+        (&[b"ABC...XY", b"ABC...XY"], &[FOLLOWED]),
+        (&[b"ABC....XY", b"ABC....XY"], &[]),
+        (&[b"ABCXY", b"ABC"], &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT]),
+        (&[b"ABCVW", b"ABCVW"], &[]),
+        (&[b"XY.ABC", b"ABC"], &[]),
+        (
+            &[b"ABCXY", b"ABCXY", b"ABCXY"],
+            &[FOLLOWED, FOLLOWED_TWICE, TWO_LEFT],
+        ),
+        (&[b"ZZZZZXY", b"ZZZZZXY"], &[]),
+    ] {
+        assert_eq!(
+            scanned(&directory, &compiled.image, &[], &file_with(pieces)),
+            names,
+            "{REQUIREMENT}: {}",
+            file_with(pieces).escape_ascii()
+        );
+    }
+}

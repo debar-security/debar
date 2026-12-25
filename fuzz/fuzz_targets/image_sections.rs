@@ -2,15 +2,16 @@
 #![no_main]
 
 use debar_image::{
-    ByteSet, Category, CertificateRule, CertificateTrust, Digest, DigestAlgorithm, EngineFeature,
-    ExecutableAnchor, HashPurpose, HashSignature, HashedSize, HookRules, IconGroups, IconMetrics,
-    IconSignature, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
-    NameClasses, ObjectKind, OwnBytes, PartMemory, PartitionKey, Pattern, PatternElement,
-    PatternOutcome, PatternSignature, Placement, PointerNumbering, ProgramBody, ProgramFunction,
-    ProgramGlobals, ProgramInstruction, ProgramKind, ProgramRules, ProgramsMalformed,
-    RecognitionRank, SectionRecord, SignatureGroup, SignatureProgram, SignaturePrograms,
-    TypeFinding, TypingRules, UrlList, UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width,
-    X86InstructionRecord,
+    ByteSet, Category, CertificateRule, CertificateTrust, ContentSubsignature, Digest,
+    DigestAlgorithm, EngineFeature, ExecutableAnchor, Expression, HashPurpose, HashSignature,
+    HashedSize, HookRules, IconGroups, IconMetrics, IconSignature, Image, ImageBuilder, Indicator,
+    KindDescription, LogicalConditions, LogicalOutcome, LogicalSignature, MacroGroup,
+    MacroSubsignature, MagicTable, MaskedByte, NameClasses, ObjectKind, OwnBytes, PartMemory,
+    PartitionKey, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
+    PointerNumbering, ProgramBody, ProgramFunction, ProgramGlobals, ProgramInstruction,
+    ProgramKind, ProgramRules, ProgramsMalformed, RecognitionRank, SectionRecord, SignatureGroup,
+    SignatureProgram, SignaturePrograms, Subsignature, TypeFinding, TypingRules, UrlList,
+    UrlPattern, UrlRule, UrlVerdict, WideTextRetry, Width, X86InstructionRecord,
 };
 use debar_matching::{
     ExecutableLayout, ExecutableSection, GroupSelection, ObjectContext, PatternRequest,
@@ -122,6 +123,7 @@ fn valid_image() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     add_hash_signatures(&mut builder);
     add_pattern_signatures(&mut builder);
+    add_a_macro_and_the_bodies_of_its_group(&mut builder);
     describe_executables(&mut builder);
     add_carried_sections(&mut builder);
     builder.finish().unwrap_or_default()
@@ -148,12 +150,13 @@ fn add_hash_signatures(builder: &mut ImageBuilder) {
     }
 }
 
+fn exact(text: &[u8]) -> Vec<PatternElement> {
+    text.iter()
+        .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+        .collect()
+}
+
 fn add_pattern_signatures(builder: &mut ImageBuilder) {
-    let exact = |text: &[u8]| -> Vec<PatternElement> {
-        text.iter()
-            .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
-            .collect()
-    };
     let mut chained = exact(b"fuzz");
     chained.push(PatternElement::Gap {
         minimum: 0,
@@ -247,6 +250,48 @@ fn add_pattern_signatures(builder: &mut ImageBuilder) {
         }),
     });
     builder.set_part_memory(GENERIC, PartMemory::FirstAndLatestEnds { latest: 8 });
+}
+
+fn add_a_macro_and_the_bodies_of_its_group(builder: &mut ImageBuilder) {
+    let Some(group) = MacroGroup::numbered(3) else {
+        return;
+    };
+    let matched = |index| Box::new(Expression::Subsignature { index, count: None });
+    let pattern = |text: &[u8]| Pattern {
+        before: None,
+        elements: exact(text),
+        after: None,
+    };
+    let _ = builder.add_logical_signature(&LogicalSignature {
+        outcome: LogicalOutcome::Detection,
+        group: GENERIC,
+        category: Category::Malware,
+        name: "Fuzz.E",
+        indicator: Indicator::Strong,
+        expression: &Expression::All(matched(0), matched(1)),
+        subsignatures: &[
+            Subsignature::Content(ContentSubsignature {
+                placement: Placement::Anywhere,
+                patterns: vec![pattern(b" a")],
+            }),
+            Subsignature::Macro(MacroSubsignature {
+                group,
+                minimum: 2,
+                maximum: 5,
+            }),
+        ],
+        conditions: &LogicalConditions::default(),
+    });
+    for body in [&b"fu"[..], b"ab"] {
+        let _ = builder.add_pattern_signature(&PatternSignature {
+            group: GENERIC,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &pattern(body),
+            outcome: PatternOutcome::SeenByMacros(group),
+        });
+    }
 }
 
 fn describe_executables(builder: &mut ImageBuilder) {
