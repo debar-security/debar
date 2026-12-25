@@ -69,6 +69,43 @@ const MAGICS: [(u32, &[u8], ObjectKind); 30] = [
     (0, b"PK\x03\x04", ObjectKind::Zip),
 ];
 
+const KINDS_OF_THE_IMAGE: [ObjectKind; 34] = [
+    ObjectKind::BinHex,
+    ObjectKind::SymbianInstaller,
+    ObjectKind::Hangul3,
+    ObjectKind::Ole2,
+    ObjectKind::InstallShieldMsi,
+    ObjectKind::InstallShieldCabinet,
+    ObjectKind::Egg,
+    ObjectKind::Alz,
+    ObjectKind::OneNote,
+    ObjectKind::SevenZip,
+    ObjectKind::Rar,
+    ObjectKind::MicrosoftCabinet,
+    ObjectKind::PosixTar,
+    ObjectKind::OldTar,
+    ObjectKind::CpioOld,
+    ObjectKind::CpioOdc,
+    ObjectKind::CpioNewc,
+    ObjectKind::CpioCrc,
+    ObjectKind::Xar,
+    ObjectKind::XmlWord,
+    ObjectKind::XmlHangul,
+    ObjectKind::XmlDataPackage,
+    ObjectKind::MicrosoftSzdd,
+    ObjectKind::AutoIt,
+    ObjectKind::Lha,
+    ObjectKind::Tnef,
+    ObjectKind::Arj,
+    ObjectKind::Zip,
+    ObjectKind::Text,
+    ObjectKind::Script,
+    ObjectKind::TextUtf8,
+    ObjectKind::TextUtf16LittleEndian,
+    ObjectKind::TextUtf16BigEndian,
+    ObjectKind::BinaryData,
+];
+
 fn image_knowing_each_format() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
@@ -92,42 +129,7 @@ fn image_knowing_each_format() -> Vec<u8> {
     for (offset, magic, kind) in MAGICS {
         builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
-    for kind in [
-        ObjectKind::BinHex,
-        ObjectKind::SymbianInstaller,
-        ObjectKind::Hangul3,
-        ObjectKind::Ole2,
-        ObjectKind::InstallShieldMsi,
-        ObjectKind::InstallShieldCabinet,
-        ObjectKind::Egg,
-        ObjectKind::Alz,
-        ObjectKind::OneNote,
-        ObjectKind::SevenZip,
-        ObjectKind::Rar,
-        ObjectKind::MicrosoftCabinet,
-        ObjectKind::PosixTar,
-        ObjectKind::OldTar,
-        ObjectKind::CpioOld,
-        ObjectKind::CpioOdc,
-        ObjectKind::CpioNewc,
-        ObjectKind::CpioCrc,
-        ObjectKind::Xar,
-        ObjectKind::XmlWord,
-        ObjectKind::XmlHangul,
-        ObjectKind::XmlDataPackage,
-        ObjectKind::MicrosoftSzdd,
-        ObjectKind::AutoIt,
-        ObjectKind::Lha,
-        ObjectKind::Tnef,
-        ObjectKind::Arj,
-        ObjectKind::Zip,
-        ObjectKind::Text,
-        ObjectKind::Script,
-        ObjectKind::TextUtf8,
-        ObjectKind::TextUtf16LittleEndian,
-        ObjectKind::TextUtf16BigEndian,
-        ObjectKind::BinaryData,
-    ] {
+    for kind in KINDS_OF_THE_IMAGE {
         let only_debar_finds_it = kind == ObjectKind::InstallShieldCabinet;
         builder.describe_object_kind(
             kind,
