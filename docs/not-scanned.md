@@ -117,7 +117,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Scripts of a web page too large to normalise within memory.picture-or-script
 
-- **What**: The normalised form of a script in a web page that needs more memory than `memory.picture-or-script` to make. Normalising takes up to about six times the size of the script and of what it unpacks, so at the default of 2 GiB no script in a page that `limits.file-size` admits at its default needs that much; a lower setting, or a larger `limits.file-size`, can leave one out.
+- **What**: The normalised form of a script in a web page that needs more memory than `memory.picture-or-script` to make. Normalising takes up to about six times the size of the script and of what it unpacks, or fifteen where they are nearly all declarations, so at the default of 2 GiB no script in a page that `limits.file-size` admits at its default needs that much; a lower setting, or a larger `limits.file-size`, can leave one out.
 - **What Debar does instead**: The page is matched through its other views, its other scripts among them, and the script as it is written is matched in the page without comments. With nothing detected, the file is reported not wholly scanned, with a `not-scanned` finding of `limit` `script` and `setting` `memory.picture-or-script` (`specs/setting-bounds.lazyspec.md`, "memory.picture-or-script Bounds The Memory Held To Normalise A Web Page's Script").
 - **Why**: A script's tokens and names are held, packed, until it ends, since what a script decodes or unpacks changes what is written before it. Without a bound, a hostile page would take more memory than a scan is promised.
 - **Status**: Not scanned past the setting; a setting decides it.

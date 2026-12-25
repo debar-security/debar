@@ -172,7 +172,7 @@ Take a site that accepts uploads up to 10 MiB, archives included, and assumes th
 - **`limits.scan-size` = U × r**: everything decoded from one upload that is scanned.
 - **`limits.file-size` = U × r**: the largest single decoded object scanned whole, such as one member. Set it to U instead to save disk, but a member decoding to more than U is then not scanned whole.
 - **`limits.decoded-solid-archive-size` = U × r**: a solid archive folder is at most what the upload decodes to.
-- **`memory.picture-or-script`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts inside a web page that need more to normalise, up to about six times their size with what they unpack, unmatched as normalised script. Either makes a file with nothing detected `incomplete`.
+- **`memory.picture-or-script`**: the largest term of the memory peak at its default of 2 GiB. 64 MiB leaves pictures that need more to decode without a fingerprint, and scripts inside a web page that need more to normalise, up to about six times their size with what they unpack, or fifteen where they are nearly all declarations, unmatched as normalised script. Either makes a file with nothing detected `incomplete`.
 
 From `debar settings --describe` (memory / temporary space, in bytes):
 
