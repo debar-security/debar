@@ -9,12 +9,14 @@ use std::process::{Command, Output};
 
 const SCRIPT: &str = "check-as-ci";
 const WORKFLOW: &str = ".github/workflows/checks.yml";
+const ONLY_ON_MAIN: &str = "\n    if: github.event_name == 'push'\n";
 const SHELL_AROUND_THE_COMMANDS: [&str; 4] = [
     "failed=0",
     "if [ \"$PART\" = 1/2 ]; then",
     "fi",
     "exit \"$failed\"",
 ];
+const ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD: &str = "python3 -I .github/scripts/main_speed.py";
 const RECORDS_AND_FAILS_ON_REQUEST: &str = r#"#!/bin/sh
 echo "$(basename "$0") $* [${GH_TOKEN-no token}] [${NEXTEST_PROFILE-every test}]" >> "$COMMANDS_RUN"
 case "$*" in *"$FAILING"*) echo "the reason $* failed"; exit 1 ;; esac
@@ -78,7 +80,7 @@ fn commands_ci_runs() -> BTreeSet<String> {
     let mut commands = BTreeSet::new();
     for job in jobs
         .split("\n\n")
-        .filter(|job| job.contains("actions/checkout@"))
+        .filter(|job| job.contains("actions/checkout@") && !job.contains(ONLY_ON_MAIN))
     {
         let mut block_indent = None;
         for line in job.lines() {
@@ -99,7 +101,9 @@ fn commands_ci_runs() -> BTreeSet<String> {
                     continue;
                 }
             };
-            if SHELL_AROUND_THE_COMMANDS.contains(&command) {
+            if SHELL_AROUND_THE_COMMANDS.contains(&command)
+                || command == ASKS_WHAT_ONLY_A_RUN_ON_GITHUB_IS_TOLD
+            {
                 continue;
             }
             let command = command.trim_end_matches(" || failed=1");
@@ -274,7 +278,7 @@ fn result_line(output: &Output) -> String {
 fn it_runs_every_command_the_required_jobs_run_and_no_other() {
     let ci = commands_ci_runs();
 
-    assert!(ci.len() >= 8, "{ci:?}");
+    assert!(ci.len() >= 7, "{ci:?}");
     assert_eq!(commands_the_script_runs(), ci);
 }
 
@@ -599,7 +603,7 @@ fn an_interrupted_run_cleans_up_as_far_as_docker_answers() {
 #[test]
 fn a_failed_answer_in_the_last_clean_up_leaves_no_container() {
     let checkout = Checkout::new("last-clean-up");
-    checkout.stand_in("in-toolchain", "#!/bin/sh\ncase \"$*\" in *'fuzz 30 --shard 2/2'*) : > \"$CONTAINER\"; echo 1 > \"$CONTAINER.fails\" ;; esac\n");
+    checkout.stand_in("in-toolchain", "#!/bin/sh\ncase \"$*\" in *'xtask fuzz '*) : > \"$CONTAINER\"; echo 1 > \"$CONTAINER.fails\" ;; esac\n");
     checkout.commit("docker fails once at the end");
 
     let output = checkout.check("nothing fails");
@@ -687,7 +691,7 @@ fn it_refuses_while_containers_that_cannot_be_stopped_use_the_checkout() {
 #[test]
 fn the_next_run_keeps_the_input_a_failed_fuzz_target_left() {
     let checkout = Checkout::new("crash-input");
-    let failed = checkout.check("cargo xtask fuzz 30 --shard 1/2");
+    let failed = checkout.check("cargo xtask fuzz 60");
     let found = checkout.used().join("fuzz/artifacts/a_target");
     fs::create_dir_all(&found).unwrap();
     fs::write(found.join("crash-1"), "").unwrap();
@@ -964,7 +968,7 @@ fn every_job_ci_shares_out_runs_every_share() {
         .filter(|job| job.contains("matrix.part"))
         .collect();
 
-    assert_eq!(jobs_in_parts.len(), 3);
+    assert_eq!(jobs_in_parts.len(), 2);
     for job in jobs_in_parts {
         let shares = shares_of(job);
         let expected: Vec<String> = (1..=shares.len())

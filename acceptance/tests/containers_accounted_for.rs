@@ -27,6 +27,7 @@ use samples::alz::{an_alz_of, planted_alz_archive, small_alz_archive};
 use samples::apple_disk_image::planted_disk_image;
 use samples::arj::planted_arj_archive;
 use samples::autoit::{Version, planted_autoit_script};
+use samples::binhex::planted_binhex_file;
 use samples::cabinet::planted_cabinets;
 use samples::cpio::{Variant, planted_cpio_archive};
 use samples::egg::{
@@ -36,6 +37,9 @@ use samples::egg::{
 use samples::hangul::planted_hangul_document;
 use samples::hangul3_documents::planted_hangul_3_document;
 use samples::help_file::planted_help_file;
+use samples::install_shield::{
+    Edition, Packed, planted_installshield_cabinets, planted_installshield_packages,
+};
 use samples::iso_9660::planted_iso_9660_image;
 use samples::lha::{planted_lha_archives, planted_lha_archives_behind_an_end_mark};
 use samples::nullsoft_installer::{planted_installer, planted_solid_installer};
@@ -43,6 +47,7 @@ use samples::ole2::planted_ole2_document;
 use samples::onenote::{planted_section_kept_on_disk, planted_section_saved_online};
 use samples::rar::{PackedBy, planted_rar_archive, planted_rar14_archive};
 use samples::seven_zip::planted_7z_archive;
+use samples::symbian::{Packing, planted_symbian_packages};
 use samples::szdd::{NO_LETTER, planted_szdd_file};
 use samples::tar::planted_tar_archive;
 use samples::tnef::planted_tnef_file;
@@ -61,6 +66,7 @@ const MARKERS: Marks = [
 ];
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
+1:8,12:19040010:SIS:CL_TYPE_ANY:CL_TYPE_SIS
 0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
 0:0:414c5a01:ALZ:CL_TYPE_ANY:CL_TYPE_ALZ
 0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
@@ -71,6 +77,9 @@ const FILE_TYPES: &str = "\
 0:0:425a68:BZip2:CL_TYPE_ANY:CL_TYPE_BZ
 0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
+0:0:28546869732066696c65206d75737420626520636f6e76657274656420776974682042696e48657820342e3029:BinHex:CL_TYPE_ANY:CL_TYPE_BINHEX
+0:0:4d5a:MS-EXE/DLL:CL_TYPE_ANY:CL_TYPE_MSEXE
+1:*:496e7374616c6c536869656c6400{292}0600000000000000????????????????0000000001:ISHIELD-MSI:CL_TYPE_ANY:CL_TYPE_ISHIELD_MSI
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
@@ -355,6 +364,18 @@ fn sample_damaged_in(name: &str, file: Vec<u8>, structure: Vec<std::ops::Range<u
 }
 
 #[test]
+fn a_binhex_file_damaged_in_one_byte_never_loses_a_fork_silently() {
+    never_lose_a_part_silently("binhex", &[planted_binhex_file(&MARKERS)]);
+}
+
+fn no_cabinet_loses_a_file_silently(edition: Edition, packed: Packed) {
+    never_lose_a_part_silently(
+        &format!("installshield-{edition:?}-{packed:?}"),
+        &planted_installshield_cabinets(&MARKERS, edition, packed),
+    );
+}
+
+#[test]
 fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
     let mut every = vec![
         planted_ole2_document(&MARKERS),
@@ -440,6 +461,66 @@ fn a_hangul_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn a_hangul_3_document_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently("hangul-3", &[planted_hangul_3_document(&MARKERS)]);
+}
+
+#[test]
+fn a_symbian_package_of_compressed_files_damaged_in_one_byte_never_loses_one_silently() {
+    never_lose_a_part_silently(
+        "symbian-packed",
+        &planted_symbian_packages(&MARKERS, Packing::Compressed),
+    );
+}
+
+#[test]
+fn a_symbian_package_of_stored_files_damaged_in_one_byte_never_loses_one_silently() {
+    never_lose_a_part_silently(
+        "symbian-stored",
+        &planted_symbian_packages(&MARKERS, Packing::Stored),
+    );
+}
+
+#[test]
+fn an_installshield_package_damaged_in_one_byte_never_loses_a_file_silently() {
+    never_lose_a_part_silently(
+        "installshield-packages",
+        &planted_installshield_packages(&MARKERS),
+    );
+}
+
+#[test]
+fn an_installshield_cabinet_of_the_first_versions_holding_files_in_chunks_never_loses_one_silently()
+{
+    no_cabinet_loses_a_file_silently(Edition::FilesPointedAt, Packed::InChunks);
+}
+
+#[test]
+fn an_installshield_cabinet_of_the_first_versions_holding_files_as_one_stream_never_loses_one_silently()
+ {
+    no_cabinet_loses_a_file_silently(Edition::FilesPointedAt, Packed::AsOneStream);
+}
+
+#[test]
+fn an_installshield_cabinet_of_the_first_versions_holding_files_as_they_are_never_loses_one_silently()
+ {
+    no_cabinet_loses_a_file_silently(Edition::FilesPointedAt, Packed::NotAtAll);
+}
+
+#[test]
+fn an_installshield_cabinet_of_the_later_versions_holding_files_in_chunks_never_loses_one_silently()
+{
+    no_cabinet_loses_a_file_silently(Edition::FilesInRecords, Packed::InChunks);
+}
+
+#[test]
+fn an_installshield_cabinet_of_the_later_versions_holding_files_as_one_stream_never_loses_one_silently()
+ {
+    no_cabinet_loses_a_file_silently(Edition::FilesInRecords, Packed::AsOneStream);
+}
+
+#[test]
+fn an_installshield_cabinet_of_the_later_versions_holding_files_as_they_are_never_loses_one_silently()
+ {
+    no_cabinet_loses_a_file_silently(Edition::FilesInRecords, Packed::NotAtAll);
 }
 
 #[test]

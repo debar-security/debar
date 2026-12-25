@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork};
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::beyond_the_reference::refused;
@@ -8,7 +8,6 @@ use crate::deflate_decoder::DeflateDecoder;
 use crate::limits::Limit;
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::lzma_history::OutputKept;
-use crate::lzma_work::LzmaWork;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::unpacking::{Unpacking, UnpackingEnd};
@@ -116,15 +115,13 @@ pub fn unpack_lzma(
     let most_decoded = declared
         .unwrap_or(u64::MAX)
         .min(most_written.saturating_add(1));
-    work.charge_setup_within_the_budget(SetupWork::LzmaModel {
-        literal_coders: properties.literal_coders(),
-    })?;
     let Ok(decoder) = LzmaDecoder::new(
         properties,
         LzmaBounds {
             most_output: most_decoded,
             history,
         },
+        work.clone(),
     ) else {
         return Ok(None);
     };
@@ -168,7 +165,6 @@ fn decode_lzma(
             return Ok((ended, waiting.length()));
         }
         fresh.clear();
-        let symbols_before = decoder.symbols_decoded();
         let room =
             usize::try_from(left).map_or(LZMA_OUTPUT_AT_ONCE, |left| left.min(LZMA_OUTPUT_AT_ONCE));
         let outcome = decoder.decode_reading_back(
@@ -182,13 +178,6 @@ fn decode_lzma(
             },
         )?;
         waiting.drain(..outcome.consumed.min(waiting.len()));
-        let symbols = decoder.symbols_decoded().wrapping_sub(symbols_before);
-        LzmaWork {
-            symbols,
-            consumed: outcome.consumed,
-            made: fresh.len(),
-        }
-        .charged_to(&work)?;
         work.charge_bytes_within_the_budget(ByteWork::Decoded, fresh.length())?;
         production.write(&fresh)?;
         match outcome.stop {

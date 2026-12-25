@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::bzip2_stream::{Bzip2, Event};
@@ -81,19 +81,16 @@ impl<'o> BlockStream<'o> {
                 Some(stream) => Decoder::Bzip2(Box::new(Bzip2::of_an_installer(stream))),
                 None => Decoder::None,
             },
-            Coding::Lzma(filtered) => match LzmaBlock::starting(&mut packed, filtered, context)? {
-                LzmaStart::Started(block) => {
-                    work.charge_setup_within_the_budget(SetupWork::LzmaModel {
-                        literal_coders: block.literal_coders(),
-                    })?;
-                    Decoder::Lzma(block)
+            Coding::Lzma(filtered) => {
+                match LzmaBlock::starting(&mut packed, filtered, context, &work)? {
+                    LzmaStart::Started(block) => Decoder::Lzma(block),
+                    LzmaStart::CutShort => {
+                        ended = Some(StreamEnd::InputUsedUp);
+                        Decoder::None
+                    }
+                    LzmaStart::NotLzma => Decoder::None,
                 }
-                LzmaStart::CutShort => {
-                    ended = Some(StreamEnd::InputUsedUp);
-                    Decoder::None
-                }
-                LzmaStart::NotLzma => Decoder::None,
-            },
+            }
         };
         if matches!(decoder, Decoder::None) {
             ended.get_or_insert(StreamEnd::Damaged);

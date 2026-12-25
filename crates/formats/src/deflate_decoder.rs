@@ -420,6 +420,17 @@ impl DeflateDecoder {
         Self::wrapped(Wrapping::Raw, State::BlockHeader, history, work)
     }
 
+    pub fn start_the_next_raw_stream(&mut self) {
+        self.wrapping = Wrapping::Raw;
+        self.held.clear();
+        self.bit_at = 0;
+        self.state = State::BlockHeader;
+        self.last_block = false;
+        self.pending = None;
+        self.history.start_again();
+        self.stopped = None;
+    }
+
     const fn wrapped(wrapping: Wrapping, state: State, history: History, work: WorkMeter) -> Self {
         Self {
             wrapping,
@@ -441,6 +452,12 @@ impl DeflateDecoder {
             end_in_an_installer: None,
             work,
         }
+    }
+
+    #[cfg(test)]
+    #[must_use]
+    pub const fn has_read_its_last_block(&self) -> bool {
+        matches!(self.state, State::Trailer)
     }
 
     #[must_use]
@@ -1201,6 +1218,45 @@ mod tests {
             stop = result.stop;
         }
         (output, stop)
+    }
+
+    #[test]
+    fn a_stream_with_no_wrapping_ends_with_its_last_block_and_leaves_what_follows() {
+        let stream = [stored(b"first ", false), stored(b"second", true)].concat();
+        let file = [stream.as_slice(), b"\x00\x00next"].concat();
+        let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        let end = decoder.decode(&file, &mut output, usize::MAX);
+        assert_eq!(output, b"first second");
+        assert_eq!(end.stop, DeflateStop::StreamEnd);
+        assert_eq!(end.used, stream.len());
+    }
+
+    #[test]
+    fn the_next_stream_with_no_wrapping_reaches_nothing_of_the_one_before_it() {
+        let copy_first = [0b0000_0011, 0b0000_0010, 0];
+        let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        for last in [true, false] {
+            let end = decoder.decode(&stored(b"first", last), &mut output, usize::MAX);
+            assert_ne!(end.stop, DeflateStop::Corrupt);
+            decoder.start_the_next_raw_stream();
+            output.clear();
+            let end = decoder.decode(&copy_first, &mut output, usize::MAX);
+            assert_eq!(output, b"");
+            assert_eq!(end.stop, DeflateStop::Corrupt);
+            decoder.start_the_next_raw_stream();
+        }
+    }
+
+    #[test]
+    fn a_stream_with_no_wrapping_that_copies_from_before_its_start_is_corrupt() {
+        let copy_first = [0b0000_0011, 0b0000_0010, 0];
+        let mut decoder = DeflateDecoder::raw(WorkMeter::unlimited());
+        let mut output = Vec::new();
+        let end = decoder.decode(&copy_first, &mut output, usize::MAX);
+        assert_eq!(output, b"");
+        assert_eq!(end.stop, DeflateStop::Corrupt);
     }
 
     #[test]

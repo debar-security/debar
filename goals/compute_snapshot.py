@@ -147,7 +147,12 @@ def requirement_headings(specification_text):
 
 def check_run_conclusions(repository, sha):
     runs = github("api", f"repos/{repository}/commits/{sha}/check-runs?per_page=100&filter=latest")["check_runs"]
-    return {run["name"]: (run["conclusion"] if run["status"] == "completed" else None) for run in runs}
+    conclusions = {}
+    for run in sorted(runs, key=lambda run: run["id"]):
+        conclusion = run["conclusion"] if run["status"] == "completed" else None
+        if run["name"] not in conclusions or conclusion not in SAYS_NOTHING_OF_THE_COMMIT:
+            conclusions[run["name"]] = conclusion
+    return conclusions
 
 
 def required_checks(repository):

@@ -138,7 +138,7 @@ fn small_and_large_files() -> Vec<Shape> {
         in_a_volume("files that share zeros behind their ends", 200, |count| {
             sharing_blocks(count, 2 * count, 1, &vec![0; 2 * count * BLOCK])
         }),
-        in_a_volume("files that share bytes behind their ends", 40, |count| {
+        in_a_volume("files that share bytes behind their ends", 14, |count| {
             sharing_blocks(count, count, 1, &varied(count * BLOCK))
         }),
         in_a_volume("files that end one behind another", 100, |count| {

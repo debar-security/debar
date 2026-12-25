@@ -13,6 +13,8 @@ use sha2::{Digest as _, Sha256};
 
 pub mod apple_disk_image;
 pub mod authenticode_signing;
+pub mod binhex;
+pub mod binhex_hostile;
 pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
@@ -28,6 +30,9 @@ pub mod hostile_pages;
 pub mod hostile_xar_archives;
 pub mod hostile_xml_documents;
 pub mod image_swap_cost;
+pub mod install_shield;
+pub mod install_shield_cabinets;
+pub mod install_shield_hostile;
 pub mod largest_file;
 pub mod lzfse_stream;
 pub mod lzx_compression;
@@ -52,6 +57,8 @@ pub mod signed_executable;
 pub mod small_object_cost;
 pub mod speed_records;
 pub mod swap_cost_corpus;
+pub mod symbian;
+pub mod symbian_hostile;
 pub mod szdd_file;
 pub mod tar_archive;
 pub mod tnef_file;
@@ -98,28 +105,29 @@ pub struct Binaries {
     pub compile_at_a_stated_moment: PathBuf,
 }
 
+const OF_THE_PACKAGE_A_PROCESS_BELONGS_TO: [&str; 2] = ["CARGO_PKG_", "CARGO_MANIFEST_"];
+
+#[must_use]
+pub fn cargo() -> Command {
+    let mut cargo = Command::new(option_env!("CARGO").unwrap_or("cargo"));
+    for (name, _) in std::env::vars_os() {
+        if name.to_str().is_some_and(|name| {
+            OF_THE_PACKAGE_A_PROCESS_BELONGS_TO
+                .iter()
+                .any(|of_a_package| name.starts_with(of_a_package))
+        }) {
+            cargo.env_remove(name);
+        }
+    }
+    cargo
+}
+
 pub fn release_binaries() -> Outcome<&'static Binaries> {
     static BUILT: OnceLock<Result<Binaries, String>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            let status = Command::new(option_env!("CARGO").unwrap_or("cargo"))
-                .args([
-                    "build",
-                    "--release",
-                    "--locked",
-                    "--bin",
-                    "debar",
-                    "--bin",
-                    "debar-compiler",
-                    "--bin",
-                    "swap-cost",
-                    "--bin",
-                    "process-gate-probe",
-                    "--bin",
-                    "update-at-a-stated-moment",
-                    "--example",
-                    "compile-at-a-stated-moment",
-                ])
+            let status = cargo()
+                .arg("release-binaries")
                 .current_dir(workspace_root())
                 .status()
                 .map_err(|error| format!("cannot run cargo: {error}"))?;
@@ -135,9 +143,7 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                 swap_cost: release.join("swap-cost"),
                 process_gate_probe: release.join("process-gate-probe"),
                 update_at_a_stated_moment: release.join("update-at-a-stated-moment"),
-                compile_at_a_stated_moment: release
-                    .join("examples")
-                    .join("compile-at-a-stated-moment"),
+                compile_at_a_stated_moment: release.join("examples/compile-at-a-stated-moment"),
             })
         })
         .as_ref()
@@ -904,6 +910,24 @@ mod tests {
     use serde_json::json;
 
     use super::{Outcome, a_completed_scan, scratch_directory, write_file};
+
+    #[test]
+    fn a_build_a_test_asks_for_is_not_told_the_tests_package_so_it_finds_what_was_built() {
+        let cargo = super::cargo();
+        let removed: Vec<_> = cargo
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .filter_map(|(name, _)| name.to_str())
+            .collect();
+
+        for name in [
+            "CARGO_MANIFEST_DIR",
+            "CARGO_PKG_NAME",
+            "CARGO_PKG_VERSION_MAJOR",
+        ] {
+            assert!(removed.contains(&name), "{name}: {removed:?}");
+        }
+    }
 
     #[test]
     fn a_kept_official_image_is_used_only_for_the_compiler_and_databases_it_was_made_from() {

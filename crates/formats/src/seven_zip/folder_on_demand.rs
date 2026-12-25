@@ -90,16 +90,16 @@ impl<'o> FolderOnDemand<'o> {
         object: &Object<'o>,
         folder: FolderToDecode<'o>,
         within_the_solid_blocks: SolidBlockKept,
-    ) -> Result<Self, ModuleError> {
+    ) -> Self {
         let bytes = FolderBytes::new(
             object.clone(),
             folder.source,
             Reading::First,
             folder.decoder_memory.clone(),
-        )?
+        )
         .accounting_for_its_end_through(folder.read_apart.clone());
         let member_crcs = folder.members.iter().map(|_| Crc::new()).collect();
-        Ok(Self {
+        Self {
             object: object.clone(),
             kept_until: end_of_the_last(&folder.members),
             folder,
@@ -116,7 +116,7 @@ impl<'o> FolderOnDemand<'o> {
             cut_by_the_history: false,
             verdict_given: false,
             within_the_solid_blocks,
-        })
+        }
     }
 
     pub fn member(
@@ -317,7 +317,7 @@ impl<'o> FolderOnDemand<'o> {
             .as_ref()
             .is_some_and(|bytes| bytes.ending() == Ending::Failed);
         if failed && self.folder.source.has_branches() && !self.decoded_again_unfiltered {
-            self.decode_again_unfiltered()?;
+            self.decode_again_unfiltered();
             self.unit_kept_up_to(end, context)?;
         }
         let cut_by_the_history = self.bytes.as_ref().is_some_and(|bytes| {
@@ -340,7 +340,7 @@ impl<'o> FolderOnDemand<'o> {
             .saturating_add(u64::try_from(carried_unwritten).unwrap_or(u64::MAX))
     }
 
-    fn decode_again_unfiltered(&mut self) -> Result<(), ModuleError> {
+    fn decode_again_unfiltered(&mut self) {
         self.decoded_again_unfiltered = true;
         self.bytes = Some(
             FolderBytes::new(
@@ -348,7 +348,7 @@ impl<'o> FolderOnDemand<'o> {
                 self.folder.source.unfiltered(),
                 Reading::First,
                 self.folder.decoder_memory.clone(),
-            )?
+            )
             .accounting_for_its_end_through(self.folder.read_apart.clone()),
         );
         self.kept = FolderKept::default();
@@ -359,7 +359,6 @@ impl<'o> FolderOnDemand<'o> {
         self.crc = Crc::new();
         self.member_crcs = self.folder.members.iter().map(|_| Crc::new()).collect();
         self.next_member = 0;
-        Ok(())
     }
 
     fn unit_kept_up_to(&mut self, end: u64, context: &ModuleContext) -> Result<(), ModuleError> {
@@ -550,7 +549,7 @@ impl<'o> FolderOnDemand<'o> {
             self.folder.source.held_in_memory(),
             Reading::Again,
             self.folder.decoder_memory.clone(),
-        )?
+        )
         .accounting_for_its_end_through(self.folder.read_apart.clone());
         let mut crc = Crc::new();
         let mut fresh = Vec::new();
@@ -746,8 +745,7 @@ mod tests {
                 starts_failed: false,
             },
             reserved,
-        )
-        .unwrap();
+        );
         let still_reserved = || most - blocks.keep().reserve_what_fits(u64::MAX);
 
         for member in &members {
@@ -843,8 +841,7 @@ mod tests {
                     read_apart: None,
                 },
                 reserved,
-            )
-            .unwrap();
+            );
             let held = ProducedBytesHeld::default();
             let mut before_the_last = 0;
             for member in &members {

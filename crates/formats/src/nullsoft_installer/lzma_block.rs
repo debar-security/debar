@@ -11,7 +11,6 @@ use crate::filtered_history::{FilterUndone, FilteredOutputKept};
 use crate::limits::Limit;
 use crate::lzma_decoder::{LzmaBounds, LzmaDecoder, LzmaProperties, LzmaStop};
 use crate::lzma_history::{OutputKept, OutputSoFar, RECENT_OUTPUT_BYTES};
-use crate::lzma_work::LzmaWork;
 use crate::module::ModuleError;
 use crate::nullsoft_installer::block_stream::StreamEnd;
 use crate::nullsoft_installer::packed::{MoreInput, Packed};
@@ -27,7 +26,6 @@ pub enum FilterByte {
 
 pub struct LzmaBlock {
     decoder: LzmaDecoder,
-    literal_coders: u64,
     branches: Option<FilterChain>,
     undone: FilterUndone,
     needed_the_last_bytes_at: Option<u64>,
@@ -46,6 +44,7 @@ impl LzmaBlock {
         packed: &mut Packed<'_>,
         filter_byte: FilterByte,
         context: &ModuleContext,
+        work: &WorkMeter,
     ) -> Result<LzmaStart, ModuleError> {
         let filter_bytes = match filter_byte {
             FilterByte::NotWritten => 0,
@@ -84,6 +83,7 @@ impl LzmaBlock {
                 most_output: RECENT_OUTPUT_BYTES,
                 history: DecoderMemory::of_its_own(RECENT_OUTPUT_BYTES),
             },
+            work.clone(),
         )
         .map_err(|_| history_outgrown())?;
         let branches = filtered.then(|| {
@@ -101,17 +101,12 @@ impl LzmaBlock {
         };
         Ok(LzmaStart::Started(Box::new(Self {
             decoder,
-            literal_coders: properties.literal_coders(),
             branches,
             undone,
             needed_the_last_bytes_at,
             is_refused: false,
             _tables: tables,
         })))
-    }
-
-    pub const fn literal_coders(&self) -> u64 {
-        self.literal_coders
     }
 
     pub const fn needed_the_last_bytes_at(&self) -> Option<u64> {
@@ -139,7 +134,6 @@ impl LzmaBlock {
         kept: &dyn OutputSoFar,
         work: &WorkMeter,
     ) -> Result<Option<StreamEnd>, ModuleError> {
-        let symbols_before = self.decoder.symbols_decoded();
         let decoded = self.decoder.decode_reading_back(
             packed.unread(),
             fresh,
@@ -154,12 +148,6 @@ impl LzmaBlock {
             },
         )?;
         packed.take(decoded.consumed);
-        LzmaWork {
-            symbols: self.decoder.symbols_decoded().wrapping_sub(symbols_before),
-            consumed: decoded.consumed,
-            made: fresh.len(),
-        }
-        .charged_to(work)?;
         let ended = match decoded.stop {
             LzmaStop::OutputFull | LzmaStop::OutputFullInsideAMatch => None,
             LzmaStop::EndMarker => Some(StreamEnd::WhereItSaysSo),

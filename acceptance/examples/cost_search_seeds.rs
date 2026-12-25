@@ -84,6 +84,7 @@ fn out(format: &str, name: &str, bytes: &[u8]) {
 use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
 };
+use acceptance::binhex::{BinHexFile, LineEnd};
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
@@ -91,6 +92,10 @@ use acceptance::help_file::HelpFile;
 use acceptance::hfs_plus_volume::{
     File as HfsPlusFile, HfsPlusVolume, Packed, Value, chunks_between_offsets,
     chunks_in_a_resource, hfs_plus_volume,
+};
+use acceptance::install_shield::{EncodedFile, encoded_package, records, setup_stream};
+use acceptance::install_shield_cabinets::{
+    CabinetFile, CabinetSet, Edition, Packed as InstallShieldPacked,
 };
 use acceptance::lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
@@ -101,6 +106,9 @@ use acceptance::seven_zip_archive::{
     seven_zip_archive,
 };
 use acceptance::signed_executable::{Certificate, SignedData, signed_executable};
+use acceptance::symbian::{
+    Edition as PackageEdition, OldRecord, OldSymbianPackage, Packing, SymbianPackageOfFields,
+};
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
 use acceptance::tnef_file::{
     BODY, EMBEDDED_MESSAGE, OBJECT_VALUE, TEXT_VALUE, attachment_properties, data,
@@ -110,7 +118,7 @@ use acceptance::tnef_file::{
 use acceptance::vba_project::{
     Module, compressed as vba_compressed, dir_stream, minimal_vba_project_stream,
 };
-use acceptance::windows_executable::{WindowsExecutable, WindowsSection};
+use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_with_resources};
 use acceptance::xz_files::{Check, compressed_xz_file, xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 
@@ -1026,6 +1034,52 @@ fn executables_from_builders() {
     );
 }
 
+fn install_shield() {
+    let program = program_with_resources(&[]);
+    let texts: [(&str, &[u8]); 3] = [
+        ("notes.txt", TEXT),
+        ("data.csv", CSV),
+        ("src/main.c", C_SOURCE),
+    ];
+    let encoded: Vec<EncodedFile> = texts
+        .iter()
+        .map(|(name, contents)| EncodedFile::holding(name, contents))
+        .collect();
+    out(
+        "install_shield",
+        "package.exe",
+        &[program.as_slice(), &encoded_package(&encoded)].concat(),
+    );
+    out(
+        "install_shield",
+        "setup_stream.exe",
+        &[program.as_slice(), &setup_stream(&texts)].concat(),
+    );
+    for (edition, version) in [(Edition::FilesPointedAt, 5), (Edition::FilesInRecords, 6)] {
+        for (packed, how) in [
+            (InstallShieldPacked::InChunks, "in_chunks"),
+            (InstallShieldPacked::AsOneStream, "as_one_stream"),
+            (InstallShieldPacked::NotAtAll, "stored"),
+        ] {
+            let files: Vec<CabinetFile> = texts
+                .iter()
+                .map(|(name, contents)| CabinetFile::holding(name, contents, packed))
+                .collect();
+            out(
+                "install_shield",
+                &format!("version_{version}_{how}.cab"),
+                &CabinetSet::in_one_cabinet(edition, &files),
+            );
+            let set = CabinetSet::of(edition, &files, 150);
+            out(
+                "install_shield",
+                &format!("version_{version}_{how}.exe"),
+                &[program.as_slice(), &records(&set.named())].concat(),
+            );
+        }
+    }
+}
+
 fn mail_attachments() {
     let embedded = tnef_file(&[version(), message_text(BODY, TEXT)]);
     let object = [EMBEDDED_MESSAGE.as_slice(), &embedded].concat();
@@ -1054,8 +1108,57 @@ fn mail_attachments() {
     );
 }
 
+fn binhex() {
+    let file = BinHexFile::holding(TEXT, CSV);
+    out("binhex", "two_forks.hqx", &file.bytes());
+    let mut carriage_returns = BinHexFile::holding(C_SOURCE, b"");
+    carriage_returns.line_end = LineEnd::CarriageReturn;
+    out("binhex", "data_fork_alone.hqx", &carriage_returns.bytes());
+    let two_streams = [
+        file.bytes(),
+        BinHexFile::holding(CSV, TEXT).stream(),
+        b"\n".to_vec(),
+    ]
+    .concat();
+    out("binhex", "two_streams.hqx", &two_streams);
+}
+
+fn symbian() {
+    let files: [&[u8]; 3] = [TEXT, CSV, C_SOURCE];
+    out(
+        "symbian",
+        "packed.sis",
+        &OldSymbianPackage::holding(&files).bytes(),
+    );
+    let mut stored = OldSymbianPackage::holding(&files);
+    stored.packing = Packing::Stored;
+    out("symbian", "stored.sis", &stored.bytes());
+    let mut first = OldSymbianPackage::holding(&files);
+    first.edition = PackageEdition::First;
+    out("symbian", "first_version.sis", &first.bytes());
+    let mut languages = OldSymbianPackage::holding(&[]);
+    languages.languages = 2;
+    languages.records = vec![OldRecord::FileForEachLanguage {
+        contents: vec![TEXT.to_vec(), CSV.to_vec()],
+    }];
+    out("symbian", "two_languages.sis", &languages.bytes());
+    let mut nested = OldSymbianPackage::holding(&[]);
+    nested.records = vec![OldRecord::nested_package(
+        &OldSymbianPackage::holding(&files).bytes(),
+    )];
+    out("symbian", "package_in_a_package.sis", &nested.bytes());
+    let mut of_fields = SymbianPackageOfFields::holding(C_SOURCE, &[TEXT, CSV]);
+    out("symbian", "packed.sisx", &of_fields.bytes());
+    of_fields.packing = Packing::Stored;
+    of_fields.units.push(vec![TEXT.to_vec()]);
+    out("symbian", "stored_two_units.sisx", &of_fields.bytes());
+}
+
 fn main() {
+    binhex();
+    symbian();
     mail_attachments();
+    install_shield();
     archives();
     help_files();
     disk_images();

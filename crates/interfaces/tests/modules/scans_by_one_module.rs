@@ -1,15 +1,27 @@
 use debar_formats::FormatModule;
 use debar_image::{
-    ByteSet, Image, ImageBuilder, KindDescription, MagicTable, ObjectKind, OwnBytes,
-    RecognitionRank, SignatureGroup, TypingRules,
+    ByteSet, Category, EmbeddedObject, FoundAtAnOffset, FoundBy, HeldStarts, Hosts, Image,
+    ImageBuilder, KindDescription, MagicTable, MaskedByte, ObjectKind, OffsetsRecorded, OwnBytes,
+    Pattern, PatternElement, PatternOutcome, PatternSignature, Placement, RecognitionRank,
+    SignatureGroup, TypeFinding, TypingRules,
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, NotScannedRecords, ObjectObserver, ScanReport,
     ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 27] = [
+const RECOGNITION: SignatureGroup = SignatureGroup(15);
+const CABINET_MARK: &[u8] = b"ISc(";
+const MAGICS: [(u32, &[u8], ObjectKind); 31] = [
+    (
+        0,
+        b"(This file must be converted with BinHex 4.0)",
+        ObjectKind::BinHex,
+    ),
+    (8, b"\x19\x04\x00\x10", ObjectKind::SymbianInstaller),
+    (0, b"\x7a\x1a\x20\x10", ObjectKind::SymbianInstaller),
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
+    (0, b"InstallShield\0", ObjectKind::InstallShieldMsi),
     (0, b"EGGA", ObjectKind::Egg),
     (0, b"ALZ\x01", ObjectKind::Alz),
     (
@@ -62,71 +74,115 @@ const MAGICS: [(u32, &[u8], ObjectKind); 27] = [
     (0, b"PK\x03\x04", ObjectKind::Zip),
 ];
 
+const KINDS_OF_THE_IMAGE: [ObjectKind; 36] = [
+    ObjectKind::BinHex,
+    ObjectKind::SymbianInstaller,
+    ObjectKind::Hangul3,
+    ObjectKind::Ole2,
+    ObjectKind::InstallShieldMsi,
+    ObjectKind::InstallShieldCabinet,
+    ObjectKind::Egg,
+    ObjectKind::Alz,
+    ObjectKind::OneNote,
+    ObjectKind::SevenZip,
+    ObjectKind::Rar,
+    ObjectKind::MicrosoftCabinet,
+    ObjectKind::PosixTar,
+    ObjectKind::OldTar,
+    ObjectKind::CpioOld,
+    ObjectKind::CpioOdc,
+    ObjectKind::CpioNewc,
+    ObjectKind::CpioCrc,
+    ObjectKind::Xar,
+    ObjectKind::NullsoftInstaller,
+    ObjectKind::Untyped,
+    ObjectKind::XmlWord,
+    ObjectKind::XmlHangul,
+    ObjectKind::XmlDataPackage,
+    ObjectKind::MicrosoftSzdd,
+    ObjectKind::AutoIt,
+    ObjectKind::Lha,
+    ObjectKind::Tnef,
+    ObjectKind::Arj,
+    ObjectKind::Zip,
+    ObjectKind::Text,
+    ObjectKind::Script,
+    ObjectKind::TextUtf8,
+    ObjectKind::TextUtf16LittleEndian,
+    ObjectKind::TextUtf16BigEndian,
+    ObjectKind::BinaryData,
+];
+
 fn image_knowing_each_format() -> Vec<u8> {
     let mut builder = ImageBuilder::new();
     builder.set_typing(TypingRules {
         prefix_length: 1024,
-        recognition_group: None,
+        recognition_group: Some(RECOGNITION),
         entries_beyond_the_reference: 0,
         recognition_beyond_the_reference: None,
         text_bytes: ByteSet::of(0x09..=u8::MAX),
         wide_text_retry: None,
         most_found_at_offsets: 10,
     });
+    let opened_where_it_starts = FoundAtAnOffset::Embedded {
+        object: EmbeddedObject {
+            scanned_as: ObjectKind::InstallShieldMsi,
+            starts_before_the_match: 0,
+            recorded: OffsetsRecorded::UpToTheTypingRulesCount,
+            held_starts: HeldStarts::CompletingStartFirst,
+        },
+        hosts: Hosts::Any,
+    };
     for (offset, magic, kind) in MAGICS {
         builder.add_type_magic(MagicTable::Files, offset, magic, kind);
     }
-    for kind in [
-        ObjectKind::Hangul3,
-        ObjectKind::Ole2,
-        ObjectKind::Egg,
-        ObjectKind::Alz,
-        ObjectKind::OneNote,
-        ObjectKind::SevenZip,
-        ObjectKind::Rar,
-        ObjectKind::MicrosoftCabinet,
-        ObjectKind::PosixTar,
-        ObjectKind::OldTar,
-        ObjectKind::CpioOld,
-        ObjectKind::CpioOdc,
-        ObjectKind::CpioNewc,
-        ObjectKind::CpioCrc,
-        ObjectKind::Xar,
-        ObjectKind::NullsoftInstaller,
-        ObjectKind::Untyped,
-        ObjectKind::XmlWord,
-        ObjectKind::XmlHangul,
-        ObjectKind::XmlDataPackage,
-        ObjectKind::MicrosoftSzdd,
-        ObjectKind::AutoIt,
-        ObjectKind::Lha,
-        ObjectKind::Tnef,
-        ObjectKind::Arj,
-        ObjectKind::Zip,
-        ObjectKind::Text,
-        ObjectKind::Script,
-        ObjectKind::TextUtf8,
-        ObjectKind::TextUtf16LittleEndian,
-        ObjectKind::TextUtf16BigEndian,
-        ObjectKind::BinaryData,
-    ] {
+    for kind in KINDS_OF_THE_IMAGE {
+        let only_debar_finds_it = kind == ObjectKind::InstallShieldCabinet;
         builder.describe_object_kind(
             kind,
             KindDescription {
                 format_name: "kind".to_owned(),
                 groups: vec![SignatureGroup(0)],
-                recognition: RecognitionRank::default(),
+                recognition: RecognitionRank {
+                    left_for_the_full_scan: only_debar_finds_it,
+                    found_by: if only_debar_finds_it {
+                        FoundBy::DebarAlone
+                    } else {
+                        FoundBy::TheReference
+                    },
+                    ..RecognitionRank::default()
+                },
                 own_bytes: OwnBytes::Matched {
                     as_kind: None,
-                    recognising_types: false,
+                    recognising_types: kind == ObjectKind::BinaryData,
                 },
                 matched_again_as: None,
                 found_in_full_scan_retypes: Vec::new(),
-                found_at_an_offset: None,
+                found_at_an_offset: only_debar_finds_it.then(|| opened_where_it_starts.clone()),
                 executable: false,
             },
         );
     }
+    builder
+        .add_pattern_signature(&PatternSignature {
+            group: RECOGNITION,
+            category: Category::Malware,
+            placement: Placement::Anywhere,
+            report_rank: 0,
+            pattern: &Pattern {
+                before: None,
+                elements: CABINET_MARK
+                    .iter()
+                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
+                    .collect(),
+                after: None,
+            },
+            outcome: PatternOutcome::TypeFound(TypeFinding {
+                found: ObjectKind::InstallShieldCabinet,
+                required: None,
+            }),
+        })
+        .unwrap();
     builder.finish().unwrap()
 }
 

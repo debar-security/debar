@@ -3,15 +3,16 @@ use std::rc::Rc;
 
 use debar_matching::{ByteWork, SetupWork};
 use debar_platform::input::{InputError, ObjectBytes};
-use memchr::{memchr, memmem};
+use memchr::{memchr, memchr2_iter, memmem};
 
 use crate::object::Object;
 use crate::pdf::encryption::EncryptKeyWatch;
+use crate::pdf::filters::flate::KeptInflater;
+use crate::pdf::keyword_finders::finder_of;
 use crate::pdf::searchable::Searchable;
 
 const PAGE_BYTES: u64 = 16 * 1024;
 const PAGES_KEPT: usize = 16;
-const FINDERS_KEPT: usize = 16;
 const BYTES_EXAMINED_BETWEEN_CHARGES: u64 = 4_096;
 const OBJECTS_READ_BETWEEN_CHARGES: u64 = 64;
 const SEARCHES_BETWEEN_CHARGES: u64 = 256;
@@ -19,13 +20,13 @@ const BYTES_SEARCHED_BETWEEN_CHARGES: u64 = 1 << 20;
 
 pub struct DocumentBytes<'o> {
     document: Object<'o>,
-    pages: RefCell<Vec<Page>>,
+    pages: Rc<RefCell<Vec<Page>>>,
     first_unread_page: Cell<u64>,
     failure: RefCell<Option<InputError>>,
-    finders: RefCell<Vec<memmem::Finder<'static>>>,
     bytes_examined_uncharged: Cell<u64>,
     reads_and_searches_uncharged: Cell<DocumentWalk>,
     encrypt_key_watch: Option<RefCell<EncryptKeyWatch>>,
+    kept_inflater: KeptInflater,
 }
 
 struct Page {
@@ -35,15 +36,27 @@ struct Page {
 
 impl<'o> DocumentBytes<'o> {
     pub fn new(document: Object<'o>) -> Self {
+        Self::keeping(
+            Rc::new(RefCell::new(Vec::with_capacity(PAGES_KEPT))),
+            KeptInflater::for_a_document(),
+            document,
+        )
+    }
+
+    fn keeping(
+        pages: Rc<RefCell<Vec<Page>>>,
+        kept_inflater: KeptInflater,
+        document: Object<'o>,
+    ) -> Self {
         Self {
             document,
-            pages: RefCell::new(Vec::with_capacity(PAGES_KEPT)),
+            pages,
             first_unread_page: Cell::new(0),
             failure: RefCell::new(None),
-            finders: RefCell::new(Vec::new()),
             bytes_examined_uncharged: Cell::new(0),
             reads_and_searches_uncharged: Cell::new(DocumentWalk::NONE),
             encrypt_key_watch: None,
+            kept_inflater,
         }
     }
 
@@ -51,6 +64,10 @@ impl<'o> DocumentBytes<'o> {
         let mut watching = Self::new(document);
         watching.encrypt_key_watch = Some(RefCell::new(EncryptKeyWatch::default()));
         watching
+    }
+
+    pub fn read_beside(&self, document: Object<'o>) -> Self {
+        Self::keeping(Rc::clone(&self.pages), self.kept_inflater.clone(), document)
     }
 
     pub fn stop_watching_for_an_encrypt_key(&mut self) {
@@ -61,6 +78,10 @@ impl<'o> DocumentBytes<'o> {
         self.encrypt_key_watch
             .as_ref()
             .is_some_and(|watch| watch.borrow().seen())
+    }
+
+    pub fn kept_inflater(&self) -> KeptInflater {
+        self.kept_inflater.clone()
     }
 
     pub fn object(&self) -> &Object<'o> {
@@ -95,12 +116,13 @@ impl<'o> DocumentBytes<'o> {
         if length == 0 {
             return None;
         }
-        let mut bytes = vec![0u8; usize::try_from(length).ok()?];
+        let mut bytes: Rc<[u8]> = std::iter::repeat_n(0u8, usize::try_from(length).ok()?).collect();
+        let unshared = Rc::get_mut(&mut bytes)?;
         let read = if number >= self.first_unread_page.get() {
             self.first_unread_page.set(number.saturating_add(1));
-            self.document.read_at(start, &mut bytes)
+            self.document.read_at(start, unshared)
         } else {
-            self.document.read_again_at(start, &mut bytes)
+            self.document.read_again_at(start, unshared)
         };
         if let Err(failure) = read {
             drop(pages);
@@ -108,12 +130,15 @@ impl<'o> DocumentBytes<'o> {
             return None;
         }
         if let Some(watch) = &self.encrypt_key_watch {
-            watch.borrow_mut().read(number, &bytes);
+            if length == self.document.length() {
+                watch.borrow_mut().read_whole(&bytes);
+            } else {
+                watch.borrow_mut().read(number, &bytes);
+            }
         }
         if pages.len() >= PAGES_KEPT {
             pages.remove(0);
         }
-        let bytes: Rc<[u8]> = Rc::from(bytes);
         pages.push(Page {
             number,
             bytes: Rc::clone(&bytes),
@@ -141,7 +166,7 @@ impl Searchable for DocumentBytes<'_> {
         {
             return latest.bytes.get(within).copied();
         }
-        self.page(number)?.get(within).copied()
+        self.byte_of_another_page(number, within)
     }
 
     fn find(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
@@ -194,13 +219,17 @@ impl Searchable for DocumentBytes<'_> {
 }
 
 impl DocumentBytes<'_> {
+    #[cold]
+    #[inline(never)]
+    fn byte_of_another_page(&self, number: u64, within: usize) -> Option<u8> {
+        self.page(number)?.get(within).copied()
+    }
+
     fn find_in_pages(&self, needle: &[u8], from: u64, end: u64) -> Option<u64> {
         let needle_length = Searchable::length(needle);
         let mut at = from;
-        let kept = self.kept_finder(needle);
-        let finders = self.finders.borrow();
         let built;
-        let finder = if let Some(finder) = kept.and_then(|index| finders.get(index)) {
+        let finder = if let Some(finder) = finder_of(needle) {
             finder
         } else {
             built = memmem::Finder::new(needle);
@@ -227,16 +256,30 @@ impl DocumentBytes<'_> {
         None
     }
 
-    fn kept_finder(&self, needle: &[u8]) -> Option<usize> {
-        let mut finders = self.finders.borrow_mut();
-        if let Some(index) = finders.iter().position(|finder| finder.needle() == needle) {
-            return Some(index);
+    pub fn find_either(&self, pairs: [[u8; 2]; 2], from: u64, end: u64) -> Option<u64> {
+        let end = end.min(self.document.length());
+        let [first, second] = pairs;
+        let [[_, first_ends], [_, second_ends]] = pairs;
+        let mut at = from;
+        let mut found = None;
+        while at < end {
+            let searched = self.search_page(at, end, |bytes| {
+                memchr2_iter(first_ends, second_ends, bytes).find(|ends| {
+                    let pair = ends
+                        .checked_sub(1)
+                        .and_then(|starts| bytes.get(starts..=*ends));
+                    pair.is_none_or(|pair| pair == first || pair == second)
+                })
+            });
+            let Some(searched) = searched else { break };
+            if searched.found.is_some() {
+                found = searched.found;
+                break;
+            }
+            at = searched.page_end;
         }
-        if finders.len() >= FINDERS_KEPT {
-            return None;
-        }
-        finders.push(memmem::Finder::new(needle).into_owned());
-        Some(finders.len().saturating_sub(1))
+        self.count_reads_and_searches(DocumentWalk::searched(from, found.unwrap_or(end)));
+        found
     }
 
     fn find_byte_in_pages(&self, byte: u8, from: u64, end: u64) -> Option<u64> {

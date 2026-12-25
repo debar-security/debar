@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 #![no_main]
 
+use debar_matching::WorkMeter;
 use std::alloc::System;
 
 use cap::Cap;
@@ -19,12 +20,13 @@ struct Run {
     stop: LzmaStop,
 }
 
+#[expect(clippy::unwrap_used)]
 fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize) -> Option<Run> {
     let bounds = LzmaBounds {
         most_output: u64::try_from(LARGEST_OUTPUT).unwrap_or(u64::MAX),
         history: DecoderMemory::of_its_own(LARGEST_HISTORY),
     };
-    let mut decoder = LzmaDecoder::new(properties, bounds).ok()?;
+    let mut decoder = LzmaDecoder::new(properties, bounds, WorkMeter::unlimited()).ok()?;
     let mut output = Vec::new();
     let mut held = Vec::new();
     let mut fed = 0usize;
@@ -34,7 +36,7 @@ fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize)
         fed = end;
         let left = LARGEST_OUTPUT.saturating_sub(output.len()).min(room);
         let before = output.len();
-        let step = decoder.decode(&held, &mut output, left);
+        let step = decoder.decode(&held, &mut output, left).unwrap();
         assert!(
             output.len().saturating_sub(before) <= left,
             "the decoder wrote past the room it was given"

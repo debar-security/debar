@@ -4,7 +4,6 @@ const LHA_METHOD_AT: usize = 2;
 debar_image::listed_enum! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub enum UnopenedFormat {
-        SymbianInstaller,
         OneNote,
         Lha,
         AppleDiskImage,
@@ -16,12 +15,7 @@ debar_image::listed_enum! {
 
 const NULLSOFT_INSTALLER_MARK_AT: usize = 4;
 
-const FIRST_BYTES: [(usize, &[u8], UnopenedFormat); 7] = [
-    (
-        0,
-        b"\x7a\x1a\x20\x10\0\0\0\0",
-        UnopenedFormat::SymbianInstaller,
-    ),
+const FIRST_BYTES: [(usize, &[u8], UnopenedFormat); 6] = [
     (
         0,
         b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
@@ -83,11 +77,7 @@ mod tests {
     #[test]
     fn a_format_is_known_by_its_first_bytes() {
         for (start, format) in [
-            (
-                &b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20"[..],
-                Some(UnopenedFormat::SymbianInstaller),
-            ),
-            (b"\x7a\x1a\x20\x10\x01\0\0\0", None),
+            (&b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20"[..], None),
             (b"!I-pm2-\xca\xeb", Some(UnopenedFormat::Lha)),
             (b"\x1a\x7c-lh8-\x04\xb7", Some(UnopenedFormat::Lha)),
             (b"\x1a\x7c-lhz-\x04\xb7", None),
@@ -117,6 +107,6 @@ mod tests {
 
     #[test]
     fn an_object_shorter_than_a_start_is_no_format() {
-        assert_eq!(unopened_format(b"\x7a\x1a\x20\x10\0\0\0\0"), None);
+        assert_eq!(unopened_format(b"sprs\0\0\0\x03"), None);
     }
 }

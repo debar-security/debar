@@ -4,7 +4,7 @@ Small ordinary files, one folder a format, which the cost search changes into ot
 
 | Seeds | Made by |
 | --- | --- |
-| Those named for a builder, the packed executables, and the archives, help files, OLE2 documents, RTF, OneNote sections, NSIS installers, documents that are XML, pictures and encrypted PDFs the acceptance tests' builders write | `./in-toolchain cargo run -p acceptance --example cost_search_seeds -- DIRECTORY` |
+| Those named for a builder, the packed executables, and the archives, BinHex files, help files, InstallShield installers, NSIS installers, OLE2 documents, RTF, OneNote sections, Symbian packages, documents that are XML, pictures and encrypted PDFs the acceptance tests' builders write | `./in-toolchain cargo run -p acceptance --example cost_search_seeds -- DIRECTORY` |
 | Every other: archives by `zip`, `gzip`, `bzip2`, `xz` and `bsdtar`; documents by `textutil`; pictures by `sips`; Mach-O files by `clang` and `lipo`; PDFs by `qpdf`; and the rest by small writers in the script | `python3 -I cost-search/seed-makers/from_programs.py DIRECTORY`, on a Mac |
 | `own_signatures` | written by hand: each folder holds signature files and the `object` they are matched against |
 
