@@ -39,6 +39,7 @@ The names and addresses are also in `xtask/src/dependency_audits.rs`, so a chang
 2. `./in-toolchain cargo vet diff CRATE OLD NEW --mode local` or `cargo vet inspect CRATE VERSION --mode local` shows it. Read it.
 3. Add the audit to `supply-chain/audits.toml`, then `./in-toolchain cargo vet fmt`.
 4. `./in-toolchain cargo vet prune` fetches the organisations' newest audits and removes exemptions that are no longer needed.
+5. `./in-toolchain cargo xtask release-archive` puts the licence texts and notices of every linked crate in the archive. It refuses a crate whose package holds no licence text until `licence-texts.toml` says why, and where the text is.
 
 An audit covers the features its note names, and `cargo vet` does not look at features, so turning on another one needs a new reading. `deny.toml` bans the crates exempted because no feature links them, and the feature that would compile unsafe code an audit left out.
 

@@ -14,6 +14,9 @@ const PROGRAMS: [(&str, &str, &str); 2] = [
     ("compiler", "debar-compiler", "debar-compiler"),
 ];
 const DEPENDENCY: &str = "weezl = \"=0.1.10\"";
+const DEPENDENCY_WITHOUT_A_LICENCE_TEXT: &str = "fax = \"=0.2.6\"";
+const TEXTS_THEIR_CRATES_LACK: &str = "licence-texts.toml";
+const SYSTEMS_IT_RUNS_ON: &str = "docs/checking-a-release.md";
 const WRITES_ITS_OWN_PATH: &str = r#"fn main() {
     println!("cargo::warning=jobs {}", std::env::var("NUM_JOBS").unwrap());
     let folder = std::env::var("OUT_DIR").unwrap();
@@ -32,6 +35,7 @@ fn main() {
     if let Some(compressed) = std::env::args().nth(1) {
         let mut decoder = weezl::decode::Decoder::new(weezl::BitOrder::Msb, 8);
         println!("{:?}", decoder.decode(compressed.as_bytes()));
+        println!("{:?}", std::process::Command::new(compressed).status());
     }
     println!("{} {:?}", written::path(), cfg!(debug_assertions));
 }
@@ -68,6 +72,8 @@ impl Checkout {
         write(&root.join("xtask/Cargo.toml"), "");
         write(&root.join(".gitignore"), "/target/\n");
         write(&root.join("COPYING"), "the licence of $Format:%H$\n");
+        write(&root.join(TEXTS_THEIR_CRATES_LACK), "");
+        write(&root.join(SYSTEMS_IT_RUNS_ON), "It needs glibc 2.34.\n");
         write(&root.join(".cargo/config.toml"), "[alias]\nb = \"build\"\n");
         run(root, "cargo", &["generate-lockfile", "--offline"]);
         run(root, "git", &["init", "--quiet"]);
@@ -76,6 +82,36 @@ impl Checkout {
         };
         checkout.commit();
         checkout
+    }
+
+    fn commits(&self, file: &str, text: &str) {
+        write(&self.root.join(file), text);
+        self.commit();
+    }
+
+    fn unpacked_file(&self, folder: &Path, name: &str) -> String {
+        run(
+            folder,
+            "tar",
+            &[
+                "--extract",
+                "--to-stdout",
+                "--file",
+                &self.archive().to_string_lossy(),
+                &format!("{}/{name}", expected_name()),
+            ],
+        )
+    }
+
+    fn links_a_crate_without_a_licence_text(&self) {
+        let manifest = self.root.join("crates/compiler/Cargo.toml");
+        let text = String::from_utf8_lossy(&read(&manifest)).into_owned();
+        write(
+            &manifest,
+            &format!("{text}{DEPENDENCY_WITHOUT_A_LICENCE_TEXT}\n"),
+        );
+        run(&self.root, "cargo", &["generate-lockfile", "--offline"]);
+        self.commit();
     }
 
     fn commit(&self) {
@@ -181,7 +217,7 @@ fn the_same_commit_gives_the_same_archive_wherever_and_however_it_is_built() {
 }
 
 #[test]
-fn an_archive_holds_the_programs_and_the_licence_with_fixed_owners_modes_and_times() {
+fn an_archive_holds_the_programs_the_licence_and_the_notices_with_fixed_owners_modes_and_times() {
     let folder = new_directory("what-an-archive-holds");
     let checkout = Checkout::new(&folder.join("checkout"));
     let commit_time = run(&checkout.root, "git", &["log", "-1", "--format=%ct"]);
@@ -216,6 +252,11 @@ fn an_archive_holds_the_programs_and_the_licence_with_fixed_owners_modes_and_tim
     let expected = [
         ("drwxr-xr-x", format!("{name}/")),
         ("-rw-r--r--", format!("{name}/COPYING")),
+        (
+            "-rw-r--r--",
+            format!("{name}/RUST-STANDARD-LIBRARY-NOTICES.html"),
+        ),
+        ("-rw-r--r--", format!("{name}/THIRD-PARTY-NOTICES")),
         ("-rwxr-xr-x", format!("{name}/debar")),
         ("-rwxr-xr-x", format!("{name}/debar-compiler")),
     ]
@@ -233,6 +274,118 @@ fn an_archive_holds_the_programs_and_the_licence_with_fixed_owners_modes_and_tim
         &["--format=%Y", &format!("{name}/debar"), &name],
     );
     assert_eq!(modified, format!("{commit_time}{commit_time}"));
+}
+
+#[test]
+fn an_archive_holds_the_notices_of_what_is_linked_into_its_programs() {
+    let folder = new_directory("notices");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    write(
+        &checkout.root.join("crates/compiler/THIRD-PARTY-NOTICES"),
+        "a table taken from elsewhere\n",
+    );
+    write(
+        &checkout.root.join("crates/compiler/src/licence.rs"),
+        "not a notice\n",
+    );
+    checkout.commit();
+    succeeded(&checkout.release_archive("022", &[]));
+
+    let notices = checkout.unpacked_file(&folder, "THIRD-PARTY-NOTICES");
+    for said in [
+        "weezl 0.1.10: MIT OR Apache-2.0, https://github.com/image-rs/weezl",
+        "weezl 0.1.10 (LICENSE-MIT)",
+        "Copyright (c) HeroicKatora 2020",
+        "weezl 0.1.10 (LICENSE-APACHE)",
+        "debar-compiler 1.2.3 (THIRD-PARTY-NOTICES)",
+        "a table taken from elsewhere",
+    ] {
+        assert!(notices.contains(said), "{said} is not in {notices}");
+    }
+    assert!(!notices.contains("not a notice"), "{notices}");
+    let standard_library = checkout.unpacked_file(&folder, "RUST-STANDARD-LIBRARY-NOTICES.html");
+    assert!(standard_library.contains("Copyright notices for The Rust Standard Library"));
+}
+
+#[test]
+fn a_linked_crate_without_a_licence_text_is_refused_unless_it_is_listed() {
+    let folder = new_directory("without-a-licence-text");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    checkout.links_a_crate_without_a_licence_text();
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("fax 0.2.6") && said.contains(TEXTS_THEIR_CRATES_LACK),
+        "{said}"
+    );
+
+    let entry = |rest: &str| format!("[[crate]]\nname = \"fax\"\nversion = \"0.2.6\"\n{rest}\n");
+    for (list, refused_for) in [
+        (entry("text = \"its text\""), "`reason`"),
+        (entry("reason = \"left out\""), "`as-in`"),
+        (
+            entry("reason = \"left out\"\nas-in = \"gif\""),
+            "text of gif",
+        ),
+        (
+            entry("reason = \"left out\"\ntext = \"its text\"").repeat(2),
+            "remove the entry",
+        ),
+    ] {
+        checkout.commits(TEXTS_THEIR_CRATES_LACK, &list);
+        let said = checkout.refusal(&[]);
+        assert!(said.contains(refused_for), "{list}: {said}");
+    }
+
+    for (text, expected) in [
+        ("text = \"its text\"", "its text"),
+        ("as-in = \"weezl\"", "fax 0.2.6 (LICENSE-MIT)"),
+    ] {
+        checkout.commits(
+            TEXTS_THEIR_CRATES_LACK,
+            &entry(&format!("reason = \"left out of its package\"\n{text}")),
+        );
+        succeeded(&checkout.release_archive("022", &[]));
+        let notices = checkout.unpacked_file(&folder, "THIRD-PARTY-NOTICES");
+        assert!(
+            notices.contains("fax 0.2.6: left out of its package") && notices.contains(expected),
+            "{notices}"
+        );
+        assert!(
+            !notices.contains("fax_derive"),
+            "a macro runs in the compiler and is not linked: {notices}"
+        );
+    }
+}
+
+#[test]
+fn a_program_that_names_a_newer_glibc_than_the_documented_one_is_refused() {
+    let folder = new_directory("newer-glibc");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    checkout.commits(SYSTEMS_IT_RUNS_ON, "It needs glibc 2.17 or later.\n");
+    let said = checkout.refusal(&[]);
+    assert!(
+        said.contains("debar names glibc 2.34") && said.contains("glibc 2.17 is enough"),
+        "{said}"
+    );
+    checkout.commits(SYSTEMS_IT_RUNS_ON, "It needs glibc.\n");
+    let said = checkout.refusal(&[]);
+    assert!(said.contains(SYSTEMS_IT_RUNS_ON), "{said}");
+}
+
+#[test]
+fn programs_of_two_versions_are_refused() {
+    let folder = new_directory("two-versions");
+    let checkout = Checkout::new(&folder.join("checkout"));
+    let manifest = "crates/compiler/Cargo.toml";
+    let text = String::from_utf8_lossy(&read(&checkout.root.join(manifest))).into_owned();
+    write(
+        &checkout.root.join(manifest),
+        &text.replace(VERSION, "1.2.4"),
+    );
+    run(&checkout.root, "cargo", &["generate-lockfile", "--offline"]);
+    checkout.commit();
+    let said = checkout.refusal(&[]);
+    assert!(said.contains("different versions"), "{said}");
 }
 
 #[test]
