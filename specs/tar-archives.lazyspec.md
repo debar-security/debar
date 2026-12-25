@@ -56,6 +56,7 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 - An archive with nothing detected is `incomplete`, never `clean`, when the data of one of its entries was read into no file handed on for scanning and nothing else names it.
 - A file or header the end of the archive cuts short, and a size that is not written as the format defines or that the reference scanner reads otherwise, such as one in base 256, name `damaged-structure`.
 - An intact archive whose files are all scanned names nothing.
+- A file typed as a TAR that is shorter than one 512-byte header and does not have the standard magic, such as a short text that starts with `[aliases]`, holds no file and names nothing.
 - Nothing here is named in the comparison report.
 
 ## A TAR With A Header In No Known Form Is Named And Its Other Files Are Scanned

@@ -464,6 +464,11 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
             Some("damaged-structure"),
         ),
         ("a size in base 256", in_base_256, Some("damaged-structure")),
+        (
+            "a short text typed as a TAR",
+            b"[aliases]\n".repeat(9),
+            None,
+        ),
     ];
     for of_type in b"KLgxXNAEI" {
         cases.push((

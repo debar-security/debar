@@ -402,13 +402,20 @@ fn a_header_whose_checksum_only_some_readers_find_is_read() {
     let contents = text("hidden", 700);
     let hidden = Entry::file("hidden", &contents).record();
     let size = record_of(b'x', b"12 size=100\n");
-    let ways: [(&str, Written); 5] = [
+    let ways: [(&str, Written); 7] = [
         ("after a zero", |sum| format!("\0{sum:06o}\0").into_bytes()),
         ("in base 256", |sum| {
             [&[0x80, 0, 0, 0][..], &sum.to_be_bytes()].concat()
         }),
         ("of signed bytes", |sum| {
             format!("{:06o}\0 ", sum - 256).into_bytes()
+        }),
+        ("with its digits set apart", |sum| {
+            let digits = format!("{sum:o}");
+            format!("{}_{}\0", &digits[..1], &digits[1..]).into_bytes()
+        }),
+        ("with its base before it", |sum| {
+            format!("0o{sum:05o}\0").into_bytes()
         }),
         ("before other bytes", |sum| {
             format!("{sum:06o}xx").into_bytes()
@@ -431,6 +438,16 @@ fn a_header_whose_checksum_only_some_readers_find_is_read() {
         let within = tar_scanned(&[size.clone(), covering(&header)]);
         assert!(within.objects.contains(&contents), "{what}");
     }
+
+    let mut header = hidden;
+    header[157..257].fill(0x80);
+    let below_zero = with_checksum(header, |sum| {
+        let signed = i64::from(sum) - 100 * 256;
+        assert!(signed < 0);
+        signed.to_be_bytes().to_vec()
+    });
+    let within = tar_scanned(&[size, covering(&below_zero)]);
+    assert!(within.objects.contains(&contents));
 }
 
 #[test]
