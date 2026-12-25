@@ -157,6 +157,13 @@ impl<'o> HighBitsFirst<'o> {
         }
     }
 
+    pub fn bits_taken(&self) -> u64 {
+        self.bytes
+            .taken()
+            .saturating_mul(8)
+            .saturating_sub(u64::from(self.held_count))
+    }
+
     pub fn bytes_taken(&self) -> u64 {
         self.bytes.taken()
     }
