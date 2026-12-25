@@ -49,4 +49,10 @@ What a scan finds inside an Apple disk image (DMG), as a user of the supported s
 
 - `undecoded-compression` is named for a block compressed by a method Debar does not know, `damaged-structure` for a block or property list that is damaged, and `missing-volume` for one segment of an image of several. A trailer that states a property list outside the file is damage alone, whatever number of segments it states.
 - `bytes-in-use` is named, with the cause `not-accounted-for`, for bytes of the image's data fork no scanned partition was read from, unless they are left over: each table's checksum is that of what its blocks hold, and the image's checksum that of its tables. Bytes left over are scanned as objects of their own, and so are all bytes before the trailer that lie outside the data fork and the property list, whatever the checksums say.
-- An image that is whole, with nothing detected, is `clean`.
+- An image that is whole, with nothing detected and nothing named, is `clean`.
+
+## A Partition Of A DMG Debar Does Not Recognise Is Named
+
+- A partition in which Debar recognises no volume, disc image or partition table is named `partition`, whatever format it starts as: it may hold a volume another reader finds, such as an HFS+ volume that starts further in, one wrapped in an HFS volume whose own mark is missing or swapped, or one whose bytes are swapped. So is the disk that the partitions make up side by side, when it is scanned as an object of its own.
+- A partition is not named when it holds one byte repeated, or no more than 1,536 bytes, which is where the first volume header of an HFS+ volume ends. Nor is one of at most 64 KiB that holds only an Apple partition map, or only a GUID partition table's header or its entries for the kinds of partition Debar knows.
+- The comparison report does not name it, as the reference scanner says nothing of it.

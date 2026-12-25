@@ -463,9 +463,7 @@ impl Unpacked<'_> {
         if self.streams_read == StreamsRead::AsFarAsTheReferenceReads {
             return Ok((Made::Nothing, self.cut_short(cut_short)));
         }
-        let observed = block
-            .filter(&self.decoded)
-            .saturating_add(block.finish_filtering());
+        let observed = block.filter(&self.decoded);
         self.work.charge_bytes_within_the_budget(
             ByteWork::ConvertedAgain,
             u64::try_from(observed).unwrap_or(u64::MAX),

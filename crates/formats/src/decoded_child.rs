@@ -8,6 +8,7 @@ use crate::byte_store::{Production, StoreError, released_unfinished};
 use crate::byte_stream::ByteStream;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
+use crate::disk_layouts::holds_at;
 use crate::facts::Fact;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
@@ -281,16 +282,6 @@ fn first_byte_other_than_zero(source: &Object<'_>, from: u64) -> Result<Option<u
         at = at.saturating_add(u64::try_from(take).unwrap_or(u64::MAX));
     }
     Ok(None)
-}
-
-fn holds_at(source: &Object<'_>, at: u64, mark: &[u8]) -> Result<bool, InputError> {
-    let length = u64::try_from(mark.len()).unwrap_or(u64::MAX);
-    if source.length().saturating_sub(at) < length {
-        return Ok(false);
-    }
-    let mut read = vec![0u8; mark.len()];
-    source.read_at(at, &mut read)?;
-    Ok(read == mark)
 }
 
 fn first_check_past(room: Option<u64>, checked_every: u64) -> u64 {

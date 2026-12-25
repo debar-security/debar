@@ -113,4 +113,5 @@ pub enum Unsupported {
     VbaProjectCodePage,
     InnoSetupInstaller,
     InstallShieldInstaller,
+    PartitionNoneRecognises,
 }

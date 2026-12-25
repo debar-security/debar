@@ -1,7 +1,5 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::object::Object;
-
 pub const BOOT_SECTOR_BYTES: usize = 512;
 const BOOT_SIGNATURE_AT: usize = 510;
 const BOOT_SIGNATURE: &[u8] = &[0x55, 0xaa];
@@ -61,7 +59,7 @@ const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [
 
 pub fn file_system_volume(
     first_bytes: &[u8],
-    object: &Object<'_>,
+    object: &dyn ObjectBytes,
 ) -> Result<Option<FileSystemVolume>, InputError> {
     let mut header = [0u8; HEADER_AFTER_THE_BOOT_BLOCKS_BYTES];
     let header_end = HEADER_AFTER_THE_BOOT_BLOCKS_AT
@@ -173,6 +171,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::object::Object;
 
     fn volume_in(bytes: &[u8]) -> Option<FileSystemVolume> {
         file_system_volume(bytes, &Object::held(bytes.to_vec(), WorkMeter::unlimited())).unwrap()

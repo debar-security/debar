@@ -2,8 +2,7 @@ use debar_image::ObjectKind;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::file_system_volume::{BOOT_SECTOR_BYTES, FileSystemVolume, file_system_volume};
-use crate::mbr_partition_table::holds_an_mbr_partition_table;
-use crate::object::Object;
+use crate::mbr_partition_table::an_mbr_partition_table_lays_out_a_partition;
 
 const GUID_PARTITION_TABLE_MARK: &[u8] = b"EFI PART";
 const SECOND_SECTOR_BY_SECTOR_SIZE: [u64; 2] = [512, 4096];
@@ -21,10 +20,13 @@ pub struct DiskLayouts {
     pub kinds: Vec<ObjectKind>,
 }
 
-type HeldBy = fn(&Object<'_>) -> Result<bool, InputError>;
+type HeldBy = fn(&dyn ObjectBytes) -> Result<bool, InputError>;
 
 const KINDS_MARKED_ANYWHERE_BUT_THE_START: [(ObjectKind, HeldBy); 6] = [
-    (ObjectKind::MasterBootRecord, holds_an_mbr_partition_table),
+    (
+        ObjectKind::MasterBootRecord,
+        an_mbr_partition_table_lays_out_a_partition,
+    ),
     (ObjectKind::GuidPartitionTable, holds_a_guid_partition_table),
     (ObjectKind::ApplePartitionMap, holds_an_apple_partition_map),
     (ObjectKind::Iso9660, holds_an_iso_9660_volume),
@@ -32,7 +34,7 @@ const KINDS_MARKED_ANYWHERE_BUT_THE_START: [(ObjectKind, HeldBy); 6] = [
     (ObjectKind::BtrfsVolume, holds_a_btrfs_volume),
 ];
 
-pub fn disk_layouts_of(object: &Object<'_>) -> Result<DiskLayouts, InputError> {
+pub fn disk_layouts_of(object: &dyn ObjectBytes) -> Result<DiskLayouts, InputError> {
     let mut layouts = DiskLayouts {
         volume: None,
         kinds: Vec::new(),
@@ -51,7 +53,7 @@ pub fn disk_layouts_of(object: &Object<'_>) -> Result<DiskLayouts, InputError> {
     Ok(layouts)
 }
 
-fn holds_a_guid_partition_table(object: &Object<'_>) -> Result<bool, InputError> {
+fn holds_a_guid_partition_table(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     for second_sector in SECOND_SECTOR_BY_SECTOR_SIZE {
         if holds_at(object, second_sector, GUID_PARTITION_TABLE_MARK)? {
             return Ok(true);
@@ -60,7 +62,7 @@ fn holds_a_guid_partition_table(object: &Object<'_>) -> Result<bool, InputError>
     Ok(false)
 }
 
-fn holds_an_apple_partition_map(object: &Object<'_>) -> Result<bool, InputError> {
+fn holds_an_apple_partition_map(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     if !holds_at(object, 0, APPLE_DRIVER_MARK)? {
         return Ok(false);
     }
@@ -72,18 +74,18 @@ fn holds_an_apple_partition_map(object: &Object<'_>) -> Result<bool, InputError>
     Ok(false)
 }
 
-fn holds_a_btrfs_volume(object: &Object<'_>) -> Result<bool, InputError> {
+fn holds_a_btrfs_volume(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     holds_at(object, BTRFS_MARK_AT, BTRFS_MARK)
 }
 
-fn holds_an_iso_9660_volume(object: &Object<'_>) -> Result<bool, InputError> {
+fn holds_an_iso_9660_volume(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     a_disc_descriptor_is(object, |descriptor| match descriptor {
         DiscDescriptor::Iso9660 { kind } => kind == PRIMARY_VOLUME,
         DiscDescriptor::Udf | DiscDescriptor::OfEither => false,
     })
 }
 
-fn holds_a_udf_volume(object: &Object<'_>) -> Result<bool, InputError> {
+fn holds_a_udf_volume(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     a_disc_descriptor_is(object, |descriptor| match descriptor {
         DiscDescriptor::Udf => true,
         DiscDescriptor::Iso9660 { .. } | DiscDescriptor::OfEither => false,
@@ -109,7 +111,7 @@ impl DiscDescriptor {
 }
 
 fn a_disc_descriptor_is(
-    object: &Object<'_>,
+    object: &dyn ObjectBytes,
     wanted: fn(DiscDescriptor) -> bool,
 ) -> Result<bool, InputError> {
     let mut at = DISC_DESCRIPTORS_AT;
@@ -122,13 +124,18 @@ fn a_disc_descriptor_is(
     Ok(false)
 }
 
-fn holds_at(object: &Object<'_>, at: u64, mark: &[u8]) -> Result<bool, InputError> {
-    let read: Option<[u8; 8]> = bytes_at(object, at)?;
-    Ok(read.is_some_and(|read| read.starts_with(mark)))
+pub fn holds_at(object: &dyn ObjectBytes, at: u64, mark: &[u8]) -> Result<bool, InputError> {
+    let length = u64::try_from(mark.len()).unwrap_or(u64::MAX);
+    if object.length().saturating_sub(at) < length {
+        return Ok(false);
+    }
+    let mut read = vec![0u8; mark.len()];
+    object.read_at(at, &mut read)?;
+    Ok(read == mark)
 }
 
 fn bytes_at<const BYTES: usize>(
-    object: &Object<'_>,
+    object: &dyn ObjectBytes,
     at: u64,
 ) -> Result<Option<[u8; BYTES]>, InputError> {
     let length = u64::try_from(BYTES).unwrap_or(u64::MAX);
@@ -151,6 +158,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
+    use crate::object::Object;
 
     fn kinds_marked(marks: &[(usize, &[u8])]) -> Vec<ObjectKind> {
         let end = marks.iter().map(|(at, mark)| at + mark.len()).max();
@@ -184,7 +192,13 @@ mod tests {
 
     #[test]
     fn an_apple_partition_map_follows_the_driver_mark_at_the_start_by_one_block() {
-        for (at, held) in [(512, true), (2048, true), (4096, true), (1536, false)] {
+        for (at, held) in [
+            (512, true),
+            (1024, true),
+            (2048, true),
+            (4096, true),
+            (1536, false),
+        ] {
             let found =
                 kinds_marked(&[(0, b"ER"), (at, b"PM\0\0....")]) == [ObjectKind::ApplePartitionMap];
             assert_eq!(found, held, "{at}");
@@ -207,6 +221,20 @@ mod tests {
                 &[ObjectKind::Iso9660],
             ),
             (&[(FIRST, b"\0BEA01")], &[ObjectKind::Udf]),
+            (&[(FIRST, b"\0NSR02")], &[ObjectKind::Udf]),
+            (&[(FIRST, b"\0NSR03")], &[ObjectKind::Udf]),
+            (
+                &[(FIRST, b"\0BOOT2"), (SECOND, b"\0NSR02")],
+                &[ObjectKind::Udf],
+            ),
+            (
+                &[(FIRST, b"\0CDW02"), (SECOND, b"\0NSR03")],
+                &[ObjectKind::Udf],
+            ),
+            (
+                &[(FIRST, b"\0TEA01"), (SECOND, b"\x01CD001")],
+                &[ObjectKind::Iso9660],
+            ),
             (
                 &[
                     (FIRST, b"\x01CD001"),
