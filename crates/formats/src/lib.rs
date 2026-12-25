@@ -70,6 +70,7 @@ mod lzma2_decoder;
 mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
+mod lzma_work;
 mod lzx;
 mod mach_o_universal;
 mod made_again;
