@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:24:40Z",
+ "generatedAt": "2026-12-25T11:26:22Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -881,7 +881,7 @@
       "title": "Refuse a database signed with an expired certificate unless a setting allows it",
       "url": "https://github.com/debar-security/debar/pull/1011",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass-merges",
@@ -2249,10 +2249,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "eba80c8ddbfa2f80452faeba5c73a92b0c9beb6f",
-     "committedAt": "2026-12-25T08:30:24Z",
-     "commitsBehindMain": 1,
-     "mainHead": "5d9125010dd559244d5a05607fe10cc707d45cf9"
+     "sha": "b5dbefcb25e1dc3cac7edcf9a69bd4cea15a4957",
+     "committedAt": "2026-12-25T11:25:32Z",
+     "commitsBehindMain": 0,
+     "mainHead": "b5dbefcb25e1dc3cac7edcf9a69bd4cea15a4957"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2683,10 +2683,10 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 15,
-    "closed14d": 10,
+    "open": 14,
+    "closed14d": 11,
     "active": 2,
-    "waiting": 2
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -2807,27 +2807,6 @@
       "gates": {
        "ci": "pass",
        "review": "stale",
-       "harness": "none"
-      }
-     }
-    },
-    {
-     "number": 1010,
-     "title": "CI repeats checks already made and leaves its machines mostly idle",
-     "url": "https://github.com/debar-security/debar/issues/1010",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1022,
-      "title": "Check each thing once in CI, and fuzz on every processor",
-      "url": "https://github.com/debar-security/debar/pull/1022",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
        "harness": "none"
       }
      }
@@ -2962,6 +2941,16 @@
      "url": "https://github.com/debar-security/debar/issues/1000",
      "state": "closed",
      "closedAt": "2026-12-25T08:23:43Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1010,
+     "title": "CI repeats checks already made and leaves its machines mostly idle",
+     "url": "https://github.com/debar-security/debar/issues/1010",
+     "state": "closed",
+     "closedAt": "2026-12-25T11:25:33Z",
      "progress": "Done",
      "claim": null,
      "pr": null
