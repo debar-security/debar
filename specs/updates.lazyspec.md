@@ -66,7 +66,7 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - The refusal names each missing database and the setting, from a folder and from a mirror alike, and leaves `image.path` as it was: the same file, or none.
 - An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
 - A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
-- With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from a source that offers it.
+- With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it.
 - A database the current generation holds and the setting names is kept when the source no longer offers it, from a folder and from a mirror alike. A mirror answering anything for it but that it is not found fails as for any other database.
 - A held database the setting does not name, not found on a mirror, refuses that mirror, naming the file and the setting.
 

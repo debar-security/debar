@@ -1341,7 +1341,7 @@ pub fn settings_table() -> [Setting; 87] {
             scope: Scope::Update,
             setting: "optional-databases",
             kind: Kind::DatabaseNames,
-            does: "The publisher's databases `debar update` may publish an image without. It refuses a set lacking any other, naming it: one that neither the folder or mirror it takes from offers nor the current generation holds, since every file only that database detects would scan clean. A database named here is still taken from a source that offers it, and one the current generation holds is kept.",
+            does: "The publisher's databases `debar update` may publish an image without. It refuses a set lacking any other, naming it: one that neither the folder or mirror it takes from offers nor the current generation holds, since every file only that database detects would scan clean. A database named here is still taken from the folder or mirror used if that offers it, but no further mirror is asked for it, and one the current generation holds is kept.",
             bound: Bound::Ceiling {
                 bounds: "how many of the publisher's databases an image may lack",
                 sizing: "it costs nothing; an image without a database is smaller and detects less",
