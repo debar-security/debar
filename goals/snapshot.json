@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T06:37:45Z",
+ "generatedAt": "2026-12-25T06:49:51Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -615,7 +615,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1210,57 +1210,17 @@
    "label": "goal: Same detections proven by the harness",
    "state": "waiting",
    "counts": {
-    "open": 16,
-    "closed14d": 5,
+    "open": 12,
+    "closed14d": 9,
     "active": 0,
     "waiting": 1
    },
    "measurement": null,
    "issues": [
     {
-     "number": 18,
-     "title": "Debar may find a regular-expression match where the reference gives up",
-     "url": "https://github.com/debar-security/debar/issues/18",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 19,
-     "title": "Decide the 24 open candidate differences the inventory found",
-     "url": "https://github.com/debar-security/debar/issues/19",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 20,
-     "title": "Review the supervisor's decision on which name a duplicated hash key reports",
-     "url": "https://github.com/debar-security/debar/issues/20",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 21,
      "title": "Review the decisions the signature-container slice took without the owner",
      "url": "https://github.com/debar-security/debar/issues/21",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 22,
-     "title": "Review the supervisor's six answers to the scan core's design questions",
-     "url": "https://github.com/debar-security/debar/issues/22",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1389,6 +1349,46 @@
      "pr": null
     },
     {
+     "number": 18,
+     "title": "Debar may find a regular-expression match where the reference gives up",
+     "url": "https://github.com/debar-security/debar/issues/18",
+     "state": "closed",
+     "closedAt": "2026-12-25T06:48:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 19,
+     "title": "Decide the 24 open candidate differences the inventory found",
+     "url": "https://github.com/debar-security/debar/issues/19",
+     "state": "closed",
+     "closedAt": "2026-12-25T06:48:45Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 20,
+     "title": "Review the supervisor's decision on which name a duplicated hash key reports",
+     "url": "https://github.com/debar-security/debar/issues/20",
+     "state": "closed",
+     "closedAt": "2026-12-25T06:48:48Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 22,
+     "title": "Review the supervisor's six answers to the scan core's design questions",
+     "url": "https://github.com/debar-security/debar/issues/22",
+     "state": "closed",
+     "closedAt": "2026-12-25T06:48:52Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 722,
      "title": "A signature's detection under a tight waiting-candidates bound depends on how the object is fed",
      "url": "https://github.com/debar-security/debar/issues/722",
@@ -1460,8 +1460,8 @@
    "counts": {
     "open": 37,
     "closed14d": 26,
-    "active": 9,
-    "waiting": 3
+    "active": 8,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -1623,13 +1623,13 @@
      "url": "https://github.com/debar-security/debar/issues/821",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 914,
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
@@ -2909,8 +2909,8 @@
    "label": "goal: At least 2x the reference's speed",
    "state": "active",
    "counts": {
-    "open": 12,
-    "closed14d": 6,
+    "open": 11,
+    "closed14d": 7,
     "active": 1,
     "waiting": 0
    },
@@ -2997,16 +2997,6 @@
      "number": 29,
      "title": "Real PDFs spend about a third of their scan time in one regular expression",
      "url": "https://github.com/debar-security/debar/issues/29",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 34,
-     "title": "MD5 of every object costs as much as the whole fifty-times budget on text, binary, PDF and tar",
-     "url": "https://github.com/debar-security/debar/issues/34",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3113,6 +3103,16 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 34,
+     "title": "MD5 of every object costs as much as the whole fifty-times budget on text, binary, PDF and tar",
+     "url": "https://github.com/debar-security/debar/issues/34",
+     "state": "closed",
+     "closedAt": "2026-12-25T06:48:55Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 225,
@@ -3782,8 +3782,8 @@
    "label": "goal: Tooling and process",
    "state": "waiting",
    "counts": {
-    "open": 14,
-    "closed14d": 7,
+    "open": 12,
+    "closed14d": 8,
     "active": 0,
     "waiting": 2
    },
@@ -3793,16 +3793,6 @@
      "number": 79,
      "title": "Unattended agents act on issue text anyone can write",
      "url": "https://github.com/debar-security/debar/issues/79",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 101,
-     "title": "Every pull request gets a second automated review from another vendor",
-     "url": "https://github.com/debar-security/debar/issues/101",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3823,16 +3813,6 @@
      "number": 107,
      "title": "A ruleset can require a check name nothing reports",
      "url": "https://github.com/debar-security/debar/issues/107",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 113,
-     "title": "A pull request can loosen the checks that judge it",
-     "url": "https://github.com/debar-security/debar/issues/113",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3929,6 +3909,16 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 101,
+     "title": "Every pull request gets a second automated review from another vendor",
+     "url": "https://github.com/debar-security/debar/issues/101",
+     "state": "closed",
+     "closedAt": "2026-12-25T06:48:59Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 535,
@@ -4029,13 +4019,23 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 113,
+     "title": "A pull request can loosen the checks that judge it",
+     "url": "https://github.com/debar-security/debar/issues/113",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
     {
      "number": 356,
      "title": "Debar cannot serve scans to many clients at once: the daemon runtime (native step 4)",
