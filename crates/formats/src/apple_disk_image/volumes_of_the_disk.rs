@@ -1,10 +1,11 @@
+use std::cell::Cell;
 use std::collections::BTreeSet;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::apple_disk_image::block_table::SECTOR_BYTES;
 use crate::apple_disk_image::disk_of_tables::OnTheDisk;
-use crate::big_endian::big_endian_u32;
+use crate::big_endian::{big_endian_u16, big_endian_u32};
 use crate::file_system_volume::{file_system_volume_held_in, is_a_disc};
 use crate::little_endian::Fields;
 use crate::object::Object;
@@ -24,13 +25,22 @@ const FEWEST_BYTES_BETWEEN_GUID_ENTRIES: u64 = 128;
 const APPLE_PARTITION_MARK: &[u8] = b"PM";
 const APPLE_PARTITION_ENTRY_BYTES: usize = 16;
 const APPLE_DRIVER_MARK: &[u8] = b"ER";
+const BLOCK_SIZE_AT: usize = 2;
 const UNITS_FOR_A_PARTITION_LOOKED_UP: u64 = 24;
+const MOST_ENTRIES_FOR_EACH_BYTE_OF_THE_IMAGE: u64 = 1;
 
 pub fn every_volume_is_shown_by_a_table(
     disk: &Object<'_>,
     tables: &[OnTheDisk],
+    bytes_of_the_image: u64,
 ) -> Result<bool, InputError> {
-    let disk = DiskInTables { disk, tables };
+    let disk = DiskInTables {
+        disk,
+        tables,
+        entries_the_image_has_bytes_for: Cell::new(
+            bytes_of_the_image.saturating_mul(MOST_ENTRIES_FOR_EACH_BYTE_OF_THE_IMAGE),
+        ),
+    };
     if disk.volume_at(0, disk.length()) == Volumes::EachShown {
         return Ok(true);
     }
@@ -64,6 +74,13 @@ impl Volumes {
 struct DiskInTables<'d, 'o> {
     disk: &'d Object<'o>,
     tables: &'d [OnTheDisk],
+    entries_the_image_has_bytes_for: Cell<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NextEntry {
+    IsLookedUp,
+    IsMoreThanTheImageHasBytesFor,
 }
 
 impl DiskInTables<'_, '_> {
@@ -105,10 +122,15 @@ impl DiskInTables<'_, '_> {
         self.volume_at(first.saturating_mul(sector), count.saturating_mul(sector))
     }
 
-    fn a_partition_is_looked_up(&self) -> Result<(), InputError> {
+    fn next_entry(&self) -> Result<NextEntry, InputError> {
+        let Some(left) = self.entries_the_image_has_bytes_for.get().checked_sub(1) else {
+            return Ok(NextEntry::IsMoreThanTheImageHasBytesFor);
+        };
+        self.entries_the_image_has_bytes_for.set(left);
         self.disk
             .work()
-            .charge_within_the_budget(UNITS_FOR_A_PARTITION_LOOKED_UP)
+            .charge_within_the_budget(UNITS_FOR_A_PARTITION_LOOKED_UP)?;
+        Ok(NextEntry::IsLookedUp)
     }
 
     fn is_one_volume(&self) -> Result<bool, InputError> {
@@ -195,7 +217,9 @@ impl DiskInTables<'_, '_> {
             if at >= self.length() {
                 break;
             }
-            self.a_partition_is_looked_up()?;
+            if self.next_entry()? == NextEntry::IsMoreThanTheImageHasBytesFor {
+                return Ok(Volumes::NotEachShown);
+            }
             let entry: [u8; GUID_ENTRY_BYTES] = self.read(at)?;
             let (first, last) = (Fields::of(&entry).u64_at(32), Fields::of(&entry).u64_at(40));
             if (first, last) == (0, 0) {
@@ -215,15 +239,14 @@ impl DiskInTables<'_, '_> {
 
     fn volumes_of_the_apple_maps(&self) -> Result<Volumes, InputError> {
         let driver: [u8; 4] = self.read(0)?;
-        let said = if driver.starts_with(APPLE_DRIVER_MARK) {
-            u64::from(big_endian_u32(&driver, 0) & 0xffff)
-        } else {
-            0
-        };
+        let stated = driver
+            .starts_with(APPLE_DRIVER_MARK)
+            .then(|| u64::from(big_endian_u16(&driver, BLOCK_SIZE_AT)));
+        let is_another = |block: &u64| !SECTOR_SIZES.contains(block);
         let mut volumes = Volumes::NoneFound;
         let mut maps_end_at = 0u64;
-        for block in SECTOR_SIZES.into_iter().chain([said]) {
-            if block < maps_end_at && block != said {
+        for block in SECTOR_SIZES.into_iter().chain(stated.filter(is_another)) {
+            if block < maps_end_at && Some(block) != stated {
                 continue;
             }
             let map = self.apple_map(block)?;
@@ -245,7 +268,10 @@ impl DiskInTables<'_, '_> {
             if at >= self.length() {
                 break;
             }
-            self.a_partition_is_looked_up()?;
+            if self.next_entry()? == NextEntry::IsMoreThanTheImageHasBytesFor {
+                volumes = Volumes::NotEachShown;
+                break;
+            }
             let entry: [u8; APPLE_PARTITION_ENTRY_BYTES] = self.read(at)?;
             if entry.starts_with(APPLE_PARTITION_MARK) {
                 entries = entries.max(u64::from(big_endian_u32(&entry, 4)));
@@ -315,7 +341,7 @@ mod tests {
         disk.resize(1024 + 128 * usize::try_from(ENTRIES).unwrap(), 0);
         let work = WorkMeter::unlimited();
         let disk = Object::held(disk, work.clone());
-        assert!(!every_volume_is_shown_by_a_table(&disk, &[]).unwrap());
+        assert!(!every_volume_is_shown_by_a_table(&disk, &[], disk.length()).unwrap());
         assert!(work.spent() >= u64::from(ENTRIES) * UNITS_FOR_A_PARTITION_LOOKED_UP);
     }
     fn boot_record_listing(kind_of_the_second: u8, sectors_of_the_second: u32) -> Vec<u8> {
@@ -352,10 +378,90 @@ mod tests {
         {
             let disk = Object::held(boot_record_listing(kind, sectors), WorkMeter::unlimited());
             assert_eq!(
-                every_volume_is_shown_by_a_table(&disk, &first_alone).unwrap(),
+                every_volume_is_shown_by_a_table(&disk, &first_alone, disk.length()).unwrap(),
                 every_volume_is_shown,
                 "{kind} {sectors}"
             );
+        }
+    }
+
+    const PARTITION_SHOWN: OnTheDisk = OnTheDisk {
+        starts_at: 4096,
+        length: 4096,
+    };
+
+    fn disk_with(pieces: &[(usize, &[u8])]) -> Vec<u8> {
+        let mut disk = vec![0u8; 16 * SECTOR];
+        for (at, piece) in pieces {
+            let there = disk.get_mut(*at..).unwrap();
+            there.get_mut(..piece.len()).unwrap().copy_from_slice(piece);
+        }
+        disk
+    }
+
+    fn apple_map_entry(entries: u32, first: u32, count: u32) -> Vec<u8> {
+        let numbers = [entries, first, count].map(u32::to_be_bytes);
+        [b"PM\0\0".as_slice(), numbers.as_flattened()].concat()
+    }
+
+    fn is_shown_by_a_table(disk: Vec<u8>, bytes_of_the_image: u64) -> bool {
+        let disk = Object::held(disk, WorkMeter::unlimited());
+        every_volume_is_shown_by_a_table(&disk, &[PARTITION_SHOWN], bytes_of_the_image).unwrap()
+    }
+
+    #[test]
+    fn a_map_is_read_in_blocks_of_whatever_size_its_drivers_state() {
+        let of_a_volume_shown = apple_map_entry(1, 8, 8);
+        let of_a_volume_not_shown = apple_map_entry(1, 1, 1);
+        for stated in [16u16, 256, 496, 528, 2048, 3000] {
+            let driver = [APPLE_DRIVER_MARK, &stated.to_be_bytes()].concat();
+            let disk = disk_with(&[
+                (0, &driver),
+                (SECTOR, &of_a_volume_shown),
+                (usize::from(stated), &of_a_volume_not_shown),
+            ]);
+            assert!(!is_shown_by_a_table(disk, 1 << 20), "{stated}");
+        }
+    }
+
+    #[test]
+    fn an_entry_of_a_map_where_a_disk_without_drivers_starts_is_no_entry_of_its_map() {
+        let without_an_end = apple_map_entry(u32::MAX, 0, 0);
+        let of_a_volume_shown = apple_map_entry(1, 8, 8);
+        let disk = disk_with(&[(0, &without_an_end), (SECTOR, &of_a_volume_shown)]);
+        assert!(is_shown_by_a_table(disk, 1 << 20));
+    }
+
+    #[test]
+    fn no_volume_is_said_to_be_shown_by_tables_with_more_entries_than_the_image_has_bytes() {
+        const ENTRIES: u32 = 12;
+        const LOOKS_FOR_THE_OTHER_MAPS: u64 = 5;
+        let map = apple_map_entry(ENTRIES, 8, 8);
+        let mut guid_header = [0u8; GUID_HEADER_BYTES];
+        guid_header
+            .get_mut(..8)
+            .unwrap()
+            .copy_from_slice(GUID_HEADER_MARK);
+        for (at, value) in [(72, 2), (80, ENTRIES), (84, 128)] {
+            guid_header
+                .get_mut(at..at + 4)
+                .unwrap()
+                .copy_from_slice(&value.to_le_bytes());
+        }
+        let guid_entry = [8u64, 15].map(u64::to_le_bytes);
+        for disk in [
+            disk_with(&[(SECTOR, &map)]),
+            disk_with(&[
+                (SECTOR, &guid_header),
+                (2 * SECTOR + 32, guid_entry.as_flattened()),
+            ]),
+        ] {
+            let entries = u64::from(ENTRIES);
+            assert!(is_shown_by_a_table(
+                disk.clone(),
+                entries + LOOKS_FOR_THE_OTHER_MAPS
+            ));
+            assert!(!is_shown_by_a_table(disk, entries - 1));
         }
     }
 }
