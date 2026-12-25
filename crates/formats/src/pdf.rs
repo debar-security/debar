@@ -23,6 +23,7 @@ mod script_walk;
 mod searchable;
 mod security_handler;
 mod settled_reading;
+mod standard_handlers;
 mod stream_length;
 mod string_values;
 mod syntax;

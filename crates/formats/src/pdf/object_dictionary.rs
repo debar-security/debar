@@ -2,26 +2,40 @@ use crate::pdf::names::{DocumentSigns, NameState, mark_for_reference, name_read}
 use crate::pdf::objects::{Home, Mark, ObjectTable, StreamBounds, object_id};
 use crate::pdf::searchable::Searchable;
 use crate::pdf::token_walk::{ReadPastLines, Token, TokenWalk};
-use crate::pdf::tokens::{hex_pair, is_digit, next_object, read_count};
+use crate::pdf::tokens::{dictionary_int, hex_pair, is_digit, next_object, read_count};
 
 const STREAM_KEYWORD: &[u8] = b"stream";
 const END_STREAM_KEYWORD: &[u8] = b"endstream";
+const HINT_TABLE_KEY: &[u8] = b"/H";
 const LONGEST_NAME: usize = 63;
 const BYTES_EXAMINED_RECOGNISING_A_NAME: u64 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HintTable {
+    pub at: u64,
+}
+
+impl HintTable {
+    fn named_in<T: Searchable + ?Sized>(text: &T, dictionary: DictionaryBounds) -> Option<Self> {
+        let at = dictionary_int(text, dictionary.start, dictionary.length, HINT_TABLE_KEY);
+        u64::try_from(at)
+            .ok()
+            .filter(|at| *at > 0 && *at < text.length())
+            .map(|at| Self { at })
+    }
+}
 
 pub fn read_object<T: Searchable + ?Sized>(
     text: &T,
     table: &mut ObjectTable,
     index: usize,
     signs: &mut DocumentSigns,
-) {
+) -> Option<HintTable> {
     text.count_an_object_read();
-    let Some(object) = table.get(index) else {
-        return;
-    };
+    let object = table.get(index)?;
     let (start, size, home) = (object.start, object.size, object.home);
     if start > text.length() || size == 0 {
-        return;
+        return None;
     }
     if home == Home::Document
         && let Some(bounds) = stream_bounds(text, start, size)
@@ -30,13 +44,11 @@ pub fn read_object<T: Searchable + ?Sized>(
         object.marks.set(Mark::Stream);
         object.stream = Some(bounds);
     }
-    let Some(dictionary) = dictionary_bounds(text, start, size) else {
-        return;
-    };
+    let dictionary = dictionary_bounds(text, start, size)?;
     if let Some(object) = table.get_mut(index) {
         object.marks.set(Mark::Dictionary);
     }
-    read_names(text, table, index, dictionary, signs);
+    read_names(text, table, index, dictionary, signs)
 }
 
 fn stream_bounds<T: Searchable + ?Sized>(text: &T, start: u64, size: u64) -> Option<StreamBounds> {
@@ -159,14 +171,15 @@ fn read_names<T: Searchable + ?Sized>(
     index: usize,
     dictionary: DictionaryBounds,
     signs: &mut DocumentSigns,
-) {
+) -> Option<HintTable> {
+    let mut linearized = false;
     let mut state = NameState::None;
     let mut at = dictionary.start;
     let mut left = dictionary.length;
     let mut references = References::until(text, dictionary.end());
     while left > 0 {
         let Some(slash) = text.find_byte(b'/', at, at.saturating_add(left.unsigned_abs())) else {
-            return;
+            break;
         };
         left = left.saturating_sub(i64::try_from(slash.saturating_sub(at)).unwrap_or(i64::MAX));
         at = slash;
@@ -205,7 +218,7 @@ fn read_names<T: Searchable + ?Sized>(
             name_length = name_length.saturating_add(1);
         }
         let Some(object) = table.get_mut(index) else {
-            return;
+            break;
         };
         text.count_bytes_examined(BYTES_EXAMINED_RECOGNISING_A_NAME);
         name_read(
@@ -216,7 +229,10 @@ fn read_names<T: Searchable + ?Sized>(
             signs,
         );
         match state {
-            NameState::Linearized => state = NameState::None,
+            NameState::Linearized => {
+                linearized = true;
+                state = NameState::None;
+            }
             NameState::LaunchAction => signs.launches_a_program = true,
             _ => {}
         }
@@ -228,12 +244,15 @@ fn read_names<T: Searchable + ?Sized>(
             }
             let reference = references.next_from(at);
             if reference == Reference::Unreadable {
-                return;
+                break;
             }
             follow_reference(reference, table, index, mark);
             state = NameState::None;
         }
     }
+    linearized
+        .then(|| HintTable::named_in(text, dictionary))
+        .flatten()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -429,7 +448,7 @@ mod tests {
             let length = text.as_slice().length();
             let mut table = ObjectTable::default();
             let index = table.push(1, 0, length, Home::Document).unwrap();
-            read_object(&counted, &mut table, index, &mut DocumentSigns::default());
+            let _ = read_object(&counted, &mut table, index, &mut DocumentSigns::default());
             let read = counted.read();
             assert!(
                 read <= MOST_READS_OF_A_BYTE * length,
@@ -461,7 +480,7 @@ mod tests {
             let length = text.as_slice().length();
             let mut table = ObjectTable::default();
             let index = table.push(1, 0, length, Home::Document).unwrap();
-            read_object(&counted, &mut table, index, &mut DocumentSigns::default());
+            let _ = read_object(&counted, &mut table, index, &mut DocumentSigns::default());
             let read = counted.read();
             assert!(
                 read <= MOST_READS_OF_A_BYTE * length,
@@ -479,7 +498,7 @@ mod tests {
         table
             .push(object_id(5, 0), 0, length, Home::Document)
             .unwrap();
-        read_object(first, &mut table, 0, &mut DocumentSigns::default());
+        let _ = read_object(first, &mut table, 0, &mut DocumentSigns::default());
         table.objects().iter().map(|object| object.marks).collect()
     }
 

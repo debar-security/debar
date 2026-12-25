@@ -6,6 +6,7 @@ mod object_reader;
 mod rationed_text;
 mod stream_dictionary;
 
+pub use lexer::{Lexer, Token};
 pub use listed_objects::{
     ListedAt, RowsOfAStream, each_row_of_a_table, rows_laid_out_by, value_of_the_object_at,
 };

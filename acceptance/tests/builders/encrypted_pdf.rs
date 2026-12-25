@@ -9,6 +9,7 @@ const PADDING: [u8; 32] = [
     0x2e, 0x2e, 0x00, 0xb6, 0xd0, 0x68, 0x3e, 0x80, 0x2f, 0x0c, 0xa9, 0xfe, 0x64, 0x53, 0x69, 0x7a,
 ];
 const DOCUMENT_ID: &[u8] = b"debar-test-id-16";
+const BYTES_THE_END_IS_SEARCHED_IN: usize = 2048;
 const PERMISSIONS: i32 = -4;
 const OWNER_PASSWORD: &[u8] = b"owner";
 const FILE_KEY_OF_REVISION_6: [u8; 32] = *b"a file key of revision 6, 32 byt";
@@ -33,6 +34,13 @@ pub enum Stored {
 pub enum Ending {
     StartOfTheCrossReferenceAndEndOfFile,
     NoEndOfFileMark,
+    SavedForTheWeb(LastTrailer),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LastTrailer {
+    NamesNoEncryption,
+    NamesTheEncryptionWithoutAnId,
 }
 
 pub enum Part<'p> {
@@ -60,7 +68,15 @@ pub fn pdf_with_a_security_handler(
     ending: Ending,
 ) -> Vec<u8> {
     let (file_key, dictionary) = security_handler(handler, user_password);
+    let encrypt = parts.len() + 1;
+    let whole_trailer = format!(
+        "trailer\n<< /Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n0\n",
+        id = hex(DOCUMENT_ID),
+    );
     let mut document = b"%PDF-1.7\n".to_vec();
+    if let Ending::SavedForTheWeb(_) = ending {
+        document.extend_from_slice(&start_saved_for_the_web(encrypt + 1, &whole_trailer));
+    }
     for (number, part) in (1u32..).zip(parts) {
         document.extend_from_slice(format!("{number} 0 obj\n").as_bytes());
         let cipher = |plain: &[u8]| match stored {
@@ -88,20 +104,37 @@ pub fn pdf_with_a_security_handler(
         }
         document.extend_from_slice(b"\nendobj\n");
     }
-    let encrypt = parts.len() + 1;
     document.extend_from_slice(format!("{encrypt} 0 obj\n{dictionary}\nendobj\n").as_bytes());
-    document.extend_from_slice(
-        format!(
-            "trailer\n<< /Root 1 0 R /Encrypt {encrypt} 0 R /ID [<{id}> <{id}>] >>\nstartxref\n0\n{end}",
-            id = hex(DOCUMENT_ID),
-            end = match ending {
-                Ending::StartOfTheCrossReferenceAndEndOfFile => "%%EOF\n",
-                Ending::NoEndOfFileMark => "",
-            }
-        )
-        .as_bytes(),
-    );
+    let end = match ending {
+        Ending::StartOfTheCrossReferenceAndEndOfFile => format!("{whole_trailer}%%EOF\n"),
+        Ending::NoEndOfFileMark => whole_trailer,
+        Ending::SavedForTheWeb(last_trailer) => {
+            let named = match last_trailer {
+                LastTrailer::NamesNoEncryption => String::new(),
+                LastTrailer::NamesTheEncryptionWithoutAnId => format!("/Encrypt {encrypt} 0 R"),
+            };
+            format!(
+                "%{:BYTES_THE_END_IS_SEARCHED_IN$}\ntrailer\n<< /Size {encrypt} {named} >>\nstartxref\n0\n%%EOF\n",
+                ""
+            )
+        }
+    };
+    document.extend_from_slice(end.as_bytes());
     document
+}
+
+pub fn handler_dictionary(handler: Handler) -> String {
+    security_handler(handler, b"").1
+}
+
+fn start_saved_for_the_web(number: usize, whole_trailer: &str) -> Vec<u8> {
+    const BYTES_BEFORE_THE_START: usize = "%PDF-1.7\n".len();
+    let start = |hint_table_at: usize| {
+        format!(
+            "{number} 0 obj\n<< /Linearized 1 /H [{hint_table_at:10} 40] >>\nendobj\n{whole_trailer}%%EOF\n"
+        )
+    };
+    start(BYTES_BEFORE_THE_START + start(0).len()).into_bytes()
 }
 
 fn security_handler(handler: Handler, user_password: &[u8]) -> (Vec<u8>, String) {

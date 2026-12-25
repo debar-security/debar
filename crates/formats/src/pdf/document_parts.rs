@@ -7,7 +7,6 @@ use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
 use crate::object::Object;
-use crate::pdf::ciphers::Decryption;
 use crate::pdf::document::DocumentBytes;
 use crate::pdf::encryption::ends_with_an_encrypt_key;
 use crate::pdf::extraction::{Extracted, Extraction, PageText, PageTextBytes, page_text_bytes};
@@ -19,7 +18,7 @@ use crate::pdf::reading_by_the_format::{
     ReadByTheReference, ReadingByTheFormat, Until, is_read_by_the_format_too,
 };
 use crate::pdf::searchable::Searchable;
-use crate::pdf::security_handler::decryption;
+use crate::pdf::security_handler::{OpenedEncryption, StatedEncryption};
 use crate::pdf::stream_length::LengthValueWalk;
 
 const HEADER: &[u8] = b"%PDF-";
@@ -39,7 +38,7 @@ pub struct OpenDocument<'o> {
     streams: ObjectStreams<'o>,
     signs: DocumentSigns,
     encrypted: bool,
-    decryption: Option<Decryption>,
+    opened_encryption: Option<OpenedEncryption>,
     next: usize,
     waiting: Waiting<'o>,
     refused_walk_state_named: bool,
@@ -68,6 +67,9 @@ impl<'o> PartSource<'o> for DocumentParts<'o> {
                     if let Some(mut open) = open(&object, encryption_wanted, &walk_memory)? {
                         if context.content_switches().lzw_streams == LzwStreams::LeftEncoded {
                             open.leave_lzw_streams_encoded();
+                        }
+                        if open.names_another_handler() {
+                            context.reached_silently(Limit::DamagedStructure);
                         }
                         let still_encrypted = open.still_encrypted();
                         *self = Self::Open(Box::new(open));
@@ -130,10 +132,13 @@ fn open<'o>(
     };
     let mut table = ObjectTable::within(walk_memory);
     let mut signs = DocumentSigns::default();
+    let mut stated_encryption = StatedEncryption::at_the_end_of(&document);
     find_objects(&document, &mut table);
     let mut length_value_walk = LengthValueWalk::new(&document);
     for index in 0..table.len() {
-        read_object(&document, &mut table, index, &mut signs);
+        if let Some(hint_table) = read_object(&document, &mut table, index, &mut signs) {
+            stated_encryption.replace_by_the_trailer_before(hint_table, &document);
+        }
         if document.refused() {
             break;
         }
@@ -149,7 +154,7 @@ fn open<'o>(
         in_the_trailer_window || document.encrypt_key_seen()
     };
     document.stop_watching_for_an_encrypt_key();
-    let decryption = decryption(&document, &table, &object.work())?;
+    let opened_encryption = stated_encryption.decryption(&document, &table, &object.work())?;
     document.take_failure()?;
     Ok(Some(OpenDocument {
         document,
@@ -158,7 +163,7 @@ fn open<'o>(
         streams: ObjectStreams::within(walk_memory),
         signs,
         encrypted,
-        decryption,
+        opened_encryption,
         next: 0,
         waiting: Waiting::Nothing,
         refused_walk_state_named: false,
@@ -171,7 +176,11 @@ fn open<'o>(
 
 impl<'o> OpenDocument<'o> {
     const fn still_encrypted(&self) -> bool {
-        self.encrypted && self.decryption.is_none()
+        self.encrypted && self.opened_encryption.is_none()
+    }
+
+    const fn names_another_handler(&self) -> bool {
+        matches!(&self.opened_encryption, Some(opened) if opened.another_handler_is_named)
     }
 
     fn leave_lzw_streams_encoded(&mut self) {
@@ -292,7 +301,10 @@ impl<'o> OpenDocument<'o> {
             table: &mut self.table,
             streams: &mut self.streams,
             signs: &mut self.signs,
-            decryption: self.decryption.as_ref(),
+            decryption: self
+                .opened_encryption
+                .as_ref()
+                .map(|opened| &opened.decryption),
             still_encrypted,
             read_by_the_reference: &mut self.read_by_the_reference,
             by_the_format: &mut self.by_the_format,

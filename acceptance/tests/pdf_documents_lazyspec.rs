@@ -21,7 +21,10 @@ use sha2::{Digest as _, Sha256};
 #[path = "builders/encrypted_pdf.rs"]
 mod encrypted_pdf;
 
-use encrypted_pdf::{Ending, Handler, Part, Stored, encrypted_pdf, pdf_with_a_security_handler};
+use encrypted_pdf::{
+    Ending, Handler, LastTrailer, Part, Stored, encrypted_pdf, handler_dictionary,
+    pdf_with_a_security_handler,
+};
 
 const FILE_TYPES: &str = "0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n";
 const STREAM_BODY: &[u8] = b"PDFSTREAMBODY";
@@ -494,6 +497,14 @@ fn an_object_refused_by_a_limit_ends_the_scan_of_a_pdfs_objects() {
     assert!(holding(&admitted, &later).is_some(), "{REQUIREMENT}");
 }
 
+const EVERY_HANDLER: [Handler; 5] = [
+    Handler::Rc4OfRevision2,
+    Handler::Rc4OfRevision3,
+    Handler::AesOfRevision4,
+    Handler::AesOfRevision5,
+    Handler::AesOfRevision6,
+];
+
 #[test]
 fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
     const REQUIREMENT: &str =
@@ -554,13 +565,7 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
         encrypted_pdf(handler, password, &objects)
     };
 
-    for handler in [
-        Handler::Rc4OfRevision2,
-        Handler::Rc4OfRevision3,
-        Handler::AesOfRevision4,
-        Handler::AesOfRevision5,
-        Handler::AesOfRevision6,
-    ] {
+    for handler in EVERY_HANDLER {
         for literal in [false, true] {
             let pdf = document(handler, b"", literal, true);
             let found = objects(&directory, &compiled.image, &pdf, &[]);
@@ -597,6 +602,98 @@ fn an_encrypted_pdf_that_opens_with_an_empty_password_is_scanned_decrypted() {
     assert_eq!(native.not_scanned, ["encrypted-document"], "{REQUIREMENT}");
 
     without_a_trailer_read_nothing_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
+    saved_for_the_web_it_is_deciphered(REQUIREMENT, &directory, &compiled.image, &flated);
+    another_encryption_named_beside_the_one_opened_is_told(
+        REQUIREMENT,
+        &directory,
+        &compiled.image,
+    );
+}
+
+fn another_encryption_named_beside_the_one_opened_is_told(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+) {
+    let handler = Handler::Rc4OfRevision3;
+    let the_same = handler_dictionary(handler);
+    let another = handler_dictionary(Handler::Rc4OfRevision2);
+    let another_escaped = another.replace("/Filter /Standard", "/Fi#6cter /St#61ndard");
+    let both_in_one = format!("{the_same}\n{the_same}");
+    let of_a_structure = "<< /S /Standard >>".to_owned();
+    for (beside, found, is_named) in [
+        (the_same, [].as_slice(), false),
+        (of_a_structure, &[], false),
+        (another, &[], true),
+        (another_escaped, &[OBFUSCATED_NAME], true),
+        (both_in_one, &[], true),
+    ] {
+        let document = encrypted_pdf(
+            handler,
+            b"",
+            &[
+                Part::Plain(b"<< /Type /Catalog >>"),
+                Part::Plain(beside.as_bytes()),
+            ],
+        );
+        let input = directory.join("another-encryption.pdf");
+        write_file(&input, &document).unwrap();
+        finds_and_names(
+            image,
+            &input,
+            found,
+            is_named,
+            &format!("{requirement}: {beside}"),
+        );
+    }
+}
+
+fn saved_for_the_web_it_is_deciphered(
+    requirement: &str,
+    directory: &Path,
+    image: &Path,
+    flated: &[u8],
+) {
+    let quiet = text_holding(b"nothing to find", "a quiet stream");
+    for handler in EVERY_HANDLER {
+        for last_trailer in [
+            LastTrailer::NamesNoEncryption,
+            LastTrailer::NamesTheEncryptionWithoutAnId,
+        ] {
+            let case = format!("{requirement}: {handler:?}, {last_trailer:?}");
+            let document = |password: &[u8], content: &[u8]| {
+                pdf_with_a_security_handler(
+                    handler,
+                    password,
+                    &[
+                        Part::Plain(b"<< /Type /Catalog >>"),
+                        Part::Stream {
+                            dictionary: "/Filter /FlateDecode",
+                            data: &zlib(content),
+                        },
+                    ],
+                    Stored::Enciphered,
+                    Ending::SavedForTheWeb(last_trailer),
+                )
+            };
+            let found = objects(directory, image, &document(b"", flated), &[]);
+            assert_eq!(
+                holding(&found, flated).map(detections),
+                Some(vec!["Test.Stream.UNOFFICIAL".to_owned()]),
+                "{case}"
+            );
+            for (password, verdict, not_scanned) in [
+                (b"".as_slice(), "clean", [].as_slice()),
+                (b"secret", "incomplete", ["encrypted-document"].as_slice()),
+            ] {
+                let input = directory.join("saved-for-the-web.pdf");
+                write_file(&input, &document(password, &quiet)).unwrap();
+                let native = native_verdict(image, &input).unwrap();
+                assert_eq!(native.verdict, verdict, "{case}");
+                assert_eq!(native.not_scanned, not_scanned, "{case}");
+            }
+        }
+    }
 }
 
 fn without_a_trailer_read_nothing_is_deciphered(
