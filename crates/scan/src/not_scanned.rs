@@ -1,5 +1,8 @@
-use debar_formats::{EncryptedContent, Fact, FileSystemVolume, MacroLanguage, Unsupported};
-use debar_image::ObjectKind;
+use debar_formats::{
+    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, UnopenedFormat,
+    Unsupported, XmlDocument,
+};
+use debar_image::{EngineFeature, ObjectKind};
 
 use crate::report::LayerId;
 
@@ -9,10 +12,12 @@ pub enum NotScannedCause {
     Encrypted,
     Limit,
     ProgramFault,
+    ProgramStop,
     Damage,
     Unsupported,
     SwitchedOff(SwitchedOff),
     NotAccountedFor,
+    SwitchedOffByTheDatabases(EngineFeature),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +65,7 @@ pub(crate) enum FoundInside {
 pub(crate) enum Structure {
     ArjMainHeader,
     MbrPartitionTable,
+    UuencodedLines,
 }
 
 pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
@@ -84,6 +90,7 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+const UUENCODED_FILE: &str = "uuencoded-file";
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
 pub(crate) const LONGEST_START_TESTED: u64 = 3;
@@ -94,6 +101,25 @@ const fn content(what: &'static str) -> KindLeftUnopened {
         only_when_it_starts_with: ANY_START,
         shown_by: None,
         found_inside: FoundInside::LeftForItsOwnType,
+    }
+}
+
+const COMPRESSED_FLASH_FILE: KindLeftUnopened = KindLeftUnopened {
+    only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
+    ..content("compressed-flash-file")
+};
+
+const fn content_shown_by(what: &'static str, structure: Structure) -> KindLeftUnopened {
+    KindLeftUnopened {
+        shown_by: Some(structure),
+        ..content(what)
+    }
+}
+
+const fn recorded_inside(kind: KindLeftUnopened) -> KindLeftUnopened {
+    KindLeftUnopened {
+        found_inside: FoundInside::Recorded,
+        ..kind
     }
 }
 
@@ -151,12 +177,12 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
+        ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
-        ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
-            shown_by: Some(Structure::ArjMainHeader),
-            found_inside: FoundInside::Recorded,
-            ..content("arj-archive")
-        }),
+        ObjectKind::ArjSelfExtracting => Some(recorded_inside(content_shown_by(
+            "arj-archive",
+            Structure::ArjMainHeader,
+        ))),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -165,7 +191,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftHelp => Some(content("chm-file")),
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
-        ObjectKind::BinHex => Some(content("binhex-file")),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
         ObjectKind::SymbianInstaller => Some(content("sis-file")),
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
@@ -174,10 +200,10 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HfsPlusPartition => Some(content("hfs-plus-partition")),
         ObjectKind::GuidPartitionTable => Some(content("gpt-partition-table")),
         ObjectKind::ApplePartitionMap => Some(content("apple-partition-map")),
-        ObjectKind::MasterBootRecord => Some(KindLeftUnopened {
-            shown_by: Some(Structure::MbrPartitionTable),
-            ..content("mbr-partition-table")
-        }),
+        ObjectKind::MasterBootRecord => Some(content_shown_by(
+            "mbr-partition-table",
+            Structure::MbrPartitionTable,
+        )),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
         ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
@@ -189,14 +215,135 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
-        ObjectKind::Uuencoded => Some(content("uuencoded-file")),
-        ObjectKind::ScriptEncoded => Some(content("encoded-script")),
+        ObjectKind::Uuencoded => Some(content_shown_by(UUENCODED_FILE, Structure::UuencodedLines)),
+        ObjectKind::UuencodedDataInAText => Some(content(UUENCODED_FILE)),
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(content("encoded-script"))
+        }
         ObjectKind::CryptFf => Some(content("cryptff-file")),
         ObjectKind::RichText => Some(content("rtf-document")),
-        ObjectKind::Flash => Some(KindLeftUnopened {
-            only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
-            ..content("compressed-flash-file")
-        }),
+        ObjectKind::Flash => Some(COMPRESSED_FLASH_FILE),
+    }
+}
+
+pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> {
+    match kind {
+        ObjectKind::Html | ObjectKind::HtmlUtf16 => Some(EngineFeature::DocumentHtml),
+        ObjectKind::Mail | ObjectKind::Mhtml => Some(EngineFeature::MailMbox),
+        ObjectKind::Pdf | ObjectKind::XmlDataPackage => Some(EngineFeature::DocumentPdf),
+        ObjectKind::Ole2 => Some(EngineFeature::ArchiveOle2),
+        ObjectKind::Zip
+        | ObjectKind::OfficeOpenWord
+        | ObjectKind::OfficeOpenPresentation
+        | ObjectKind::OfficeOpenSpreadsheet
+        | ObjectKind::HangulOpen
+        | ObjectKind::ZipSelfExtracting => Some(EngineFeature::ArchiveZip),
+        ObjectKind::Gzip => Some(EngineFeature::ArchiveGzip),
+        ObjectKind::Bzip2 => Some(EngineFeature::ArchiveBzip2),
+        ObjectKind::Xz => Some(EngineFeature::ArchiveXz),
+        ObjectKind::SevenZip | ObjectKind::SevenZipSelfExtracting => {
+            Some(EngineFeature::ArchiveSevenZip)
+        }
+        ObjectKind::MicrosoftCabinet | ObjectKind::CabinetSelfExtracting => {
+            Some(EngineFeature::ArchiveCab)
+        }
+        ObjectKind::PosixTar | ObjectKind::OldTar => Some(EngineFeature::ArchiveTar),
+        ObjectKind::CpioOld | ObjectKind::CpioOdc | ObjectKind::CpioNewc | ObjectKind::CpioCrc => {
+            Some(EngineFeature::ArchiveCpio)
+        }
+        ObjectKind::Rar
+        | ObjectKind::RarSelfExtracting
+        | ObjectKind::Rar5SelfExtracting
+        | ObjectKind::Rar14SelfExtracting
+        | ObjectKind::Rar4FoundByDebarAlone => Some(EngineFeature::ArchiveRar),
+        ObjectKind::Arj | ObjectKind::ArjSelfExtracting => Some(EngineFeature::ArchiveArj),
+        ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(EngineFeature::ArchiveEgg),
+        ObjectKind::Lha => Some(EngineFeature::ArchiveLha),
+        ObjectKind::Alz => Some(EngineFeature::ArchiveAlz),
+        ObjectKind::Xar => Some(EngineFeature::ArchiveXar),
+        ObjectKind::MicrosoftHelp => Some(EngineFeature::ArchiveChm),
+        ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
+        ObjectKind::Tnef => Some(EngineFeature::MailTnef),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
+        ObjectKind::SymbianInstaller => Some(EngineFeature::ArchiveSis),
+        ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
+        ObjectKind::Udf => Some(EngineFeature::ArchiveUdf),
+        ObjectKind::AppleDiskImage => Some(EngineFeature::ArchiveDmg),
+        ObjectKind::HfsPlusPartition => Some(EngineFeature::ArchiveHfsPlus),
+        ObjectKind::GuidPartitionTable => Some(EngineFeature::ArchiveGpt),
+        ObjectKind::ApplePartitionMap => Some(EngineFeature::ArchiveApm),
+        ObjectKind::MasterBootRecord => Some(EngineFeature::ArchiveMbr),
+        ObjectKind::NullsoftInstaller => Some(EngineFeature::ArchiveNsis),
+        ObjectKind::AutoIt => Some(EngineFeature::ArchiveAutoIt),
+        ObjectKind::InstallShieldMsi => Some(EngineFeature::ArchiveInstallShield),
+        ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
+        ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
+        ObjectKind::OneNote => Some(EngineFeature::DocumentOneNote),
+        ObjectKind::Uuencoded | ObjectKind::UuencodedDataInAText => {
+            Some(EngineFeature::OtherUuencoded)
+        }
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(EngineFeature::OtherScriptEncoder)
+        }
+        ObjectKind::CryptFf => Some(EngineFeature::OtherCryptFf),
+        ObjectKind::Untyped
+        | ObjectKind::Text
+        | ObjectKind::TextUtf8
+        | ObjectKind::TextUtf16LittleEndian
+        | ObjectKind::TextUtf16BigEndian
+        | ObjectKind::BinaryData
+        | ObjectKind::BtrfsVolume
+        | ObjectKind::Unreadable
+        | ObjectKind::Elf
+        | ObjectKind::MachO
+        | ObjectKind::MachOUniversal
+        | ObjectKind::WindowsExecutable
+        | ObjectKind::Script
+        | ObjectKind::RichText
+        | ObjectKind::Flash
+        | ObjectKind::HangulOle2
+        | ObjectKind::SelfExtracting
+        | ObjectKind::AnyPartition
+        | ObjectKind::Graphics
+        | ObjectKind::Gif
+        | ObjectKind::Png
+        | ObjectKind::Jpeg
+        | ObjectKind::Tiff
+        | ObjectKind::Riff
+        | ObjectKind::JavaClass
+        | ObjectKind::ScannerMetadata
+        | ObjectKind::PostScript
+        | ObjectKind::PythonCompiled
+        | ObjectKind::AiModel
+        | ObjectKind::WindowsShortcut
+        | ObjectKind::Other
+        | ObjectKind::Ignored => None,
+    }
+}
+
+pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
+    LeftUnscanned {
+        what: match unopened {
+            LeftByASwitch::RtfDocument => "rtf-document",
+            LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
+            LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
+            LeftByASwitch::UpxPackedImage => "upx-packed-image",
+            LeftByASwitch::UpackPackedImage | LeftByASwitch::UpackPackedImageInTwoSections => {
+                "upack-packed-image"
+            }
+            LeftByASwitch::FsgPackedImage => "fsg-packed-image",
+            LeftByASwitch::NspackPackedImage => "nspack-packed-image",
+            LeftByASwitch::MewPackedImage => "mew-packed-image",
+            LeftByASwitch::PespinPackedImage => "pespin-packed-image",
+            LeftByASwitch::PetitePackedImage => "petite-packed-image",
+            LeftByASwitch::YcPackedImage => "yc-packed-image",
+            LeftByASwitch::AspackPackedImage => "aspack-packed-image",
+            LeftByASwitch::WwpackPackedImage => "wwpack-packed-image",
+            LeftByASwitch::NormalisedText => "normalised-text",
+            LeftByASwitch::WebPageScripts => "web-page-scripts",
+            LeftByASwitch::LzwStreams => "pdf-lzw-streams",
+        },
+        cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }
 }
 
@@ -207,6 +354,31 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
         FileSystemVolume::ExFat => "exfat-volume",
         FileSystemVolume::Ntfs => "ntfs-volume",
         FileSystemVolume::Fat => "fat-volume",
+        FileSystemVolume::Hfs => "hfs-volume",
+        FileSystemVolume::Ext => "ext-volume",
+        FileSystemVolume::Xfs => "xfs-volume",
+        FileSystemVolume::SquashFs => "squashfs-volume",
+    })
+}
+
+pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanned {
+    match format {
+        UnopenedFormat::SymbianInstaller => not_built("sis-file"),
+        UnopenedFormat::OneNote => not_built("onenote-document"),
+        UnopenedFormat::Lha => not_built("lha-archive"),
+        UnopenedFormat::AppleDiskImage => not_built("dmg-image"),
+        UnopenedFormat::EncryptedAppleDiskImage => LeftUnscanned {
+            what: "dmg-image",
+            cause: NotScannedCause::Encrypted,
+        },
+    }
+}
+
+pub(crate) const fn xml_document_left_unopened(document: XmlDocument) -> LeftUnscanned {
+    not_built(match document {
+        XmlDocument::Word2003 => "word-2003-xml-document",
+        XmlDocument::Excel2003 => "excel-2003-xml-document",
+        XmlDocument::Hangul => "hwp-xml-document",
     })
 }
 
@@ -219,10 +391,10 @@ impl KindLeftUnopened {
         self.shown_by
     }
 
-    pub(crate) const fn left_unscanned(&self) -> LeftUnscanned {
+    pub(crate) const fn left_unscanned(&self, cause: NotScannedCause) -> LeftUnscanned {
         LeftUnscanned {
             what: self.what,
-            cause: NotScannedCause::NotBuilt,
+            cause,
         }
     }
 
@@ -230,16 +402,12 @@ impl KindLeftUnopened {
         !self.only_when_it_starts_with.is_empty()
     }
 
-    pub(crate) fn left_unscanned_when_it_starts(&self, start: &[u8]) -> Option<LeftUnscanned> {
-        let holds = !self.depends_on_its_start()
+    pub(crate) fn holds_when_it_starts(&self, start: &[u8]) -> bool {
+        !self.depends_on_its_start()
             || self
                 .only_when_it_starts_with
                 .iter()
-                .any(|expected| start.starts_with(expected));
-        holds.then_some(LeftUnscanned {
-            what: self.what,
-            cause: NotScannedCause::NotBuilt,
-        })
+                .any(|expected| start.starts_with(expected))
     }
 }
 
@@ -273,23 +441,6 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
         }
-        Fact::Unsupported(Unsupported::RtfDocument) => Some(not_built("rtf-document")),
-        Fact::Unsupported(Unsupported::CompressedFlashFile) => {
-            Some(not_built("compressed-flash-file"))
-        }
-        Fact::Unsupported(Unsupported::MachOUniversalBinary) => {
-            Some(not_built("mach-o-universal-binary"))
-        }
-        Fact::Unsupported(Unsupported::UpxPackedImage) => Some(not_built("upx-packed-image")),
-        Fact::Unsupported(Unsupported::UpackPackedImage) => Some(not_built("upack-packed-image")),
-        Fact::Unsupported(Unsupported::FsgPackedImage) => Some(not_built("fsg-packed-image")),
-        Fact::Unsupported(Unsupported::NspackPackedImage) => Some(not_built("nspack-packed-image")),
-        Fact::Unsupported(Unsupported::MewPackedImage) => Some(not_built("mew-packed-image")),
-        Fact::Unsupported(Unsupported::PespinPackedImage) => Some(not_built("pespin-packed-image")),
-        Fact::Unsupported(Unsupported::PetitePackedImage) => Some(not_built("petite-packed-image")),
-        Fact::Unsupported(Unsupported::YcPackedImage) => Some(not_built("yc-packed-image")),
-        Fact::Unsupported(Unsupported::AspackPackedImage) => Some(not_built("aspack-packed-image")),
-        Fact::Unsupported(Unsupported::WwpackPackedImage) => Some(not_built("wwpack-packed-image")),
         Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => {
             Some(not_built("rtf-content-outside-object-data"))
         }
@@ -305,6 +456,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
+        }
+        Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
+            Some(not_built("vba-project-code-page"))
         }
         Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
             Some(not_built("inno-setup-installer"))

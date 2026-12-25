@@ -112,8 +112,9 @@ fn metadata_of_a_tar_is_its_own_only_where_it_reads_as_what_its_type_holds() {
         ("KL", [b"n".repeat(255).as_slice(), b"m"].concat(), true),
         ("KL", text(3, 300), true),
         ("KL", [long_name.as_slice(), b"more\0"].concat(), true),
-        ("gxX", records.clone(), false),
-        ("gxX", record_of(88 * 1024), false),
+        ("xX", records.clone(), false),
+        ("g", records.clone(), true),
+        ("xX", record_of(88 * 1024), false),
         ("gxX", record_of(100 * 1024), true),
         ("gxX", text(3, 300), true),
         ("gxX", cut(&records), true),
@@ -125,8 +126,13 @@ fn metadata_of_a_tar_is_its_own_only_where_it_reads_as_what_its_type_holds() {
         ("NAEI", b"name".to_vec(), true),
     ] {
         for of_type in types.bytes() {
-            let archive = between_two_files(Entry::of_type("metadata", of_type, &contents));
-            let expected: &[&str] = if is_named { &[BYTES_IN_USE] } else { &[] };
+            let name = if b"KL".contains(&of_type) {
+                "././@LongLink"
+            } else {
+                "metadata"
+            };
+            let archive = between_two_files(Entry::of_type(name, of_type, &contents));
+            let expected: &[&str] = if is_named { &[DAMAGED] } else { &[] };
             assert_eq!(
                 named_in_tar(&archive),
                 expected,
@@ -144,7 +150,7 @@ fn an_entry_of_a_tar_that_holds_no_data_is_no_loss_whatever_size_it_declares() {
     for of_type in b"123456V" {
         let entry = Entry::of_type("link", *of_type, b"").declaring(5_000);
         let archive = between_two_files(entry);
-        let expected: &[&str] = if b"125".contains(of_type) {
+        let expected: &[&str] = if b"15".contains(of_type) {
             &[]
         } else {
             &[DAMAGED]

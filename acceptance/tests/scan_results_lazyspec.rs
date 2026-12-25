@@ -42,7 +42,6 @@ use serde_json::Value;
 
 type Checked<T> = Outcome<T>;
 
-const VBA_CODEPAGE_NOT_READ: u16 = 932;
 const OLE2_TYPE_AT: usize = 66;
 const OLE2_SIZE_AT: usize = 120;
 const OLE2_SIZE_BELOW_THE_TEXTS: u32 = 4_200;
@@ -1500,14 +1499,12 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 31] = [
+const UNOPENED_TYPES: [(&str, &str); 28] = [
     ("CL_TYPE_ARJ", "arj-archive"),
-    ("CL_TYPE_LHA_LZH", "lha-archive"),
     ("CL_TYPE_ALZ", "alz-archive"),
     ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_MSCHM", "chm-file"),
-    ("CL_TYPE_MSSZDD", "szdd-file"),
     ("CL_TYPE_TNEF", "tnef-file"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
@@ -1519,7 +1516,6 @@ const UNOPENED_TYPES: [(&str, &str); 31] = [
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
-    ("CL_TYPE_AUTOIT", "autoit-script"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
     ("CL_TYPE_XML_WORD", "word-2003-xml-document"),
     ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
@@ -1556,7 +1552,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 8] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
     ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
@@ -1576,7 +1572,6 @@ const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 9] = [
         "nsis-installer",
         FoundInside::AnExecutable,
     ),
-    ("CL_TYPE_AUTOIT", "autoit-script", FoundInside::AnExecutable),
     ("CL_TYPE_EGGSFX", "egg-archive", FoundInside::AnExecutable),
 ];
 
@@ -1865,21 +1860,7 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
         }],
     );
     let without_unicode_names = dir_records_without_unicode_module_names(&dir)?;
-    let in_a_codepage_not_read = dir_stream_in_codepage(
-        "Project",
-        VBA_CODEPAGE_NOT_READ,
-        &[Module {
-            name: "ThisModule".to_owned(),
-            source: Vec::new(),
-        }],
-    );
     Ok(vec![
-        left(
-            "ole2-vba-project-in-a-codepage-not-read",
-            ole2_document_holding_a_project(&compressed(&in_a_codepage_not_read)),
-            "content-found-and-not-handed-on",
-            "not-accounted-for",
-        ),
         left(
             "zip-member-whose-sizes-are-zip64-fields",
             zip_member_with_zip64_sizes(&clean_contents())?,
@@ -1890,6 +1871,16 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "ole2-vba-project-without-unicode-module-names",
             ole2_document_holding_a_project(&compressed(&without_unicode_names)),
             "vba-project-without-unicode-module-names",
+            "not-built",
+        ),
+        left(
+            "ole2-vba-project-in-a-code-page-debar-does-not-decode",
+            ole2_document_holding_a_project(&compressed(&dir_stream_in_codepage(
+                "VBAProject",
+                u16::MAX,
+                &[],
+            ))),
+            "vba-project-code-page",
             "not-built",
         ),
         left(
@@ -1962,6 +1953,8 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     for (index, (type_name, what)) in UNOPENED_TYPES.iter().enumerate() {
         let contents = if *type_name == "CL_TYPE_MBR" {
             disk_image_with_a_partition_table(&tagged(index))
+        } else if *type_name == "CL_TYPE_UUENCODED" {
+            [tagged(index), format!("\n{UUENCODED_LINES}").into_bytes()].concat()
         } else {
             tagged(index)
         };
@@ -2613,6 +2606,27 @@ fn a_limit_leaves_the_encryption_named(
     Ok(())
 }
 
+fn an_encrypted_stream_names_its_encryption_and_no_damage(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let encrypted_pdf = files.join("encrypted-pdf-holding-a-flate-stream");
+    let mut pdf = pdf_with_a_flate_stream(b"not yet deciphered, so no zlib stream");
+    pdf.extend_from_slice(b"trailer\n<< /Root 1 0 R /Encrypt 3 0 R >>\nstartxref\n0\n%%EOF\n");
+    write_file(&encrypted_pdf, &pdf)?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&encrypted_pdf))?;
+    let record = record_for(&records, &encrypted_pdf)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    Ok(())
+}
+
 fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Checked<()> {
     let mut flash = b"FWS\x0a".to_vec();
     flash.extend_from_slice(&clean_contents());
@@ -2773,6 +2787,31 @@ fn a_detection_leaves_unopened_content_named(
     Ok(())
 }
 
+fn content_a_database_switch_leaves_unopened_names_the_switch(
+    directory: &Path,
+    databases: &Path,
+    requirement: &str,
+) -> Checked<()> {
+    write_file(&databases.join("own.cfg"), b"DOCUMENT:0x7FB\n")?;
+    let compiled = compile(databases, directory, "pdf-switched-off")?;
+    let path = directory.join("switched-off.pdf");
+    write_file(&path, b"%PDF-1.4\n1 0 obj\n<<>>\nendobj\n%%EOF\n")?;
+    let (_, records) = scanned(debar_scan(&compiled.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(record["verdict"], "incomplete", "{requirement}: {record}");
+    assert_eq!(
+        record["findings"],
+        serde_json::json!([{
+            "kind": "not-scanned",
+            "what": "pdf-document",
+            "cause": "database-switch",
+            "switch": "document-pdf"
+        }]),
+        "{requirement}"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_that_content()
 -> Checked<()> {
@@ -2835,14 +2874,26 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             "{REQUIREMENT}: {name}"
         );
     }
+    content_a_database_switch_leaves_unopened_names_the_switch(
+        &directory,
+        &databases,
+        REQUIREMENT,
+    )?;
     files_that_stay_clean(REQUIREMENT, &compiled.image, &files)?;
     repeating_marks_cost_a_small_multiple_of_the_file(REQUIREMENT, &compiled.image, &files)?;
     a_mark_past_the_count_between_objects_taken_is_named(REQUIREMENT, &files)?;
     a_limit_leaves_the_encryption_named(REQUIREMENT, &compiled.image, &files)?;
+    an_encrypted_stream_names_its_encryption_and_no_damage(REQUIREMENT, &compiled.image, &files)?;
     a_detection_leaves_unopened_content_named(REQUIREMENT, &compiled.image, &files)?;
     a_rar_self_extractor_read_in_part_is_never_clean(REQUIREMENT, &compiled.image, &files)?;
     a_picture_without_a_hash_is_named(REQUIREMENT)?;
     a_disk_image_is_named_wherever_its_format_puts_its_mark(REQUIREMENT)?;
+    a_volume_is_named_by_its_header(REQUIREMENT)?;
+    a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(REQUIREMENT)?;
+    a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
+    encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
+    a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
+    only_what_a_program_wrote_as_a_kind_is_named(REQUIREMENT)?;
     a_page_whose_view_alone_is_trusted_names_the_views_after_it(REQUIREMENT)?;
     scripts_trusted_as_a_page_leave_only_data_files_to_name(REQUIREMENT)?;
     naming_zip64_sizes_costs_no_detection(REQUIREMENT)?;
@@ -2947,27 +2998,475 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             None,
         ),
     ] {
-        let file = directory.join(name);
-        write_file(&file, &contents)?;
-        let (exit, records) = scanned(debar_scan(&official.image)?.arg(&file))?;
-        let record = records.first().ok_or("no record")?;
-        let findings: Vec<&str> = record["findings"]
-            .as_array()
-            .ok_or("no findings")?
-            .iter()
-            .filter_map(|finding| finding["what"].as_str())
-            .collect();
-        assert_eq!(
-            findings,
-            named.into_iter().collect::<Vec<_>>(),
-            "{requirement}: {name}: {record}"
+        let named = named.map(|what| (what, "not-built"));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+fn only_what_is_named_is_left(
+    requirement: &str,
+    image: &Path,
+    file: &Path,
+    contents: &[u8],
+    named: Option<(&str, &str)>,
+) -> Checked<()> {
+    write_file(file, contents)?;
+    let (exit, records) = scanned(debar_scan(image)?.arg(file))?;
+    let record = records.first().ok_or("no record")?;
+    let expected: Vec<(String, String)> = named
+        .into_iter()
+        .map(|(what, cause)| (what.to_owned(), cause.to_owned()))
+        .collect();
+    assert_eq!(
+        content_findings(record)?,
+        expected,
+        "{requirement}: {}: {record}",
+        file.display()
+    );
+    let (verdict, code) = match named {
+        Some(_) => ("incomplete", 2),
+        None => ("clean", 0),
+    };
+    assert_eq!(
+        record["verdict"],
+        verdict,
+        "{requirement}: {}",
+        file.display()
+    );
+    assert_eq!(exit, Some(code), "{requirement}: {}", file.display());
+    Ok(())
+}
+
+const NOT_BUILT: &str = "not-built";
+const UUENCODED_LINES: &str = "begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@\n`\nend\n";
+const LINES_LIKE_UUENCODING: &str =
+    "begin 644 x\nbegin-base64 644 x\n(This file must be converted with BinHex\n#@~^\n";
+const SHORT_UUENCODED_EXAMPLE: &str = "begin 644 words.txt\n%=V]R9',`\n`\nend\n";
+const BASE64_LINES: &str = "begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
+const BINHEX_LINES: &str = "(This file must be converted with BinHex 4.0)\n\n:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\n";
+const ENCODED_SCRIPT: &str = "'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@\n";
+const WORKBOOK_ELEMENT: &str =
+    "<ss:Workbook xmlns:ss=\"urn:schemas-microsoft-com:office:spreadsheet\"/>";
+
+fn after_a_line(contents: &str) -> Vec<u8> {
+    format!("The file you asked for:\n\n{contents}").into_bytes()
+}
+
+fn far_into_a_text(contents: &str) -> Vec<u8> {
+    format!("{}{contents}", "a line of a long text\n".repeat(20_000)).into_bytes()
+}
+
+fn in_utf_16(text: &str) -> Vec<u8> {
+    format!("\u{feff}{text}")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-forms-of-a-kind")?;
+    let word = "<?xml version='1.0'?><w:wordDocument xmlns:w='http://schemas.microsoft.com/office/word/2003/wordml'/>";
+    let hangul = "<?xml version=\"1.0\" standalone=\"no\"?><HWPML Version=\"2.91\"></HWPML>";
+    let symbian = disk_image(&[(0, b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20")]);
+    let contents_of_a_notebook = disk_image(&[(
+        0,
+        b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
+    )]);
+    for (name, contents, what) in [
+        (
+            "uu-after-text",
+            after_a_line(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        ("uu-in-base64", BASE64_LINES.into(), "uuencoded-file"),
+        (
+            "binhex-after-text",
+            after_a_line(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-after-a-comment",
+            ENCODED_SCRIPT.into(),
+            "encoded-script",
+        ),
+        (
+            "excel-any-prefix",
+            WORKBOOK_ELEMENT.into(),
+            "excel-2003-xml-document",
+        ),
+        (
+            "excel-utf-16",
+            in_utf_16(WORKBOOK_ELEMENT),
+            "excel-2003-xml-document",
+        ),
+        ("word-other-quotes", word.into(), "word-2003-xml-document"),
+        (
+            "hwpml-without-a-byte-order-mark",
+            hangul.into(),
+            "hwp-xml-document",
+        ),
+        ("sis-of-symbian-9", symbian.clone(), "sis-file"),
+        (
+            "onenote-contents",
+            contents_of_a_notebook,
+            "onenote-document",
+        ),
+        (
+            "lha-by-pmarc",
+            disk_image(&[(0, b"!I-pm2-\xca\xeb")]),
+            "lha-archive",
+        ),
+        (
+            "dmg-sparse",
+            disk_image(&[(0, b"sprs\0\0\0\x03")]),
+            "dmg-image",
+        ),
+        (
+            "sis-inside-a-zip",
+            zip_archive(&[Member::stored("installer", &symbian)]),
+            "sis-file",
+        ),
+    ] {
+        let named = Some((what, NOT_BUILT));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+fn encoded_data_is_named_wherever_in_a_text_it_starts(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-encoded-data-in-texts")?;
+    for (name, contents, what) in [
+        (
+            "uu-far-into-a-text",
+            far_into_a_text(UUENCODED_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-base64-far-into-a-text",
+            far_into_a_text(BASE64_LINES),
+            "uuencoded-file",
+        ),
+        (
+            "binhex-far-into-a-text",
+            far_into_a_text(BINHEX_LINES),
+            "binhex-file",
+        ),
+        (
+            "script-far-into-a-text",
+            far_into_a_text(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-after-a-byte-order-mark",
+            [b"\xef\xbb\xbf", UUENCODED_LINES.as_bytes()].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-utf-16",
+            in_utf_16(&format!("caf\u{e9}\n{UUENCODED_LINES}")),
+            "uuencoded-file",
+        ),
+        (
+            "uu-in-a-text-in-utf-8",
+            format!("caf\u{e9} \u{2014} o\u{f9}\n{UUENCODED_LINES}").into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-quoted",
+            format!("You wrote:\n> {}", UUENCODED_LINES.replace('\n', "\n> ")).into_bytes(),
+            "uuencoded-file",
+        ),
+        (
+            "script-in-a-text-like-utf-16",
+            [
+                b"' caf\xe9 \xa9 2014\n".as_slice(),
+                ENCODED_SCRIPT.as_bytes(),
+            ]
+            .concat(),
+            "encoded-script",
+        ),
+        (
+            "script-in-utf-16",
+            in_utf_16(ENCODED_SCRIPT),
+            "encoded-script",
+        ),
+        (
+            "uu-far-into-an-sql-script",
+            [b"begin work;\n".to_vec(), far_into_a_text(UUENCODED_LINES)].concat(),
+            "uuencoded-file",
+        ),
+        (
+            "uu-after-many-lines-like-it",
+            format!("{}{UUENCODED_LINES}", LINES_LIKE_UUENCODING.repeat(4_000)).into_bytes(),
+            "uuencoded-file",
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            Some((what, NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
+fn a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(
+    requirement: &str,
+) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-uuencoded-files")?;
+    for (name, contents) in [
+        ("no-mode", UUENCODED_LINES.replace(" 644", "")),
+        ("no-name", UUENCODED_LINES.replace(" words.txt", "")),
+        ("mode-of-one-digit", UUENCODED_LINES.replace("644", "0")),
+        ("mode-of-letters", UUENCODED_LINES.replace("644", "rw-")),
+        (
+            "blank-line-first",
+            UUENCODED_LINES.replacen('\n', "\n\n", 1),
+        ),
+        (
+            "words-first",
+            UUENCODED_LINES.replacen('\n', "\nHere it is\n", 1),
+        ),
+        ("ends-of-lines-cut", UUENCODED_LINES.replace("P@\n", "P\n")),
+        (
+            "ends-of-lines-added",
+            UUENCODED_LINES.replace("P@\n", "P@    \n"),
+        ),
+        (
+            "longer-lines",
+            UUENCODED_LINES
+                .replace("\nM", "\nP")
+                .replace("P@\n", "P@96YC\n"),
+        ),
+        (
+            "xxencoded",
+            "begin 644 words.txt\n3RqxgNG+\n+\nend\n".to_owned(),
+        ),
+        (
+            "in-base64-with-no-mode",
+            format!("begin words.txt\n{}", "ZW5jb2RlZCB3b3Jkcywg\n".repeat(4)),
+        ),
+        (
+            "as-html-writes-it-with-no-mode",
+            "begin words.txt\n%=V&lt;9&gt;,`\n`\nend\n".to_owned(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            contents.as_bytes(),
+            Some(("uuencoded-file", NOT_BUILT)),
+        )?;
+    }
+    Ok(())
+}
+
+fn only_what_a_program_wrote_as_a_kind_is_named(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-like-a-kind")?;
+    let encrypted = disk_image(&[(0, b"encrcdsa\0\0\0\x02")]);
+    only_what_is_named_is_left(
+        requirement,
+        &official.image,
+        &directory.join("dmg-encrypted"),
+        &encrypted,
+        Some(("dmg-image", "encrypted")),
+    )?;
+    for (name, contents) in [
+        (
+            "sql",
+            "begin transaction;\ncreate table zones (id int);\n".into(),
+        ),
+        ("ruby", "begin work do |line|\n  line\nend\n".into()),
+        (
+            "many-lines-like-uuencoding",
+            after_a_line(&LINES_LIKE_UUENCODING.repeat(4_000)),
+        ),
+        (
+            "example-of-uuencoding",
+            after_a_line(SHORT_UUENCODED_EXAMPLE),
+        ),
+        (
+            "words-on-binhex",
+            after_a_line(
+                "(This file must be converted with BinHex 4.0) is its first line.\nThe data follows.\n",
+            ),
+        ),
+        (
+            "another-workbook",
+            b"<?xml version='1.0'?><Workbook><Sheet/></Workbook>".to_vec(),
+        ),
+        (
+            "words-on-parsley",
+            b"sprs of parsley, chopped, and a little salt\n".to_vec(),
+        ),
+    ] {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
+    const AFTER_THE_BOOT_BLOCKS: usize = 1_024;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-volumes")?;
+    let hfs = |embedded: &[u8]| {
+        disk_image(&[
+            (AFTER_THE_BOOT_BLOCKS, b"BD"),
+            (AFTER_THE_BOOT_BLOCKS + 18, b"\x1f\xf9\0\0\x02\0"),
+            (AFTER_THE_BOOT_BLOCKS + 36, b"\x05words"),
+            (AFTER_THE_BOOT_BLOCKS + 124, embedded),
+        ])
+    };
+    let ext = |mark: &[u8]| {
+        disk_image(&[
+            (AFTER_THE_BOOT_BLOCKS, b"\x10"),
+            (AFTER_THE_BOOT_BLOCKS + 32, b"\0\x20"),
+            (AFTER_THE_BOOT_BLOCKS + 56, mark),
+            (AFTER_THE_BOOT_BLOCKS + 76, b"\x01"),
+        ])
+    };
+    for (name, contents, what) in [
+        ("hfs", hfs(b""), Some("hfs-volume")),
+        (
+            "hfs-around-hfs-plus",
+            hfs(b"H+"),
+            Some("hfs-plus-partition"),
+        ),
+        ("ext", ext(b"\x53\xef"), Some("ext-volume")),
+        ("ext-without-its-mark", ext(b""), None),
+        (
+            "xfs",
+            disk_image(&[(0, b"XFSB\0\0\x10\0")]),
+            Some("xfs-volume"),
+        ),
+        (
+            "xfs-without-a-block-size",
+            disk_image(&[(0, b"XFSB")]),
+            None,
+        ),
+        (
+            "btrfs",
+            disk_image(&[(65_600, b"_BHRfS_M")]),
+            Some("btrfs-volume"),
+        ),
+        (
+            "squashfs",
+            disk_image(&[(0, b"hsqs"), (28, b"\x04\0")]),
+            Some("squashfs-volume"),
+        ),
+        (
+            "squashfs-without-a-version",
+            disk_image(&[(0, b"hsqs")]),
+            None,
+        ),
+    ] {
+        let named = what.map(|what| (what, NOT_BUILT));
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(name),
+            &contents,
+            named,
+        )?;
+    }
+    Ok(())
+}
+
+type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
+
+const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
+    b"\x17--lh0-\x05\0\0\0\x05\0\0\0\0\0\0\0 \0\x01a\x22!words\0";
+
+fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
+    requirement: &str,
+) -> Checked<()> {
+    const FREE_IN_EACH: usize = 200;
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-behind-a-mark")?;
+    let one_partition = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
+    let hfs_plus = [(1_024, b"H+\0\x04".as_slice()), (1_064, b"\0\0\x10\0")];
+    let hfs = [
+        (1_024, b"BD".as_slice()),
+        (1_042, b"\x1f\xf9\0\0\x02\0"),
+        (1_060, b"\x05words"),
+    ];
+    let ext = [
+        (1_024, b"\x10".as_slice()),
+        (1_056, b"\0\x20"),
+        (1_080, b"\x53\xef"),
+        (1_100, b"\x01"),
+    ];
+    let behind_either: [Marked<'_>; 5] = [
+        ("hfs-plus-partition", &hfs_plus),
+        ("hfs-volume", &hfs),
+        ("ext-volume", &ext),
+        ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        (
+            "mbr-partition-table",
+            &[(446, one_partition), (510, b"\x55\xaa")],
+        ),
+    ];
+    let behind_the_autoit_mark: [Marked<'_>; 6] = [
+        ("xfs-volume", &[(0, b"XFSB\0\0\x10\0")]),
+        ("squashfs-volume", &[(0, b"hsqs"), (28, b"\x04\0")]),
+        ("sis-file", &[(0, b"\x7a\x1a\x20\x10")]),
+        (
+            "onenote-document",
+            &[(
+                0,
+                b"\xa1\x2f\xff\x43\xd9\xef\x76\x4c\x9e\xe2\x10\xea\x57\x22\x76\x5f",
+            )],
+        ),
+        ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
+        ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
+    ];
+    let files = behind_either
+        .iter()
+        .flat_map(|(what, marks)| {
+            [
+                (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
+                (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+            ]
+        })
+        .chain(
+            behind_the_autoit_mark
+                .iter()
+                .map(|(what, marks)| (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit")),
         );
-        let (verdict, code) = match named {
-            Some(_) => ("incomplete", 2),
-            None => ("clean", 0),
-        };
-        assert_eq!(record["verdict"], verdict, "{requirement}: {name}");
-        assert_eq!(exit, Some(code), "{requirement}: {name}");
+    for (what, marks, at, opened, by) in files {
+        only_what_is_named_is_left(
+            requirement,
+            &official.image,
+            &directory.join(format!("{what}-behind-{by}")),
+            &disk_image(&[marks, &[(at, opened)]].concat()),
+            Some((what, NOT_BUILT)),
+        )?;
     }
     Ok(())
 }
@@ -3253,6 +3752,43 @@ fn zlib_stream(contents: &[u8]) -> Checked<Vec<u8>> {
     Ok(encoder.finish()?)
 }
 
+const COPIES_FROM_ITS_START: [u8; 7] = [0x4b, 0x4c, 0x4a, 0x06, 0xa2, 0x2a, 0x00];
+const COPIES_FROM_BEFORE_ITS_START: [u8; 6] = [0x4b, 0x4c, 0x02, 0xa2, 0x2a, 0x00];
+const RESERVED_BLOCK: &[u8] = &[0b111];
+const LAST_EMPTY_BLOCK: &[u8] = &[1, 0, 0, 0xff, 0xff];
+const ZLIB_CHECK_BYTES: usize = 4;
+
+fn gzip_member(deflated: &[u8], as_decoded: &[u8]) -> Checked<Vec<u8>> {
+    const HEADER: [u8; 10] = [0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0xff];
+    let mut check = flate2::Crc::new();
+    check.update(as_decoded);
+    Ok([
+        &HEADER,
+        deflated,
+        &check.sum().to_le_bytes(),
+        &u32::try_from(as_decoded.len())?.to_le_bytes(),
+    ]
+    .concat())
+}
+
+fn zlib_of_a_stored_block(contents: &[u8], then: &[u8]) -> Checked<Vec<u8>> {
+    const ADLER_MODULUS: u32 = 65_521;
+    let length = u16::try_from(contents.len())?;
+    let (low, high) = contents.iter().fold((1u32, 0u32), |(low, high), byte| {
+        let low = low.saturating_add(u32::from(*byte)) % ADLER_MODULUS;
+        (low, high.saturating_add(low) % ADLER_MODULUS)
+    });
+    Ok([
+        &[0x78, 0x01, 0],
+        &length.to_le_bytes()[..],
+        &(!length).to_le_bytes(),
+        contents,
+        then,
+        &(high << 16 | low).to_be_bytes(),
+    ]
+    .concat())
+}
+
 const ZIP_DEFLATED: u16 = 8;
 const ZIP_DEFLATED_64: u16 = 9;
 const ZIP_BZIP2: u16 = 12;
@@ -3362,6 +3898,48 @@ fn stored_deflate_block(contents: &[u8], is_the_last: bool) -> Checked<Vec<u8>> 
         contents,
     ]
     .concat())
+}
+
+fn flushed_zlib_stream(contents: &[u8]) -> Checked<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), GzipCompression::best());
+    encoder.write_all(contents)?;
+    encoder.flush()?;
+    Ok(encoder.get_ref().clone())
+}
+
+fn zlib_refused_at_its_first_block() -> Vec<u8> {
+    [&[0x78, 0x01], RESERVED_BLOCK].concat()
+}
+
+fn pdf_with_a_flate_stream(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream("/Filter /FlateDecode", stream)
+}
+
+fn pdf_naming_its_flate_filter_twice(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream(
+        "/Filter /FlateDecode /Type /XObject /Filter /FlateDecode",
+        stream,
+    )
+}
+
+fn pdf_naming_a_second_filter_key(stream: &[u8]) -> Vec<u8> {
+    pdf_with_a_stream(
+        "/Filter /ASCIIHexDecode /Type /XObject /Filter /FlateDecode",
+        format!("{}>", lowercase_hex(stream)).as_bytes(),
+    )
+}
+
+fn pdf_with_a_stream(filter_keys: &str, stream: &[u8]) -> Vec<u8> {
+    [
+        format!(
+            "%PDF-1.5\n1 0 obj\n<< {filter_keys} /Length {}>>\nstream\n",
+            stream.len()
+        )
+        .as_bytes(),
+        stream,
+        b"\nendstream\nendobj\ntrailer\n<< /Root 1 0 R >>\n%%EOF\n",
+    ]
+    .concat()
 }
 
 fn zip_member_with_another_end_in_the_last_sector() -> Checked<ArchiveInAStream> {
@@ -4002,6 +4580,11 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
             whole,
         },
         DamagedAndWhole {
+            name: "ole2-compressed-stream-failing-its-check",
+            damaged: ole2_document_holding_compressed(&with_its_last_byte_flipped(zlib.clone()))?,
+            whole: ole2_document_holding_compressed(&cut_short_by(zlib, ZLIB_CHECK_BYTES))?,
+        },
+        DamagedAndWhole {
             name: "ole2-vba-project-whose-dir-records-are-cut-short",
             damaged: ole2_document_holding_a_project(&compressed(&cut_short_by(dir.clone(), 3))),
             whole: whole_project.clone(),
@@ -4035,6 +4618,90 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     documents.extend(zips_in_the_raw_bytes_of_an_ole2_document()?);
     documents.extend(broken_zips_no_stream_scanned_whole()?);
     Ok(documents)
+}
+
+fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let files = scratch_directory("scan-results-encrypted-pdf")?;
+    let path = files.join("encrypted.pdf");
+    let stored_as_encrypted = pdf_with_a_flate_stream(b"what no reader can inflate");
+    let trailer = b"trailer\n<< /Root 1 0 R /Encrypt 2 0 R >>\nstartxref\n0\n%%EOF\n";
+    write_file(&path, &[stored_as_encrypted.as_slice(), trailer].concat())?;
+    let (_, records) = scanned(debar_scan(&official.image)?.arg(&path))?;
+    let record = record_for(&records, &path)?;
+    assert_eq!(
+        content_findings(record)?,
+        [("encrypted-document".to_owned(), "encrypted".to_owned())],
+        "{requirement}: {record}"
+    );
+    assert_eq!(findings(record)?, [], "{requirement}: {record}");
+    Ok(())
+}
+
+fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
+    let contents = clean_contents();
+    Ok(vec![
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-refused-at-its-first-block",
+            damaged: pdf_with_a_flate_stream(&zlib_refused_at_its_first_block()),
+            whole: pdf_with_a_flate_stream(&zlib_stream(b"")?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-cut-inside-a-block",
+            damaged: pdf_with_a_flate_stream(&cut_short_by(
+                flushed_zlib_stream(&contents)?,
+                contents.len().div_euclid(2),
+            )),
+            whole: pdf_with_a_flate_stream(&flushed_zlib_stream(&contents)?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-holds-one-byte",
+            damaged: pdf_with_a_flate_stream(b"x"),
+            whole: pdf_with_a_flate_stream(b""),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-holds-white-space",
+            damaged: pdf_with_a_flate_stream(b"\0 \0x"),
+            whole: pdf_with_a_flate_stream(b"\0 \0"),
+        },
+        DamagedAndWhole {
+            name: "pdf-naming-its-flate-filter-twice",
+            damaged: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
+                &contents,
+                RESERVED_BLOCK,
+            )?),
+            whole: pdf_naming_its_flate_filter_twice(&zlib_of_a_stored_block(
+                &contents,
+                LAST_EMPTY_BLOCK,
+            )?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-second-filter-key-names-another-filter",
+            damaged: pdf_naming_a_second_filter_key(&zlib_refused_at_its_first_block()),
+            whole: pdf_naming_a_second_filter_key(&zlib_stream(&contents)?),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-ends-before-its-data",
+            damaged: pdf_with_a_flate_stream(&cut_short_by(
+                zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?,
+                ZLIB_CHECK_BYTES
+                    .saturating_add(LAST_EMPTY_BLOCK.len())
+                    .saturating_add(1),
+            )),
+            whole: pdf_with_a_flate_stream(&cut_short_by(
+                zlib_of_a_stored_block(&contents, LAST_EMPTY_BLOCK)?,
+                ZLIB_CHECK_BYTES,
+            )),
+        },
+        DamagedAndWhole {
+            name: "pdf-whose-flate-stream-is-damaged-part-way",
+            damaged: pdf_with_a_flate_stream(&zlib_of_a_stored_block(&contents, RESERVED_BLOCK)?),
+            whole: pdf_with_a_flate_stream(&with_its_last_byte_flipped(zlib_of_a_stored_block(
+                &contents,
+                LAST_EMPTY_BLOCK,
+            )?)),
+        },
+    ])
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -4089,6 +4756,11 @@ fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
             name: "gzip-file-cut-short",
             damaged: cut_short_by(gzip.clone(), GZIP_LENGTH_BYTES),
             whole: gzip,
+        },
+        DamagedAndWhole {
+            name: "gzip-file-copying-from-before-its-start",
+            damaged: gzip_member(&COPIES_FROM_BEFORE_ITS_START, b"ab\0abz")?,
+            whole: gzip_member(&COPIES_FROM_ITS_START, b"abcabcz")?,
         },
         DamagedAndWhole {
             name: "bzip2-file-cut-short",
@@ -4169,11 +4841,13 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
 -> Checked<()> {
     const REQUIREMENT: &str = "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure";
     let official = acceptance::official_image()?;
+    an_encrypted_pdf_names_its_encryption_and_no_damage(REQUIREMENT)?;
     let files = scratch_directory("scan-results-damaged-structure")?;
     let mut damaged = Vec::new();
     let mut whole = Vec::new();
     for file in damaged_and_whole_files()?
         .into_iter()
+        .chain(damaged_and_whole_pdfs()?)
         .chain(damaged_and_whole_zip_archives())
         .chain(zip_members_whose_headers_give_less_than_the_directory()?)
         .chain(damaged_and_whole_ole2_documents()?)

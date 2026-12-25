@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use debar_image::ObjectKind;
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -27,8 +28,20 @@ impl EntryTheEndCuts {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstHeader {
+    pub at: u64,
+    pub opened_as: Option<ObjectKind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HandedOnAfterTheEnd {
+    pub window: ObjectWindow,
+    pub kind: Option<ObjectKind>,
+}
+
 #[derive(Debug, Default)]
-pub struct HandedOn(VecDeque<ObjectWindow>);
+pub struct HandedOn(VecDeque<HandedOnAfterTheEnd>);
 
 impl HandedOn {
     pub fn only(window: ObjectWindow) -> Self {
@@ -39,35 +52,42 @@ impl HandedOn {
 
     pub fn archives_in(
         rest: ObjectWindow,
-        first_header_from: impl Fn(u64) -> Result<Option<u64>, InputError>,
+        first_header_from: impl Fn(u64) -> Result<Option<FirstHeader>, InputError>,
         entry_the_end_cuts: impl Fn(u64) -> Result<Option<EntryTheEndCuts>, InputError>,
     ) -> Result<Self, InputError> {
         let Some(first) = first_header_from(rest.offset)? else {
             return Ok(Self::only(rest));
         };
         let mut handed_on = Self::default();
-        if first != rest.offset {
+        if first.at != rest.offset {
             handed_on.add(rest);
         }
         let mut next = Some(first);
-        while let Some(archive_at) = next.take() {
-            let cut = entry_the_end_cuts(archive_at)?;
+        while let Some(FirstHeader { at, opened_as }) = next.take() {
+            let cut = entry_the_end_cuts(at)?;
             let whole_entries_end = cut.map_or(rest.end(), |cut| cut.header_at);
-            handed_on.add(ObjectWindow {
-                offset: archive_at,
-                length: whole_entries_end.saturating_sub(archive_at),
-            });
+            handed_on.add_of_kind(
+                opened_as,
+                ObjectWindow {
+                    offset: at,
+                    length: whole_entries_end.saturating_sub(at),
+                },
+            );
             if let Some(EntryTheEndCuts { header_at, data }) = cut {
-                next = first_header_from(data.offset)?.filter(|found| *found > header_at);
-                handed_on.add(data.up_to(next.unwrap_or(data.end())));
+                next = first_header_from(data.offset)?.filter(|found| found.at > header_at);
+                handed_on.add(data.up_to(next.map_or(data.end(), |found| found.at)));
             }
         }
         Ok(handed_on)
     }
 
     pub fn add(&mut self, window: ObjectWindow) {
+        self.add_of_kind(None, window);
+    }
+
+    fn add_of_kind(&mut self, kind: Option<ObjectKind>, window: ObjectWindow) {
         if window.length > 0 {
-            self.0.push_back(window);
+            self.0.push_back(HandedOnAfterTheEnd { window, kind });
         }
     }
 
@@ -75,7 +95,7 @@ impl HandedOn {
         self.0.extend(more.0);
     }
 
-    pub fn next(&mut self) -> Option<ObjectWindow> {
+    pub fn next(&mut self) -> Option<HandedOnAfterTheEnd> {
         self.0.pop_front()
     }
 }

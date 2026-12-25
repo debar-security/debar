@@ -12,14 +12,10 @@ const POSIX_MAGIC: &[u8] = b"ustar";
 const MAGIC_END: usize = MAGIC_AT + POSIX_MAGIC.len();
 const STANDARD_MAGIC: &[u8] = b"ustar  \0";
 const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
-const POSIX_MAGIC_AND_VERSION: &[u8] = b"ustar\x0000";
-const PREFIX_AT: usize = 345;
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
 const IN_BASE_256: u8 = 0x80;
 const BYTES_OF_A_SUM: usize = 4;
-const SIGNS_OF_A_PATH: &[u8] = b"._/-+ ~@,=()";
-const STARTS_OF_OTHER_KINDS: [&[u8]; 2] = [b"MZ", b"0707"];
 
 pub type Block = [u8; BLOCK_BYTES];
 
@@ -164,19 +160,6 @@ pub fn has_posix_magic(block: &Block) -> bool {
     block.get(MAGIC_AT..MAGIC_END) == Some(POSIX_MAGIC)
 }
 
-pub fn is_a_posix_hard_link(block: &Block) -> bool {
-    is_a_hard_link(block) && has_posix_magic(block) && block.get(MAGIC_END) == Some(&0)
-}
-
-pub fn is_a_hard_link_of_another_version(block: &Block) -> bool {
-    is_a_posix_hard_link(block)
-        && block.get(MAGIC_AT..STANDARD_MAGIC_END) != Some(POSIX_MAGIC_AND_VERSION)
-}
-
-fn is_a_hard_link(block: &Block) -> bool {
-    block.get(TYPE_AT) == Some(&b'1')
-}
-
 pub fn entry_type(block: &Block) -> EntryType {
     match block.get(TYPE_AT).copied().unwrap_or(0) {
         b'1' | b'2' | b'3' | b'4' | b'5' | b'6' | b'V' => EntryType::NotFollowed,
@@ -199,10 +182,6 @@ pub fn holds_a_sparse_file(block: &Block) -> bool {
 
 pub fn holds_a_long_name(block: &Block) -> bool {
     matches!(block.get(TYPE_AT), Some(b'K' | b'L'))
-}
-
-pub fn holds_a_long_file_name(block: &Block) -> bool {
-    block.get(TYPE_AT) == Some(&b'L')
 }
 
 pub fn holds_extended_records(block: &Block) -> bool {
@@ -235,69 +214,6 @@ pub fn size_the_format_declares(block: &Block) -> Option<u64> {
             .checked_mul(8)?
             .checked_add(u64::from(digit.wrapping_sub(b'0')))
     })
-}
-
-pub fn size_is_oddly_written(block: &Block) -> bool {
-    let field = block
-        .get(SIZE_AT..SIZE_AT.saturating_add(SIZE_BYTES))
-        .unwrap_or_default();
-    size_the_format_declares(block).is_none()
-        && field.iter().any(|byte| *byte != 0 && !is_c_space(*byte))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DataOf {
-    AFile,
-    AFolder,
-    ALink,
-    NoFile,
-}
-
-pub fn whose_data_follows(block: &Block) -> DataOf {
-    match block.get(TYPE_AT).copied().unwrap_or(0) {
-        b'1' | b'2' => DataOf::ALink,
-        b'3' | b'4' | b'6' | b'V' => DataOf::NoFile,
-        b'5' | b'D' => DataOf::AFolder,
-        _ => DataOf::AFile,
-    }
-}
-
-pub fn is_named_as_a_folder(block: &Block) -> bool {
-    let name = field(block, 0, NAME_BYTES);
-    name.ends_with(b"/") || (name.is_empty() && has_a_prefix(block))
-}
-
-fn has_a_prefix(block: &Block) -> bool {
-    has_posix_magic(block) && block.get(PREFIX_AT).is_some_and(|byte| *byte != 0)
-}
-
-pub fn checksum_is_written_as_every_reader_takes_it(block: &Block) -> bool {
-    let recorded = block.get(CHECKSUM_AT..CHECKSUM_END).unwrap_or_default();
-    let blanks = recorded.iter().take_while(|byte| **byte == SPACE).count();
-    let after_the_blanks = recorded.get(blanks..).unwrap_or_default();
-    let digits = after_the_blanks
-        .iter()
-        .take_while(|byte| is_octal(**byte))
-        .count();
-    let after_the_digits = after_the_blanks.get(digits..).unwrap_or_default();
-    digits > 0
-        && after_the_digits
-            .iter()
-            .all(|byte| matches!(*byte, 0 | SPACE))
-        && checksum_holds(block)
-}
-
-pub fn can_only_be_a_header(block: &Block) -> bool {
-    let recorded = block.get(..NAME_BYTES).unwrap_or_default();
-    let name = field(block, 0, NAME_BYTES);
-    let is_of_a_path = |byte: &u8| {
-        byte.is_ascii_alphanumeric() || !byte.is_ascii() || SIGNS_OF_A_PATH.contains(byte)
-    };
-    let starts_another_kind = STARTS_OF_OTHER_KINDS
-        .iter()
-        .any(|start| name.starts_with(start));
-    let is_followed_by_zeros = recorded.iter().skip(name.len()).all(|byte| *byte == 0);
-    name.iter().all(is_of_a_path) && !starts_another_kind && is_followed_by_zeros
 }
 
 pub fn size_of_the_data_after(block: &Block) -> u64 {

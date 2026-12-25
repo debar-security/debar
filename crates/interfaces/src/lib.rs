@@ -49,9 +49,9 @@ pub use effective_settings::{
     StepsNeeded, UnreadableSettingsFile,
 };
 pub use file_results::{
-    Content, FileErrorKind, FileLeftOut, FileResult, FileVerdict, NotScanned, NotScannedCause,
-    ObjectInTheScan, Outcome, PathsScanError, Provenance, SignaturesLeftOut, WhatWasNotScanned,
-    json_line, terminal_safe, text_line,
+    Content, FileErrorKind, FileLeftOut, FileResult, FileVerdict, LeftOutBecause, NotScanned,
+    NotScannedCause, ObjectInTheScan, Outcome, PathsScanError, Provenance, SignaturesLeftOut,
+    WhatWasNotScanned, json_line, terminal_safe, text_line,
 };
 pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
 pub use scan_stop::{ScanStop, StopReason};

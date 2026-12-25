@@ -5,7 +5,9 @@ mod after_an_archives_end;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
+mod autoit;
 mod auxiliary_content;
+mod beyond_the_reference;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -23,6 +25,7 @@ mod decoded_window;
 mod decoder_history;
 mod decoding;
 mod deflate_decoder;
+mod encoded_text;
 mod executable_layout;
 mod facts;
 mod file_system_volume;
@@ -39,6 +42,7 @@ mod inflater;
 mod installer_payloads;
 mod instruction_decoding;
 mod kept_window;
+mod lha;
 mod limits;
 mod little_endian;
 mod lzma2_decoder;
@@ -59,9 +63,11 @@ mod pdf;
 mod pespin_packed_executables;
 mod petite_packed_executables;
 mod picture_fingerprint;
+mod places_handed_on;
 mod plain_text;
 mod prefix_codes;
 mod program_buffers;
+mod program_content;
 mod pulled;
 mod rar;
 mod rtf;
@@ -69,14 +75,18 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod szdd;
 mod tar;
 mod unix_path;
+mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
+mod utf_16;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
+mod xml_document;
 mod xz;
 mod yc_packed_executables;
 mod zip;
@@ -87,21 +97,24 @@ pub use accounts::{
 };
 pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
-pub use byte_store::{ByteStore, Production, StoreError, StoreFault};
+pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
-    ContentBeingScanned, ContextOfTheObject, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
-    ModuleContext, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
+    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
+    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
+    NormalisedText, PageScripts, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
     UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
+pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
 pub use facts::{
-    DocumentAction, EncryptedContent, Fact, MacroLanguage, ScriptLanguage, Unsupported,
+    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, ScriptLanguage,
+    Unsupported,
 };
 pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
@@ -124,8 +137,10 @@ pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };
+pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 
+pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -135,6 +150,7 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
+pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
@@ -145,21 +161,25 @@ pub use plain_text::{PLAIN_TEXT, PlainText, SCRIPT_TEXT, ScriptText};
 pub use program_buffers::{
     BUFFER_PAGE_BYTES, ProgramBuffer, ProgramBuffers, ProgramBuffersInMemory, bytes_in_whole_pages,
 };
+pub use program_content::{Admitted, ContentCollected, HandedBack, ProgramContent, ScanEnded};
 pub use rar::{RAR_ARCHIVES, RarArchives};
 pub use rtf::{DEFAULT_DEEPEST_RTF_OBJECT_DATA, RTF_DOCUMENTS, RtfDocuments};
 pub use seven_zip::{SEVEN_ZIP_ARCHIVES, SevenZipArchives};
 pub use signature_program::{
-    ExecutableFacts, ExecutableSectionFacts, ProgramBounds, ProgramFault, ProgramHost,
-    ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge, TriggerFacts,
-    run_program, run_program_charged,
+    ExecutableFacts, ExecutableHeaders, ExecutableSectionFacts, ProgramBounds, ProgramFault,
+    ProgramHost, ProgramLimit, ProgramRun, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanTimeCharge,
+    TriggerFacts, run_program, run_program_charged,
 };
 pub use solid_blocks::SolidBlocksKept;
+pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xml_document::{XmlDocument, office_document_in_xml};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
@@ -168,11 +188,14 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &GZIP_FILES,
     &BZIP2_FILES,
     &XZ_FILES,
+    &SZDD_FILES,
     &SEVEN_ZIP_ARCHIVES,
     &CABINET_ARCHIVES,
     &RAR_ARCHIVES,
     &TAR_ARCHIVES,
     &CPIO_ARCHIVES,
+    &AUTOIT_SCRIPTS,
+    &LHA_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,

@@ -12,15 +12,14 @@ const UNITS_FOR_A_RECORD: u64 = 4;
 const UNITS_FOR_A_LINE: u64 = 4;
 const SEARCHED_AT_ONCE: u64 = 64 * 1024;
 const LONGEST_START_OF_A_LINE: usize = 128;
-const LONGEST_KEY: usize = 16;
+const LONGEST_KEY: usize = 15;
 const SIZE: &[u8] = b"size=";
-const PATH: &[u8] = b"path=";
-const KEYS_OF_A_SPARSE_FILE: [&[u8]; 3] = [b"GNU.sparse.", b"SCHILY.realsize=", b"SUN.holesdata="];
+pub const KEYS_OF_A_SPARSE_FILE: [&[u8]; 3] =
+    [b"GNU.sparse.", b"SCHILY.realsize", b"SUN.holesdata"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StatedInBlocks {
     pub size: StatedSize,
-    pub names_a_folder: Option<bool>,
     pub of_a_sparse_file: bool,
 }
 
@@ -87,7 +86,7 @@ pub fn stated_in_the_blocks_of(
 ) -> Result<StatedInBlocks, InputError> {
     let mut stated = StatedInBlocks {
         size: StatedSize::None,
-        names_a_folder: None,
+
         of_a_sparse_file: false,
     };
     let end = data
@@ -97,7 +96,6 @@ pub fn stated_in_the_blocks_of(
     let mut at = data.offset;
     let mut piece = Vec::new();
     let mut start_of_a_line = Vec::with_capacity(LONGEST_START_OF_A_LINE);
-    let mut last_of_a_line = None;
     while at < end {
         let read = end.saturating_sub(at).min(SEARCHED_AT_ONCE);
         archive
@@ -119,28 +117,24 @@ pub fn stated_in_the_blocks_of(
             archive.work().charge_within_the_budget(UNITS_FOR_A_LINE)?;
             let room = LONGEST_START_OF_A_LINE.saturating_sub(start_of_a_line.len());
             start_of_a_line.extend_from_slice(line.get(..room).unwrap_or(line));
-            last_of_a_line = line.last().copied().or(last_of_a_line);
             if ends_in_zeros || lines.peek().is_some() {
-                stated.add(&start_of_a_line, last_of_a_line.take());
+                stated.add(&start_of_a_line);
                 start_of_a_line.clear();
             }
         }
         at = at.saturating_add(read);
     }
-    stated.add(&start_of_a_line, last_of_a_line);
+    stated.add(&start_of_a_line);
     Ok(stated)
 }
 
 impl StatedInBlocks {
-    fn add(&mut self, line: &[u8], last: Option<u8>) {
+    fn add(&mut self, line: &[u8]) {
         let is_cut = line.len() == LONGEST_START_OF_A_LINE;
         let Some(key_and_value) = after_a_length(line) else {
             return;
         };
         let may_hold_any_key = is_cut && key_and_value.len() < LONGEST_KEY;
-        if key_and_value.starts_with(PATH) {
-            self.names_a_folder = Some(last == Some(b'/') || self.names_a_folder.unwrap_or(false));
-        }
         if may_hold_any_key {
             self.size = StatedSize::Unreadable;
         } else if let Some(value) = key_and_value.strip_prefix(SIZE) {
@@ -166,7 +160,7 @@ fn after_a_length(line: &[u8]) -> Option<&[u8]> {
     (is_a_length || is_all_there_is).then_some(key_and_value)
 }
 
-fn first_record(rest: &[u8]) -> Option<&[u8]> {
+pub fn first_record(rest: &[u8]) -> Option<&[u8]> {
     rest.get(..record_length(rest)?)
         .filter(|record| record.ends_with(b"\n"))
 }

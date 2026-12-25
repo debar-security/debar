@@ -9,7 +9,7 @@ use crate::tar::header::{
     checksum_holds, declared_size, entry_type, holds_a_sparse_file, holds_extended_records,
     is_for_every_file_after_it, is_of_the_entry_after_it, size_the_format_declares, skipped_for,
 };
-use crate::tar::where_readers_differ::{WhatFollowsALink, what_follows_a_link};
+use crate::tar::known_entries::{KnownEntries, WhatFollowsALink, what_follows_a_link};
 
 const UNITS_FOR_A_HEADER: u64 = 96;
 const BLOCKS_READ_AT_ONCE: u64 = 128;
@@ -21,6 +21,7 @@ pub struct HeadersPassedOver {
     metadata_end: u64,
     size_waiting: Option<SizeForTheHeaderFrom>,
     size_for_every_file: StatedSize,
+    beside_the_walk: Option<KnownEntries>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +41,7 @@ struct WalkOfTheReference {
 pub struct FoundAtAHeader {
     files: [Option<ObjectWindow>; SIZES_OF_A_FILE],
     pub a_sparse_file: bool,
+    pub an_unknown_header: bool,
 }
 
 impl FoundAtAHeader {
@@ -94,6 +96,13 @@ impl HeadersPassedOver {
         })
     }
 
+    pub fn beside_the_walk_from(at: u64) -> Self {
+        Self {
+            beside_the_walk: Some(KnownEntries::default()),
+            ..Self::from_the_header_at(at)
+        }
+    }
+
     pub fn after_the_end_from(at: u64) -> Self {
         Self::beside(WalkOfTheReference {
             at,
@@ -109,6 +118,7 @@ impl HeadersPassedOver {
             metadata_end: 0,
             size_waiting: None,
             size_for_every_file: StatedSize::None,
+            beside_the_walk: None,
         }
     }
 
@@ -143,9 +153,18 @@ impl HeadersPassedOver {
                 archive
                     .work()
                     .charge_within_the_budget(UNITS_FOR_A_HEADER)?;
-                return self
-                    .found_at(archive, at, block, is_read_by_the_walk)
-                    .map(Some);
+                let an_unknown_header = match &mut self.beside_the_walk {
+                    Some(known) if !is_read_by_the_walk => {
+                        known.header(archive, at, block)?;
+                        known.unknown_from().is_some()
+                    }
+                    Some(_) | None => false,
+                };
+                let found = self.found_at(archive, at, block, is_read_by_the_walk)?;
+                return Ok(Some(FoundAtAHeader {
+                    an_unknown_header,
+                    ..found
+                }));
             }
             blocks_at_once = blocks_at_once.saturating_mul(2).min(BLOCKS_READ_AT_ONCE);
         }
@@ -191,7 +210,7 @@ impl HeadersPassedOver {
             if entry_type == EntryType::NotFollowed
                 && matches!(
                     what_follows_a_link(archive, data_at, size)?,
-                    WhatFollowsALink::Header(_) | WhatFollowsALink::Zeros
+                    WhatFollowsALink::Header | WhatFollowsALink::Zeros
                 )
             {
                 continue;
