@@ -2,7 +2,7 @@ use std::ops::Range;
 
 const STYLE_END_TAG_LENGTH: usize = b"</style>".len();
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct StyleText {
     from: Option<usize>,
     spans: Vec<Range<usize>>,
@@ -54,6 +54,16 @@ impl StyleText {
 
     pub fn give_back_its_buffer(&mut self) {
         self.spans = Vec::new();
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        self.spans
+            .capacity()
+            .saturating_mul(size_of::<Range<usize>>())
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.spans.len().saturating_mul(size_of::<Range<usize>>())
     }
 
     pub fn spans(&self) -> &[Range<usize>] {

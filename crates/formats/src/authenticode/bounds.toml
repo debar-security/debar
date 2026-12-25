@@ -1,0 +1,44 @@
+[[bound]]
+path = "crates/formats/src/authenticode.rs"
+name = "LONGEST_ALIGNMENT_AFTER_THE_SIGNATURE"
+format = "the PE format aligns each attribute certificate to 8 bytes, so at most 7 bytes of padding follow one"
+
+[[bound]]
+path = "crates/formats/src/authenticode/digests.rs"
+name = "LONGEST_DIGEST"
+format = "SHA-512, the longest digest Authenticode names that Debar supports, is 64 bytes"
+
+[[bound]]
+path = "crates/formats/src/authenticode/certificates.rs"
+name = "LONGEST_KEY_USAGE"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/formats/src/authenticode/certificates.rs"
+name = "LONGEST_MODULUS"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/formats/src/authenticode/rsa.rs"
+name = "LONGEST_EXPONENT"
+security = "the public exponent of a key read from a scanned file sets the work of one modular exponentiation, so a setting past 32 bits would let one signature in a scanned file spend the whole trust allowance in a single step"
+
+[[bound]]
+path = "crates/formats/src/authenticode/certificates.rs"
+name = "LONGEST_SIGNATURE"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/formats/src/authenticode/certificates.rs"
+name = "MOST_UNUSED_BITS"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/formats/src/authenticode/encoded_elements.rs"
+name = "LONGEST_HEADER"
+observed = "knowledge/authenticode.md"
+
+[[bound]]
+path = "crates/formats/src/authenticode/encoded_elements.rs"
+name = "LONGEST_FIELD_READ"
+observed = "knowledge/authenticode.md"

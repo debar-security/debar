@@ -209,6 +209,10 @@ impl FormatModule for DiskImages {
         }
     }
 
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        true
+    }
+
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         self.is_switched_off.then_some(FeatureSwitch {
             feature: EngineFeature::ArchiveDmg,

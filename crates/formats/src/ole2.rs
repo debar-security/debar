@@ -1,7 +1,7 @@
 mod biff_names;
 mod biff_records;
 mod bytes_in_use;
-mod codepages;
+pub mod codepages;
 mod compressed_container;
 mod directory;
 mod directory_in_order;

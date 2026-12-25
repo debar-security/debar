@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/filtered_history.rs"
+name = "LARGEST_DELTA_DISTANCE"
+format = "an xz delta filter's distance is its one property byte plus one, so at most 256"

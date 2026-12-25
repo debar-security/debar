@@ -65,9 +65,9 @@ impl<T> ChargedList<T> {
         } else if capacity > FIRST_CAPACITY && self.items.len() <= capacity / 4 {
             self.items.shrink_to(capacity / 2);
         }
-        self.room.given_back(Self::bytes_of(
-            capacity.saturating_sub(self.items.capacity()),
-        ));
+        let given_back = Self::bytes_of(capacity.saturating_sub(self.items.capacity()));
+        self.room
+            .shrunk_to(self.room.charged().saturating_sub(given_back));
     }
 
     fn bytes_of(items: usize) -> u64 {

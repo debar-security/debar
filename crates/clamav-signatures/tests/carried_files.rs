@@ -11,9 +11,9 @@
 use std::collections::BTreeSet;
 
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, LineOutcome, MalformedCertificateLine, MalformedIconLine,
-    MalformedProgram, MalformedSwitchLine, MalformedUrlLine, ProgramReadiness, compile,
-    compile_within,
+    Account, CertificateDatesRule, DatabaseError, DatabaseFile, LineOutcome,
+    MalformedCertificateLine, MalformedIconLine, MalformedProgram, MalformedSwitchLine,
+    MalformedUrlLine, ProgramReadiness, compile, compile_within,
 };
 use debar_image::{
     CertificateTrust, DetectsOnlyWith, EngineFeature, Image, ImageBuilder, Indicator, ProgramKind,
@@ -849,7 +849,13 @@ fn image_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> Ve
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
-    compile_within(&files, &mut builder, proof_bounds).unwrap();
+    compile_within(
+        &files,
+        &mut builder,
+        proof_bounds,
+        CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
+    )
+    .unwrap();
     builder.finish().unwrap()
 }
 

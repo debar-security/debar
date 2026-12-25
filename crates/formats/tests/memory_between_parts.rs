@@ -203,7 +203,9 @@ fn named(refusals: Vec<Reached>) -> impl Iterator<Item = Limit> {
         Reached::Alerting(limit) | Reached::Silently(limit) | Reached::CuttingShort(limit) => {
             Some(limit)
         }
-        Reached::BeyondTheReference(_) | Reached::DecliningTrust(_) => None,
+        Reached::BeyondTheReference(_)
+        | Reached::ByTheReferenceAlone(_)
+        | Reached::DecliningTrust(_) => None,
     })
 }
 

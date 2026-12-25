@@ -1,5 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::big_endian::{big_endian_u32, big_endian_u64};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
@@ -11,6 +12,7 @@ const SEGMENT_COUNT_AT: usize = 60;
 const PROPERTY_LIST_AT: usize = 216;
 const CHECKSUM_OF_TABLES_AT: usize = 352;
 const SECTORS_OF_THE_DISK_AT: usize = 492;
+const BYTES_OF_A_SECTOR: u64 = 512;
 const CRC32: u32 = 2;
 const BITS_OF_A_CRC32: u32 = 32;
 const LONGEST_PROPERTY_LIST: u64 = 0x7fff_ffff;
@@ -46,6 +48,14 @@ impl Trailer {
         }))
     }
 
+    pub const fn length_of_the_disk(&self) -> u64 {
+        self.sectors_of_the_disk.saturating_mul(BYTES_OF_A_SECTOR)
+    }
+
+    pub const fn leaves_runs_out(&self) -> bool {
+        self.length_of_the_disk() > self.data_fork.length
+    }
+
     pub fn property_list_within(&self, image: &Object<'_>) -> Option<ObjectWindow> {
         let list = self.property_list;
         (list.length <= LONGEST_PROPERTY_LIST && lies_within(list, image.length())).then_some(list)
@@ -79,20 +89,4 @@ pub fn crc32_at(bytes: &[u8], at: usize) -> Option<u32> {
     let is_a_crc32 = big_endian_u32(bytes, at) == CRC32
         && big_endian_u32(bytes, at.saturating_add(4)) == BITS_OF_A_CRC32;
     is_a_crc32.then(|| big_endian_u32(bytes, at.saturating_add(8)))
-}
-
-pub fn big_endian_u32(bytes: &[u8], at: usize) -> u32 {
-    let mut field = [0u8; 4];
-    if let Some(found) = at.checked_add(4).and_then(|end| bytes.get(at..end)) {
-        field.copy_from_slice(found);
-    }
-    u32::from_be_bytes(field)
-}
-
-pub fn big_endian_u64(bytes: &[u8], at: usize) -> u64 {
-    let mut field = [0u8; 8];
-    if let Some(found) = at.checked_add(8).and_then(|end| bytes.get(at..end)) {
-        field.copy_from_slice(found);
-    }
-    u64::from_be_bytes(field)
 }

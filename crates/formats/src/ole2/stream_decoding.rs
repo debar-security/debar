@@ -422,22 +422,23 @@ fn name_an_unread_project(
     context: &mut ModuleContext,
     pending: &mut PendingOutputs<'_>,
 ) {
-    let owed = context.content_owed();
     match unread {
-        ProjectUnread::Damaged => context
-            .left_out_under(Limit::DamagedStructure)
-            .settles(owed),
+        ProjectUnread::Damaged => {
+            let owed = context.content_owed();
+            context
+                .left_out_under(Limit::DamagedStructure)
+                .settles(owed);
+        }
         ProjectUnread::WithoutUnicodeModuleNames => {
-            if !(context.records_wanted() || context.facts_wanted()) {
+            let named_before = std::mem::replace(lacking_unicode_names, LackOfUnicodeNames::Named);
+            if named_before == LackOfUnicodeNames::Named {
                 return;
             }
-            match std::mem::replace(lacking_unicode_names, LackOfUnicodeNames::Named) {
-                LackOfUnicodeNames::NotNamed => {
-                    pending.push_back(owed.named_by(Fact::Unsupported(
-                        Unsupported::VbaProjectWithoutUnicodeModuleNames,
-                    )));
-                }
-                LackOfUnicodeNames::Named => owed.settled_by_the_scan(),
+            let owed = context.content_owed();
+            if context.records_wanted() || context.facts_wanted() {
+                pending.push_back(owed.named_by(Fact::Unsupported(
+                    Unsupported::VbaProjectWithoutUnicodeModuleNames,
+                )));
             }
         }
     }

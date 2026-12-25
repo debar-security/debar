@@ -13,6 +13,7 @@ use crate::byte_store::ProducedInMemory;
 use crate::context::CharacterReferences;
 use crate::held_bytes::BoundedMemory;
 use crate::html::page_chunks::PageInChunks;
+use crate::html::tag_arguments::ScriptTagMemory;
 
 const PACKED: &str = "function x(p,a,c,k,e,d){}";
 
@@ -152,7 +153,7 @@ impl ObjectBytes for CountingReads {
 fn scripts_normalised() -> PageReading {
     PageReading {
         references: CharacterReferences::NamedAndNumeric,
-        memory: BoundedMemory::default(),
+        script_tags: ScriptTagMemory::within(&BoundedMemory::default()),
         scripts: ScriptsOfThePage::Normalised {
             bounds: ScriptBounds::default(),
             unpacking: UnpackingBound::NONE,
@@ -161,10 +162,7 @@ fn scripts_normalised() -> PageReading {
 }
 
 fn scripts_passed_over() -> PageReading {
-    PageReading::passing_over_scripts(
-        CharacterReferences::NamedAndNumeric,
-        &BoundedMemory::default(),
-    )
+    PageReading::passing_over_scripts(CharacterReferences::NamedAndNumeric)
 }
 
 fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
@@ -190,7 +188,7 @@ fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
             &object,
             view,
             normalising,
-            scripts,
+            &scripts,
             &mut production,
             u64::MAX,
             &|_| None,
@@ -198,7 +196,7 @@ fn units_and_reads_to_make_every_view(page: &str) -> (u64, u64) {
         .unwrap();
     }
 
-    let mut chunks = PageInChunks::new(object, scripts_passed_over());
+    let mut chunks = PageInChunks::new(object, &scripts_passed_over());
     while chunks.normalise_a_chunk(Reread::No).unwrap() {
         chunks.data_uri_files().let_go();
     }

@@ -2,7 +2,10 @@
 #![allow(clippy::panic)]
 
 use xtask::bound_ledger::{Basis, RecordedBound, UNSETTLED, UnsettledBound};
-use xtask::bounds::{BoundFinding, REPORTING_ONLY_HELPERS, bound_findings, is_a_study_note};
+use xtask::bounds::{
+    BoundFinding, REPORTING_ONLY_HELPERS, bound_findings, is_a_bounds_file, is_a_study_note,
+    recorded_bounds,
+};
 use xtask::requirements::TextFile;
 use xtask::setting_defaults::SETTINGS_TABLE;
 
@@ -16,12 +19,12 @@ fn source(path: &str, text: &str) -> TextFile {
     }
 }
 
-fn format_bound(path: &'static str, name: &'static str) -> RecordedBound {
+fn format_bound(path: &str, name: &str) -> RecordedBound {
     RecordedBound {
-        path,
-        name,
+        path: path.to_owned(),
+        name: name.to_owned(),
         basis: Basis::Format {
-            fact: "the format fixes it",
+            fact: "the format fixes it".to_owned(),
         },
     }
 }
@@ -168,26 +171,36 @@ fn an_entry_recorded_twice_is_refused() {
 #[test]
 fn an_entry_without_a_reason_or_a_study_note_is_refused() {
     let text = "const MOST_A: u32 = 1;\nconst MOST_B: u32 = 1;\nconst MOST_C: u32 = 1;\nconst MOST_D: u32 = 1;\n";
-    let entry = |name, basis| RecordedBound {
-        path: FORMAT_PATH,
-        name,
+    let entry = |name: &str, basis| RecordedBound {
+        path: FORMAT_PATH.to_owned(),
+        name: name.to_owned(),
         basis,
     };
     let found = checked(
         &[source(FORMAT_PATH, text)],
         &[
-            entry("MOST_A", Basis::Format { fact: " " }),
-            entry("MOST_B", Basis::Security { risk: "" }),
+            entry(
+                "MOST_A",
+                Basis::Format {
+                    fact: " ".to_owned(),
+                },
+            ),
+            entry(
+                "MOST_B",
+                Basis::Security {
+                    risk: String::new(),
+                },
+            ),
             entry(
                 "MOST_C",
                 Basis::Observed {
-                    note: "somewhere.md",
+                    note: "somewhere.md".to_owned(),
                 },
             ),
             entry(
                 "MOST_D",
                 Basis::Observed {
-                    note: "knowledge/../scan-limits.md",
+                    note: "knowledge/../scan-limits.md".to_owned(),
                 },
             ),
         ],
@@ -218,10 +231,10 @@ fn an_entry_that_points_at_a_study_note_is_accepted() {
     let found = checked(
         &[source(FORMAT_PATH, text)],
         &[RecordedBound {
-            path: FORMAT_PATH,
-            name: "MOST_A",
+            path: FORMAT_PATH.to_owned(),
+            name: "MOST_A".to_owned(),
             basis: Basis::Observed {
-                note: "knowledge/scan-limits.md",
+                note: "knowledge/scan-limits.md".to_owned(),
             },
         }],
     );
@@ -471,10 +484,10 @@ fn the_refusal_of_an_unrecorded_bound_says_how_to_record_it() {
 
     let message = found.first().map_or_default(ToString::to_string);
     for wanted in [
-        "xtask/src/bound_ledger.rs",
-        "Basis::Observed",
-        "Basis::Format",
-        "Basis::Security",
+        "crates/formats/src/archive/bounds.toml",
+        "`format`",
+        "`observed`",
+        "`security`",
         "a `DEFAULT_` constant",
         FORMAT_PATH,
         "MOST_GROUPS",
@@ -578,6 +591,118 @@ fn a_study_note_is_a_markdown_file_inside_the_notes_folder() {
         "notes/scan-limits.md",
     ] {
         assert!(!is_a_study_note(note), "{note}");
+    }
+}
+
+const BOUNDS_FILE: &str = "crates/formats/src/archive/bounds.toml";
+const ENTRY: &str = "[[bound]]\npath = \"crates/formats/src/archive.rs\"\nname = \"MOST_GROUPS\"\n";
+
+#[test]
+fn a_bounds_file_records_each_bound_with_its_one_basis() {
+    let text = format!(
+        "{ENTRY}format = \"a fact\"\n\n[[bound]]\npath = \"crates/formats/src/archive/names.rs\"\nname = \"MOST_NAMES\"\nobserved = \"knowledge/names.md\"\n\n[[bound]]\npath = \"crates/formats/src/archive.rs\"\nname = \"MOST_LEVELS\"\nsecurity = \"a risk\"\n"
+    );
+
+    let (ledger, findings) = recorded_bounds(&[source(BOUNDS_FILE, &text)]);
+
+    let recorded = |path: &str, name: &str, basis| RecordedBound {
+        path: path.to_owned(),
+        name: name.to_owned(),
+        basis,
+    };
+    assert_eq!(findings, Vec::new());
+    assert_eq!(
+        ledger,
+        vec![
+            recorded(
+                FORMAT_PATH,
+                "MOST_GROUPS",
+                Basis::Format {
+                    fact: "a fact".to_owned()
+                }
+            ),
+            recorded(
+                "crates/formats/src/archive/names.rs",
+                "MOST_NAMES",
+                Basis::Observed {
+                    note: "knowledge/names.md".to_owned()
+                }
+            ),
+            recorded(
+                FORMAT_PATH,
+                "MOST_LEVELS",
+                Basis::Security {
+                    risk: "a risk".to_owned()
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_bounds_file_that_does_not_record_bounds_as_agreed_is_refused_by_name() {
+    for text in [
+        String::new(),
+        "not toml".to_owned(),
+        "bound = 1\n".to_owned(),
+        "bound = []\n".to_owned(),
+        "bound = [1]\n".to_owned(),
+        ENTRY.to_owned(),
+        format!("{ENTRY}format = 7\n"),
+        format!("{ENTRY}reason = \"a fact\"\n"),
+        format!("{ENTRY}format = \"a fact\"\nsecurity = \"a risk\"\n"),
+        format!("{ENTRY}format = \"a fact\"\nnote = \"more\"\n"),
+        format!("also = 1\n{ENTRY}format = \"a fact\"\n"),
+        "[[bound]]\nname = \"MOST_GROUPS\"\nformat = \"a fact\"\n".to_owned(),
+        format!("[[bound]]\npath = \"{FORMAT_PATH}\"\nformat = \"a fact\"\n"),
+    ] {
+        let (ledger, findings) = recorded_bounds(&[source(BOUNDS_FILE, &text)]);
+
+        assert_eq!(ledger, Vec::new(), "{text}");
+        assert!(
+            matches!(findings.as_slice(), [BoundFinding::NotALedger { path, .. }] if path == BOUNDS_FILE),
+            "{text}: {findings:?}"
+        );
+    }
+}
+
+#[test]
+fn a_bound_recorded_anywhere_but_beside_its_own_module_is_refused() {
+    for elsewhere in [
+        "crates/formats/src/bounds.toml",
+        "crates/formats/src/tar/bounds.toml",
+        "crates/formats/src/archive/names/bounds.toml",
+        "crates/scan/src/archive/bounds.toml",
+    ] {
+        assert!(is_a_bounds_file(elsewhere), "{elsewhere}");
+        let text = format!("{ENTRY}format = \"a fact\"\n");
+
+        let (_, findings) = recorded_bounds(&[source(elsewhere, &text)]);
+
+        assert_eq!(
+            findings,
+            vec![BoundFinding::RecordedElsewhere {
+                path: FORMAT_PATH.to_owned(),
+                name: "MOST_GROUPS".to_owned(),
+                file: elsewhere.to_owned(),
+            }],
+            "{elsewhere}"
+        );
+    }
+}
+
+#[test]
+fn only_a_file_named_for_bounds_in_a_checked_crate_is_read_as_one() {
+    assert!(is_a_bounds_file(BOUNDS_FILE));
+    assert!(is_a_bounds_file("crates/scan/src/settings/bounds.toml"));
+    for other in [
+        "crates/formats/src/archive.rs",
+        "crates/formats/src/archive/reasons.toml",
+        "crates/formats/src/archive/my-bounds.toml",
+        "crates/matching/src/archive/bounds.toml",
+        "bounds.toml",
+    ] {
+        assert!(!is_a_bounds_file(other), "{other}");
     }
 }
 

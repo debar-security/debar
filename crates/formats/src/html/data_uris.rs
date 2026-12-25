@@ -35,7 +35,7 @@ struct OpenFile {
 impl<'o> DataUrisOfAPage<'o> {
     pub fn new(page: Object<'o>, references: CharacterReferences, memory: &BoundedMemory) -> Self {
         Self {
-            chunks: PageInChunks::new(page, PageReading::passing_over_scripts(references, memory)),
+            chunks: PageInChunks::new(page, &PageReading::passing_over_scripts(references)),
             written_last_first: ChargedList::within(memory),
             a_file_handed_on: false,
         }

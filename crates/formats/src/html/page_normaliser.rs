@@ -2,20 +2,17 @@ use std::ops::Range;
 
 use debar_matching::{LinkFoundIn, PageStep};
 
-use crate::charged_list::ChargedList;
 use crate::context::CharacterReferences;
-use crate::held_bytes::{BoundedMemory, bytes_held_by};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
 use crate::html::output::Output;
 use crate::html::style_text::{StyleEnd, StyleText};
+use crate::html::tag_arguments::{Argument, LANGUAGE, ScriptTagMemory, TagArguments};
 use crate::html::view_work::ViewWork;
 
 const MOST_NAME_BYTES: usize = 1024;
 const MOST_VALUE_BYTES: usize = 1024;
-const ARGUMENTS_ASKED_FOR: [&[u8]; 5] = [b"href", b"title", b"action", b"src", b"dynsrc"];
-const ALLOCATION_BOOKKEEPING_BYTES: u64 = 16;
 const MOST_ENTITY_NAME_BYTES: usize = 1024;
 const MOST_GROUPED_HIGH_BYTES: usize = 3;
 const FIRST_HIGH_BYTE: u8 = 0x80;
@@ -28,11 +25,6 @@ const ENTITY_VALUE_MASK: u64 = 0xffff;
 const DATA_URI_START: &[u8] = b"data:";
 const QUOTED_DATA_URI_START: &[u8] = b"\"data:";
 const MOST_MEDIA_TYPE_BYTES: usize = 1024;
-const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
-    (b"jscript.encode", b"javascript"),
-    (b"vbscript.encode", b"vbscript"),
-];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     WithoutComments,
@@ -120,7 +112,7 @@ enum Step {
     Again,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct HighByteGroup(Vec<u8>);
 
 impl HighByteGroup {
@@ -141,72 +133,7 @@ pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
     BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&after_its_lead)
 }
 
-struct Argument {
-    name: Vec<u8>,
-    value: Vec<u8>,
-    has_a_value: bool,
-}
-
-impl Argument {
-    fn bytes_held_beside_it(&self) -> u64 {
-        [&self.name, &self.value]
-            .map(bytes_held_by)
-            .into_iter()
-            .filter(|&bytes| bytes > 0)
-            .fold(0, |held, bytes| {
-                held.saturating_add(bytes)
-                    .saturating_add(ALLOCATION_BOOKKEEPING_BYTES)
-            })
-    }
-}
-
-struct TagArguments {
-    asked_for: Vec<Argument>,
-    of_a_script: ChargedList<Argument>,
-    of_a_script_are_whole: bool,
-    a_script_tag_was_rewritten_in_part: bool,
-    memory: BoundedMemory,
-}
-
-impl TagArguments {
-    fn within(memory: BoundedMemory) -> Self {
-        Self {
-            asked_for: Vec::new(),
-            of_a_script: ChargedList::within(&memory),
-            of_a_script_are_whole: true,
-            a_script_tag_was_rewritten_in_part: false,
-            memory,
-        }
-    }
-
-    fn forget_every_argument(&mut self) {
-        self.asked_for.clear();
-        if self.of_a_script.capacity() > 0 {
-            self.of_a_script = ChargedList::within(&self.memory);
-        }
-        self.of_a_script_are_whole = true;
-    }
-
-    fn keep(&mut self, tag: &[u8], argument: Argument) {
-        if tag == b"script" {
-            self.of_a_script_are_whole = self.of_a_script_are_whole
-                && self.of_a_script.room_for_one_more()
-                && self
-                    .of_a_script
-                    .holds_beside_its_items(argument.bytes_held_beside_it())
-                && self.of_a_script.pushed(argument);
-        } else if ARGUMENTS_ASKED_FOR.contains(&argument.name.as_slice())
-            && self.asked_for(&argument.name).is_none()
-        {
-            self.asked_for.push(argument);
-        }
-    }
-
-    fn asked_for(&self, name: &[u8]) -> Option<&Argument> {
-        self.asked_for.iter().find(|argument| argument.name == name)
-    }
-}
-
+#[derive(Clone)]
 struct Tag {
     name: Vec<u8>,
     arguments: TagArguments,
@@ -219,7 +146,7 @@ struct Tag {
 }
 
 impl Tag {
-    fn within(memory: BoundedMemory) -> Self {
+    fn within(memory: &ScriptTagMemory) -> Self {
         Self {
             name: Vec::new(),
             arguments: TagArguments::within(memory),
@@ -280,9 +207,25 @@ impl Tag {
         self.skipping_whitespace_in_value = false;
     }
 
+    const fn bytes_held(&self) -> usize {
+        self.name
+            .capacity()
+            .saturating_add(self.arguments.bytes_held())
+            .saturating_add(self.argument_name.capacity())
+            .saturating_add(self.value.capacity())
+    }
+
+    const fn bytes_a_place_holds(&self) -> usize {
+        self.name
+            .len()
+            .saturating_add(self.arguments.bytes_held())
+            .saturating_add(self.argument_name.len())
+            .saturating_add(self.value.len())
+    }
+
     fn value_of(&self, name: &[u8]) -> Option<&[u8]> {
         self.arguments
-            .asked_for(name)
+            .read_again(name)
             .filter(|argument| argument.has_a_value)
             .map(|argument| argument.value.as_slice())
     }
@@ -346,6 +289,7 @@ impl Tag {
     }
 }
 
+#[derive(Clone)]
 pub struct PageNormaliser {
     references: CharacterReferences,
     state: State,
@@ -384,7 +328,7 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(references: CharacterReferences, memory: BoundedMemory, work: &ViewWork) -> Self {
+    pub fn new(references: CharacterReferences, memory: &ScriptTagMemory, work: &ViewWork) -> Self {
         Self {
             references,
             state: State::Text,
@@ -412,7 +356,7 @@ impl PageNormaliser {
     }
 
     pub const fn a_script_tag_was_cut_for_its_memory(&self) -> bool {
-        self.tag.arguments.a_script_tag_was_rewritten_in_part
+        self.tag.arguments.a_script_tag_was_rewritten_in_part()
     }
 
     pub fn give_back_its_buffers(&mut self) {
@@ -420,6 +364,52 @@ impl PageNormaliser {
         self.without_tags.give_back_its_buffer();
         self.data_uri_files.give_back_its_buffers();
         self.style.give_back_its_buffer();
+    }
+
+    pub fn charged_to(&self, work: &ViewWork) -> Self {
+        Self {
+            without_comments: self.without_comments.charged_to(work),
+            without_tags: self.without_tags.charged_to(work),
+            data_uri_files: self.data_uri_files.charged_to(work),
+            work: work.clone(),
+            ..self.clone()
+        }
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        self.text_group
+            .0
+            .capacity()
+            .saturating_add(self.value_group.0.capacity())
+            .saturating_add(self.tag.bytes_held())
+            .saturating_add(self.entity_name.capacity())
+            .saturating_add(self.without_comments.bytes_held())
+            .saturating_add(self.without_tags.bytes_held())
+            .saturating_add(self.media_type.capacity())
+            .saturating_add(self.data_uri_files.bytes_held())
+            .saturating_add(self.style.bytes_held())
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.text_group
+            .0
+            .len()
+            .saturating_add(self.value_group.0.len())
+            .saturating_add(self.tag.bytes_a_place_holds())
+            .saturating_add(self.entity_name.len())
+            .saturating_add(self.without_comments.bytes_a_place_holds())
+            .saturating_add(self.without_tags.bytes_a_place_holds())
+            .saturating_add(self.media_type.len())
+            .saturating_add(self.data_uri_files.bytes_a_place_holds())
+            .saturating_add(self.style.bytes_a_place_holds())
+    }
+
+    pub const fn made_before(&self, view: View) -> Option<u64> {
+        match view {
+            View::WithoutComments => Some(self.without_comments.let_go()),
+            View::WithoutTags => Some(self.without_tags.let_go()),
+            View::Scripts => None,
+        }
     }
 
     pub fn noting_its_links(mut self) -> Self {
@@ -441,6 +431,10 @@ impl PageNormaliser {
 
     pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
         &mut self.data_uri_files
+    }
+
+    pub const fn data_uris_opened(&self) -> u64 {
+        self.data_uri_files.opened()
     }
 
     pub fn style_spans(&self) -> &[Range<usize>] {
@@ -1003,7 +997,7 @@ impl PageNormaliser {
         let Some(link) = self
             .tag
             .arguments
-            .asked_for(argument)
+            .read_again(argument)
             .map(|argument| argument.value.clone())
             .filter(|value| !value.is_empty())
         else {
@@ -1015,34 +1009,25 @@ impl PageNormaliser {
     }
 
     fn rewrite_an_encoded_script_tag(&mut self) {
-        let Some(language) = self
-            .tag
-            .arguments
-            .of_a_script
-            .as_mut_slice()
-            .iter_mut()
-            .find(|argument| argument.name == b"language")
-        else {
+        let Some(decoded) = self.tag.arguments.language_an_encoded_script_is_in() else {
             return;
         };
-        let Some((_, decoded)) = ENCODED_SCRIPT_LANGUAGES
-            .iter()
-            .find(|(encoded, _)| language.value.eq_ignore_ascii_case(encoded))
-        else {
-            return;
-        };
-        language.value = decoded.to_vec();
-        self.tag.arguments.a_script_tag_was_rewritten_in_part |=
-            !self.tag.arguments.of_a_script_are_whole;
         self.without_comments.write(b'<');
         let name = self.tag.name.clone();
         self.without_comments.write_all(&name);
-        for argument in self.tag.arguments.of_a_script.as_slice() {
+        let mut language_written = false;
+        for argument in self.tag.arguments.of_a_script() {
+            let value = if argument.name == LANGUAGE && !language_written {
+                language_written = true;
+                decoded
+            } else {
+                argument.value.as_slice()
+            };
             self.without_comments.write(b' ');
             self.without_comments.write_all(&argument.name);
-            if !argument.value.is_empty() {
+            if !value.is_empty() {
                 self.without_comments.write_all(b"=\"");
-                for &byte in &argument.value {
+                for &byte in value {
                     self.without_comments.write(byte.to_ascii_lowercase());
                 }
                 self.without_comments.write(b'"');
