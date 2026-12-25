@@ -1781,11 +1781,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let parent = self.current().id;
             self.left_out_of_the_queue(Limit::ExtraFiles, parent);
         }
-        let handed_on: BTreeSet<u64> = not_read.iter().map(|member| member.starts_at).collect();
+        self.listed_members_scanned(not_read)
+    }
+
+    fn listed_members_scanned(&mut self, members: Vec<ListedMember>) -> Result<(), ScanFailure> {
+        let handed_on: BTreeSet<u64> = members.iter().map(|member| member.starts_at).collect();
         self.current_mut()
             .members_left_out
             .retain(|(starts_at, _)| !handed_on.contains(starts_at));
-        for member in not_read {
+        for member in members {
             self.listed_member_scanned(member)?;
         }
         Ok(())
