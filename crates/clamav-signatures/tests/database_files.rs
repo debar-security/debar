@@ -782,7 +782,9 @@ fn hashes_a_false_positive_cancels_are_no_signature_and_any_other_is() {
 
 #[test]
 fn an_empty_file_of_a_kind_the_format_refuses_empty_fails_the_compile() {
-    for extension in ["hdb", "mdb", "fp", "ndb", "ndu", "ldb", "ldu", "cdb"] {
+    for extension in [
+        "hdb", "mdb", "fp", "db", "ndb", "ndu", "sdb", "ldb", "ldu", "cdb", "zmd", "rmd",
+    ] {
         let file = format!("own.{extension}");
         assert!(
             matches!(

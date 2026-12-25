@@ -11,7 +11,7 @@ const MD5_HEX_LENGTH: usize = 32;
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum IgnoredWhen {
     AnyLine,
-    LineDigestIs([u8; 16]),
+    DigestIs([u8; 16]),
 }
 
 #[derive(Debug, Default)]
@@ -30,7 +30,7 @@ impl IgnoreList {
             let (name, when) = match fields.as_slice() {
                 [name, digest] => (
                     *name,
-                    md5_from_hex(digest).map_or(IgnoredWhen::AnyLine, IgnoredWhen::LineDigestIs),
+                    md5_from_hex(digest).map_or(IgnoredWhen::AnyLine, IgnoredWhen::DigestIs),
                 ),
                 [name] | [_, _, name, ..] => (*name, IgnoredWhen::AnyLine),
                 [] => continue,
@@ -44,16 +44,16 @@ impl IgnoreList {
     }
 
     #[must_use]
-    pub fn ignores(&self, name: &[u8], line_without_ending: &[u8]) -> bool {
+    pub fn ignores(&self, name: &[u8], digested: &[u8]) -> bool {
         let Some(conditions) = self.entries.get(normalised(name)) else {
             return false;
         };
-        let mut line_digest = None;
+        let mut digest_of_it = None;
         conditions.iter().any(|condition| match condition {
             IgnoredWhen::AnyLine => true,
-            IgnoredWhen::LineDigestIs(expected) => {
+            IgnoredWhen::DigestIs(expected) => {
                 let digest: [u8; 16] =
-                    *line_digest.get_or_insert_with(|| Md5::digest(line_without_ending).into());
+                    *digest_of_it.get_or_insert_with(|| Md5::digest(digested).into());
                 digest == *expected
             }
         })

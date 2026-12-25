@@ -81,6 +81,7 @@ struct Walk {
     headers_while_opening: HeadersWhileOpening,
     a_stream_began_here: bool,
     last_block_proved_whole: bool,
+    latest_stated_check: Option<u32>,
     found_by: FoundBy,
 }
 
@@ -205,6 +206,7 @@ impl<'o> Entries<'o> {
                     headers_while_opening: HeadersWhileOpening::Whole,
                     a_stream_began_here: false,
                     last_block_proved_whole: false,
+                    latest_stated_check: None,
                     found_by,
                 });
             }
@@ -370,7 +372,12 @@ impl<'o> Entries<'o> {
         walk.position = walk.position.saturating_add(1);
         walk.a_stream_began_here |=
             begins_a_stream(&file, walk.main.is_some_and(|main| main.solid));
+        walk.latest_stated_check = file
+            .listed_check
+            .map(ListedCheck::first_word)
+            .or(walk.latest_stated_check);
         let (position, found_by) = (walk.position, walk.found_by);
+        let stated_check = walk.latest_stated_check;
         if found_by == FoundBy::TheReference {
             self.pending.push_back(ModuleOutput::Entry(ContainerEntry {
                 name: Some(file.name.clone()),
@@ -378,6 +385,7 @@ impl<'o> Entries<'o> {
                 real_size: file.data.size_passed(),
                 encrypted: file.encrypted(),
                 position,
+                stated_check,
             }));
         }
         self.tested = Some(Tested { file, owed });
@@ -1758,6 +1766,7 @@ mod tests {
                 headers_while_opening: HeadersWhileOpening::Whole,
                 a_stream_began_here: false,
                 last_block_proved_whole: false,
+                latest_stated_check: None,
                 found_by,
             }),
             pending: VecDeque::new(),

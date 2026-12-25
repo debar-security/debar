@@ -159,11 +159,16 @@ const EXECUTABLES: [ObjectKind; 4] = [
     ObjectKind::MachOUniversal,
 ];
 
-fn own_bytes_are_matched(kind: ObjectKind, enabled: &[EngineFeature]) -> bool {
+fn own_bytes_are_matched(
+    kind: ObjectKind,
+    enabled: &[EngineFeature],
+    pages_as_written: bool,
+) -> bool {
     match kind {
         ObjectKind::Html => {
-            !(enabled.contains(&EngineFeature::DocumentHtml)
-                && enabled.contains(&EngineFeature::DocumentHtmlSkipRaw))
+            pages_as_written
+                || !(enabled.contains(&EngineFeature::DocumentHtml)
+                    && enabled.contains(&EngineFeature::DocumentHtmlSkipRaw))
         }
         ObjectKind::Ignored => false,
         _ => true,
@@ -573,9 +578,16 @@ pub fn type_named(name: &str) -> Option<NamedType> {
         })
 }
 
-pub fn describe_object_kinds(image: &mut ImageBuilder, enabled: &[EngineFeature]) {
+pub fn describe_object_kinds(
+    image: &mut ImageBuilder,
+    enabled: &[EngineFeature],
+    pages_as_written: bool,
+) {
     for (name, kind, number) in TYPE_NUMBERS {
-        image.describe_object_kind(kind, description(name, kind, number, enabled));
+        image.describe_object_kind(
+            kind,
+            description(name, kind, number, enabled, pages_as_written),
+        );
     }
     let mut entries_beyond_the_reference = 0u32;
     for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
@@ -644,12 +656,13 @@ fn description(
     kind: ObjectKind,
     number: u32,
     enabled: &[EngineFeature],
+    pages_as_written: bool,
 ) -> KindDescription {
     let target = TARGET_GROUPS
         .iter()
         .find(|(targeted, _)| *targeted == kind)
         .map(|(_, group)| *group);
-    let own_bytes = if own_bytes_are_matched(kind, enabled) {
+    let own_bytes = if own_bytes_are_matched(kind, enabled, pages_as_written) {
         OwnBytes::Matched {
             as_kind: MATCHED_AS
                 .iter()

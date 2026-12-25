@@ -313,6 +313,7 @@ impl<'o> Records<'o> {
             real_size: 0,
             encrypted: false,
             position: self.entries,
+            stated_check: None,
         }))
     }
 
@@ -628,6 +629,7 @@ impl<'o> Records<'o> {
             real_size: size,
             encrypted: false,
             position,
+            stated_check: None,
         }))
     }
 
@@ -655,6 +657,7 @@ impl<'o> Records<'o> {
             real_size: size,
             encrypted: false,
             position,
+            stated_check: None,
         })
     }
 

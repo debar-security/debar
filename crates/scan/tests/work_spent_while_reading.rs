@@ -366,6 +366,7 @@ fn an_entry_whose_container_signatures_run_out_the_work_keeps_those_found_and_na
         real_size: SizeCondition::Any,
         encrypted: None,
         position: SizeCondition::Any,
+        stated_check: None,
     };
     let any_byte = Hir::dot(Dot::AnyByte);
     let costly = Hir::concat(vec![

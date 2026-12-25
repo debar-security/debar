@@ -15,6 +15,18 @@ pub enum ListedCheck {
     Rar14Checksum(u16),
 }
 
+impl ListedCheck {
+    pub fn first_word(self) -> u32 {
+        match self {
+            Self::Crc32(crc) => crc,
+            Self::LowCrc16(half) | Self::Rar14Checksum(half) => u32::from(half),
+            Self::Blake2sp([first, second, third, fourth, ..]) => {
+                u32::from_le_bytes([first, second, third, fourth])
+            }
+        }
+    }
+}
+
 pub enum CheckBeingMade {
     Crc32(u32, flate2::Crc),
     LowCrc16(u16, flate2::Crc),

@@ -146,6 +146,7 @@ impl Members<'_> {
             real_size: member.unpacked,
             encrypted: member.is_encrypted,
             position: self.position,
+            stated_check: None,
         }));
         Ok(())
     }

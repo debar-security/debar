@@ -10,8 +10,11 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.hdb`, `.hsb`, `.hdu`, `.hsu` | hashes of whole files |
 | `.mdb`, `.msb`, `.mdu`, `.msu` | hashes of the sections of executables |
 | `.ndb`, `.ndu` | extended signatures |
+| `.db` | basic signatures: a name, `=` and a body, looked for anywhere in anything |
+| `.sdb` | extended signatures, which also change how every web page is matched, below |
 | `.ldb`, `.ldu` | logical signatures, but for what the next section lists |
 | `.cdb` | signatures on the entries of archives and other containers |
+| `.zmd`, `.rmd` | archive entry signatures: on the entries of a ZIP, or of a RAR, by name, sizes, encryption, CRC-32 and position |
 | `.cbc` | signature programs; one you supply runs only with `matching.unsigned-programs` on |
 | `.crb`, `.idb` | certificate rules; icons that logical signatures name |
 | `.fp`, `.sfp`, `.ign`, `.ign2` | false positives, signatures to leave out |
@@ -23,12 +26,10 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | Files or signatures | What they hold |
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
-| `.sdb`, `.db` | script signatures; signatures of the oldest form |
 | `.imp` | hashes of import tables |
 | `.ioc` | indicators of compromise |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
-| `.rmd`, `.zmd` | archive entry signatures of the oldest form |
 | in a `.ldb` or `.ldu` file | a macro subsignature; a word, line or alphanumeric boundary at the inner edge of a part; a regular expression with a recursion or subroutine call, a conditional group, `\K`, `\G`, `\R`, a Unicode property, a control verb, a callout, a quantified assertion or an option Debar does not run |
 | a line in a `.cfg` file | one turning on a check that is off by default and that Debar does not make: `PE` bit `0x80` or `OTHER` bit `0x40` |
 | in a `.ndb` or `.ndu` file | a word, line or alphanumeric boundary at the inner edge of a part |
@@ -72,11 +73,13 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
 
+A `.sdb` file with a signature that loads acts on pages as turning off `DOCUMENT` bit `0x10` does: every signature in the folder is then matched against a page's own bytes too, comments and capitals included. It also has a page that starts late in a long text matched as normalised text. The account names no switch for it, since no line of a `.cfg` file turned one.
+
 Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
 
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level. The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits). The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 

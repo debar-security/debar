@@ -69,6 +69,7 @@ fn image_for_piece(piece: u32) -> Vec<u8> {
     });
     builder.set_text_normalisation(TextNormalisation {
         normalised_in_pieces_of: piece,
+        of_texts_found_to_be_pages: false,
     });
     describe(&mut builder, ObjectKind::Text, vec![GENERIC, TEXT]);
     describe(&mut builder, ObjectKind::Untyped, vec![GENERIC]);
