@@ -4,7 +4,7 @@ use debar_matching::DecodingWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
-use crate::cabinet::folder_bytes::{DecodedFolder, Wanted};
+use crate::cabinet::folder_bytes::{DecodedFolder, Progress, Wanted};
 use crate::cabinet::lzx::LzxFrames;
 use crate::cabinet::lzx_window::LzxWindow;
 use crate::context::ModuleContext;
@@ -27,6 +27,7 @@ pub struct LzxFolder<'o> {
     refused_by: Option<Limit>,
     repaired_from: Option<u64>,
     read_up_to: u64,
+    progress: Progress,
 }
 
 pub enum FileKept {
@@ -63,11 +64,16 @@ impl<'o> LzxFolder<'o> {
             refused_by: None,
             repaired_from: None,
             read_up_to: 0,
+            progress: Progress::default(),
         })
     }
 
     pub const fn read_up_to(&self) -> u64 {
         self.read_up_to
+    }
+
+    pub const fn progress(&self) -> Progress {
+        self.progress
     }
 
     pub fn file(
@@ -133,6 +139,7 @@ impl<'o> LzxFolder<'o> {
             Ok(Wanted::More)
         });
         self.read_up_to = self.read_up_to.max(decoding.read_up_to());
+        self.progress = self.progress.or_further(decoding.progress());
         if self.repaired_from.is_none() {
             self.repaired_from = decoding.repaired_from();
         }

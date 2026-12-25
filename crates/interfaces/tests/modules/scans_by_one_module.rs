@@ -8,7 +8,7 @@ use debar_scan::{
     ScanSettings, ScanTime, Unobserved, scan_with_modules,
 };
 
-const MAGICS: [(u32, &[u8], ObjectKind); 21] = [
+const MAGICS: [(u32, &[u8], ObjectKind); 22] = [
     (0, b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", ObjectKind::Ole2),
     (0, b"EGGA", ObjectKind::Egg),
     (0, b"ALZ\x01", ObjectKind::Alz),
@@ -20,6 +20,7 @@ const MAGICS: [(u32, &[u8], ObjectKind); 21] = [
     (0, b"7z\xbc\xaf\x27\x1c", ObjectKind::SevenZip),
     (0, b"Rar!", ObjectKind::Rar),
     (0, b"RE~^", ObjectKind::Rar),
+    (0, b"MSCF\0\0\0\0", ObjectKind::MicrosoftCabinet),
     (257, b"ustar", ObjectKind::PosixTar),
     (0, b"[aliases]", ObjectKind::PosixTar),
     (0, b"\xc7\x71", ObjectKind::CpioOld),
@@ -66,6 +67,7 @@ fn image_knowing_each_format() -> Vec<u8> {
         ObjectKind::OneNote,
         ObjectKind::SevenZip,
         ObjectKind::Rar,
+        ObjectKind::MicrosoftCabinet,
         ObjectKind::PosixTar,
         ObjectKind::OldTar,
         ObjectKind::CpioOld,

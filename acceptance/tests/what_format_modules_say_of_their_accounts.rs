@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 13] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
     ("alz/members.rs", "a file of no bytes"),
     (
         "apple_disk_image.rs",
@@ -26,6 +26,7 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 13] = [
     ),
     ("arj/members.rs", "a member of no bytes"),
     ("egg/files.rs", "a file of no bytes"),
+    ("cabinet/files.rs", "a file of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
@@ -57,9 +58,8 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     ("zip.rs", "a ZIP mark with no local header after it"),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 15] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 14] = [
     ("bzip2.rs", "bzip2"),
-    ("cabinet.rs", "cabinet"),
     ("flash.rs", "Flash"),
     ("gzip.rs", "gzip"),
     ("html.rs", "web page"),

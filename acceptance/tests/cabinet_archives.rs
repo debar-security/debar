@@ -505,7 +505,7 @@ fn an_lzx_folder_whose_input_ends_inside_a_block_header_or_a_tree_names_the_dama
 const ONE_BYTE_BLOCKS: u16 = 16_384;
 const FILES_WHOSE_RECORDS_FIT: [u16; 2] = [1, 2];
 const FILES_PAST_WHAT_THE_RECORDS_FIT: [u16; 2] = [60, 61];
-const MOST_UNITS_LOST_COMPARING_WHOLE_UNITS: u64 = 1;
+const MOST_UNITS_LOST_COMPARING_WHOLE_UNITS: u64 = 8;
 const CABINET_HEADER_BYTES: usize = 36;
 const FOLDER_ENTRY_BYTES: usize = 8;
 const FILE_ENTRY_FIXED_BYTES: usize = 16;

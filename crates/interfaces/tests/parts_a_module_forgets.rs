@@ -18,6 +18,9 @@ mod autoit_script;
 #[path = "../../../acceptance/src/bzip2_files.rs"]
 #[allow(dead_code)]
 mod bzip2_files;
+#[path = "../../../acceptance/src/cabinet.rs"]
+#[allow(dead_code)]
+mod cabinet;
 #[path = "../../../acceptance/tests/builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
@@ -33,6 +36,9 @@ mod hangul_document;
 #[path = "../../../acceptance/tests/builders/lha_archive.rs"]
 #[allow(dead_code)]
 mod lha_archive;
+#[path = "../../../acceptance/src/lzx_compression.rs"]
+#[allow(dead_code)]
+mod lzx_compression;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
@@ -42,6 +48,9 @@ mod onenote_file;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;
+#[path = "../../../acceptance/src/quantum_compression.rs"]
+#[allow(dead_code)]
+mod quantum_compression;
 #[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -63,6 +72,9 @@ mod rar_archive;
 #[path = "../../../acceptance/tests/builders/rar_of_each_version.rs"]
 #[allow(dead_code)]
 mod rar_of_each_version;
+#[path = "../../../acceptance/src/repeated_strings.rs"]
+#[allow(dead_code)]
+mod repeated_strings;
 #[path = "modules/scans_by_one_module.rs"]
 #[allow(dead_code)]
 mod scans_by_one_module;
@@ -88,10 +100,10 @@ use autoit_script::{
 use bzip2_files::bzip2_file;
 use cpio_archive::{Variant, cpio_archive};
 use debar_formats::{
-    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, CPIO_ARCHIVES, EGG_ARCHIVES,
-    FormatModule, HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput,
-    OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES,
-    SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, ZIP_ARCHIVES,
+    ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, CABINET_ARCHIVES, CPIO_ARCHIVES,
+    EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError,
+    ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES,
+    SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -101,10 +113,12 @@ use hangul3_document::{
     background_picture, block, body, checksum_and_length, drawing, links, paragraph, picture,
 };
 use lha_archive::{Entry as LhaEntry, lha_archive};
+use lzx_compression::LzxBlocks;
 use ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
 use onenote_file::{attachment, author, id, image, outline, outline_element, page, section_of};
+use quantum_compression::QuantumMatches;
 use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
@@ -635,5 +649,30 @@ fn an_entry_of_a_cpio_or_what_follows_its_end_a_module_forgets_is_named_whicheve
         archive.resize(archive.len() + 512, 0);
         archive.extend(text(9, 700));
         each_part_forgotten_is_named(&CPIO_ARCHIVES, &archive, lengths.len() + 1);
+    }
+}
+
+#[test]
+fn a_file_of_a_cabinet_or_what_follows_it_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 40_000, 512, 9_001];
+    for compression in [
+        cabinet::Compression::Stored,
+        cabinet::Compression::Mszip,
+        cabinet::Compression::lzx(15, LzxBlocks::Verbatim),
+        cabinet::Compression::quantum(15, QuantumMatches::WithinTheWindow),
+    ] {
+        let files: Vec<cabinet::File> = (0u32..)
+            .zip(lengths)
+            .map(|(name, length)| cabinet::File::new(&format!("file{name}"), &text(name, length)))
+            .collect();
+        let folders = [
+            cabinet::Folder::of(compression, files.clone()),
+            cabinet::Folder::of(compression, files),
+        ];
+        let mut archive = cabinet::cabinet(&folders).unwrap();
+        let files = 2 * lengths.len();
+        each_part_forgotten_is_named(&CABINET_ARCHIVES, &archive, files);
+        archive.extend(text(9, 700));
+        each_part_forgotten_is_named(&CABINET_ARCHIVES, &archive, files + 1);
     }
 }

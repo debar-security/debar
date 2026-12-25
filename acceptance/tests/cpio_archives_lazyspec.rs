@@ -10,8 +10,9 @@ mod cpio_archive;
 
 use std::path::Path;
 
+use acceptance::native_scan::native_scan;
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
 use cpio_archive::{Entry, Variant, cpio_archive};
@@ -64,43 +65,6 @@ fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) ->
     let mut all = vec!["--every-match"];
     all.extend_from_slice(options);
     comparison_report_objects(image, &all, &input, directory).unwrap()
-}
-
-fn native_scan(
-    directory: &Path,
-    image: &Path,
-    contents: &[u8],
-) -> (Vec<String>, Vec<String>, Value) {
-    let input = directory.join("scanned");
-    write_file(&input, contents).unwrap();
-    let output = std::process::Command::new(&release_binaries().unwrap().debar)
-        .env_clear()
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .arg("--matching.every-match=true")
-        .arg(&input)
-        .output()
-        .unwrap();
-    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let texts = |list: &str, keys: &[&str]| -> Vec<String> {
-        native[list]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| {
-                keys.iter()
-                    .find_map(|key| entry[*key].as_str())
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect()
-    };
-    let mut found = texts("detections", &["signature", "name"]);
-    found.sort();
-    found.dedup();
-    let named = texts("findings", &["limit", "what"]);
-    (found, named, native["verdict"].clone())
 }
 
 fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
@@ -600,10 +564,10 @@ fn what_follows_a_cpios_end_is_scanned_as_extra_content() {
             ),
             ("zeros", [ended.as_slice(), &[0; 4_096]].concat(), &[]),
         ] {
-            let native = native_scan(&directory, &compiled.image, &contents);
-            assert_eq!(native.0, found, "{REQUIREMENT}: {variant:?} {what}");
+            let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+            assert_eq!(native.found, found, "{REQUIREMENT}: {variant:?} {what}");
             assert_eq!(
-                native.1,
+                native.named,
                 Vec::<String>::new(),
                 "{REQUIREMENT}: {variant:?} {what}"
             );
@@ -662,10 +626,10 @@ fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
                 None,
             ),
         ] {
-            let (found, every, verdict) = native_scan(&directory, &compiled.image, &archive);
-            assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+            let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+            assert_eq!(native.found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
             assert_eq!(
-                every.first().map(String::as_str),
+                native.named.first().map(String::as_str),
                 named,
                 "{REQUIREMENT}: {variant:?} {what}"
             );
@@ -674,7 +638,10 @@ fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
             } else {
                 "clean"
             };
-            assert_eq!(verdict, expected, "{REQUIREMENT}: {variant:?} {what}");
+            assert_eq!(
+                native.verdict, expected,
+                "{REQUIREMENT}: {variant:?} {what}"
+            );
             let reported = objects(&directory, &compiled.image, &archive, &[]);
             assert!(
                 reported[0]["limits"].as_array().is_none_or(Vec::is_empty),
@@ -685,8 +652,8 @@ fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
     let of_a_fifo = Entry::file("fifo", b"ONESTART and more words").with_mode(FIFO);
     for variant in [Variant::OldBinaryLittleEndian, Variant::OldBinaryBigEndian] {
         let archive = cpio_archive(variant, std::slice::from_ref(&of_a_fifo));
-        let native = native_scan(&directory, &compiled.image, &archive);
-        assert_eq!(native.0, ["Test.StartsOne.UNOFFICIAL"], "{REQUIREMENT}");
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        assert_eq!(native.found, ["Test.StartsOne.UNOFFICIAL"], "{REQUIREMENT}");
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(members(&reported).is_empty(), "{REQUIREMENT}");
     }

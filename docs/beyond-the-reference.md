@@ -253,13 +253,13 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/rar-archives.lazyspec.md`, "A RAR Archive Holding Data No File Was Read From Is Incomplete, Naming It".
 - **Never a false positive because**: no detection is added. An archive is named only on what its own headers and data hold.
 
-## What follows a tar or CPIO archive's end is scanned
+## What follows a tar, CPIO or CAB archive's end is scanned
 
-- **Debar reports**: the detections in what follows the end of a tar or CPIO archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds behind headers the reference scanner passes over, where a header is in no form ordinary archives have, and in the data of an old binary CPIO entry that is not a regular file.
+- **Debar reports**: the detections in what follows the end of a tar, CPIO or CAB archive, an archive appended to it among them, in the data of a tar entry whose name is empty, in the files a tar holds behind headers the reference scanner passes over, where a header is in no form ordinary archives have, and in the data of an old binary CPIO entry that is not a regular file.
 - **The reference scanner reports**: only what matches in the archive's own bytes there.
 - **Settings that matter**: native mode only, with archive scanning on (the default), and `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`. The comparison report does not change.
-- **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content" and "A TAR With A Header In No Known Form Is Named And Its Other Files Are Scanned"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content".
-- **Never a false positive because**: the bytes matched are the file's own, uncompressed, from where the archive ends; programs told to read past zeros, such as GNU tar with `--ignore-zeros`, give the same files, and GNU tar, bsdtar and Python go by the size in the extended header.
+- **Proved by**: `specs/tar-archives.lazyspec.md`, "What Follows A TAR's End Is Scanned As Extra Content" and "A TAR With A Header In No Known Form Is Named And Its Other Files Are Scanned"; `specs/cpio-archives.lazyspec.md`, "What Follows A CPIO's End Is Scanned As Extra Content"; `specs/cabinet-archives.lazyspec.md`, "What Follows A CAB Is Scanned As Extra Content".
+- **Never a false positive because**: the bytes matched are the file's own, uncompressed, from where the archive ends; programs told to read past zeros, such as GNU tar with `--ignore-zeros`, give the same files, cabextract opens every cabinet a file holds, and GNU tar, bsdtar and Python go by the size in the extended header.
 
 ## A tar or CPIO archive holding data no file was read from is named as not wholly scanned
 
@@ -268,6 +268,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Settings that matter**: native mode only. The comparison report does not change.
 - **Proved by**: `specs/tar-archives.lazyspec.md`, "A TAR Holding Data No File Was Read From Is Incomplete, Naming It"; `specs/cpio-archives.lazyspec.md`, "A CPIO Holding Data No Entry Was Read From Is Incomplete, Naming It".
 - **Never a false positive because**: no detection is added. An archive is named only on what its own headers and data hold.
+
+## A CAB archive holding data no file was read from is named as not wholly scanned
+
+- **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for a cabinet that holds data in no folder, in a folder no file lies in, or in a folder past what its files cover; `damaged-structure` for one whose MSZIP blocks hold bytes before their mark, or that states one thing twice and not alike, such as where its files are listed or the length of a stored block. The archive is then `incomplete` where nothing is detected.
+- **The reference scanner reports**: nothing found, and no word that content was left out.
+- **Settings that matter**: native mode only. The comparison report does not change.
+- **Proved by**: `specs/cabinet-archives.lazyspec.md`, "A CAB Holding Data No File Was Read From Is Incomplete, Naming It".
+- **Never a false positive because**: no detection is added. An archive is named only on what its own tables and folders hold.
 
 ## A regular expression that exhausts the reference scanner's matching limits still matches
 

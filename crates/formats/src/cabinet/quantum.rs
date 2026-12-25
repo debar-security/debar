@@ -124,6 +124,10 @@ impl<'o> QuantumDecoder<'o> {
         self.input.read_up_to()
     }
 
+    pub fn packed_bytes_read(&self) -> u64 {
+        self.input.bytes_of_the_file_taken()
+    }
+
     pub const fn decoded(&self) -> u64 {
         self.decoded
     }

@@ -27,6 +27,7 @@ pub struct DecoderInput<'o> {
     used: usize,
     ended: bool,
     data_taken_past_its_end: bool,
+    bytes_read: u64,
     tally: DecodingTally,
 }
 
@@ -40,6 +41,7 @@ impl<'o> DecoderInput<'o> {
             used: 0,
             ended: false,
             data_taken_past_its_end: false,
+            bytes_read: 0,
         }
     }
 
@@ -76,6 +78,15 @@ impl<'o> DecoderInput<'o> {
         self.ended
     }
 
+    pub fn bytes_handed_out(&self) -> u64 {
+        if self.ended {
+            return self.bytes_read;
+        }
+        let unused = self.held.len().saturating_sub(self.used);
+        self.bytes_read
+            .saturating_sub(u64::try_from(unused).unwrap_or(u64::MAX))
+    }
+
     pub const fn note_data_taken_past_its_end(&mut self) {
         self.data_taken_past_its_end = true;
     }
@@ -96,6 +107,7 @@ impl<'o> DecoderInput<'o> {
             return Err(InputHalt::Failed);
         }
         let taken = u64::try_from(self.held.len()).unwrap_or(u64::MAX);
+        self.bytes_read = self.bytes_read.saturating_add(taken);
         self.tally.bytes_taken(taken)?;
         if self.held.is_empty() {
             if self.ended {

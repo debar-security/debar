@@ -2,7 +2,7 @@ use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
-use crate::cabinet::folder_bytes::{FRAME_BYTES, Wanted};
+use crate::cabinet::folder_bytes::{FRAME_BYTES, Progress, Wanted};
 use crate::cabinet::lzx_folder::FileKept;
 use crate::cabinet::quantum::{QuantumDecoder, QuantumFailure};
 use crate::cabinet::quantum_window::QuantumWindow;
@@ -24,6 +24,7 @@ pub struct QuantumFolder<'o> {
     seen: Seen,
     refused_by: Option<Limit>,
     read_up_to: u64,
+    progress: Progress,
     walked: Walked,
 }
 
@@ -122,8 +123,13 @@ impl<'o> QuantumFolder<'o> {
             seen: Seen::default(),
             refused_by: None,
             read_up_to: 0,
+            progress: Progress::default(),
             walked: Walked::To(FOLDER_START),
         })
+    }
+
+    pub const fn progress(&self) -> Progress {
+        self.progress
     }
 
     pub const fn read_up_to(&self) -> u64 {
@@ -334,6 +340,10 @@ impl<'o> QuantumFolder<'o> {
             Ok(Wanted::More)
         });
         self.read_up_to = self.read_up_to.max(decoding.read_up_to());
+        self.progress = self.progress.or_further(Progress {
+            packed_bytes_read: decoding.packed_bytes_read(),
+            decoded_up_to: decoding.decoded(),
+        });
         self.seen = Seen {
             last_step_from: decoding.step_from(),
             decoded: decoding.decoded(),

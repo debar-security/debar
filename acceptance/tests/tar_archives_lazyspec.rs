@@ -7,9 +7,10 @@
 
 use std::path::Path;
 
+use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -55,43 +56,6 @@ fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) ->
     let mut all = vec!["--every-match"];
     all.extend_from_slice(options);
     comparison_report_objects(image, &all, &input, directory).unwrap()
-}
-
-fn native_scan(
-    directory: &Path,
-    image: &Path,
-    contents: &[u8],
-) -> (Vec<String>, Vec<String>, Value) {
-    let input = directory.join("scanned");
-    write_file(&input, contents).unwrap();
-    let output = std::process::Command::new(&release_binaries().unwrap().debar)
-        .env_clear()
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .arg("--matching.every-match=true")
-        .arg(&input)
-        .output()
-        .unwrap();
-    let native: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let texts = |list: &str, keys: &[&str]| -> Vec<String> {
-        native[list]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|entry| {
-                keys.iter()
-                    .find_map(|key| entry[*key].as_str())
-                    .unwrap()
-                    .to_owned()
-            })
-            .collect()
-    };
-    let mut found = texts("detections", &["signature", "name"]);
-    found.sort();
-    found.dedup();
-    let named = texts("findings", &["limit", "what"]);
-    (found, named, native["verdict"].clone())
 }
 
 fn text_holding(body: &[u8], tag: &str, repeated: usize) -> Vec<u8> {
@@ -418,9 +382,9 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
         ),
         ("zeros", [archive.as_slice(), &[0; 8 * BLOCK]].concat(), &[]),
     ] {
-        let native = native_scan(&directory, &compiled.image, &contents);
-        assert_eq!(native.0, found, "{REQUIREMENT}: {what}");
-        let mut named = native.1;
+        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        assert_eq!(native.found, found, "{REQUIREMENT}: {what}");
+        let mut named = native.named;
         named.dedup();
         let is_nameless = what.starts_with("an entry of no name");
         let expected = Vec::from_iter(is_nameless.then_some("damaged-structure"));
@@ -482,10 +446,10 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         ));
     }
     for (what, archive, named) in cases {
-        let (found, every, verdict) = native_scan(&directory, &compiled.image, &archive);
-        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        assert_eq!(native.found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         assert_eq!(
-            every.first().map(String::as_str),
+            native.named.first().map(String::as_str),
             named,
             "{REQUIREMENT}: {what}"
         );
@@ -494,7 +458,7 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         } else {
             "clean"
         };
-        assert_eq!(verdict, expected, "{REQUIREMENT}: {what}");
+        assert_eq!(native.verdict, expected, "{REQUIREMENT}: {what}");
     }
 }
 
@@ -587,9 +551,9 @@ fn a_tar_with_a_header_in_no_known_form_is_named_and_its_other_files_are_scanned
             &[],
         ),
     ] {
-        let native = native_scan(&directory, &compiled.image, &archive);
-        assert_eq!(native.0, expected, "{REQUIREMENT}: {what}");
-        let names_damage = native.1.contains(&"damaged-structure".to_owned());
+        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        assert_eq!(native.found, expected, "{REQUIREMENT}: {what}");
+        let names_damage = native.named.contains(&"damaged-structure".to_owned());
         assert_eq!(
             names_damage,
             what.ends_with("than its header's")
@@ -603,18 +567,19 @@ fn a_tar_with_a_header_in_no_known_form_is_named_and_its_other_files_are_scanned
             "{REQUIREMENT}: {what}"
         );
     }
+    let no_header = text_holding(b"words", "a file", 20)[..511].repeat(3);
     for size in ["99999999", "x", "-1", "99999999999999999999999"] {
         let unreadable = [
             sized(b'x', size),
-            Entry::file(
-                "first",
-                &text_holding(b"words", "a file", 20)[..511].repeat(3),
-            )
-            .record(),
+            Entry::file("first", &no_header).record(),
             ended.clone(),
         ]
         .concat();
-        let (found, named, verdict) = native_scan(&directory, &compiled.image, &unreadable);
+        let NativeScan {
+            found,
+            named,
+            verdict,
+        } = native_scan(&directory, &compiled.image, &unreadable).unwrap();
         assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {size}");
         assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}: {size}");
         assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {size}");
@@ -647,7 +612,11 @@ fn a_sparse_file_in_a_tar_is_named_as_not_built() {
             .concat(),
         ),
     ] {
-        let (found, named, verdict) = native_scan(&directory, &compiled.image, &archive);
+        let NativeScan {
+            found,
+            named,
+            verdict,
+        } = native_scan(&directory, &compiled.image, &archive).unwrap();
         assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         assert_eq!(named, ["not-built"], "{REQUIREMENT}: {what}");
         assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {what}");
