@@ -11,16 +11,16 @@ use crate::module::ModuleError;
 const WINDOW_BYTES: u64 = 8192;
 const FIRST_CLUSTER_CHUNK_BYTES: usize = 64;
 
-pub struct KeptText {
-    bytes: Rc<dyn ObjectBytes>,
+pub struct KeptText<'o> {
+    bytes: Rc<dyn ObjectBytes + 'o>,
     length: u64,
     work: WorkMeter,
     window_start: u64,
     window: String,
 }
 
-impl KeptText {
-    pub fn new(bytes: Rc<dyn ObjectBytes>, work: WorkMeter) -> Self {
+impl<'o> KeptText<'o> {
+    pub fn new(bytes: Rc<dyn ObjectBytes + 'o>, work: WorkMeter) -> Self {
         let length = bytes.length();
         Self {
             bytes,
@@ -223,7 +223,7 @@ impl Clusters {
         }
     }
 
-    pub fn next(&mut self, text: &mut KeptText) -> Result<Option<Cluster>, ModuleError> {
+    pub fn next(&mut self, text: &mut KeptText<'_>) -> Result<Option<Cluster>, ModuleError> {
         if self.at >= self.length {
             return Ok(None);
         }
@@ -277,7 +277,7 @@ impl Clusters {
         self.base.saturating_add(as_length(virtual_offset))
     }
 
-    fn load_the_chunk_at(&mut self, at: usize, text: &mut KeptText) -> Result<(), ModuleError> {
+    fn load_the_chunk_at(&mut self, at: usize, text: &mut KeptText<'_>) -> Result<(), ModuleError> {
         let left = self.length.saturating_sub(at);
         let window = text.text_from(self.position(at))?;
         let mut taken = left.min(window.len()).min(self.next_chunk_bytes);

@@ -29,6 +29,9 @@ pub struct PageInChunks<'o> {
     reads_scripts: bool,
     a_script_was_cut_by_the_decoding_allowance: bool,
     most_bytes_held_by_a_script: usize,
+    bytes_read_one_by_one: u64,
+    script_bytes_read: u64,
+    places_in_a_script: PlacesInAScript,
     finished: bool,
 }
 
@@ -36,21 +39,27 @@ pub struct ChunkPlace {
     next_chunk_at: u64,
     normaliser: PageNormaliser,
     scripts: Output,
-    is_in_a_script: bool,
-    finished: bool,
 }
 
 impl ChunkPlace {
-    pub const fn is_in_a_script(&self) -> bool {
-        self.is_in_a_script
-    }
-
     pub const fn made_before(&self, view: View) -> u64 {
         match self.normaliser.made_before(view) {
             Some(made) => made,
             None => self.scripts.let_go(),
         }
     }
+
+    pub fn goes_on_behind_the_open_script(&mut self, scripts: &Output) {
+        self.scripts = scripts.clone();
+    }
+}
+
+#[derive(Default)]
+enum PlacesInAScript {
+    #[default]
+    None,
+    AwaitItsEnd,
+    GoOnBehindIt(Output),
 }
 
 struct OpenScript {
@@ -83,6 +92,9 @@ impl<'o> PageInChunks<'o> {
             reads_scripts: true,
             a_script_was_cut_by_the_decoding_allowance: false,
             most_bytes_held_by_a_script: 0,
+            bytes_read_one_by_one: 0,
+            script_bytes_read: 0,
+            places_in_a_script: PlacesInAScript::None,
             finished: false,
         }
     }
@@ -102,19 +114,47 @@ impl<'o> PageInChunks<'o> {
             normaliser: place.normaliser.clone(),
             scripts: place.scripts.clone(),
             reads_scripts: made_for == View::Scripts,
-            finished: place.finished,
             ..Self::over(page, reading)
         }
     }
 
-    pub fn place(&self) -> ChunkPlace {
+    pub fn place(&mut self) -> ChunkPlace {
+        self.places_in_a_script = if self.open_script.is_some() {
+            PlacesInAScript::AwaitItsEnd
+        } else {
+            PlacesInAScript::None
+        };
         ChunkPlace {
             next_chunk_at: self.next_chunk_at,
             normaliser: self.normaliser.clone(),
             scripts: self.scripts.clone(),
-            is_in_a_script: self.open_script.is_some(),
-            finished: self.finished,
         }
+    }
+
+    pub const fn places_await_the_end_of_a_script(&self) -> bool {
+        matches!(self.places_in_a_script, PlacesInAScript::AwaitItsEnd)
+    }
+
+    pub fn scripts_behind_the_awaited_script(&mut self) -> Option<Output> {
+        match std::mem::take(&mut self.places_in_a_script) {
+            PlacesInAScript::GoOnBehindIt(scripts) => Some(scripts),
+            waiting => {
+                self.places_in_a_script = waiting;
+                None
+            }
+        }
+    }
+
+    pub const fn bytes_read_one_by_one(&self) -> u64 {
+        self.bytes_read_one_by_one
+    }
+
+    pub const fn script_bytes_read(&self) -> u64 {
+        self.script_bytes_read
+    }
+
+    pub const fn is_finished(&self) -> bool {
+        self.finished
     }
 
     pub const fn next_chunk_at(&self) -> u64 {
@@ -124,8 +164,8 @@ impl<'o> PageInChunks<'o> {
     pub fn bytes_a_place_holds(&self) -> u64 {
         as_offset(
             self.normaliser
-                .bytes_held()
-                .saturating_add(self.scripts.bytes_held()),
+                .bytes_a_place_holds()
+                .saturating_add(self.scripts.bytes_a_place_holds()),
         )
     }
 
@@ -251,6 +291,7 @@ impl<'o> PageInChunks<'o> {
                 at = at.saturating_add(plain_text);
                 continue;
             }
+            self.bytes_read_one_by_one = self.bytes_read_one_by_one.saturating_add(1);
             if self.normaliser.reads_data_uri_bytes_as_they_are() {
                 self.normaliser.normalise_byte_at(byte, at);
             } else {
@@ -274,7 +315,9 @@ impl<'o> PageInChunks<'o> {
         self.normaliser.end_a_chunk(self.chunk.len());
         self.keep_the_style_text(leading_whitespace);
         if let (Some(from), Some(open)) = (script_text_from, self.open_script.as_mut()) {
-            open.script.read(self.chunk.get(from..).unwrap_or_default());
+            let text = self.chunk.get(from..).unwrap_or_default();
+            self.script_bytes_read = self.script_bytes_read.saturating_add(as_offset(text.len()));
+            open.script.read(text);
         }
         Ok(true)
     }
@@ -322,8 +365,10 @@ impl<'o> PageInChunks<'o> {
         }
         if edges.closed {
             if let (Some(from), Some(open)) = (script_text_from.take(), self.open_script.as_mut()) {
-                open.script
-                    .read(self.chunk.get(from..=at).unwrap_or_default());
+                let text = self.chunk.get(from..=at).unwrap_or_default();
+                self.script_bytes_read =
+                    self.script_bytes_read.saturating_add(as_offset(text.len()));
+                open.script.read(text);
             }
             self.finish_the_open_script();
         }
@@ -339,6 +384,10 @@ impl<'o> PageInChunks<'o> {
                 .most_bytes_held_by_a_script
                 .max(finished.most_bytes_held);
             self.scripts.write_all(&finished.written);
+            if self.places_await_the_end_of_a_script() {
+                self.places_in_a_script =
+                    PlacesInAScript::GoOnBehindIt(self.scripts.once_what_is_settled_is_let_go());
+            }
         }
     }
 

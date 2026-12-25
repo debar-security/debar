@@ -50,6 +50,12 @@ impl DataUriFiles {
             .saturating_add(self.ends.capacity().saturating_mul(size_of::<usize>()))
     }
 
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.bytes
+            .len()
+            .saturating_add(self.ends.len().saturating_mul(size_of::<usize>()))
+    }
+
     pub const fn opened(&self) -> u64 {
         self.opened
     }

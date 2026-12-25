@@ -55,6 +55,20 @@ impl Output {
         self.bytes.capacity()
     }
 
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.bytes.len()
+    }
+
+    pub fn once_what_is_settled_is_let_go(&self) -> Self {
+        let settled = self.ready(Ready::Settled).len();
+        Self {
+            bytes: self.bytes.get(settled..).unwrap_or_default().to_vec(),
+            let_go: self
+                .let_go
+                .saturating_add(u64::try_from(settled).unwrap_or(u64::MAX)),
+        }
+    }
+
     pub fn ready(&self, ready: Ready) -> &[u8] {
         match ready {
             Ready::Every => &self.bytes,
