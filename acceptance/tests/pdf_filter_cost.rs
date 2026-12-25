@@ -189,6 +189,7 @@ fn documents_costly_by_their_objects() -> Vec<(&'static str, Vec<u8>)> {
 }
 
 fn documents_costly_by_what_they_refer_to() -> Vec<(&'static str, Vec<u8>)> {
+    const IMAGE: &str = "8 0 obj<</Subtype/Image/Length 1>>stream\na\nendstream endobj\n";
     let files =
         (9..30_000_usize).fold(String::new(), |files, file| files + &format!("{file} 0 R "));
     let counts = "5 0 ".repeat(2_000);
@@ -213,13 +214,14 @@ fn documents_costly_by_what_they_refer_to() -> Vec<(&'static str, Vec<u8>)> {
         (
             "files attached by one list",
             repeated(1, |_| {
-                format!("1 0 obj << /EF [ {files} ] >> endobj\n").into_bytes()
+                format!("{IMAGE}1 0 obj << /EF [ {files} ] >> endobj\n").into_bytes()
             }),
         ),
         (
             "files attached one by one",
             repeated(20_000, |file| {
-                format!("/EF {} 0 R ", file.saturating_add(9)).into_bytes()
+                let image = if file == 1 { IMAGE } else { "" };
+                format!("{image}/EF {} 0 R ", file.saturating_add(9)).into_bytes()
             }),
         ),
         (
@@ -228,7 +230,7 @@ fn documents_costly_by_what_they_refer_to() -> Vec<(&'static str, Vec<u8>)> {
                 if number == 1 {
                     counts_of_one_number.clone()
                 } else {
-                    attached(number, "/Length 5 0 R /Filter /FlateDecode", b"x")
+                    b"9 0 obj<</Length 5 0 R/Filter/Fl>>stream\nx\nendstream endobj\n".to_vec()
                 }
             }),
         ),

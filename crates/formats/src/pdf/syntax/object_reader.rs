@@ -260,8 +260,10 @@ fn stated_bounds<T: Searchable + ?Sized>(
             });
         }
     }
-    let are_all_confirmed =
-        lengths.are_all_found && lengths.each_is_a_count && confirmed.len() == lengths.stated.len();
+    let are_all_confirmed = lengths.are_all_found
+        && lengths.each_is_a_count
+        && confirmed.len() == lengths.stated.len()
+        && confirmed.iter().all(|bounds| bounds.start == first_byte);
     if !are_all_confirmed {
         for bounds in &mut confirmed {
             bounds.ends_where = EndsWhere::ItsEndIsFound;
@@ -294,7 +296,6 @@ impl Bounds {
             && lengths.are_all_found
             && lengths.each_is_a_count
             && lengths.stated.iter().all(|stated| *stated <= self.length)
-            && after_the_object <= next_object
             && text
                 .find(END_OF_AN_OBJECT, end_of_the_object, after_the_object)
                 .is_some()

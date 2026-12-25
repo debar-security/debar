@@ -708,7 +708,9 @@ fn counts_of(values: &[Value], numbered: &dyn NumberedObjects) -> Counts {
         match value {
             Value::Count(count) => are_all_told_apart &= told_apart(&mut stated, *count).is_ok(),
             Value::HeldBy(number) => {
+                let mut one_is_held = false;
                 let were_all_found = numbered.each_count(*number, &mut |count| {
+                    one_is_held = true;
                     if let Some(count) = count {
                         are_all_told_apart &= told_apart(&mut stated, count).is_ok();
                     } else {
@@ -716,6 +718,7 @@ fn counts_of(values: &[Value], numbered: &dyn NumberedObjects) -> Counts {
                     }
                 });
                 are_all_found &= were_all_found == WereAllFound::Yes;
+                each_is_a_count &= one_is_held;
             }
             Value::Unread => each_is_a_count = false,
         }

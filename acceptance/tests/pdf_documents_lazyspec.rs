@@ -958,6 +958,7 @@ fn a_pdf_stream_is_read_by_every_length_parameter_and_member_it_may_mean() {
     many_objects_beside_an_image_are_read_within_little_memory(REQUIREMENT);
     an_end_no_length_reaches_past_is_certain(REQUIREMENT);
     an_end_a_length_may_reach_past_is_named(REQUIREMENT);
+    a_compressed_stream_is_read_to_a_certain_end(REQUIREMENT);
     a_reading_that_is_not_certain_is_named(REQUIREMENT);
     data_holding_the_words_that_end_it_is_named(REQUIREMENT);
 }
@@ -1817,9 +1818,9 @@ fn a_length_that_cannot_be_settled_is_read_or_named(requirement: &str) {
     );
 }
 
-fn unfiltered(length: &str, data: &[u8], after: &str) -> Vec<u8> {
+fn unfiltered(keys: &str, data: &[u8], after: &str) -> Vec<u8> {
     [
-        format!("@5 0 obj\n<< {length} /Type /EmbeddedFile >>stream\n").as_bytes(),
+        format!("@5 0 obj\n<< {keys} >>stream\n").as_bytes(),
         data,
         after.as_bytes(),
     ]
@@ -1859,15 +1860,22 @@ fn databases_of_hashes(pieces: &[(&[u8], &str)]) -> (acceptance::ScratchDirector
 fn an_end_no_length_reaches_past_is_certain(requirement: &str) {
     const CLOSED: &str = "\nendstream\nendobj\n";
     let file = text_holding(b"nothing", &"a file attached to a document, ".repeat(9));
-    let (directory, compiled) =
-        databases_of_hashes(&[(&file, "Test.Whole"), (&file[..20], "Test.Piece")]);
+    let (directory, compiled) = databases_of_hashes(&[
+        (&file, "Test.Whole"),
+        (&file[..20], "Test.Piece"),
+        (&file[..file.len() - 2], "Test.Cut"),
+    ]);
     let input = directory.join("ends.pdf");
     let twenty = numbered(6, b"20");
     let zero = numbered(6, b"0");
     let nothing: &[(u32, &[u8])] = &[];
     let whole = &["Test.Whole.UNOFFICIAL"][..];
     let both = &["Test.Piece.UNOFFICIAL", "Test.Whole.UNOFFICIAL"][..];
-    let last_bytes_cut = format!("/Length {}", file.len() - 2);
+    let cut = &["Test.Cut.UNOFFICIAL", "Test.Whole.UNOFFICIAL"][..];
+    let two_bytes_short = (file.len() - 2).to_string();
+    let last_bytes_cut = format!("/Length {two_bytes_short}");
+    let held_cut = numbered(6, two_bytes_short.as_bytes());
+    let the_right_length = format!("/Length {}", file.len());
     for (length, after, beside, found, is_named, case) in [
         ("/Length 0", CLOSED, nothing, whole, false, "no length"),
         ("", CLOSED, nothing, whole, false, "no length at all"),
@@ -1883,9 +1891,25 @@ fn an_end_no_length_reaches_past_is_certain(requirement: &str) {
             &last_bytes_cut,
             CLOSED,
             nothing,
-            whole,
+            cut,
             false,
             "a length two bytes short",
+        ),
+        (
+            "/Length 6 0 R",
+            CLOSED,
+            &[(6, &held_cut[..])],
+            cut,
+            false,
+            "a length two bytes short by reference",
+        ),
+        (
+            &the_right_length,
+            "\nendstreamendobj\n",
+            nothing,
+            whole,
+            false,
+            "the two words that end it without a space",
         ),
         (
             "/Length 6 0 R",
@@ -1904,10 +1928,12 @@ fn an_end_no_length_reaches_past_is_certain(requirement: &str) {
             "no length by reference",
         ),
     ] {
-        let document = attached_and_beside(&unfiltered(length, &file, after), beside);
-        let case = format!("{requirement}: {case}");
-        write_file(&input, &document).unwrap();
-        finds_and_names(&compiled.image, &input, found, is_named, &case);
+        for kind in ["/Type /EmbeddedFile", ""] {
+            let stream = unfiltered(&format!("{length} {kind}"), &file, after);
+            write_file(&input, &attached_and_beside(&stream, beside)).unwrap();
+            let case = format!("{requirement}: {case}: {kind}");
+            finds_and_names(&compiled.image, &input, found, is_named, &case);
+        }
     }
 }
 
@@ -1949,6 +1975,14 @@ fn an_end_a_length_may_reach_past_is_named(requirement: &str) {
             "a length past the end",
         ),
         (
+            "/Length 6 0 R",
+            CLOSED,
+            nothing,
+            whole,
+            true,
+            "a length no object holds",
+        ),
+        (
             "/Length 9999",
             CLOSED,
             nothing,
@@ -1986,6 +2020,52 @@ fn an_end_a_length_may_reach_past_is_named(requirement: &str) {
         write_file(&input, &document).unwrap();
         finds_and_names(&compiled.image, &input, found, is_named, &case);
     }
+}
+
+fn a_compressed_stream_is_read_to_a_certain_end(requirement: &str) {
+    let file = text_holding(STREAM_BODY, &"a file attached to a document, ".repeat(9));
+    let flated = zlib(&file);
+    let quiet = zlib(&text_holding(b"nothing", &"a quiet file, ".repeat(9)));
+    let mut without_a_last_block = ZlibEncoder::new(Vec::new(), Compression::default());
+    without_a_last_block
+        .write_all(&text_holding(b"nothing", &"a quiet file, ".repeat(9)))
+        .unwrap();
+    without_a_last_block.flush().unwrap();
+    let more_after_an_end = [&flated[..], b"\nendstream more \n", &quiet].concat();
+    let length_of_all = format!("/Filter /Fl /Length {}", more_after_an_end.len());
+    let filter = numbered(6, b"/FlateDecode");
+    let closed = "\nendstream\nendobj\n";
+    let short_parameters = "/DP << /Predictor 12 /Columns 1 >>";
+    each_is_as_expected(
+        requirement,
+        vec![
+            (
+                attached_and_beside(
+                    &unfiltered("/Filter /Fl", without_a_last_block.get_ref(), closed),
+                    &[],
+                ),
+                Expected::Named,
+                "blocks of which none is the last and no length",
+            ),
+            (
+                attached_and_beside(&unfiltered(&length_of_all, &more_after_an_end, closed), &[]),
+                Expected::Found,
+                "a length past the mark at which the compressed data ends",
+            ),
+            (
+                attached_and_beside(
+                    &unfiltered(
+                        &format!("/Filter 6 0 R {short_parameters}"),
+                        &flated,
+                        closed,
+                    ),
+                    &[(6, &filter)],
+                ),
+                Expected::Found,
+                "a filter by reference beside parameters by the short key",
+            ),
+        ],
+    );
 }
 
 fn a_reading_that_is_not_certain_is_named(requirement: &str) {

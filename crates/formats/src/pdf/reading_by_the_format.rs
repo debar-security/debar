@@ -98,6 +98,7 @@ enum Attached {
 
 enum ReadAgain<'o> {
     TheSame(DoubtfulReading<()>),
+    TheSameUnlessAttached(DoubtfulReading<()>),
     OnlyIfAttached,
     Otherwise(Box<StreamByTheFormat<'o>>),
     Unreadable,
@@ -320,7 +321,7 @@ impl<'o> Extraction<'_, 'o> {
         for read in read.into_iter().flatten() {
             match read {
                 ReadAgain::Otherwise(stream) => alternatives.waiting.push(*stream),
-                ReadAgain::TheSame(reading) => {
+                ReadAgain::TheSame(reading) | ReadAgain::TheSameUnlessAttached(reading) => {
                     let ((), doubt) = reading.taken_with_its_doubt();
                     name_a_doubt(doubt, context);
                 }
@@ -467,16 +468,21 @@ impl<'o> Extraction<'_, 'o> {
                     read_otherwise(document, read.clone(), candidate, attached, self.decryption)
                 };
                 Some(match (stream(Attached::NotShown), attached) {
-                    (ReadAgain::OnlyIfAttached, Attached::Shown) => stream(Attached::Shown),
+                    (
+                        ReadAgain::OnlyIfAttached | ReadAgain::TheSameUnlessAttached(_),
+                        Attached::Shown,
+                    ) => stream(Attached::Shown),
                     (_, Attached::Shown) => return None,
                     (read, Attached::NotShown) => read,
                 })
             })
             .collect();
-        if readings
-            .iter()
-            .any(|read| matches!(read, ReadAgain::OnlyIfAttached))
-        {
+        if readings.iter().any(|read| {
+            matches!(
+                read,
+                ReadAgain::OnlyIfAttached | ReadAgain::TheSameUnlessAttached(_)
+            )
+        }) {
             objects.one_is_left_unless_attached();
         }
         Ok(readings)
@@ -491,7 +497,7 @@ fn read_otherwise<'o>(
     decryption: Option<&Decryption>,
 ) -> ReadAgain<'o> {
     let object = &candidate.object;
-    let as_the_reference_read_it = |read: &StreamRead| {
+    let settled_as_the_reference_read_it = |read: &StreamRead| {
         let decoded = candidate.by_the_reference.map_or(
             Decoded {
                 filters: Undone::EveryFilter,
@@ -499,14 +505,14 @@ fn read_otherwise<'o>(
             },
             |reference| reference.how_it_was_decoded(),
         );
-        ReadAgain::TheSame(DoubtfulReading::of(()).settled_by(read, decoded))
+        DoubtfulReading::of(()).settled_by(read, decoded)
     };
     let attached = attached == Attached::Shown;
     if !attached && !is_scanned_as_an_object(&read.dictionary, object) {
         return ReadAgain::OnlyIfAttached;
     }
     if read.length == 0 {
-        return as_the_reference_read_it(&read);
+        return ReadAgain::TheSame(settled_as_the_reference_read_it(&read));
     }
     let window = StreamWindow::new(document.clone(), read.start, read.length);
     let deciphering = deciphering(decryption, &read.dictionary, object.id);
@@ -530,13 +536,15 @@ fn read_otherwise<'o>(
     let is_no_file =
         object.marks.has(Mark::Contents) || read.dictionary.holds == Holds::SomethingElse;
     let read_alike = by_the_reference.is_some_and(|reference| agree(&reference, object, &read))
-        || held_by_the_reference && is_no_file && !ends_where_the_reference_does_not
-        || a_line_end_apart && !is_a_file;
-    if read_alike && !(left_as_stored && is_a_file) {
+        || held_by_the_reference && is_no_file && !ends_where_the_reference_does_not;
+    if (read_alike || a_line_end_apart && !is_a_file) && !(left_as_stored && is_a_file) {
+        let settled = settled_as_the_reference_read_it(&read);
         return if left_as_stored {
             ReadAgain::OnlyIfAttached
+        } else if read_alike {
+            ReadAgain::TheSame(settled)
         } else {
-            as_the_reference_read_it(&read)
+            ReadAgain::TheSameUnlessAttached(settled)
         };
     }
     let window = match deciphering {
