@@ -22,7 +22,11 @@ mod shrinking;
 mod tiff_pictures;
 
 use crate::caught_panics::caught;
+use std::hint::black_box;
 use std::io::{BufRead, Seek};
+use std::sync::{Mutex, PoisonError};
+
+static ONE_UNBOUNDED_PICTURE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 const REFERENCE_PICTURE_BOUND: u64 = 512 * 1024 * 1024;
 const SMALLEST_OBJECT_FINGERPRINTED: u64 = 6;
@@ -155,6 +159,11 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
     memory: Option<u64>,
     pay: impl FnMut(PictureWork) -> Result<(), E>,
 ) -> Result<u64, NoFingerprint<E>> {
+    let _alone = memory.is_none().then(|| {
+        ONE_UNBOUNDED_PICTURE_AT_A_TIME
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    });
     match format {
         PictureFormat::Png => caught(|| png_pictures::png_fingerprint(reader, memory, pay))
             .unwrap_or(Err(NoFingerprint::DecoderPanicked)),
@@ -170,12 +179,19 @@ pub fn picture_fingerprint<R: BufRead + Seek, E>(
 
 fn allowance_after<E>(memory: Option<u64>, need: u64) -> Result<u64, NoFingerprint<E>> {
     match memory {
-        None => Ok(u64::MAX),
-        Some(memory) => memory
-            .checked_sub(need)
-            .filter(|left| *left > 0)
-            .ok_or(NoFingerprint::Refused(Refusal::MemoryLimit)),
+        None => granted_by_the_system(need).then_some(u64::MAX),
+        Some(memory) => memory.checked_sub(need).filter(|left| *left > 0),
     }
+    .ok_or(NoFingerprint::Refused(Refusal::MemoryLimit))
+}
+
+fn granted_by_the_system(bytes: u64) -> bool {
+    let mut asked_for = Vec::<u8>::new();
+    let granted = asked_for
+        .try_reserve_exact(usize::try_from(bytes).unwrap_or(usize::MAX))
+        .is_ok();
+    black_box(&asked_for);
+    granted
 }
 
 #[cfg(test)]

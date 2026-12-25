@@ -50,7 +50,7 @@ use pictures::{
 use serde_json::{Value, json};
 use tiffs::{
     DEFLATE_TABLE_THE_INFLATER_REFUSES, STUDY_TIFF, STUDY_TIFF_FINGERPRINT, TIFF_REFERENCE,
-    tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
+    rgb_float, tall_tiff, tiff_expected_fingerprints, tiff_fixtures,
 };
 
 const FILE_TYPES: &str = "\
@@ -65,6 +65,9 @@ const FILE_TYPES: &str = "\
 const BODY_SIGNATURE: &str = "Test.Body:0:*:6e6f7468696e6720686572652061742061646c\n";
 const BODY: &[u8] = b"nothing here at adl";
 const SCANNED_DETECTED: i32 = 1;
+const ADDRESS_SPACE_KIBIBYTES: u64 = 4 << 20;
+const FLOAT_PREDICTOR: u16 = 3;
+const PICTURES_NEEDING_MOST_OF_IT: usize = 24;
 const JPEG_THAT_PANICS_THE_DECODER: &str = "jpeg-luma-upsampled-h2v2-96x64.jpg";
 const SECOND_FRAME_FINGERPRINT: &str = "d5de40dd40d544dd";
 
@@ -771,6 +774,100 @@ fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is
         [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
+}
+
+fn tiff_of_a_tile_padded_to(columns: u32, samples: u16) -> Vec<u8> {
+    rgb_float(1, 1, samples)
+        .predicted(FLOAT_PREDICTOR)
+        .tiled(columns, 1)
+        .with_chunk_data(vec![vec![0; 16]])
+        .encoded()
+}
+
+#[test]
+fn a_picture_the_system_refuses_memory_for_ends_its_own_scan_not_the_run() {
+    const REQUIREMENT: &str =
+        "A Picture The System Refuses Memory For Ends Its Own Scan, Not The Run";
+    let (directory, compiled) = databases("picture-memory-refused");
+    let run_of_files = directory.join("run");
+    std::fs::create_dir(&run_of_files).unwrap();
+    for (samples, columns) in [
+        (3, 400_000_000),
+        (3, 1_000_000_000),
+        (3, u32::MAX),
+        (4, 400_000_000),
+        (4, u32::MAX),
+    ] {
+        write_file(
+            &run_of_files.join(format!("{samples}-{columns}.tif")),
+            &tiff_of_a_tile_padded_to(columns, samples),
+        )
+        .unwrap();
+    }
+    for place in 0..PICTURES_NEEDING_MOST_OF_IT {
+        write_file(
+            &run_of_files.join(format!("fits-{place}.tif")),
+            &tiff_of_a_tile_padded_to(250_000_000, 3),
+        )
+        .unwrap();
+    }
+    for text in ["text-first", "text-last"] {
+        write_file(&run_of_files.join(text), BODY).unwrap();
+    }
+    for settings in [&[][..], &["--limits.scan-work=unbounded"]] {
+        let output = Command::new("sh")
+            .env_clear()
+            .arg("-c")
+            .arg(format!(
+                r#"ulimit -v {ADDRESS_SPACE_KIBIBYTES} && exec "$0" "$@""#
+            ))
+            .arg(&release_binaries().unwrap().debar)
+            .args([
+                "scan",
+                "--threads.scans=4",
+                "--memory.picture-or-script=unbounded",
+            ])
+            .args(settings)
+            .arg("--image")
+            .arg(&compiled.image)
+            .arg(&run_of_files)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.code(),
+            Some(SCANNED_DETECTED),
+            "{REQUIREMENT}: {settings:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let records: Vec<Value> = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(
+            records.len(),
+            7 + PICTURES_NEEDING_MOST_OF_IT,
+            "{REQUIREMENT}: {settings:?}: {records:?}"
+        );
+        for record in records {
+            let path = record["path"].as_str().unwrap();
+            if path.contains("/text-") {
+                assert_eq!(record["verdict"], "detected", "{REQUIREMENT}: {record}");
+                continue;
+            }
+            assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
+            let expected = if path.contains("/fits-") {
+                picture_finding("damage")
+            } else {
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            };
+            assert_eq!(
+                not_scanned(&record),
+                [expected],
+                "{REQUIREMENT}: {settings:?}: {record}"
+            );
+        }
+    }
 }
 
 #[test]

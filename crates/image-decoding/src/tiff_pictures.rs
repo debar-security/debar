@@ -75,7 +75,8 @@ pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
     let payer = RefCell::new(Payer { pay, refusal: None });
     let mut reader = PaidReader::new(reader, &payer);
     let directory = FirstDirectory::read(&mut reader, &payer)?;
-    let left = allowance_after(memory, directory.held_bytes(object_length))?;
+    let directory_bytes = directory.held_bytes(object_length);
+    allowance_after(memory, directory_bytes)?;
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|_| NoFingerprint::Damaged)?;
@@ -90,7 +91,8 @@ pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
     let mut decoder = decoder.with_limits(bounds.decoder_limits());
     let chunking = Chunking::of(&mut decoder, &payer, &picture)?;
     let plan = ShrinkingPlan::new(picture.size, true);
-    let left = allowance_after(Some(left), chunking.held_bytes(&picture, &plan))?;
+    let held_bytes = directory_bytes.saturating_add(chunking.held_bytes(&picture, &plan));
+    allowance_after(memory, held_bytes)?;
     payer.borrow_mut().pay(PictureWork {
         kernel_evaluations: plan.kernel_evaluations(),
         ..PictureWork::NONE
@@ -102,7 +104,8 @@ pub(crate) fn tiff_fingerprint<R: Read + Seek, E>(
         bounds: &bounds,
         chunking: &chunking,
         chunk_places,
-        left,
+        memory,
+        held_bytes,
         object_length,
         terms: TermShares::over_rows(plan.weighted_terms(), picture.size.height),
         shrinking: plan.start(),
@@ -762,7 +765,8 @@ struct Streaming<'s, R: Read + Seek, P, E> {
     bounds: &'s ReferenceBounds,
     chunking: &'s Chunking,
     chunk_places: Option<ChunkPlaces>,
-    left: u64,
+    memory: Option<u64>,
+    held_bytes: u64,
     object_length: u64,
     terms: TermShares,
     shrinking: crate::shrinking::Shrinking,
@@ -955,8 +959,8 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
             .unwrap_or(u64::MAX)
             .saturating_add(from_the_chunk);
         let the_decoders_copy = merged_length.saturating_mul(GROWTH_OF_THE_DECODERS_COPY);
-        allowance_after(Some(self.left), merged_length)?;
-        let left = allowance_after(Some(self.left), the_decoders_copy)?;
+        let held_with_the_copy = self.held_bytes.saturating_add(the_decoders_copy);
+        allowance_after(self.memory, held_with_the_copy)?;
         let mut merged = Vec::new();
         merged
             .try_reserve_exact(usize_of(merged_length))
@@ -982,7 +986,7 @@ impl<R: Read + Seek, P: FnMut(PictureWork) -> Result<(), E>, E> Streaming<'_, R,
             return Ok(());
         };
         let need = largest.held_bytes.saturating_add(JPEG_DECODER_FIXED_BYTES);
-        allowance_after(Some(left), need)?;
+        allowance_after(self.memory, held_with_the_copy.saturating_add(need))?;
         self.payer.borrow_mut().pay(PictureWork {
             decoded_pixels: largest.decoded_pixels,
             blocks_scanned: largest.blocks_scanned,

@@ -122,12 +122,19 @@ pub(crate) fn png_fingerprint<R: BufRead + Seek, E>(
     decoder.set_limits(Limits {
         bytes: usize_of(decoder_limit),
     });
+    let inflated_bytes =
+        decoder_limit.min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION));
+    if memory.is_none() {
+        allowance_after(
+            memory,
+            own_need.saturating_add(inflated_bytes.saturating_mul(DECODER_GROWTH)),
+        )?;
+    }
     paid(
         &mut pay,
         PictureWork {
             kernel_evaluations: plan.kernel_evaluations(),
-            inflated_bytes: decoder_limit
-                .min(compressed_profile_bytes.saturating_mul(LARGEST_INFLATION)),
+            inflated_bytes,
             ..PictureWork::NONE
         },
     )?;
