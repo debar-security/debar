@@ -1,11 +1,16 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing
+)]
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
-use acceptance::symbian_hostile::{hostile_files, package_that_names_itself};
+use acceptance::symbian::{OldRecord, OldSymbianPackage, Packing};
+use acceptance::symbian_hostile::hostile_files;
 use acceptance::{
     compile, instruction_counter, instructions_to_measure_scan, native_scan, release_binaries, run,
     scratch_directory, target_directory, workspace_root, write_file,
@@ -143,6 +148,25 @@ fn reading_a_symbian_package_is_charged_what_it_costs() {
         })
         .collect();
     assert!(mischarged.is_empty(), "{mischarged:#?}");
+}
+
+fn package_that_names_itself(records: usize) -> Vec<u8> {
+    const BYTES_OF_A_RECORD: usize = 48;
+    let package = OldSymbianPackage {
+        packing: Packing::Stored,
+        records: vec![OldRecord::file(b""); records],
+        ..OldSymbianPackage::holding(&[])
+    };
+    let mut file = package.bytes();
+    file[..8].copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8]);
+    let length = u32::try_from(file.len()).unwrap().to_le_bytes();
+    for record in 0..records {
+        let at = package.records_at() + record * BYTES_OF_A_RECORD;
+        for (field, value) in [(28, length), (32, [0; 4]), (36, length)] {
+            file[at + field..at + field + 4].copy_from_slice(&value);
+        }
+    }
+    file
 }
 
 #[test]

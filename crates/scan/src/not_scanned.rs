@@ -251,9 +251,9 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
         ObjectKind::Tnef => Some(EngineFeature::MailTnef),
         ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
-        ObjectKind::SymbianInstaller | ObjectKind::SymbianPackageFoundByDebarAlone => {
-            Some(EngineFeature::ArchiveSis)
-        }
+        ObjectKind::SymbianInstaller
+        | ObjectKind::SymbianPackageFoundByDebarAlone
+        | ObjectKind::OneNote => Some(EngineFeature::ArchiveSis),
         ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
         ObjectKind::Udf => Some(EngineFeature::ArchiveUdf),
         ObjectKind::AppleDiskImage => Some(EngineFeature::ArchiveDmg),
@@ -266,7 +266,6 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::InstallShieldMsi => Some(EngineFeature::ArchiveInstallShield),
         ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
         ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
-        ObjectKind::OneNote => Some(EngineFeature::DocumentOneNote),
         ObjectKind::Uuencoded | ObjectKind::UuencodedDataInAText => {
             Some(EngineFeature::OtherUuencoded)
         }
@@ -313,6 +312,7 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
     LeftUnscanned {
         what: match unopened {
             LeftByASwitch::RtfDocument => "rtf-document",
+            LeftByASwitch::OneNoteSection => "onenote-document",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",
@@ -422,6 +422,9 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         }
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
+        }
+        Fact::Unsupported(Unsupported::OneNoteSectionKeptOnADisk) => {
+            Some(not_built("onenote-document"))
         }
         Fact::Unsupported(Unsupported::RtfContentOutsideObjectData) => {
             Some(not_built("rtf-content-outside-object-data"))

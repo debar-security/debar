@@ -62,6 +62,10 @@ impl ObjectBytes for KeptWindow {
             .pieces_a_read_crosses(self.offset.saturating_add(offset), length)
     }
 
+    fn bytes_held_to_join_it(&self) -> u64 {
+        self.unit.bytes_held_to_join_it()
+    }
+
     fn start_over(&self) {
         self.unit.start_over();
     }
