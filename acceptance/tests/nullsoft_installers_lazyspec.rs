@@ -21,6 +21,7 @@ use sha2::{Digest as _, Sha256};
 const FILE_TYPES: &str = "0:4:efbeadde4e756c6c736f6674496e7374:NSIS:CL_TYPE_ANY:CL_TYPE_NULSFT\n\
                           1:*:efbeadde4e756c6c736f6674496e7374:NSIS-SFX:CL_TYPE_ANY:CL_TYPE_NULSFT\n\
                           0:0:4d5a:MS-EXE:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const ARCHIVE_IN_ANY_FILE: &str = "1:*:526172211a0700:RAR-SFX:CL_TYPE_ANY:CL_TYPE_RARSFX\n";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const IN_AN_INSTALLER: &str = "Test.InAnInstaller;Engine:51-255,Container:CL_TYPE_NULSFT,\
                                Target:0;0;49545320534352495054\n";
@@ -114,7 +115,7 @@ fn the_files_in_an_nsis_installer_are_scanned_as_objects_of_their_own() {
     let (directory, compiled) = databases("nsis-files", &[]);
     let padding = b"no two of these bytes are alike: ".repeat(4_000);
     let files = [SCRIPT, FIRST, b"tiny!", HOLDING, &padding, LAST];
-    let reported = [SCRIPT, FIRST, HOLDING, &padding, LAST];
+    let reported = [FIRST, HOLDING, &padding, LAST];
     for method in READ_BY_BOTH.into_iter().chain([Method::Stored]) {
         let builds: &[Build] = if method == Method::Stored {
             &[installer]
@@ -159,18 +160,22 @@ fn the_script_of_an_nsis_installer_is_matched_as_raw_data_and_as_an_object_of_it
     for build in EACH_BY_ITSELF_AND_ALL_AS_ONE {
         let file = build(&[SCRIPT, FIRST, LAST], Method::USUAL_LZMA).unwrap();
         let found = objects(&directory, &compiled.image, &file, &[]);
-        assert_eq!(files_reported(&found)[0], digests(&[SCRIPT])[0]);
-        assert_eq!(detections(&found[1]), [SCRIPT_FOUND], "{REQUIREMENT}");
-        let every = files_reported(&objects(&directory, &compiled.image, &file, &[UNPROVED]));
-        let of_the_script = every
+        let script = &digests(&[SCRIPT])[0];
+        assert!(!files_reported(&found).contains(script), "{REQUIREMENT}");
+        assert_eq!(detections(&found[0]), [SCRIPT_FOUND], "{REQUIREMENT}");
+        let every = objects(&directory, &compiled.image, &file, &[UNPROVED]);
+        assert_eq!(detections(&every[0]), [SCRIPT_FOUND], "{REQUIREMENT}");
+        let of_the_script: Vec<&Json> = every
             .iter()
-            .filter(|digest| **digest == digests(&[SCRIPT])[0]);
-        assert_eq!(of_the_script.count(), 2, "{REQUIREMENT}");
+            .filter(|object| object["sha256"] == *script)
+            .collect();
+        assert_eq!(of_the_script.len(), 1, "{REQUIREMENT}");
+        assert_eq!(of_the_script[0]["parent"], every[0]["id"]);
         let scan = scanned(&directory, &compiled.image, &file);
         assert_eq!(scan.verdict, "detected", "{REQUIREMENT}");
     }
     let files = [SCRIPT, FIRST, LAST];
-    for (most_files, reported) in [("3", files.as_slice()), ("2", &files[..2])] {
+    for (most_files, reported) in [("3", &files[1..]), ("2", &files[1..2])] {
         let file = installer(&files, Method::Deflate).unwrap();
         let found = objects(
             &directory,
@@ -191,6 +196,24 @@ fn the_script_of_an_nsis_installer_is_matched_as_raw_data_and_as_an_object_of_it
         scan.detections.contains(&MEMBER.to_owned()),
         "{REQUIREMENT}: an installer in the place of a script"
     );
+    let types = [FILE_TYPES, ARCHIVE_IN_ANY_FILE].concat();
+    let (directory, compiled) = databases("nsis-script-holding", &[("types.ftm", &types)]);
+    let script = [SCRIPT, b"Rar!\x1a\x07\0", HOLDING].concat();
+    let file = installer(&[&script, FIRST], Method::Stored).unwrap();
+    let found = objects(&directory, &compiled.image, &file, &[UNPROVED]);
+    let archives: Vec<&Json> = found
+        .iter()
+        .filter(|object| object["type"] == "CL_TYPE_RAR")
+        .collect();
+    assert!(!archives.is_empty(), "{REQUIREMENT}: {found:?}");
+    for archive in archives {
+        let mut holders = found
+            .iter()
+            .filter(|object| object["id"] == archive["parent"]);
+        let holder = holders.next().expect(REQUIREMENT);
+        let depth = holder["depth"].as_u64().map(|depth| depth + 1);
+        assert_eq!(archive["depth"].as_u64(), depth, "{REQUIREMENT}: {found:?}");
+    }
 }
 
 #[test]

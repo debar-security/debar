@@ -16,7 +16,8 @@ What a scan finds inside an installer made with NSIS, the Nullsoft Scriptable In
 
 ## The Script Of An NSIS Installer Is Matched As Raw Data And As An Object Of Its Own
 
-- It is the first object of the installer, matched as it lies unpacked, without its type being worked out. As such it counts towards neither the most files nor the most bytes a scan takes.
+- It is matched as it lies unpacked, as raw data of the installer and before its files, without its type being worked out. As such it counts towards neither the most files nor the most bytes a scan takes.
+- A comparison report does not list that raw data, and a detection in it is reported on the installer.
 - In native mode it is scanned as an ordinary object as well, as extra content.
 
 ## What Else An NSIS Installer Holds Is Scanned In Native Mode As Extra Content
