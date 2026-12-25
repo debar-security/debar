@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T04:47:51Z",
+ "generatedAt": "2026-12-25T05:00:00Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -532,10 +532,10 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -553,10 +553,10 @@
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1412,10 +1412,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 39,
+    "open": 40,
     "closed14d": 22,
-    "active": 9,
-    "waiting": 4
+    "active": 10,
+    "waiting": 5
    },
    "measurement": null,
    "issues": [
@@ -1702,12 +1702,20 @@
      "url": "https://github.com/debar-security/debar/issues/901",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "fix/zip-accounts-for-all-of-itself",
-      "stale": false
-     },
-     "pr": null
+     "progress": "In Review",
+     "claim": null,
+     "pr": {
+      "number": 986,
+      "title": "Name what RAR and ZIP archives leave unscanned, decode JPEG and PPMd faster, and name settings for what they bound",
+      "url": "https://github.com/debar-security/debar/pull/986",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 904,
@@ -1838,9 +1846,20 @@
      "url": "https://github.com/debar-security/debar/issues/980",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 988,
+      "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
+      "url": "https://github.com/debar-security/debar/pull/988",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 981,
@@ -1848,8 +1867,32 @@
      "url": "https://github.com/debar-security/debar/issues/981",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
+     "pr": {
+      "number": 988,
+      "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
+      "url": "https://github.com/debar-security/debar/pull/988",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
+    },
+    {
+     "number": 987,
+     "title": "A format can be missing from one of the lists that say what Debar opens",
+     "url": "https://github.com/debar-security/debar/issues/987",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
      "pr": null
     },
     {
@@ -2105,7 +2148,7 @@
      "draft": true,
      "conflicts": true,
      "gates": {
-      "ci": "pending",
+      "ci": "none",
       "review": "pending",
       "harness": "pending"
      }
@@ -4097,5 +4140,7 @@
    }
   }
  ],
- "problems": []
+ "problems": [
+  "#987 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+ ]
 }
