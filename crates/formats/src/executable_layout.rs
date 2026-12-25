@@ -8,7 +8,10 @@ mod version_information;
 mod windows_executable;
 mod windows_executable_icons;
 
-pub(crate) use installer_marks::installer_carrying_its_files;
+pub(crate) use installer_marks::{
+    installer_carrying_its_files, places_an_install_shield_setup_is_looked_for,
+    where_certificates_at_the_end_start, where_whole_certificates_end,
+};
 pub(crate) use windows_executable::{
     CertificateTableEntry, HeadersHeld, PackingLayout, PackingSection, WidePackingLayout,
     aligned_down, aligned_up_without_wrapping, certificate_table_entry, hashed_sections,

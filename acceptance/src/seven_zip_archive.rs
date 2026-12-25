@@ -54,6 +54,7 @@ pub enum Method {
     Aes,
     Deflate,
     Ppmd { memory: u32 },
+    PpmdOfOrder { order: u8, memory: u32 },
     PpmdDeclaringMemory { declared: u32 },
 }
 
@@ -604,13 +605,20 @@ fn main_coded(method: Method, filtered: &[u8]) -> io::Result<(Vec<u8>, Vec<u8>)>
             properties.extend_from_slice(&declared.to_le_bytes());
             (packed, coder(&[0x03, 0x04, 0x01], &properties))
         }
-        Method::Ppmd { memory } => {
-            let mut encoder = Ppmd7Encoder::new(Vec::new(), u32::from(PPMD_ORDER), memory)
-                .map_err(|error| {
+        Method::Ppmd { memory } => main_coded(
+            Method::PpmdOfOrder {
+                order: PPMD_ORDER,
+                memory,
+            },
+            filtered,
+        )?,
+        Method::PpmdOfOrder { order, memory } => {
+            let mut encoder =
+                Ppmd7Encoder::new(Vec::new(), u32::from(order), memory).map_err(|error| {
                     io::Error::new(io::ErrorKind::InvalidInput, format!("{error:?}"))
                 })?;
             encoder.write_all(filtered)?;
-            let mut properties = vec![PPMD_ORDER];
+            let mut properties = vec![order];
             properties.extend_from_slice(&memory.to_le_bytes());
             (
                 encoder.finish(false)?,
@@ -710,6 +718,7 @@ const fn whole(method: Method) -> Method {
         | Method::Aes
         | Method::Deflate
         | Method::Ppmd { .. }
+        | Method::PpmdOfOrder { .. }
         | Method::PpmdDeclaringMemory { .. } => method,
     }
 }

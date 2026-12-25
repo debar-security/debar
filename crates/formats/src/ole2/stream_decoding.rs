@@ -600,7 +600,9 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
             kind: match role {
                 PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
                 PartRole::View { matched_as } => Some(matched_as),
-                PartRole::NormalisedChild => None,
+                PartRole::NormalisedChild
+                | PartRole::OwnBytesOnlyBeyondTheReference
+                | PartRole::ChildAnotherPartOpensAs { .. } => None,
             },
             found_by: FoundBy::DebarAlone,
         },
