@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T10:41:41Z",
+ "generatedAt": "2026-12-25T10:55:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -884,7 +884,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass-merges",
        "harness": "none"
       }
      }
@@ -1626,7 +1626,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 11,
     "closed14d": 18,
     "active": 7,
     "waiting": 0
@@ -1717,6 +1717,16 @@
      "number": 912,
      "title": "With `memory.picture` at `unbounded`, one small TIFF can end the whole scan process",
      "url": "https://github.com/debar-security/debar/issues/912",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1024,
+     "title": "Searching for a regular expression costs more than twice its charge on some processors",
+     "url": "https://github.com/debar-security/debar/issues/1024",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2635,8 +2645,8 @@
    "counts": {
     "open": 15,
     "closed14d": 10,
-    "active": 3,
-    "waiting": 1
+    "active": 2,
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -2767,17 +2777,17 @@
      "url": "https://github.com/debar-security/debar/issues/1010",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 1022,
       "title": "Check each thing once in CI, and fuzz on every processor",
       "url": "https://github.com/debar-security/debar/pull/1022",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "none"
       }
      }
