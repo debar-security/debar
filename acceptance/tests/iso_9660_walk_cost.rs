@@ -254,6 +254,13 @@ fn chained_areas(count: usize, field: &[u8]) -> Disc {
     })
 }
 
+fn a_field_of(length: usize) -> Vec<u8> {
+    let mut field = b"ZZ\x00\x01".to_vec();
+    field[2] = u8::try_from(length).unwrap();
+    field.resize(length, b'k');
+    field
+}
+
 fn areas_across_raw_sectors(count: usize) -> Vec<u8> {
     let half = SECTOR_BYTES / 2;
     let leading: Vec<Vec<u8>> = (0..count)
@@ -703,6 +710,17 @@ fn fields_of_records() -> Vec<Shape> {
         Shape::new("chained areas of short packings", 40, |count| {
             chained_areas(count, b"ZF\x08\x01pz\x04\x0f").0
         }),
+        Shape::new("chained areas of long fields", 40, |count| {
+            chained_areas(count, &a_field_of(100)).0
+        }),
+        Shape::new("chained areas of the longest blank fields", 40, |count| {
+            chained_areas(count, &[&b"ZZ\xff\x01"[..], &[0; 251]].concat()).0
+        }),
+        Shape::new(
+            "records that each hold a long field",
+            300,
+            each_with(a_field_of(180)),
+        ),
         Shape::new("areas across raw sectors", 40, areas_across_raw_sectors),
         Shape::new("records behind the names of others", 200, |count| {
             hidden_records(count, b"").0

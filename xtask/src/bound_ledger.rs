@@ -54,10 +54,10 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/udf/extended_attributes.rs",
-        name: "LONGEST_ATTRIBUTE_READ",
+        path: "crates/formats/src/iso_9660/kept_for_the_writer.rs",
+        name: "LONGEST_WITHOUT_CONTENT",
         basis: Basis::Format {
-            fact: "the longest attribute the standard gives a fixed form holds the four times of a file in 64 bytes",
+            fact: "the longest UDF attribute the standard gives a fixed form holds the four times of a file in 64 bytes, and no Rock Ridge field but a name is longer as writers write it",
         },
     },
     RecordedBound {

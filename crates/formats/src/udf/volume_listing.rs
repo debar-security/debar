@@ -204,6 +204,14 @@ impl UdfListing {
                 table: TableWanted::TheLastOne,
             });
         }
+        for kept in sequence.kept_for_the_writer.as_slice() {
+            let mut extents = Extents::within(&self.memory);
+            self.left.for_want_of_room |= !extents.read_on_in(Extent {
+                content: Content::StoredAt(kept.address),
+                length: kept.length,
+            });
+            self.list_beside(extents);
+        }
         self.sequence = Some(sequence);
         Ok(())
     }
@@ -359,7 +367,7 @@ impl UdfListing {
             }
             return Ok(true);
         }
-        let next = if let Some(bitmap) = read.bitmaps.pop() {
+        let mut next = if let Some(bitmap) = read.bitmaps.pop() {
             Some(FreeSpace::InABitmap(bitmap))
         } else if let Some(table) = read.space_tables.pop() {
             let starts_at = self.sequence.as_ref().map_or(0, |sequence| {
@@ -381,12 +389,10 @@ impl UdfListing {
         } else {
             return self.read_the_next_replaced_packet(read, object);
         };
-        if let Some(FreeSpace::InABitmap(bitmap)) = &next
-            && let Some(bits) = bitmap
-                .bits()
-                .filled_part(&self.volume, object, &self.memory)?
+        if let Some(free) = &mut next
+            && let Some(held) = free.what_it_holds_itself(&around)?
         {
-            self.list_beside(bits);
+            self.list_beside(held);
         }
         read.free = next;
         Ok(true)

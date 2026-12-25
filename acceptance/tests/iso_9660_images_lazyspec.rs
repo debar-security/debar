@@ -464,6 +464,8 @@ fn each_session_of_an_iso_9660_image_is_read_and_no_file_is_scanned_twice() {
 #[test]
 fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     const REQUIREMENT: &str = "What Nothing In An ISO 9660 Image Leads To Is Named";
+    const LISTED: &[u8] = b"LISTED.TXT;1";
+    const NAME_AT: usize = 33;
     let listed = text_holding(b"nothing", "a file of the image", 9);
     let unlisted = text_holding(b"FIRSTBODY", "a file no directory lists", 9);
     let mut disc = iso_9660_image(&Contents {
@@ -506,4 +508,18 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
     let inside = [&old_bytes[..], &disc, &old_bytes].concat();
     assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
+
+    let kept = [&b"FIRSTBODY"[..], &[b'k'; 91]].concat();
+    let record_at = disc
+        .windows(LISTED.len())
+        .position(|bytes| bytes == LISTED)
+        .unwrap()
+        - NAME_AT;
+    let behind_its_name = record_at + usize::from(disc[record_at]);
+    let mut in_a_field = with(behind_its_name, &[b"AL\x68\x01", &kept[..]].concat());
+    in_a_field[record_at] += 0x68;
+    let first_body = ["Test.First.UNOFFICIAL"];
+    let in_the_field = detected_natively(&directory, &compiled.image, &in_a_field);
+    assert_eq!(in_the_field.0, first_body, "{REQUIREMENT}");
+    assert_eq!(in_the_field.1, serde_json::json!([]), "{REQUIREMENT}");
 }

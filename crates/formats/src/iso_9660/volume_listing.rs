@@ -33,8 +33,9 @@ const SECTORS_THAT_MAY_HOLD_DESCRIPTORS: u64 = 84;
 const RECORDS_OF_A_DIRECTORY_ITSELF: u32 = 2;
 const DESCRIPTOR_BYTES_WITH_A_MEANING: u64 = 1395;
 const UNITS_FOR_WHAT_LIES_BESIDE: u64 = 1_200;
-const UNITS_FOR_A_RECORD: u64 = 40;
+const UNITS_FOR_A_RECORD: u64 = 48;
 const UNITS_FOR_A_BOOT_IMAGE: u64 = 40;
+const UNITS_FOR_WHAT_A_FIELD_KEEPS: u64 = 16;
 const UNITS_FOR_A_SECTOR: u64 = 16;
 const UNITS_FOR_A_BYTE_SEARCHED: u64 = 2;
 
@@ -546,6 +547,7 @@ impl VolumeListing {
             &self.used,
             object,
         )?;
+        self.list_what_is_kept_for_the_writer(&said, object)?;
         self.left.something_was_damaged |=
             said.was_damaged || itself.a_mix_of_what_it_states_may_be_meant();
         Ok(())
@@ -673,6 +675,7 @@ impl VolumeListing {
                 let of_the_directory_itself = record.names_itself_or_its_parent()
                     && matches!(found, FoundWhere::InItsPlace { nth } if nth < RECORDS_OF_A_DIRECTORY_ITSELF);
                 directory.records_seen = directory.records_seen.saturating_add(1);
+                let record = record.lying_at(directory.sector_at.saturating_add(as_u64(at)));
                 if !of_the_directory_itself {
                     let missing = match found {
                         FoundWhere::InItsPlace { .. } => Missing::IsDamage,
@@ -858,6 +861,7 @@ impl VolumeListing {
             &self.used,
             object,
         )?;
+        self.list_what_is_kept_for_the_writer(&said, object)?;
         self.left.something_was_damaged |= said.was_damaged;
         let attribute_blocks = u32::from(record.extended_attribute_blocks());
         let moved_from = said
@@ -908,6 +912,7 @@ impl VolumeListing {
             &self.used,
             object,
         )?;
+        self.list_what_is_kept_for_the_writer(&said, object)?;
         let is_contradicted = said.was_damaged || record.a_mix_of_what_it_states_may_be_meant();
         self.left.something_was_damaged |= is_contradicted && missing == Missing::IsDamage;
         for block in said.directory_moved_to.iter().flat_map(|to| to.each()) {
@@ -1060,6 +1065,24 @@ impl VolumeListing {
     fn list(&mut self, run: Strided) {
         self.used
             .went_on_to_the_end_of_its_block(&self.volume, &run);
+        self.list_only(run);
+    }
+
+    fn list_what_is_kept_for_the_writer(
+        &mut self,
+        said: &SaidOfAFile,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        for kept in &said.kept_for_the_writer {
+            object
+                .work()
+                .charge_within_the_budget(UNITS_FOR_WHAT_A_FIELD_KEEPS)?;
+            self.list_only(self.volume.run_from(kept.address, kept.length));
+        }
+        Ok(())
+    }
+
+    fn list_only(&mut self, run: Strided) {
         match self.files.list([run].as_slice()) {
             Listed::Now => self
                 .found

@@ -380,6 +380,47 @@ fn every_extent_of_the_integrity_sequence_is_read() {
 }
 
 #[test]
+fn what_an_integrity_descriptor_keeps_for_its_writer_is_handed_on() {
+    let mut disc = disc();
+    change(&mut disc, INTEGRITY, |descriptor| {
+        put(descriptor, 72, &low_32(1));
+        put(descriptor, 76, &low_32(46 + 300));
+        put(descriptor, 88 + 46, &text(HIDDEN));
+    });
+    is_handed_on(&disc, "an integrity descriptor");
+
+    change(&mut disc, INTEGRITY, |descriptor| {
+        put(descriptor, 72, &low_32(38));
+        put(descriptor, 80, &text(HIDDEN));
+        put(descriptor, 80 + 38 * 8, &[0; 100]);
+    });
+    is_handed_on(&disc, "the partitions of an integrity descriptor");
+}
+
+#[test]
+fn what_stands_where_free_stretches_are_counted_is_handed_on() {
+    let mut in_the_sequence = disc();
+    let unallocated_space = (SEQUENCE..AFTER_THE_SEQUENCE)
+        .find(|sector| in_the_sequence[sector * SECTOR..][..2] == [7, 0])
+        .unwrap();
+    change(&mut in_the_sequence, unallocated_space, |descriptor| {
+        put(descriptor, 20, &low_32(38));
+        put(descriptor, 24, &text(HIDDEN));
+    });
+    is_handed_on(&in_the_sequence, "a descriptor of free space");
+
+    let mut in_the_partition = disc();
+    let body = [&[0; 20][..], &low_32(300), &text(HIDDEN)].concat();
+    put(
+        &mut in_the_partition,
+        (PARTITION + BITMAP_BLOCK) * SECTOR,
+        &tagged(UNALLOCATED_SPACE_ENTRY, &body, BITMAP_BLOCK),
+    );
+    space_table_at(&mut in_the_partition, 56, BITMAP_BLOCK, SECTOR);
+    is_handed_on(&in_the_partition, "an entry of free space");
+}
+
+#[test]
 fn a_volume_beside_an_iso_9660_one_is_accounted_for_with_it() {
     let iso = iso_9660_image(&Contents {
         primary: vec![Node::File {

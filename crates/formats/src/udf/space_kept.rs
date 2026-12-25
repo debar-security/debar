@@ -1,6 +1,7 @@
 use debar_platform::input::InputError;
 
 use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::kept_for_the_writer::is_long_enough_to_hold_content;
 use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::little_endian::Fields;
@@ -33,6 +34,7 @@ pub enum FreeSpace {
         partition: u16,
         entry: Vec<u8>,
         at: usize,
+        kept_there: Option<Extents>,
     },
 }
 
@@ -91,9 +93,18 @@ impl FreeSpace {
         let length =
             usize::try_from(Fields::of(&entry).u32_at(STRETCHES_LENGTH_AT)).unwrap_or(usize::MAX);
         entry.truncate(STRETCHES_AT.saturating_add(length));
+        let stretches = entry.get(STRETCHES_AT..).unwrap_or_default();
+        let is_kept = is_long_enough_to_hold_content(stretches);
+        let kept_there = if is_kept {
+            let as_u64 = |bytes: usize| u64::try_from(bytes).unwrap_or(u64::MAX);
+            table.part(as_u64(STRETCHES_AT), as_u64(stretches.len()), around.memory)
+        } else {
+            None
+        };
+        let used_up_to = if is_kept { STRETCHES_AT } else { entry.len() };
         around.partitions.was_used(
             place,
-            0..entry.len(),
+            0..used_up_to,
             around.volume,
             around.used,
             around.object,
@@ -102,7 +113,20 @@ impl FreeSpace {
             partition: place.partition,
             entry,
             at: STRETCHES_AT,
+            kept_there,
         }))
+    }
+
+    pub fn what_it_holds_itself(
+        &mut self,
+        around: &SpaceAround<'_, '_>,
+    ) -> Result<Option<Extents>, InputError> {
+        match self {
+            Self::InABitmap(BitmapBeingRead { bitmap, .. }) => {
+                bitmap.filled_part(around.volume, around.object, around.memory)
+            }
+            Self::InStretches { kept_there, .. } => Ok(kept_there.take()),
+        }
     }
 
     pub fn next(&mut self, around: &SpaceAround<'_, '_>) -> Result<Option<FreeBlocks>, InputError> {
@@ -112,6 +136,7 @@ impl FreeSpace {
                 partition,
                 entry,
                 at,
+                ..
             } => {
                 let end = at.saturating_add(STRETCH_BYTES);
                 let Some(stretch) = entry.get(*at..end) else {
@@ -161,10 +186,6 @@ impl BitmapBeingRead {
                 bitmap,
                 next: 0,
             }))
-    }
-
-    pub const fn bits(&self) -> &Extents {
-        &self.bitmap
     }
 
     fn next(&mut self, around: &SpaceAround<'_, '_>) -> Result<Option<FreeBlocks>, InputError> {

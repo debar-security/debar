@@ -3,6 +3,7 @@ mod boot_catalog;
 mod directory_records;
 pub mod files_listed;
 pub mod files_of_an_image;
+pub mod kept_for_the_writer;
 mod names;
 mod path_tables;
 mod placement;

@@ -19,6 +19,7 @@ const ITS_PARENT: u8 = 1;
 #[derive(Debug, Clone, Copy)]
 pub struct DirectoryRecord<'b> {
     bytes: &'b [u8],
+    lies_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +30,17 @@ pub struct StoredExtent {
 
 impl<'b> DirectoryRecord<'b> {
     pub const fn at_the_start_of(bytes: &'b [u8]) -> Self {
-        Self { bytes }
+        Self {
+            bytes,
+            lies_at: None,
+        }
+    }
+
+    pub const fn lying_at(self, address: u64) -> Self {
+        Self {
+            lies_at: Some(address),
+            ..self
+        }
     }
 
     fn byte(&self, at: usize) -> u8 {
@@ -126,6 +137,11 @@ impl<'b> DirectoryRecord<'b> {
         self.bytes
             .get(self.length_up_to_its_name()..self.length())
             .unwrap_or_default()
+    }
+
+    pub fn system_use_lies_at(&self) -> Option<u64> {
+        let from = u64::try_from(self.length_up_to_its_name()).ok()?;
+        self.lies_at?.checked_add(from)
     }
 
     pub fn fields_agree(&self) -> bool {

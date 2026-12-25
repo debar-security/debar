@@ -1,6 +1,9 @@
+use std::ops::Range;
+
 use debar_platform::input::InputError;
 
 use crate::iso_9660::directory_records::DirectoryRecord;
+use crate::iso_9660::kept_for_the_writer::is_long_enough_to_hold_content;
 use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
 use crate::iso_9660::zisofs::PackedAs;
@@ -16,6 +19,8 @@ const PACKED_FILE: [u8; 2] = *b"ZF";
 const CHILD_LINK: [u8; 2] = *b"CL";
 const PARENT_LINK: [u8; 2] = *b"PL";
 const POSIX_ATTRIBUTES: [u8; 2] = *b"PX";
+const NAME: [u8; 2] = *b"NM";
+const NAMES_OF_A_LINKS_TARGET: [u8; 2] = *b"SL";
 const KIND_OF_FILE: u32 = 0o170_000;
 const DIRECTORY: u32 = 0o040_000;
 const AREA_BYTES: usize = 2048;
@@ -56,7 +61,7 @@ impl BytesSkippedInEachRecord {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SaidOfAFile {
     pub packed_as: Option<PackedAs>,
     pub directory_moved_to: Option<StatedTwice>,
@@ -64,11 +69,36 @@ pub struct SaidOfAFile {
     pub is_a_directory: bool,
     pub skipped_in_each_record: Option<u8>,
     pub was_damaged: bool,
+    pub kept_for_the_writer: Vec<KeptAt>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeptAt {
+    pub address: u64,
+    pub length: u64,
 }
 
 struct AreaElsewhere {
     address: u64,
     length: usize,
+}
+
+struct FieldsRead {
+    end: usize,
+    kept: Vec<Range<usize>>,
+    going_on: Option<AreaElsewhere>,
+}
+
+impl FieldsRead {
+    fn note_what_was_used(&self, area_at: u64, volume: &Volume, used: &StructuresUsed) {
+        let after_the_last = self.end..self.end;
+        let mut from = 0usize;
+        for kept in self.kept.iter().chain([&after_the_last]) {
+            let length = as_u64(kept.start.saturating_sub(from));
+            used.used(volume, area_at.saturating_add(as_u64(from)), length);
+            from = kept.end;
+        }
+    }
 }
 
 impl SaidOfAFile {
@@ -88,7 +118,16 @@ impl SaidOfAFile {
             else {
                 continue;
             };
-            said.read_on_through_every_area(fields, volume, used, object)?;
+            let read = said.read_on_in(fields, volume, object)?;
+            let not_read = read.end..fields.len();
+            let is_kept = fields
+                .get(not_read.clone())
+                .is_some_and(is_long_enough_to_hold_content);
+            if let Some(system_use_at) = record.system_use_lies_at() {
+                let kept = read.kept.iter().chain(is_kept.then_some(&not_read));
+                said.keep(system_use_at.saturating_add(u64::from(*bytes)), kept);
+            }
+            said.read_on_through_every_area(read.going_on, volume, used, object)?;
         }
         said.was_damaged |= said
             .skipped_in_each_record
@@ -98,12 +137,11 @@ impl SaidOfAFile {
 
     fn read_on_through_every_area(
         &mut self,
-        fields: &[u8],
+        mut elsewhere: Option<AreaElsewhere>,
         volume: &Volume,
         used: &StructuresUsed,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
-        let (_, mut elsewhere) = self.read_on_in(fields, volume, object)?;
         let mut area = [0u8; AREA_BYTES];
         for _ in 0..AREAS_A_SYSTEM_FOLLOWS {
             let Some(next) = elsewhere.take() else {
@@ -115,12 +153,20 @@ impl SaidOfAFile {
                 self.was_damaged = true;
                 return Ok(());
             }
-            let (fields_end, further) = self.read_on_in(bytes, volume, object)?;
-            used.used(volume, next.address, fields_end);
-            elsewhere = further;
+            let read = self.read_on_in(bytes, volume, object)?;
+            read.note_what_was_used(next.address, volume, used);
+            self.keep(next.address, read.kept.iter());
+            elsewhere = read.going_on;
         }
         self.was_damaged |= elsewhere.is_some();
         Ok(())
+    }
+
+    fn keep<'k>(&mut self, area_at: u64, kept: impl Iterator<Item = &'k Range<usize>>) {
+        self.kept_for_the_writer.extend(kept.map(|bytes| KeptAt {
+            address: area_at.saturating_add(as_u64(bytes.start)),
+            length: as_u64(bytes.len()),
+        }));
     }
 
     fn read_on_in(
@@ -128,7 +174,8 @@ impl SaidOfAFile {
         area: &[u8],
         volume: &Volume,
         object: &Object<'_>,
-    ) -> Result<(u64, Option<AreaElsewhere>), InputError> {
+    ) -> Result<FieldsRead, InputError> {
+        let mut kept = Vec::new();
         let mut elsewhere = None;
         let mut left = area;
         let mut a_field_was_read = false;
@@ -192,15 +239,27 @@ impl SaidOfAFile {
                 }
                 _ => {}
             }
+            let is_a_name = matches!([first, second], NAME | NAMES_OF_A_LINKS_TARGET);
+            if !is_a_name && is_long_enough_to_hold_content(entry) {
+                let end = area.len().saturating_sub(rest.len());
+                kept.push(end.saturating_sub(body.len())..end);
+            }
             a_field_was_read |= first.is_ascii_uppercase() && second.is_ascii_uppercase();
             left = rest;
         }
         object
             .work()
             .charge_within_the_budget(fields_read.saturating_mul(UNITS_FOR_A_FIELD))?;
-        let fields_end = area.len().saturating_sub(left.len());
-        Ok((u64::try_from(fields_end).unwrap_or(0), elsewhere))
+        Ok(FieldsRead {
+            end: area.len().saturating_sub(left.len()),
+            kept,
+            going_on: elsewhere,
+        })
     }
+}
+
+fn as_u64(bytes: usize) -> u64 {
+    u64::try_from(bytes).unwrap_or(u64::MAX)
 }
 
 fn another_was_stated<Stated: Copy + PartialEq>(

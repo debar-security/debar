@@ -54,6 +54,6 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 
 - Each sector of the image that is not one byte repeated is scanned in one of its parts, or is a structure Debar read. The scan is otherwise not wholly scanned, and names `bytes-in-use` with the cause `not-accounted-for`.
 - So a file no directory lists is named, and so is one whose directory was not read.
-- What writers leave beside the files names nothing, and is scanned as extra content: what stands before the descriptors of a session, the block that names the writer's version, a writer's checksums, and the second copy of a partition table.
+- What writers leave beside the files names nothing, and is scanned as extra content: what stands before the descriptors of a session, the block that names the writer's version, a writer's checksums, the second copy of a partition table, and what a directory record keeps in a Rock Ridge field other than a name, or in no field, when that is long enough to hold content.
 - What lies in a file's last block behind its end names nothing.
 - Of an image that starts inside other bytes, only what its own descriptor says it holds is looked at.

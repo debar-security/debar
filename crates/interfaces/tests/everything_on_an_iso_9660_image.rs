@@ -269,6 +269,83 @@ fn a_text_that_only_begins_like_a_writers_version_is_named() {
     assert_eq!(scanned(&elsewhere.0).left(), [NOT_ACCOUNTED_FOR]);
 }
 
+fn field(named: [u8; 2], body: &[u8]) -> Vec<u8> {
+    let length = u8::try_from(4 + body.len()).unwrap();
+    [&named[..], &[length, 1], body].concat()
+}
+
+fn with_fields_elsewhere(fields: &[u8]) -> Disc {
+    let going_on = going_on_at(SECOND, 0, fields.len());
+    Disc::of(&[with_system_use(first(), &going_on)])
+        .with(SECOND, &[0; SECTOR])
+        .with(SECOND, fields)
+}
+
+fn is_a_part(found: &Scanned, contents: &[u8]) -> bool {
+    found.handed_on.iter().any(|part| part.contents == contents)
+}
+
+#[test]
+fn what_a_long_field_of_a_record_holds_is_scanned_by_itself() {
+    let content = text_of("kept", 100);
+    for named in [*b"AL", *b"ER", *b"PD", *b"PX", *b"zz"] {
+        let kept = field(named, &content);
+        let after_another = [field(*b"TF", &[7; 22]), kept.clone(), kept.clone()].concat();
+        let discs = [
+            with_fields_elsewhere(&kept),
+            with_fields_elsewhere(&after_another),
+            Disc::of(&[with_system_use(first(), &kept)]).with(SECOND, &[0; SECTOR]),
+        ];
+        for disc in discs {
+            let found = names_nothing(&disc);
+            assert!(is_a_part(&found, &content), "{}", named.escape_ascii());
+            assert!(holds(&found, "first"));
+        }
+    }
+}
+
+#[test]
+fn what_a_record_keeps_in_no_field_is_scanned_by_itself() {
+    let content = [&[0xee, 0xee, 0][..], &text_of("kept", 101)].concat();
+    let disc = Disc::of(&[with_system_use(first(), &content)]).with(SECOND, &[0; SECTOR]);
+
+    assert!(is_a_part(&names_nothing(&disc), &content));
+}
+
+#[test]
+fn a_name_and_a_short_field_are_no_content() {
+    let fields = [
+        field(*b"NM", &[b'n'; 200]),
+        field(*b"SL", &[b's'; 200]),
+        field(*b"AL", &[b'a'; 60]),
+        field(*b"AL", &[0; 200]),
+    ]
+    .concat();
+    let without = names_nothing(&with_only_the_first_file()).handed_on.len();
+
+    let found = names_nothing(&with_fields_elsewhere(&fields));
+
+    assert_eq!(found.handed_on.len(), without);
+}
+
+#[test]
+fn a_field_many_records_go_on_to_is_scanned_once() {
+    let content = text_of("kept", 100);
+    let kept = field(*b"AL", &content);
+    let going_on = going_on_at(SECOND, 0, kept.len());
+    let disc = Disc::of(&[
+        with_system_use(first(), &going_on),
+        with_system_use(file("OTHER.TXT;1", FIRST, 100), &going_on),
+    ])
+    .with(SECOND, &[0; SECTOR])
+    .with(SECOND, &kept);
+
+    let found = names_nothing(&disc);
+
+    let parts = found.handed_on.iter();
+    assert_eq!(parts.filter(|part| part.contents == content).count(), 1);
+}
+
 fn tag(kind: &str, at: usize, next: usize) -> Vec<u8> {
     format!(
         "libisofs_{kind}checksum_tag_v1 pos={at} range_start=0 range_size={at} next={next} md5=0"

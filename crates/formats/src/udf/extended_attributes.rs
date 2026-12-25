@@ -1,10 +1,10 @@
+use crate::iso_9660::kept_for_the_writer::is_long_enough_to_hold_content;
 use crate::little_endian::Fields;
 use crate::udf::descriptor_tags::{ATTRIBUTES_HEADER, Tag};
 
 const HEADER_BYTES: usize = 24;
 const LENGTH_AT: usize = 8;
 const SHORTEST_ATTRIBUTE: usize = 12;
-const LONGEST_ATTRIBUTE_READ: usize = 64;
 
 pub fn hold_nothing_but_short_ones(attributes: &[u8]) -> bool {
     if !Tag::of(attributes).is(ATTRIBUTES_HEADER) {
@@ -16,11 +16,7 @@ pub fn hold_nothing_but_short_ones(attributes: &[u8]) -> bool {
         let (Some(attribute), Some(rest)) = (left.get(..length), left.get(length..)) else {
             return false;
         };
-        let holds_more = attribute
-            .iter()
-            .skip(LONGEST_ATTRIBUTE_READ)
-            .any(|byte| *byte != 0);
-        if length < SHORTEST_ATTRIBUTE || holds_more {
+        if length < SHORTEST_ATTRIBUTE || is_long_enough_to_hold_content(attribute) {
             return false;
         }
         left = rest;
