@@ -291,7 +291,7 @@ fn more_streams_sharing_sectors_than_may_be_read_again_are_named(
     }
     assert_eq!(
         scanned.findings_under(&["--memory.extra-content=256KiB"], &document),
-        ["extra-size"],
+        ["extra-content"],
         "{requirement}: more shared than may be read again"
     );
 }

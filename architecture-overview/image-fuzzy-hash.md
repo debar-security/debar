@@ -57,7 +57,7 @@ Every scanned byte is hostile (Constitution §8). The signatures observe three b
 1. **The header first.** The decoder for the format is opened and reads only its header: width, height and the colour type it will produce (for GIF, the logical screen, always RGBA). Opening reads a bounded prefix of the object.
 2. **The size bound the signatures observe.** A picture refused for its size (more than 512 MiB of decoded picture; about 256 MiB for TIFF; a GIF frame larger than what the screen leaves of that bound) gets no hash in Debar either, though Debar would not need that memory, since hashing it would observe something no signature was written against (Constitution §2).
 3. **Memory.** Debar's need is a formula per format and path (below), computed with checked arithmetic, an overflow "too large". A picture whose need is more than what remains of `memory.picture-or-script` is not decoded. The decoders are given limits no looser than this, so an allocation the header did not predict fails inside the decoder.
-4. **Work.** Debar computes the decode's charge (below), and a decode the remaining scan time cannot pay for is not started.
+4. **Work.** Debar computes the decode's charge (below), and a decode the remaining scan work cannot pay for is not started.
 
 A picture refused at step 3 or 4 is a limit reached (below), never a decode attempted and abandoned.
 

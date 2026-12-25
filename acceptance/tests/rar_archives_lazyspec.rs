@@ -6672,7 +6672,7 @@ fn a_utf_16_comments_text_over_a_limit_is_named(file: &Entry) {
     assert_eq!(whole["verdict"], json!("clean"), "{REQUIREMENT}");
     for (settings, named) in [
         (&["--limits.file-size=50000B"][..], "file-size"),
-        (&["--memory.extra-content=50000B"], "extra-size"),
+        (&["--memory.extra-content=50000B"], "extra-content"),
     ] {
         let limited = debar_scan(&directory, &compiled.image, &archive, settings);
         assert_eq!(limited["verdict"], json!("incomplete"), "{REQUIREMENT}");

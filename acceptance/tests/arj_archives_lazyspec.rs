@@ -829,7 +829,7 @@ fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
     assert!(
         seen.native["findings"]
             .to_string()
-            .contains("added-scan-time"),
+            .contains("extra-content-work"),
         "{REQUIREMENT}"
     );
 }
@@ -1135,7 +1135,7 @@ fn an_arj_file_a_limit_refuses_is_named() {
     assert!(
         seen.native["findings"]
             .to_string()
-            .contains("added-scan-time"),
+            .contains("extra-content-work"),
         "{REQUIREMENT}"
     );
     let first_detected = many_behind_the_end(&first());

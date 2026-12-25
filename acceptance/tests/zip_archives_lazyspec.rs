@@ -1162,7 +1162,7 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
     assert_eq!(named(&found), Vec::<String>::new(), "{REQUIREMENT}");
     let found = scan(&settled, &["--limits.extra-content-objects=0"]);
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
-    assert_eq!(named(&found), ["extra-files"], "{REQUIREMENT}");
+    assert_eq!(named(&found), ["extra-content-objects"], "{REQUIREMENT}");
     let found = scan(&unsettled, &[]);
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(named(&found), ["damaged-structure"], "{REQUIREMENT}");
