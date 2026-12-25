@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T00:56:43Z",
+ "generatedAt": "2026-12-25T01:11:51Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -282,7 +282,7 @@
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -391,9 +391,9 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -667,9 +667,9 @@
       "title": "Open HFS+ volumes in disk images",
       "url": "https://github.com/debar-security/debar/pull/926",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -816,7 +816,7 @@
      "draft": false,
      "conflicts": false,
      "gates": {
-      "ci": "pending",
+      "ci": "pass",
       "review": "pass-merges",
       "harness": "pending"
      }
@@ -826,9 +826,9 @@
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "fail",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -2094,7 +2094,7 @@
      "title": "Account for all a CAB archive holds",
      "url": "https://github.com/debar-security/debar/pull/925",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -4020,7 +4020,20 @@
   }
  ],
  "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [],
+ "pullRequestsWithoutGoal": [
+  {
+   "number": 972,
+   "title": "Scan what a disk image's structures keep for the program that wrote them",
+   "url": "https://github.com/debar-security/debar/pull/972",
+   "draft": true,
+   "conflicts": false,
+   "gates": {
+    "ci": "pending",
+    "review": "none",
+    "harness": "none"
+   }
+  }
+ ],
  "problems": [
   "#940 is labelled claimed but no comment names its branch, so it reads as unclaimed"
  ]
