@@ -217,6 +217,15 @@ fn what_else_an_nsis_installer_holds_is_scanned_in_native_mode_as_extra_content(
             assert_eq!(scan.limits_named, [""; 0], "{REQUIREMENT}: {method:?}");
         }
     }
+    let past_the_memory_for_extra_content = [vec![b'.'; 6 << 20], HOLDING.to_vec()].concat();
+    let file = installer(
+        &[SCRIPT, &past_the_memory_for_extra_content],
+        Method::DeflateStoredWithComplements,
+    )
+    .unwrap();
+    let scan = scanned(&directory, &compiled.image, &file);
+    assert_eq!(scan.detections, [MEMBER], "{REQUIREMENT}: a large file");
+    assert_eq!(scan.limits_named, [""; 0], "{REQUIREMENT}: a large file");
 }
 
 #[test]
