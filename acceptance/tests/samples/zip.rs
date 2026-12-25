@@ -2,7 +2,10 @@ use std::ops::Range;
 
 use acceptance::zip_archive::{Member as ZipMember, zip_archive};
 
-use super::{BesideOthers, Format, Marks, Pair, Planted, WhatFollows, text_starting_with};
+use super::{
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    text_starting_with,
+};
 
 pub const FORMAT: Format = Format {
     name: "zip",
@@ -18,37 +21,27 @@ pub const FORMAT: Format = Format {
             Pair {
                 first: "zip",
                 second: "apple_disk_image",
-                unread: Some(
-                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-                ),
+                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
             },
             Pair {
                 first: "zip",
                 second: "arj",
-                unread: Some(
-                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-                ),
+                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
             },
             Pair {
                 first: "zip",
                 second: "cabinet",
-                unread: Some(
-                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-                ),
+                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
             },
             Pair {
                 first: "zip",
                 second: "iso_9660",
-                unread: Some(
-                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-                ),
+                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
             },
             Pair {
                 first: "zip",
                 second: "seven_zip",
-                unread: Some(
-                    "docs/not-scanned/not-yet/what-lies-behind-the-end-of-a-zip-archive.md",
-                ),
+                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
             },
         ],
     },

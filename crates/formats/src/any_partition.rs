@@ -26,6 +26,7 @@ pub const FORMAT: Format = Format {
     ends: WhereItEnds::NotTold {
         because: "a volume or partition is as long as the bytes that hold it",
     },
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AnyPartition];

@@ -67,6 +67,7 @@ pub const FORMAT: Format = Format {
     ends: WhereItEnds::NotTold {
         because: "its trailer is the last 512 bytes of the object",
     },
+    marked_away_from_its_first_byte: Some(kind_of_a_disk_image),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
@@ -133,6 +134,10 @@ impl StatesBytesInUse for AppleDiskImages {
         });
         Ok(BytesInUse::Stated)
     }
+}
+
+fn kind_of_a_disk_image(object: &Object<'_>) -> Result<Option<ObjectKind>, InputError> {
+    Ok(is_an_apple_disk_image(object)?.then_some(ObjectKind::AppleDiskImage))
 }
 
 pub fn is_an_apple_disk_image(object: &Object<'_>) -> Result<bool, InputError> {

@@ -66,6 +66,7 @@ pub const FORMAT: Format = Format {
     ends: WhereItEnds::NotTold {
         because: "a text is read to the end of the object",
     },
+    marked_away_from_its_first_byte: None,
 };
 
 const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];

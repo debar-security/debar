@@ -110,6 +110,21 @@ impl HandedOn {
 }
 
 pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>, InputError> {
+    first_byte_not_among(&[0], object, from)
+}
+
+pub fn first_byte_neither_zero_nor_white_space(
+    object: &Object<'_>,
+    from: u64,
+) -> Result<Option<u64>, InputError> {
+    first_byte_not_among(b"\0\t\n\r ", object, from)
+}
+
+fn first_byte_not_among(
+    passed_over: &[u8],
+    object: &Object<'_>,
+    from: u64,
+) -> Result<Option<u64>, InputError> {
     let mut at = from;
     let mut piece = Vec::new();
     while at < object.length() {
@@ -119,7 +134,7 @@ pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>
             .work()
             .charge_bytes_within_the_budget(ByteWork::Decoded, taken)?;
         object.read_at(at, &mut piece)?;
-        if let Some(found) = piece.iter().position(|byte| *byte != 0) {
+        if let Some(found) = piece.iter().position(|byte| !passed_over.contains(byte)) {
             return Ok(Some(
                 at.saturating_add(u64::try_from(found).unwrap_or(u64::MAX)),
             ));

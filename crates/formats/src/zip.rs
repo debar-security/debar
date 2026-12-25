@@ -49,6 +49,7 @@ pub const FORMAT: Format = Format {
     found_inside: &[ObjectKind::ZipSelfExtracting],
     opened_by: &[&ZIP_ARCHIVES],
     ends: WhereItEnds::WhereItsStructureEnds(settlement::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 5] = [

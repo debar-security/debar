@@ -28,7 +28,7 @@ pub use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Entry14};
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
     texts_starting_with_each_marker,
 };
 
@@ -49,7 +49,7 @@ pub const FORMAT: Format = Format {
         pairs: &[Pair {
             first: "rar",
             second: "rar",
-            unread: Some("docs/not-scanned/not-yet/what-follows-a-rar-archives-end-block.md"),
+            unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         }],
     },
 };
@@ -62,7 +62,7 @@ pub const RAR14: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadOrNamed,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
         pairs: &[],
     },

@@ -1,5 +1,6 @@
 use debar_formats::{
-    Object, ObjectWindow, WhereAVolumeIsSought, disk_layouts_of, what_stands_behind,
+    Object, ObjectWindow, WhereAVolumeIsSought, disk_layouts_of,
+    first_byte_neither_zero_nor_white_space, what_stands_behind,
 };
 use debar_image::Image;
 use debar_matching::{MatchingBounds, WorkMeter};
@@ -45,7 +46,7 @@ impl Recognised<'_, '_, '_, '_> {
         let mut behind = what_stands_behind(object, end, NO_BLOCKS)?;
         while let Some(window) = behind {
             let Some(opened_until) = opened.end_of_the_one_opened_at(window.offset) else {
-                return Ok(self.is_known_in(object, window)?.then_some(window));
+                return self.known_from(object, window);
             };
             if opened_until <= window.offset {
                 return Ok(None);
@@ -53,6 +54,26 @@ impl Recognised<'_, '_, '_, '_> {
             behind = what_stands_behind(object, opened_until, NO_BLOCKS)?;
         }
         Ok(None)
+    }
+
+    fn known_from(
+        &self,
+        object: &Object<'_>,
+        window: ObjectWindow,
+    ) -> Result<Option<ObjectWindow>, ScanFailure> {
+        if self.is_known_in(object, window)? {
+            return Ok(Some(window));
+        }
+        let behind_white_space = first_byte_neither_zero_nor_white_space(object, window.offset)?
+            .filter(|offset| *offset > window.offset)
+            .map(|offset| ObjectWindow {
+                offset,
+                length: window.end().saturating_sub(offset),
+            });
+        match behind_white_space {
+            Some(window) if self.is_known_in(object, window)? => Ok(Some(window)),
+            Some(_) | None => Ok(None),
+        }
     }
 
     fn is_known_in(&self, object: &Object<'_>, at: ObjectWindow) -> Result<bool, ScanFailure> {

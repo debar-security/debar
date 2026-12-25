@@ -964,6 +964,24 @@ fn where_other_end_records_or_headers_lie(
     ]
 }
 
+fn with_bytes_in_no_member(first: &Member, second: &Member) -> [(Vec<u8>, &'static str); 2] {
+    let members = [
+        first.clone(),
+        Member::deflated("lost", &text_holding(b"nothing", "the lost member")),
+        second.clone(),
+    ];
+    let lost_at = first.local_record().len();
+    let hiding = |header: &[u8]| {
+        let mut archive = zip_archive_listing(&members, &[0, 2]);
+        archive[lost_at..lost_at + header.len()].copy_from_slice(header);
+        archive
+    };
+    [
+        (hiding(b"PX"), "a member whose header is damaged"),
+        (hiding(&[0x5b; 34]), "data between members"),
+    ]
+}
+
 #[test]
 fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming_it() {
     const REQUIREMENT: &str =
@@ -1038,6 +1056,21 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
         named(&[&archive[..], &hidden].concat()),
         clean,
         "{REQUIREMENT}: bytes behind the end record"
+    );
+    for (file, says) in with_bytes_in_no_member(&first, &second) {
+        for before in [&b""[..], HOST] {
+            assert_eq!(
+                named(&[before, &file].concat()),
+                incomplete("bytes-in-use"),
+                "{REQUIREMENT}: {says}, {} bytes before it",
+                before.len()
+            );
+        }
+    }
+    assert_eq!(
+        named(&[HOST, &archive].concat()),
+        clean,
+        "{REQUIREMENT}: intact behind other bytes"
     );
     for (file, what, says) in where_other_end_records_or_headers_lie(&archive, &first, &second) {
         assert_eq!(

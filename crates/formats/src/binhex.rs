@@ -11,4 +11,5 @@ pub const FORMAT: Format = Format {
     ends: WhereItEnds::NotTold {
         because: "an object of this format is named whole",
     },
+    marked_away_from_its_first_byte: None,
 };

@@ -26,6 +26,7 @@ pub(crate) enum Embedding {
     InBytesAPartWasScannedFrom,
     MemberToldOfByItsListing(ToldByItsListing),
     ObjectOfItsOwn,
+    TheObjectAsAnotherFormat,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

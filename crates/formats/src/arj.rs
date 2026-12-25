@@ -41,6 +41,7 @@ pub const FORMAT: Format = Format {
     found_inside: &[ObjectKind::ArjSelfExtracting],
     opened_by: &[&ARJ_ARCHIVES],
     ends: WhereItEnds::WhereItsStructureEnds(as_the_format_states_it::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Arj];

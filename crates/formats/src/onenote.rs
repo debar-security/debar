@@ -38,6 +38,7 @@ pub const FORMAT: Format = Format {
     found_inside: &[],
     opened_by: &[&ONENOTE_SECTIONS],
     ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::OneNote];

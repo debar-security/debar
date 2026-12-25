@@ -37,6 +37,7 @@ pub const FORMAT: Format = Format {
     found_inside: &[ObjectKind::SevenZipSelfExtracting],
     opened_by: &[&SEVEN_ZIP_ARCHIVES],
     ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::SevenZip];

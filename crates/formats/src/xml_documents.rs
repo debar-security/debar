@@ -137,6 +137,7 @@ pub const FORMAT: Format = Format {
         &XML_DATA_PACKAGES,
     ],
     ends: WhereItEnds::ItsModuleReadsOrNamesWhatFollows,
+    marked_away_from_its_first_byte: None,
 };
 
 impl FormatModule for XmlDocuments {

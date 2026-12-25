@@ -3,12 +3,15 @@ use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::accounts::BytesInUse;
 use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
-    ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
+    JudgedBytesInNoMember, ListedMember, MembersReadInside, Settled, ToldByItsListing,
+    ToldInSeveralWays,
 };
 use crate::object::Object;
+use crate::zip::bytes_in_use::each_stretch_in_no_member;
 use crate::zip::copied_out::{CopiedOut, DataOfAMember};
 use crate::zip::directories::{
     CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
@@ -54,6 +57,8 @@ pub trait MembersRead {
     fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>>;
 
     fn part_waiting_around(&self, at: u64) -> Option<Range<u64>>;
+
+    fn bytes_in_no_member(&self) -> Option<JudgedBytesInNoMember<'_>>;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -84,6 +89,10 @@ impl MembersRead for MembersReadInside<'_> {
 
     fn part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
         (self.part_waiting_around)(at)
+    }
+
+    fn bytes_in_no_member(&self) -> Option<JudgedBytesInNoMember<'_>> {
+        Some(self.bytes_in_no_member)
     }
 }
 
@@ -347,7 +356,11 @@ struct CentralRecord {
 }
 
 enum Followed {
-    ToItsEnd { listed: u64, some_share_bytes: bool },
+    ToItsEnd {
+        listed: u64,
+        some_share_bytes: bool,
+        each_stands_where_listed: bool,
+    },
     Contradicted,
 }
 
@@ -374,7 +387,9 @@ impl Settling<'_, '_> {
             self.scanned_apart_with_it = self.scanned_apart_around(at, [before.replace(at), after]);
             let statement = Statement::of(self.archive, end_record)?;
             self.told_outright.clear();
-            match self.told_from_carried_data(&statement)? {
+            let from_carried_data = self.told_from_carried_data(&statement)?;
+            let is_carried = from_carried_data.is_some();
+            match from_carried_data {
                 Some(FromCarriedData::TellsOnlyOfItsCopy) => continue,
                 Some(FromCarriedData::TellsOfNothing) => {
                     tells_of_nothing.get_or_insert(at);
@@ -398,9 +413,13 @@ impl Settling<'_, '_> {
                         Followed::ToItsEnd {
                             listed,
                             some_share_bytes,
+                            each_stands_where_listed,
                         } if statement.lists_as_many_as(listed) => {
                             if some_share_bytes {
                                 lists_bytes_twice.get_or_insert(at);
+                            }
+                            if each_stands_where_listed && !is_carried {
+                                self.bytes_in_no_member_judged(directory)?;
                             }
                         }
                         Followed::ToItsEnd { .. } | Followed::Contradicted => {
@@ -443,6 +462,23 @@ impl Settling<'_, '_> {
             return Ok(Settled::ItsFirstHeaderMayBePassedOver { at });
         }
         Ok(Settled::EveryListedMemberIsAccountedFor)
+    }
+
+    fn bytes_in_no_member_judged(&self, directory: &Directory) -> Result<(), InputError> {
+        let Some(JudgedBytesInNoMember {
+            memory,
+            each,
+            not_learned,
+        }) = self.read.bytes_in_no_member()
+        else {
+            return Ok(());
+        };
+        let from = self.last_statement_at;
+        match each_stretch_in_no_member(self.archive, directory, from, memory, each)? {
+            BytesInUse::Stated => {}
+            BytesInUse::NotLearnedForWantOfRoom => not_learned(),
+        }
+        Ok(())
     }
 
     fn next_end_record(&mut self) -> Result<Option<EndRecord>, InputError> {
@@ -783,6 +819,7 @@ impl Settling<'_, '_> {
         let mut found_after = self.last_statement_at;
         let mut handed_on = 0..0;
         let mut some_share_bytes = false;
+        let mut each_stands_where_listed = true;
         while at < ends_at {
             let Some(record) = self.central_record_at(at)? else {
                 at = self.past_a_signature_at(at)?;
@@ -819,6 +856,7 @@ impl Settling<'_, '_> {
                                 place, found_at,
                             ) && holds_the_magic(self.archive, 0, START_OF_A_SPREADSHEET)? =>
                         {
+                            each_stands_where_listed = false;
                             found_after = found_at.saturating_add(1);
                         }
                         _ => return Ok(Followed::Contradicted),
@@ -830,6 +868,7 @@ impl Settling<'_, '_> {
             Followed::ToItsEnd {
                 listed,
                 some_share_bytes,
+                each_stands_where_listed,
             }
         } else {
             Followed::Contradicted

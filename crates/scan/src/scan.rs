@@ -1,21 +1,22 @@
 use debar_formats::{
-    Accounts, AccountsForItself, Admitted, AfterTheEntry, AuxiliaryContentKept, BoundedMemory,
-    ByteStore, CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned,
-    ContentSwitches, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
-    ExecutableFacts, ExtentFound, Fact, FileSystemVolume, FormatModule, HandedBack, HeaderCheck,
-    HookPoints, ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember,
-    LzwStreams, MembersReadInside, ModuleContext, ModuleError, ModuleOutput, NormalisedText,
-    Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production,
-    ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
-    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
-    fingerprint_picture, holds_an_mbr_partition_table, links_in, office_document_in_xml,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format,
+    Accounts, AccountsForItself, Admitted, AfterTheEntry, AfterTheWindow, AuxiliaryContentKept,
+    BoundedMemory, ByteStore, CharacterReferences, ChargedRoom, ContainerEntry,
+    ContentBeingScanned, ContentSwitches, ContextOfTheObject, DecoderHistoryHeld,
+    EncodedDataInAText, EncodedText, ExecutableFacts, ExtentFound, Fact, FileSystemVolume,
+    FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember, JudgedBytesInNoMember,
+    LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember, LzwStreams, MembersReadInside,
+    ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts,
+    Part, PartBytes, PartOutcome, PartRole, PartSource, PartitionTablesOpened, PictureFingerprint,
+    PlacesHandedOn, ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost,
+    ProgramLimit, Reached, ReadApart, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, UnopenedFormat, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, ends_told_by_the_format_of, executable_icons,
+    fingerprint_picture, formats_marked_away_from_the_first_byte, holds_an_mbr_partition_table,
+    links_in, office_document_in_xml, program_executable_facts, recognised_picture,
+    released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -34,7 +35,7 @@ use debar_matching::{
     whole_object_trust, whole_object_trust_digest_need,
 };
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
 use std::ops::Range;
 use std::rc::Rc;
@@ -44,7 +45,8 @@ use debar_platform::clock;
 use debar_platform::input::{FileChange, InputError};
 
 use crate::account_of_an_object::{
-    AccountOfAnObject, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
+    AccountOfAnObject, Gap, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS, left_beside_every_run,
+    what_is_in,
 };
 use crate::archives_ending_the_object::{
     EndingArchiveSearch, MarksNamedIn, admitting_only_archives_ending,
@@ -67,10 +69,10 @@ use crate::layers::{
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
-    ACCOUNT_NOT_CHECKED, ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
-    OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
-    format_left_unopened, kind_left_unopened, left_by_a_switch, left_unscanned_by,
-    opened_only_with, volume_left_unopened, xml_document_left_unopened,
+    ACCOUNT_NOT_CHECKED, BYTES_IN_USE, ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned,
+    NotScannedCause, OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff,
+    WhatWasNotScanned, format_left_unopened, kind_left_unopened, left_by_a_switch,
+    left_unscanned_by, opened_only_with, volume_left_unopened, xml_document_left_unopened,
 };
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
@@ -1348,21 +1350,81 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Flow::Abort);
         }
+        if self.the_formats_its_first_bytes_hide_handed_on()? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
         let flow = self.what_stands_behind_its_end_handed_on(&waiting.opened)?;
         self.note_what_nothing_opened(waiting.opened)?;
         Ok(flow)
+    }
+
+    fn asks_for_what_the_reference_passes_over(&self) -> bool {
+        self.scanned_for
+            .content_the_reference_passes_over_is_scanned()
+            && !self.ledger.charges_signature_trust()
+            && !self.current().trusted_by_its_signature
+    }
+
+    fn the_formats_its_first_bytes_hide_handed_on(&mut self) -> Result<Flow, ScanFailure> {
+        if !self.asks_for_what_the_reference_passes_over()
+            || self.current().arrival == Arrival::Embedded(Embedding::TheObjectAsAnotherFormat)
+        {
+            return Ok(Flow::Continue);
+        }
+        for (kinds, kind_shown_in) in formats_marked_away_from_the_first_byte() {
+            let current = self.current();
+            let was_opened = current
+                .hooks_reached_as
+                .iter()
+                .chain(&current.kind)
+                .chain(&current.opened_at_a_mark_as)
+                .any(|opened| kinds.contains(opened));
+            if was_opened {
+                continue;
+            }
+            let parent = current.id;
+            let read_apart = current
+                .bytes
+                .clone()
+                .read_again_and_metered_by(self.work_beyond_the_reference());
+            let kind = match kind_shown_in(&read_apart) {
+                Ok(Some(kind)) => kind,
+                Ok(None) => continue,
+                Err(failure) => {
+                    let limit = extra_content_left_out_by(failure.into())?;
+                    self.left_out_of_the_queue(limit, parent);
+                    continue;
+                }
+            };
+            let bytes = self.current().bytes.clone();
+            let whole = FoundChild {
+                kind: Some(kind),
+                ..handed_on_by_debar_alone(bytes, Embedding::TheObjectAsAnotherFormat)
+            };
+            if self.handed_on_by_debar_alone(whole)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn handed_on_by_debar_alone(&mut self, child: FoundChild<'o>) -> Result<Flow, ScanFailure> {
+        Ok(match self.found_child(FoundBy::DebarAlone, child)? {
+            Child::Aborted => Flow::Abort,
+            Child::Scanned
+            | Child::Trusted
+            | Child::Refused(_)
+            | Child::Queued
+            | Child::LeftOutOfTheQueue
+            | Child::FailedOnItsOwn => Flow::Continue,
+        })
     }
 
     fn what_stands_behind_its_end_handed_on(
         &mut self,
         opened: &OpenedStretches,
     ) -> Result<Flow, ScanFailure> {
-        if !self
-            .scanned_for
-            .content_the_reference_passes_over_is_scanned()
-            || self.ledger.charges_signature_trust()
-            || self.current().trusted_by_its_signature
-        {
+        if !self.asks_for_what_the_reference_passes_over() {
             return Ok(Flow::Continue);
         }
         let kind = self.current_kind();
@@ -1403,23 +1465,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(bytes) = self.current().bytes.window(window.offset, window.length) else {
             return Ok(Flow::Continue);
         };
-        let child = FoundChild {
-            arrival: Arrival::Embedded(Embedding::ObjectOfItsOwn),
-            kind: None,
-            bytes,
-            held: None,
-            tables_read: TablesRead::default(),
-            reading_of_other_parts: None,
-        };
-        Ok(match self.found_child(FoundBy::DebarAlone, child)? {
-            Child::Aborted => Flow::Abort,
-            Child::Scanned
-            | Child::Trusted
-            | Child::Refused(_)
-            | Child::Queued
-            | Child::LeftOutOfTheQueue
-            | Child::FailedOnItsOwn => Flow::Continue,
-        })
+        self.handed_on_by_debar_alone(handed_on_by_debar_alone(bytes, Embedding::ObjectOfItsOwn))
     }
 
     fn archives_inside_settled(&mut self) -> Result<(), ScanFailure> {
@@ -1446,6 +1492,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let most_files = usize::try_from(self.settings.limits.extra_content.most_files)
             .unwrap_or(usize::MAX)
             .max(1);
+        let memory = BoundedMemory::sharing(
+            &self.held_beyond_the_reference,
+            self.settings.limits.extra_content.most_bytes_held,
+        );
+        let in_no_member = Cell::new(Ok(None));
         let mut more_were_not_read = false;
         let scan = RefCell::new(&mut *self);
         let mut not_read = Vec::new();
@@ -1459,6 +1510,21 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         .the_part_searched_around(FOUND_AS_ONE_MEMBER, at)
                 },
                 part_waiting_around: &|at| scan.borrow().current().the_part_waiting_around(at),
+                bytes_in_no_member: JudgedBytesInNoMember {
+                    memory: &memory,
+                    each: &|window| match what_is_in(&apart, window) {
+                        Ok(Gap::Padding) => AfterTheWindow::GoOn,
+                        Ok(Gap::Content) => {
+                            in_no_member.set(Ok(Some(BYTES_IN_USE)));
+                            AfterTheWindow::Stop
+                        }
+                        Err(failure) => {
+                            in_no_member.set(Err(failure));
+                            AfterTheWindow::Stop
+                        }
+                    },
+                    not_learned: &|| in_no_member.set(Ok(Some(ACCOUNT_NOT_CHECKED))),
+                },
             },
             told_in_several_ways,
             &mut |member| {
@@ -1469,6 +1535,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
             },
         );
+        if named {
+            self.name_what_the_account_shows(in_no_member.into_inner())?;
+        }
         let is_settled = matches!(
             settled,
             Ok(Settled::EveryListedMemberIsAccountedFor
@@ -3459,7 +3528,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 None => self.first_bytes()?,
             };
             let bytes = &self.current().bytes;
-            if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)? {
+            if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)?
+                && !self.its_archive_is_opened_for_its_marks(&first_bytes)?
+            {
                 self.record_left_unscanned(left);
                 if kind != ObjectKind::AutoIt {
                     return Ok(());
@@ -3473,6 +3544,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
+    }
+
+    fn its_archive_is_opened_for_its_marks(&self, first_bytes: &[u8]) -> Result<bool, ScanFailure> {
+        if unopened_format(first_bytes) != Some(UnopenedFormat::Lha)
+            || !self.asks_for_what_the_reference_passes_over()
+        {
+            return Ok(false);
+        }
+        for (kinds, kind_shown_in) in formats_marked_away_from_the_first_byte() {
+            if kinds.contains(&ObjectKind::Lha) && kind_shown_in(&self.current().bytes)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     fn note_the_disk_its_bytes_lay_out(
@@ -5916,6 +6001,17 @@ pub(crate) fn left_unopened_by_its_own_marks(
         return Ok(None);
     }
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))
+}
+
+fn handed_on_by_debar_alone(bytes: Object<'_>, embedding: Embedding) -> FoundChild<'_> {
+    FoundChild {
+        arrival: Arrival::Embedded(embedding),
+        kind: None,
+        bytes,
+        held: None,
+        tables_read: TablesRead::default(),
+        reading_of_other_parts: None,
+    }
 }
 
 fn end_of_checked_header(offset: u64, length: u64) -> u64 {

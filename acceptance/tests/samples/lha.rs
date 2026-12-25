@@ -7,7 +7,7 @@ use std::ops::Range;
 use lha_archive::Entry as LhaEntry;
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -24,7 +24,7 @@ pub const FORMAT: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadWhereItStarts,
-        unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
+        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
         pairs: &[Pair {
             first: "lha",
@@ -33,6 +33,19 @@ pub const FORMAT: Format = Format {
         }],
     },
 };
+
+pub fn stored_archive(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut archive: Vec<u8> = files
+        .iter()
+        .flat_map(|(name, file)| LhaEntry::stored(name, file).bytes())
+        .collect();
+    archive.push(0);
+    archive
+}
+
+pub fn archive_packed_by(method: &str, file: &[u8]) -> Vec<u8> {
+    [LhaEntry::compressed("one", method, file).bytes(), vec![0]].concat()
+}
 
 const LHA_MARK: Range<usize> = 2..7;
 

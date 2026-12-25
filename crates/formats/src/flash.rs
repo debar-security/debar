@@ -28,6 +28,7 @@ pub const FORMAT: Format = Format {
     found_inside: &[],
     opened_by: &[&FLASH_FILES],
     ends: WhereItEnds::WhereItsStructureEnds(end::end_of_a_file),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Flash];

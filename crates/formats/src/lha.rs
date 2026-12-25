@@ -43,9 +43,14 @@ pub const FORMAT: Format = Format {
     found_inside: &[],
     opened_by: &[&LHA_ARCHIVES],
     ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_an_archive),
+    marked_away_from_its_first_byte: Some(kind_of_an_archive),
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Lha];
+
+fn kind_of_an_archive(object: &Object<'_>) -> Result<Option<ObjectKind>, InputError> {
+    Ok(headers::starts_an_archive(object)?.then_some(ObjectKind::Lha))
+}
 
 impl FormatModule for LhaArchives {
     fn kinds(&self) -> &[ObjectKind] {

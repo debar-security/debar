@@ -146,7 +146,7 @@ pub use accounts::{
     Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
     everything_in,
 };
-pub use after_an_archives_end::what_stands_behind;
+pub use after_an_archives_end::{first_byte_neither_zero_nor_white_space, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
@@ -187,9 +187,9 @@ pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError, ModuleOutput, ObjectWindow,
-    OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing,
-    ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
+    JudgedBytesInNoMember, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError,
+    ModuleOutput, ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, Settled,
+    Stage, ToldByItsListing, ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
@@ -210,7 +210,9 @@ pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use egg::{EGG_ARCHIVES, EggArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
-pub use formats::{BUILT_IN_MODULES, FORMATS, Format};
+pub use formats::{
+    BUILT_IN_MODULES, FORMATS, Format, KindShownByItsMarks, formats_marked_away_from_the_first_byte,
+};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};

@@ -20,4 +20,5 @@ pub const FORMAT: Format = Format {
     ends: WhereItEnds::NotTold {
         because: "a program carries data of its own behind itself",
     },
+    marked_away_from_its_first_byte: None,
 };

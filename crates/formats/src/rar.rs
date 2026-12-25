@@ -65,6 +65,7 @@ pub const FORMAT: Format = Format {
     ],
     opened_by: &[&RAR_ARCHIVES],
     ends: WhereItEnds::WhereItsStructureEnds(bytes_in_use::end_of_an_archive),
+    marked_away_from_its_first_byte: None,
 };
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Rar];
