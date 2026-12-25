@@ -7,6 +7,7 @@ use acceptance::zip_archive::{self, zip_archive};
 use crate::alz_archive::{self, alz_archive};
 use crate::cpio_archive::{self, Variant, cpio_archive};
 use crate::egg_archive::{self, egg_archive, solid_egg_archive};
+use crate::lha_archive::{self, lha_archive};
 use crate::rar_archive::{self, Format, rar_archive};
 
 const PATH_SEPARATOR: char = '/';
@@ -34,11 +35,13 @@ pub enum Assembly {
     Egg,
     EggSolid,
     Alz,
+    LhaStored,
+    LhaCompressed,
     Ole2,
     SignaturesAndAnObject,
 }
 
-pub const EVERY_ASSEMBLY: [Assembly; 16] = [
+pub const EVERY_ASSEMBLY: [Assembly; 18] = [
     Assembly::OneFile,
     Assembly::ZipStored,
     Assembly::ZipDeflated,
@@ -53,6 +56,8 @@ pub const EVERY_ASSEMBLY: [Assembly; 16] = [
     Assembly::Egg,
     Assembly::EggSolid,
     Assembly::Alz,
+    Assembly::LhaStored,
+    Assembly::LhaCompressed,
     Assembly::Ole2,
     Assembly::SignaturesAndAnObject,
 ];
@@ -96,6 +101,21 @@ impl Assembly {
                 &parts
                     .iter()
                     .map(|part| alz_archive::Entry::deflated(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::LhaStored => lha_archive(
+                &parts
+                    .iter()
+                    .map(|part| lha_archive::Entry::stored(&text(&part.name), &part.contents))
+                    .collect::<Vec<_>>(),
+            ),
+            Self::LhaCompressed => lha_archive(
+                &parts
+                    .iter()
+                    .zip(["-lh5-", "-lh1-"].into_iter().cycle())
+                    .map(|(part, method)| {
+                        lha_archive::Entry::compressed(&text(&part.name), method, &part.contents)
+                    })
                     .collect::<Vec<_>>(),
             ),
             Self::Rar4 => rar(parts, Format::Rar4),

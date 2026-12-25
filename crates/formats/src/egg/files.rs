@@ -198,7 +198,7 @@ impl<'o> Files<'o> {
                 .as_mut()
                 .map_or(Ok(Found::Nothing), |files| files.next(&archive))
                 .map_err(ModuleError::Input);
-            match contained_beyond_the_reference(found, context)? {
+            match contained_beyond_the_reference(FoundBy::DebarAlone, found, context)? {
                 Some(Found::File(stated)) => self.stated = Some(stated),
                 Some(Found::Beside(beside)) => {
                     self.beside_the_files(beside, context);
@@ -506,22 +506,23 @@ impl<'o> Files<'o> {
             .map(|read| Read::Assembled(Box::new(read))),
         });
         let mut proved_to_hold_no_bytes = None;
-        let (bytes, left_out) = match contained_beyond_the_reference(read, context)? {
-            Some(Read::Stored(data)) => (Some(window(data)), None),
-            Some(Read::Assembled(read)) => {
-                proved_to_hold_no_bytes = read.proved_to_hold_no_bytes;
-                let bytes = read.assembled.map(|assembled| {
-                    let ended = if assembled.each_block_is_proved {
-                        DecodingEnd::WhereTheFormatEndsIt
-                    } else {
-                        DecodingEnd::BeforeIt
-                    };
-                    decoded(assembled, ended)
-                });
-                (bytes, read.left_out)
-            }
-            None => (None, Some(Limit::ExtraContentFailed)),
-        };
+        let (bytes, left_out) =
+            match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
+                Some(Read::Stored(data)) => (Some(window(data)), None),
+                Some(Read::Assembled(read)) => {
+                    proved_to_hold_no_bytes = read.proved_to_hold_no_bytes;
+                    let bytes = read.assembled.map(|assembled| {
+                        let ended = if assembled.each_block_is_proved {
+                            DecodingEnd::WhereTheFormatEndsIt
+                        } else {
+                            DecodingEnd::BeforeIt
+                        };
+                        decoded(assembled, ended)
+                    });
+                    (bytes, read.left_out)
+                }
+                None => (None, Some(Limit::ExtraContentFailed)),
+            };
         if let Some(limit) = left_out.or((!length_holds).then_some(Limit::DamagedStructure)) {
             context.reached_beyond_the_reference(limit);
         }
@@ -578,7 +579,7 @@ impl<'o> Files<'o> {
             assembled,
             left_out,
             ..
-        }) = contained_beyond_the_reference(read, context)?
+        }) = contained_beyond_the_reference(FoundBy::DebarAlone, read, context)?
         else {
             context
                 .left_out_where_found(FoundBy::DebarAlone, Limit::ExtraContentFailed)
@@ -618,7 +619,7 @@ impl<'o> Files<'o> {
         };
         let archive = read_beyond_the_reference(&self.archive, context);
         let sliced = solid.next(&archive).map_err(ModuleError::Input);
-        let file = match contained_beyond_the_reference(sliced, context)? {
+        let file = match contained_beyond_the_reference(FoundBy::DebarAlone, sliced, context)? {
             Some(Sliced::File(file)) => file,
             Some(Sliced::OfNoListedFile(file)) => {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);

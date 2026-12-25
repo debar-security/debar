@@ -75,7 +75,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Content past damage Debar cannot read through
 
-- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a ZIP archive cut short, a ZIP member that does not decode, whose sizes nothing gives, or whose local header gives fewer compressed bytes than the central directory, a ZIP archive with a record listed twice or overlapping another, an OLE2 compressed stream that does not inflate whole, a damaged VBA `dir` stream, a VBA module with no stream or whose source does not decompress, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
+- **What**: The rest of an object whose structure is damaged where Debar reads it: a 7z header that fails its check, a gzip, bzip2 or xz stream cut short or failing its check, Deflate data past where zlib refuses it, a PDF's Flate stream that runs out inside a block of its data, a tar header lacking its magic, an OLE2 header Debar refuses, a damaged compressed Flash stream, a ZIP archive cut short, a ZIP member that does not decode, whose sizes nothing gives, or whose local header gives fewer compressed bytes than the central directory, a ZIP archive with a record listed twice or overlapping another, an OLE2 compressed stream that does not inflate whole, a damaged VBA `dir` stream, a VBA module with no stream or whose source does not decompress, a Mach-O universal binary's damaged slice table, a certificate list damaged where a certificate should start, and a loop in an OLE2 directory.
 - **What Debar does instead**: What was read before the damage is scanned as each format's specification states, and the object's own bytes are matched. A 7z signature found inside another file whose start header fails its check is not an archive, unless its next header lies within the file and is too large to read, which names `decoder`; zero bytes after a gzip file's last whole member are padding; neither is damage. Damage some modules handle on their own is not named yet ([#95](https://github.com/debar-security/debar/issues/95)). For reported damage, the scan names `damaged-structure` among the limits reached, so with nothing detected the file is reported not wholly scanned (`specs/scan-results.lazyspec.md`, "A File Whose Structure Is Damaged Where Debar Reads It Is Incomplete, Naming Damaged Structure").
 - **Why**: Past the damage there is no structure to follow, and guessing one would hand signatures objects the scanner whose signatures Debar supports never builds (Constitution §2).
 - **Status**: Not planned. Decided 2026-12-13.
@@ -86,6 +86,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **What Debar does instead**: The picture is not decoded and gets no hash, though the reference scanner might hash it. The file is not wholly scanned: a `not-scanned` finding with `limit` `picture` and `setting` `memory.picture` (`specs/picture-fingerprints.lazyspec.md`, "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named"). Raising `memory.picture` decodes it.
 - **Why**: Not planned: every decoder allocation is held to the memory the setting promises, and a picture refused by it is named, never silently left unhashed.
 - **Status**: Not planned. The owner accepted it on 2026-12-11; a setting decides it.
+
+## Content the databases switch off
+
+- **What**: The kinds of file, views of a page or a text, packed executables, PDF streams and pictures whose switch a line of a `.cfg` database file turns off. [`signature-databases.md`](signature-databases.md) lists each switch.
+- **What Debar does instead**: Such a file is matched as its own bytes and nothing in it is opened. It is named in a `not-scanned` finding with `cause` `database-switch` and the switch in `switch`, so with nothing detected it is reported not wholly scanned (`specs/database-switches.lazyspec.md`, "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause"). The compile prints one line for each such switch. No line of the publisher's own file applies at Debar's functionality level.
+- **Why**: Not planned: the databases ask for it, and a scan gives the detections their signatures were written to give (Constitution §1).
+- **Status**: Not planned. The owner decided on 2026-12-23 that switches are followed and always named.
 
 ## Pictures left unhashed by matching.picture-hashes
 
@@ -181,6 +188,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. A detection beyond the reference's must be one a comparison proves, and the comparison harness's independent extractor does not yet prove these forms: the comparison harness's issue 52.
 - **Status**: Not yet. the comparison harness's issue 52.
 
+## What damaged Deflate64, bzip2 and Implode ZIP members held
+
+- **What**: What a ZIP member compressed with Deflate64, bzip2 or Implode decodes to before the point where its data is damaged. Of a deflated member it is scanned (`docs/beyond-the-reference.md`, "What a damaged ZIP member decodes to before its damage is scanned").
+- **What Debar does instead**: It is not scanned, whatever the settings, as the reference scanner does not scan it either. The scan names `damaged-structure`, so with nothing detected the file is not wholly scanned. `debar comparison-report --unproved-extra-content` scans it (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan").
+- **Why**: Not built yet. A detection beyond the reference's must be one a comparison proves, and the comparison harness has no independent extractor for these yet.
+- **Status**: Not yet. The comparison harness's issue 108.
+
 ## RAR files continued in another volume
 
 - **What**: A file in a RAR archive marked as a volume that continues into the next volume, or that continues from an earlier one.
@@ -230,17 +244,52 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: An encrypted file needs a password. A volume holds only its own part of a file.
 - **Status**: Never silent. Encrypted files: with password support for the other archives.
 
+## LHA files Debar cannot decode
+
+- **What**: Files of an LHA or LZH archive compressed by a method no public description covers (any but `-lh0-` to `-lh7-`, `-lhx-`, `-lzs-`, `-lz4-`, `-lz5-` and `-pm0-` to `-pm2-`), and files whose data does not decode or does not give the size and CRC-16 their header lists. Some `-pm2-` files of real archives are among these: what the public description of the method decodes them to fails their CRC-16.
+- **What Debar does instead**: Each file is tested against container signatures and the archive's other files are scanned, those behind a damaged header among them. A file that decodes to its listed size is scanned whatever its CRC-16, when the scanner whose signatures Debar supports scans it. The archive is reported not wholly scanned, naming `undecoded-compression` or `damaged-structure` (`specs/lha-archives.lazyspec.md`). A file name of more than 65,535 bytes, which only a level 3 header can hold, is cut there for container signatures, and the archive names `damaged-structure`.
+- **Why**: No packer in use is known to write another method.
+- **Status**: Never silent.
+
+## Other data behind an LHA archive
+
+- **What**: Data of another kind that follows an LHA archive's last file, such as uuencoded text or a gzip file.
+- **What Debar does instead**: It is matched as the bytes of the file that holds it. Nothing is unpacked from it and nothing names it, so a file with nothing detected can be `clean`. A further LHA archive, and what is left of a damaged LHA header, are found there (`specs/lha-archives.lazyspec.md`).
+- **Why**: What stands behind an archive's last file belongs to no format Debar has recognised there, as with the other archives it opens.
+- **Status**: No.
+
+## LHA headers damaged in several places behind an end mark
+
+- **What**: A file of an LHA archive that stands behind another archive's end mark, when its header is damaged by more than one byte changed, inserted or deleted, or two bytes side by side changed, so that its method mark is lost, and no readable header follows it. A header of level 2 or 3 that states a wrong length for itself counts as damaged once already.
+- **What Debar does instead**: The bytes are matched as part of the archive, and the file is not unpacked. Nothing names them.
+- **Why**: Too little is left of such a header to tell it from the bytes ordinary archives have behind their end mark.
+- **Status**: No.
+
+## LHA archives the file types do not recognise
+
+- **What**: An archive whose first file is compressed by `-pm1-` or `-pm2-`, an LHA archive that stands behind other bytes, such as an LHA self-extractor, one whose first header's method mark is damaged, and one with the mark of another format in its first 1,024 bytes that the file types put before LHA's, such as a stored ZIP file's.
+- **What Debar does instead**: The file is matched as its own bytes and nothing is unpacked from it as an LHA, as in the scanner whose signatures Debar supports: its file-type database does not recognise any of them. A ZIP file found inside is still opened. A file that starts with an LHA header and that Debar takes for plain binary data or a compiled AutoIt script, as it does the first of these and one with a stored ZIP file, is reported not wholly scanned when nothing is detected, naming `lha-archive` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). Nothing names the others.
+- **Why**: A file only Debar recognises needs a kind of its own, as RAR 4 archives found by Debar alone have.
+- **Status**: Not yet. Roadmap piece 6.
+
 ## Other archive and compressed-file formats
 
-- **What**: ARJ, LHA and LZH, XAR, CHM, MS-compress (SZDD), TNEF, BinHex and SIS files.
+- **What**: ARJ, XAR, CHM, TNEF, BinHex and SIS files.
 - **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it. With nothing detected, the file is reported not wholly scanned, naming the format, such as `arj-archive` or `chm-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content"). So is an ARJ self-extractor found inside another file.
 - **Why**: Not built yet. Roadmap piece 6 lists "the other archives".
 - **Status**: Not yet. Roadmap piece 6.
 
+## Files packed by COMPRESS.EXE in its two rarer formats
+
+- **What**: Files of the format QuickBASIC's installer used, which start with `SZ` and a space, and files of the later KWAJ format, which start with `KWAJ`.
+- **What Debar does instead**: The file is matched as its own bytes; nothing is unpacked from it, and it is not named, because no signature database gives such a file a type of its own. The common format, `SZDD`, is unpacked (`specs/szdd-files.lazyspec.md`).
+- **Why**: Not built.
+- **Status**: Not yet. No roadmap piece plans it.
+
 ## Disk images and file systems
 
-- **What**: ISO 9660 and UDF images, HFS+, APFS, exFAT, NTFS and FAT volumes, DMG images, and partition tables (MBR, GPT and APM). Also every other file system, such as ext4, XFS, Btrfs and SquashFS.
-- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
+- **What**: ISO 9660 and UDF images, HFS, HFS+, APFS, exFAT, NTFS, FAT, ext2, ext3, ext4, XFS, Btrfs and SquashFS volumes, DMG images, sparse and encrypted ones among them, and partition tables (MBR, GPT and APM). Also every other file system, such as EROFS, F2FS, JFFS2, UBIFS, JFS, NILFS2, romfs and UFS, a FAT volume without a boot signature, such as one for an Atari, and LUKS and LVM volumes.
+- **What Debar does instead**: The image is matched as its own bytes; no file in it is read. With nothing detected, a file of a kind named first is reported not wholly scanned, naming it, such as `iso-9660-image`, `apfs-volume` or `mbr-partition-table`, wherever in the file its mark lies; an encrypted DMG image has the cause `encrypted`. Debar does not recognise the other file systems: a file that is one such volume, with no partition table around it, is reported nothing found, and nothing says it was not opened (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
 
@@ -253,10 +302,24 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Installers
 
-- **What**: NSIS, AutoIt, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
+- **What**: NSIS, InstallShield and Inno Setup installers and the files they carry, whether the installer is a file of its own or a program with its files after it or within its sections.
 - **What Debar does instead**: The installer is matched as its own bytes; what it carries is not unpacked. With nothing detected, the file is reported not wholly scanned, naming the installer, such as `nsis-installer` or `inno-setup-installer` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6.
 - **Status**: Not yet. Roadmap piece 6.
+
+## What a compiled AutoIt script holds that Debar cannot read
+
+- **What**: A member packed in a way other than `EA05` and `EA06`; scripts compiled before `EA05`, which carry another mark; what follows an `EA05` or `EA06` mark or an archive's last member and does not start as a member does, a last member whose first four bytes and another part of whose header are damaged, or whose first four are off by more than a byte, among it; a member with a kind of 300 characters or more that the members before it do not lead to; an archive whose mark does not end within the first 1,024 bytes of a file that is neither a program nor a script itself; an archive in a file that Debar takes for another kind; an archive in a program that the search for files inside it passes over; the marker member's own checksum.
+- **What Debar does instead**: A member of another packing names `undecoded-compression`, and damage to a member names `damaged-structure` (`specs/autoit-scripts.lazyspec.md`). A member that starts where the members before it do not lead names `damaged-structure` too, and so does a file, no program, that is taken for a script by its mark and has no member behind it. Bytes ahead of the mark in such a file name `bytes-in-use`. The rest is matched as the bytes of the file that holds it, and nothing says a script was not opened, so a file with nothing detected can be `clean`. A `>>>AUTOIT NO CMDEXECUTE<<<` member is scanned as it is stored, and one that does not match its checksum is not named.
+- **Why**: The scanner the signatures were written for knows only `EA05` and `EA06`. A mark alone does not show that a script follows it, bytes after the last member may be anything a program ends with, and the marker member's checksum has not been checked against files AutoIt itself wrote.
+- **Status**: Not yet for older scripts. An archive passed over inside a program is #901. The rest waits for real files.
+
+## Web pages in the text of a compiled AutoIt script
+
+- **What**: The views of a web page, its scripts and the files in its `data:` links, when the page stands in a member of a compiled AutoIt script and starts past the member's first 1,024 bytes.
+- **What Debar does instead**: The member is matched as text, whole and in the text's own view, and nothing says that a page's views were not made (`specs/autoit-scripts.lazyspec.md`, "Text Taken From A Compiled AutoIt Script Stays Text Whatever A Full Scan Finds In It").
+- **Why**: Signatures for text inside AutoIt scripts depend on it. The scanner they were written for leaves these pages out because scripts that only write a page were taken for one, so reading them as pages could make a false detection.
+- **Status**: No.
 
 ## Password-protected ZIP, 7z, RAR and OLE2 content
 
@@ -308,7 +371,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Uuencoded files, encoded scripts and CryptFF files
 
-- **What**: A uuencoded file, a script encoded by the Windows Script Encoder, and a CryptFF file.
+- **What**: A uuencoded file, in base64 too, a script encoded by the Windows Script Encoder, and a CryptFF file. Encoded data counts wherever in a text it starts. Forms of these and of the other kinds on this page that Debar does not recognise yet are listed in [#904](https://github.com/debar-security/debar/issues/904).
 - **What Debar does instead**: The file is matched as its own bytes; what it encodes is not decoded. With nothing detected, the file is reported not wholly scanned, naming `uuencoded-file`, `encoded-script` or `cryptff-file` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: Not built yet. Roadmap piece 6 (format modules).
 - **Status**: Not yet. Roadmap piece 6.
@@ -334,12 +397,12 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Not built yet. A detection in that text would be one that scanner does not make, so it needs a comparison's proof first (Constitution §1).
 - **Status**: Not yet. No issue.
 
-## VBA module source in some codepages
+## VBA projects in a code page Debar does not decode
 
-- **What**: The source of a VBA module written in a codepage Debar does not read, such as 932, 936 or 1251, or holding a byte its codepage does not define.
-- **What Debar does instead**: The module's stream is matched as an object of its own, with the source still compressed, and the project's text is matched with a line saying the source did not decode in its place. With nothing detected, the file is reported not wholly scanned, naming `content-found-and-not-handed-on` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
-- **Why**: Not built yet.
-- **Status**: Not yet ([#824](https://github.com/debar-security/debar/issues/824)).
+- **What**: The project text of a VBA project whose code page is none Debar decodes: a number that names no code page or a Macintosh code page other than Roman. A project that names code page 0 is among them only when it holds a byte above 127.
+- **What Debar does instead**: The project is written out and matched with its bytes as they are stored, so its ASCII is matched and the rest is not decoded. With nothing detected, the file is reported not wholly scanned, naming `vba-project-code-page` (`specs/ole2-documents.lazyspec.md`, "A VBA Project's Text Is Converted From The Code Page It Names").
+- **Why**: Signatures are written against decoded text, and the scanner whose signatures Debar supports decodes none of these either.
+- **Status**: Not yet. No issue.
 
 ## ZIP members compressed by a method Debar does not read
 
@@ -364,7 +427,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Signature programs
 
-- **What**: Signature programs that are not yet runnable: those whose calls Debar does not provide yet (new content handed back, icons), and every hook program. The 70 triggered programs whose calls Debar provides run in the scan and report what they detect.
-- **What Debar does instead**: The programs are compiled into the image and their triggers match, but a program not yet runnable does not run, so a detection it would make is missing. When such a program's trigger matches, the scan records the program as not scanned, cause `not-built`, so a file with nothing detected is not wholly scanned in native mode, naming the program (`signature-program 3986187.cbc` in text, `"what": "signature-program", "program": "3986187.cbc"` in JSON). A file the databases trust by a false-positive hash stays `clean`, since trust covers the whole file, programs left unrun included. A hook program left unrun is recorded when its trigger matches on an object whose scan reaches its hook: an object typed as, or given, a kind the hook is for, outside a raw-only scan (the Mach-O hook is for universal Mach-O binaries too). A trigger that matches in a view of the object, such as its normalised text, counts as matching on the object. That file is not wholly scanned and names the program. A hook program whose trigger matches on another kind of object is not recorded, so an otherwise complete scan with nothing detected reports the file nothing found. Running hook programs is open work in slice 4 of `architecture-overview/signature-programs.md`. A hook program with no trigger is recorded the same way at every object whose scan reaches its hook, once its own bytes are matched, unless the compiler proved it inert: no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A raw-only scan reaches no hook. An inert program is never recorded, triggered or not. In the pinned databases the only triggerless programs are the two PDF hook programs, `3986206.cbc` and `3986212.cbc`; both are proven inert, and the compiler's account lists them as inert, so no pinned file is affected. With `matching.programs` off, no program runs, and each program that would have run or been recorded as not built is recorded the same way with cause `setting`, naming the setting (`signature-program 3986187.cbc by matching.programs` in text, `"cause": "setting", "setting": "matching.programs"` in JSON); a program from a database file outside its publisher's signed containers, while `matching.unsigned-programs` is off, is recorded so naming `matching.unsigned-programs`. Compatibility mode reports nothing found for these files, as the scanner it stands in for does.
+- **What**: Signature programs that are not yet runnable: the one that compares icons, `3986188.cbc`, and any attached to a point other than the two of a Windows executable. The other 79 run in the scan and report what they detect.
+- **What Debar does instead**: The programs are compiled into the image and their triggers match, but a program not yet runnable does not run, so a detection it would make is missing. When such a program's trigger matches, the scan records the program as not scanned, cause `not-built`, so a file with nothing detected is not wholly scanned in native mode, naming the program (`signature-program 3986188.cbc` in text, `"what": "signature-program", "program": "3986188.cbc"` in JSON). A file the databases trust by a false-positive hash stays `clean`, since trust covers the whole file, programs left unrun included. A hook program left unrun is recorded when its trigger matches on an object whose scan reaches its hook: an object typed as, or given, a kind the hook is for, outside a raw-only scan (the Mach-O hook is for universal Mach-O binaries too). A trigger that matches in a view of the object, such as its normalised text, counts as matching on the object. That file is not wholly scanned and names the program. A hook program whose trigger matches on another kind of object is not recorded, so an otherwise complete scan with nothing detected reports the file nothing found. A hook program with no trigger is recorded the same way at every object whose scan reaches its hook, once its own bytes are matched, unless the compiler proved it inert: no path through it, with the answers Debar gives a program that the reference gives in every mode folded in, reaches a detection name, new content, a flag change or a stop. A raw-only scan reaches no hook. An inert program is never recorded, triggered or not. In the pinned databases the only triggerless programs are the two PDF hook programs, `3986206.cbc` and `3986212.cbc`; both are proven inert, and the compiler's account lists them as inert, so no pinned file is affected. With `matching.programs` off, no program runs, and each program that would have run or been recorded as not built is recorded the same way with cause `setting`, naming the setting (`signature-program 3986187.cbc by matching.programs` in text, `"cause": "setting", "setting": "matching.programs"` in JSON); a program from a database file outside its publisher's signed containers, while `matching.unsigned-programs` is off, is recorded so naming `matching.unsigned-programs`. Compatibility mode reports nothing found for these files, as the scanner it stands in for does.
 - **Why**: Not built yet. Roadmap piece 7.
 - **Status**: Not yet. Roadmap piece 7, [#292](https://github.com/debar-security/debar/issues/292).

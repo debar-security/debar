@@ -15,9 +15,13 @@ pub fn read_beyond_the_reference<'o>(object: &Object<'o>, context: &ModuleContex
 }
 
 pub fn contained_beyond_the_reference<T>(
+    found_by: FoundBy,
     read: Result<T, ModuleError>,
     context: &mut ModuleContext,
 ) -> Result<Option<T>, ModuleError> {
+    if found_by == FoundBy::TheReference {
+        return read.map(Some);
+    }
     let limit = match read {
         Ok(read) => return Ok(Some(read)),
         Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
@@ -29,6 +33,6 @@ pub fn contained_beyond_the_reference<T>(
         }
         Err(failure) => return Err(failure),
     };
-    context.reached_silently_where_found(FoundBy::DebarAlone, limit);
+    context.reached_beyond_the_reference(limit);
     Ok(None)
 }

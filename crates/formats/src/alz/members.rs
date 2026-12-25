@@ -157,7 +157,8 @@ impl Members<'_> {
     ) -> Result<(), ModuleError> {
         let archive = read_beyond_the_reference(&self.archive, context);
         let step = step_at(&archive, place).map_err(ModuleError::Input);
-        let Some(Some(Step { stated, next })) = contained_beyond_the_reference(step, context)?
+        let Some(Some(Step { stated, next })) =
+            contained_beyond_the_reference(FoundBy::DebarAlone, step, context)?
         else {
             self.stage = Stage::Done;
             return Ok(());
@@ -374,6 +375,7 @@ impl Members<'_> {
                 let is_proved = data.length == member.packed
                     && member.unpacked == member.packed
                     && match contained_beyond_the_reference(
+                        FoundBy::DebarAlone,
                         crc_of(&archive, data).map_err(ModuleError::Input),
                         context,
                     )? {
@@ -399,7 +401,7 @@ impl Members<'_> {
                     member.unpacked.max(already_given).min(room),
                     context,
                 );
-                match contained_beyond_the_reference(read, context)? {
+                match contained_beyond_the_reference(FoundBy::DebarAlone, read, context)? {
                     None => Limit::ExtraContentFailed,
                     Some(MemberDecoded {
                         refused: Some(limit),

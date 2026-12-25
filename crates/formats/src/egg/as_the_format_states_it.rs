@@ -365,8 +365,8 @@ fn end_of_the_field(archive: &Object<'_>, head: FieldHead) -> Result<u64, InputE
             let behind_the_whole_name = as_its_size_says
                 .saturating_add(code_page)
                 .saturating_add(parent);
-            let its_size_counts_all = behind_the_whole_name == as_its_size_says
-                || goes_on_at(archive, as_its_size_says)?;
+            let its_size_counts_all =
+                behind_the_whole_name == as_its_size_says || goes_on_at(archive, as_its_size_says)?;
             Ok(if its_size_counts_all {
                 as_its_size_says
             } else {
@@ -376,8 +376,8 @@ fn end_of_the_field(archive: &Object<'_>, head: FieldHead) -> Result<u64, InputE
         ENCRYPTION if counts_its_own_head(archive, head)? => {
             let without_its_own_head =
                 as_its_size_says.saturating_sub(FIELD_HEAD_COUNTED_IN_AN_ENCRYPTION_SIZE);
-            let its_size_is_right =
-                !goes_on_at(archive, without_its_own_head)? && goes_on_at(archive, as_its_size_says)?;
+            let its_size_is_right = !goes_on_at(archive, without_its_own_head)?
+                && goes_on_at(archive, as_its_size_says)?;
             Ok(if its_size_is_right {
                 as_its_size_says
             } else {
