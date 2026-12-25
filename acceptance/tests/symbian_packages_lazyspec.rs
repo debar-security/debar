@@ -435,6 +435,18 @@ fn the_files_of_a_symbian_9_package_are_scanned_in_native_mode() {
         }
     }
 
+    for shown in [b"<html>".as_slice(), b"%PDF-1.4\n", b"MZ"] {
+        let shown = [shown, &unlike_anything(25, 300)].concat();
+        let mut package = package_of_fields(&[shown, files[1].clone()]);
+        package.packing = Packing::Stored;
+        let native = scanner.native(&package.bytes(), &[]);
+        assert_eq!(
+            native.detections,
+            [SECOND],
+            "{REQUIREMENT}: behind a file that shows another kind's mark: {native:?}"
+        );
+    }
+
     let small = unlike_anything(12, 5);
     let mut stored = package_of_fields(&[small, files[0].clone(), files[1].clone()]);
     stored.packing = Packing::Stored;
