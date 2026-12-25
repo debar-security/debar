@@ -2,7 +2,7 @@ use debar_image::FoundBy;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::AfterTheWindow;
-use crate::after_an_archives_end::first_byte_neither_zero_nor_white_space;
+use crate::after_an_archives_end::behind_the_blanks;
 use crate::autoit::members::{Archive, DIGEST_AT, Found, Member, MemberKind, Storage, Version};
 use crate::autoit::onward::first_mark_from;
 use crate::held_bytes::BoundedMemory;
@@ -136,10 +136,10 @@ pub fn ends_no_further_archive_follows(
             break;
         }
         next = archive_from(object, end)?;
-        let followed_by = first_byte_neither_zero_nor_white_space(object, end)?;
-        let an_archive_follows = next
-            .as_ref()
-            .is_some_and(|next| followed_by == Some(next.starts_at));
+        let followed_by = behind_the_blanks(object, end)?;
+        let an_archive_follows = next.as_ref().is_some_and(|next| {
+            followed_by.is_some_and(|behind| behind.first_other_byte_at == next.starts_at)
+        });
         if !an_archive_follows {
             ends.truncate(1);
             ends.push(end);

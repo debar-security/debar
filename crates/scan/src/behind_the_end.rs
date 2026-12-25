@@ -1,9 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
-    BoundedMemory, Object, ObjectWindow, WhereAVolumeIsSought, disk_layouts_of,
-    ends_told_by_the_format_of, first_byte_neither_zero_nor_white_space,
-    first_byte_not_white_space, formats_marked_away_from_the_first_byte,
+    BoundedMemory, Object, ObjectWindow, WhereAVolumeIsSought, behind_the_blanks, disk_layouts_of,
+    ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
     starts_a_compiled_autoit_script, what_stands_behind,
 };
 use debar_image::{Image, ObjectKind};
@@ -31,17 +30,20 @@ fn places_behind(object: &Object<'_>, end: u64) -> Result<Vec<ObjectWindow>, Sca
     if end == 0 {
         return Ok(Vec::new());
     }
-    let behind_every_blank =
-        first_byte_neither_zero_nor_white_space(object, end)?.map(|offset| ObjectWindow {
-            offset,
-            length: object.length().saturating_sub(offset),
-        });
-    let behind_white_space = first_byte_not_white_space(object, end)?
+    let Some(blanks) = behind_the_blanks(object, end)? else {
+        return Ok(Vec::new());
+    };
+    let behind_every_blank = ObjectWindow {
+        offset: blanks.first_other_byte_at,
+        length: object.length().saturating_sub(blanks.first_other_byte_at),
+    };
+    let behind_white_space = blanks
+        .last_white_space_ends_at
         .map(|offset| what_stands_behind(object, offset, NO_BLOCKS))
         .transpose()?;
     let mut places = Vec::new();
     for place in [
-        behind_every_blank,
+        Some(behind_every_blank),
         what_stands_behind(object, end, NO_BLOCKS)?,
         behind_white_space.flatten(),
     ]

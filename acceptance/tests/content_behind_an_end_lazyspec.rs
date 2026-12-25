@@ -166,6 +166,7 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     what_a_comment_reads_as_hides_nothing_behind_it(&bench, requirement);
     an_archive_found_behind_an_end_ends_too(&bench, requirement);
     white_space_before_an_archive_hides_nothing(&bench, requirement);
+    a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
     a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
 }
@@ -247,6 +248,22 @@ fn a_file_that_only_ends_spends_no_work_beyond_its_own(bench: &Bench, requiremen
     let followed = [PDF, &hidden()].concat();
     let found = bench.scan(&followed, &["--limits.extra-content-work=0ms"]);
     assert_eq!(found.named, ["extra-content-work"], "{requirement}");
+}
+
+fn a_disc_behind_white_space_and_zeros_is_never_clean(bench: &Bench, requirement: &str) {
+    let discs = samples::FORMATS
+        .iter()
+        .filter(|format| ["iso_9660", "udf"].contains(&format.name))
+        .flat_map(|format| (format.samples)(&QUIET));
+    let mut seen = 0;
+    for disc in discs {
+        for between in [&b""[..], b"\r\n", b" \r\n\t \0\0\n \r\n\t \0\0\n"] {
+            let found = bench.scan(&[RTF, between, &disc.file].concat(), &[]);
+            assert_eq!(found.verdict, "incomplete", "{requirement}: {}", disc.name);
+        }
+        seen += 1;
+    }
+    assert!(seen >= 2, "{requirement}: discs");
 }
 
 fn a_chain_is_followed_to_the_depth_allowed(bench: &Bench, requirement: &str) {

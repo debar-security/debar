@@ -147,9 +147,7 @@ pub use accounts::{
     Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
     everything_in,
 };
-pub use after_an_archives_end::{
-    first_byte_neither_zero_nor_white_space, first_byte_not_white_space, what_stands_behind,
-};
+pub use after_an_archives_end::{BehindTheBlanks, behind_the_blanks, what_stands_behind};
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
