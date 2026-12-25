@@ -232,7 +232,11 @@ fn volume(
         let length = end(place).min(to) - start;
         [
             u64::try_from(data_at + start - from).unwrap_or(0),
-            files[place].expanded,
+            if files[place].flags & COMPRESSED == 0 {
+                u64::try_from(length).unwrap_or(0)
+            } else {
+                files[place].expanded
+            },
             u64::try_from(length).unwrap_or(0),
         ]
     };
@@ -365,13 +369,42 @@ pub fn place_in_the_cabinet(
     file: usize,
     at: usize,
 ) {
-    let (first, bytes_a_record, place_in_a_record) = match edition {
-        Edition::FilesPointedAt => (RECORDS_AT + files * 4, POINTED_AT_BYTES, 0x26),
-        Edition::FilesInRecords => (RECORDS_AT, RECORD_BYTES, 18),
+    let place_in_a_record = match edition {
+        Edition::FilesPointedAt => 0x26,
+        Edition::FilesInRecords => 18,
+    };
+    number_of_a_file(tables, edition, files, file, place_in_a_record, at);
+}
+
+pub fn compressed_to(
+    tables: &mut [u8],
+    edition: Edition,
+    files: usize,
+    file: usize,
+    length: usize,
+) {
+    let place_in_a_record = match edition {
+        Edition::FilesPointedAt => 14,
+        Edition::FilesInRecords => 10,
+    };
+    number_of_a_file(tables, edition, files, file, place_in_a_record, length);
+}
+
+fn number_of_a_file(
+    tables: &mut [u8],
+    edition: Edition,
+    files: usize,
+    file: usize,
+    place_in_a_record: usize,
+    number: usize,
+) {
+    let (first, bytes_a_record) = match edition {
+        Edition::FilesPointedAt => (RECORDS_AT + files * 4, POINTED_AT_BYTES),
+        Edition::FilesInRecords => (RECORDS_AT, RECORD_BYTES),
     };
     let from = first + file * bytes_a_record + place_in_a_record;
-    let at = u32::try_from(at).unwrap_or(u32::MAX);
-    tables[from..from + 4].copy_from_slice(&at.to_le_bytes());
+    let number = u32::try_from(number).unwrap_or(u32::MAX);
+    tables[from..from + 4].copy_from_slice(&number.to_le_bytes());
 }
 
 pub fn not_marked_as_split(tables: &mut [u8], files: usize) {

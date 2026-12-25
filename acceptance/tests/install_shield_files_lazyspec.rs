@@ -13,8 +13,8 @@ use acceptance::install_shield::{
     setup_stream, stored_package, zlib_stream,
 };
 use acceptance::install_shield_cabinets::{
-    CabinetFile, CabinetSet, Edition, INVALID, Packed, not_marked_as_split, of_the_version,
-    place_in_the_cabinet, raw_stream, with_data_starting_at,
+    CabinetFile, CabinetSet, Edition, INVALID, Packed, compressed_to, not_marked_as_split,
+    of_the_version, place_in_the_cabinet, raw_stream, with_data_starting_at,
 };
 use acceptance::windows_executable::{WindowsExecutable, WindowsSection, program_with_resources};
 use acceptance::zip_archive::{Member, zip_archive};
@@ -627,18 +627,22 @@ fn old_volumes_whose_files_are_not_marked_as_split(scanner: &Scanner, requiremen
     let first = unlike_anything(1, 30_000);
     let second = holding_the_member(2, 25_000);
     let third = unlike_anything(3, 20_000);
-    let files = [
-        CabinetFile::holding("a.exe", &first, Packed::InChunks),
-        CabinetFile::holding("b.dll", &second, Packed::InChunks),
-        CabinetFile::holding("c.dll", &third, Packed::InChunks),
-    ];
-    for bytes_a_volume in [7_001, 40_000] {
-        let mut set = CabinetSet::of(Edition::FilesPointedAt, &files, bytes_a_volume);
-        not_marked_as_split(&mut set.header, files.len());
-        let case = format!("{requirement}: split files without their flag, {bytes_a_volume}");
-        let installer = behind_a_program_as_records(&set);
-        scanner.finds_the_member_and_names_nothing(&installer, &case);
-        scanner.scans_each_of(&installer, &[&first, &second, &third], &case);
+    for packed in [Packed::InChunks, Packed::NotAtAll] {
+        let files = [
+            CabinetFile::holding("a.exe", &first, packed),
+            CabinetFile::holding("b.dll", &second, packed),
+            CabinetFile::holding("c.dll", &third, packed),
+        ];
+        for bytes_a_volume in [7_001, 40_000] {
+            let mut set = CabinetSet::of(Edition::FilesPointedAt, &files, bytes_a_volume);
+            not_marked_as_split(&mut set.header, files.len());
+            let case = format!(
+                "{requirement}: split files without their flag, {packed:?}, {bytes_a_volume}"
+            );
+            let installer = behind_a_program_as_records(&set);
+            scanner.finds_the_member_and_names_nothing(&installer, &case);
+            scanner.scans_each_of(&installer, &[&first, &second, &third], &case);
+        }
     }
 }
 
@@ -899,7 +903,29 @@ fn hidden_whatever_holds_the_cabinet(scanner: &Scanner, requirement: &str, editi
     }
     hidden_right_behind_a_volume_header(scanner, requirement, edition);
     files_linked_to_the_same_data(scanner, requirement, edition);
+    deleted_where_another_file_lies(scanner, requirement, edition);
     data_no_table_lists(scanner, requirement, edition);
+}
+
+fn deleted_where_another_file_lies(scanner: &Scanner, requirement: &str, edition: Edition) {
+    let member = holding_the_member(2, 2_000);
+    let deleted = CabinetFile::holding("b.dll", &member, Packed::InChunks).flagged(INVALID);
+    let listed = CabinetFile::holding("a.exe", &deleted.data, Packed::NotAtAll);
+    let files = [
+        CabinetFile {
+            data: Vec::new(),
+            ..deleted
+        },
+        listed.clone(),
+    ];
+    let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+    let data_at = set.volumes[0].len() - listed.data.len();
+    place_in_the_cabinet(&mut set.header, edition, files.len(), 0, data_at);
+    compressed_to(&mut set.header, edition, files.len(), 0, listed.data.len());
+    let holder = behind_a_program_as_records(&set);
+    let case = format!("{requirement}: {edition:?}: a deleted file where another file lies");
+    scanner.finds_the_member_and_names_nothing(&holder, &case);
+    scanner.scans_each_of(&holder, &[&listed.data, &member], &case);
 }
 
 fn hidden_right_behind_a_volume_header(scanner: &Scanner, requirement: &str, edition: Edition) {
@@ -1299,6 +1325,15 @@ fn every_place_that_holds_a_setup(scanner: &Scanner, requirement: &str) {
             scanner.scans_each_of(&installer, &[&first, &second], &case);
         }
     }
+    let setup = setup_stream(&[("a.msi", &first)]);
+    let mut installer = program_of(sections(), ends_at);
+    installer[looked_for_first..looked_for_first + setup.len()].copy_from_slice(&setup);
+    installer.extend(record_at("b.exe", "Disk\u{1}", &second));
+    installer.push(0);
+    let case = format!("{requirement}: a setup before records that are not well formed");
+    scanner.names(&installer, "damaged-structure", &case);
+    scanner.scans_each_of(&installer, &[&first, &second], &case);
+
     let setup = setup_stream(&[("a.msi", &second)]);
     let covering = record("covering.bin", &[first.as_slice(), &setup].concat());
     let covered_at = covering.len() - setup.len();
@@ -1361,8 +1396,17 @@ fn places_within_records_already_read(scanner: &Scanner, requirement: &str) {
     ]
     .concat();
     let package = encoded_package(&[EncodedFile::holding("b.exe", &second)]);
-    for (case, carried) in [("records without a path", pathless), ("a package", package)] {
-        let below = scanner.hashes_below(&behind_a_program(&carried), &[UNPROVED]);
+    let stream = setup_stream(&[("b.exe", &second)]);
+    let before_the_stream = behind_a_program(&record("a.exe", &first));
+    let claimed_from = before_the_stream.len();
+    let followed_by_a_stream =
+        claiming_certificates([before_the_stream, stream].concat(), claimed_from);
+    for (case, installer) in [
+        ("records without a path", behind_a_program(&pathless)),
+        ("a package", behind_a_program(&package)),
+        ("a stream after records", followed_by_a_stream),
+    ] {
+        let below = scanner.hashes_below(&installer, &[UNPROVED]);
         let times = below
             .iter()
             .filter(|hash| **hash == sha256(&second))

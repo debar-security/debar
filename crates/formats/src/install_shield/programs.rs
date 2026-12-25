@@ -502,16 +502,11 @@ impl<'o> Carried<'o> {
             }
         }
         let mut records = Records::starting_at(self.object.clone(), starts_at, last_record);
-        let mut strings_start_at = starts_at;
         while !places.is_empty()
             && let Some(record) = records.next()?
         {
-            places.retain(|place| {
-                !(strings_start_at..record.data.offset).contains(place)
-                    && !leading_to.contains(&(*place, record.data))
-            });
-            strings_start_at = records.next_at();
-            places.remove(&strings_start_at);
+            places.retain(|place| !leading_to.contains(&(*place, record.data)));
+            places.remove(&records.next_at());
         }
         Ok(())
     }
