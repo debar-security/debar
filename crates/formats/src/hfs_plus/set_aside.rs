@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes as _};
 
-use crate::hfs_plus::volume::{HEADER_AT, HEADER_BYTES, Volume};
+use crate::hfs_plus::volume::{HEADER_AT, HEADER_BYTES, SPARE_HEADER_FROM_THE_END, Volume};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::repeated_byte::{FEWEST_BYTES_OF_PADDING, first_run_before_another_value};
@@ -12,7 +12,7 @@ pub struct BytesKept {
 }
 
 const CUTS_OF_THE_TAIL: usize = 7;
-const PIECES_SET_ASIDE: usize = 8;
+const PIECES_SET_ASIDE: usize = 10;
 
 #[derive(Debug, Clone, Copy)]
 pub struct BytesSetAside {
@@ -32,11 +32,13 @@ impl BytesSetAside {
             .saturating_mul(block_size)
             .max(header_ends_at);
         let older_spare_header = header_read_at(object, volume, older_spare_at)?;
-        let ends_of = |header: Option<ObjectWindow>, at: u64| {
-            header.map_or([at, at], |header| [header.offset, header.end()])
+        let ends_of = |header: Option<ObjectWindow>| {
+            header.map_or([last_blocks_start_at; 2], |header| {
+                [header.offset, header.end()]
+            })
         };
-        let [spare_starts_at, spare_ends_at] = ends_of(spare_header, spare_at);
-        let [older_starts_at, older_ends_at] = ends_of(older_spare_header, last_blocks_start_at);
+        let [spare_starts_at, spare_ends_at] = ends_of(spare_header);
+        let [older_starts_at, older_ends_at] = ends_of(older_spare_header);
         let mut cuts: [u64; CUTS_OF_THE_TAIL] = [
             last_blocks_start_at,
             older_starts_at,
@@ -68,14 +70,41 @@ impl BytesSetAside {
         ];
         let is_the_spare_header =
             |from: u64, to: u64| spare_starts_at <= from && to <= spare_ends_at;
+        let is_in_a_header = |at: u64| {
+            [spare_header, older_spare_header]
+                .into_iter()
+                .flatten()
+                .any(|header| header.offset <= at && at < header.end())
+        };
+        let without_a_header = |at: u64| {
+            let piece_starts_at = cuts.iter().copied().filter(|cut| *cut <= at).max();
+            match piece_starts_at {
+                Some(from)
+                    if !is_in_a_header(at) && !opens_at_its_end(object, between(from, at))? =>
+                {
+                    Ok(between(at, at.saturating_add(SPARE_HEADER_FROM_THE_END)))
+                }
+                _ => Ok::<_, InputError>(between(0, 0)),
+            }
+        };
+        let in_place_of_a_header = [
+            without_a_header(older_spare_at)?,
+            if spare_at == older_spare_at {
+                between(0, 0)
+            } else {
+                without_a_header(spare_at)?
+            },
+        ];
         let in_the_tail = cuts.windows(2).filter_map(|cut| match cut {
             [from, to] if !is_the_spare_header(*from, *to) => Some(between(*from, *to)),
             _ => None,
         });
-        for (place, window) in left
-            .iter_mut()
-            .zip(ahead_of_the_tail.into_iter().chain(in_the_tail))
-        {
+        for (place, window) in left.iter_mut().zip(
+            ahead_of_the_tail
+                .into_iter()
+                .chain(in_the_tail)
+                .chain(in_place_of_a_header),
+        ) {
             *place = window;
         }
         Ok(Self { left, next: 0 })
@@ -154,6 +183,15 @@ impl BytesLookedAt {
         }
         Ok(kept)
     }
+}
+
+fn opens_at_its_end(object: &Object<'_>, window: ObjectWindow) -> Result<bool, InputError> {
+    if window.length < FEWEST_BYTES_OF_PADDING {
+        return Ok(window.length == 0);
+    }
+    let mut first = [0u8; 1];
+    object.read_at(window.offset, &mut first)?;
+    Ok(first == [0] && first_run_before_another_value(object, window)?.is_none())
 }
 
 fn bytes_kept_in(

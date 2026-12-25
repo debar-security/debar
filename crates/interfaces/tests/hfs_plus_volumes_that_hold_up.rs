@@ -276,6 +276,32 @@ fn a_volume_with_bytes_ahead_of_its_header_may_be_the_start_of_another_format() 
 }
 
 #[test]
+fn content_across_the_place_of_a_header_that_is_gone_is_scanned_whole() {
+    let whole = sound(with_folders()).bytes;
+    let hidden: Vec<u8> = (1..=200).collect();
+    for behind in (0..=7).map(|sectors| sectors * 512) {
+        for starts_ahead_by in [0, 1, 100, 199] {
+            let mut volume = whole.clone();
+            volume.resize(whole.len() + behind, 0);
+            let old_place = whole.len() - SPARE_FROM_THE_END;
+            volume[old_place..old_place + HEADER_BYTES].fill(0);
+            let hidden_at = volume.len() - SPARE_FROM_THE_END - starts_ahead_by;
+            if (hidden_at + 1..hidden_at + hidden.len()).contains(&whole.len()) {
+                continue;
+            }
+            volume[hidden_at..hidden_at + hidden.len()].copy_from_slice(&hidden);
+            let seen = VOLUMES.scanned(&volume);
+            assert!(
+                seen.objects
+                    .iter()
+                    .any(|object| object.starts_with(&hidden)),
+                "{behind}, {starts_ahead_by}"
+            );
+        }
+    }
+}
+
+#[test]
 fn content_behind_a_header_left_where_the_volume_ends_is_scanned_by_itself() {
     let whole = sound(with_folders()).bytes;
     let left_at = whole.len() - SPARE_FROM_THE_END;
