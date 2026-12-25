@@ -6,12 +6,13 @@ use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, c
 use crate::install_shield::encoded_files::LONGEST_NAME_BYTES;
 use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
-use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
+use crate::install_shield::records::{
+    EvidenceOfAnInstaller, LastRecord, NamedAs, Records, STRING_LOOKED_FOR_WITHIN,
+};
 use crate::little_endian::read_within;
 use crate::module::{ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
-const MARKS_LOOKED_FOR_WITHIN: u64 = 8192;
 const HEADER_LOOKED_AT_BEHIND_A_MARK: u64 = 64;
 const FIRST_NAME_LENGTH_AT: usize = 32;
 const LOOKED_AT_FOR_A_UNIT: u64 = 8;
@@ -106,7 +107,7 @@ pub fn a_mark_lies_in_the_start_of(
 ) -> Result<bool, InputError> {
     let length = window
         .length
-        .min(MARKS_LOOKED_FOR_WITHIN.saturating_add(HEADER_LOOKED_AT_BEHIND_A_MARK));
+        .min(as_count(STRING_LOOKED_FOR_WITHIN).saturating_add(HEADER_LOOKED_AT_BEHIND_A_MARK));
     object
         .work()
         .charge_within_the_budget(length.div_ceil(LOOKED_AT_FOR_A_UNIT))?;

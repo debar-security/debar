@@ -6,7 +6,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const STRINGS: usize = 4;
-const STRING_LOOKED_FOR_WITHIN: usize = 2048;
+pub const STRING_LOOKED_FOR_WITHIN: usize = 2048;
 const READ_AT_ONCE: u64 = 8192;
 const UNITS_FOR_A_RECORD: u64 = 16;
 const STRING_BYTES_FOR_A_UNIT: usize = 2;
