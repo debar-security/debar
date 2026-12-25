@@ -1,10 +1,11 @@
 use std::rc::Rc;
 
+use debar_matching::DecodingWork;
 use debar_platform::input::ObjectBytes;
 
 use crate::cabinet::data_blocks::{BlockLayout, DataBlocks};
 use crate::cabinet::folder_bytes::{DecodedFolder, Wanted};
-use crate::cabinet::lzx::{LZX_STARTING_WORK, LzxFrames};
+use crate::cabinet::lzx::LzxFrames;
 use crate::cabinet::lzx_window::LzxWindow;
 use crate::context::ModuleContext;
 use crate::decoder_history::DecoderHistory;
@@ -94,14 +95,16 @@ impl<'o> LzxFolder<'o> {
             && self
                 .repaired_from
                 .is_none_or(|from| from >= offset.saturating_add(emitted));
-        Ok(match self.kept.window(offset, emitted) {
-            Some(bytes) => FileKept::Kept {
-                bytes,
-                whole,
-                cut: emitted == scanned && length > room,
+        Ok(
+            match self.kept.window(offset, emitted, &self.cabinet.work()) {
+                Some(bytes) => FileKept::Kept {
+                    bytes,
+                    whole,
+                    cut: emitted == scanned && length > room,
+                },
+                None => FileKept::Lost(Limit::DamagedStructure),
             },
-            None => FileKept::Lost(Limit::DamagedStructure),
-        })
+        )
     }
 
     fn kept_up_to(&mut self, end: u64, context: &ModuleContext) -> Result<(), ModuleError> {
@@ -162,7 +165,8 @@ impl<'o> LzxFolder<'o> {
                 return Ok(None);
             }
         };
-        self.cabinet.charge_decoded(LZX_STARTING_WORK)?;
+        self.cabinet
+            .charge_decoding(DecodingWork::LzxFolderOpened)?;
         let mut decoding = Box::new(DecodedFolder::new(LzxFrames::new(
             self.cabinet.clone(),
             blocks,
