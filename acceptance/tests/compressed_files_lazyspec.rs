@@ -43,6 +43,8 @@ Test.FarReference:0:*:585a2d4641522d5245464552454e43452d454e44
 const BZIP2_TEXT: &[u8] = b"plain text of a bzip2 file .... MEMBERBODY ....\n";
 const BZIP2_STREAM: &str = "425a6839314159265359e242556e000016df80401040011000160290203325c45020002229e2834699ea9ea1fa9a141a346832034745add85e87ea269d21110c2376687fd56a5c09b6136532e6722ee48a70a121c484aadc";
 const SECOND_BZIP2_STREAM: &str = "425a68393141592653595be223a2000012d78040104001162194602e039c0020003141a3468320342234007a803430974d1e5a4a790022d31416b9df45bea7113dec3fe2ee48a70a120b7c447440";
+const HARMLESS_BZIP2_STREAM: &str = "425a68393141592653590da23b5900004fd98000104000100033e5de502000705309a680d3102aaa67a29e53329ed49ea7d2c54a9a2e48d1a2093b24d1520c142e5ca0920e8c99367b305878418382c5093b3f1054e8d9c8e4c9e1b3f8bb9229c284806d11dac8";
+const EMPTY_BZIP2_STREAM: &str = "425a683917724538509000000000";
 const TWO_BLOCK_STREAM: &str = "425a683131415926535928e7cfbc0061a30400300020003080291942505aa1282e6282b24ca6b3ff35926800272dbf008020800220006c052040664b88a04000a8a69a0006834d0455340d0c8d34342f2e9710a711b7711d4b4d05015094c050150a5615176a2c6687a01631224c794e0a209a7c5dc914e14242b9555930";
 const FIRST_BLOCK_CHECK_AT: usize = 10;
 const PIECE: usize = 8192;
@@ -470,9 +472,158 @@ fn an_xz_files_content_is_scanned_as_one_object() {
     assert_eq!(
         first_only["sha256"],
         sha256(&second),
-        "{REQUIREMENT}: the first stream, at offset 0, is decoded; a later one at a piece boundary is not"
+        "{REQUIREMENT}: the first stream, at offset 0, is decoded; a later one at a piece boundary is not part of the same object"
     );
     assert!(detections(first_only).is_empty(), "{REQUIREMENT}");
+}
+
+fn scanned_natively(directory: &Path, image: &Path, contents: &[u8]) -> Value {
+    let input = directory.join("input");
+    write_file(&input, contents).unwrap();
+    let output = Command::new(&release_binaries().unwrap().debar)
+        .env_clear()
+        .args(["scan", "--image"])
+        .arg(image)
+        .arg(&input)
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    serde_json::from_str(text.lines().next().unwrap()).unwrap()
+}
+
+fn names_damage(record: &Value) -> bool {
+    record["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|finding| finding["limit"] == "damaged-structure")
+}
+
+#[test]
+fn every_later_stream_of_a_bzip2_or_xz_file_is_scanned_as_extra_content() {
+    const REQUIREMENT: &str =
+        "Every Later Stream Of A Bzip2 Or Xz File Is Scanned As Extra Content";
+    let (directory, compiled) = databases("later-streams");
+    let harmless = text_holding(b"nothing", "the first stream", 30);
+    let bzip2_first = hex(HARMLESS_BZIP2_STREAM);
+    let bzip2_second = hex(BZIP2_STREAM);
+    let mut xz_first = xz_file(&harmless, Check::Crc32);
+    xz_first.resize(XZ_INPUT_PIECE, 0);
+    let xz_second = hex(XZ_LZMA2_CRC64);
+    let zeros = vec![0; 3 * XZ_INPUT_PIECE];
+
+    for (case, first, between, second) in [
+        ("bzip2", &bzip2_first, &[][..], &bzip2_second),
+        (
+            "bzip2 after a zero",
+            &bzip2_first,
+            &zeros[..1],
+            &bzip2_second,
+        ),
+        (
+            "bzip2 after many zeros",
+            &bzip2_first,
+            &zeros,
+            &bzip2_second,
+        ),
+        ("xz at a piece", &xz_first, &[][..], &xz_second),
+        ("xz after many zeros", &xz_first, &zeros, &xz_second),
+    ] {
+        let file = [first.as_slice(), between, second].concat();
+        let record = scanned_natively(&directory, &compiled.image, &file);
+        assert_eq!(
+            record["verdict"], "detected",
+            "{REQUIREMENT}: {case}: {record}"
+        );
+        assert!(!names_damage(&record), "{REQUIREMENT}: {case}: {record}");
+
+        let reference = objects(&directory, &compiled.image, &file, &[]);
+        let first_only = the_child(&reference);
+        assert!(
+            detections(first_only).is_empty(),
+            "{REQUIREMENT}: {case}: {first_only}"
+        );
+
+        let all = objects(
+            &directory,
+            &compiled.image,
+            &file,
+            &["--unproved-extra-content"],
+        );
+        let children: Vec<&Value> = all
+            .iter()
+            .filter(|object| object["parent"] == all[0]["id"])
+            .collect();
+        assert_eq!(children.len(), 2, "{REQUIREMENT}: {case}: {all:?}");
+        assert_eq!(
+            children[0]["sha256"], first_only["sha256"],
+            "{REQUIREMENT}: {case}"
+        );
+        assert!(
+            children[1]["size"].as_u64() > first_only["size"].as_u64(),
+            "{REQUIREMENT}: {case}"
+        );
+        assert_eq!(
+            detections(children[1]),
+            ["Test.Member.UNOFFICIAL"],
+            "{REQUIREMENT}: {case}"
+        );
+
+        let cut = &file[..file.len() - 12];
+        let damaged = scanned_natively(&directory, &compiled.image, cut);
+        assert!(
+            names_damage(&damaged),
+            "{REQUIREMENT}: {case}, cut: {damaged}"
+        );
+    }
+
+    let empty = [bzip2_first.as_slice(), &hex(EMPTY_BZIP2_STREAM)].concat();
+    let nothing_more = objects(
+        &directory,
+        &compiled.image,
+        &empty,
+        &["--unproved-extra-content"],
+    );
+    the_child(&nothing_more);
+    let record = scanned_natively(&directory, &compiled.image, &empty);
+    assert_eq!(record["verdict"], "clean", "{REQUIREMENT}: {record}");
+}
+
+#[test]
+fn bytes_behind_the_last_stream_of_a_gzip_bzip2_or_xz_file_are_named() {
+    const REQUIREMENT: &str = "Bytes Behind The Last Stream Of A Gzip, Bzip2 Or Xz File Are Named";
+    let (directory, compiled) = databases("behind-the-last-stream");
+    let harmless = text_holding(b"nothing", "a last stream", 30);
+    let bzip2 = hex(HARMLESS_BZIP2_STREAM);
+    let mut xz_to_a_piece = xz_file(&harmless, Check::Crc32);
+    xz_to_a_piece.resize(XZ_INPUT_PIECE, 0);
+
+    for (case, whole) in [
+        ("gzip", gzip(&harmless)),
+        ("bzip2", bzip2.clone()),
+        ("two bzip2 streams", bzip2.repeat(2)),
+        ("xz", xz_file(&harmless, Check::Crc32)),
+        ("xz to a piece", xz_to_a_piece),
+    ] {
+        for zeros in [0, 4, 4_096, XZ_INPUT_PIECE, 3 * XZ_INPUT_PIECE] {
+            let padded = [whole.as_slice(), &vec![0; zeros]].concat();
+            let ordinary = scanned_natively(&directory, &compiled.image, &padded);
+            assert_eq!(
+                ordinary["verdict"], "clean",
+                "{REQUIREMENT}: {case}, {zeros}: {ordinary}"
+            );
+            let behind = [padded.as_slice(), b"bytes of no stream"].concat();
+            let named = scanned_natively(&directory, &compiled.image, &behind);
+            assert_eq!(
+                named["verdict"], "incomplete",
+                "{REQUIREMENT}: {case}, {zeros}: {named}"
+            );
+            assert!(
+                names_damage(&named),
+                "{REQUIREMENT}: {case}, {zeros}: {named}"
+            );
+        }
+    }
 }
 
 fn xz_referring_back_beyond_64_mebibytes(filter: Option<&PreFilter>) -> (Vec<u8>, Vec<u8>) {

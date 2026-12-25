@@ -22,7 +22,6 @@ What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported si
 ## A Bzip2 File's Content Is Scanned As One Object
 
 - The content of its first stream is one object one level below the file, typed from its bytes.
-- Anything after the first stream is not decoded.
 
 ## A Damaged Bzip2 File Is Scanned As The Whole 8,192-Byte Pieces Decoded Before The Damage
 
@@ -33,8 +32,21 @@ What a scan finds inside a gzip, bzip2 or xz file, as a user of the supported si
 - The content of every stream, one after another, is one object one level below the file, typed from its bytes.
 - Zero padding between streams is passed over.
 - Blocks filtered by delta, x86, PowerPC, IA-64, ARM, ARM-Thumb or SPARC are decoded through their filters.
-- A stream after the first that starts at a multiple of 262,144 bytes into the file, after any padding, is not decoded; the streams before it are.
+- A stream after the first that starts at a multiple of 262,144 bytes into the file, after any padding, is not part of that object; the streams before it are.
 - A detection in the content is reported on that object.
+
+## Every Later Stream Of A Bzip2 Or Xz File Is Scanned As Extra Content
+
+- When a bzip2 file goes on with another stream behind its first one, or an xz file with one its content object leaves out, the content of every stream, one after another, is a second object one level below the file, scanned after it as extra content (`specs/extra-content.lazyspec.md`).
+- Zeros between two streams are passed over, however many they are.
+- A later stream that is damaged ends that object where its decoding stopped, and the file names `damaged-structure`.
+- When the later streams hold no byte, there is no second object.
+- `debar comparison-report` leaves the second object out.
+
+## Bytes Behind The Last Stream Of A Gzip, Bzip2 Or Xz File Are Named
+
+- A file whose last stream is followed by bytes that are neither zeros nor another stream names `damaged-structure`, and with no detection is `incomplete`, wherever those bytes start and however many zeros come before them.
+- A file whose last stream is followed by zeros alone names nothing for them; an xz file's zeros must be a multiple of four bytes, as its format says.
 
 ## An Xz Block Referring Back Further Than 64 MiB Is Decoded Whole
 

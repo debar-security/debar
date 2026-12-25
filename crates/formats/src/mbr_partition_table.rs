@@ -51,3 +51,49 @@ fn sectors_at(entry: &[u8; ENTRY_BYTES], at: usize) -> Option<u64> {
     let bytes = entry.get(at..)?.first_chunk::<4>()?;
     Some(u64::from(u32::from_le_bytes(*bytes)))
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    const EIGHT_SECTORS_FROM_THE_SECOND: &[u8; ENTRY_BYTES] =
+        b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
+
+    fn is_a_table(length: usize, entry: &[u8; ENTRY_BYTES], label: &[u8]) -> bool {
+        let mut bytes = vec![0u8; length];
+        for (at, field) in [
+            (3, label),
+            (PARTITION_TABLE_AT, entry.as_slice()),
+            (BOOT_SECTOR_BYTES - SIGNATURE.len(), &SIGNATURE),
+        ] {
+            bytes
+                .get_mut(at..at + field.len())
+                .unwrap()
+                .copy_from_slice(field);
+        }
+        holds_an_mbr_partition_table(&Object::held(bytes, WorkMeter::unlimited())).unwrap()
+    }
+
+    #[test]
+    fn a_file_of_any_length_that_holds_a_partition_is_a_disk() {
+        let partition = EIGHT_SECTORS_FROM_THE_SECOND;
+        assert!(is_a_table(9 * 512, partition, b""));
+        assert!(is_a_table(9 * 512 + 1, partition, b""));
+        assert!(!is_a_table(9 * 512 - 1, partition, b""));
+        assert!(is_a_table(9 * 512, &[0; ENTRY_BYTES], b""));
+        assert!(!is_a_table(9 * 512 + 1, &[0; ENTRY_BYTES], b""));
+    }
+
+    #[test]
+    fn a_boot_sector_a_volume_marks_as_its_own_is_no_partition_table() {
+        assert!(!is_a_table(
+            9 * 512,
+            EIGHT_SECTORS_FROM_THE_SECOND,
+            b"NTFS    "
+        ));
+    }
+}
