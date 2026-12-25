@@ -1017,6 +1017,39 @@ mod tests {
     }
 
     #[test]
+    fn a_reset_window_holds_nothing_of_a_stream_written_to_it_in_pieces() {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::none());
+        encoder.write_all(&[b'a'; 9_000]).unwrap();
+        let stream = encoder.finish().unwrap();
+        let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::unlimited());
+        let mut output = [0u8; 4_096];
+        for piece in stream.chunks(1_000) {
+            let mut read = 0;
+            while read < piece.len() {
+                let before = inflater.total_in();
+                inflater.inflate(&piece[read..], &mut output);
+                read += usize::try_from(inflater.total_in() - before).unwrap();
+            }
+        }
+        assert_eq!(inflater.window[8_000], b'a');
+        inflater.reset(InflatedFormat::Zlib);
+        assert!(inflater.window.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn an_inflater_whose_work_was_spent_inflates_another_stream_paid_for() {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::default());
+        encoder.write_all(b"paid for").unwrap();
+        let stream = encoder.finish().unwrap();
+        let mut output = [0u8; 64];
+        let mut inflater = Inflater::new(InflatedFormat::Zlib, WorkMeter::allowing(0));
+        assert_eq!(inflater.inflate(&stream, &mut output), Inflated::WorkSpent);
+        inflater.begin_another(InflatedFormat::Zlib, WorkMeter::unlimited());
+        assert_eq!(inflater.inflate(&stream, &mut output), Inflated::Ended);
+        assert_eq!(&output[..8], b"paid for");
+    }
+
+    #[test]
     fn a_stream_after_a_reset_is_refused_when_its_first_block_can_never_end() {
         let never_ends = with_a_dynamic_block_of_two_letters(BitWriter::default(), false);
         let zlib_never_ends = with_a_dynamic_block_of_two_letters(after_a_zlib_header(), false);

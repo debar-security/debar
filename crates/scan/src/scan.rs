@@ -35,6 +35,7 @@ use debar_matching::{
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1341,10 +1342,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &MembersReadInside {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
-                scanned_apart: &|at| {
+                scanned_apart: &|record| {
                     let mut scan = scan.borrow_mut();
-                    scan.current().a_part_waiting_holds_the_byte_at(at)
-                        || scan.a_part_was_searched_for(FOUND_AS_ONE_MEMBER, at)
+                    scan.current().a_part_waiting_holds_whole(record)
+                        || scan.a_part_holding_whole_was_searched_for(FOUND_AS_ONE_MEMBER, record)
                 },
             },
             told_in_several_ways,
@@ -2660,11 +2661,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             && self.content == Content::Required
         {
             let windows = windows_a_part_names(&part.bytes);
-            self.current_mut().windows_of_parts_waiting.extend(
-                windows
-                    .iter()
-                    .map(|window| (window.offset, window.offset.saturating_add(window.length))),
-            );
+            self.current_mut().a_part_waits_in(&windows);
             let bytes = match self.bytes_left_waiting(part.bytes)? {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
@@ -4201,14 +4198,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn a_part_was_searched_for(&mut self, kind: ObjectKind, at: u64) -> bool {
+        self.a_part_holding_whole_was_searched_for(kind, &(at..at.saturating_add(1)))
+    }
+
+    fn a_part_holding_whole_was_searched_for(
+        &mut self,
+        kind: ObjectKind,
+        sought: &Range<u64>,
+    ) -> bool {
         let account = self.current().account.as_ref();
-        if account.is_some_and(|account| account.a_part_scanned_the_byte_at(at)) {
+        if account.is_some_and(|account| account.the_parts_scanned_every_byte_of(sought)) {
             return true;
         }
         let carrying = self
             .current_mut()
             .bytes_its_parts_carry
-            .holding_whole(at, at.saturating_add(1));
+            .holding_whole(sought.start, sought.end);
         carrying.is_some_and(|carrying| {
             carrying.part.archives == Some(ArchivesSought::AtEveryOffset)
                 || self

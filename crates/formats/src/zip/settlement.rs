@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::{Fields, read_within};
@@ -40,7 +42,7 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
-    fn scanned_apart(&self, at: u64) -> bool;
+    fn scanned_apart(&self, record: &Range<u64>) -> bool;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -65,8 +67,8 @@ impl MembersRead for MembersReadInside<'_> {
         false
     }
 
-    fn scanned_apart(&self, at: u64) -> bool {
-        (self.scanned_apart)(at)
+    fn scanned_apart(&self, record: &Range<u64>) -> bool {
+        (self.scanned_apart)(record)
     }
 }
 
@@ -304,7 +306,10 @@ impl Settling<'_, '_> {
         while let Some(end_record) = self.next_end_record(from)? {
             let at = end_record.at;
             from = at.saturating_add(1);
-            if self.read.scanned_apart(at) {
+            if self
+                .read
+                .scanned_apart(&(at..at.saturating_add(END_RECORD_LENGTH)))
+            {
                 continue;
             }
             let statement = Statement::of(self.archive, end_record)?;

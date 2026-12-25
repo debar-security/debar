@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, Regenerable, ReleasedLater,
+    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable, ReleasedLater,
     ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
@@ -246,11 +247,24 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
-    pub(crate) fn a_part_waiting_holds_the_byte_at(&self, at: u64) -> bool {
+    pub(crate) fn a_part_waiting_holds_whole(&self, record: &Range<u64>) -> bool {
         self.windows_of_parts_waiting
-            .range(..=at)
+            .range(..=record.start)
             .next_back()
-            .is_some_and(|(_, ends_at)| at < *ends_at)
+            .is_some_and(|(_, ends_at)| record.end <= *ends_at)
+    }
+
+    pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow]) {
+        let mut stretch: Option<Range<u64>> = None;
+        for window in windows {
+            let window_ends = window.offset.saturating_add(window.length);
+            let starts_at = stretch
+                .filter(|before| before.end == window.offset)
+                .map_or(window.offset, |before| before.start);
+            stretch = Some(starts_at..window_ends);
+            let ends_at = self.windows_of_parts_waiting.entry(starts_at).or_default();
+            *ends_at = window_ends.max(*ends_at);
+        }
     }
 
     fn trust(&mut self) {

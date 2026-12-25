@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
@@ -143,7 +144,7 @@ pub enum ToldInSeveralWays {
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
-    pub scanned_apart: &'a dyn Fn(u64) -> bool,
+    pub scanned_apart: &'a dyn Fn(&Range<u64>) -> bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

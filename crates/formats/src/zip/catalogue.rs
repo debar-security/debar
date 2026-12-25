@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -521,7 +522,7 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
         true
     }
 
-    fn scanned_apart(&self, _at: u64) -> bool {
+    fn scanned_apart(&self, _record: &Range<u64>) -> bool {
         false
     }
 }
