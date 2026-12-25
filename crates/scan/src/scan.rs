@@ -2927,7 +2927,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn module_fact(&mut self, fact: Fact) -> Result<Flow, ScanFailure> {
         if let Fact::BrokenUnlessOpenedAs { kind, at } = fact {
-            self.the_module_named_what_it_left_out();
             self.current_mut().broken_unless_opened_as = Some(BrokenUnlessOpenedAs { kind, at });
             return Ok(Flow::Continue);
         }

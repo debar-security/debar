@@ -705,8 +705,19 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         segments: 3,
         ..whole.clone()
     };
+    let segment_without_a_list = DiskImage {
+        without_a_property_list: true,
+        ..segment.clone()
+    };
     let unlisted = DiskImage {
         before_the_first_run: text_of("in no block", 1),
+        ..whole.clone()
+    };
+    let mut xz_then_what_no_block_names =
+        compressed_xz_file(&text_of("nothing", 3), Check::Crc32).unwrap();
+    xz_then_what_no_block_names.extend_from_slice(&text_of("in no block", 1));
+    let xz_first_and_unlisted = DiskImage {
+        before_the_first_run: xz_then_what_no_block_names,
         ..whole.clone()
     };
     for (image, named) in [
@@ -718,7 +729,9 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         (DiskImage::of(vec![longer]), "damaged-structure"),
         (DiskImage::of(vec![volume]), "hfs-plus-partition"),
         (segment, "missing-volume"),
+        (segment_without_a_list, "missing-volume"),
         (unlisted, "bytes-in-use"),
+        (xz_first_and_unlisted, "bytes-in-use"),
     ] {
         let seen = scanned(&directory, &compiled.image, &apple_disk_image(&image).bytes);
         assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}");
