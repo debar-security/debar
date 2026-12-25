@@ -28,7 +28,10 @@ const MACRO_SHEET: u8 = 1;
 const DRAWING_GROUP: u16 = 0xeb;
 const BIFF_HEADER_BYTES: usize = 4;
 const BIFF_READ_BYTES: usize = 4096;
-const ENCRYPTION_STREAM_NAMES: [&str; 2] = ["encryptioninfo", "encryptedpackage"];
+pub const ENCRYPTED_PACKAGE_STREAM: &str = "encryptedpackage";
+pub const ENCRYPTION_INFORMATION_STREAM: &str = "encryptioninfo";
+const ENCRYPTION_STREAM_NAMES: [&str; 2] =
+    [ENCRYPTION_INFORMATION_STREAM, ENCRYPTED_PACKAGE_STREAM];
 const WORD_LIKE_NAMES: [&str; 2] = ["worddocument", "powerpoint document"];
 const WORD_IDENTIFIER: u16 = 0xa5ec;
 const WORD_FLAGS_AT: usize = 10;
@@ -45,6 +48,27 @@ pub struct Findings {
     pub hangul: Option<HangulHeader>,
     pub document_information: DocumentInformation,
     pub encrypted: bool,
+    pub package: PackageSigns,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct PackageSigns {
+    pub is_named: bool,
+    pub was_opened: bool,
+}
+
+impl PackageSigns {
+    #[must_use]
+    pub const fn and(self, other: Self) -> Self {
+        Self {
+            is_named: self.is_named || other.is_named,
+            was_opened: self.was_opened || other.was_opened,
+        }
+    }
+
+    pub const fn is_left_ciphered(self) -> bool {
+        self.is_named && !self.was_opened
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -98,7 +122,7 @@ impl Findings {
     pub fn compressed_to_the_reference(
         self,
         name: Option<&str>,
-        stream: &ChainedStream<'_>,
+        stream: &dyn ObjectBytes,
     ) -> Result<Option<CompressedAs>, InputError> {
         Ok(match self.hangul {
             Some(header) => header
@@ -182,7 +206,7 @@ impl Findings {
     }
 
     pub fn note_an_entrys_name(&mut self, name: &str) {
-        self.encrypted |= ENCRYPTION_STREAM_NAMES.contains(&name);
+        self.package.is_named |= ENCRYPTION_STREAM_NAMES.contains(&name);
     }
 
     pub fn and(self, other: Self) -> Self {
@@ -203,6 +227,7 @@ impl Findings {
             hangul: self.hangul.or(other.hangul),
             document_information: self.document_information.and(other.document_information),
             encrypted: self.encrypted || other.encrypted,
+            package: self.package.and(other.package),
         }
     }
 
@@ -215,7 +240,7 @@ impl Findings {
             return Ok(());
         };
         if ENCRYPTION_STREAM_NAMES.contains(&name) {
-            self.encrypted = true;
+            self.package.is_named = true;
             return Ok(());
         }
         if entry.entry_type != EntryType::Stream {

@@ -34,6 +34,21 @@ name = "LONGEST_DECODED_NAME_SOURCE"
 observed = "knowledge/format-modules-ole2.md"
 
 [[bound]]
+path = "crates/formats/src/ole2/deciphered_stream.rs"
+name = "LONGEST_PADDING"
+format = "MS-OFFCRYPTO encrypts a package in whole AES blocks of 16 bytes, so less than one block of padding follows it; what a longer rest decrypts to is scanned too, and the stored bytes always are"
+
+[[bound]]
+path = "crates/formats/src/ole2/deciphered_stream.rs"
+name = "LONGEST_TAIL_THE_REFERENCE_READS_PAST"
+observed = "knowledge/format-modules-ole2.md"
+
+[[bound]]
+path = "crates/formats/src/ole2/encrypted_packages.rs"
+name = "MOST_INFORMATION_TRIED"
+format = "MS-OFFCRYPTO gives a document one EncryptionInfo stream, beside its one EncryptedPackage; a package beside information that is not tried stays named encrypted-document"
+
+[[bound]]
 path = "crates/formats/src/ole2/walk.rs"
 name = "DEEPEST_WALKED_LEVEL"
 observed = "knowledge/format-modules-ole2.md"

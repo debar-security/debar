@@ -10,8 +10,11 @@ use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::ole2::codepages::Decoding;
+use crate::ole2::deciphered_stream::StreamsDeciphered;
+use crate::ole2::default_password::KeysOfTheDefaultPassword;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
+use crate::ole2::encrypted_packages::{EncryptedPackages, PackageStep, ReadBefore};
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
 use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
@@ -56,17 +59,21 @@ pub struct ReadByTheReference {
     pub streams: StreamsHandedOver,
     pub storages: Option<StoragesHandedOver>,
     pub raw_streams: Option<RawStreamsInflated>,
+    pub deciphered: Option<StreamsDeciphered>,
+    pub keys: KeysOfTheDefaultPassword,
     pub a_project_leaves_a_stream_out: bool,
     pub a_projects_ascii_reads_otherwise: bool,
 }
 
 impl ReadByTheReference {
-    pub const fn with(findings: Findings, streams: StreamsHandedOver) -> Self {
+    pub fn with(findings: Findings, streams: StreamsHandedOver) -> Self {
         Self {
             findings,
             streams,
             storages: None,
             raw_streams: None,
+            deciphered: None,
+            keys: KeysOfTheDefaultPassword::default(),
             a_project_leaves_a_stream_out: false,
             a_projects_ascii_reads_otherwise: false,
         }
@@ -149,6 +156,8 @@ pub struct StreamsLeftOut<'o> {
     directory: DirectoryInOrder,
     findings: Findings,
     storages: Option<Box<StoragesLeftOut<'o>>>,
+    deciphered_looked_through_to: Option<StreamChain>,
+    packages: Packages<'o>,
     hangul_streams: HangulStreamsLeftOut,
     hangul_document: Option<HangulDocument>,
     projects: Option<ProjectsLeftOut>,
@@ -193,6 +202,12 @@ struct Given {
     inflated: bool,
 }
 
+enum Packages<'o> {
+    NotLookedFor,
+    LeftToOpen(Box<EncryptedPackages<'o>>),
+    LookedThrough,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct LeftToHandOver {
     as_stored: bool,
@@ -234,9 +249,15 @@ impl<'o> StreamsLeftOut<'o> {
             return Ok(Err(NotLookedFor::WithoutMemory));
         };
         let mut reached = Visited::new(&charge);
-        if let Err(why) =
-            every_stream_reached_marked(&as_the_reference_does, most_storage_levels, &mut reached)?
-        {
+        if let Err(why) = every_stream_reached_marked(
+            &as_the_reference_does,
+            by_the_reference
+                .deciphered
+                .as_ref()
+                .and_then(StreamsDeciphered::where_the_walk_ended),
+            most_storage_levels,
+            &mut reached,
+        )? {
             return Ok(Err(why));
         }
         let (sectors, read_otherwise_by_the_reference) = if reads_alike {
@@ -274,6 +295,8 @@ impl<'o> StreamsLeftOut<'o> {
             charge,
             findings: Findings::default(),
             storages: None,
+            deciphered_looked_through_to: None,
+            packages: Packages::NotLookedFor,
             hangul_streams: HangulStreamsLeftOut::none_yet(memory),
             hangul_document: None,
             projects: None,
@@ -332,6 +355,11 @@ impl<'o> StreamsLeftOut<'o> {
             self.next_entry(context, pending)?;
             return Ok(LeftOutStep::On);
         }
+        if self.next_deciphered_stream_not_given_as_stored(context, pending)?
+            || self.next_encrypted_package(context, pending)?
+        {
+            return Ok(LeftOutStep::On);
+        }
         if let Some(presentation) = self.presentations.pop() {
             self.storages = self.storages_left_out(presentation, context)?;
             return Ok(LeftOutStep::On);
@@ -366,6 +394,94 @@ impl<'o> StreamsLeftOut<'o> {
             text_decoded(Decoding::KeepingAscii)?;
         }
         Ok(LeftOutStep::On)
+    }
+
+    fn next_deciphered_stream_not_given_as_stored(
+        &mut self,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        let Some(deciphered) = &self.by_the_reference.deciphered else {
+            return Ok(false);
+        };
+        let Some(chain) = deciphered.next_behind(self.deciphered_looked_through_to) else {
+            return Ok(false);
+        };
+        self.deciphered_looked_through_to = Some(chain);
+        if self
+            .handed_over
+            .get(&chain)
+            .is_some_and(|before| before.given.as_stored && self.lies_alike(*before))
+        {
+            return Ok(true);
+        }
+        let as_the_reference_reads = self
+            .read_otherwise_by_the_reference
+            .as_ref()
+            .unwrap_or(&self.sectors);
+        match ChainedStream::read_alone(
+            as_the_reference_reads,
+            chain,
+            &mut self.units_read,
+            None,
+            context.accounts(),
+        )? {
+            ReadAlone::Read(read) => {
+                self.lost_something |=
+                    !read.is_read_whole && self.read_otherwise_by_the_reference.is_none();
+                let left = LeftToHandOver {
+                    as_stored: true,
+                    inflated: carries_the_compressed_stream_mark(&read.stream)?
+                        .then_some(NotWhole::Damaged),
+                    decoded: false,
+                };
+                self.handed_over(chain, read.stream, None, left, context, pending)?;
+            }
+            ReadAlone::SharesMoreThanMayBeReadAgain => {
+                context.reached_silently(Limit::ExtraSize);
+            }
+            ReadAlone::WithoutMemory => {}
+        }
+        Ok(true)
+    }
+
+    fn next_encrypted_package(
+        &mut self,
+        context: &mut ModuleContext,
+        pending: &mut VecDeque<ModuleOutput<'o>>,
+    ) -> Result<bool, ModuleError> {
+        let mut packages = match std::mem::replace(&mut self.packages, Packages::LookedThrough) {
+            Packages::LookedThrough => return Ok(false),
+            Packages::NotLookedFor if !self.findings.package.is_named => return Ok(false),
+            Packages::NotLookedFor => {
+                let units_read = UnitsRead::none_yet(
+                    &self.charge,
+                    bytes_that_may_be_read_again(&self.sectors, context.regenerated_reading()),
+                );
+                let directory = DirectoryInOrder::starting(&self.charge);
+                match EncryptedPackages::found_in(&self.sectors, directory, units_read)? {
+                    Some(packages) => Box::new(packages),
+                    None => return Ok(false),
+                }
+            }
+            Packages::LeftToOpen(packages) => packages,
+        };
+        if let Some(limit) = context.no_place_beyond_the_reference() {
+            context.reached_beyond_the_reference(limit);
+            return Ok(false);
+        }
+        let before = ReadBefore {
+            deciphered: self.by_the_reference.deciphered.as_ref(),
+            otherwise: self.read_otherwise_by_the_reference.as_deref(),
+        };
+        let keys = &mut self.by_the_reference.keys;
+        match packages.next(&before, keys, context, pending)? {
+            PackageStep::On => self.packages = Packages::LeftToOpen(packages),
+            PackageStep::Ended {
+                every_package_was_opened,
+            } => self.findings.package.was_opened = every_package_was_opened,
+        }
+        Ok(true)
     }
 
     fn next_hangul_stream(
@@ -522,6 +638,7 @@ impl<'o> StreamsLeftOut<'o> {
         let named_alike = entry.name.as_deref() == name;
         let inflated_as_raw = self.the_reference_inflates_as_raw(entry);
         let the_reference_inflated_it = inflated_as_raw
+            && !self.the_reference_deciphered(entry.chain)
             && self.raw_stream_inflated(entry.chain) != Some(InflatedUpTo::ByteTheReferenceStopsAt)
             && reached
             && self.read_otherwise_by_the_reference.is_none();
@@ -700,6 +817,13 @@ impl<'o> StreamsLeftOut<'o> {
                 .is_some_and(|header| header.the_reference_inflates(entry.name.as_deref()))
     }
 
+    fn the_reference_deciphered(&self, chain: StreamChain) -> bool {
+        self.by_the_reference
+            .deciphered
+            .as_ref()
+            .is_some_and(|deciphered| deciphered.hold(chain))
+    }
+
     fn left_to_hand_over(
         &self,
         entry: &DirectoryEntry,
@@ -707,6 +831,14 @@ impl<'o> StreamsLeftOut<'o> {
         named_alike: bool,
         is_compressed: bool,
     ) -> LeftToHandOver {
+        let decoded = !(read_alike && named_alike);
+        if self.the_reference_deciphered(entry.chain) {
+            return LeftToHandOver {
+                as_stored: true,
+                inflated: is_compressed.then_some(NotWhole::Damaged),
+                decoded,
+            };
+        }
         let read_as_raw = self.the_reference_inflates_as_raw(entry);
         let to_the_reference = is_compressed && self.by_the_reference.findings.hangul.is_none();
         let (as_stored, inflated) = match self.by_the_reference.streams {
@@ -725,7 +857,7 @@ impl<'o> StreamsLeftOut<'o> {
             } else {
                 NotWhole::Damaged
             }),
-            decoded: !(read_alike && named_alike),
+            decoded,
         }
     }
 
@@ -810,6 +942,7 @@ fn bytes_that_may_be_read_again(sectors: &Sectors<'_>, memory: &BoundedMemory) -
 
 fn every_stream_reached_marked(
     sectors: &Sectors<'_>,
+    up_to: Option<EntryIndex>,
     most_storage_levels: u32,
     reached: &mut Visited,
 ) -> Result<Result<(), NotLookedFor>, InputError> {
@@ -819,6 +952,7 @@ fn every_stream_reached_marked(
     let mut streams = 0u64;
     while let Some(visit) = walk.next(sectors, streams, most_storage_levels)? {
         match visit {
+            Visit::Stream { entry, .. } if Some(entry.index) == up_to => break,
             Visit::Stream { entry, .. } => {
                 streams = streams.saturating_add(1);
                 reached.first_visit(place_in_the_directory(sectors.geometry(), entry.index));

@@ -5,6 +5,8 @@
     clippy::arithmetic_side_effects
 )]
 
+mod default_password;
+
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
@@ -4477,4 +4479,37 @@ fn assert_a_code_page_debar_does_not_decode_is_named(
         result["verdict"], "clean",
         "{requirement}: a project of ASCII that names code page 0: {result}"
     );
+}
+
+#[test]
+fn an_office_document_protected_with_the_default_password_is_scanned_decrypted() {
+    const REQUIREMENT: &str =
+        "An Office Document Protected With The Default Password Is Scanned Decrypted";
+    default_password::assert_a_document_is_scanned_decrypted(REQUIREMENT);
+}
+
+#[test]
+fn a_document_s_encryption_information_is_also_read_where_the_reference_scanner_reads_it() {
+    const REQUIREMENT: &str =
+        "A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It";
+    default_password::assert_the_reference_decrypts(REQUIREMENT);
+}
+
+#[test]
+fn only_the_information_beside_a_package_says_that_it_was_decrypted() {
+    const REQUIREMENT: &str = "Only The Information Beside A Package Says That It Was Decrypted";
+    default_password::assert_only_its_own_information_opens_a_package(REQUIREMENT);
+}
+
+#[test]
+fn nothing_is_lost_in_native_mode_where_a_stream_that_was_not_encrypted_is_decrypted() {
+    const REQUIREMENT: &str =
+        "Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted";
+    default_password::assert_nothing_is_lost_beside_the_package(REQUIREMENT);
+}
+
+#[test]
+fn an_encrypted_package_that_is_not_decrypted_whole_is_named() {
+    const REQUIREMENT: &str = "An Encrypted Package That Is Not Decrypted Whole Is Named";
+    default_password::assert_what_is_not_decrypted_is_named(REQUIREMENT);
 }

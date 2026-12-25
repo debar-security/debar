@@ -1,11 +1,10 @@
-use aes::Aes128;
-use aes::cipher::{Array, BlockCipherDecrypt as _, Key, KeyInit as _};
-use debar_matching::{SetupWork, WorkMeter};
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, WhereItLies};
 use crate::little_endian::Fields;
 use crate::object::Regenerable;
+use crate::ole2::ciphered_blocks::{BLOCK_BYTES, BlockCipher, KEY_BYTES};
 use crate::ole2::hangul_documents::StreamsBeginning;
 use crate::ole2::stream_bytes::ChainedStream;
 use crate::ole2::stream_tail::StreamTail;
@@ -15,16 +14,13 @@ const KEY_RECORD_BYTES: usize = 256;
 pub const BYTES_BEFORE_THE_CIPHERED: u64 = 260;
 const SEED_BYTES: usize = 4;
 const KEY_PLACE_MASK: u32 = 0xf;
-const KEY_BYTES: usize = 16;
-const BLOCK_BYTES: u64 = 16;
-const BYTES_DECIPHERED_AT_ONCE: usize = 4096;
 const RANDOM_MULTIPLIER: u32 = 214_013;
 const RANDOM_INCREMENT: u32 = 2_531_011;
 const RANDOM_BITS: u32 = 0x7fff;
 
 pub struct DistributedStream<'o> {
     stream: ChainedStream<'o>,
-    cipher: Aes128,
+    cipher: BlockCipher,
     accounts: Option<Accounts>,
     work: WorkMeter,
     length: u64,
@@ -42,7 +38,6 @@ impl<'o> DistributedStream<'o> {
     ) -> Result<Self, InputError> {
         let mut record = [0u8; KEY_RECORD_BYTES];
         stream.read_at(RECORD_HEADER.length(), &mut record)?;
-        work.charge_setup_within_the_budget(SetupWork::CipherKeyed)?;
         let key = key_in(record).ok_or(InputError::BeyondTheEnd {
             offset: RECORD_HEADER.length(),
             wanted: record.length(),
@@ -51,7 +46,7 @@ impl<'o> DistributedStream<'o> {
         let ciphered = stream.length().saturating_sub(BYTES_BEFORE_THE_CIPHERED);
         Ok(Self {
             stream,
-            cipher: Aes128::new(&key),
+            cipher: BlockCipher::keyed(key, &work)?,
             accounts: accounts.cloned(),
             work,
             length: ciphered.saturating_sub(ciphered % BLOCK_BYTES),
@@ -84,41 +79,13 @@ impl<'o> DistributedStream<'o> {
         into: &mut [u8],
         read: impl Fn(&ChainedStream<'o>, u64, &mut [u8]) -> Result<(), InputError>,
     ) -> Result<(), InputError> {
-        let mut blocks = [0u8; BYTES_DECIPHERED_AT_ONCE];
-        let mut at = offset;
-        let mut left = into;
-        while !left.is_empty() {
-            let into_a_block = at % BLOCK_BYTES;
-            let start = at.saturating_sub(into_a_block);
-            let wanted = into_a_block
-                .saturating_add(left.length())
-                .next_multiple_of(BLOCK_BYTES)
-                .min(blocks.length());
-            let skipped = usize::try_from(into_a_block).unwrap_or(0);
-            let Some(ciphered) = blocks.get_mut(..usize::try_from(wanted).unwrap_or(0)) else {
-                return Ok(());
-            };
+        self.cipher.read(offset, into, &self.work, |at, ciphered| {
             read(
                 &self.stream,
-                BYTES_BEFORE_THE_CIPHERED.saturating_add(start),
+                BYTES_BEFORE_THE_CIPHERED.saturating_add(at),
                 ciphered,
-            )?;
-            self.work
-                .charge_setup_within_the_budget(SetupWork::Ciphered { bytes: wanted })?;
-            let (whole, _) = ciphered.as_chunks_mut::<KEY_BYTES>();
-            for block in whole {
-                let mut deciphered = Array::from(*block);
-                self.cipher.decrypt_block(&mut deciphered);
-                *block = deciphered.into();
-            }
-            let deciphered = ciphered.get(skipped..).unwrap_or_default();
-            let taken = deciphered.len().min(left.len());
-            let (filled, rest) = left.split_at_mut(taken);
-            filled.copy_from_slice(deciphered.get(..taken).unwrap_or_default());
-            left = rest;
-            at = at.saturating_add(u64::try_from(taken).unwrap_or(u64::MAX));
-        }
-        Ok(())
+            )
+        })
     }
 }
 
@@ -152,7 +119,7 @@ impl Regenerable for DistributedStream<'_> {
     }
 }
 
-fn key_in(record: [u8; KEY_RECORD_BYTES]) -> Option<Key<Aes128>> {
+fn key_in(record: [u8; KEY_RECORD_BYTES]) -> Option<[u8; KEY_BYTES]> {
     let seed = Fields::of(&record).u32_at(0);
     let mut random = seed;
     let mut next = || {
@@ -171,5 +138,5 @@ fn key_in(record: [u8; KEY_RECORD_BYTES]) -> Option<Key<Aes128>> {
         }
     }
     let at = SEED_BYTES.saturating_add(usize::try_from(seed & KEY_PLACE_MASK).unwrap_or(0));
-    Key::<Aes128>::try_from_iter(plain.into_iter().skip(at).take(KEY_BYTES)).ok()
+    plain.get(at..)?.first_chunk().copied()
 }
