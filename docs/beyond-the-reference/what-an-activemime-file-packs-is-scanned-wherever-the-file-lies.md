@@ -1,0 +1,7 @@
+# What an ActiveMime file packs is scanned, wherever the file lies
+
+- **Debar reports**: in native mode, the detections in what an ActiveMime file packs, which is how Word, Excel and PowerPoint keep the macros and embedded objects of a page or of an XML document, often as `editdata.mso` or `oledata.mso`: with the file scanned alone, as a part of a mail message or of a page archive (`.mht`), in an archive, or inside a document that is XML. A file whose packed data is damaged, cut short or packed in another way names `damaged-structure`, so with nothing detected it is `incomplete`.
+- **The reference scanner reports**: only what the file's own packed bytes match.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/active-mime-files.lazyspec.md`, "What An ActiveMime File Packs Is Scanned In Native Mode, Wherever The File Lies" and "An ActiveMime File That Is Damaged Or Packed In Another Way Is Incomplete".
+- **Never a false positive because**: the bytes scanned are the document or data the file packs, whole and unpacked as Office unpacks them, and they are matched as that document would be if it lay alone. The comparison harness's proof of each such detection is still outstanding (Constitution §1).

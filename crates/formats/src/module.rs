@@ -348,6 +348,14 @@ impl ObjectWindow {
     }
 
     #[must_use]
+    pub const fn behind(&self, bytes: u64) -> Self {
+        Self {
+            offset: self.offset.saturating_add(bytes),
+            length: self.length.saturating_sub(bytes),
+        }
+    }
+
+    #[must_use]
     pub fn up_to(&self, end: u64) -> Self {
         Self {
             offset: self.offset,

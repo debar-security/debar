@@ -14,8 +14,8 @@ use std::process::Command;
 mod lzma_symbols;
 
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_verdict,
-    release_binaries, run, scratch_directory, write_file,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
+    native_verdict, release_binaries, run, scratch_directory, write_file,
 };
 use crafted::{cws as flash_cws, stored_zlib, zws as flash_zws};
 use flate2::write::{DeflateEncoder, ZlibEncoder};
@@ -1864,6 +1864,231 @@ fn check_measured_zlib_cuts(directory: &Path, image: &Path, requirement: &str) {
         checked, rows,
         "{requirement}: every zlib cut row reached its assertions"
     );
+}
+
+const DEFINE_BINARY_DATA: u16 = 87;
+const DEFINE_SPRITE: u16 = 39;
+const SHOW_FRAME: u16 = 1;
+const DO_ABC: u16 = 82;
+const CARRIED: &str = "files-in-flash-file";
+const FRAME_SIZE: [u8; 4] = [0x28, 0, 0, 0];
+const FRAME_RATE_AND_COUNT: [u8; 4] = [0, 24, 1, 0];
+
+fn tag(code: u16, contents: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(contents.len()).unwrap();
+    match u16::try_from(length) {
+        Ok(short) if short < 0x3f => [&((code << 6) | short).to_le_bytes(), contents].concat(),
+        _ => [
+            &((code << 6) | 0x3f).to_le_bytes(),
+            length.to_le_bytes().as_slice(),
+            contents,
+        ]
+        .concat(),
+    }
+}
+
+fn carrying(file: &[u8]) -> Vec<u8> {
+    tag(DEFINE_BINARY_DATA, &[&[1, 0, 0, 0, 0, 0], file].concat())
+}
+
+fn body_of_tags(tags: &[Vec<u8>]) -> Vec<u8> {
+    [
+        FRAME_SIZE.to_vec(),
+        FRAME_RATE_AND_COUNT.to_vec(),
+        tags.concat(),
+        tag(SHOW_FRAME, b""),
+        vec![0, 0],
+    ]
+    .concat()
+}
+
+fn uncompressed_of(tags: &[Vec<u8>]) -> Vec<u8> {
+    let body = body_of_tags(tags);
+    uncompressed(declared_for(&body), &body)
+}
+
+fn cws_of(tags: &[Vec<u8>]) -> Vec<u8> {
+    let body = body_of_tags(tags);
+    cws(declared_for(&body), &zlib(&body))
+}
+
+fn zws_of(tags: &[Vec<u8>]) -> Vec<u8> {
+    let body = body_of_tags(tags);
+    zws(declared_for(&body), &lzma(&body, true))
+}
+
+struct Carried {
+    verdict: String,
+    detections: Vec<String>,
+    limits: Vec<String>,
+    left: Vec<String>,
+}
+
+fn natively(directory: &Path, image: &Path, file: &[u8], settings: &[&str]) -> Carried {
+    let input = directory.join("natively");
+    write_file(&input, file).unwrap();
+    let record = native_scan(image, settings, &input).unwrap();
+    let texts = |field: &str, key: &str| -> Vec<String> {
+        record[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
+            .collect()
+    };
+    Carried {
+        verdict: record["verdict"].as_str().unwrap().to_owned(),
+        detections: texts("detections", "name"),
+        limits: texts("findings", "limit"),
+        left: texts("findings", "what"),
+    }
+}
+
+fn databases_of(
+    test: &str,
+    signatures: &[u8],
+    switches: &[u8],
+) -> (acceptance::ScratchDirectory, CompiledImage) {
+    let directory = scratch_directory(test).unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+    write_file(&databases.join("other.ndb"), signatures).unwrap();
+    if !switches.is_empty() {
+        write_file(&databases.join("daily.cfg"), switches).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    (directory, compiled)
+}
+
+#[test]
+fn a_file_another_flash_file_carries_is_scanned_as_an_object_of_its_own_in_native_mode() {
+    const REQUIREMENT: &str =
+        "A File Another Flash File Carries Is Scanned As An Object Of Its Own In Native Mode";
+    let (directory, compiled) =
+        databases_of("flash-carried", b"Test.Body:0:*:4d41524b2d424f4459\n", b"");
+    let native = |file: &[u8]| natively(&directory, &compiled.image, file, &[]);
+    let code = tag(DO_ABC, &[7; 100]);
+    let inner = cws_of(&[tag(DO_ABC, &body_of(400))]);
+    let sprite = tag(
+        DEFINE_SPRITE,
+        &[
+            vec![2, 0, 1, 0],
+            tag(SHOW_FRAME, b""),
+            carrying(&inner),
+            vec![0, 0],
+        ]
+        .concat(),
+    );
+    let broken_sprite = tag(
+        DEFINE_SPRITE,
+        &[2, 0, 1, 0, 0xff, 0xff, 0xff, 0xff, 0xff, 0x7f],
+    );
+    let nested = (0..4).fold(inner.clone(), |file, level| {
+        let tags = [code.clone(), carrying(&file)];
+        if level % 2 == 0 {
+            zws_of(&tags)
+        } else {
+            cws_of(&tags)
+        }
+    });
+
+    for (case, file) in [
+        (
+            "uncompressed",
+            uncompressed_of(&[code.clone(), carrying(&inner)]),
+        ),
+        ("zlib", cws_of(&[code.clone(), carrying(&inner)])),
+        ("LZMA", zws_of(&[code.clone(), carrying(&inner)])),
+        (
+            "an LZMA file carried",
+            uncompressed_of(&[carrying(&zws_of(&[tag(DO_ABC, &body_of(400))]))]),
+        ),
+        (
+            "the second of two",
+            uncompressed_of(&[carrying(b"harmless words"), carrying(&inner)]),
+        ),
+        ("in a sprite", uncompressed_of(&[sprite])),
+        (
+            "behind a sprite whose tags reach past it",
+            uncompressed_of(&[broken_sprite, carrying(&inner)]),
+        ),
+        ("carried in carried files", nested.clone()),
+    ] {
+        assert!(
+            !file.windows(9).any(|bytes| bytes == b"MARK-BODY"),
+            "{case}"
+        );
+        let seen = native(&file);
+        assert_eq!(seen.verdict, "detected", "{REQUIREMENT}: {case}");
+        assert_eq!(seen.detections, [BODY], "{REQUIREMENT}: {case}");
+        assert!(seen.limits.is_empty(), "{REQUIREMENT}: {case}");
+    }
+
+    let carrier = uncompressed_of(&[code.clone(), carrying(&inner)]);
+    let reported = objects(&directory, &compiled.image, &carrier, &[]);
+    assert_eq!(reported.len(), 1, "{REQUIREMENT}: {reported:?}");
+    let every = objects(
+        &directory,
+        &compiled.image,
+        &carrier,
+        &["--unproved-extra-content"],
+    );
+    let below_it = the_child(&every, REQUIREMENT);
+    assert_eq!(below_it["sha256"], sha256(&inner), "{REQUIREMENT}");
+    assert_eq!(below_it["type"], "CL_TYPE_SWF", "{REQUIREMENT}");
+
+    what_is_left_of_carried_files_is_named(REQUIREMENT, &nested, &carrier);
+}
+
+fn what_is_left_of_carried_files_is_named(requirement: &str, nested: &[u8], carrier: &[u8]) {
+    let (directory, compiled) = databases_of("flash-carried-left", UNRELATED_SIGNATURE, b"");
+    let native =
+        |file: &[u8], settings: &[&str]| natively(&directory, &compiled.image, file, settings);
+    let harmless = uncompressed_of(&[tag(DO_ABC, &[7; 400]), carrying(&[b'a'; 300])]);
+    let cut_at = |length: usize| harmless[..length].to_vec();
+    let in_the_file_carried = harmless.len() - 100;
+    for (case, file, settings, limits) in [
+        ("whole", harmless.clone(), &[][..], vec![]),
+        ("nested", nested.to_vec(), &[], vec![]),
+        (
+            "within the file carried",
+            cut_at(in_the_file_carried),
+            &[],
+            vec!["damaged-structure"],
+        ),
+        ("within another tag", cut_at(300), &[], vec![]),
+        (
+            "objects",
+            harmless.clone(),
+            &["--limits.extra-content-objects=0"],
+            vec!["extra-content-objects"],
+        ),
+        (
+            "depth",
+            nested.to_vec(),
+            &["--limits.depth=5"],
+            vec!["depth"],
+        ),
+    ] {
+        let seen = native(&file, settings);
+        assert_eq!(seen.limits, limits, "{requirement}: {case}");
+        let verdict = if limits.is_empty() {
+            "clean"
+        } else {
+            "incomplete"
+        };
+        assert_eq!(seen.verdict, verdict, "{requirement}: {case}");
+    }
+
+    let (directory, compiled) = databases_of(
+        "flash-carried-switched-off",
+        UNRELATED_SIGNATURE,
+        FLASH_READING_OFF,
+    );
+    let seen = natively(&directory, &compiled.image, carrier, &[]);
+    assert_eq!(seen.verdict, "incomplete", "{requirement}: switched off");
+    assert_eq!(seen.left, [CARRIED], "{requirement}: switched off");
 }
 
 mod crafted {

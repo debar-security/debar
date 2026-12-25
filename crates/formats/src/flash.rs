@@ -1,8 +1,10 @@
+mod carried_files;
 mod child_output;
 mod compressed_child;
 mod header;
 mod lzma_body;
 mod steps;
+mod tags;
 mod zlib_body;
 
 use debar_image::{EngineFeature, ObjectKind};
@@ -11,7 +13,10 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::facts::LeftByASwitch;
+use crate::flash::carried_files::CarriedFiles;
 use crate::flash::compressed_child::CompressedChild;
+use crate::flash::header::compressed_header;
+use crate::flash::tags::Tags;
 use crate::formats::Format;
 use crate::module::{FeatureSwitch, FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
@@ -30,17 +35,21 @@ pub const FORMAT: Format = Format {
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Flash];
 const COMPRESSED_SIGNATURES: [&[u8; 3]; 2] = [b"CWS", b"ZWS"];
 
-fn compressed_flash_file_left_unopened(
-    object: &Object<'_>,
-) -> Result<Option<LeftByASwitch>, InputError> {
+fn flash_file_left_unopened(object: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
     let mut start = [0u8; 3];
     if object.length() < 3 {
         return Ok(None);
     }
     object.read_at(0, &mut start)?;
-    Ok(COMPRESSED_SIGNATURES
-        .contains(&&start)
-        .then_some(LeftByASwitch::CompressedFlashFile))
+    if COMPRESSED_SIGNATURES.contains(&&start) {
+        return Ok(Some(LeftByASwitch::CompressedFlashFile));
+    }
+    let Some(mut tags) = Tags::of(object)? else {
+        return Ok(None);
+    };
+    Ok(tags
+        .next_carried(object)?
+        .map(|_| LeftByASwitch::FilesInFlashFile))
 }
 
 impl FormatModule for FlashFiles {
@@ -59,15 +68,18 @@ impl FormatModule for FlashFiles {
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         Some(FeatureSwitch {
             feature: EngineFeature::DocumentSwf,
-            left_unopened_when_off: compressed_flash_file_left_unopened,
+            left_unopened_when_off: flash_file_left_unopened,
         })
     }
 
     fn open<'o>(
         &self,
         object: Object<'o>,
-        _context: &mut ModuleContext,
+        context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
+        if compressed_header(&object)?.is_none() {
+            return Ok(Box::new(CarriedFiles::of(&object, context)?));
+        }
         Ok(Box::new(CompressedChild::new(object)))
     }
 }
