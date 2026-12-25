@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T10:29:37Z",
+ "generatedAt": "2026-12-25T10:38:55Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -79,23 +79,13 @@
    "label": "goal: Detection: mail",
    "state": "not-started",
    "counts": {
-    "open": 1,
+    "open": 0,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 841,
-     "title": "A few damaged messages have a link reported by the reference scanner and not by Debar",
-     "url": "https://github.com/debar-security/debar/issues/841",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 781,
      "title": "Links in mail are not checked for phishing, though the link lists are loaded",
@@ -143,63 +133,13 @@
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 2,
     "closed14d": 4,
     "active": 2,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 265,
-     "title": "A VBA project's module streams are decompressed twice in every read of the project",
-     "url": "https://github.com/debar-security/debar/issues/265",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 266,
-     "title": "A VBA project's module streams are decompressed twice in every read of the project",
-     "url": "https://github.com/debar-security/debar/issues/266",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 317,
-     "title": "Scan the native data of OLE1 objects in RTF whose class is neither a package nor a compound file",
-     "url": "https://github.com/debar-security/debar/issues/317",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 338,
-     "title": "Prove the RTF module's remaining edges: heap fixtures, native results, depth, the scan-room alert and the five-byte rule",
-     "url": "https://github.com/debar-security/debar/issues/338",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 351,
-     "title": "Pin four more RTF behaviours with tests: sibling object data, the alert-on refusal, first-match order, each damage source",
-     "url": "https://github.com/debar-security/debar/issues/351",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 797,
      "title": "Files attached to Office documents are not taken out of their packages",
@@ -292,53 +232,13 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 3,
     "closed14d": 1,
     "active": 3,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 153,
-     "title": "A PDF object stream left out by its fixed room is reported as bounded by memory.produced-bytes",
-     "url": "https://github.com/debar-security/debar/issues/153",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 161,
-     "title": "Finding objects among wide ones in a PDF object stream that is not held costs 15 times the work",
-     "url": "https://github.com/debar-security/debar/issues/161",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 177,
-     "title": "PDF object-stream follow-ups: per-filter bound test, part room, uncharged parsing, attachment room",
-     "url": "https://github.com/debar-security/debar/issues/177",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 756,
-     "title": "A /Crypt stream filter in a decryptable PDF is not applied as the reference applies it",
-     "url": "https://github.com/debar-security/debar/issues/756",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 826,
      "title": "Some PDF attachments are not decoded",
@@ -435,83 +335,13 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 27,
+    "open": 16,
     "closed14d": 8,
     "active": 10,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 174,
-     "title": "Follow-ups from the review of xz file scanning (#156)",
-     "url": "https://github.com/debar-security/debar/issues/174",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 176,
-     "title": "Follow-ups from the review of 7z archive scanning (#169)",
-     "url": "https://github.com/debar-security/debar/issues/176",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 184,
-     "title": "Fail a 7z PPMd folder whose range code does not end clean, as the reference does",
-     "url": "https://github.com/debar-security/debar/issues/184",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 263,
-     "title": "Scan the files of 7z folders compressed by methods and filters Debar does not decode",
-     "url": "https://github.com/debar-security/debar/issues/263",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 299,
-     "title": "Make the CAB LZX decoder's history bound, late-read requirement and fixtures exact",
-     "url": "https://github.com/debar-security/debar/issues/299",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 316,
-     "title": "Settle the CAB LZX folder's sub-32 KiB history case, and tighten its fixtures and offset-0 test",
-     "url": "https://github.com/debar-security/debar/issues/316",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 319,
-     "title": "Report an empty deflate code-length code as corrupt, not cut short",
-     "url": "https://github.com/debar-security/debar/issues/319",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 893,
      "title": "Scan the files of ISO 9660 disk images",
@@ -647,16 +477,6 @@
      "pr": null
     },
     {
-     "number": 948,
-     "title": "Sparse files in tar archives are scanned without their holes",
-     "url": "https://github.com/debar-security/debar/issues/948",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 990,
      "title": "An HFS+ volume in a disk image can go unrecognised and unnamed",
      "url": "https://github.com/debar-security/debar/issues/990",
@@ -676,36 +496,6 @@
        "harness": "pending"
       }
      }
-    },
-    {
-     "number": 991,
-     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
-     "url": "https://github.com/debar-security/debar/issues/991",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 992,
-     "title": "A container signature for members of 0 bytes matches members of any size",
-     "url": "https://github.com/debar-security/debar/issues/992",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 994,
-     "title": "A whole xz, 7z, cabinet or DMG file holding a ZIP is not named as damaged",
-     "url": "https://github.com/debar-security/debar/issues/994",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
     },
     {
      "number": 1005,
@@ -877,103 +667,13 @@
    "label": "goal: Detection: executables",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 2,
     "closed14d": 1,
     "active": 1,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 147,
-     "title": "A version-information signature split into parts matches where the reference does not",
-     "url": "https://github.com/debar-security/debar/issues/147",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 173,
-     "title": "Keep a pass's outcomes when the optional version-information walk fails, and read the resource directory only when wanted",
-     "url": "https://github.com/debar-security/debar/issues/173",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 175,
-     "title": "Work refusals around version information stop more matching than they should",
-     "url": "https://github.com/debar-security/debar/issues/175",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 198,
-     "title": "Debar never reports a broken executable when broken-executable alerts are on",
-     "url": "https://github.com/debar-security/debar/issues/198",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 232,
-     "title": "The default certificate validity moment comes from any container's build time, signed or not",
-     "url": "https://github.com/debar-security/debar/issues/232",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 233,
-     "title": "No real signed file with a legacy countersignature proves trust through a timestamp",
-     "url": "https://github.com/debar-security/debar/issues/233",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 248,
-     "title": "Charge Authenticode trust memory exactly, bound its fuzzing, and settle whether scanned bytes form a snapshot",
-     "url": "https://github.com/debar-security/debar/issues/248",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 297,
-     "title": "A UPX-shaped pair that cannot be unpacked can still name scan-size",
-     "url": "https://github.com/debar-security/debar/issues/297",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 311,
-     "title": "UPX unpacking: tighten five requirement tests and doc statements from #268's review",
-     "url": "https://github.com/debar-security/debar/issues/311",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 343,
      "title": "Trust-digest sighting can list digests that were only computed for detection",
@@ -1031,7 +731,7 @@
    "label": "goal: Detection: pictures",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 1,
     "closed14d": 2,
     "active": 1,
     "waiting": 0
@@ -1058,36 +758,6 @@
        "harness": "none"
       }
      }
-    },
-    {
-     "number": 879,
-     "title": "Some small undamaged GIFs get no fingerprint",
-     "url": "https://github.com/debar-security/debar/issues/879",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 915,
-     "title": "The fuzz target picture_tiff fails on a damaged TIFF its comparison decoder panics on",
-     "url": "https://github.com/debar-security/debar/issues/915",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 976,
-     "title": "Large progressive JPEGs in a TIFF, or marked as Motion JPEG, end incomplete",
-     "url": "https://github.com/debar-security/debar/issues/976",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
     },
     {
      "number": 707,
@@ -1127,43 +797,13 @@
    "label": "goal: Detection: signature programs",
    "state": "not-started",
    "counts": {
-    "open": 3,
+    "open": 0,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 306,
-     "title": "The program-section fuzz targets reach every record and every argument",
-     "url": "https://github.com/debar-security/debar/issues/306",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 407,
-     "title": "A signature program's run costs no more processor time per unit of work than the reference's, on simple instructions and calls",
-     "url": "https://github.com/debar-security/debar/issues/407",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 866,
-     "title": "Signature programs at a Windows executable's hook points differ from the reference in three small ways",
-     "url": "https://github.com/debar-security/debar/issues/866",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 413,
      "title": "Hook programs are named only where the reference reaches their hook point, and fold their debug answers as the reference does",
@@ -1203,7 +843,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 3,
     "closed14d": 10,
     "active": 2,
     "waiting": 0
@@ -1214,76 +854,6 @@
      "number": 86,
      "title": "Debar's own PDF and matcher bounds can lose detections the reference makes",
      "url": "https://github.com/debar-security/debar/issues/86",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 155,
-     "title": "Requirements proving each detection beyond the reference",
-     "url": "https://github.com/debar-security/debar/issues/155",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 199,
-     "title": "Four more hash lines are shadowed by duplicate keys than at the earlier count",
-     "url": "https://github.com/debar-security/debar/issues/199",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 220,
-     "title": "A limit alert can hide a detection the same pass already found, in one-detection mode",
-     "url": "https://github.com/debar-security/debar/issues/220",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 228,
-     "title": "A rescan that runs out of scan time partway through loses the detections its pass settled after it",
-     "url": "https://github.com/debar-security/debar/issues/228",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 243,
-     "title": "The first-alert requirement does not state its scan-time exception",
-     "url": "https://github.com/debar-security/debar/issues/243",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 329,
-     "title": "Far candidates outside a chosen stop window still spend the waiting-candidates bound",
-     "url": "https://github.com/debar-security/debar/issues/329",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 830,
-     "title": "A signature program can be told too small a count when one alternative reaches far ahead",
-     "url": "https://github.com/debar-security/debar/issues/830",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1310,26 +880,6 @@
        "harness": "pending"
       }
      }
-    },
-    {
-     "number": 855,
-     "title": "A file type mark whose parts lie any distance apart lists only its first start",
-     "url": "https://github.com/debar-security/debar/issues/855",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 929,
-     "title": "A repeated group with an alternative that can match nothing is counted wrongly in an operator's signature",
-     "url": "https://github.com/debar-security/debar/issues/929",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
     },
     {
      "number": 1006,
@@ -1472,7 +1022,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 35,
+    "open": 21,
     "closed14d": 30,
     "active": 8,
     "waiting": 0
@@ -1480,79 +1030,9 @@
    "measurement": null,
    "issues": [
     {
-     "number": 138,
-     "title": "A first-match stop after a trust check that crossed the time limit reports a complete scan",
-     "url": "https://github.com/debar-security/debar/issues/138",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 144,
-     "title": "Native mode's results do not report what a file holds beside the verdict",
-     "url": "https://github.com/debar-security/debar/issues/144",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 150,
-     "title": "Follow-ups from the review of #100",
-     "url": "https://github.com/debar-security/debar/issues/150",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 234,
-     "title": "Byte store follow-ups: the 0B equal-detections promise needs its scan-time exception, and a failed sweep leaves a published spill directory",
-     "url": "https://github.com/debar-security/debar/issues/234",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 269,
      "title": "Content a claiming module skips, and the typing paths, keep their not-scanned records",
      "url": "https://github.com/debar-security/debar/issues/269",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 328,
-     "title": "Report a spill fault met while giving memory back, not just no room",
-     "url": "https://github.com/debar-security/debar/issues/328",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 365,
-     "title": "Report extra content's format limits as extra, and prove the trust check at no added scan time",
-     "url": "https://github.com/debar-security/debar/issues/365",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 399,
-     "title": "Bound and name extra content's memory and limits exactly",
-     "url": "https://github.com/debar-security/debar/issues/399",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1572,7 +1052,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1605,16 +1085,6 @@
      "number": 807,
      "title": "Ordinary installers are never scanned whole at the default settings",
      "url": "https://github.com/debar-security/debar/issues/807",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 814,
-     "title": "Rare whole files called damaged, and a cause unsaid beside another",
-     "url": "https://github.com/debar-security/debar/issues/814",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1682,16 +1152,6 @@
      "pr": null
     },
     {
-     "number": 942,
-     "title": "An xxencoded block in mail is neither decoded nor named",
-     "url": "https://github.com/debar-security/debar/issues/942",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 961,
      "title": "The compressed rich text body of an Outlook message (.msg) is not scanned, and nothing says so",
      "url": "https://github.com/debar-security/debar/issues/961",
@@ -1726,46 +1186,6 @@
      "number": 969,
      "title": "What a disk image keeps for the program that wrote it is counted as read, not scanned",
      "url": "https://github.com/debar-security/debar/issues/969",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 970,
-     "title": "Two kinds of ordinary disk image are called damaged",
-     "url": "https://github.com/debar-security/debar/issues/970",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 975,
-     "title": "A help file whose pages lie in several intervals in turn can use up the scan time",
-     "url": "https://github.com/debar-security/debar/issues/975",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 978,
-     "title": "What a OneNote section kept on a disk holds beside its embedded files is not scanned",
-     "url": "https://github.com/debar-security/debar/issues/978",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 979,
-     "title": "A OneNote notebook's table of contents (.onetoc2) is named, not opened",
-     "url": "https://github.com/debar-security/debar/issues/979",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1818,16 +1238,6 @@
      "number": 993,
      "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
      "url": "https://github.com/debar-security/debar/issues/993",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 998,
-     "title": "Scan the whole members in a piece of a ZIP archive instead of only naming the piece",
-     "url": "https://github.com/debar-security/debar/issues/998",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2219,103 +1629,13 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 42,
+    "open": 12,
     "closed14d": 18,
     "active": 7,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 162,
-     "title": "The signature compiler's own bounds are settings",
-     "url": "https://github.com/debar-security/debar/issues/162",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 165,
-     "title": "A child read whole from a regenerated parent is held twice while it is scanned",
-     "url": "https://github.com/debar-security/debar/issues/165",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 179,
-     "title": "A paged re-read's refund stays when the read's charge is refused",
-     "url": "https://github.com/debar-security/debar/issues/179",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 190,
-     "title": "Fourteen fixed bounds in the format modules and scan core have no recorded basis",
-     "url": "https://github.com/debar-security/debar/issues/190",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 208,
-     "title": "A CAB stored file cut to the size limit can spend the scan time before its kept bytes reach matching",
-     "url": "https://github.com/debar-security/debar/issues/208",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 210,
-     "title": "The produced-bytes acceptance validator reads malformed report arrays as empty",
-     "url": "https://github.com/debar-security/debar/issues/210",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 213,
-     "title": "The produced-bytes scan-time explanation miscounts two-view limits and does not compare findings after a rerun passes the stop",
-     "url": "https://github.com/debar-security/debar/issues/213",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 229,
-     "title": "Kept bytes in memory are paged below memory.whole-object-bytes",
-     "url": "https://github.com/debar-security/debar/issues/229",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 230,
-     "title": "The byte store's misuse is caught when the scan runs, not when it compiles",
-     "url": "https://github.com/debar-security/debar/issues/230",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 231,
      "title": "One signature's repeated later part grows a scan's memory while its first part waits",
@@ -2327,109 +1647,9 @@
      "pr": null
     },
     {
-     "number": 253,
-     "title": "A refused window of a regenerated object is read into memory before it is admitted",
-     "url": "https://github.com/debar-security/debar/issues/253",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 283,
-     "title": "The bounds check trusts each ledger basis it cannot see, and knows a bound only by its name",
-     "url": "https://github.com/debar-security/debar/issues/283",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 293,
-     "title": "Prove the RTF fuzz target's amplified inputs reach the parser, outside fuzzing",
-     "url": "https://github.com/debar-security/debar/issues/293",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 298,
-     "title": "Fuzz compressed Flash files with a decoder window smaller than their history",
-     "url": "https://github.com/debar-security/debar/issues/298",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 312,
-     "title": "Two bounds-check records are wrong or incomplete: the uuencoded line's basis and module-alias defaults",
-     "url": "https://github.com/debar-security/debar/issues/312",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 313,
-     "title": "The lzma_decoder fuzz target cannot tell an early OutputFull stop from a full room",
-     "url": "https://github.com/debar-security/debar/issues/313",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 318,
      "title": "Count every decoder's history in the scan's memory and fit the worst case at the defaults",
      "url": "https://github.com/debar-security/debar/issues/318",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 322,
-     "title": "Charge the room an RTF packaged child's retained native bytes occupy while it is scanned",
-     "url": "https://github.com/debar-security/debar/issues/322",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 398,
-     "title": "Type finds held at offsets: worst-order work test, setting text and reach coverage",
-     "url": "https://github.com/debar-security/debar/issues/398",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 415,
-     "title": "The type-finds bound's wording omits the first and last find each kind keeps",
-     "url": "https://github.com/debar-security/debar/issues/415",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 428,
-     "title": "The produced-bytes oracle checks a cut-short final read by offset and length only",
-     "url": "https://github.com/debar-security/debar/issues/428",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2497,59 +1717,9 @@
      }
     },
     {
-     "number": 765,
-     "title": "One scan's stated peak does not say where the matcher's resting parts are counted",
-     "url": "https://github.com/debar-security/debar/issues/765",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 838,
-     "title": "Reading an OLE2 document's macro project costs over three times what it is charged",
-     "url": "https://github.com/debar-security/debar/issues/838",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 846,
      "title": "Reading one tag of a web page can hold many times the page's size in memory",
      "url": "https://github.com/debar-security/debar/issues/846",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 847,
-     "title": "Parts of the cost search can stop working without a test failing",
-     "url": "https://github.com/debar-security/debar/issues/847",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 856,
-     "title": "Memory held while a large regular expression is compiled and searched is in no stated peak",
-     "url": "https://github.com/debar-security/debar/issues/856",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 885,
-     "title": "Mailboxes of very short messages, and base64 of padding, cost more to read again than they are charged",
-     "url": "https://github.com/debar-security/debar/issues/885",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2567,69 +1737,9 @@
      "pr": null
     },
     {
-     "number": 907,
-     "title": "Minor review findings of #863: part units refused, the image behind kept container signatures, an unnamed limit, and the fuzz oracle",
-     "url": "https://github.com/debar-security/debar/issues/907",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 912,
      "title": "With `memory.picture` at `unbounded`, one small TIFF can end the whole scan process",
      "url": "https://github.com/debar-security/debar/issues/912",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 930,
-     "title": "The cost of searching a web page's style grows with the square of a run of certain characters",
-     "url": "https://github.com/debar-security/debar/issues/930",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 949,
-     "title": "One signature program can use up the allowance all programs of a scan share",
-     "url": "https://github.com/debar-security/debar/issues/949",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 962,
-     "title": "The lists of limits and facts in the scan core cost work that grows with the square of their length",
-     "url": "https://github.com/debar-security/debar/issues/962",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 971,
-     "title": "A malformed baseline JPEG decoded as a whole picture costs up to 1.5 times the most its charge allows",
-     "url": "https://github.com/debar-security/debar/issues/971",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 1021,
-     "title": "The night's fuzzing of main did not finish",
-     "url": "https://github.com/debar-security/debar/issues/1021",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2867,25 +1977,15 @@
    ],
    "gaps": [],
    "label": "goal: debar scan confines itself",
-   "state": "not-started",
+   "state": "done",
    "counts": {
-    "open": 1,
+    "open": 0,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 777,
-     "title": "A walk that cannot hold its own spill directory open says nothing and may scan it",
-     "url": "https://github.com/debar-security/debar/issues/777",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 509,
      "title": "Review findings on debar scan's confinement recorded in #408's comments remain open",
@@ -2923,7 +2023,7 @@
    "label": "goal: At least 2x the reference's speed",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 1,
     "closed14d": 7,
     "active": 1,
     "waiting": 0
@@ -2997,106 +2097,6 @@
     ]
    },
    "issues": [
-    {
-     "number": 8,
-     "title": "The reference scanner's throughput was measured on a busy machine",
-     "url": "https://github.com/debar-security/debar/issues/8",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 29,
-     "title": "Real PDFs spend about a third of their scan time in one regular expression",
-     "url": "https://github.com/debar-security/debar/issues/29",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 48,
-     "title": "Plain text costs nearly three times as much since its normalised view is matched",
-     "url": "https://github.com/debar-security/debar/issues/48",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 72,
-     "title": "Large compressed files are decoded several times per scan",
-     "url": "https://github.com/debar-security/debar/issues/72",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 90,
-     "title": "A Windows executable costs about 14 times as much to scan as random binary data",
-     "url": "https://github.com/debar-security/debar/issues/90",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 274,
-     "title": "Budget and ratchet the speed of scanning CAB archives",
-     "url": "https://github.com/debar-security/debar/issues/274",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 771,
-     "title": "The first pass over every byte is the largest cost of scanning plain files, and uses no vector instructions",
-     "url": "https://github.com/debar-security/debar/issues/771",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 772,
-     "title": "Most candidates the first pass raises are rejected late, which is the largest cost on small programs",
-     "url": "https://github.com/debar-security/debar/issues/772",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 773,
-     "title": "Unpacking is over half the cost of scanning bzip2, xz and 7z files",
-     "url": "https://github.com/debar-security/debar/issues/773",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 774,
-     "title": "Producing a web page's normalised views costs more than any other part of scanning it",
-     "url": "https://github.com/debar-security/debar/issues/774",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 876,
      "title": "No check holds the speed of pictures, ZIP, RAR and Office documents",
@@ -3203,55 +2203,15 @@
    ],
    "gaps": [],
    "label": "goal: debar scan and the library",
-   "state": "not-started",
+   "state": "done",
    "counts": {
-    "open": 4,
+    "open": 0,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 167,
-     "title": "debar scan's results and tests still depend on descriptor limits and timing",
-     "url": "https://github.com/debar-security/debar/issues/167",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 256,
-     "title": "Streamed input and the architecture give two outcomes when a stream's spill and required content's exceed the pool",
-     "url": "https://github.com/debar-security/debar/issues/256",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 331,
-     "title": "Design docs: streamed input's spill concurrency and admission refusal after per-scan spill keys",
-     "url": "https://github.com/debar-security/debar/issues/331",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 982,
-     "title": "The digest of the settings follows the free disk space",
-     "url": "https://github.com/debar-security/debar/issues/982",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 533,
      "title": "Walk settings and the directory gate's limits: entry cap, one filesystem, bind-mount loops, listing without /proc",
@@ -3302,9 +2262,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "5d9125010dd559244d5a05607fe10cc707d45cf9",
-     "committedAt": "2026-12-25T09:55:25Z",
-     "commitsBehindMain": 0,
+     "sha": "eba80c8ddbfa2f80452faeba5c73a92b0c9beb6f",
+     "committedAt": "2026-12-25T08:30:24Z",
+     "commitsBehindMain": 1,
      "mainHead": "5d9125010dd559244d5a05607fe10cc707d45cf9"
     },
     "checks": {
@@ -3330,33 +2290,13 @@
    "label": "goal: Serverless deployment",
    "state": "active",
    "counts": {
-    "open": 7,
+    "open": 4,
     "closed14d": 5,
     "active": 1,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 386,
-     "title": "spill.space: refuse no earlier than its words say, and make its unit hard to misuse",
-     "url": "https://github.com/debar-security/debar/issues/386",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 692,
-     "title": "A serverless handler cannot stream an object into debar scan; it must write it to temporary space first",
-     "url": "https://github.com/debar-security/debar/issues/692",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 694,
      "title": "One scan at the default settings needs about 4 GB of memory and 4 GB of temporary space, more than most serverless functions have",
@@ -3402,16 +2342,6 @@
      "number": 725,
      "title": "Fit 1 and 2 GiB serverless functions at the defaults by letting memory.picture take what memory.budget leaves",
      "url": "https://github.com/debar-security/debar/issues/725",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 875,
-     "title": "spill.space at auto does not count the image's copy in the same temporary space, so a start that could fit is refused",
-     "url": "https://github.com/debar-security/debar/issues/875",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3485,7 +2415,7 @@
    "label": "goal: Updates and live swap",
    "state": "not-started",
    "counts": {
-    "open": 7,
+    "open": 2,
     "closed14d": 4,
     "active": 0,
     "waiting": 0
@@ -3493,59 +2423,9 @@
    "measurement": null,
    "issues": [
     {
-     "number": 74,
-     "title": "Two writers through the filesystem gate can clobber each other's temporary file",
-     "url": "https://github.com/debar-security/debar/issues/74",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 337,
-     "title": "Process gate: cleanup across concurrent calls, and probe helpers that cannot execute",
-     "url": "https://github.com/debar-security/debar/issues/337",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 347,
-     "title": "An update whose set lacks daily is not held to update.max-age for it",
-     "url": "https://github.com/debar-security/debar/issues/347",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 349,
-     "title": "Updater follow-ups from the review of #303",
-     "url": "https://github.com/debar-security/debar/issues/349",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 350,
      "title": "An image of the old database-entry layout is refused at opening, and the trust requirement states the regenerated-content exception",
      "url": "https://github.com/debar-security/debar/issues/350",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 432,
-     "title": "Strengthen the proof and messages of rebuilding an unreadable image",
-     "url": "https://github.com/debar-security/debar/issues/432",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3619,23 +2499,13 @@
    "label": "goal: User documentation",
    "state": "active",
    "counts": {
-    "open": 6,
+    "open": 5,
     "closed14d": 0,
     "active": 3,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 154,
-     "title": "Follow-ups from the review of #151",
-     "url": "https://github.com/debar-security/debar/issues/154",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 485,
      "title": "ARCHITECTURE: say what owning the LZMA decoder lets the byte store do",
@@ -3725,7 +2595,7 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 5,
+    "open": 4,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
@@ -3746,16 +2616,6 @@
      "number": 391,
      "title": "Take sha2 0.11.3 so SHA-512 needs both aarch64 capability bits",
      "url": "https://github.com/debar-security/debar/issues/391",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 908,
-     "title": "An operator's signature can count a regular expression's matches wrongly",
-     "url": "https://github.com/debar-security/debar/issues/908",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3978,10 +2838,10 @@
       "title": "Branches that open formats no longer conflict in the bounds and reasons",
       "url": "https://github.com/debar-security/debar/pull/1016",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pass",
+       "review": "stale",
        "harness": "none"
       }
      }
@@ -4128,7 +2988,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 3,
+    "open": 117,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4136,9 +2996,669 @@
    "measurement": null,
    "issues": [
     {
+     "number": 8,
+     "title": "The reference scanner's throughput was measured on a busy machine",
+     "url": "https://github.com/debar-security/debar/issues/8",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 29,
+     "title": "Real PDFs spend about a third of their scan time in one regular expression",
+     "url": "https://github.com/debar-security/debar/issues/29",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 48,
+     "title": "Plain text costs nearly three times as much since its normalised view is matched",
+     "url": "https://github.com/debar-security/debar/issues/48",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 72,
+     "title": "Large compressed files are decoded several times per scan",
+     "url": "https://github.com/debar-security/debar/issues/72",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 74,
+     "title": "Two writers through the filesystem gate can clobber each other's temporary file",
+     "url": "https://github.com/debar-security/debar/issues/74",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 90,
+     "title": "A Windows executable costs about 14 times as much to scan as random binary data",
+     "url": "https://github.com/debar-security/debar/issues/90",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 113,
      "title": "A pull request can loosen the checks that judge it",
      "url": "https://github.com/debar-security/debar/issues/113",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 138,
+     "title": "A first-match stop after a trust check that crossed the time limit reports a complete scan",
+     "url": "https://github.com/debar-security/debar/issues/138",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 144,
+     "title": "Native mode's results do not report what a file holds beside the verdict",
+     "url": "https://github.com/debar-security/debar/issues/144",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 147,
+     "title": "A version-information signature split into parts matches where the reference does not",
+     "url": "https://github.com/debar-security/debar/issues/147",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 150,
+     "title": "Follow-ups from the review of #100",
+     "url": "https://github.com/debar-security/debar/issues/150",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 153,
+     "title": "A PDF object stream left out by its fixed room is reported as bounded by memory.produced-bytes",
+     "url": "https://github.com/debar-security/debar/issues/153",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 154,
+     "title": "Follow-ups from the review of #151",
+     "url": "https://github.com/debar-security/debar/issues/154",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 155,
+     "title": "Requirements proving each detection beyond the reference",
+     "url": "https://github.com/debar-security/debar/issues/155",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 161,
+     "title": "Finding objects among wide ones in a PDF object stream that is not held costs 15 times the work",
+     "url": "https://github.com/debar-security/debar/issues/161",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 162,
+     "title": "The signature compiler's own bounds are settings",
+     "url": "https://github.com/debar-security/debar/issues/162",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 165,
+     "title": "A child read whole from a regenerated parent is held twice while it is scanned",
+     "url": "https://github.com/debar-security/debar/issues/165",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 167,
+     "title": "debar scan's results and tests still depend on descriptor limits and timing",
+     "url": "https://github.com/debar-security/debar/issues/167",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 173,
+     "title": "Keep a pass's outcomes when the optional version-information walk fails, and read the resource directory only when wanted",
+     "url": "https://github.com/debar-security/debar/issues/173",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 174,
+     "title": "Follow-ups from the review of xz file scanning (#156)",
+     "url": "https://github.com/debar-security/debar/issues/174",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 175,
+     "title": "Work refusals around version information stop more matching than they should",
+     "url": "https://github.com/debar-security/debar/issues/175",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 176,
+     "title": "Follow-ups from the review of 7z archive scanning (#169)",
+     "url": "https://github.com/debar-security/debar/issues/176",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 177,
+     "title": "PDF object-stream follow-ups: per-filter bound test, part room, uncharged parsing, attachment room",
+     "url": "https://github.com/debar-security/debar/issues/177",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 179,
+     "title": "A paged re-read's refund stays when the read's charge is refused",
+     "url": "https://github.com/debar-security/debar/issues/179",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 184,
+     "title": "Fail a 7z PPMd folder whose range code does not end clean, as the reference does",
+     "url": "https://github.com/debar-security/debar/issues/184",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 190,
+     "title": "Fourteen fixed bounds in the format modules and scan core have no recorded basis",
+     "url": "https://github.com/debar-security/debar/issues/190",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 198,
+     "title": "Debar never reports a broken executable when broken-executable alerts are on",
+     "url": "https://github.com/debar-security/debar/issues/198",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 199,
+     "title": "Four more hash lines are shadowed by duplicate keys than at the earlier count",
+     "url": "https://github.com/debar-security/debar/issues/199",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 208,
+     "title": "A CAB stored file cut to the size limit can spend the scan time before its kept bytes reach matching",
+     "url": "https://github.com/debar-security/debar/issues/208",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 210,
+     "title": "The produced-bytes acceptance validator reads malformed report arrays as empty",
+     "url": "https://github.com/debar-security/debar/issues/210",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 213,
+     "title": "The produced-bytes scan-time explanation miscounts two-view limits and does not compare findings after a rerun passes the stop",
+     "url": "https://github.com/debar-security/debar/issues/213",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 220,
+     "title": "A limit alert can hide a detection the same pass already found, in one-detection mode",
+     "url": "https://github.com/debar-security/debar/issues/220",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 228,
+     "title": "A rescan that runs out of scan time partway through loses the detections its pass settled after it",
+     "url": "https://github.com/debar-security/debar/issues/228",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 229,
+     "title": "Kept bytes in memory are paged below memory.whole-object-bytes",
+     "url": "https://github.com/debar-security/debar/issues/229",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 230,
+     "title": "The byte store's misuse is caught when the scan runs, not when it compiles",
+     "url": "https://github.com/debar-security/debar/issues/230",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 232,
+     "title": "The default certificate validity moment comes from any container's build time, signed or not",
+     "url": "https://github.com/debar-security/debar/issues/232",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 233,
+     "title": "No real signed file with a legacy countersignature proves trust through a timestamp",
+     "url": "https://github.com/debar-security/debar/issues/233",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 234,
+     "title": "Byte store follow-ups: the 0B equal-detections promise needs its scan-time exception, and a failed sweep leaves a published spill directory",
+     "url": "https://github.com/debar-security/debar/issues/234",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 243,
+     "title": "The first-alert requirement does not state its scan-time exception",
+     "url": "https://github.com/debar-security/debar/issues/243",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 248,
+     "title": "Charge Authenticode trust memory exactly, bound its fuzzing, and settle whether scanned bytes form a snapshot",
+     "url": "https://github.com/debar-security/debar/issues/248",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 253,
+     "title": "A refused window of a regenerated object is read into memory before it is admitted",
+     "url": "https://github.com/debar-security/debar/issues/253",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 256,
+     "title": "Streamed input and the architecture give two outcomes when a stream's spill and required content's exceed the pool",
+     "url": "https://github.com/debar-security/debar/issues/256",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 263,
+     "title": "Scan the files of 7z folders compressed by methods and filters Debar does not decode",
+     "url": "https://github.com/debar-security/debar/issues/263",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 265,
+     "title": "A VBA project's module streams are decompressed twice in every read of the project",
+     "url": "https://github.com/debar-security/debar/issues/265",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 266,
+     "title": "A VBA project's module streams are decompressed twice in every read of the project",
+     "url": "https://github.com/debar-security/debar/issues/266",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 274,
+     "title": "Budget and ratchet the speed of scanning CAB archives",
+     "url": "https://github.com/debar-security/debar/issues/274",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 283,
+     "title": "The bounds check trusts each ledger basis it cannot see, and knows a bound only by its name",
+     "url": "https://github.com/debar-security/debar/issues/283",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 293,
+     "title": "Prove the RTF fuzz target's amplified inputs reach the parser, outside fuzzing",
+     "url": "https://github.com/debar-security/debar/issues/293",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 297,
+     "title": "A UPX-shaped pair that cannot be unpacked can still name scan-size",
+     "url": "https://github.com/debar-security/debar/issues/297",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 298,
+     "title": "Fuzz compressed Flash files with a decoder window smaller than their history",
+     "url": "https://github.com/debar-security/debar/issues/298",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 299,
+     "title": "Make the CAB LZX decoder's history bound, late-read requirement and fixtures exact",
+     "url": "https://github.com/debar-security/debar/issues/299",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 306,
+     "title": "The program-section fuzz targets reach every record and every argument",
+     "url": "https://github.com/debar-security/debar/issues/306",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 311,
+     "title": "UPX unpacking: tighten five requirement tests and doc statements from #268's review",
+     "url": "https://github.com/debar-security/debar/issues/311",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 312,
+     "title": "Two bounds-check records are wrong or incomplete: the uuencoded line's basis and module-alias defaults",
+     "url": "https://github.com/debar-security/debar/issues/312",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 313,
+     "title": "The lzma_decoder fuzz target cannot tell an early OutputFull stop from a full room",
+     "url": "https://github.com/debar-security/debar/issues/313",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 316,
+     "title": "Settle the CAB LZX folder's sub-32 KiB history case, and tighten its fixtures and offset-0 test",
+     "url": "https://github.com/debar-security/debar/issues/316",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 317,
+     "title": "Scan the native data of OLE1 objects in RTF whose class is neither a package nor a compound file",
+     "url": "https://github.com/debar-security/debar/issues/317",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 319,
+     "title": "Report an empty deflate code-length code as corrupt, not cut short",
+     "url": "https://github.com/debar-security/debar/issues/319",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 322,
+     "title": "Charge the room an RTF packaged child's retained native bytes occupy while it is scanned",
+     "url": "https://github.com/debar-security/debar/issues/322",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 328,
+     "title": "Report a spill fault met while giving memory back, not just no room",
+     "url": "https://github.com/debar-security/debar/issues/328",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 329,
+     "title": "Far candidates outside a chosen stop window still spend the waiting-candidates bound",
+     "url": "https://github.com/debar-security/debar/issues/329",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 331,
+     "title": "Design docs: streamed input's spill concurrency and admission refusal after per-scan spill keys",
+     "url": "https://github.com/debar-security/debar/issues/331",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 337,
+     "title": "Process gate: cleanup across concurrent calls, and probe helpers that cannot execute",
+     "url": "https://github.com/debar-security/debar/issues/337",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 338,
+     "title": "Prove the RTF module's remaining edges: heap fixtures, native results, depth, the scan-room alert and the five-byte rule",
+     "url": "https://github.com/debar-security/debar/issues/338",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 347,
+     "title": "An update whose set lacks daily is not held to update.max-age for it",
+     "url": "https://github.com/debar-security/debar/issues/347",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 349,
+     "title": "Updater follow-ups from the review of #303",
+     "url": "https://github.com/debar-security/debar/issues/349",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 351,
+     "title": "Pin four more RTF behaviours with tests: sibling object data, the alert-on refusal, first-match order, each damage source",
+     "url": "https://github.com/debar-security/debar/issues/351",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4156,9 +3676,489 @@
      "pr": null
     },
     {
+     "number": 365,
+     "title": "Report extra content's format limits as extra, and prove the trust check at no added scan time",
+     "url": "https://github.com/debar-security/debar/issues/365",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 385,
      "title": "The listener gate's restrictive socket modes and two of its requirement tests are weaker than they should be",
      "url": "https://github.com/debar-security/debar/issues/385",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 386,
+     "title": "spill.space: refuse no earlier than its words say, and make its unit hard to misuse",
+     "url": "https://github.com/debar-security/debar/issues/386",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 398,
+     "title": "Type finds held at offsets: worst-order work test, setting text and reach coverage",
+     "url": "https://github.com/debar-security/debar/issues/398",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 399,
+     "title": "Bound and name extra content's memory and limits exactly",
+     "url": "https://github.com/debar-security/debar/issues/399",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 407,
+     "title": "A signature program's run costs no more processor time per unit of work than the reference's, on simple instructions and calls",
+     "url": "https://github.com/debar-security/debar/issues/407",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 415,
+     "title": "The type-finds bound's wording omits the first and last find each kind keeps",
+     "url": "https://github.com/debar-security/debar/issues/415",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 428,
+     "title": "The produced-bytes oracle checks a cut-short final read by offset and length only",
+     "url": "https://github.com/debar-security/debar/issues/428",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 432,
+     "title": "Strengthen the proof and messages of rebuilding an unreadable image",
+     "url": "https://github.com/debar-security/debar/issues/432",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 692,
+     "title": "A serverless handler cannot stream an object into debar scan; it must write it to temporary space first",
+     "url": "https://github.com/debar-security/debar/issues/692",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 756,
+     "title": "A /Crypt stream filter in a decryptable PDF is not applied as the reference applies it",
+     "url": "https://github.com/debar-security/debar/issues/756",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 765,
+     "title": "One scan's stated peak does not say where the matcher's resting parts are counted",
+     "url": "https://github.com/debar-security/debar/issues/765",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 771,
+     "title": "The first pass over every byte is the largest cost of scanning plain files, and uses no vector instructions",
+     "url": "https://github.com/debar-security/debar/issues/771",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 772,
+     "title": "Most candidates the first pass raises are rejected late, which is the largest cost on small programs",
+     "url": "https://github.com/debar-security/debar/issues/772",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 773,
+     "title": "Unpacking is over half the cost of scanning bzip2, xz and 7z files",
+     "url": "https://github.com/debar-security/debar/issues/773",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 774,
+     "title": "Producing a web page's normalised views costs more than any other part of scanning it",
+     "url": "https://github.com/debar-security/debar/issues/774",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 777,
+     "title": "A walk that cannot hold its own spill directory open says nothing and may scan it",
+     "url": "https://github.com/debar-security/debar/issues/777",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 814,
+     "title": "Rare whole files called damaged, and a cause unsaid beside another",
+     "url": "https://github.com/debar-security/debar/issues/814",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 830,
+     "title": "A signature program can be told too small a count when one alternative reaches far ahead",
+     "url": "https://github.com/debar-security/debar/issues/830",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 838,
+     "title": "Reading an OLE2 document's macro project costs over three times what it is charged",
+     "url": "https://github.com/debar-security/debar/issues/838",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 841,
+     "title": "A few damaged messages have a link reported by the reference scanner and not by Debar",
+     "url": "https://github.com/debar-security/debar/issues/841",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 847,
+     "title": "Parts of the cost search can stop working without a test failing",
+     "url": "https://github.com/debar-security/debar/issues/847",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 855,
+     "title": "A file type mark whose parts lie any distance apart lists only its first start",
+     "url": "https://github.com/debar-security/debar/issues/855",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 856,
+     "title": "Memory held while a large regular expression is compiled and searched is in no stated peak",
+     "url": "https://github.com/debar-security/debar/issues/856",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 866,
+     "title": "Signature programs at a Windows executable's hook points differ from the reference in three small ways",
+     "url": "https://github.com/debar-security/debar/issues/866",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 875,
+     "title": "spill.space at auto does not count the image's copy in the same temporary space, so a start that could fit is refused",
+     "url": "https://github.com/debar-security/debar/issues/875",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 879,
+     "title": "Some small undamaged GIFs get no fingerprint",
+     "url": "https://github.com/debar-security/debar/issues/879",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 885,
+     "title": "Mailboxes of very short messages, and base64 of padding, cost more to read again than they are charged",
+     "url": "https://github.com/debar-security/debar/issues/885",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 907,
+     "title": "Minor review findings of #863: part units refused, the image behind kept container signatures, an unnamed limit, and the fuzz oracle",
+     "url": "https://github.com/debar-security/debar/issues/907",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 908,
+     "title": "An operator's signature can count a regular expression's matches wrongly",
+     "url": "https://github.com/debar-security/debar/issues/908",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 915,
+     "title": "The fuzz target picture_tiff fails on a damaged TIFF its comparison decoder panics on",
+     "url": "https://github.com/debar-security/debar/issues/915",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 929,
+     "title": "A repeated group with an alternative that can match nothing is counted wrongly in an operator's signature",
+     "url": "https://github.com/debar-security/debar/issues/929",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 930,
+     "title": "The cost of searching a web page's style grows with the square of a run of certain characters",
+     "url": "https://github.com/debar-security/debar/issues/930",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 942,
+     "title": "An xxencoded block in mail is neither decoded nor named",
+     "url": "https://github.com/debar-security/debar/issues/942",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 948,
+     "title": "Sparse files in tar archives are scanned without their holes",
+     "url": "https://github.com/debar-security/debar/issues/948",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 949,
+     "title": "One signature program can use up the allowance all programs of a scan share",
+     "url": "https://github.com/debar-security/debar/issues/949",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 962,
+     "title": "The lists of limits and facts in the scan core cost work that grows with the square of their length",
+     "url": "https://github.com/debar-security/debar/issues/962",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 970,
+     "title": "Two kinds of ordinary disk image are called damaged",
+     "url": "https://github.com/debar-security/debar/issues/970",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 971,
+     "title": "A malformed baseline JPEG decoded as a whole picture costs up to 1.5 times the most its charge allows",
+     "url": "https://github.com/debar-security/debar/issues/971",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 975,
+     "title": "A help file whose pages lie in several intervals in turn can use up the scan time",
+     "url": "https://github.com/debar-security/debar/issues/975",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 976,
+     "title": "Large progressive JPEGs in a TIFF, or marked as Motion JPEG, end incomplete",
+     "url": "https://github.com/debar-security/debar/issues/976",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 978,
+     "title": "What a OneNote section kept on a disk holds beside its embedded files is not scanned",
+     "url": "https://github.com/debar-security/debar/issues/978",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 979,
+     "title": "A OneNote notebook's table of contents (.onetoc2) is named, not opened",
+     "url": "https://github.com/debar-security/debar/issues/979",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 982,
+     "title": "The digest of the settings follows the free disk space",
+     "url": "https://github.com/debar-security/debar/issues/982",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 991,
+     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
+     "url": "https://github.com/debar-security/debar/issues/991",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 992,
+     "title": "A container signature for members of 0 bytes matches members of any size",
+     "url": "https://github.com/debar-security/debar/issues/992",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 994,
+     "title": "A whole xz, 7z, cabinet or DMG file holding a ZIP is not named as damaged",
+     "url": "https://github.com/debar-security/debar/issues/994",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 998,
+     "title": "Scan the whole members in a piece of a ZIP archive instead of only naming the piece",
+     "url": "https://github.com/debar-security/debar/issues/998",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1021,
+     "title": "The night's fuzzing of main did not finish",
+     "url": "https://github.com/debar-security/debar/issues/1021",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
