@@ -59,10 +59,10 @@ pub use settings::{
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READ_AHEAD, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, DeepestLevel, ExtraContentLimits, Facts,
-    LARGEST_DECODER_HISTORY_TAKEN, Limits, MOST_EXTRA_BYTES_HELD_TAKEN, Matching,
-    NotScannedRecords, ObjectSteps, PictureHashes, ReadAhead, ScanSettings, SignaturePrograms,
-    SpillOfTheProcess, SpillSpace, SpillSpaceShortfall, StepsNeeded, UnsignedPrograms,
-    ValidityMoment,
+    LARGEST_DECODER_HISTORY_TAKEN, LONGEST_ADDED_SCAN_BESIDE_AN_UNBOUNDED_ONE, Limits,
+    MOST_EXTRA_BYTES_HELD_TAKEN, Matching, NotScannedRecords, ObjectSteps, PictureHashes,
+    ReadAhead, ScanSettings, SignaturePrograms, SpillOfTheProcess, SpillSpace, SpillSpaceShortfall,
+    StepsNeeded, UnsignedPrograms, ValidityMoment,
 };
 pub use sightings::{AlertClass, ContentRead, EntrySeen, Sight, Sighting};
 pub use typing::{TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes};
