@@ -16,7 +16,7 @@ use crate::ole2::header::Geometry;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 
 const STATED_LENGTH_BYTES: u64 = 8;
-const LONGEST_PADDING: u64 = 2 * BLOCK_BYTES - 1;
+const LONGEST_PADDING: u64 = BLOCK_BYTES - 1;
 const LONGEST_TAIL_THE_REFERENCE_READS_PAST: u64 = 8;
 
 const PACKAGE_NOTED_BYTES: u64 = 64;

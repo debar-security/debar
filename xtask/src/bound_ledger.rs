@@ -495,6 +495,20 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/ole2/deciphered_stream.rs",
+        name: "LONGEST_PADDING",
+        basis: Basis::Format {
+            fact: "MS-OFFCRYPTO encrypts a package in whole AES blocks of 16 bytes, so less than one block of padding follows it",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/ole2/deciphered_stream.rs",
+        name: "LONGEST_TAIL_THE_REFERENCE_READS_PAST",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-ole2.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/ole2/walk.rs",
         name: "DEEPEST_WALKED_LEVEL",
         basis: Basis::Observed {
