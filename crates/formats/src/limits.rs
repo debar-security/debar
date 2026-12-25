@@ -134,6 +134,7 @@ pub enum Reached {
     InTheLinesAt { limit: Limit, place: u64 },
     CuttingShort(Limit),
     BeyondTheReference(Limit),
+    ByTheReferenceAlone(Limit),
     DecliningTrust(Limit),
 }
 

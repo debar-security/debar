@@ -23,8 +23,11 @@ pub mod hangul3_document;
 pub mod hangul_document;
 mod held_bytes_losses;
 pub mod help_file;
+pub mod hfs_plus_volume;
 pub mod hostile_onenote_files;
 pub mod hostile_pages;
+pub mod hostile_xar_archives;
+pub mod hostile_xml_documents;
 pub mod image_swap_cost;
 pub mod largest_file;
 pub mod lzfse_stream;
@@ -32,6 +35,7 @@ pub mod lzx_compression;
 pub mod native_scan;
 pub mod ole2_document;
 pub mod onenote_file;
+pub mod partition_tables;
 mod prefix_code_lengths;
 pub mod produced_bytes;
 pub mod program_cost;
@@ -53,6 +57,8 @@ pub mod tar_archive;
 pub mod tnef_file;
 pub mod vba_project;
 pub mod windows_executable;
+pub mod xar_archive;
+pub mod xml_document;
 pub mod xz_files;
 pub mod zip_archive;
 
@@ -88,6 +94,8 @@ pub struct Binaries {
     pub debar: PathBuf,
     pub swap_cost: PathBuf,
     pub process_gate_probe: PathBuf,
+    pub update_at_a_stated_moment: PathBuf,
+    pub compile_at_a_stated_moment: PathBuf,
 }
 
 const OF_THE_PACKAGE_A_PROCESS_BELONGS_TO: [&str; 2] = ["CARGO_PKG_", "CARGO_MANIFEST_"];
@@ -127,6 +135,8 @@ pub fn release_binaries() -> Outcome<&'static Binaries> {
                 debar: release.join("debar"),
                 swap_cost: release.join("swap-cost"),
                 process_gate_probe: release.join("process-gate-probe"),
+                update_at_a_stated_moment: release.join("update-at-a-stated-moment"),
+                compile_at_a_stated_moment: release.join("examples/compile-at-a-stated-moment"),
             })
         })
         .as_ref()

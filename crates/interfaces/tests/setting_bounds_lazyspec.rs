@@ -1508,6 +1508,8 @@ fn read_ahead_given(value: &str) -> Result<EffectiveSettings, impl std::fmt::Deb
     })
 }
 
+const PAGES_LOOKED_AT_FOR_A_PARTITION_TABLE: u64 = 3;
+
 #[test]
 fn memory_read_ahead_keeps_open_every_spilled_page_the_touch_model_holds() {
     const REQUIREMENT: &str =
@@ -1561,7 +1563,7 @@ fn memory_read_ahead_keeps_open_every_spilled_page_the_touch_model_holds() {
     assert_eq!(holding_it_all.detections, [IN_A_MEMBER], "{REQUIREMENT}");
     assert_eq!(
         at_the_default.pages_opened_from_the_spill,
-        3 * spilled,
+        3 * spilled + PAGES_LOOKED_AT_FOR_A_PARTITION_TABLE,
         "{REQUIREMENT}: past the model each spilled page is given up before it is read again"
     );
     assert_eq!(

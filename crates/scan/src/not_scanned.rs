@@ -1,6 +1,6 @@
 use debar_formats::{
-    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, UnopenedFormat,
-    Unsupported, XmlDocument,
+    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, PartitionTable,
+    UnopenedFormat, Unsupported, XmlDocument,
 };
 use debar_image::{EngineFeature, ObjectKind};
 
@@ -310,6 +310,11 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
         what: match unopened {
             LeftByASwitch::RtfDocument => "rtf-document",
             LeftByASwitch::OneNoteSection => "onenote-document",
+            LeftByASwitch::WordXmlDocument => "word-2003-xml-document",
+            LeftByASwitch::ExcelXmlDocument => "excel-2003-xml-document",
+            LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
+            LeftByASwitch::XmlDataPackage => "xdp-package",
+            LeftByASwitch::XarArchive => "xar-archive",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",
@@ -327,6 +332,9 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::NormalisedText => "normalised-text",
             LeftByASwitch::WebPageScripts => "web-page-scripts",
             LeftByASwitch::LzwStreams => "pdf-lzw-streams",
+            LeftByASwitch::BootRecord => "mbr-partition-table",
+            LeftByASwitch::GuidPartitionTable => "gpt-partition-table",
+            LeftByASwitch::ApplePartitionMap => "apple-partition-map",
         },
         cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }
@@ -425,6 +433,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
+        Fact::UnopenedVolume(volume) => Some(volume_left_unopened(volume)),
+        Fact::MarkedPartitionTable(table) => Some(not_built(match table {
+            PartitionTable::BootRecord => "mbr-partition-table",
+            PartitionTable::Guid => "gpt-partition-table",
+            PartitionTable::Apple => "apple-partition-map",
+        })),
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
         }
@@ -443,6 +457,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageViewsAfterATrustedView) => {
             Some(not_built("web-page-views-after-a-trusted-view"))
         }
+        Fact::Unsupported(Unsupported::PartitionNoneRecognises) => Some(not_built("partition")),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
@@ -548,7 +563,14 @@ mod tests {
         let unsupported = Unsupported::ALL
             .into_iter()
             .map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)).unwrap());
-        let others = volumes.chain(formats).chain(documents).chain(unsupported);
+        let tables = PartitionTable::ALL
+            .into_iter()
+            .map(|table| left_unscanned_by(Fact::MarkedPartitionTable(table)).unwrap());
+        let others = volumes
+            .chain(formats)
+            .chain(documents)
+            .chain(unsupported)
+            .chain(tables);
         kinds.chain(others.map(|left| left.what)).collect()
     }
 

@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/windows_executable_sections.rs"
+found-by-its-mark-and-holding-nothing = "two letters with no Windows program header where they point"
+
+[[reason]]
+path = "crates/formats/src/windows_executable_sections.rs"
+not-yet-on-the-accounts = "Windows executable sections"
