@@ -26,6 +26,10 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - Text larger than it is matched only through its own bytes; text of exactly it is also matched through its normalised text.
 - Text it leaves unmatched through its normalised text names the limit `normalised-text-size`, so the scan is not wholly scanned.
 
+## The Size Settings Of Web Pages And Text Do Not Bound Content Only Debar Finds
+
+- A page or text only Debar finds is matched through every normalised form it has at any value of `limits.normalised-page-size`, `limits.page-without-tags-size` and `limits.normalised-text-size`, and names none of them; `limits.added-scan-time` and `limits.extra-size` bound that work.
+
 ## limits.module-outputs Bounds The Views, Entries And Facts Format Modules Hand One Scan
 
 - A scan may take this many, plus one for each byte of each object a format module reads; one handed more ends incomplete, naming the bound.

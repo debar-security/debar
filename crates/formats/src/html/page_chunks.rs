@@ -1,6 +1,6 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::context::{CharacterReferences, PageReading};
+use crate::context::PageReading;
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::links::LinkEvent;
 use crate::html::output::{Output, Ready};
@@ -87,11 +87,7 @@ impl<'o> PageInChunks<'o> {
             raw: Vec::new(),
             chunk: Vec::new(),
             style_text: Vec::new(),
-            normaliser: PageNormaliser::new(
-                without_comments,
-                without_tags,
-                reading.character_references,
-            ),
+            normaliser: PageNormaliser::new(without_comments, without_tags, reading),
             open_script: None,
             scripts,
             decoding_allowance: reading.most_decoded_script_bytes,
@@ -208,21 +204,12 @@ impl<'o> PageInChunks<'o> {
         self.data_uri_files().let_go();
     }
 
-    pub fn for_its_links(page: Object<'o>, character_references: CharacterReferences) -> Self {
+    pub fn for_its_links(page: Object<'o>, reading: PageReading) -> Self {
+        let chunks = Self::over(page, reading);
         Self {
-            normaliser: PageNormaliser::new(Output::new(), Output::new(), character_references)
-                .noting_its_links(),
+            normaliser: chunks.normaliser.noting_its_links(),
             reads_scripts: false,
-            ..Self::new(
-                page,
-                Output::new(),
-                Output::new(),
-                Output::new(),
-                PageReading {
-                    most_decoded_script_bytes: None,
-                    character_references,
-                },
-            )
+            ..chunks
         }
     }
 

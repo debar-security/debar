@@ -283,7 +283,7 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use super::*;
-    use crate::context::CharacterReferences;
+    use crate::context::{CharacterReferences, EarlyStyleEnd};
     use crate::html::output::Ready;
 
     const PIECES_OF_PAGES: [&str; 40] = [
@@ -359,6 +359,7 @@ mod tests {
         PageReading {
             most_decoded_script_bytes: None,
             character_references: CharacterReferences::NamedAndNumeric,
+            early_style_end: EarlyStyleEnd::EndsThePage,
         }
     }
 

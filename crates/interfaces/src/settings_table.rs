@@ -489,7 +489,7 @@ pub fn settings_table() -> [Setting; 91] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_NORMALISED),
             },
-            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned.",
+            does: "The largest web page normalised; a larger page is not matched through its page without comments, its page without tags or its scripts, the limit is named and the scan is not wholly scanned. It does not bound content only Debar finds, which `limits.added-scan-time` and `limits.extra-size` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page that are normalised",
                 sizing: "normalised views are held in memory up to `memory.produced-bytes`, and regenerated beyond it",
@@ -504,7 +504,7 @@ pub fn settings_table() -> [Setting; 91] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_PAGE_WITHOUT_TAGS),
             },
-            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned. To have larger pages scanned whole, raise it, up to `limits.normalised-page-size`, past which no view of a page is made.",
+            does: "The largest web page matched through its page without tags; a larger page is matched without it, the limit is named and the scan is not wholly scanned. To have larger pages scanned whole, raise it, up to `limits.normalised-page-size`, past which no view of a page is made. It does not bound content only Debar finds, which `limits.added-scan-time` and `limits.extra-size` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of a web page matched without its tags",
                 sizing: "matching a page of 10 to 40 MiB through its page without tags as well took 10% to 30% longer, 6 to 18 ms a MiB, measured on one arm64 machine with the official databases; the view is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",
@@ -519,7 +519,7 @@ pub fn settings_table() -> [Setting; 91] {
             kind: Kind::Size {
                 default: Amount::Bounded(DEFAULT_LARGEST_TEXT_NORMALISED),
             },
-            does: "The largest plain text or script matched through its normalised text; larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. To have larger text scanned whole, raise it, up to `limits.file-size`, past which no file is scanned.",
+            does: "The largest plain text or script matched through its normalised text; larger text, such as a large log file, is matched without it, the limit is named and the scan is not wholly scanned. To have larger text scanned whole, raise it, up to `limits.file-size`, past which no file is scanned. It does not bound content only Debar finds, which `limits.added-scan-time` and `limits.extra-size` bound.",
             bound: Bound::Ceiling {
                 bounds: "the bytes of text that are normalised",
                 sizing: "matching a text of 25 to 100 MiB through its normalised text as well took 1.7 to 2.7 times as long, 12 to 19 ms a MiB, measured on one arm64 machine with the official databases; the normalised text is held in memory up to `memory.produced-bytes` and in the scan's spill beyond it",

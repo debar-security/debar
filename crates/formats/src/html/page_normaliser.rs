@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use debar_matching::LinkFoundIn;
 
-use crate::context::CharacterReferences;
+use crate::context::{CharacterReferences, EarlyStyleEnd, PageReading};
 use crate::html::data_uri_files::DataUriFiles;
 use crate::html::entities::named_entity_value;
 use crate::html::links::{ClosedElement, LinkEvent, OpenedElement};
@@ -332,6 +332,7 @@ impl Tag {
 #[derive(Clone)]
 pub struct PageNormaliser {
     references: CharacterReferences,
+    early_style_end: EarlyStyleEnd,
     state: State,
     element: Element,
     space_written: bool,
@@ -367,13 +368,10 @@ enum PlaceInTheChunk {
 }
 
 impl PageNormaliser {
-    pub fn new(
-        without_comments: Output,
-        without_tags: Output,
-        references: CharacterReferences,
-    ) -> Self {
+    pub fn new(without_comments: Output, without_tags: Output, reading: PageReading) -> Self {
         Self {
-            references,
+            references: reading.character_references,
+            early_style_end: reading.early_style_end,
             state: State::Text,
             element: Element::None,
             space_written: false,
@@ -970,7 +968,9 @@ impl PageNormaliser {
         match self.tag.name.as_slice() {
             b"/script" => self.leave_the_style_for(Element::None),
             b"/style" if self.element == Element::Style => {
-                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart {
+                if self.style.end_at(acted_at) == StyleEnd::BeforeItsStart
+                    && self.early_style_end == EarlyStyleEnd::EndsThePage
+                {
                     self.stopped_at_a_style_end = true;
                 }
                 self.element = Element::None;

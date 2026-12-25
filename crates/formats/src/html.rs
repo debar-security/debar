@@ -764,12 +764,13 @@ mod tests {
     use debar_matching::WorkMeter;
 
     use crate::byte_store::ProducedInMemory;
-    use crate::context::CharacterReferences;
+    use crate::context::{CharacterReferences, EarlyStyleEnd};
     use crate::held_bytes::ProducedBytesHeld;
 
     const AS_BY_DEFAULT: PageReading = PageReading {
         most_decoded_script_bytes: None,
         character_references: CharacterReferences::NamedAndNumeric,
+        early_style_end: EarlyStyleEnd::EndsThePage,
     };
 
     fn page() -> Vec<u8> {

@@ -108,6 +108,13 @@ pub enum LzwStreams {
 pub struct PageReading {
     pub most_decoded_script_bytes: Option<u64>,
     pub character_references: CharacterReferences,
+    pub early_style_end: EarlyStyleEnd,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EarlyStyleEnd {
+    EndsThePage,
+    IsReadPast,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -190,6 +197,15 @@ pub enum ContentBeingScanned {
     #[default]
     Required,
     Extra,
+}
+
+impl ContentBeingScanned {
+    pub(crate) const fn early_style_end(self) -> EarlyStyleEnd {
+        match self {
+            Self::Required => EarlyStyleEnd::EndsThePage,
+            Self::Extra => EarlyStyleEnd::IsReadPast,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -424,6 +440,7 @@ impl<'s> ModuleContext<'s> {
         PageReading {
             most_decoded_script_bytes: self.most_decoded_script_bytes,
             character_references: self.content_switches.character_references,
+            early_style_end: self.content_being_scanned.early_style_end(),
         }
     }
 
@@ -683,7 +700,9 @@ impl<'s> ModuleContext<'s> {
                 (self.largest_text_normalised, Limit::LargestNormalisedText)
             }
         };
-        if largest.is_some_and(|largest| object_length > largest) {
+        if self.content_being_scanned == ContentBeingScanned::Required
+            && largest.is_some_and(|largest| object_length > largest)
+        {
             self.reached_silently(limit);
             return Err(limit);
         }

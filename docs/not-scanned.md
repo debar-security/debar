@@ -117,7 +117,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Large text and web pages, in one of their views
 
-- **What**: The normalised text of a plain text or script larger than `limits.normalised-text-size`, 20 MiB by default, such as a large log file, and the page without tags of a web page larger than `limits.page-without-tags-size`, 8 MiB by default. Data of no known type whose first bytes could be UTF-16 text counts as text.
+- **What**: The normalised text of a plain text or script larger than `limits.normalised-text-size`, 20 MiB by default, such as a large log file, and the page without tags of a web page larger than `limits.page-without-tags-size`, 8 MiB by default. Data of no known type whose first bytes could be UTF-16 text counts as text. Pages and texts only Debar finds are matched whole, whatever their size.
 - **What Debar does instead**: The text's own bytes, and the page without its comments and its scripts, are matched as in a smaller file. With nothing detected, the file is reported not wholly scanned, naming the setting, and `debar scan` exits 2 (`specs/setting-bounds.lazyspec.md`; `specs/scan-results.lazyspec.md`, "A File Is Clean, Detected Or Incomplete, And Detected Wins").
 - **Why**: The defaults are the bounds of the scanner whose signatures Debar supports. To have such files scanned whole, raise the setting: `limits.normalised-text-size` up to `limits.file-size` (100 MiB by default), `limits.page-without-tags-size` up to `limits.normalised-page-size` (40 MiB by default). Memory stays within `memory.produced-bytes`; the rest of the view goes to the scan's spill. The time below was measured on one arm64 machine with the official databases, as the median of seven runs of `debar scan` from start to exit:
 
@@ -132,7 +132,7 @@ Sections are in two groups: what is not planned, then what is not built yet.
 
 ## Web pages whose normalising stops at a style's end
 
-- **What**: The rest of a web page whose normalising stops at a `</style>` acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in: its views end there, and no image in its style is matched. Otherwise each image in a page's style is matched as an object of its own unless the scan's limits refuse it, which names the limit, or data that does not decode comes before it (below) (`specs/web-pages.lazyspec.md`, "An Image In A Web Page's Style Is Matched As An Object Of Its Own").
+- **What**: The rest of a web page whose normalising stops at a `</style>` acted on fewer than 8 bytes into one of the 8,191-byte pieces the page is normalised in: its views end there, and no image in its style is matched. Otherwise each image in a page's style is matched as an object of its own unless the scan's limits refuse it, which names the limit, or data that does not decode comes before it (below), and a page only Debar finds is read past such a `</style>` (`specs/web-pages.lazyspec.md`, "An Image In A Web Page's Style Is Matched As An Object Of Its Own").
 - **What Debar does instead**: As the supported format does, it matches the page's views up to that point and no image in the style. With nothing detected, the page is reported not wholly scanned, naming `web-page-cut-short-at-a-style-end` (`specs/scan-results.lazyspec.md`, "A File Holding Content Debar Does Not Unpack Or Decode Is Incomplete, Naming That Content").
 - **Why**: The supported format stops there too, so no signature sees what follows; the finding says it went unmatched.
 - **Status**: Not planned. Decided 2026-12-17.

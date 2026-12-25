@@ -652,6 +652,15 @@ enum Content {
     Extra,
 }
 
+impl Content {
+    const fn being_scanned(self) -> ContentBeingScanned {
+        match self {
+            Self::Required => ContentBeingScanned::Required,
+            Self::Extra => ContentBeingScanned::Extra,
+        }
+    }
+}
+
 struct WaitingObject<'o> {
     arrival: Arrival,
     kind: Option<ObjectKind>,
@@ -1975,10 +1984,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let mut context = context
             .leaving_no_place_beyond_the_reference(self.no_place_beyond_the_reference())
             .scanned_for(self.scanned_for)
-            .scanning(match self.content {
-                Content::Required => ContentBeingScanned::Required,
-                Content::Extra => ContentBeingScanned::Extra,
-            })
+            .scanning(self.content.being_scanned())
             .whose_member_is(if self.layers.current_is_a_fragment() {
                 ItsMember::ScannedInAPart
             } else {
@@ -2786,7 +2792,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let work = self.ledger.shared_work();
         let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        for link in links_in(text, references, &work)? {
+        for link in links_in(text, references, self.content.being_scanned(), &work)? {
             let Some(finding) = rules.finding_in(&link, &work)? else {
                 continue;
             };
