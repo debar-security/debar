@@ -98,8 +98,22 @@ pub fn account_report(account: &Account, image: &[u8]) -> Result<Value, ImageErr
         },
         "signatures_left_out": left_out,
         "switched_off": switched_off,
+        "allowed_with_an_expired_certificate": allowed_out_of_date(account),
         "not_databases": account.not_databases,
     }))
+}
+
+fn allowed_out_of_date(account: &Account) -> Vec<Value> {
+    account
+        .allowed_out_of_date
+        .iter()
+        .map(|allowed| {
+            json!({
+                "file": allowed.file,
+                "why": allowed.certificate.to_string(),
+            })
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy)]
