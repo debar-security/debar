@@ -8,7 +8,6 @@ use acceptance::workspace_root;
 
 const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 10] = [
     ("alz/members.rs", "a file of no bytes"),
-    ("egg/files.rs", "a file of no bytes"),
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -26,6 +25,7 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 10] = [
         "a resource of an image's property list that is empty",
     ),
     ("arj/members.rs", "a member of no bytes"),
+    ("egg/files.rs", "a file of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
