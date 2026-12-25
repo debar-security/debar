@@ -3312,7 +3312,6 @@ fn a_candidate_waiting_far_ahead_is_detected_at_any_value(requirement: &str) {
         let given = whole_object_bytes(Some(value));
         let waited = scanned_whole(&waiting, &path, &given).bytes_read_again;
         let without = scanned_whole(&nothing_waits, &path, &given).bytes_read_again;
-        println!("bytes read again at {value}: {waited} waiting, {without} with nothing waiting");
         assert_eq!(
             waited > without,
             read_again,
@@ -8221,14 +8220,11 @@ impl FormatsReached {
             let in_format = self.0.get(&format).unwrap_or_else(|| {
                 panic!("{KEPT_BOUND_REQUIREMENT}: no file of {format:?} was scanned")
             });
-            println!(
-                "{KEPT_BOUND_REQUIREMENT}: {format:?}: {} scans, {} typed with content kept, {} with project text found",
-                in_format.scans, in_format.typed_with_content_kept, in_format.project_text_found
-            );
             assert!(
                 in_format.typed_with_content_kept >= SCANS_EVERY_ROOT_FORMAT_MUST_BE_READ_IN,
-                "{KEPT_BOUND_REQUIREMENT}: only {} scans of a {format:?} were typed and yielded content",
-                in_format.typed_with_content_kept
+                "{KEPT_BOUND_REQUIREMENT}: only {} of {} scans of a {format:?} were typed and yielded content",
+                in_format.typed_with_content_kept,
+                in_format.scans
             );
             if format == RootFormat::VbaProjectOle2 {
                 assert!(

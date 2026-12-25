@@ -161,7 +161,11 @@ impl ScanFailure {
     pub(crate) const fn leaves_the_scanned_file_unconfirmed(&self) -> bool {
         matches!(
             self,
-            Self::Input(InputError::ChangedWhileScanned(_) | InputError::StateUnreadable { .. })
+            Self::Input(
+                InputError::ChangedWhileScanned(_)
+                    | InputError::LongerThanStated { .. }
+                    | InputError::StateUnreadable { .. }
+            )
         )
     }
 

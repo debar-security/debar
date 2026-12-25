@@ -2,6 +2,7 @@
 
 mod admission;
 mod auto_from_the_environment;
+mod command_output;
 mod comparison_report;
 pub mod confinement;
 mod database_versions;
@@ -75,6 +76,9 @@ pub use walking::{Continue, SkipReason, ThreadsError};
 
 #[doc(hidden)]
 pub mod for_the_debar_program {
+    pub use crate::command_output::{
+        RESULTS_UNWRITABLE, StandardOutput, ended_with_results, say, say_the_results_are_unwritable,
+    };
     pub use crate::measuring_tools::run_measuring_tool;
 }
 

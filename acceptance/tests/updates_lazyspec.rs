@@ -1712,6 +1712,75 @@ fn an_update_refuses_to_publish_over_an_image_no_generation_in_update_directory_
         "{REQUIREMENT}: {replaced:?}"
     );
     assert_ne!(first.published(), published, "{REQUIREMENT}");
+
+    let onto_a_fifo = Deployment::new("fifo-in-the-way", &SMALLEST_SIGNED_SET);
+    let made = Command::new("mkfifo")
+        .arg(&onto_a_fifo.image_path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let before = onto_a_fifo.published();
+    let refused = onto_a_fifo.update(&["--replace-unaccounted-image"]);
+    assert_eq!(
+        refused.status.code(),
+        Some(REFUSED),
+        "{REQUIREMENT}: {refused:?}"
+    );
+    assert_eq!(onto_a_fifo.published(), before, "{REQUIREMENT}");
+}
+
+#[test]
+fn an_update_whose_report_cannot_be_written_exits_5_and_its_work_stands() {
+    const REQUIREMENT: &str =
+        "An Update Whose Report Cannot Be Written Exits 5, And Its Work Stands";
+    const RESULTS_UNWRITABLE: i32 = 5;
+    fn closed_pipe() -> std::io::PipeWriter {
+        std::io::pipe().unwrap().1
+    }
+    let deployment = Deployment::new("report-unwritable", &SMALLEST_SIGNED_SET);
+
+    let published = deployment
+        .command(&[])
+        .stdout(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(
+        published.status.code(),
+        Some(RESULTS_UNWRITABLE),
+        "{REQUIREMENT}: {published:?}"
+    );
+    assert!(
+        text(&published.stderr).contains("cannot write the results"),
+        "{REQUIREMENT}: {published:?}"
+    );
+    let image = deployment.published();
+    assert!(
+        deployment.generation_of_the_published_image().is_some(),
+        "{REQUIREMENT}"
+    );
+
+    let nothing_new = deployment
+        .command(&[])
+        .stdout(closed_pipe())
+        .stderr(closed_pipe())
+        .status()
+        .unwrap();
+    assert_eq!(
+        nothing_new.code(),
+        Some(RESULTS_UNWRITABLE),
+        "{REQUIREMENT}"
+    );
+    let warned = deployment
+        .command(&["--spill.space=17MiB"])
+        .stderr(closed_pipe())
+        .output()
+        .unwrap();
+    assert_eq!(warned.status.code(), Some(0), "{REQUIREMENT}: {warned:?}");
+    assert!(
+        text(&warned.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {warned:?}"
+    );
+    assert_eq!(deployment.published(), image, "{REQUIREMENT}");
 }
 
 #[test]

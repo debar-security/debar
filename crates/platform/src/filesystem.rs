@@ -313,6 +313,26 @@ pub fn make_file_read_only_by_all(path: &Path) -> Result<u64, FilesystemError> {
     Ok(metadata.len())
 }
 
+pub fn replace_file(from: &Path, to: &Path) -> Result<(), FilesystemError> {
+    refuse_unless_replaceable(to, Operation::Rename)?;
+    std::fs::rename(from, to).map_err(failed(Operation::Rename, to))
+}
+
+fn refuse_unless_replaceable(path: &Path, operation: Operation) -> Result<(), FilesystemError> {
+    let found = match std::fs::symlink_metadata(path) {
+        Ok(found) => found.file_type(),
+        Err(reason) if reason.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(reason) => return Err(failed(operation, path)(reason)),
+    };
+    if found.is_file() || found.is_symlink() {
+        return Ok(());
+    }
+    Err(failed(operation, path)(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "it exists and is not a regular file, so it is left as it is",
+    )))
+}
+
 pub struct PreparedFile {
     file: File,
     partial: PathBuf,
@@ -329,6 +349,7 @@ impl PreparedFile {
     }
 
     fn made(path: &Path, permissions: u32) -> Result<Self, FilesystemError> {
+        refuse_unless_replaceable(path, Operation::Write)?;
         let partial = partial_path(path);
         match std::fs::remove_file(&partial) {
             Err(reason) if reason.kind() != io::ErrorKind::NotFound => {
@@ -375,7 +396,7 @@ impl PreparedFile {
         self.file
             .sync_all()
             .map_err(failed(Operation::Sync, &self.partial))?;
-        std::fs::rename(&self.partial, &self.path).map_err(failed(Operation::Rename, &self.path))
+        replace_file(&self.partial, &self.path)
     }
 
     pub fn sync_its_folder(&self) -> Result<(), FilesystemError> {
@@ -461,7 +482,7 @@ impl FileNamedWhenWritten {
             .sync_all()
             .map_err(failed(Operation::Sync, &self.partial))?;
         let named = self.partial.with_file_name(&file_name.0);
-        std::fs::rename(&self.partial, &named).map_err(failed(Operation::Rename, &named))?;
+        replace_file(&self.partial, &named)?;
         self.named = true;
         Ok(())
     }

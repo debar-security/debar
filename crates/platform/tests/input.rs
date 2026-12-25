@@ -131,7 +131,7 @@ fn a_file_left_as_it_was_opened_is_unchanged() {
     let mut read = [0u8; 10];
     file.read_at(0, &mut read).unwrap();
 
-    assert!(file.unchanged_since_opened().is_ok());
+    assert!(file.as_stated_when_opened().is_ok());
 }
 
 #[test]
@@ -142,7 +142,7 @@ fn a_file_rewritten_in_place_keeping_its_length_is_changed_while_scanned() {
     rewritten_in_place_keeping_its_length(&path, b"9876543210");
 
     assert!(matches!(
-        file.unchanged_since_opened(),
+        file.as_stated_when_opened(),
         Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
             PartOfTheFileState::ModificationTime
         )))
@@ -162,7 +162,7 @@ fn a_file_grown_after_it_was_opened_is_changed_while_scanned() {
         .unwrap();
 
     assert!(matches!(
-        file.unchanged_since_opened(),
+        file.as_stated_when_opened(),
         Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
             PartOfTheFileState::Size
         )))
@@ -173,7 +173,7 @@ fn a_file_grown_after_it_was_opened_is_changed_while_scanned() {
 fn a_stream_held_whole_is_never_changed() {
     let file = ScannedFile::from_stream(&mut &b"0123456789"[..], u64::MAX, None).unwrap();
 
-    assert!(file.unchanged_since_opened().is_ok());
+    assert!(file.as_stated_when_opened().is_ok());
 }
 
 #[test]

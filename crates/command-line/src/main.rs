@@ -4,7 +4,6 @@ mod scan_exit_codes;
 
 use std::cell::Cell;
 use std::ffi::OsString;
-use std::io::{IsTerminal as _, Write as _};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -13,7 +12,10 @@ use debar::confinement::{
     Confinement, InheritedDescriptors, MissingFilter, ScannerReach,
     close_the_inherited_descriptors, confine_this_scanner,
 };
-use debar::for_the_debar_program::run_measuring_tool;
+use debar::for_the_debar_program::{
+    StandardOutput, ended_with_results, run_measuring_tool, say as write_message,
+    say_the_results_are_unwritable,
+};
 use debar::update::{
     CompileConfinement, DatabaseRecord, MirrorWait, Publication, SignedTime, UnaccountedImage,
     UpdateOutcome, update_from_folder, update_from_mirrors,
@@ -30,7 +32,8 @@ const SETTINGS_USAGE: &str = "usage: debar settings [--settings-file FILE] [--de
   Prints every setting's effective value and where it came from, as a settings file. A setting\n\
   is taken from the command line, then the DEBAR_SCOPE__SETTING environment variable, then the\n\
   settings file, then its default. --describe also prints what each setting does. --help prints\n\
-  this text.";
+  this text. Exits 0 when it prints them, 4 when the options or settings are refused, and 5 when\n\
+  they cannot be written.";
 
 const SCAN_USAGE: &str = "usage: debar scan [--image IMAGE] [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--] PATH...\n\
        debar scan [--image IMAGE] [--settings-file FILE] [--SCOPE.SETTING=VALUE]... [--stdin-length BYTES] -\n\
@@ -69,7 +72,8 @@ const UPDATE_USAGE: &str = "usage: debar update [--from FOLDER] [--replace-unacc
   publishing rename failed, or a mirror failed and a later one served the update (the image is\n\
   published or found current; each warning names what failed), 3 when every mirror asked to\n\
   be retried later (nothing is taken and the current image stays; each mirror is left alone\n\
-  until the time it named), and 4 when the options or settings are refused.";
+  until the time it named), 4 when the options or settings are refused, and 5 when what the\n\
+  update did cannot be written to standard output, after it was done.";
 
 const UPDATE_REFUSED: u8 = 1;
 const UPDATE_FINISHED_WITH_WARNINGS: u8 = 2;
@@ -100,13 +104,12 @@ fn main() -> ExitCode {
 fn print_settings(options: &[OsString]) -> ExitCode {
     let (listing, given) = match settings_request_from(options) {
         Ok(SettingsRequest::Help) => {
-            println!("{SETTINGS_USAGE}");
-            return ExitCode::SUCCESS;
+            return usage_asked_for(SETTINGS_USAGE);
         }
         Ok(SettingsRequest::List(listing, given)) => (listing, given),
         Err(refusal) => {
             say(&refusal);
-            eprintln!("{SETTINGS_USAGE}");
+            write_message(SETTINGS_USAGE);
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -117,8 +120,7 @@ fn print_settings(options: &[OsString]) -> ExitCode {
                 .split('\n')
                 .map(terminal_safe)
                 .collect();
-            print!("{}", listed.join("\n"));
-            ExitCode::SUCCESS
+            ended_with_results(&listed.join("\n"), ExitCode::SUCCESS)
         }
         Err(error) => {
             say(&error.to_string());
@@ -129,8 +131,12 @@ fn print_settings(options: &[OsString]) -> ExitCode {
 
 fn warn_of(effective: &EffectiveSettings) {
     for warning in effective.warnings() {
-        eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
+        say(&format!("warning: {warning}"));
     }
+}
+
+fn usage_asked_for(usage: &str) -> ExitCode {
+    ended_with_results(&format!("{usage}\n"), ExitCode::SUCCESS)
 }
 
 enum ScanRequest {
@@ -271,13 +277,12 @@ type ScanAsked = (
 fn scan_asked_with_only_the_standard_streams(options: &[OsString]) -> Result<ScanAsked, ExitCode> {
     let asked = match scan_request_from(options) {
         Ok(ScanRequest::Help) => {
-            println!("{SCAN_USAGE}");
-            return Err(ExitCode::SUCCESS);
+            return Err(usage_asked_for(SCAN_USAGE));
         }
         Ok(ScanRequest::Scan { image, given, what }) => (image, given, what),
         Err(refusal) => {
             say(&refusal);
-            eprintln!("{SCAN_USAGE}");
+            write_message(SCAN_USAGE);
             return Err(ExitCode::from(SETTINGS_REFUSED));
         }
     };
@@ -349,15 +354,15 @@ fn scan_command(options: &[OsString]) -> ExitCode {
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
+    let mut output = StandardOutput::of_this_process();
     let as_text = match output_format {
         OutputFormat::Text => true,
         OutputFormat::JsonLines => false,
-        OutputFormat::Auto => std::io::stdout().is_terminal(),
+        OutputFormat::Auto => output.is_terminal(),
     };
     let worst = Cell::new(Outcome::Clean);
     let fold = |result: &FileResult| worst.set(worst.get().max(result.outcome()));
     let mut unwritable = None;
-    let mut output = std::io::stdout().lock();
     let written = |result: &FileResult, provenance: &Provenance| {
         fold(result);
         let line = if as_text {
@@ -365,7 +370,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
         } else {
             json_line(result, provenance)
         };
-        match writeln!(output, "{line}").and_then(|()| output.flush()) {
+        match output.write(&format!("{line}\n")) {
             Ok(()) => Continue::Next,
             Err(error) => {
                 unwritable = Some(error);
@@ -384,7 +389,7 @@ fn scan_command(options: &[OsString]) -> ExitCode {
     let walk_ended = scanned(&per_scan, what, written, |result| fold(result));
     let end = match (walk_ended, unwritable) {
         (_, Some(error)) => {
-            say(&format!("cannot write the results: {error}"));
+            say_the_results_are_unwritable(&error);
             ScanEnd::ResultsUnwritable
         }
         (Err(error), None) => {
@@ -468,7 +473,7 @@ fn confine_the_scan(
 }
 
 fn say(message: &str) {
-    eprintln!("debar: {}", terminal_safe(message));
+    write_message(&format!("debar: {}", terminal_safe(message)));
 }
 
 fn missing_filters(missing: &[MissingFilter]) -> String {
@@ -528,8 +533,7 @@ fn update_request_from(mut options: &[OsString]) -> Result<UpdateRequest, String
 fn update_command(options: &[OsString]) -> ExitCode {
     let (from, unaccounted, given) = match update_request_from(options) {
         Ok(UpdateRequest::Help) => {
-            println!("{UPDATE_USAGE}");
-            return ExitCode::SUCCESS;
+            return usage_asked_for(UPDATE_USAGE);
         }
         Ok(UpdateRequest::Update {
             from,
@@ -538,7 +542,7 @@ fn update_command(options: &[OsString]) -> ExitCode {
         }) => (from, unaccounted, given),
         Err(refusal) => {
             say(&refusal);
-            eprintln!("{UPDATE_USAGE}");
+            write_message(UPDATE_USAGE);
             return ExitCode::from(SETTINGS_REFUSED);
         }
     };
@@ -555,16 +559,17 @@ fn update_command(options: &[OsString]) -> ExitCode {
     };
     match updated {
         Ok(outcome) => {
-            println!("{}", terminal_safe(&update_outcome_line(&outcome)));
-            if let Some(line) = own_files_not_read_line(&outcome) {
-                println!("{}", terminal_safe(&line));
-            }
+            let mut report = vec![update_outcome_line(&outcome)];
+            report.extend(own_files_not_read_line(&outcome));
             if let UpdateOutcome::Published(publication)
             | UpdateOutcome::PublishedWithWarnings { publication, .. } = &outcome
             {
-                for switched in &publication.switched_off {
-                    println!("debar: {}", terminal_safe(switched));
-                }
+                report.extend(
+                    publication
+                        .switched_off
+                        .iter()
+                        .map(|switched| format!("debar: {switched}")),
+                );
             }
             let warnings = match &outcome {
                 UpdateOutcome::PublishedWithWarnings { warnings, .. }
@@ -572,21 +577,21 @@ fn update_command(options: &[OsString]) -> ExitCode {
                 UpdateOutcome::Published(_) | UpdateOutcome::Waiting { .. } => &[],
             };
             for warning in warnings {
-                eprintln!("debar: warning: {}", terminal_safe(&warning.to_string()));
+                say(&format!("warning: {warning}"));
             }
-            match &outcome {
+            let code = match &outcome {
                 UpdateOutcome::Waiting { .. } => ExitCode::from(UPDATE_WAITING_FOR_MIRRORS),
                 _ if !warnings.is_empty() => ExitCode::from(UPDATE_FINISHED_WITH_WARNINGS),
                 UpdateOutcome::PublishedWithWarnings { .. }
                 | UpdateOutcome::Published(_)
                 | UpdateOutcome::NothingNew { .. } => ExitCode::SUCCESS,
-            }
+            };
+            let report: Vec<String> = report.iter().map(|line| terminal_safe(line)).collect();
+            ended_with_results(&format!("{}\n", report.join("\n")), code)
         }
         Err(error) if error.names_no_mirror_to_update_from() => {
-            eprintln!(
-                "debar: {}\n{UPDATE_USAGE}",
-                terminal_safe(&error.to_string())
-            );
+            say(&error.to_string());
+            write_message(UPDATE_USAGE);
             ExitCode::from(SETTINGS_REFUSED)
         }
         Err(error) => {

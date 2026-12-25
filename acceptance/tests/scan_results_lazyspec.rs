@@ -5,7 +5,7 @@ mod pictures;
 
 use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::io::{BufRead as _, BufReader, Write as _};
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
@@ -39,6 +39,7 @@ use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing}
 use acceptance::{
     CompiledImage, Outcome, compile, lowercase_hex, release_binaries, scratch_directory, write_file,
 };
+use debar::{EffectiveSettings, GivenSettings, Image, Scanner, json_line};
 use flate2::Compression as GzipCompression;
 use flate2::write::GzEncoder;
 use md5::{Digest as _, Md5};
@@ -664,6 +665,95 @@ fn a_file_that_cannot_be_scanned_gets_an_error_record_and_is_never_clean() -> Ch
         "{REQUIREMENT}"
     );
     assert_eq!(code, Some(1), "{REQUIREMENT}");
+    Ok(())
+}
+
+#[test]
+fn a_file_holding_more_than_the_size_it_stated_gets_an_error_record_and_is_never_clean()
+-> Checked<()> {
+    const REQUIREMENT: &str =
+        "A File Holding More Than The Size It Stated Gets An Error Record, And Is Never Clean";
+    let (scratch, compiled) = images("scan-results-longer-than-stated", None)?;
+    let empty = scratch.join("files").join("empty");
+    write_file(&empty, b"")?;
+    let mut holder = Command::new("sh")
+        .args([
+            "-c",
+            "echo started; read ended",
+            std::str::from_utf8(ANYWHERE)?,
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
+    let mut started = [0; 8];
+    holder
+        .stdout
+        .as_mut()
+        .ok_or("the holder has no standard output")?
+        .read_exact(&mut started)?;
+    let process = PathBuf::from(format!("/proc/{}", holder.id()));
+    let stating_nothing = process.join("cmdline");
+    let judged = (|| -> Checked<()> {
+        assert_eq!(std::fs::metadata(&stating_nothing)?.len(), 0);
+        assert_ne!(std::fs::read(&stating_nothing)?, Vec::<u8>::new());
+
+        let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&stating_nothing))?;
+        assert_eq!(code, Some(3), "{REQUIREMENT}: {records:?}");
+        let named = record_for(&records, &stating_nothing)?;
+        let (_, met) = scanned(
+            debar_scan(&compiled.image)?
+                .arg("--walk.depth=1")
+                .arg(&process),
+        )?;
+        let met = record_for(&met, &stating_nothing)?;
+        let settings = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: Vec::new(),
+        })?;
+        let image = Image::open(&compiled.image, &settings)?;
+        let scanner = Scanner::new(&image, settings)?;
+        let (result, provenance) = scanner.per_scan_settings(&[])?.scan_opened_file(
+            std::fs::File::open(&stating_nothing)?.into(),
+            stating_nothing.clone(),
+        );
+        let opened: Value = serde_json::from_str(&json_line(&result, &provenance))?;
+        for record in [named, met, &opened] {
+            assert_eq!(
+                record["error"]["kind"], "longer-than-stated",
+                "{REQUIREMENT}: {record}"
+            );
+            assert_eq!(
+                record["error"]["retryable"], false,
+                "{REQUIREMENT}: {record}"
+            );
+            assert_eq!(record["verdict"], Value::Null, "{REQUIREMENT}: {record}");
+        }
+
+        let report = scratch.join("report");
+        let refused = output_within(
+            Command::new(&release_binaries()?.debar)
+                .arg("comparison-report")
+                .arg("--image")
+                .arg(&compiled.image)
+                .arg(&stating_nothing)
+                .arg(&report),
+        )?;
+        assert_eq!(refused.status.code(), Some(1), "{REQUIREMENT}: {refused:?}");
+        assert!(!report.exists(), "{REQUIREMENT}");
+        Ok(())
+    })();
+    holder.kill()?;
+    holder.wait()?;
+    judged?;
+
+    let (code, records) = scanned(debar_scan(&compiled.image)?.arg(&empty))?;
+    assert_eq!(code, Some(0), "{REQUIREMENT}: {records:?}");
+    assert_eq!(
+        record_for(&records, &empty)?["verdict"],
+        "clean",
+        "{REQUIREMENT}"
+    );
     Ok(())
 }
 

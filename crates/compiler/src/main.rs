@@ -18,6 +18,7 @@ use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
     limit_each_file_this_process_writes, limit_this_process_memory,
 };
+use debar_platform::standard_streams::say_if_anyone_listens;
 use debar_platform::terminal::terminal_safe;
 
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
@@ -84,7 +85,7 @@ enum ConfinementAsked {
 
 fn main() -> ExitCode {
     let Some(request) = request_from(arguments()) else {
-        eprintln!("{USAGE}");
+        say_if_anyone_listens(USAGE);
         return ExitCode::from(USAGE_REFUSED);
     };
     if let Err(code) = limit_this_process(&request) {
@@ -207,7 +208,7 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
         match limit_this_process_memory(most_memory) {
             Ok(MemoryLimit::Set) => {}
             Ok(MemoryLimit::NotEnforcedHere) => {
-                eprintln!("debar-compiler: this system does not enforce a memory limit");
+                say(&"this system does not enforce a memory limit");
             }
             Err(error) => {
                 say(&error);
@@ -219,7 +220,7 @@ fn limit_this_process(request: &Request) -> Result<(), ExitCode> {
         match limit_each_file_this_process_writes(most_bytes) {
             Ok(FileSizeLimit::Set) => {}
             Ok(FileSizeLimit::NotEnforcedHere) => {
-                eprintln!("debar-compiler: this system does not enforce a file-size limit");
+                say(&"this system does not enforce a file-size limit");
             }
             Err(error) => {
                 say(&error);
@@ -238,7 +239,7 @@ fn confine_unless_asked_not_to(request: &Request) -> Result<WhenUnfinished, Refu
     let writing = request.writing();
     match confine_this_process(&reading, &writing) {
         Ok(Confinement::Whole { .. }) => {
-            eprintln!("{CONFINEMENT_LINE_PREFIX}confined");
+            say_if_anyone_listens(&format!("{CONFINEMENT_LINE_PREFIX}confined"));
             Ok(WhenUnfinished::LeaveThem)
         }
         Ok(Confinement::Unconfined { missing }) => {
@@ -248,10 +249,10 @@ fn confine_unless_asked_not_to(request: &Request) -> Result<WhenUnfinished, Refu
                 WhenUnfinished::LeaveThem
             };
             let missing: Vec<&str> = missing.iter().map(|filter| missing_name(*filter)).collect();
-            eprintln!(
+            say_if_anyone_listens(&format!(
                 "{CONFINEMENT_LINE_PREFIX}unconfined, missing {}",
                 missing.join(" and ")
-            );
+            ));
             refuse_unless_optional(request.confinement, when_unfinished)
         }
         Err(error) => {
@@ -350,5 +351,8 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
 }
 
 fn say(message: &impl fmt::Display) {
-    eprintln!("debar-compiler: {}", terminal_safe(&message.to_string()));
+    say_if_anyone_listens(&format!(
+        "debar-compiler: {}",
+        terminal_safe(&message.to_string())
+    ));
 }
