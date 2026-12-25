@@ -157,7 +157,7 @@ Every image Debar does not hash, when the image holds a signature that could obs
 | `matching.picture-hashes` is off | `setting`, naming the setting | not wholly scanned, the setting named | nothing found; the reference hashes it |
 | A PNG, GIF, TIFF or BMP failed on damaged data, a JPEG of more than 100 scans, or a decoder panicked | `damage`, with a `broken-structure` finding | not wholly scanned | nothing found, as the reference |
 | A variant the decoder does not read (12-bit, arithmetic or lossless JPEG; palette, YCbCr or old-JPEG TIFF), or a picture over the reference's own size bound (step 2) | `unsupported` | not wholly scanned | nothing found, as the reference |
-| The databases' engine switch for image fingerprints, or for that kind, is off | `database-switch`, naming the switch, as for other content the databases switch off (`docs/beyond-the-reference.md`) | not wholly scanned | nothing found, as the reference |
+| The databases' engine switch for image fingerprints, or for that kind, is off | `database-switch`, naming the switch, as for other content the databases switch off (`docs/beyond-the-reference/`) | not wholly scanned | nothing found, as the reference |
 | No format: bytes the decoder's magic does not recognise (JPEG 2000 of the `Graphics` kind, a `GIF` mark of another version) | none | as the rest of the scan | nothing found, as the reference |
 
 The last row has no record: the object is not a picture any decoder recognises, so its encoded bytes are the object, as for any content whose decoding gives only pixels (ARCHITECTURE.md, "Not records"), and no signature can observe a hash the reference never computes. A damaged JPEG is not in the table: it decodes to a picture, which is hashed. A picture that cannot be fingerprinted leaves its file not wholly scanned with the reason named; its bytes are still matched by every other signature.
@@ -177,7 +177,7 @@ They are written, through `/lazyspec`, in `specs/picture-fingerprints.lazyspec.m
 - **Decoding A Picture Never Costs More Than Twice What It Is Charged**: the new format's adversarial fixtures (largest picture per byte, most progressive scans, most strips).
 - **A Picture Debar Does Not Fingerprint Leaves Its File Not Wholly Scanned**: the new format's causes, its `not-built` case leaving.
 
-`docs/not-scanned/` held a section for each format not yet built, and has none now that the last has landed; `docs/beyond-the-reference.md` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
+`docs/not-scanned/` held a section for each format not yet built, and has none now that the last has landed; `docs/beyond-the-reference/` gains an entry only if point 6 makes Debar detect more than one of the reference's builds.
 
 ## Evidence from the comparison harness
 
