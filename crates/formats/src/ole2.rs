@@ -10,6 +10,7 @@ mod directory;
 mod directory_in_order;
 mod distributed_stream;
 mod drawing_group_pictures;
+mod encrypted_packages;
 mod findings;
 mod folders;
 mod formula_text;

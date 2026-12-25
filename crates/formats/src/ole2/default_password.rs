@@ -14,7 +14,12 @@ const HASHING_ROUNDS: u32 = 50_000;
 const ROUNDS_CHARGED_TOGETHER: u32 = 500;
 const SECTORS_BEFORE_THE_INFORMATION: u64 = 4;
 const INFORMATION_BYTES: u64 = 44;
+const VERSIONS: std::ops::RangeInclusive<u16> = 2..=4;
+const SECOND_VERSION_AT: usize = 2;
+const SECOND_VERSION: u16 = 2;
 const FLAGS_AT: usize = 4;
+const HEADER_SIZE_AT: usize = 8;
+const BYTES_BEFORE_THE_HEADER: u64 = 12;
 const HEADER_FLAGS_AT: usize = 12;
 const EXTRA_SIZE_AT: usize = 16;
 const ALGORITHM_AT: usize = 20;
@@ -39,6 +44,7 @@ const VERIFIER_AT: usize = 20;
 const VERIFIER_HASH_SIZE_AT: usize = 36;
 const VERIFIER_HASH_AT: usize = 40;
 const SALT_BYTES: usize = 16;
+const SALT_SIZE_OF_THE_FORMAT: u32 = 16;
 const BLOCK_LENGTH: usize = 16;
 const VERIFIER_HASH_BYTES: usize = 32;
 const DIGEST_BYTES: usize = 20;
@@ -52,35 +58,92 @@ pub enum Protection {
     ByTheDefaultPassword(Rc<BlockCipher>),
 }
 
-pub fn protection_of(
+pub fn protection_the_reference_reads(
     document: &Object<'_>,
     geometry: &Geometry,
+    keys: &mut KeysOfTheDefaultPassword,
     work: &WorkMeter,
 ) -> Result<Protection, InputError> {
     let at = SECTORS_BEFORE_THE_INFORMATION.saturating_mul(geometry.sector_bytes());
-    let Some(information) = read_within(document, at, INFORMATION_BYTES)? else {
-        return Ok(Protection::NotStated);
-    };
-    if !states_aes_with_128_bits(&Fields::of(&information)) {
+    if !read_within(document, at, INFORMATION_BYTES)?
+        .is_some_and(|information| states_aes_with_128_bits(&Fields::of(&information)))
+    {
         return Ok(Protection::NotStated);
     }
     let name_at = at.saturating_add(INFORMATION_BYTES);
     let Some(verifier_at) = end_of_the_name(document, name_at, work)? else {
         return Ok(Protection::NotStated);
     };
-    let Some(verifier) = read_within(document, verifier_at, VERIFIER_BYTES)? else {
-        return Ok(Protection::NotStated);
+    match verifier_at_place(document, verifier_at)? {
+        Some(verifier) => protection_verified_by(&verifier, keys, work),
+        None => Ok(Protection::NotStated),
+    }
+}
+
+pub fn end_of_the_stated_header(information: &dyn ObjectBytes) -> Result<Option<u64>, InputError> {
+    let Some(beginning) = read_within(information, 0, INFORMATION_BYTES)? else {
+        return Ok(None);
     };
-    let Some(verifier) = Verifier::read_from(&verifier) else {
-        return Ok(Protection::NotStated);
-    };
-    let key = key_of_the_default_password(&verifier, work)?;
-    let cipher = BlockCipher::keyed(key, work)?;
+    let fields = Fields::of(&beginning);
+    let is_of_the_version =
+        VERSIONS.contains(&fields.u16_at(0)) && fields.u16_at(SECOND_VERSION_AT) == SECOND_VERSION;
+    Ok((is_of_the_version && states_aes_with_128_bits(&fields))
+        .then(|| BYTES_BEFORE_THE_HEADER.saturating_add(u64::from(fields.u32_at(HEADER_SIZE_AT)))))
+}
+
+pub fn protection_the_format_states(
+    information: &dyn ObjectBytes,
+    verifier_at: u64,
+    keys: &mut KeysOfTheDefaultPassword,
+    work: &WorkMeter,
+) -> Result<Protection, InputError> {
+    match verifier_at_place(information, verifier_at)? {
+        Some(verifier) if verifier.salted.size == SALT_SIZE_OF_THE_FORMAT => {
+            protection_verified_by(&verifier, keys, work)
+        }
+        Some(_) | None => Ok(Protection::NotStated),
+    }
+}
+
+fn verifier_at_place(
+    information: &dyn ObjectBytes,
+    at: u64,
+) -> Result<Option<Verifier>, InputError> {
+    Ok(read_within(information, at, VERIFIER_BYTES)?.and_then(|bytes| Verifier::read_from(&bytes)))
+}
+
+fn protection_verified_by(
+    verifier: &Verifier,
+    keys: &mut KeysOfTheDefaultPassword,
+    work: &WorkMeter,
+) -> Result<Protection, InputError> {
+    let cipher = keys.salted_with(verifier.salted, work)?;
     Ok(if verifier.is_opened_by(&cipher) {
-        Protection::ByTheDefaultPassword(Rc::new(cipher))
+        Protection::ByTheDefaultPassword(cipher)
     } else {
         Protection::ByAnotherPassword
     })
+}
+
+#[derive(Default)]
+pub struct KeysOfTheDefaultPassword {
+    derived: Vec<(Salted, Rc<BlockCipher>)>,
+}
+
+impl KeysOfTheDefaultPassword {
+    fn salted_with(
+        &mut self,
+        salted: Salted,
+        work: &WorkMeter,
+    ) -> Result<Rc<BlockCipher>, InputError> {
+        if let Some((_, cipher)) = self.derived.iter().find(|(with, _)| *with == salted) {
+            return Ok(Rc::clone(cipher));
+        }
+        let key = key_of_the_default_password(salted, work)?;
+        let cipher = Rc::new(BlockCipher::keyed(key, work)?);
+        self.derived.push((salted, Rc::clone(&cipher)));
+        Ok(cipher)
+    }
 }
 
 fn states_aes_with_128_bits(information: &Fields<'_>) -> bool {
@@ -133,9 +196,14 @@ fn end_of_the_name(
     }
 }
 
-struct Verifier {
-    salt_size: u32,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Salted {
+    size: u32,
     salt: [u8; SALT_BYTES],
+}
+
+struct Verifier {
+    salted: Salted,
     enciphered: [u8; BLOCK_LENGTH],
     hash_size: u32,
     enciphered_hash: [u8; VERIFIER_HASH_BYTES],
@@ -145,8 +213,10 @@ impl Verifier {
     fn read_from(bytes: &[u8]) -> Option<Self> {
         let fields = Fields::of(bytes);
         Some(Self {
-            salt_size: fields.u32_at(0),
-            salt: *bytes.get(SALT_AT..)?.first_chunk()?,
+            salted: Salted {
+                size: fields.u32_at(0),
+                salt: *bytes.get(SALT_AT..)?.first_chunk()?,
+            },
             enciphered: *bytes.get(VERIFIER_AT..)?.first_chunk()?,
             hash_size: fields.u32_at(VERIFIER_HASH_SIZE_AT),
             enciphered_hash: *bytes.get(VERIFIER_HASH_AT..)?.first_chunk()?,
@@ -170,10 +240,10 @@ impl Verifier {
 }
 
 fn key_of_the_default_password(
-    verifier: &Verifier,
+    salted: Salted,
     work: &WorkMeter,
 ) -> Result<[u8; KEY_BYTES], InputError> {
-    let mut digest = salted_password(verifier, work)?;
+    let mut digest = salted_password(salted, work)?;
     for round in 0..HASHING_ROUNDS {
         if round % ROUNDS_CHARGED_TOGETHER == 0 {
             charge_blocks_hashed(u64::from(ROUNDS_CHARGED_TOGETHER), work)?;
@@ -200,14 +270,11 @@ fn key_of_the_default_password(
     Ok(key)
 }
 
-fn salted_password(
-    verifier: &Verifier,
-    work: &WorkMeter,
-) -> Result<[u8; DIGEST_BYTES], InputError> {
-    let stated = usize::try_from(verifier.salt_size).unwrap_or(usize::MAX);
-    let mut salted = Sha1::new();
-    salted.update(
-        verifier
+fn salted_password(salted: Salted, work: &WorkMeter) -> Result<[u8; DIGEST_BYTES], InputError> {
+    let stated = usize::try_from(salted.size).unwrap_or(usize::MAX);
+    let mut hashed = Sha1::new();
+    hashed.update(
+        salted
             .salt
             .get(..stated.min(SALT_BYTES))
             .unwrap_or_default(),
@@ -220,13 +287,13 @@ fn salted_password(
     {
         let blocks = padding.len().div_ceil(HASHED_BLOCK_BYTES);
         charge_blocks_hashed(u64::try_from(blocks).unwrap_or(u64::MAX), work)?;
-        salted.update(padding);
+        hashed.update(padding);
         padding_left = padding_left.saturating_sub(padding.len());
     }
     for unit in DEFAULT_PASSWORD.encode_utf16() {
-        salted.update(unit.to_le_bytes());
+        hashed.update(unit.to_le_bytes());
     }
-    Ok(salted.finalize().into())
+    Ok(hashed.finalize().into())
 }
 
 fn charge_blocks_hashed(blocks: u64, work: &WorkMeter) -> Result<(), InputError> {

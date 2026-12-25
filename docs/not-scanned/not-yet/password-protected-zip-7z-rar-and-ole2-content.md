@@ -2,7 +2,7 @@
 
 - **What**: Content that needs a password: encrypted ZIP members, encrypted 7z folders and headers, encrypted RAR files and headers, and the encrypted parts of an OLE2 document, but for an Office document the default password opens.
 - **What Debar does instead**: Nothing is decrypted, but for the document in the next line.
-  - An Office document encrypted with AES, 128-bit keys and SHA-1 under the password Office uses when nobody chose one (`VelvetSweatshop`) is decrypted, and its content scanned beside the bytes as they are stored (`specs/ole2-documents.lazyspec.md`, "An Office Document Protected With The Default Password Is Scanned Decrypted"). One also holding the streams of a Word, PowerPoint or macro document is not.
+  - An Office document encrypted with AES, 128-bit keys and SHA-1 under the password Office uses when nobody chose one (`VelvetSweatshop`) is decrypted, and its content scanned beside the bytes as they are stored (`specs/ole2-documents.lazyspec.md`, "An Office Document Protected With The Default Password Is Scanned Decrypted"). That is decided by the encryption information beside the package alone, tried for at most eight in a document; a package beside other information stays named.
   - A stored ZIP member flagged as encrypted is matched as the bytes the archive stores for it.
   - A compressed ZIP member flagged as encrypted, a deflated one for example, is decoded as if it were not encrypted. When that decoding fails, the member produces no object and nothing of it is matched on its own.
   - An archive with an encrypted header has no entry tested or scanned. In an archive with a readable header, no file of an encrypted folder is scanned, and the files of its other folders are.

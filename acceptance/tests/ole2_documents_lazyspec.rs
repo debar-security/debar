@@ -4489,6 +4489,19 @@ fn an_office_document_protected_with_the_default_password_is_scanned_decrypted()
 }
 
 #[test]
+fn a_document_s_encryption_information_is_also_read_where_the_reference_scanner_reads_it() {
+    const REQUIREMENT: &str =
+        "A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It";
+    default_password::assert_the_reference_decrypts(REQUIREMENT);
+}
+
+#[test]
+fn only_the_information_beside_a_package_says_that_it_was_decrypted() {
+    const REQUIREMENT: &str = "Only The Information Beside A Package Says That It Was Decrypted";
+    default_password::assert_only_its_own_information_opens_a_package(REQUIREMENT);
+}
+
+#[test]
 fn nothing_is_lost_in_native_mode_where_a_stream_that_was_not_encrypted_is_decrypted() {
     const REQUIREMENT: &str =
         "Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted";

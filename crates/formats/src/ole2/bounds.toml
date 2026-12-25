@@ -44,6 +44,11 @@ name = "LONGEST_TAIL_THE_REFERENCE_READS_PAST"
 observed = "knowledge/format-modules-ole2.md"
 
 [[bound]]
+path = "crates/formats/src/ole2/encrypted_packages.rs"
+name = "MOST_INFORMATION_TRIED"
+format = "MS-OFFCRYPTO gives a document one EncryptionInfo stream, beside its one EncryptedPackage; a package beside information that is not tried stays named encrypted-document"
+
+[[bound]]
 path = "crates/formats/src/ole2/walk.rs"
 name = "DEEPEST_WALKED_LEVEL"
 observed = "knowledge/format-modules-ole2.md"

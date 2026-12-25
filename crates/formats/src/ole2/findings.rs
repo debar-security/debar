@@ -29,7 +29,9 @@ const DRAWING_GROUP: u16 = 0xeb;
 const BIFF_HEADER_BYTES: usize = 4;
 const BIFF_READ_BYTES: usize = 4096;
 pub const ENCRYPTED_PACKAGE_STREAM: &str = "encryptedpackage";
-const ENCRYPTION_STREAM_NAMES: [&str; 2] = ["encryptioninfo", ENCRYPTED_PACKAGE_STREAM];
+pub const ENCRYPTION_INFORMATION_STREAM: &str = "encryptioninfo";
+const ENCRYPTION_STREAM_NAMES: [&str; 2] =
+    [ENCRYPTION_INFORMATION_STREAM, ENCRYPTED_PACKAGE_STREAM];
 const WORD_LIKE_NAMES: [&str; 2] = ["worddocument", "powerpoint document"];
 const WORD_IDENTIFIER: u16 = 0xa5ec;
 const WORD_FLAGS_AT: usize = 10;
@@ -53,7 +55,6 @@ pub struct Findings {
 pub struct PackageSigns {
     pub is_named: bool,
     pub was_opened: bool,
-    pub was_left_ciphered: bool,
 }
 
 impl PackageSigns {
@@ -62,17 +63,11 @@ impl PackageSigns {
         Self {
             is_named: self.is_named || other.is_named,
             was_opened: self.was_opened || other.was_opened,
-            was_left_ciphered: self.was_left_ciphered || other.was_left_ciphered,
         }
     }
 
-    pub const fn note(&mut self, opened: bool) {
-        self.was_opened |= opened;
-        self.was_left_ciphered |= !opened;
-    }
-
-    pub const fn holds_content_left_ciphered(self) -> bool {
-        self.is_named && (self.was_left_ciphered || !self.was_opened)
+    pub const fn is_left_ciphered(self) -> bool {
+        self.is_named && !self.was_opened
     }
 }
 

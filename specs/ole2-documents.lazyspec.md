@@ -144,21 +144,33 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## An Office Document Protected With The Default Password Is Scanned Decrypted
 
-- A document whose encryption information, four sector sizes from its start, states AES with 128-bit keys and SHA-1, and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`), has every stream of at least the header's mini-stream size decrypted: the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. Each is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
-- Its shorter streams are scanned as they are stored.
-- A document whose encrypted package was decrypted whole names nothing for it.
-- A document read for its macros or its workbook listing is not decrypted.
+- A document's encrypted package is decrypted where the encryption information beside it states AES with 128-bit keys and SHA-1 and is opened by the password Office uses when nobody chose one (`VelvetSweatshop`): the bytes behind its first eight, in whole blocks of 16, cut to the length those eight state. What it gives is scanned as an object one level below the document, so the parts of a workbook held encrypted are scanned too.
+- That is so also where the document is read for its macros or its workbook listing.
+- A document every encrypted package of which was decrypted whole names nothing for them. Where what only native mode reads is left out of a scan, the document is named as one that was not decrypted.
+
+## A Document's Encryption Information Is Also Read Where The Reference Scanner Reads It
+
+- Information that begins four sector sizes from the document's start is read there, whatever stream holds it, as the reference scanner reads it. Where the default password opens it, every stream of at least the size the header calls short is decrypted, whatever its name, unless the document is read for its macros or its workbook listing; its shorter streams are scanned as they are stored.
+- Information there that the default password does not open names `encrypted-document`.
+- What is decrypted this way is scanned; it never says that the document was decrypted.
+
+## Only The Information Beside A Package Says That It Was Decrypted
+
+- A document's own reading takes each stream named `EncryptedPackage` with every stream named `EncryptionInfo` of the same storage, wherever their bytes lie and however short they are. The verifier is read where the information states that its header ends, and is tried only with the 16 bytes of salt the format fixes.
+- A package without information beside it, or one beside any information the default password does not open, leaves the document named `encrypted-document`, whatever other information the document holds.
+- The information of at most eight streams is tried in one document. A package beside any other is not decrypted, and the document is named `encrypted-document`.
+- A package both readings decrypt to the same bytes is decrypted and scanned once, and the key of one salt is derived once in a document.
 
 ## Nothing Is Lost In Native Mode Where A Stream That Was Not Encrypted Is Decrypted
 
-- In a document the default password opens, native mode scans every stream it decrypts, the encrypted package among them, as it is stored as well, as extra content (`extra-content`), and what a compressed one inflates to. A detection in either reading counts, and the work of both is charged.
-- Where the encrypted package holds more than the length it states, native mode also scans all it decrypts to, as extra content.
+- In a document the default password opens, native mode scans every stream it decrypts, the encrypted package among them, as it is stored as well, as extra content (`extra-content`), and what a compressed one inflates to, also where a stream is short by the format's own measure and not by the header's. A detection in either reading counts, and the work of both is charged.
+- Where an encrypted package holds more than the length it states, native mode scans it both cut to that length and with all it decrypts to.
 - Where the last bytes of a stream end the reference scanner's walk, native mode scans that stream and those behind it as extra content.
 
 ## An Encrypted Package That Is Not Decrypted Whole Is Named
 
-- A document protected with another password, another algorithm or a longer key, or whose encryption information lies elsewhere, names `encrypted-document`.
-- So does one the default password opens whose encrypted package is cut short, states more bytes than it holds, or is too short to be decrypted.
+- A document protected with another password, another algorithm or a longer key names `encrypted-document`.
+- So does one the default password opens whose encrypted package is cut short, states more bytes than it holds, or is too short to state its length, and one that names encryption information and holds no package.
 
 ## What Native Mode Alone Reaches In An OLE2 Document Is Decoded As What The Reference Scanner Reaches
 

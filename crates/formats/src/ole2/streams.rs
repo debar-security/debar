@@ -1,7 +1,7 @@
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-use debar_platform::input::InputError;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::StoreError;
 use crate::context::{ModuleContext, PartOutcome};
@@ -11,10 +11,11 @@ use crate::module::{ModuleError, ModuleOutput, PartBytes, PartSource};
 use crate::object::{Object, Regenerable};
 use crate::ole2::codepages::Decoding;
 use crate::ole2::deciphered_stream::{
-    DecipheredStream, StatedLength, StreamsDeciphered, ends_the_references_walk, is_large,
-    is_the_encrypted_package,
+    DecipheredStream, GivenDeciphered, StreamsDeciphered, ends_the_references_walk, is_large,
 };
-use crate::ole2::default_password::{Protection, protection_of};
+use crate::ole2::default_password::{
+    KeysOfTheDefaultPassword, Protection, protection_the_reference_reads,
+};
 use crate::ole2::directory::DirectoryEntry;
 use crate::ole2::distributed_stream::starts_as_a_distributed_stream;
 use crate::ole2::findings::{Findings, PackageSigns};
@@ -44,7 +45,8 @@ pub struct DocumentStreams<'o> {
     phase: Phase<'o>,
     pending: VecDeque<ModuleOutput<'o>>,
     encryption_reported: bool,
-    package_opened_as_it_goes: Option<PackageSigns>,
+    package: PackageSigns,
+    keys: KeysOfTheDefaultPassword,
 }
 
 enum Phase<'o> {
@@ -97,7 +99,8 @@ impl<'o> DocumentStreams<'o> {
             phase: Phase::Opening,
             pending: VecDeque::new(),
             encryption_reported: false,
-            package_opened_as_it_goes: None,
+            package: PackageSigns::default(),
+            keys: KeysOfTheDefaultPassword::default(),
         }
     }
 }
@@ -202,7 +205,7 @@ impl<'o> DocumentStreams<'o> {
 
     fn streams_left_out(
         &mut self,
-        by_the_reference: ReadByTheReference,
+        mut by_the_reference: ReadByTheReference,
         context: &mut ModuleContext,
     ) -> Result<Phase<'o>, ModuleError> {
         let (Some(sectors), Some(mut beyond)) = (&self.sectors, context.beyond_the_reference())
@@ -216,6 +219,7 @@ impl<'o> DocumentStreams<'o> {
                 .is_some_and(HangulHeader::says_encrypted),
             ..Findings::default()
         };
+        by_the_reference.keys = std::mem::take(&mut self.keys);
         let left = StreamsLeftOut::of(
             sectors,
             by_the_reference,
@@ -261,11 +265,15 @@ impl<'o> DocumentStreams<'o> {
         first.look(context, &mut self.pending)?;
         let mut deciphered = None;
         if first.counted > 0 && !first.findings.streams_go_to_a_folder() {
-            match protection_of(&self.document, sectors.geometry(), &context.work())? {
+            match protection_the_reference_reads(
+                &self.document,
+                sectors.geometry(),
+                &mut self.keys,
+                &context.work(),
+            )? {
                 Protection::NotStated => {}
                 Protection::ByAnotherPassword => first.findings.encrypted = true,
                 Protection::ByTheDefaultPassword(cipher) => {
-                    self.package_opened_as_it_goes = Some(PackageSigns::default());
                     deciphered = Some(StreamsDeciphered::with(cipher, sectors.memory()));
                 }
             }
@@ -331,14 +339,8 @@ impl<'o> DocumentStreams<'o> {
 
     fn report_encryption(&mut self, findings: Findings, context: &ModuleContext) {
         let wanted = context.records_wanted() || context.facts_wanted();
-        let left_ciphered = match &mut self.package_opened_as_it_goes {
-            Some(package) => {
-                *package = package.and(findings.package);
-                false
-            }
-            None => findings.package.is_named,
-        };
-        if (findings.encrypted || left_ciphered) && wanted && !self.encryption_reported {
+        self.package = self.package.and(findings.package);
+        if findings.encrypted && wanted && !self.encryption_reported {
             self.encryption_reported = true;
             self.pending.push_back(ModuleOutput::Fact(Fact::Encrypted {
                 content: EncryptedContent::Document,
@@ -348,17 +350,11 @@ impl<'o> DocumentStreams<'o> {
     }
 
     fn report_a_package_left_ciphered(&mut self, context: &ModuleContext) {
-        if let Some(package) = self.package_opened_as_it_goes.take()
-            && package.holds_content_left_ciphered()
-        {
-            self.report_encryption(
-                Findings {
-                    encrypted: true,
-                    ..Findings::default()
-                },
-                context,
-            );
-        }
+        let findings = Findings {
+            encrypted: self.package.is_left_ciphered(),
+            ..Findings::default()
+        };
+        self.report_encryption(findings, context);
     }
 }
 
@@ -496,19 +492,15 @@ impl<'o> Pass<'o> {
         else {
             return Ok(TheWalk::GoesOn);
         };
-        let is_the_package = is_the_encrypted_package(entry.name.as_deref());
-        if let Some(deciphered) = &mut self.deciphered {
-            if is_large(entry.chain, self.sectors.geometry()) {
-                if ends_the_references_walk(&stream, entry.chain) {
-                    deciphered.the_walk_ended_at(entry.index);
-                    return Ok(TheWalk::EndsHere);
-                }
-                self.deciphered_as_read(entry, stream, context, pending)?;
-                return Ok(TheWalk::GoesOn);
+        if let Some(deciphered) = &mut self.deciphered
+            && is_large(entry.chain, self.sectors.geometry())
+        {
+            if ends_the_references_walk(&stream, entry.chain) {
+                deciphered.the_walk_ended_at(entry.index);
+                return Ok(TheWalk::EndsHere);
             }
-            if is_the_package {
-                self.findings.package.note(false);
-            }
+            self.deciphered_as_read(entry, stream, context, pending)?;
+            return Ok(TheWalk::GoesOn);
         }
         let method = self
             .findings
@@ -563,19 +555,16 @@ impl<'o> Pass<'o> {
         let reads_what_is_left = context.beyond_the_reference().is_some();
         let cipher = deciphered.cipher();
         let name = entry.name.as_deref();
-        let is_the_package = is_the_encrypted_package(name);
         let stream = DecipheredStream::of(stream, cipher, context.accounts(), context.work())?;
         let method = self.findings.compressed_to_the_reference(name, &stream)?;
-        if is_the_package {
-            let leaves_bytes_out = stream.stated_length() == StatedLength::LeavesBytesOut;
-            if method.is_none() && !leaves_bytes_out {
-                deciphered.note_a_package_given_whole(entry.chain);
-            }
-            self.findings.package.note(
-                stream.stated_length() != StatedLength::PastTheEnd
-                    && !self.sectors.a_stream_was_not_read_whole()
-                    && (reads_what_is_left || method.is_none() && !leaves_bytes_out),
-            );
+        let given = match method {
+            None => GivenDeciphered::AsItIs {
+                length: stream.length(),
+            },
+            Some(_) => GivenDeciphered::Inflated,
+        };
+        if !deciphered.noted(entry.chain, given) {
+            self.sectors.note_reading_refused();
         }
         let Some(method) = method else {
             pending.push_back(child(PartBytes::Regenerable(Box::new(stream))));

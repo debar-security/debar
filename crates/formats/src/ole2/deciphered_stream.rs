@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::rc::Rc;
 
 use debar_matching::WorkMeter;
@@ -10,7 +11,6 @@ use crate::little_endian::{Fields, read_within};
 use crate::object::Regenerable;
 use crate::ole2::ciphered_blocks::{BLOCK_BYTES, BlockCipher};
 use crate::ole2::directory::EntryIndex;
-use crate::ole2::findings::ENCRYPTED_PACKAGE_STREAM;
 use crate::ole2::header::Geometry;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 
@@ -18,11 +18,7 @@ const STATED_LENGTH_BYTES: u64 = 8;
 const LONGEST_PADDING: u64 = BLOCK_BYTES - 1;
 const LONGEST_TAIL_THE_REFERENCE_READS_PAST: u64 = 8;
 
-const PACKAGE_NOTED_BYTES: u64 = 64;
-
-pub fn is_the_encrypted_package(name: Option<&str>) -> bool {
-    name == Some(ENCRYPTED_PACKAGE_STREAM)
-}
+const STREAM_NOTED_BYTES: u64 = 64;
 
 pub const fn is_large(chain: StreamChain, geometry: &Geometry) -> bool {
     chain.declared_size >= geometry.mini_stream_cutoff
@@ -37,9 +33,15 @@ pub fn ends_the_references_walk(stream: &ChainedStream<'_>, chain: StreamChain) 
             .is_none_or(|ciphered| ciphered % BLOCK_BYTES > LONGEST_TAIL_THE_REFERENCE_READS_PAST)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GivenDeciphered {
+    AsItIs { length: u64 },
+    Inflated,
+}
+
 pub struct StreamsDeciphered {
     cipher: Rc<BlockCipher>,
-    packages_given_whole: BTreeSet<StreamChain>,
+    given: BTreeMap<StreamChain, GivenDeciphered>,
     held: GrowingRoom,
     walk_ended_at: Option<EntryIndex>,
 }
@@ -48,7 +50,7 @@ impl StreamsDeciphered {
     pub fn with(cipher: Rc<BlockCipher>, memory: &BoundedMemory) -> Self {
         Self {
             cipher,
-            packages_given_whole: BTreeSet::new(),
+            given: BTreeMap::new(),
             held: memory.growing_room(),
             walk_ended_at: None,
         }
@@ -58,14 +60,30 @@ impl StreamsDeciphered {
         &self.cipher
     }
 
-    pub fn note_a_package_given_whole(&mut self, chain: StreamChain) {
-        if self.held.grown_by(PACKAGE_NOTED_BYTES) {
-            self.packages_given_whole.insert(chain);
+    #[must_use]
+    pub fn noted(&mut self, chain: StreamChain, given: GivenDeciphered) -> bool {
+        let has_room = self.held.grown_by(STREAM_NOTED_BYTES);
+        if has_room {
+            self.given.insert(chain, given);
         }
+        has_room
     }
 
-    pub fn gave_the_whole_of(&self, chain: StreamChain) -> bool {
-        self.packages_given_whole.contains(&chain)
+    pub fn hold(&self, chain: StreamChain) -> bool {
+        self.given.contains_key(&chain)
+    }
+
+    pub fn next_behind(&self, chain: Option<StreamChain>) -> Option<StreamChain> {
+        let from = chain.map_or(Bound::Unbounded, Bound::Excluded);
+        let (next, _) = self.given.range((from, Bound::Unbounded)).next()?;
+        Some(*next)
+    }
+
+    pub fn gave_as_it_is(&self, chain: StreamChain, package: &DecipheredStream<'_>) -> bool {
+        let as_it_is = GivenDeciphered::AsItIs {
+            length: package.length(),
+        };
+        Rc::ptr_eq(&self.cipher, &package.cipher) && self.given.get(&chain) == Some(&as_it_is)
     }
 
     pub const fn the_walk_ended_at(&mut self, entry: EntryIndex) {
@@ -102,7 +120,7 @@ impl<'o> DecipheredStream<'o> {
     ) -> Result<Self, InputError> {
         let stream = stream.knowing_where_its_units_lie()?.unwrap_or(stream);
         let stated = read_within(&stream, 0, STATED_LENGTH_BYTES)?
-            .map_or(0, |beginning| Fields::of(&beginning).u64_at(0));
+            .map(|beginning| Fields::of(&beginning).u64_at(0));
         let mut deciphered = Self {
             stream,
             cipher: Rc::clone(cipher),
@@ -112,24 +130,28 @@ impl<'o> DecipheredStream<'o> {
             stated_length: StatedLength::Fits,
         };
         let whole_blocks = deciphered.deciphered_bytes();
-        deciphered.length = stated.min(whole_blocks);
-        deciphered.stated_length = if stated > whole_blocks {
-            StatedLength::PastTheEnd
-        } else if whole_blocks.saturating_sub(stated) > LONGEST_PADDING {
-            StatedLength::LeavesBytesOut
-        } else {
-            StatedLength::Fits
+        deciphered.length = stated.unwrap_or(0).min(whole_blocks);
+        deciphered.stated_length = match stated.and_then(|stated| whole_blocks.checked_sub(stated))
+        {
+            None => StatedLength::PastTheEnd,
+            Some(left_out) if left_out > LONGEST_PADDING => StatedLength::LeavesBytesOut,
+            Some(_) => StatedLength::Fits,
         };
         Ok(deciphered)
     }
 
-    #[must_use]
-    pub fn with_what_its_length_leaves_out(self) -> Self {
-        let length = match self.stated_length {
-            StatedLength::Fits | StatedLength::PastTheEnd => self.length,
-            StatedLength::LeavesBytesOut => self.deciphered_bytes(),
-        };
-        Self { length, ..self }
+    pub fn with_what_its_length_leaves_out(&self) -> Option<Self> {
+        match self.stated_length {
+            StatedLength::Fits | StatedLength::PastTheEnd => None,
+            StatedLength::LeavesBytesOut => Some(Self {
+                stream: self.stream.read_apart()?,
+                cipher: Rc::clone(&self.cipher),
+                work: self.work.clone(),
+                length: self.deciphered_bytes(),
+                stated_length: StatedLength::LeavesBytesOut,
+                accounts: self.accounts.clone(),
+            }),
+        }
     }
 
     fn deciphered_bytes(&self) -> u64 {

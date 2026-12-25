@@ -1,5 +1,15 @@
 #[path = "../builders/default_password_document.rs"]
 mod default_password_document;
+mod documents_own_reading;
+mod references_reading;
+
+pub use documents_own_reading::assert_only_its_own_information_opens_a_package;
+pub use references_reading::assert_the_reference_decrypts;
+use references_reading::{
+    assert_the_streams_of_a_hangul_document_are_still_inflated,
+    assert_what_only_the_reference_reads_is_scanned_as_it_is_stored,
+    assert_what_two_readings_put_at_one_place_is_scanned_both_ways,
+};
 
 use std::path::Path;
 use std::process::Command;
@@ -14,6 +24,7 @@ use default_password_document::{
     KEY_WITH_A_SALT_OF_100_BYTES, SECTOR, deciphered_blocks, default_password_document, document,
     package, package_stating, protected_document,
 };
+use documents_own_reading::the_same_document_in_storages;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
@@ -184,11 +195,14 @@ pub fn assert_a_document_is_scanned_decrypted(requirement: &str) {
 
     let beside_macros = default_password_document(&package(&plain), &[("WordDocument", &small)]);
     let result = scanned(&directory, &compiled.image, &beside_macros);
-    assert_eq!(result.found, Vec::<String>::new(), "{requirement}");
-    assert_eq!(result.left_out, [ENCRYPTED], "{requirement}");
+    assert_eq!(result.found.len(), 2, "{requirement}: beside macros");
+    assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
 }
 
 pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
+    assert_what_two_readings_put_at_one_place_is_scanned_both_ways(requirement);
+    assert_what_only_the_reference_reads_is_scanned_as_it_is_stored(requirement);
+    assert_the_streams_of_a_hangul_document_are_still_inflated(requirement);
     let plain = text("a package", 5000);
     let beside = marked("a plain stream", 8192 + 8);
     let short = text("a short stream", 700);
@@ -259,6 +273,28 @@ pub fn assert_nothing_is_lost_beside_the_package(requirement: &str) {
     );
     assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
 
+    let stated = [text("cut to its length", 7000), vec![0; 24]].concat();
+    let breaking = text("a stream of an odd length", 4096 + 8 + 9);
+    let protected = document(&[
+        ("EncryptionInfo", &information),
+        ("Breaking", &breaking),
+        ("EncryptedPackage", &package_stating(7000, &stated)),
+    ]);
+    for (length, name) in [(7000, "Test.Cut"), (7024, "Test.Whole")] {
+        let hash = hash_line(&stated[..length], name);
+        let (directory, compiled) = databases(
+            &format!("default-password-{length}"),
+            &[("length.hsb", &hash)],
+        );
+        let result = scanned(&directory, &compiled.image, &protected);
+        assert_eq!(
+            result.found,
+            [format!("{name}.UNOFFICIAL")],
+            "{requirement}"
+        );
+        assert_eq!(result.left_out, Vec::<String>::new(), "{requirement}");
+    }
+
     let hidden_behind = package_stating(4500, &marked("behind the length", 12_000));
     let protected = default_password_document(&hidden_behind, &[]);
     let result = scanned(&directory, &compiled.image, &protected);
@@ -283,11 +319,6 @@ fn documents_not_decrypted() -> Vec<Named> {
         hash: [0x5a; 32],
         ..Information::default()
     };
-    let elsewhere = document(&[
-        ("Before", &text("before", 900)),
-        ("EncryptionInfo", &Information::default().bytes()),
-        ("EncryptedPackage", &ciphered),
-    ]);
     vec![
         (
             "another password",
@@ -314,7 +345,6 @@ fn documents_not_decrypted() -> Vec<Named> {
                 ..Information::default()
             }),
         ),
-        ("information elsewhere", elsewhere),
     ]
 }
 
@@ -338,8 +368,8 @@ fn packages_not_decrypted_whole() -> Vec<Named> {
             default_password_document(&package_stating(7000, &plain), &[]),
         ),
         (
-            "too short to be decrypted",
-            default_password_document(&package(&text("small", 900)), &[]),
+            "too short to state its length",
+            default_password_document(&[0; 7], &[]),
         ),
         ("no package", default_password_document(&[], &[])),
     ]
@@ -395,7 +425,27 @@ fn work_on_a_document_the_default_password_opens_grows_with_the_file() {
         document[INFORMATION_AT + 44..].fill(0xff);
         document
     };
-    let cases: [(&str, Built<'_>, usize); 3] = [
+    let long_information = Information {
+        provider: "x".repeat(2100),
+        ..Information::default()
+    }
+    .bytes();
+    let many_storages = |storages: usize| {
+        let held = package(&text("a package", 5000));
+        the_same_document_in_storages(storages, &long_information, &held)
+    };
+    let many_pairs = |streams: usize| {
+        let held = package(&text("a package", 5000));
+        let mut both = Vec::new();
+        for _ in 0..streams {
+            both.push(("EncryptionInfo", long_information.as_slice()));
+            both.push(("EncryptedPackage", held.as_slice()));
+        }
+        document(&both)
+    };
+    let cases: [(&str, Built<'_>, usize); 5] = [
+        ("storages with information each", &many_storages, 50),
+        ("information and packages in one storage", &many_pairs, 50),
         ("members of a package", &many_members, 500),
         ("the bytes of a package", &one_stream, 1000),
         ("a provider name without an end", &unending_name, 1000),
