@@ -5006,6 +5006,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let ancestors = self.layers.ancestor_kinds();
         let context = ObjectContext {
             ancestors: &ancestors,
+            depth: self.current().depth,
             retyped: self.current().arrival == Arrival::Retyped,
         };
         let missing_digests = self.current().digests.missing_from(digest_need);

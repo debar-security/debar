@@ -494,6 +494,7 @@ fn a_container_condition_compares_the_nearest_enclosing_kind() {
             settings(false, UnwantedCategories::Every),
             ObjectContext {
                 ancestors,
+                depth: ancestors.len().try_into().unwrap(),
                 retyped: false,
             },
         )
@@ -506,34 +507,62 @@ fn a_container_condition_compares_the_nearest_enclosing_kind() {
     );
 }
 
-#[test]
-fn intermediates_name_the_ancestors_from_the_outermost_to_the_parent() {
+const ANY: KindCondition = KindCondition::AnyKind;
+const ZIP: KindCondition = KindCondition::Kind(ObjectKind::Zip);
+const PDF: KindCondition = KindCondition::Kind(ObjectKind::Pdf);
+
+fn detected_within(intermediates: &[KindCondition], ancestors: &[ObjectKind], depth: u32) -> bool {
     let bytes = image_of(
         &[single(
             b"ABCD",
             LogicalConditions {
-                intermediates: vec![KindCondition::Kind(ObjectKind::Zip), KindCondition::AnyKind],
+                intermediates: intermediates.to_vec(),
                 ..LogicalConditions::default()
             },
         )],
         Category::Malware,
     );
-    let image = Image::open(&bytes).unwrap();
-    let inside = |ancestors: &[ObjectKind]| {
-        !detected_with(
-            &image,
-            b"..ABCD..",
-            settings(false, UnwantedCategories::Every),
-            ObjectContext {
-                ancestors,
-                retyped: false,
-            },
-        )
-        .is_empty()
-    };
-    assert!(inside(&[ObjectKind::Pdf, ObjectKind::Zip]));
-    assert!(!inside(&[ObjectKind::Zip, ObjectKind::Pdf]));
-    assert!(!inside(&[ObjectKind::Pdf]));
+    !detected_with(
+        &Image::open(&bytes).unwrap(),
+        b"..ABCD..",
+        settings(false, UnwantedCategories::Every),
+        ObjectContext {
+            ancestors,
+            depth,
+            retyped: false,
+        },
+    )
+    .is_empty()
+}
+
+#[test]
+fn intermediates_name_the_ancestors_from_the_outermost_to_the_parent() {
+    let a_pdf_in_a_zip = [ObjectKind::Pdf, ObjectKind::Zip];
+    assert!(detected_within(&[ZIP, PDF], &a_pdf_in_a_zip, 2));
+    assert!(detected_within(&[PDF], &a_pdf_in_a_zip, 2));
+    assert!(!detected_within(&[ZIP], &a_pdf_in_a_zip, 2));
+    assert!(!detected_within(&[PDF, ZIP], &a_pdf_in_a_zip, 2));
+    assert!(!detected_within(&[ZIP, PDF], &[ObjectKind::Pdf], 1));
+}
+
+#[test]
+fn an_intermediate_of_any_kind_asks_for_a_level_and_names_no_ancestor() {
+    let a_pdf_in_a_zip = [ObjectKind::Pdf, ObjectKind::Zip];
+    assert!(detected_within(&[ANY, PDF], &a_pdf_in_a_zip, 2));
+    assert!(detected_within(&[PDF, ANY], &a_pdf_in_a_zip, 2));
+    assert!(!detected_within(&[ZIP, ANY], &a_pdf_in_a_zip, 2));
+    assert!(!detected_within(&[ANY, ZIP, PDF], &a_pdf_in_a_zip, 2));
+    assert!(!detected_within(&[ANY], &[], 0));
+}
+
+#[test]
+fn intermediates_count_the_levels_that_views_take_and_pass_over_them_as_ancestors() {
+    assert!(detected_within(&[ANY], &[], 1));
+    assert!(!detected_within(&[ANY, ANY], &[], 1));
+    assert!(detected_within(&[ANY, ZIP], &[ObjectKind::Zip], 2));
+    assert!(detected_within(&[ZIP, ANY], &[ObjectKind::Zip], 2));
+    assert!(!detected_within(&[ANY, PDF], &[ObjectKind::Zip], 2));
+    assert!(!detected_within(&[ZIP, ZIP], &[ObjectKind::Zip], 2));
 }
 
 #[test]
@@ -556,6 +585,7 @@ fn a_handler_type_asks_for_a_rescan_instead_of_a_detection_unless_already_retype
             object_length: 8,
             context: ObjectContext {
                 ancestors: &[],
+                depth: 0,
                 retyped,
             },
             image_fuzzy_hash: None,
