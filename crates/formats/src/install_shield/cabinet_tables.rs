@@ -98,6 +98,19 @@ pub fn common_header(bytes: &[u8]) -> Option<CommonHeader> {
     })
 }
 
+pub fn starts_like_a_cabinet(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<bool, InputError> {
+    if window.length < COMMON_HEADER_BYTES {
+        return Ok(false);
+    }
+    let start = read_within(object, window.offset, COMMON_HEADER_BYTES)?;
+    Ok(start
+        .and_then(|start| common_header(&start))
+        .is_some_and(|header| header.is_of_a_known_version))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ListedFile {
     pub index: u32,

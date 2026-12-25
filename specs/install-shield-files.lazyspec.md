@@ -27,6 +27,8 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - The files of a cabinet set are scanned in place of its header and its cabinets. The header and the cabinets are scanned too where a file of the set cannot be read whole.
 - One installer may hold one form after another: the files of each are scanned and nothing is named.
 - A record needs no path, and the last record, or the set, may end where the installer does.
+- Plain records have no mark. They are read right behind the sections of a 32-bit program, and at the other places of an installer where they hold or lead to a cabinet, a package or a setup stream, or where the program holds an InstallShield setup beside them. Elsewhere they are not (`docs/not-scanned.md`).
+- An installer that lies whole within another program is read the same, and the bytes of the other program behind it name nothing.
 - A setup that the certificate table only claims to hold is read, and a certificate at the end of an installer names nothing.
 - Only a whole certificate bounds a setup: a file that ends like the start of one is read to its end.
 
@@ -46,6 +48,8 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - So is a file whose size the tables give as zero, and one whose link to another file disagrees with it. A file linked to one with the same data is scanned once.
 - Each of several files no table lists is scanned by itself.
 - Where the volume says that its data starts past data no table lists, that data is found all the same, and `damaged-structure` is named.
+- So is data behind the start of a cabinet whose header says that its tables lie there: tables count as tables only where the set's files were read from them, or as a copy of those.
+- Tables that a cabinet's header says run past its end are `damaged-structure`.
 
 ## The Files Of An InstallShield Setup Stream Are Scanned In Native Mode
 
@@ -61,8 +65,10 @@ What a scan finds in the files an InstallShield installer carries, as a user of 
 - This holds for a set after a program too: a volume left out, or a cabinet cut right before its last file, is `missing-volume`.
 - A record after a program whose name or path holds a control character or more than 260 bytes is `damaged-structure`.
 - So are a stored file whose two sizes differ, and bytes after the records of a setup that form no record.
+- Damage among plain records is named only where a cabinet, a package or a setup stream, or files already read, show that they are an InstallShield installer's. One file with an extension, a path and a version in digits shows it, and so do two files in a row.
+- A cabinet that is the first record and longer than the file is `damaged-structure`; any other first record cut short names nothing (`docs/not-scanned.md`).
 - A limit that leaves a file out is named.
 
 ## A File That Only Starts Like An InstallShield Cabinet Names Nothing
 
-- This holds for text or data that starts with `ISc(` without a known version after it, for a program followed by bytes that form no record, and for a program followed by its symbol table.
+- This holds for text or data that starts with `ISc(` without a known version after it, for a program followed by bytes that form no record, for a program followed by text that reads like one, and for a program followed by its symbol table.

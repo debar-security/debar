@@ -1,5 +1,6 @@
 use debar_platform::input::InputError;
 
+use crate::install_shield::cabinet_tables::starts_like_a_cabinet;
 use crate::install_shield::read_ahead::ReadAhead;
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -14,6 +15,7 @@ const HEADER_NAME_ENDS: &[u8] = b"1.hdr";
 const CABINET_NAME_ENDS: &[u8] = b".cab";
 const HIGHEST_CABINET_NUMBER: u64 = 65_535;
 const LONGEST_PATH_OF_WINDOWS: usize = 260;
+const SHORTEST_NAME_OF_A_FILE: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LastRecord {
@@ -28,10 +30,17 @@ pub enum NamedAs {
     AnyOtherFile,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum LooksLike {
+    AnyRecord,
+    AFileWithAPath,
+    AFileOfAnInstaller,
+}
+
 pub struct Record {
     pub name: Vec<u8>,
     pub named_as: NamedAs,
-    says_where_it_belongs: bool,
+    looks_like: LooksLike,
     name_is_plain: bool,
     pub strings_hold_more_than_a_path: bool,
     pub data: ObjectWindow,
@@ -42,9 +51,79 @@ impl Record {
         self.data.length > 0 && !self.name.is_empty() && self.name_is_plain
     }
 
-    pub fn is_plausibly_a_file(&self) -> bool {
-        self.says_where_it_belongs && !self.name.is_empty() && self.name_is_plain
+    pub fn holds_a_marked_cabinet(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        if self.named_as == NamedAs::AnyOtherFile {
+            return Ok(false);
+        }
+        starts_like_a_cabinet(object, self.data)
     }
+
+    pub fn is_plausibly_a_file(&self) -> bool {
+        self.looks_like >= LooksLike::AFileWithAPath && !self.name.is_empty() && self.name_is_plain
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Evidence {
+    None,
+    OneFile,
+    AnInstaller,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct EvidenceOfAnInstaller {
+    so_far: Evidence,
+}
+
+impl EvidenceOfAnInstaller {
+    pub const fn none_yet() -> Self {
+        Self {
+            so_far: Evidence::None,
+        }
+    }
+
+    pub fn is_enough(self) -> bool {
+        self.so_far == Evidence::AnInstaller
+    }
+
+    pub const fn a_mark_was_seen(&mut self) {
+        self.so_far = Evidence::AnInstaller;
+    }
+
+    pub fn note(&mut self, record: &Record, object: &Object<'_>) -> Result<(), InputError> {
+        if self.is_enough() {
+            return Ok(());
+        }
+        let is_a_file =
+            record.is_named_and_holds_something() && record.name.len() >= SHORTEST_NAME_OF_A_FILE;
+        if record.looks_like == LooksLike::AFileOfAnInstaller
+            || (is_a_file && self.so_far == Evidence::OneFile)
+            || record.holds_a_marked_cabinet(object)?
+        {
+            self.so_far = Evidence::AnInstaller;
+        } else {
+            self.so_far = if is_a_file {
+                Evidence::OneFile
+            } else {
+                Evidence::None
+            };
+        }
+        Ok(())
+    }
+}
+
+fn is_evidently_a_file(name: &[u8], path: &[u8], version: &[u8]) -> bool {
+    let has_an_extension = name
+        .iter()
+        .rposition(|byte| *byte == b'.')
+        .is_some_and(|at| at > 0 && at.saturating_add(1) < name.len());
+    has_an_extension
+        && is_plain(name)
+        && is_plain(path)
+        && !path.is_empty()
+        && version
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b',' | b' '))
 }
 
 fn is_plain(text: &[u8]) -> bool {
@@ -111,6 +190,7 @@ pub struct Records<'o> {
     ahead: ReadAhead<'o>,
     next_at: u64,
     last_record: LastRecord,
+    cabinet_cut_short: Option<ObjectWindow>,
 }
 
 struct Strings {
@@ -123,11 +203,19 @@ impl<'o> Records<'o> {
             ahead: ReadAhead::of(object, READ_AT_ONCE),
             next_at,
             last_record,
+            cabinet_cut_short: None,
         }
     }
 
     pub const fn next_at(&self) -> u64 {
         self.next_at
+    }
+
+    pub fn ended_at_a_cabinet_cut_short(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        match self.cabinet_cut_short {
+            Some(what_is_left) => starts_like_a_cabinet(object, what_is_left),
+            None => Ok(false),
+        }
     }
 
     fn charge_looking_at(&self, bytes: usize) -> Result<(), InputError> {
@@ -171,16 +259,32 @@ impl<'o> Records<'o> {
             LastRecord::IsFollowedByAByte => end < left,
             LastRecord::MayEndTheObject => end <= left,
         };
+        let name = held.get(..name_ends).unwrap_or_default().to_vec();
         if !fits {
+            self.cabinet_cut_short =
+                (named_as(&name) != NamedAs::AnyOtherFile).then_some(ObjectWindow {
+                    offset: at.saturating_add(strings_length),
+                    length: left.saturating_sub(strings_length),
+                });
             return Ok(None);
         }
-        let name = held.get(..name_ends).unwrap_or_default().to_vec();
+        let text =
+            |from: usize, to: usize| held.get(from.saturating_add(1)..to).unwrap_or_default();
+        let path = text(name_ends, path_ends);
+        let looks_like =
+            if length > 0 && is_evidently_a_file(&name, path, text(path_ends, version_ends)) {
+                LooksLike::AFileOfAnInstaller
+            } else if path.is_empty() {
+                LooksLike::AnyRecord
+            } else {
+                LooksLike::AFileWithAPath
+            };
         self.next_at = at.saturating_add(end);
         Ok(Some(Record {
             named_as: named_as(&name),
             name_is_plain: is_plain(&name),
+            looks_like,
             name,
-            says_where_it_belongs: path_ends > name_ends.saturating_add(1),
             strings_hold_more_than_a_path: held
                 .get(..size_ends)
                 .unwrap_or_default()

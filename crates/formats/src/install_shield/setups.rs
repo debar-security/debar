@@ -4,7 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::executable_layout::where_whole_certificates_end;
 use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
-use crate::install_shield::records::{LastRecord, NamedAs, Records};
+use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::little_endian::read_within;
 use crate::module::{ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
@@ -16,7 +16,7 @@ pub enum SetupForm {
     Records,
 }
 
-fn form_marked_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
+pub fn form_marked_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
     let mark_bytes = u64::try_from(PACKAGE_MARK.len()).unwrap_or(u64::MAX);
     let start = read_within(object, at, mark_bytes)?.unwrap_or_default();
     Ok(if start == SETUP_STREAM_MARK {
@@ -41,10 +41,79 @@ fn nothing_but_padding_and_certificates(
     })
 }
 
-pub fn setup_starting_at(object: &Object<'_>, at: u64) -> Result<Option<SetupForm>, InputError> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnmarkedFiles {
+    CountWhereTheyLeadToAMark,
+    CountInAnInstaller,
+}
+
+fn records_lead_to_a_mark(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    let mut starts_at = at;
+    loop {
+        let mut records =
+            Records::starting_at(object.clone(), starts_at, LastRecord::MayEndTheObject);
+        while let Some(record) = records.next()? {
+            if record.holds_a_marked_cabinet(object)? {
+                return Ok(true);
+            }
+        }
+        let end = records.next_at();
+        if end == at {
+            return Ok(false);
+        }
+        if form_marked_at(object, end)?.is_some() {
+            return Ok(true);
+        }
+        let after_them = what_follows(end, object.length());
+        match where_whole_certificates_end(object, after_them)? {
+            Some(certificates_end_at) if form_marked_at(object, certificates_end_at)?.is_some() => {
+                return Ok(true);
+            }
+            Some(certificates_end_at) if certificates_end_at > end => {
+                starts_at = certificates_end_at;
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
+pub fn setup_starting_at(
+    object: &Object<'_>,
+    at: u64,
+    unmarked: UnmarkedFiles,
+) -> Result<Option<SetupForm>, InputError> {
     if let Some(form) = form_marked_at(object, at)? {
         return Ok(Some(form));
     }
+    if unmarked == UnmarkedFiles::CountInAnInstaller && starts_with_files(object, at)?
+        || records_lead_to_a_mark(object, at)?
+    {
+        return Ok(Some(SetupForm::Records));
+    }
+    Ok(None)
+}
+
+pub fn starts_with_a_cabinet_cut_short(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
+    Ok(records.next()?.is_none() && records.ended_at_a_cabinet_cut_short(object)?)
+}
+
+pub fn records_lead_to_the_end(
+    object: &Object<'_>,
+    at: u64,
+    evidence: &mut EvidenceOfAnInstaller,
+) -> Result<bool, InputError> {
+    let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
+    let mut one_was_seen = false;
+    while let Some(record) = records.next()? {
+        evidence.note(&record, object)?;
+        one_was_seen |= record.is_named_and_holds_something();
+    }
+    let after_them = what_follows(records.next_at(), object.length());
+    Ok(one_was_seen && nothing_but_padding_and_certificates(object, after_them)?)
+}
+
+fn starts_with_files(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
     let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
     let mut one_was_seen = false;
     while let Some(record) = records.next()? {
@@ -53,15 +122,12 @@ pub fn setup_starting_at(object: &Object<'_>, at: u64) -> Result<Option<SetupFor
             || is_a_file && one_was_seen
             || is_a_file && record.named_as != NamedAs::AnyOtherFile
         {
-            return Ok(Some(SetupForm::Records));
+            return Ok(true);
         }
         one_was_seen |= is_a_file;
     }
     let after_them = what_follows(records.next_at(), object.length());
-    let ends_like_a_setup = one_was_seen
-        && nothing_but_padding_and_certificates(object, after_them)?
-        || form_marked_at(object, after_them.offset)?.is_some();
-    Ok(ends_like_a_setup.then_some(SetupForm::Records))
+    Ok(one_was_seen && nothing_but_padding_and_certificates(object, after_them)?)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +143,7 @@ pub enum FollowedBy {
 pub fn what_a_setup_is_followed_by(
     object: &Object<'_>,
     after_it: ObjectWindow,
+    unmarked: UnmarkedFiles,
 ) -> Result<FollowedBy, InputError> {
     if !holds_more_than_padding(object, after_it)? {
         return Ok(FollowedBy::NothingButPaddingAndCertificates);
@@ -85,7 +152,7 @@ pub fn what_a_setup_is_followed_by(
         before_it: what_follows(after_it.offset, at),
         itself: what_follows(at, after_it.end()),
     };
-    if setup_starting_at(object, after_it.offset)?.is_some() {
+    if setup_starting_at(object, after_it.offset, unmarked)?.is_some() {
         return Ok(a_setup_at(after_it.offset));
     }
     let Some(certificates_end_at) = where_whole_certificates_end(object, after_it)? else {
@@ -95,7 +162,7 @@ pub fn what_a_setup_is_followed_by(
         return Ok(FollowedBy::NothingButPaddingAndCertificates);
     }
     Ok(
-        if setup_starting_at(object, certificates_end_at)?.is_some() {
+        if setup_starting_at(object, certificates_end_at, unmarked)?.is_some() {
             a_setup_at(certificates_end_at)
         } else {
             FollowedBy::SomethingElse

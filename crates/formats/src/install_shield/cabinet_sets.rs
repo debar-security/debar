@@ -2,19 +2,19 @@ use debar_image::{FoundBy, ObjectKind};
 
 use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, everything_in};
 use crate::byte_store::{Production, released_unfinished};
-use crate::context::ModuleContext;
+use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::install_shield::cabinet_files::{Extent, FileEnd, FileRead, FileReader};
 use crate::install_shield::cabinet_tables::{
     COMMON_HEADER_BYTES, CabinetTables, Listed, ListedFile,
 };
-use crate::install_shield::cabinet_volumes::{FIRST_VOLUME, FileData, FileStart, Volume, Volumes};
-use crate::install_shield::gaps::{
-    Gaps, holds_more_than_padding, scanned_by_debar_alone, what_follows,
+use crate::install_shield::cabinet_volumes::{
+    FIRST_VOLUME, FileData, FileStart, TablesRead, Volume, Volumes,
 };
+use crate::install_shield::gaps::{Gaps, holds_unlike_bytes, scanned_by_debar_alone, what_follows};
 use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, SecondOfANumber};
-use crate::install_shield::records::{LastRecord, NamedAs, Records};
+use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::install_shield::setups::{
-    FollowedBy, setup_read_by_the_format, what_a_setup_is_followed_by,
+    FollowedBy, UnmarkedFiles, setup_read_by_the_format, what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -50,6 +50,7 @@ enum Step<'o> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum UnlistedIn {
     ACabinetWithoutTables,
+    TheHeadersOfTheCabinetBefore(usize),
     AGapOfTheCabinetBefore(usize),
 }
 
@@ -60,6 +61,9 @@ pub struct CabinetSet<'o> {
     volumes: Volumes<'o>,
     reader: FileReader<'o>,
     stands_alone: bool,
+    evidence: EvidenceOfAnInstaller,
+    strings_hold_more_than_paths: bool,
+    tables_read: Option<TablesRead>,
     gaps_in_the_data: Gaps,
     step: Step<'o>,
 }
@@ -95,6 +99,9 @@ impl<'o> CabinetSet<'o> {
             }),
             object,
             stands_alone: false,
+            evidence: EvidenceOfAnInstaller::none_yet(),
+            strings_hold_more_than_paths: false,
+            tables_read: None,
             step,
         }
     }
@@ -118,20 +125,20 @@ impl<'o> CabinetSet<'o> {
             let after_them = what_follows(records.next_at(), everything_in(&self.object).end());
             self.cabinets.put_in_order_of_their_numbers();
             self.step = Step::Tables;
-            return Ok(
-                match what_a_setup_is_followed_by(&self.object, after_them)? {
-                    FollowedBy::ASetup { itself, .. } => Some(setup_read_by_the_format(itself)),
-                    FollowedBy::NothingButPaddingAndCertificates => None,
-                    FollowedBy::SomethingElse => {
-                        context.reached_silently(Limit::DamagedStructure);
-                        None
-                    }
-                },
-            );
+            let unmarked = UnmarkedFiles::CountInAnInstaller;
+            let followed_by = what_a_setup_is_followed_by(&self.object, after_them, unmarked)?;
+            let holds_what_is_no_record =
+                self.strings_hold_more_than_paths || followed_by == FollowedBy::SomethingElse;
+            if holds_what_is_no_record && self.evidence.is_enough() {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+            return Ok(match followed_by {
+                FollowedBy::ASetup { itself, .. } => Some(setup_read_by_the_format(itself)),
+                FollowedBy::NothingButPaddingAndCertificates | FollowedBy::SomethingElse => None,
+            });
         };
-        if record.strings_hold_more_than_a_path {
-            context.reached_silently(Limit::DamagedStructure);
-        }
+        self.strings_hold_more_than_paths |= record.strings_hold_more_than_a_path;
+        self.evidence.note(&record, &self.object)?;
         let kept = match record.named_as {
             NamedAs::TheHeader if self.header.is_none() => {
                 common_header_counts_as_read(record.data, context);
@@ -161,6 +168,16 @@ impl<'o> CabinetSet<'o> {
             Some(header) => CabinetTables::listed_in(&self.object, header)?,
             None => None,
         };
+        if let (Some(header), Some(_)) = (header, &tables) {
+            self.tables_read = Volume::read_from(&self.object, FIRST_VOLUME, header)?
+                .map(|volume| volume.tables_as_read());
+            if self
+                .tables_read
+                .is_some_and(|tables| tables.run_past_the_cabinet)
+            {
+                context.reached_silently(Limit::DamagedStructure);
+            }
+        }
         self.step = match tables {
             Some(tables) => Step::Files {
                 tables: Box::new(tables),
@@ -229,6 +246,9 @@ impl<'o> CabinetSet<'o> {
                 return Ok(None);
             }
         };
+        if let Some(tables) = &mut self.tables_read {
+            tables.list_data_at(data.starts_at());
+        }
         if file.its_sizes_disagree() {
             context.reached_silently(Limit::DamagedStructure);
         }
@@ -297,16 +317,35 @@ impl<'o> CabinetSet<'o> {
         )))
     }
 
-    fn next_cabinet_with_unlisted_data(&mut self, next: usize) -> Result<(), ModuleError> {
-        let Some(window) = self.cabinets.at(next) else {
+    fn next_cabinet_with_unlisted_data(
+        &mut self,
+        next: usize,
+        context: &ModuleContext,
+    ) -> Result<(), ModuleError> {
+        let header_by_itself = self
+            .header
+            .filter(|_| next == self.cabinets.count() && !self.stands_alone);
+        let Some(window) = self.cabinets.at(next).or(header_by_itself) else {
             self.step = Step::Unread(Gaps::in_the_window(everything_in(&self.object)));
             return Ok(());
         };
         let next = next.saturating_add(1);
         self.step = match Volume::read_from(&self.object, FIRST_VOLUME, window)? {
             Some(volume) => {
-                self.gaps_in_the_data = Gaps::in_both_windows(volume.everything_from_its_data_on());
-                Step::GapsInItsData { next }
+                let data = volume.where_data_may_lie(
+                    self.tables_read.as_ref(),
+                    &self.object,
+                    context.accounts(),
+                )?;
+                self.gaps_in_the_data = Gaps::however_small_in(data.beside_the_tables);
+                if holds_unlike_bytes(&self.object, data.behind_the_header)? {
+                    Step::Unlisted {
+                        window: data.behind_the_header,
+                        lies_in: UnlistedIn::TheHeadersOfTheCabinetBefore(next),
+                    }
+                } else {
+                    Step::GapsInItsData { next }
+                }
             }
             None => Step::DataNoTableLists { next },
         };
@@ -319,19 +358,19 @@ impl<'o> CabinetSet<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         self.step = if let Some(window) = self.gaps_in_the_data.next(context)? {
-            if !holds_more_than_padding(&self.object, window)? {
+            if !holds_unlike_bytes(&self.object, window)? {
                 counts_as_read(window, context);
                 return Ok(());
             }
             context.reached_silently(Limit::DamagedStructure);
+            if window.length <= LARGEST_OBJECT_LEFT_UNSCANNED {
+                return Ok(());
+            }
             Step::Unlisted {
                 window,
                 lies_in: UnlistedIn::AGapOfTheCabinetBefore(next),
             }
         } else {
-            if self.gaps_in_the_data.passed_over_a_few_bytes() {
-                context.reached_silently(Limit::DamagedStructure);
-            }
             Step::DataNoTableLists { next }
         };
         Ok(())
@@ -348,7 +387,8 @@ impl<'o> CabinetSet<'o> {
             UnlistedIn::ACabinetWithoutTables => Step::DataNoTableLists {
                 next: self.cabinets.count(),
             },
-            UnlistedIn::AGapOfTheCabinetBefore(next) => Step::GapsInItsData { next },
+            UnlistedIn::TheHeadersOfTheCabinetBefore(next)
+            | UnlistedIn::AGapOfTheCabinetBefore(next) => Step::GapsInItsData { next },
         };
         if window.length == 0 {
             return Ok(None);
@@ -372,9 +412,16 @@ impl<'o> CabinetSet<'o> {
                 },
                 lies_in,
             };
+            if matches!(lies_in, UnlistedIn::TheHeadersOfTheCabinetBefore(_)) {
+                context.reached_silently(Limit::DamagedStructure);
+            }
             return Ok(decoded_handed_on(data, read, production, owed, context));
         }
         released_unfinished(production);
+        if matches!(lies_in, UnlistedIn::TheHeadersOfTheCabinetBefore(_)) {
+            owed.was_never_of_this_format("what lies between the headers of a cabinet is no file");
+            return Ok(None);
+        }
         let mut production = context.produce()?;
         data.read_again_from_the_start(context.accounts());
         let read = self.reader.as_one_stream(
@@ -411,7 +458,7 @@ impl<'o> PartSource<'o> for CabinetSet<'o> {
                 Step::Unlisted { .. } => self.next_unlisted(context)?,
                 Step::DataNoTableLists { next } => {
                     let next = *next;
-                    self.next_cabinet_with_unlisted_data(next)?;
+                    self.next_cabinet_with_unlisted_data(next, context)?;
                     None
                 }
                 Step::GapsInItsData { next } => {

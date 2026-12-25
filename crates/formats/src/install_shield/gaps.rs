@@ -6,6 +6,7 @@ use debar_platform::input::InputError;
 use crate::accounts::AfterTheWindow;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::install_shield::read_ahead::ReadAhead;
+use crate::little_endian::read_within;
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
@@ -13,13 +14,20 @@ const GAPS_LISTED_AT_FIRST: usize = 1024;
 const GAPS_LISTED_AT_ONCE_AFTER_MANY: usize = 1 << 16;
 const LOOKED_AT_ONCE: u64 = 8192;
 const LOOKED_AT_FOR_A_UNIT: u64 = 8;
+const UNITS_FOR_A_FEW_BYTES: u64 = 8;
 
 pub struct Gaps {
     looked_in: ObjectWindow,
     then_in: ObjectWindow,
     listed: VecDeque<ObjectWindow>,
     listed_at_once: usize,
-    passed_over_a_few_bytes: bool,
+    of_a_few_bytes: OfAFewBytes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OfAFewBytes {
+    PassedOver,
+    ListedToo,
 }
 
 impl Gaps {
@@ -34,12 +42,15 @@ impl Gaps {
             then_in,
             listed: VecDeque::new(),
             listed_at_once: GAPS_LISTED_AT_FIRST,
-            passed_over_a_few_bytes: false,
+            of_a_few_bytes: OfAFewBytes::PassedOver,
         }
     }
 
-    pub const fn passed_over_a_few_bytes(&self) -> bool {
-        self.passed_over_a_few_bytes
+    pub fn however_small_in(windows: [ObjectWindow; 2]) -> Self {
+        Self {
+            of_a_few_bytes: OfAFewBytes::ListedToo,
+            ..Self::in_both_windows(windows)
+        }
     }
 
     pub fn next(&mut self, context: &ModuleContext) -> Result<Option<ObjectWindow>, ModuleError> {
@@ -73,12 +84,10 @@ impl Gaps {
             .saturating_mul(2)
             .min(GAPS_LISTED_AT_ONCE_AFTER_MANY);
         let listed = &mut self.listed;
-        let passed_over = &mut self.passed_over_a_few_bytes;
+        let every_gap_counts = self.of_a_few_bytes == OfAFewBytes::ListedToo;
         accounts.each_gap_in(self.looked_in, &mut |gap| {
-            if gap.length > LARGEST_OBJECT_LEFT_UNSCANNED {
+            if every_gap_counts || gap.length > LARGEST_OBJECT_LEFT_UNSCANNED {
                 listed.push_back(gap);
-            } else {
-                *passed_over = true;
             }
             if listed.len() < listed_at_once {
                 return AfterTheWindow::GoOn;
@@ -99,6 +108,17 @@ pub const fn what_follows(offset: u64, end: u64) -> ObjectWindow {
         offset,
         length: end.saturating_sub(offset),
     }
+}
+
+pub fn holds_unlike_bytes(object: &Object<'_>, window: ObjectWindow) -> Result<bool, InputError> {
+    if window.length > LARGEST_OBJECT_LEFT_UNSCANNED {
+        return holds_more_than_padding(object, window);
+    }
+    object
+        .work()
+        .charge_within_the_budget(UNITS_FOR_A_FEW_BYTES)?;
+    let bytes = read_within(object, window.offset, window.length)?.unwrap_or_default();
+    Ok(bytes.iter().any(|byte| Some(byte) != bytes.first()))
 }
 
 pub fn holds_more_than_padding(

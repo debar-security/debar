@@ -10,7 +10,7 @@ use crate::install_shield::encoded_files::{
 };
 use crate::install_shield::gaps::{Gaps, scanned_by_debar_alone, what_follows};
 use crate::install_shield::setups::{
-    FollowedBy, setup_read_by_the_format, what_a_setup_is_followed_by,
+    FollowedBy, UnmarkedFiles, setup_read_by_the_format, what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
 use crate::module::{
@@ -33,6 +33,12 @@ enum ReadAs {
 enum LeftOfAGap {
     ASetup(ObjectWindow),
     WhatFollowsTheFiles(ObjectWindow),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    WithAWholeStream,
+    AtDamageOrAStoredFile,
 }
 
 enum Step {
@@ -59,6 +65,7 @@ pub struct Package<'o> {
     awaiting_the_file: bool,
     whole_again: bool,
     went_past_its_count: bool,
+    ended: Ended,
     left_of_a_gap: Option<LeftOfAGap>,
     step: Step,
 }
@@ -97,6 +104,7 @@ impl<'o> Package<'o> {
             awaiting_the_file: false,
             whole_again: false,
             went_past_its_count: false,
+            ended: Ended::AtDamageOrAStoredFile,
             left_of_a_gap: None,
             step: Step::Files,
         }
@@ -175,6 +183,7 @@ impl<'o> Package<'o> {
         };
         self.files_left = self.files_left.saturating_sub(1);
         self.next_file_at = file.data.end();
+        self.ended = Ended::AtDamageOrAStoredFile;
         if self.read_as == ReadAs::TheReferenceReads
             && context
                 .largest_file()
@@ -298,10 +307,11 @@ impl<'o> Package<'o> {
 
     fn a_setup_or_nothing_follows(&self) -> Result<bool, InputError> {
         let after_the_files = what_follows(self.next_file_at, self.object.length());
-        Ok(
-            what_a_setup_is_followed_by(&self.object, after_the_files)?
-                != FollowedBy::SomethingElse,
-        )
+        Ok(what_a_setup_is_followed_by(
+            &self.object,
+            after_the_files,
+            UnmarkedFiles::CountInAnInstaller,
+        )? != FollowedBy::SomethingElse)
     }
 
     fn unpacked(
@@ -370,6 +380,8 @@ impl<'o> Package<'o> {
         );
         if !ended || unpacked.data_in_the_stream < data.length {
             self.left_unread_under(Limit::DamagedStructure, context);
+        } else if unpacked.end == StreamEnd::AtItsOwnEnd && self.files_left == 0 {
+            self.ended = Ended::WithAWholeStream;
         }
         if unpacked.end == StreamEnd::AtTheDamage && self.read_as == ReadAs::TheReferenceReads {
             self.next_file_at = data.offset.saturating_add(unpacked.data_read);
@@ -401,7 +413,7 @@ impl<'o> Package<'o> {
             }
             return Ok(scanned_by_debar_alone(in_the_headers));
         }
-        match what_a_setup_is_followed_by(&self.object, gap)? {
+        match what_a_setup_is_followed_by(&self.object, gap, UnmarkedFiles::CountInAnInstaller)? {
             FollowedBy::ASetup { before_it, itself } if gap.offset > 0 => {
                 if before_it.length == 0 {
                     return Ok(setup_read_by_the_format(itself));
@@ -410,6 +422,8 @@ impl<'o> Package<'o> {
                 return Ok(scanned_by_debar_alone(before_it));
             }
             FollowedBy::NothingButPaddingAndCertificates => {}
+            FollowedBy::SomethingElse
+                if self.ended == Ended::WithAWholeStream && !self.went_past_its_count => {}
             FollowedBy::ASetup { .. } | FollowedBy::SomethingElse => {
                 context.reached_silently(Limit::DamagedStructure);
             }

@@ -1,10 +1,12 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{Accounts, WhereItLies};
+use crate::accounts::{Accounts, AfterTheWindow, WhereItLies};
 use crate::install_shield::cabinet_tables::{
     COMMON_HEADER_BYTES, Generation, ListedFile, common_header, long_at,
 };
+use crate::install_shield::gaps::what_follows;
 use crate::install_shield::kept_cabinets::KeptCabinets;
+use crate::install_shield::read_ahead::ReadAhead;
 use crate::little_endian::{Fields, read_within};
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -17,6 +19,8 @@ const NO_PLACE: u64 = 0x7fff_ffff;
 const UNSCRAMBLED_FOR_A_UNIT: u64 = 4;
 const UNITS_FOR_A_VOLUME: u64 = 8;
 const READ_FOR_A_UNIT: u64 = 32;
+const COMPARED_AT_ONCE: u64 = 8192;
+const COMPARED_FOR_A_UNIT: u64 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Segment {
@@ -31,11 +35,34 @@ pub struct Volume {
     window: ObjectWindow,
     generation: Generation,
     tables: ObjectWindow,
+    tables_stated: ObjectWindow,
     data_at: u64,
     first_index: u32,
     last_index: u32,
     first: Segment,
     last: Segment,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TablesRead {
+    cabinet: ObjectWindow,
+    tables: ObjectWindow,
+    pub run_past_the_cabinet: bool,
+    first_data_at: Option<u64>,
+}
+
+impl TablesRead {
+    pub fn list_data_at(&mut self, at: u64) {
+        let lies_behind_them = at > self.tables.offset && at < self.cabinet.end();
+        if lies_behind_them && self.first_data_at.is_none_or(|first| at < first) {
+            self.first_data_at = Some(at);
+        }
+    }
+}
+
+pub struct WhereDataMayLie {
+    pub behind_the_header: ObjectWindow,
+    pub beside_the_tables: [ObjectWindow; 2],
 }
 
 impl Volume {
@@ -63,6 +90,10 @@ impl Volume {
             offset: header.tables.unwrap_or(USUAL_END_OF_THE_HEADERS),
             length: header.length_of_all_its_tables(object, window)?,
         };
+        let tables_stated = ObjectWindow {
+            offset: tables.offset,
+            length: header.tables_length.min(tables.length),
+        };
         let segment = |at, expanded, compressed| Segment {
             at,
             compressed,
@@ -74,6 +105,7 @@ impl Volume {
                 window,
                 generation: header.generation,
                 tables,
+                tables_stated,
                 data_at: short(0),
                 first_index: fields.u32_at(8),
                 last_index: fields.u32_at(12),
@@ -85,6 +117,7 @@ impl Volume {
                 window,
                 generation: header.generation,
                 tables,
+                tables_stated,
                 data_at: long(0),
                 first_index: fields.u32_at(8),
                 last_index: fields.u32_at(12),
@@ -113,43 +146,121 @@ impl Volume {
         }
     }
 
-    pub fn everything_beside_its_tables(&self) -> [ObjectWindow; 2] {
-        self.everything_from(self.header_ends_at())
-    }
-
-    pub fn everything_from_its_data_on(&self) -> [ObjectWindow; 2] {
-        let stated = [self.first, self.last]
-            .into_iter()
-            .filter(|segment| has_a_place(*segment))
-            .map(|segment| segment.at)
-            .fold(self.data_at, u64::min);
-        self.everything_from(
-            stated
-                .min(USUAL_END_OF_THE_HEADERS)
-                .max(self.header_ends_at()),
-        )
-    }
-
     const fn header_ends_at(&self) -> u64 {
         COMMON_HEADER_BYTES.saturating_add(volume_header_bytes(self.generation))
     }
 
-    fn everything_from(&self, first_at: u64) -> [ObjectWindow; 2] {
-        let from_to = |starts_at: u64, ends_at: u64| {
-            let ends_at = ends_at.min(self.window.length);
-            let starts_at = starts_at.min(ends_at);
-            ObjectWindow {
-                offset: self.window.offset.saturating_add(starts_at),
-                length: ends_at.saturating_sub(starts_at),
+    const fn placed(&self, starts_at: u64, ends_at: u64) -> ObjectWindow {
+        what_follows(
+            self.window.offset.saturating_add(starts_at),
+            self.window.offset.saturating_add(ends_at),
+        )
+    }
+
+    fn holds_a_copy_of(
+        &self,
+        tables: ObjectWindow,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        if self.tables.length != tables.length || self.tables.end() > self.window.length {
+            return Ok(false);
+        }
+        let mut own = ReadAhead::of(object.clone(), COMPARED_AT_ONCE);
+        let mut read = ReadAhead::of(object.clone(), COMPARED_AT_ONCE);
+        let own_at = self.window.offset.saturating_add(self.tables.offset);
+        let mut compared = 0;
+        while compared < tables.length {
+            let length = COMPARED_AT_ONCE.min(tables.length.saturating_sub(compared));
+            own.charge(length.div_ceil(COMPARED_FOR_A_UNIT))?;
+            let of_its_own = own.exactly(own_at.saturating_add(compared), length)?;
+            let of_the_read = read.exactly(tables.offset.saturating_add(compared), length)?;
+            if of_its_own.is_none() || of_its_own != of_the_read {
+                return Ok(false);
             }
+            compared = compared.saturating_add(length);
+        }
+        Ok(true)
+    }
+
+    fn tables_known_to_be_there(
+        &self,
+        read: Option<&TablesRead>,
+        object: &Object<'_>,
+    ) -> Result<ObjectWindow, InputError> {
+        let none = what_follows(USUAL_END_OF_THE_HEADERS, USUAL_END_OF_THE_HEADERS);
+        let Some(read) = read.filter(|_| self.tables.length > 0) else {
+            return Ok(none);
         };
-        [
-            from_to(first_at, self.tables.offset.min(self.data_at)),
-            from_to(
-                self.tables.end().min(self.data_at).max(first_at),
-                self.window.length,
-            ),
+        if self.window != read.cabinet {
+            return Ok(if self.holds_a_copy_of(read.tables, object)? {
+                self.tables
+            } else {
+                none
+            });
+        }
+        let ends_at = [
+            Some(self.data_at),
+            read.first_data_at
+                .map(|at| at.saturating_sub(self.window.offset)),
         ]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > self.tables.offset)
+        .fold(self.tables.end(), u64::min);
+        Ok(what_follows(self.tables.offset, ends_at))
+    }
+
+    pub fn tables_as_read(&self) -> TablesRead {
+        TablesRead {
+            cabinet: self.window,
+            tables: self.placed(
+                self.tables.offset,
+                self.tables.end().min(self.window.length),
+            ),
+            run_past_the_cabinet: self.tables_stated.end() > self.window.length,
+            first_data_at: None,
+        }
+    }
+
+    pub fn where_data_may_lie(
+        &self,
+        read: Option<&TablesRead>,
+        object: &Object<'_>,
+        accounts: Option<&Accounts>,
+    ) -> Result<WhereDataMayLie, InputError> {
+        let tables = self.tables_known_to_be_there(read, object)?;
+        let length = self.window.length;
+        let headers_end_at = USUAL_END_OF_THE_HEADERS.min(tables.offset).min(length);
+        let header_ends_at = self.header_ends_at().min(headers_end_at);
+        let mut left_behind_the_header = self.placed(header_ends_at, header_ends_at);
+        if let Some(accounts) = accounts {
+            let behind_the_header = self.placed(header_ends_at, headers_end_at);
+            accounts.each_gap_in(behind_the_header, &mut |gap| {
+                if gap.offset == behind_the_header.offset {
+                    left_behind_the_header = gap;
+                }
+                AfterTheWindow::Stop
+            })?;
+        }
+        let stated = [self.first, self.last]
+            .into_iter()
+            .filter(|segment| has_a_place(*segment))
+            .map(|segment| segment.at)
+            .fold(self.data_at, u64::min)
+            .max(header_ends_at);
+        let data_from = left_behind_the_header
+            .end()
+            .min(self.window.offset.saturating_add(stated));
+        let end = self.window.end();
+        let tables_at = self.window.offset.saturating_add(tables.offset).min(end);
+        let after_the_tables = self.window.offset.saturating_add(tables.end());
+        Ok(WhereDataMayLie {
+            behind_the_header: what_follows(left_behind_the_header.offset, data_from),
+            beside_the_tables: [
+                what_follows(data_from, tables_at),
+                what_follows(after_the_tables.max(data_from).min(end), end),
+            ],
+        })
     }
 
     fn cuts(&self, file: &ListedFile) -> bool {
@@ -368,6 +479,10 @@ impl<'o> FileData<'o> {
         let lies_in_one_piece = !self.start.is_cut || self.start.window.length == self.start.left;
         (lies_in_one_piece && !self.file.is_compressed && !self.file.is_scrambled)
             .then_some(self.start.window)
+    }
+
+    pub const fn starts_at(&self) -> u64 {
+        self.start.window.offset
     }
 
     pub const fn left(&self) -> u64 {
