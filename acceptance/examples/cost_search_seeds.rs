@@ -10,6 +10,9 @@
     clippy::panic
 )]
 
+#[path = "../tests/builders/alz_archive.rs"]
+#[allow(dead_code)]
+mod alz_archive;
 #[path = "../tests/builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
@@ -19,6 +22,9 @@ mod aspack_packed;
 mod bmps;
 #[path = "../tests/builders/cpio_archive.rs"]
 mod cpio_archive;
+#[path = "../tests/builders/egg_archive.rs"]
+#[allow(dead_code)]
+mod egg_archive;
 #[path = "../tests/builders/encrypted_pdf.rs"]
 mod encrypted_pdf;
 #[path = "../tests/builders/fsg_packed.rs"]
@@ -77,8 +83,9 @@ use acceptance::apple_disk_image::{
 use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
+use acceptance::help_file::HelpFile;
 use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
-use acceptance::lzx_compression::LzxBlocks;
+use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::quantum_compression::QuantumMatches;
 use acceptance::seven_zip_archive::{
@@ -275,6 +282,42 @@ fn archives() {
         )])
         .unwrap(),
     );
+    use egg_archive::{Block, Entry as EggEntry, egg_archive, solid_egg_archive};
+    out(
+        "egg",
+        "stored_deflated_and_bzip2.egg",
+        &egg_archive(&[
+            EggEntry::stored("notes.txt", TEXT).commented(b"kept as it is"),
+            EggEntry::deflated("data.csv", CSV),
+            EggEntry::of(
+                "more.txt",
+                vec![
+                    Block::packed_as(2, TEXT, acceptance::bzip2_files::bzip2_file(TEXT)),
+                    Block::stored(CSV),
+                ],
+            ),
+        ]),
+    );
+    out(
+        "egg",
+        "solid.egg",
+        &solid_egg_archive(
+            &[("notes.txt", TEXT), ("data.csv", CSV)],
+            &[Block::deflated(&[TEXT, CSV].concat())],
+        ),
+    );
+    use alz_archive::{Entry as AlzEntry, alz_archive, blocks_as_alz_holds_them};
+    let bzip2 = blocks_as_alz_holds_them(&acceptance::bzip2_files::bzip2_file(TEXT));
+    out(
+        "alz",
+        "stored_bzip2_and_deflated.alz",
+        &alz_archive(&[
+            AlzEntry::directory("folder"),
+            AlzEntry::stored("folder\\notes.txt", TEXT),
+            AlzEntry::packed_as("more.txt", 1, TEXT, bzip2),
+            AlzEntry::deflated("data.csv", CSV),
+        ]),
+    );
     use lha_archive::{Entry as LhaEntry, lha_archive};
     out(
         "lha",
@@ -365,6 +408,41 @@ fn archives() {
         ])
         .bytes(),
     );
+}
+
+fn help_files() {
+    const FIRST_PAGE: &[u8] =
+        b"<html><body><h1>Notes</h1><a href=\"next.htm\">next</a></body></html>\r\n";
+    const NEXT_PAGE: &[u8] =
+        b"<html><body><p>The second page of a small book.</p></body></html>\r\n";
+    const CONTENTS: &[u8] =
+        b"<ul><li><object type=\"text/sitemap\"><param name=\"Local\" value=\"notes.htm\"></object></ul>\r\n";
+    let book = HelpFile::of(&[("/notes.htm", FIRST_PAGE), ("/next.htm", NEXT_PAGE)])
+        .with_stored("/contents.hhc", CONTENTS);
+    let of_many_pages = (0..12).fold(HelpFile::default(), |help, page| {
+        help.with_compressed(
+            &format!("/chapter/page{page:02}.htm"),
+            format!("<html><body>page {page}</body></html>\r\n").as_bytes(),
+        )
+    });
+    let aligned = book.clone().compressed_by(LzxSettings {
+        window_bits: 15,
+        blocks: LzxBlocks::Aligned,
+        translation_size: Some(1 << 20),
+    });
+    for (name, help) in [
+        ("two_pages.chm", book),
+        ("aligned_blocks.chm", aligned),
+        (
+            "a_directory_with_an_index.chm",
+            HelpFile {
+                chunk_bytes: 512,
+                ..of_many_pages
+            },
+        ),
+    ] {
+        out("help_file", name, &help.written().unwrap().bytes);
+    }
 }
 
 fn word(value: u16) -> [u8; 2] {
@@ -579,6 +657,13 @@ fn rtf() {
     );
 }
 
+fn onenote() {
+    use acceptance::onenote_file::{section_on_disk, section_saved_online};
+    let files = [TEXT, CSV, C_SOURCE];
+    out("onenote", "on_a_disk.one", &section_on_disk(&files).bytes);
+    out("onenote", "saved_online.one", &section_saved_online(&files));
+}
+
 fn pdf_encrypted() {
     use encrypted_pdf::{Handler, Part, encrypted_pdf};
     let parts = [
@@ -790,9 +875,11 @@ fn mail_attachments() {
 fn main() {
     mail_attachments();
     archives();
+    help_files();
     disk_images();
     ole2();
     rtf();
+    onenote();
     pdf_encrypted();
     pictures();
     packers();
