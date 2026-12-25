@@ -228,34 +228,24 @@ fn scan_stopped_by(
     let held_beyond_the_reference = ProducedBytesHeld::default();
     let solid_blocks_kept = SolidBlocksKept::within(settings.limits.largest_solid_blocks);
     let auxiliary_content_kept = AuxiliaryContentKept::within(settings.limits.largest_scan);
-    let kept = KeptBytes::new(
-        WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
-        settings.kept_bytes_settings(),
-        &held_by_modules,
-        ledger.shared_work(),
-    );
+    let spilling = |ledger: &Ledger| {
+        KeptBytes::new(
+            WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
+            settings.kept_bytes_settings(),
+            &held_by_modules,
+            ledger.shared_work(),
+        )
+    };
+    let kept = spilling(&ledger);
     let matched_alone = Ledger::for_what_is_matched_alone(&settings.limits, stop);
-    let kept_to_match_alone = KeptBytes::new(
-        WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
-        settings.kept_bytes_settings(),
-        &held_by_modules,
-        matched_alone.shared_work(),
-    );
+    let kept_to_match_alone = spilling(&matched_alone);
     let extra_work = ExtraWork::allowing(
         settings.limits.extra_content.longest_added_scan,
         stop.cloned(),
     );
     let extra_kept = KeptBytes::new(
         WhenMemoryIsFull::Refuse(Limit::ExtraSize),
-        KeptBytesSettings {
-            most_held: Some(settings.limits.extra_content.most_bytes_held),
-            kept_bound: None,
-            refused_past: None,
-            most_chunks_spilled: None,
-            most_buffer_bytes: Some(0),
-            largest_buffer: Some(0),
-            pages_kept_open: settings.limits.read_ahead.pages(),
-        },
+        how_extra_content_is_kept(settings),
         &held_beyond_the_reference,
         extra_work.meter(),
     );
@@ -328,6 +318,18 @@ fn scan_stopped_by(
             .any(|event| !event.declined_trust_only && leaves_the_scan_short(event.limit)),
     );
     scan.report(completion)
+}
+
+fn how_extra_content_is_kept(settings: &ScanSettings<'_>) -> KeptBytesSettings {
+    KeptBytesSettings {
+        most_held: Some(settings.limits.extra_content.most_bytes_held),
+        kept_bound: None,
+        refused_past: None,
+        most_chunks_spilled: None,
+        most_buffer_bytes: Some(0),
+        largest_buffer: Some(0),
+        pages_kept_open: settings.limits.read_ahead.pages(),
+    }
 }
 
 struct HashTrustGranted<'o> {

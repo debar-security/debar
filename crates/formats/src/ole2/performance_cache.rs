@@ -278,7 +278,7 @@ fn stream_name(written: &[u8], order: ByteOrder) -> Option<String> {
     let bytes_a_character = bytes_a_character(order);
     let whole = written
         .len()
-        .saturating_sub(written.len() % bytes_a_character);
+        .saturating_sub(written.len().checked_rem(bytes_a_character)?);
     let written = written.get(..whole)?;
     if written.first() == Some(&0) {
         return None;

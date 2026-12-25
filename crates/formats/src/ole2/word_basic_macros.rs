@@ -13,7 +13,7 @@ use crate::ole2::fields_in_order::{ByteOrder, FieldsInOrder};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::{matched_as_a_macro, what_fits_of};
-use crate::ole2::streams_read_again::{Opened, StreamsReadAgain};
+use crate::ole2::streams_read_again::{NotOpened, StreamsReadAgain};
 use crate::pulled::SOURCE_READ_BYTES;
 
 const FORMAT_VERSION_AT: u64 = 2;
@@ -86,12 +86,12 @@ impl<'o> WordBasicMacros<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, ModuleError> {
         let document = match read_again.opened(sectors, chain)? {
-            Opened::Stream(document) => document,
-            Opened::ReadTooOften => {
+            Ok(document) => document,
+            Err(NotOpened::ReadTooOften) => {
                 context.reached_silently(Limit::DamagedStructure);
                 return Ok(None);
             }
-            Opened::WithoutMemory => return Ok(None),
+            Err(NotOpened::WithoutMemory) => return Ok(None),
         };
         let Some(along) = document.read_apart() else {
             return Ok(None);

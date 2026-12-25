@@ -14,8 +14,7 @@ const BYTES_READ_IN_THE_TIME_OF_A_STEP: u64 = 64;
 const BITMAPS: u64 = 2;
 const PLACE_HELD_BYTES: u64 = 64;
 
-pub enum Opened<'o> {
-    Stream(ChainedStream<'o>),
+pub enum NotOpened {
     ReadTooOften,
     WithoutMemory,
 }
@@ -44,15 +43,15 @@ impl StreamsReadAgain {
         &mut self,
         sectors: &Rc<Sectors<'o>>,
         chain: StreamChain,
-    ) -> Result<Opened<'o>, InputError> {
+    ) -> Result<Result<ChainedStream<'o>, NotOpened>, InputError> {
         let first_unit = chain.first_unit(sectors);
         let left = self.left.get(&first_unit).copied();
         if left == Some(0) || !self.has_a_step_left() {
-            return Ok(Opened::ReadTooOften);
+            return Ok(Err(NotOpened::ReadTooOften));
         }
         if left.is_none() && !self.held.grown_by(PLACE_HELD_BYTES) {
             sectors.note_reading_refused();
-            return Ok(Opened::WithoutMemory);
+            return Ok(Err(NotOpened::WithoutMemory));
         }
         let mut allowed = left.unwrap_or(0);
         let mut shares_too_much = false;
@@ -73,9 +72,9 @@ impl StreamsReadAgain {
         });
         self.left.insert(first_unit, allowed.saturating_sub(walked));
         Ok(match stream {
-            Some(stream) => Opened::Stream(stream),
-            None if shares_too_much => Opened::ReadTooOften,
-            None => Opened::WithoutMemory,
+            Some(stream) => Ok(stream),
+            None if shares_too_much => Err(NotOpened::ReadTooOften),
+            None => Err(NotOpened::WithoutMemory),
         })
     }
 

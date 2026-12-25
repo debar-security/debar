@@ -15,7 +15,7 @@ use crate::ole2::sectors::Sectors;
 use crate::ole2::sources_read::SourcesRead;
 use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::stream_decoding::{matched_as_a_macro, what_fits_of};
-use crate::ole2::streams_read_again::{Opened, StreamsReadAgain};
+use crate::ole2::streams_read_again::{NotOpened, StreamsReadAgain};
 use crate::ole2::walk::FolderId;
 use crate::pulled::Reading;
 
@@ -120,12 +120,12 @@ impl ModulesAsWritten {
             return Ok(None);
         }
         let stream = match streams.read_again.opened(streams.sectors, chain)? {
-            Opened::Stream(stream) => stream,
-            Opened::ReadTooOften => {
+            Ok(stream) => stream,
+            Err(NotOpened::ReadTooOften) => {
                 context.reached_silently(Limit::DamagedStructure);
                 return Ok(None);
             }
-            Opened::WithoutMemory => return Ok(None),
+            Err(NotOpened::WithoutMemory) => return Ok(None),
         };
         let owed = context.content_owed();
         let mut source = SourceDecompressed {

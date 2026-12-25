@@ -18,7 +18,7 @@ use crate::ole2::performance_cache::{CacheEnd, PerformanceCache, modules_named_i
 use crate::ole2::sectors::Sectors;
 use crate::ole2::sources_read::SourcesRead;
 use crate::ole2::stream_bytes::StreamChain;
-use crate::ole2::streams_read_again::{Opened, StreamsReadAgain};
+use crate::ole2::streams_read_again::{NotOpened, StreamsReadAgain};
 use crate::ole2::walk::FolderId;
 use crate::ole2::word_basic_macros::WordBasicMacros;
 
@@ -193,12 +193,12 @@ impl<'o> OfficeMacros<'o> {
         }
         self.cache = None;
         let stream = match self.read_again.opened(&self.sectors, project)? {
-            Opened::Stream(stream) => stream,
-            Opened::ReadTooOften => {
+            Ok(stream) => stream,
+            Err(NotOpened::ReadTooOften) => {
                 context.reached_silently(Limit::DamagedStructure);
                 return Ok(None);
             }
-            Opened::WithoutMemory => return Ok(None),
+            Err(NotOpened::WithoutMemory) => return Ok(None),
         };
         let mut fields = FieldsInOrder::of(stream, context.work());
         let cache = Rc::new(modules_named_in(&mut fields, self.sectors.memory())?);
