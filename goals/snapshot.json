@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T09:48:38Z",
+ "generatedAt": "2026-12-25T09:55:50Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -130,7 +130,8 @@
     "OLE2 streams and VBA project text",
     "RTF embedded objects",
     "HWP 5 text, scripts, embedded items and distribution copies",
-    "HWP 3 text, pictures and embedded objects"
+    "HWP 3 text, pictures and embedded objects",
+    "Files embedded in OneNote sections"
    ],
    "gaps": [
     "Password-protected documents",
@@ -142,10 +143,10 @@
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 9,
-    "closed14d": 3,
-    "active": 3,
-    "waiting": 1
+    "open": 7,
+    "closed14d": 4,
+    "active": 2,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -225,30 +226,9 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 939,
-     "title": "The files attached to a OneNote section are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/939",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 995,
-      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
-      "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -283,22 +263,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 939,
+     "title": "The files attached to a OneNote section are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/939",
+     "state": "closed",
+     "closedAt": "2026-12-25T09:55:29Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 945,
-     "title": "Scan the files a OneNote section holds",
-     "url": "https://github.com/debar-security/debar/pull/945",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "pass",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-pdf",
@@ -375,7 +352,7 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -432,15 +409,18 @@
     "ZIP, gzip, bzip2, xz, TAR, CPIO",
     "7z: stored, LZMA, LZMA2, PPMd, x86 and ARM branch filters, BCJ2",
     "CAB: stored, MSZIP, LZX, Quantum",
+    "Windows help files (CHM)",
     "Files packed by COMPRESS.EXE (SZDD)",
     "RAR 1.3 to 7: every method decoded",
+    "EGG, solid ones too: every method decoded but AZO",
+    "ALZ: every method decoded",
     "ARJ, self-extracting ones too: every method decoded",
     "LHA and LZH: every publicly described method decoded",
     "Compiled AutoIt scripts: EA05, EA06",
     "Apple disk images (DMG): every block method, each partition as an object"
    ],
    "gaps": [
-    "ALZ, EGG, XAR, CHM, BinHex, SIS, KWAJ and QuickBASIC SZ files",
+    "XAR, BinHex, SIS, KWAJ and QuickBASIC SZ files",
     "7z: Deflate, BZip2 and the other methods and filters",
     "ZIP: LZMA, PPMd, Shrink, Reduce and the other methods",
     "xz: the ARM64 and RISC-V branch filters and the other filters",
@@ -455,10 +435,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 30,
-    "closed14d": 6,
-    "active": 11,
-    "waiting": 2
+    "open": 27,
+    "closed14d": 8,
+    "active": 10,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -533,48 +513,6 @@
      "pr": null
     },
     {
-     "number": 891,
-     "title": "The files inside ALZ archives are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/891",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 995,
-      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
-      "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 892,
-     "title": "The files inside EGG archives are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/892",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 995,
-      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
-      "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 893,
      "title": "Scan the files of ISO 9660 disk images",
      "url": "https://github.com/debar-security/debar/issues/893",
@@ -587,7 +525,7 @@
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pass-merges",
@@ -648,7 +586,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -669,7 +607,7 @@
       "title": "Scan the forks a BinHex file carries",
       "url": "https://github.com/debar-security/debar/pull/964",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -690,7 +628,7 @@
       "title": "Scan the files a Symbian installation package holds",
       "url": "https://github.com/debar-security/debar/pull/965",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -820,6 +758,26 @@
      "pr": null
     },
     {
+     "number": 891,
+     "title": "The files inside ALZ archives are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/891",
+     "state": "closed",
+     "closedAt": "2026-12-25T09:55:28Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 892,
+     "title": "The files inside EGG archives are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/892",
+     "state": "closed",
+     "closedAt": "2026-12-25T09:55:28Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 895,
      "title": "The file packed in a COMPRESS.EXE (SZDD) file is not scanned",
      "url": "https://github.com/debar-security/debar/issues/895",
@@ -850,18 +808,6 @@
      "gates": {
       "ci": "pass",
       "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 924,
-     "title": "Scan the files inside EGG and ALZ archives",
-     "url": "https://github.com/debar-security/debar/pull/924",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "stale",
       "harness": "pending"
      }
     },
@@ -1105,7 +1051,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1357,7 +1303,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1518,18 +1464,18 @@
    "have": [
     "Byte store with encrypted spill",
     "Error and not-scanned records",
-    "Every part handed on or named: ZIP, RAR, 7z, ARJ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3"
+    "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections"
    ],
    "gaps": [
-    "Every part handed on or named, still to be proven: CAB, TAR, CPIO, gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
+    "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
    ],
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 40,
-    "closed14d": 27,
-    "active": 11,
-    "waiting": 3
+    "open": 35,
+    "closed14d": 30,
+    "active": 9,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1626,7 +1572,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1686,27 +1632,6 @@
      "pr": null
     },
     {
-     "number": 821,
-     "title": "The files inside Windows help files (CHM) are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/821",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 995,
-      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
-      "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 857,
      "title": "A VBA module's source can be scanned only in part and the file reported clean",
      "url": "https://github.com/debar-security/debar/issues/857",
@@ -1727,27 +1652,6 @@
      "pr": null
     },
     {
-     "number": 900,
-     "title": "A tar or cpio archive can lose content without the result saying so",
-     "url": "https://github.com/debar-security/debar/issues/900",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 995,
-      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
-      "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 904,
      "title": "Some forms of the kinds Debar does not open are still clean",
      "url": "https://github.com/debar-security/debar/issues/904",
@@ -1756,27 +1660,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 922,
-     "title": "A cabinet can lose content without the result saying so",
-     "url": "https://github.com/debar-security/debar/issues/922",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 995,
-      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
-      "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 928,
@@ -1831,7 +1714,7 @@
       "title": "Judge every end record of a ZIP by what it tells of, wherever it lies",
       "url": "https://github.com/debar-security/debar/pull/985",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -2153,6 +2036,16 @@
      "pr": null
     },
     {
+     "number": 821,
+     "title": "The files inside Windows help files (CHM) are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/821",
+     "state": "closed",
+     "closedAt": "2026-12-25T09:55:27Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 822,
      "title": "Signature programs attached to Windows executables cannot run because their hook points are not built",
      "url": "https://github.com/debar-security/debar/issues/822",
@@ -2213,11 +2106,31 @@
      "pr": null
     },
     {
+     "number": 900,
+     "title": "A tar or cpio archive can lose content without the result saying so",
+     "url": "https://github.com/debar-security/debar/issues/900",
+     "state": "closed",
+     "closedAt": "2026-12-25T09:55:29Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 901,
      "title": "A ZIP archive, or one inside another file, can lose content without the result saying so",
      "url": "https://github.com/debar-security/debar/issues/901",
      "state": "closed",
      "closedAt": "2026-12-25T05:57:19Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 922,
+     "title": "A cabinet can lose content without the result saying so",
+     "url": "https://github.com/debar-security/debar/issues/922",
+     "state": "closed",
+     "closedAt": "2026-12-25T09:55:29Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -2254,30 +2167,6 @@
     }
    ],
    "pullRequests": [
-    {
-     "number": 914,
-     "title": "Scan the pages and files inside Windows help files (CHM)",
-     "url": "https://github.com/debar-security/debar/pull/914",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "fail",
-      "review": "stale",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 921,
-     "title": "Account for all a tar or CPIO archive holds",
-     "url": "https://github.com/debar-security/debar/pull/921",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "fail",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
     {
      "number": 925,
      "title": "Account for all a CAB archive holds",
@@ -2601,7 +2490,7 @@
       "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
       "url": "https://github.com/debar-security/debar/pull/999",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -3213,7 +3102,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -3405,10 +3294,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "1e92d75a07a1e189e0dac878fbcd4bfb0d521dc3",
-     "committedAt": "2026-12-25T08:23:41Z",
-     "commitsBehindMain": 0,
-     "mainHead": "1e92d75a07a1e189e0dac878fbcd4bfb0d521dc3"
+     "sha": "eba80c8ddbfa2f80452faeba5c73a92b0c9beb6f",
+     "committedAt": "2026-12-25T08:30:24Z",
+     "commitsBehindMain": 1,
+     "mainHead": "5d9125010dd559244d5a05607fe10cc707d45cf9"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -3493,7 +3382,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3772,7 +3661,7 @@
       "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
       "url": "https://github.com/debar-security/debar/pull/740",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pass",
