@@ -66,6 +66,9 @@ struct Scanned {
     named: Vec<String>,
 }
 
+const WORK_OF_A_SMALL_IMAGE: [&str; 2] =
+    ["--limits.scan-work=2s", "--limits.extra-content-work=2s"];
+
 fn scanned(directory: &Path, image: &Path, contents: &[u8]) -> Scanned {
     let input = directory.join("scanned");
     write_file(&input, contents).unwrap();
@@ -74,6 +77,7 @@ fn scanned(directory: &Path, image: &Path, contents: &[u8]) -> Scanned {
         .args(["scan", "--image"])
         .arg(image)
         .arg("--matching.every-match=true")
+        .args(WORK_OF_A_SMALL_IMAGE)
         .arg(&input)
         .output()
         .unwrap();

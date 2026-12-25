@@ -325,4 +325,44 @@ mod tests {
         assert!(!every_volume_is_shown_by_a_table(&disk, &[]).unwrap());
         assert!(work.spent() >= u64::from(ENTRIES) * UNITS_FOR_A_PARTITION_LOOKED_UP);
     }
+    fn boot_record_listing(kind_of_the_second: u8, sectors_of_the_second: u32) -> Vec<u8> {
+        let mut disk = vec![0u8; 8 * SECTOR];
+        for (at, kind, first, count) in [
+            (446, 0x83, 1u32, 2),
+            (462, kind_of_the_second, 4, sectors_of_the_second),
+        ] {
+            let entry = disk.get_mut(at..).unwrap().first_chunk_mut::<16>().unwrap();
+            *entry.get_mut(4).unwrap() = kind;
+            entry
+                .get_mut(8..12)
+                .unwrap()
+                .copy_from_slice(&first.to_le_bytes());
+            entry
+                .get_mut(12..)
+                .unwrap()
+                .copy_from_slice(&count.to_le_bytes());
+        }
+        disk.get_mut(MASTER_BOOT_RECORD_MARK_AT..SECTOR)
+            .unwrap()
+            .copy_from_slice(&MASTER_BOOT_RECORD_MARK);
+        disk
+    }
+
+    #[test]
+    fn a_partition_listed_without_a_kind_is_a_volume_when_it_has_sectors() {
+        let first_alone = [OnTheDisk {
+            starts_at: 512,
+            length: 1024,
+        }];
+        for (kind, sectors, every_volume_is_shown) in
+            [(0, 0, true), (0, 2, false), (0x83, 2, false)]
+        {
+            let disk = Object::held(boot_record_listing(kind, sectors), WorkMeter::unlimited());
+            assert_eq!(
+                every_volume_is_shown_by_a_table(&disk, &first_alone).unwrap(),
+                every_volume_is_shown,
+                "{kind} {sectors}"
+            );
+        }
+    }
 }
