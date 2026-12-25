@@ -16,7 +16,7 @@ fn claimed_by(modules: &[&dyn FormatModule]) -> Vec<ObjectKind> {
     claimed
 }
 
-const OPENED_FORMATS_WITHOUT_SAMPLES: [&str; 16] = [
+const OPENED_FORMATS_WITHOUT_SAMPLES: &[&str] = &[
     "gzip",
     "bzip2",
     "xz",

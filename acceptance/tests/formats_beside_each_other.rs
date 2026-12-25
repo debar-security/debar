@@ -129,7 +129,9 @@ fn samples_carrying(marks: &Marks, scanner: &Scanner) -> Vec<Sample> {
     FORMATS
         .iter()
         .flat_map(|format| {
-            (format.samples)(marks).into_iter().map(|planted| {
+            let samples = (format.samples)(marks);
+            assert!(!samples.is_empty(), "{} has no sample", format.name);
+            samples.into_iter().map(|planted| {
                 let seen = seen_in(scanner, &planted.file);
                 assert!(
                     !seen.names_something,
