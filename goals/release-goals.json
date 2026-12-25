@@ -59,7 +59,8 @@
         "RTF embedded objects",
         "Files embedded in Word 2003, Excel 2003, HWPML and XDP documents",
         "HWP 5 text, scripts, embedded items and distribution copies",
-        "HWP 3 text, pictures and embedded objects"
+        "HWP 3 text, pictures and embedded objects",
+        "Files embedded in OneNote sections"
       ],
       "gaps": [
         "Password-protected documents",
@@ -92,15 +93,18 @@
         "ZIP, gzip, bzip2, xz, TAR, CPIO",
         "7z: stored, LZMA, LZMA2, PPMd, x86 and ARM branch filters, BCJ2",
         "CAB: stored, MSZIP, LZX, Quantum",
+        "Windows help files (CHM)",
         "Files packed by COMPRESS.EXE (SZDD)",
         "RAR 1.3 to 7: every method decoded",
+        "EGG, solid ones too: every method decoded but AZO",
+        "ALZ: every method decoded",
         "ARJ, self-extracting ones too: every method decoded",
         "LHA and LZH: every publicly described method decoded",
         "Compiled AutoIt scripts: EA05, EA06",
         "Apple disk images (DMG): every block method, each partition as an object"
       ],
       "gaps": [
-        "ALZ, EGG, XAR, CHM, BinHex, SIS, KWAJ and QuickBASIC SZ files",
+        "XAR, BinHex, SIS, KWAJ and QuickBASIC SZ files",
         "7z: Deflate, BZip2 and the other methods and filters",
         "ZIP: LZMA, PPMd, Shrink, Reduce and the other methods",
         "xz: the ARM64 and RISC-V branch filters and the other filters",
@@ -174,10 +178,10 @@
       "have": [
         "Byte store with encrypted spill",
         "Error and not-scanned records",
-        "Every part handed on or named: ZIP, RAR, 7z, ARJ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3"
+        "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections"
       ],
       "gaps": [
-        "Every part handed on or named, still to be proven: CAB, TAR, CPIO, gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
+        "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
       ]
     },
     {
