@@ -93,7 +93,7 @@ enum LookedForFrom {
     WhereItIsSaidToBe,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy)]
 enum Way {
     ByItsLength,
     ByItsLengthWhereTheLastMisleads,
@@ -106,59 +106,103 @@ enum Way {
     FromTheNextMark,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+impl Way {
+    const fn its_own_bit(self) -> u16 {
+        match self {
+            Self::ByItsLength => 1 << 0,
+            Self::ByItsLengthWhereTheLastMisleads => 1 << 1,
+            Self::ByTheLengthOfTheLast => 1 << 2,
+            Self::ByTheLengthOfTheLastWithPlacesOutright => 1 << 3,
+            Self::OutrightWhereTheLengthOfTheLastMisleads => 1 << 4,
+            Self::FromTheFirstHeader => 1 << 5,
+            Self::FromTheFirstHeaderWhereTheLastMisleads => 1 << 6,
+            Self::WhereItIsSaidToBe => 1 << 7,
+            Self::FromTheNextMark => 1 << 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Ways(u16);
+
+impl Ways {
+    const TAKEN_WITHOUT_A_HEADERS_MARK: Self = Self::of(&[Way::WhereItIsSaidToBe]);
+    const GOING_ON_PAST_OTHER_MARKS: Self = Self::of(&[
+        Way::ByTheLengthOfTheLast,
+        Way::ByTheLengthOfTheLastWithPlacesOutright,
+    ]);
+    const GOING_ON_PAST_DAMAGE: Self = Self::of(&[
+        Way::ByItsLengthWhereTheLastMisleads,
+        Way::ByTheLengthOfTheLast,
+        Way::OutrightWhereTheLengthOfTheLastMisleads,
+        Way::FromTheFirstHeaderWhereTheLastMisleads,
+    ]);
+    const READING_AS_THE_HEADER_TELLS: Self = Self::of(&[
+        Way::ByItsLength,
+        Way::ByItsLengthWhereTheLastMisleads,
+        Way::ByTheLengthOfTheLast,
+        Way::OutrightWhereTheLengthOfTheLastMisleads,
+        Way::FromTheFirstHeader,
+        Way::FromTheFirstHeaderWhereTheLastMisleads,
+        Way::FromTheNextMark,
+    ]);
+    const ALIKE_IN_A_COPY: Self = Self::of(&[
+        Way::ByItsLength,
+        Way::ByItsLengthWhereTheLastMisleads,
+        Way::ByTheLengthOfTheLast,
+    ]);
+    const TELLING_FOR_THE_WHOLE_FILE: Self = Self::of(&[Way::ByTheLengthOfTheLast]);
+
+    const fn of(ways: &[Way]) -> Self {
+        let mut held = 0;
+        let mut left = ways;
+        while let [way, rest @ ..] = left {
+            held |= way.its_own_bit();
+            left = rest;
+        }
+        Self(held)
+    }
+
+    const fn with(self, others: Self) -> Self {
+        Self(self.0 | others.0)
+    }
+
+    const fn hold_any_of(self, others: Self) -> bool {
+        self.0 & others.0 != 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Followed {
     starts_at: u64,
     base: u64,
-    ways: BTreeSet<Way>,
+    ways: Ways,
 }
 
-impl Followed {
-    fn asks_for_a_headers_mark(&self) -> bool {
-        !self.ways.contains(&Way::WhereItIsSaidToBe)
+#[derive(Default)]
+struct WaysTo(Vec<Followed>);
+
+impl WaysTo {
+    fn note(&mut self, way: Way, starts_at: u64, base: u64) {
+        let ways = Ways::of(&[way]);
+        let alike = self
+            .0
+            .iter_mut()
+            .find(|followed| (followed.starts_at, followed.base) == (starts_at, base));
+        match alike {
+            Some(followed) => followed.ways = followed.ways.with(ways),
+            None => self.0.push(Followed {
+                starts_at,
+                base,
+                ways,
+            }),
+        }
     }
 
-    fn goes_on_past_other_marks(&self) -> bool {
-        self.ways.iter().any(|way| {
-            matches!(
-                way,
-                Way::ByTheLengthOfTheLast | Way::ByTheLengthOfTheLastWithPlacesOutright
-            )
-        })
-    }
-
-    fn may_go_on_past_damage(&self) -> bool {
-        self.ways.iter().any(|way| {
-            matches!(
-                way,
-                Way::ByItsLengthWhereTheLastMisleads
-                    | Way::ByTheLengthOfTheLast
-                    | Way::OutrightWhereTheLengthOfTheLastMisleads
-                    | Way::FromTheFirstHeaderWhereTheLastMisleads
-            )
-        })
-    }
-
-    fn reads_as_the_header_tells(&self) -> bool {
-        self.ways.iter().any(|way| {
-            !matches!(
-                way,
-                Way::ByTheLengthOfTheLastWithPlacesOutright | Way::WhereItIsSaidToBe
-            )
-        })
-    }
-
-    fn makes_what_a_copy_makes(&self) -> bool {
-        self.ways.iter().any(|way| {
-            matches!(
-                way,
-                Way::ByItsLength | Way::ByItsLengthWhereTheLastMisleads | Way::ByTheLengthOfTheLast
-            )
-        })
-    }
-
-    fn tells_for_the_whole_file(&self) -> bool {
-        self.ways.contains(&Way::ByTheLengthOfTheLast)
+    fn those_going_on_past_damage_first(mut self) -> Vec<Followed> {
+        self.0
+            .sort_by_key(|followed| !followed.ways.hold_any_of(Ways::GOING_ON_PAST_DAMAGE));
+        self.0
     }
 }
 
@@ -337,43 +381,31 @@ impl<'a, 'o> EveryReading<'a, 'o> {
         copy: Option<&Range<u64>>,
     ) -> Result<(), InputError> {
         charge_a_structure(self.archive)?;
-        let mut told_apart: BTreeMap<(u64, u64), BTreeSet<Way>> = BTreeMap::new();
-        for (way, starts_at, base) in self.ways_to(end)? {
-            told_apart.entry((starts_at, base)).or_default().insert(way);
-        }
-        let (mut first, then): (Vec<_>, Vec<_>) = told_apart
-            .into_iter()
-            .map(|((starts_at, base), ways)| Followed {
-                starts_at,
-                base,
-                ways,
-            })
-            .partition(Followed::may_go_on_past_damage);
-        first.extend(then);
-        for way in first {
+        for way in self.ways_to(end)?.those_going_on_past_damage_first() {
             if self.followed.len() >= MOST_HELD_TO_TELL_REPEATS {
                 self.followed.clear();
             }
-            if self.followed.insert(way.clone()) {
+            if self.followed.insert(way) {
                 self.records_from(&way, copy)?;
             }
         }
         Ok(())
     }
 
-    fn ways_to(&mut self, end: &EndOfADirectory) -> Result<Vec<(Way, u64, u64)>, InputError> {
+    fn ways_to(&mut self, end: &EndOfADirectory) -> Result<WaysTo, InputError> {
         let said = end.said_to_start_at;
         let by_its_length = end.directory_by_its_length();
-        let mut ways = vec![(Way::WhereItIsSaidToBe, said, 0)];
+        let mut ways = WaysTo::default();
+        ways.note(Way::WhereItIsSaidToBe, said, 0);
         if let Some(starts_at) = by_its_length {
             let base = starts_at.wrapping_sub(said);
             if end.is_told_by_the_last {
-                ways.push((Way::ByTheLengthOfTheLast, starts_at, base));
-                ways.push((Way::ByTheLengthOfTheLastWithPlacesOutright, starts_at, 0));
+                ways.note(Way::ByTheLengthOfTheLast, starts_at, base);
+                ways.note(Way::ByTheLengthOfTheLastWithPlacesOutright, starts_at, 0);
                 if self.length_misleads(starts_at, said)? {
                     let misled = Way::OutrightWhereTheLengthOfTheLastMisleads;
-                    ways.push((misled, starts_at, 0));
-                    ways.push((misled, said, 0));
+                    ways.note(misled, starts_at, 0);
+                    ways.note(misled, said, 0);
                 }
             } else {
                 let way = if self.the_last_misleads {
@@ -381,7 +413,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
                 } else {
                     Way::ByItsLength
                 };
-                ways.push((way, starts_at, base));
+                ways.note(way, starts_at, base);
             }
         }
         if let Some(first) = self.first_header_at {
@@ -390,7 +422,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
             } else {
                 Way::FromTheFirstHeader
             };
-            ways.push((way, first.saturating_add(said), first));
+            ways.note(way, first.saturating_add(said), first);
         }
         let looked_for_from = match end.looked_for_from {
             LookedForFrom::WhereItsLengthLeads => by_its_length.unwrap_or(0),
@@ -399,7 +431,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
         if let Some(found) = self.next_marks.next_from(self.archive, looked_for_from)?
             && by_its_length != Some(found)
         {
-            ways.push((Way::FromTheNextMark, found, found.wrapping_sub(said)));
+            ways.note(Way::FromTheNextMark, found, found.wrapping_sub(said));
         }
         Ok(ways)
     }
@@ -455,12 +487,12 @@ impl<'a, 'o> EveryReading<'a, 'o> {
         way: &Followed,
         copy: Option<&Range<u64>>,
     ) -> Result<(), InputError> {
-        let mut copy = copy.filter(|_| way.makes_what_a_copy_makes());
+        let mut copy = copy.filter(|_| way.ways.hold_any_of(Ways::ALIKE_IN_A_COPY));
         let mut at = way.starts_at;
         while let Some(fixed) = self.records.read::<46>(at)? {
             let is_marked_as_one = fixed.starts_with(CENTRAL_RECORD_MAGIC);
             if !is_marked_as_one {
-                let is_taken_for_one = way.goes_on_past_other_marks()
+                let is_taken_for_one = way.ways.hold_any_of(Ways::GOING_ON_PAST_OTHER_MARKS)
                     && MARKS_TAKEN_FOR_A_RECORDS
                         .iter()
                         .any(|mark| fixed.starts_with(mark));
@@ -501,7 +533,10 @@ impl<'a, 'o> EveryReading<'a, 'o> {
         for (index, told) in told.iter().enumerate() {
             let place = told.local_header_at.wrapping_add(way.base);
             let Some(place) = self.place_in_the_file(place) else {
-                if index == 0 && record.is_marked_as_one && way.tells_for_the_whole_file() {
+                if index == 0
+                    && record.is_marked_as_one
+                    && way.ways.hold_any_of(Ways::TELLING_FOR_THE_WHOLE_FILE)
+                {
                     self.left_out(record.at);
                 }
                 continue;
@@ -531,7 +566,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
             return Ok(());
         };
         let is_marked = header.starts_with(LOCAL_HEADER_MAGIC);
-        if way.asks_for_a_headers_mark() && !is_marked {
+        if !is_marked && !way.ways.hold_any_of(Ways::TAKEN_WITHOUT_A_HEADERS_MARK) {
             return Ok(());
         }
         let local = Fields::of(&header);
@@ -547,7 +582,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
             if !self.noted_as_made(place, data_at, &local) {
                 return Ok(());
             }
-            if way.reads_as_the_header_tells() {
+            if way.ways.hold_any_of(Ways::READING_AS_THE_HEADER_TELLS) {
                 read_as.extend(self.as_its_header_tells(place, &local, packed)?);
             }
         }
@@ -559,7 +594,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
         if is_marked && copy.is_some_and(|copy| copy.start <= place && ends_at <= copy.end) {
             return Ok(());
         }
-        let if_it_fails = if way.may_go_on_past_damage() && is_marked {
+        let if_it_fails = if way.ways.hold_any_of(Ways::GOING_ON_PAST_DAMAGE) && is_marked {
             IfItFails::TheFileIsNamed
         } else {
             IfItFails::NothingIsNamed
@@ -759,6 +794,7 @@ impl LastEndRecord {
 }
 
 struct NextMarks {
+    starts_of_marks: SearchedForAMark,
     found_and_sought_from: BTreeMap<u64, u64>,
     none_from: u64,
 }
@@ -766,6 +802,7 @@ struct NextMarks {
 impl NextMarks {
     const fn none_sought() -> Self {
         Self {
+            starts_of_marks: SearchedForAMark::new(START_OF_EVERY_MARK),
             found_and_sought_from: BTreeMap::new(),
             none_from: u64::MAX,
         }
@@ -784,7 +821,7 @@ impl NextMarks {
             return Ok(Some(found));
         }
         let known_from = known.map_or(self.none_from, |(_, sought_from)| sought_from);
-        let found = first_mark_between(archive, from..known_from)?;
+        let found = self.first_mark_between(archive, from..known_from)?;
         let next = found.or(known.map(|(found, _)| found));
         match next {
             Some(next) => {
@@ -797,20 +834,26 @@ impl NextMarks {
         }
         Ok(next)
     }
-}
 
-fn first_mark_between(archive: &Object<'_>, starts: Range<u64>) -> Result<Option<u64>, InputError> {
-    let mut starts_of_marks = SearchedForAMark::new(START_OF_EVERY_MARK);
-    let mut from = starts.start;
-    while let Some(at) = starts_of_marks.next_between(archive, from..starts.end, &mut |read| {
-        charge_searched(archive, read)
-    })? {
-        charge_a_structure(archive)?;
-        let mark = read_within(archive, at, CENTRAL_RECORD_MAGIC.length())?.unwrap_or_default();
-        if MARKS_A_DIRECTORY_IS_LOOKED_FOR_BY.contains(&mark.as_slice()) {
-            return Ok(Some(at));
+    fn first_mark_between(
+        &mut self,
+        archive: &Object<'_>,
+        starts: Range<u64>,
+    ) -> Result<Option<u64>, InputError> {
+        let mut from = starts.start;
+        while let Some(at) =
+            self.starts_of_marks
+                .next_between(archive, from..starts.end, &mut |read| {
+                    charge_searched(archive, read)
+                })?
+        {
+            charge_a_structure(archive)?;
+            let mark = read_within(archive, at, CENTRAL_RECORD_MAGIC.length())?.unwrap_or_default();
+            if MARKS_A_DIRECTORY_IS_LOOKED_FOR_BY.contains(&mark.as_slice()) {
+                return Ok(Some(at));
+            }
+            from = at.saturating_add(1);
         }
-        from = at.saturating_add(1);
+        Ok(None)
     }
-    Ok(None)
 }
