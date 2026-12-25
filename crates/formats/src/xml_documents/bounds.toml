@@ -1,0 +1,19 @@
+[[bound]]
+path = "crates/formats/src/xml_documents.rs"
+name = "START_OF_A_PDF_SOUGHT_WITHIN"
+observed = "knowledge/format-modules-documents.md"
+
+[[bound]]
+path = "crates/formats/src/xml_documents/active_mime.rs"
+name = "START_SOUGHT_WITHIN"
+security = "a search for the compressed data through a whole file that only starts as ActiveMime would try every byte of it"
+
+[[bound]]
+path = "crates/formats/src/xml_documents/base64_text.rs"
+name = "MOST_PADDING"
+format = "base64 pads its last group of 4 characters with at most 2 signs"
+
+[[bound]]
+path = "crates/formats/src/xml_documents/walk.rs"
+name = "MOST_ELEMENTS_ABOVE_ONE_THE_REFERENCE_READS"
+observed = "knowledge/format-modules-documents.md"

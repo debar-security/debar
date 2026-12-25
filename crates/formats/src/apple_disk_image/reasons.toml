@@ -1,0 +1,15 @@
+[[reason]]
+path = "crates/formats/src/apple_disk_image.rs"
+never-of-its-format = "a block table the property list holds as well"
+
+[[reason]]
+path = "crates/formats/src/apple_disk_image.rs"
+never-of-its-format = "a resource of an image that was handed on before"
+
+[[reason]]
+path = "crates/formats/src/apple_disk_image.rs"
+never-of-its-format = "a block table whose runs hold no bytes"
+
+[[reason]]
+path = "crates/formats/src/apple_disk_image.rs"
+never-of-its-format = "a resource of an image's property list that is empty"

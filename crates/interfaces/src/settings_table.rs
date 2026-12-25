@@ -192,6 +192,7 @@ pub enum SettingId {
     KeepPrevious,
     ProgramProofDatabaseSteps,
     SkipUnsupportedSignatures,
+    AllowExpiredDatabaseCertificates,
     ConfinementRequired,
     ImageCopyDirectory,
     ImageLargestCopied,
@@ -421,7 +422,7 @@ const SCAN_SPEED_SIZING: &str = "processor time grows in proportion to the bytes
 
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn settings_table() -> [Setting; 86] {
+pub fn settings_table() -> [Setting; 87] {
     [
         Setting {
             id: SettingId::FileSize,
@@ -1567,6 +1568,16 @@ pub fn settings_table() -> [Setting; 86] {
             setting: "skip-unsupported-signatures",
             kind: Kind::Switch { default: false },
             does: "Whether `debar update` compiles an image without those signatures in `update.own-databases` that Debar does not support, such as YARA rules (docs/signature-databases.md lists them). Off, the update is refused, naming each such file, and the image in use stays, since a scanner without them would call files clean that they would detect. On, they are never matched, and every scan result counts them and names the first files they were in. A signature the publisher signed that Debar does not support never refuses an update, so that the scanner keeps receiving the others: the update warns, naming it, and every scan result counts it.",
+            bound: Bound::NotABound,
+            per_request: PerRequest::NotAllowed,
+            applies: Applies::AtRestart,
+        },
+        Setting {
+            id: SettingId::AllowExpiredDatabaseCertificates,
+            scope: Scope::Update,
+            setting: "allow-expired-database-certificates",
+            kind: Kind::Switch { default: false },
+            does: "Whether `debar update` uses a signature database signed with a certificate that has expired, or is not valid yet. Its publisher signs a database with a certificate, which other certificates vouch for up to the publisher's root; each has a first and a last moment it is valid. Off, a database is refused when any of them is out of date by this machine's clock at the moment of the update, naming the file, the dates and the clock's time, and the image in use stays. A clock set wrong refuses a good database, so look at the clock first. On, such a database is used all the same, and every update that uses it says so. Either way the signatures themselves must verify, up to the publisher's root. A database without a certificate, signed only in its own header, has no dates to judge. Certificates are never judged when a scan runs or opens an image, and those of `update.mirrors` and of scanned files are other matters.",
             bound: Bound::NotABound,
             per_request: PerRequest::NotAllowed,
             applies: Applies::AtRestart,

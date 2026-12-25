@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/cabinet/files.rs"
+never-of-its-format = "a file of no bytes"
+
+[[reason]]
+path = "crates/formats/src/cabinet.rs"
+found-by-its-mark-and-holding-nothing = "four letters with no cabinet header after them"

@@ -158,6 +158,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
             | Reached::Silently(limit)
             | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)
+            | Reached::ByTheReferenceAlone(limit)
             | Reached::DecliningTrust(limit) => limit,
         })
         .collect()

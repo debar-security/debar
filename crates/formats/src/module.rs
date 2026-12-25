@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
@@ -16,6 +17,7 @@ use crate::signature_program::ExecutableFacts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     BeforeOwnBytes,
+    WhereItsMarkIsFound,
     AfterOwnBytes,
 }
 
@@ -34,9 +36,17 @@ pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitc
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
+    fn claims(&self, kind: ObjectKind) -> bool {
+        self.kinds().contains(&kind)
+    }
+
     fn stage(&self) -> Stage;
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_>;
+
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        false
+    }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
@@ -104,6 +114,10 @@ pub trait FormatModule: Sync {
     }
 }
 
+pub trait OpenedByAMarkAlone: FormatModule {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
+}
+
 pub trait PartSource<'o> {
     fn next(
         &mut self,
@@ -131,6 +145,8 @@ pub enum HeaderCheck {
 pub enum Settled {
     EveryListedMemberIsAccountedFor,
     BytesAreListedTwice { at: u64 },
+    ContradictedFromCarriedData { at: u64 },
+    ItsFirstHeaderMayBePassedOver { at: u64 },
     Contradicted { at: u64 },
 }
 
@@ -143,8 +159,8 @@ pub enum ToldInSeveralWays {
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
-    pub scanned_apart: &'a dyn Fn(u64) -> bool,
-    pub part_waiting_with: &'a dyn Fn(u64) -> Option<ObjectWindow>,
+    pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+    pub part_waiting_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

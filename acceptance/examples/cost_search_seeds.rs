@@ -29,6 +29,8 @@ mod egg_archive;
 mod encrypted_pdf;
 #[path = "../tests/builders/fsg_packed.rs"]
 mod fsg_packed;
+#[path = "../tests/builders/iso_9660_image.rs"]
+mod iso_9660_image;
 #[path = "../tests/builders/jpegs.rs"]
 mod jpegs;
 #[path = "../tests/builders/lha_archive.rs"]
@@ -56,6 +58,8 @@ mod rar5_compression;
 mod rar_archive;
 #[path = "../tests/builders/tiffs.rs"]
 mod tiffs;
+#[path = "../tests/builders/udf_image.rs"]
+mod udf_image;
 #[path = "../tests/builders/upack_packed.rs"]
 mod upack_packed;
 #[path = "../tests/builders/upx_packed.rs"]
@@ -84,7 +88,11 @@ use acceptance::cabinet::{
     Compression as CabCompression, File as CabFile, Folder as CabFolder, cabinet,
 };
 use acceptance::help_file::HelpFile;
-use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
+use acceptance::hfs_plus_volume::{
+    File as HfsPlusFile, HfsPlusVolume, Packed, Value, chunks_between_offsets,
+    chunks_in_a_resource, hfs_plus_volume,
+};
+use acceptance::lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use acceptance::lzx_compression::{LzxBlocks, LzxSettings};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::quantum_compression::QuantumMatches;
@@ -111,7 +119,60 @@ const CSV: &[u8] = b"id,name,amount\n1,alpha,10.50\n2,beta,7.25\n3,gamma,0.99\n4
 const C_SOURCE: &[u8] =
     b"#include <stdio.h>\n\nint main(void) {\n    printf(\"hello, world\\n\");\n    return 0;\n}\n";
 
-fn disk_images() {
+fn hfs_plus_volumes() {
+    let zlib = |contents: &[u8]| {
+        let mut encoder =
+            flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, contents).unwrap();
+        encoder.finish().unwrap()
+    };
+    let (notes, records, source) = (TEXT.repeat(9), CSV.repeat(9), C_SOURCE.repeat(9));
+    let lzfse = lzfse_stream(&source, &[BlockKind::PackedWeights], source.len());
+    let compressed = |name, method, contents: &[u8], packed| {
+        HfsPlusFile::compressed(name, method, contents.len(), packed)
+    };
+    let ordinary = vec![
+        HfsPlusFile::holding("notes.txt", &notes).with_a_resource_fork(&records),
+        HfsPlusFile::holding("main.c", &source)
+            .with_an_attribute("com.apple.quarantine", Value::InTheRecord(b"0083".to_vec())),
+    ];
+    let every_method = vec![
+        compressed("zlib", 3, &notes, Packed::InTheAttribute(zlib(&notes))),
+        compressed(
+            "zlib-in-chunks",
+            4,
+            &records,
+            Packed::InTheResourceFork(chunks_in_a_resource(&[zlib(&records)])),
+        ),
+        compressed(
+            "lzvn",
+            7,
+            &source,
+            Packed::InTheAttribute(bare_lzvn(&source)),
+        ),
+        compressed(
+            "lzfse-in-chunks",
+            12,
+            &source,
+            Packed::InTheResourceFork(chunks_between_offsets(&[lzfse])),
+        ),
+    ];
+    let in_pieces = vec![HfsPlusFile::holding("notes.txt", &notes.repeat(40)).in_pieces(12)];
+    for (name, files) in [
+        ("ordinary_files.dmg", ordinary),
+        ("every_compression.dmg", every_method),
+        ("a_file_in_pieces.dmg", in_pieces),
+    ] {
+        let volume = hfs_plus_volume(&HfsPlusVolume::of(files)).bytes;
+        let partition = Partition::named("disk image (Apple_HFS : 1)")
+            .followed_by(Holding::Stored, volume.len() / SECTOR, volume)
+            .terminated();
+        let image = apple_disk_image(&DiskImage::of(vec![partition]));
+        out("hfs_plus_volume", name, &image.bytes);
+    }
+}
+
+fn apple_disk_images() {
     let in_sectors = |text: &[u8]| {
         let mut contents = text.repeat(9);
         contents.resize(contents.len().next_multiple_of(SECTOR), 0);
@@ -165,6 +226,50 @@ fn disk_images() {
         ("with_a_licence.dmg", with_a_licence),
     ] {
         out("apple_disk_image", name, &apple_disk_image(&image).bytes);
+    }
+}
+
+fn disk_images() {
+    use iso_9660_image::{Contents, Node, iso_9660_image};
+    use udf_image::{PartitionKind, UdfNode, Volume, udf_image};
+    out(
+        "disk_image",
+        "iso9660_two_trees_and_a_boot_image.iso",
+        &iso_9660_image(&Contents {
+            primary: vec![
+                Node::file("README.TXT;1", TEXT),
+                Node::directory("DATA", vec![Node::file("RECORDS.CSV;1", CSV)]),
+            ],
+            joliet: vec![
+                Node::file("Read me first.txt", TEXT),
+                Node::directory("data", vec![Node::file("records.csv", CSV)]),
+                Node::file("main.c", C_SOURCE),
+            ],
+            boot_image: Some(vec![0x90; 2048]),
+            ..Contents::default()
+        }),
+    );
+    for (partition, named) in [
+        (PartitionKind::Spared, "spared"),
+        (PartitionKind::Virtual, "virtual"),
+        (PartitionKind::Metadata, "metadata"),
+    ] {
+        out(
+            "disk_image",
+            &format!("udf_{named}_partition.udf"),
+            &udf_image(
+                Volume {
+                    sector_bytes: 512,
+                    partition,
+                    extended_entries: true,
+                    ..Volume::default()
+                },
+                &[
+                    UdfNode::file("Read me first.txt", TEXT),
+                    UdfNode::directory("data", vec![UdfNode::file("records.csv", CSV)]),
+                ],
+            ),
+        );
     }
 }
 
@@ -318,6 +423,7 @@ fn archives() {
             AlzEntry::deflated("data.csv", CSV),
         ]),
     );
+    apple_disk_images();
     use lha_archive::{Entry as LhaEntry, lha_archive};
     out(
         "lha",
@@ -664,6 +770,30 @@ fn onenote() {
     out("onenote", "saved_online.one", &section_saved_online(&files));
 }
 
+fn xar_archives() {
+    use acceptance::xar_archive::{Members, Method};
+    let files = [
+        (Method::Zlib, TEXT),
+        (Method::LzmaAlone, CSV),
+        (Method::Stored, TEXT),
+        (Method::Bzip2, CSV),
+    ];
+    let members = Members::holding(&files).unwrap();
+    out("xar", "archive.xar", &members.archive().unwrap());
+}
+
+fn xml_documents() {
+    use acceptance::xml_document::Language;
+    for (name, language) in [
+        ("word_2003.xml", Language::Word),
+        ("hangul.hml", Language::Hangul),
+        ("package.xdp", Language::Package),
+    ] {
+        let files = [b"%PDF-1.4 a small file\n".as_slice(), TEXT, CSV];
+        out("xml_documents", name, &language.document_holding(&files));
+    }
+}
+
 fn pdf_encrypted() {
     use encrypted_pdf::{Handler, Part, encrypted_pdf};
     let parts = [
@@ -877,9 +1007,12 @@ fn main() {
     archives();
     help_files();
     disk_images();
+    hfs_plus_volumes();
     ole2();
     rtf();
     onenote();
+    xar_archives();
+    xml_documents();
     pdf_encrypted();
     pictures();
     packers();

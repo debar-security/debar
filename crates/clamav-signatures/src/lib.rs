@@ -45,7 +45,9 @@ pub use container::ContainerError;
 pub use container_lines::MalformedContainerLine;
 pub use database_files::{DatabaseError, DatabaseFile, compile, compile_within};
 pub use debar_clamav_update_rules::{
-    DetachedSignatureInvalid, FUNCTIONALITY_LEVEL, NamedAs, named_as,
+    CertificateDatesRule, DatabaseAllowedOutOfDate, DatabaseValidityMoment,
+    DetachedSignatureInvalid, ExpiredCertificates, FUNCTIONALITY_LEVEL, NamedAs,
+    OutOfDateCertificate, named_as,
 };
 pub use engine_switches::MalformedSwitchLine;
 pub use extended_lines::MalformedExtendedLine;

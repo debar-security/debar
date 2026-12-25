@@ -15,7 +15,7 @@ use debar_scan::{
     CertificateTrust, Facts, Limits, Matching, ObjectSteps, PictureHashes, ReadAhead, ScanSettings,
     ScanTime, SignaturePrograms, UnsignedPrograms,
 };
-use debar_updater::{MirrorSettings, UpdateSettings};
+use debar_updater::{ExpiredCertificates, MirrorSettings, UpdateSettings};
 use sha2::{Digest as _, Sha256};
 use std::time::Duration;
 use toml::{Table, Value as TomlValue};
@@ -153,6 +153,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ImageCheckInterval
             | SettingId::SharedImageFolder
             | SettingId::SkipUnsupportedSignatures
+            | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
             | SettingId::MemoryBudget,
             Value::Amount(_)
@@ -360,6 +361,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::SharedImageFolder
             | SettingId::ProgramProofDatabaseSteps
             | SettingId::SkipUnsupportedSignatures
+            | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
@@ -418,6 +420,13 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::SkipUnsupportedSignatures, Value::Switch(skip)) => {
             update.skip_unsupported_signatures = skip;
         }
+        (SettingId::AllowExpiredDatabaseCertificates, Value::Switch(allow)) => {
+            update.expired_database_certificates = if allow {
+                ExpiredCertificates::Allow
+            } else {
+                ExpiredCertificates::Refuse
+            };
+        }
         (SettingId::ConfinementRequired, Value::Switch(required)) => {
             update.confinement_required = required;
         }
@@ -438,6 +447,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::SharedImageFolder
             | SettingId::ProgramProofDatabaseSteps
             | SettingId::SkipUnsupportedSignatures
+            | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
             | SettingId::FileSize
             | SettingId::ScanSize
@@ -1448,6 +1458,7 @@ impl EffectiveSettings {
             )),
             confinement_required: true,
             skip_unsupported_signatures: false,
+            expired_database_certificates: ExpiredCertificates::Refuse,
             program_proof_database_steps: DEFAULT_PROGRAM_PROOF_DATABASE_STEPS,
         };
         for entry in &self.settings {
@@ -1823,6 +1834,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::KeepReplacedImagesFor
             | SettingId::ProgramProofDatabaseSteps
             | SettingId::SkipUnsupportedSignatures
+            | SettingId::AllowExpiredDatabaseCertificates
             | SettingId::ConfinementRequired
             | SettingId::ImageCopyDirectory
             | SettingId::ImageLargestCopied
