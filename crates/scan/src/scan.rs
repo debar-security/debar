@@ -2968,7 +2968,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
-        let opened_by_a_mark = KINDS_OPENED_BY_A_MARK_ANOTHER_FORMAT_MAY_HOLD.contains(&kind);
+        let opened_by_a_mark = volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named;
         if may_be_a_volume(kind) || KINDS_OF_PLAIN_TEXT.contains(&kind) {
             let first_bytes = match first_bytes {
                 Some(read) => read,
@@ -5230,12 +5230,117 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
     }
 }
 
-const KINDS_OPENED_BY_A_MARK_ANOTHER_FORMAT_MAY_HOLD: [ObjectKind; 2] =
-    [ObjectKind::AutoIt, ObjectKind::Lha];
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VolumeBehindTheMark {
+    Named,
+    NotLookedFor,
+    KindNotOpened,
+}
+
+const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
+    match kind {
+        ObjectKind::Arj
+        | ObjectKind::Tnef
+        | ObjectKind::SevenZip
+        | ObjectKind::Hangul3
+        | ObjectKind::Lha
+        | ObjectKind::AutoIt
+        | ObjectKind::HangulOle2
+        | ObjectKind::Ole2 => VolumeBehindTheMark::Named,
+        ObjectKind::Text
+        | ObjectKind::TextUtf8
+        | ObjectKind::TextUtf16LittleEndian
+        | ObjectKind::TextUtf16BigEndian
+        | ObjectKind::WindowsExecutable
+        | ObjectKind::MachOUniversal
+        | ObjectKind::PosixTar
+        | ObjectKind::OldTar
+        | ObjectKind::CpioOld
+        | ObjectKind::CpioOdc
+        | ObjectKind::CpioNewc
+        | ObjectKind::CpioCrc
+        | ObjectKind::Gzip
+        | ObjectKind::Zip
+        | ObjectKind::Bzip2
+        | ObjectKind::Rar
+        | ObjectKind::MicrosoftSzdd
+        | ObjectKind::MicrosoftCabinet
+        | ObjectKind::Pdf
+        | ObjectKind::Script
+        | ObjectKind::RichText
+        | ObjectKind::Flash
+        | ObjectKind::Xz
+        | ObjectKind::OfficeOpenWord
+        | ObjectKind::OfficeOpenPresentation
+        | ObjectKind::OfficeOpenSpreadsheet
+        | ObjectKind::HangulOpen
+        | ObjectKind::AnyPartition
+        | ObjectKind::Html
+        | ObjectKind::Mail
+        | ObjectKind::AppleDiskImage
+        | ObjectKind::Mhtml => VolumeBehindTheMark::NotLookedFor,
+        ObjectKind::Untyped
+        | ObjectKind::BinaryData
+        | ObjectKind::Unreadable
+        | ObjectKind::Elf
+        | ObjectKind::MachO
+        | ObjectKind::MicrosoftHelp
+        | ObjectKind::SymbianInstaller
+        | ObjectKind::ScriptEncoded
+        | ObjectKind::Graphics
+        | ObjectKind::Gif
+        | ObjectKind::Png
+        | ObjectKind::Jpeg
+        | ObjectKind::Tiff
+        | ObjectKind::Riff
+        | ObjectKind::BinHex
+        | ObjectKind::CryptFf
+        | ObjectKind::Uuencoded
+        | ObjectKind::HtmlUtf16
+        | ObjectKind::JavaClass
+        | ObjectKind::Xar
+        | ObjectKind::ScannerMetadata
+        | ObjectKind::PostScript
+        | ObjectKind::Egg
+        | ObjectKind::OneNote
+        | ObjectKind::PythonCompiled
+        | ObjectKind::AiModel
+        | ObjectKind::HfsPlusPartition
+        | ObjectKind::MasterBootRecord
+        | ObjectKind::SelfExtracting
+        | ObjectKind::ZipSelfExtracting
+        | ObjectKind::RarSelfExtracting
+        | ObjectKind::SevenZipSelfExtracting
+        | ObjectKind::CabinetSelfExtracting
+        | ObjectKind::ArjSelfExtracting
+        | ObjectKind::EggSelfExtracting
+        | ObjectKind::NullsoftInstaller
+        | ObjectKind::InstallShieldMsi
+        | ObjectKind::Iso9660
+        | ObjectKind::GuidPartitionTable
+        | ObjectKind::ApplePartitionMap
+        | ObjectKind::XmlDataPackage
+        | ObjectKind::XmlWord
+        | ObjectKind::XmlSpreadsheet
+        | ObjectKind::XmlHangul
+        | ObjectKind::WindowsShortcut
+        | ObjectKind::Udf
+        | ObjectKind::Alz
+        | ObjectKind::Other
+        | ObjectKind::Ignored
+        | ObjectKind::Rar5SelfExtracting
+        | ObjectKind::Rar14SelfExtracting
+        | ObjectKind::Rar4FoundByDebarAlone
+        | ObjectKind::UuencodedDataInAText
+        | ObjectKind::BinHexDataInAText
+        | ObjectKind::EncodedScriptInAText
+        | ObjectKind::BtrfsVolume => VolumeBehindTheMark::KindNotOpened,
+    }
+}
 
 pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
     matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord)
-        || KINDS_OPENED_BY_A_MARK_ANOTHER_FORMAT_MAY_HOLD.contains(&kind)
+        || volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named
 }
 
 pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
@@ -5732,8 +5837,26 @@ mod tests {
     use debar_formats::ProducedBytesHeld;
     use debar_matching::WorkMeter;
 
-    use super::{HeldWhileItWaits, extra_content_left_out_by, produced_held_while_it_waits};
+    use debar_image::ObjectKind;
+
+    use super::{
+        HeldWhileItWaits, VolumeBehindTheMark, extra_content_left_out_by,
+        produced_held_while_it_waits, volume_behind_the_mark_of,
+    };
+    use crate::format_modules::FormatModules;
     use crate::report::ScanFailure;
+
+    #[test]
+    fn it_is_settled_for_each_kind_a_module_opens_whether_its_mark_hides_a_volume() {
+        let modules = FormatModules::built_in();
+        let mut opened = 0;
+        for kind in ObjectKind::ALL {
+            let settled = volume_behind_the_mark_of(kind) != VolumeBehindTheMark::KindNotOpened;
+            assert_eq!(modules.claim(kind), settled, "{kind:?}");
+            opened += usize::from(settled);
+        }
+        assert_ne!(opened, 0);
+    }
 
     #[test]
     fn a_part_produced_beyond_the_reference_waits_in_its_own_buffer_charged_to_the_extra_room() {

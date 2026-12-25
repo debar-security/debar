@@ -24,6 +24,8 @@ const LARGEST_EXT_BLOCK_SIZE_EXPONENT: u32 = 6;
 const EXT_REVISION_AT: usize = 76;
 const XFS_BLOCK_SIZE_AT: usize = 4;
 const XFS_BLOCK_SIZES: std::ops::RangeInclusive<u32> = 512..=65536;
+const BTRFS_MARK: &[u8; 8] = b"_BHRfS_M";
+const BTRFS_MARK_AT: u64 = 65_600;
 type ReadsAVersion = fn([u8; 2]) -> u16;
 const SQUASHFS_MARKS: [(&[u8; 4], ReadsAVersion); 7] = [
     (b"hsqs", u16::from_le_bytes),
@@ -48,6 +50,7 @@ pub enum FileSystemVolume {
     Ext,
     Xfs,
     SquashFs,
+    Btrfs,
 }
 
 const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [
@@ -80,9 +83,23 @@ pub fn file_system_volume(
         return Ok(begun);
     }
     object.read_at(HEADER_AFTER_THE_BOOT_BLOCKS_AT, &mut header)?;
-    Ok(marked_as_hfs_plus(&header)
+    let marked = marked_as_hfs_plus(&header)
         .or_else(|| marked_as_hfs(&header))
-        .or_else(|| marked_as_ext(&header)))
+        .or_else(|| marked_as_ext(&header));
+    if marked.is_some() {
+        return Ok(marked);
+    }
+    marked_as_btrfs(object)
+}
+
+fn marked_as_btrfs(object: &Object<'_>) -> Result<Option<FileSystemVolume>, InputError> {
+    let mut mark = [0u8; BTRFS_MARK.len()];
+    let mark_end = BTRFS_MARK_AT.saturating_add(u64::try_from(mark.len()).unwrap_or(u64::MAX));
+    if object.length() < mark_end {
+        return Ok(None);
+    }
+    object.read_at(BTRFS_MARK_AT, &mut mark)?;
+    Ok((mark == *BTRFS_MARK).then_some(FileSystemVolume::Btrfs))
 }
 
 fn marked_as_xfs(start: &[u8]) -> Option<FileSystemVolume> {
@@ -184,6 +201,16 @@ mod tests {
             bytes[*at..*at + part.len()].copy_from_slice(part);
         }
         volume_in(&bytes)
+    }
+
+    #[test]
+    fn a_btrfs_volume_has_its_mark_65600_bytes_in() {
+        let mut bytes = vec![0u8; 65_608];
+        bytes[65_600..].copy_from_slice(b"_BHRfS_M");
+        assert_eq!(volume_in(&bytes), Some(FileSystemVolume::Btrfs));
+        assert_eq!(volume_in(&bytes[..65_607]), None);
+        bytes[65_607] = b'N';
+        assert_eq!(volume_in(&bytes), None);
     }
 
     #[test]

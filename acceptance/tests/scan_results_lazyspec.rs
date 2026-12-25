@@ -15,6 +15,8 @@ use std::time::Duration;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::coded_streams::{ImplodeShape, imploded};
+use acceptance::hangul_document;
+use acceptance::hangul3_document::{self, Hangul3Document};
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
@@ -24,6 +26,7 @@ use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::tnef_file;
 use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::windows_executable::{
     WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
@@ -2917,7 +2920,11 @@ const SECTOR: usize = 2_048;
 const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
 
 fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
-    let mut image = vec![0u8; DISK_IMAGE_LENGTH];
+    marked(&vec![0u8; DISK_IMAGE_LENGTH], marks)
+}
+
+fn marked(file: &[u8], marks: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut image = file.to_vec();
     for (at, mark) in marks {
         for (byte, marked) in image.iter_mut().skip(*at).zip(*mark) {
             *byte = *marked;
@@ -3408,6 +3415,8 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
 
 type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
 
+const ARJ_ARCHIVE_OF_ONE_WORD: &[u8] = b"`\xea%\0\x1e\x0b\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0 \0\0\0a.arj\0\0\x01(G^\0\0\
+    `\xea!\0\x1e\x0b\x01\0\0\0\0\0\0\0\0\0\x05\0\0\0\x05\0\0\0\x8c\x1e}q\0\0 \0\0\0a\0\0\x88\xaepQ\0\0words`\xea\0\0";
 const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
     b"\x17--lh0-\x05\0\0\0\x05\0\0\0\0\0\0\0 \0\x01a\x22!words\0";
 
@@ -3430,7 +3439,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         (1_080, b"\x53\xef"),
         (1_100, b"\x01"),
     ];
-    let behind_either: [Marked<'_>; 5] = [
+    let behind_any: [Marked<'_>; 5] = [
         ("hfs-plus-partition", &hfs_plus),
         ("hfs-volume", &hfs),
         ("ext-volume", &ext),
@@ -3454,12 +3463,19 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
         ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
     ];
-    let files = behind_either
+    let seven_zip = seven_zip_archive(&Archive::new(
+        &[Folder::of(SevenZipMethod::Copy)],
+        vec![SevenZipEntry::file("a", b"words", 0)],
+    ))?
+    .bytes;
+    let files = behind_any
         .iter()
         .flat_map(|(what, marks)| {
             [
                 (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
                 (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+                (*what, *marks, 0, ARJ_ARCHIVE_OF_ONE_WORD, "arj"),
+                (*what, *marks, 0, &seven_zip, "7z"),
             ]
         })
         .chain(
@@ -3476,7 +3492,65 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             Some((what, NOT_BUILT)),
         )?;
     }
+    for (what, marks) in behind_any {
+        for (by, contents) in documents_holding(marks)? {
+            only_what_is_named_is_left(
+                requirement,
+                &official.image,
+                &directory.join(format!("{what}-in-{by}")),
+                &contents,
+                Some((what, NOT_BUILT)),
+            )?;
+        }
+    }
     Ok(())
+}
+
+const HWP_3_FREE_TEXT_END: usize = 1_166;
+
+fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec<u8>)>> {
+    let attached = |contents: &[u8]| {
+        tnef_file::tnef_file(&[
+            tnef_file::version(),
+            tnef_file::rendering(),
+            tnef_file::title(b"disk"),
+            tnef_file::data(contents),
+        ])
+    };
+    let around = attached(b"DATA");
+    let attached_from = around
+        .windows(4)
+        .position(|bytes| bytes == b"DATA")
+        .ok_or("no data")?;
+    let attached_length = DISK_IMAGE_LENGTH.saturating_sub(around.len().saturating_sub(4));
+    let mut hangul3 = Hangul3Document::compressed(hangul3_document::body(&[], &[])).file();
+    hangul3.resize(DISK_IMAGE_LENGTH, 0);
+    let hangul5 = ole2_document(&[
+        Node::stream("FileHeader", &hangul_document::header(0)),
+        Node::stream("DocInfo", &hangul_document::document_information(&[])),
+        Node::stream("PrvText", &[b' '; 16 * OLE2_SECTOR_BYTES]),
+    ]);
+    let disk = disk_image(marks);
+    let mut documents = vec![(
+        "tnef",
+        attached(
+            disk.get(attached_from..)
+                .and_then(|rest| rest.get(..attached_length))
+                .ok_or("a short disk")?,
+        ),
+    )];
+    if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
+        documents.push(("hwp3", marked(&hangul3, marks)));
+    }
+    if marks.iter().all(|(at, _)| *at < OLE2_SECTOR_BYTES) {
+        let entries = [&[(462, [0; 48].as_slice())], marks].concat();
+        documents.push(("hwp5", marked(&hangul5, &entries)));
+        let mut behind_its_size = u32::try_from(hangul5.len())?.to_le_bytes().to_vec();
+        behind_its_size.extend_from_slice(&hangul5);
+        behind_its_size.resize(hangul5.len().saturating_add(OLE2_SECTOR_BYTES), 0);
+        documents.push(("ole2-behind-its-size", marked(&behind_its_size, &entries)));
+    }
+    Ok(documents)
 }
 
 const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
