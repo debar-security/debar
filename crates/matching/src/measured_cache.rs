@@ -343,3 +343,70 @@ impl MeasuredCache {
         ))
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+mod tests {
+    use regex_automata::hybrid::dfa::{Config, DFA};
+    use regex_automata::util::{start, syntax};
+
+    use super::MeasuredCache;
+
+    fn cleared_every_few_states(expression: &str) -> DFA {
+        DFA::builder()
+            .syntax(syntax::Config::new().unicode(false).utf8(false))
+            .configure(
+                Config::new()
+                    .cache_capacity(1_500)
+                    .skip_cache_capacity_check(true),
+            )
+            .build(expression)
+            .unwrap()
+    }
+
+    #[test]
+    fn every_step_kept_is_the_one_the_library_takes_however_often_it_clears() {
+        for expression in ["[ab]*a[ab]{4}", "(ab?){2,6}c?", "([ab]*b)?a[ab]{5}c?"] {
+            let automaton = cleared_every_few_states(expression);
+            let mut cache = MeasuredCache::that_goes_on(&automaton);
+            let begin = start::Config::new();
+            let mut state = cache.start(&automaton, &begin).unwrap().state;
+            let mut seed = 0x7a17_u64;
+            let mut kept = 0;
+            for _ in 0..60_000 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let byte = if seed.is_multiple_of(2) { b'a' } else { b'b' };
+                let known = cache.known_next(&automaton, state, byte);
+                let next =
+                    known.unwrap_or_else(|| cache.next(&automaton, state, byte).unwrap().state);
+                if known.is_some() && state.is_tagged() {
+                    kept += 1;
+                    let library = cache.cache.as_mut().unwrap();
+                    assert_eq!(
+                        automaton.next_state(library, state, byte).ok(),
+                        Some(next),
+                        "{expression}"
+                    );
+                }
+                state = next;
+                let cleared = cache.times_cleared();
+                let ends = [(); 2].map(|()| cache.end_of_input(&automaton, state).unwrap().state);
+                if cache.times_cleared() == cleared {
+                    let library = cache.cache.as_mut().unwrap();
+                    assert_eq!(
+                        automaton.next_eoi_state(library, state).ok(),
+                        ends.last().copied(),
+                        "{expression}"
+                    );
+                }
+                if state.is_dead() || cache.times_cleared() != cleared {
+                    state = cache.start(&automaton, &begin).unwrap().state;
+                }
+            }
+            assert!(cache.times_cleared() > 100, "{expression}");
+            assert!(kept > 500, "{expression}: {kept}");
+        }
+    }
+}
