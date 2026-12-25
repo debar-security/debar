@@ -225,6 +225,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "nullsoft_installers"
+path = "../crates/formats/fuzz_targets/nullsoft_installers.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ole2_streams"
 path = "../crates/formats/fuzz_targets/ole2_streams.rs"
 test = false
