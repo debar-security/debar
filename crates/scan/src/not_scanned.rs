@@ -469,6 +469,7 @@ mod tests {
     use debar_platform::filesystem::{read_file, regular_files_under};
 
     use super::*;
+    use crate::archives_ending_the_object::MARKS_NAMING_WHAT_IS_LEFT_UNOPENED;
 
     const NAMED: &str = "- **Named**: ";
     const MATCHED_ONLY_AS_THEY_ARE: [ObjectKind; 19] = [
@@ -518,9 +519,11 @@ mod tests {
     }
 
     fn named_by_a_scan() -> BTreeSet<&'static str> {
+        let named_by_their_marks = MARKS_NAMING_WHAT_IS_LEFT_UNOPENED.map(|(kind, _)| kind);
         let kinds = ObjectKind::ALL
             .into_iter()
             .filter(|kind| !is_opened(*kind) && !is_found_inside_an_opened_format(*kind))
+            .chain(named_by_their_marks)
             .filter_map(kind_left_unopened)
             .map(|unopened| unopened.what);
         let volumes = FileSystemVolume::ALL.into_iter().map(volume_left_unopened);
@@ -528,7 +531,7 @@ mod tests {
         let documents = XmlDocument::ALL.into_iter().map(xml_document_left_unopened);
         let unsupported = Unsupported::ALL
             .into_iter()
-            .filter_map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)));
+            .map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)).unwrap());
         let others = volumes.chain(formats).chain(documents).chain(unsupported);
         kinds.chain(others.map(|left| left.what)).collect()
     }
