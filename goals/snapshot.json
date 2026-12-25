@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T13:10:01Z",
+ "generatedAt": "2026-12-25T13:13:08Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2685,9 +2685,9 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 9,
+    "open": 8,
     "closed14d": 3,
-    "active": 1,
+    "active": 2,
     "waiting": 0
    },
    "measurement": null,
@@ -2754,16 +2754,6 @@
      "pr": null
     },
     {
-     "number": 1030,
-     "title": "ring's C and assembly are linked into a release and audited by nobody",
-     "url": "https://github.com/debar-security/debar/issues/1030",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 1031,
      "title": "What a release needs to run, and how to check where it came from, are not fully said",
      "url": "https://github.com/debar-security/debar/issues/1031",
@@ -2779,9 +2769,20 @@
      "url": "https://github.com/debar-security/debar/issues/1032",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1048,
+      "title": "Refuse an update that would publish without one of the publisher's databases",
+      "url": "https://github.com/debar-security/debar/pull/1048",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1045,
@@ -3138,7 +3139,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 125,
+    "open": 126,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4359,6 +4360,16 @@
      "number": 1029,
      "title": "The RSA checks take a few encodings a strict reader refuses",
      "url": "https://github.com/debar-security/debar/issues/1029",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1030,
+     "title": "Review the C and assembly of ring that a release links",
+     "url": "https://github.com/debar-security/debar/issues/1030",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
