@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::io::Write as _;
 use std::path::Path;
 
 use acceptance::help_file::{HelpFile, RESET_TABLE};
@@ -13,10 +14,16 @@ use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
     native_scan, scratch_directory, write_file,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
-const FILE_TYPES: &str = "0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM\n";
+const FILE_TYPES: &str = "\
+0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM
+0:0:1f8b:GZip:CL_TYPE_ANY:CL_TYPE_GZ
+";
+const LITTLE_ROOM: &str = "--memory.extra-content=1KiB";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
@@ -377,6 +384,12 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         assert!(of_a_member(&[UNPROVED]) > 0, "{REQUIREMENT}: {place}");
         let seen = scanned(&directory, &compiled.image, &file, &[]);
         assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: {place}");
+        let read_where_it_lies = scanned(&directory, &compiled.image, &file, &[LITTLE_ROOM]);
+        assert_eq!(
+            read_where_it_lies.detections,
+            [MEMBER],
+            "{REQUIREMENT}: {place}, {LITTLE_ROOM}"
+        );
     }
     let seen = scanned(&directory, &compiled.image, &table_misled, &[]);
     assert_eq!(seen.detections, [MEMBER], "{REQUIREMENT}: a table");
@@ -396,11 +409,22 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
         objects_of(&ordinary),
         "{REQUIREMENT}: one byte repeated"
     );
-    for (setting, limit) in [
-        ("--limits.extra-content-objects=0", "extra-content-objects"),
-        ("--memory.extra-content=1KiB", "extra-content"),
+    let mut compressed = GzEncoder::new(Vec::new(), Compression::default());
+    compressed.write_all(&text("nothing", 5_000)).unwrap();
+    let does_not_fit = bytes_of(
+        &ordinary
+            .clone()
+            .with_unlisted_compressed(&compressed.finish().unwrap()),
+    );
+    for (file, setting, limit) in [
+        (
+            &harmless,
+            "--limits.extra-content-objects=0",
+            "extra-content-objects",
+        ),
+        (&does_not_fit, LITTLE_ROOM, "extra-content"),
     ] {
-        let left_out = scanned(&directory, &compiled.image, &harmless, &[setting]);
+        let left_out = scanned(&directory, &compiled.image, file, &[setting]);
         assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");
         assert!(
             left_out.limits_named.contains(&limit.to_owned()),

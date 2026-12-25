@@ -63,12 +63,17 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - Where a line can be read in more than one way, and content depends on which, the message is `incomplete`, naming `damaged-structure`: a delimiter not written exactly as its boundary is stated, a mailbox separator that no message follows, and a header block that breaks off or holds two lines that are no header.
 - Content that cannot be scanned leaves the message `incomplete`, naming why (`specs/scan-results.lazyspec.md`): a section whose boundary is missing, empty or never appears, an encoded block with a line that does not decode or that never ends, a BinHex file, yEnc, uuencoded or base64 text that is quoted, one fragment of a `message/partial`, an S/MIME message, and an encrypted part, or PGP text, quoted or not. A limit reached in any message of a mailbox is named.
 - Reading a message again for this takes time proportional to its length, charged to `limits.extra-content-work`, and what it keeps meanwhile, the boundaries its headers state included, is held within `memory.extra-content`, never within what the message's other parts need; what does not fit is named.
+- Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it, and the message is `incomplete`, naming `damaged-structure`.
+- A line dropped from what a part was scanned as does not count as scanned: the part is scanned as extra content too.
+- Damage, uuencoded data and content that does not fit `memory.extra-content` are named unless another reading of the same lines answers for them: the quoted-printable decoding their headers state, when every escape in it is well formed, or, for uuencoded data, its block decoded whole. Either answers only once what it decoded to has been scanned.
 - What the supported signature format's scanner scans in the message is still scanned.
 
 ## An Ordinary Mail Message With Nothing Detected Is Clean
 
 - A message signed with S/MIME or PGP, one with another message attached, a calendar invitation, a bounce, a read receipt, a newsletter and a message with attachments and pictures are each `clean` with nothing detected.
 - So is a mailbox whose separators, `From ` with an address and a date, follow no blank line, and text whose first line only starts with `From `.
+- So is a mailbox holding a message whose section never closes before the next message begins.
+- So is a message holding an uuencoded file, forwarded as an attached message in quoted-printable any number of times.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 
