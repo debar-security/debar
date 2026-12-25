@@ -114,7 +114,18 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - RAR 3.x archives of PPMd content that is noise, that is irregular letters past its declared size, that is the escape byte alone, that makes a context at every order or that is all of the shortest runs, and of PPMd blocks that each restart the model or make one of another size.
 - A bzip2 file of one-byte blocks.
 - xz files of empty blocks, or of one-byte LZMA2 chunks each resetting its model; 7z archives of one-byte LZMA2 folders, or of one-byte LZMA folders of the most literal coders.
-- It is not shown for LZMA or LZMA2 content of many literals or short repeats, PPMd-coded or BCJ2-filtered 7z content, OLE2 streams, packed Windows programs or the yC emulator.
+- It is not shown for OLE2 streams, Windows programs packed by anything but LZMA, or the yC emulator.
+
+## LZMA, PPMd And MSZIP Content Costs No More Than It Is Charged At Any Size
+
+- For each input listed here, built from 32, 64 and 128 KiB, the instructions spent scanning it beyond a small clean file are at most twice the work units it is charged to `limits.scan-time` beyond that file, at the 35 instructions a unit stands for.
+- They are at most 55 instructions a unit for text, programs and small files compressed as usual, and at most 10 a unit more for an input of 128 KiB than for the same input of 64 KiB.
+- xz files, checked by CRC-64, by SHA-256 or not at all: of text, of a program (also behind the x86 filter), of literals, of short repeats, of repeats and matches of two bytes at near, modelled or far distances, of every kind of symbol, of the longest repeats (also behind three delta filters), of far matches behind the x86, ARM or delta filter, and of LZMA2 chunks of a few packed bytes.
+- Disk images whose xz blocks are read through, or decoded and thrown away: of text, noise, literals, repeats, near and far matches and stored bytes, a block of more than 1 MiB included.
+- Flash files compressed with LZMA, and Windows programs packed by UPX or MEW with LZMA: of text or a program, noise and two letters; for MEW also of short repeats, near matches, the longest repeats, calls to translate and blocks of one byte.
+- 7z archives of LZMA or LZMA2: of text, a program, noise, one letter or two; with the x86 filter or split into the four streams of BCJ2: of a program, of nothing but calls or call opcodes, of calls that outgrow the declared length, and of a branch stream that breaks off.
+- 7z archives of PPMd: of text, a program, noise at the usual or highest order and in little or the least memory, one, five or sixty letters, a context at every order, and folders of one byte.
+- Cabinets of MSZIP: of text, a program, small files and noise, of literals, repeats and matches of the shortest, longest or fixed codes, of empty fixed, stored or dynamic blocks, and of stored blocks of one byte.
 
 ## Taking Up The Objects A File Holds Never Costs More Than Twice What It Is Charged
 

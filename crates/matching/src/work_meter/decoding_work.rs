@@ -25,6 +25,8 @@ const INSTRUCTIONS_FOR_A_BYTE_PASSED_TO_A_BRANCH: u64 = 10;
 const INSTRUCTIONS_FOR_A_BRANCH_WEIGHED: u64 = 170;
 const INSTRUCTIONS_FOR_A_TARGET_JOINED: u64 = 200;
 const INSTRUCTIONS_FOR_A_BYTE_WITH_A_FILTER_UNDONE: u64 = 9;
+const INSTRUCTIONS_FOR_A_BYTE_CONVERTED_AGAIN: u64 = 3;
+const INSTRUCTIONS_FOR_A_STEP_OF_CONVERTING_AGAIN: u64 = 60;
 const INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_CRC_64: u64 = 6;
 const INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_SHA_256: u64 = 40;
 const INSTRUCTIONS_FOR_A_PPMD_SYMBOL: u64 = 120;
@@ -226,6 +228,7 @@ pub enum DecodingWork {
     Decoded { by: Codec, decoded: Decoded },
     JoinedFromFourStreams(FourStreamsJoined),
     FiltersUndone { filters: u64, bytes: u64 },
+    BranchesConvertedAgain { bytes: u64, steps: u64 },
     CheckedByCrc64 { bytes: u64 },
     CheckedBySha256 { bytes: u64 },
     Ppmd { symbols: u64, steps: u64 },
@@ -270,6 +273,9 @@ impl DecodingWork {
             Self::FiltersUndone { filters, bytes } => filters
                 .saturating_mul(bytes)
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_WITH_A_FILTER_UNDONE),
+            Self::BranchesConvertedAgain { bytes, steps } => bytes
+                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CONVERTED_AGAIN)
+                .saturating_add(steps.saturating_mul(INSTRUCTIONS_FOR_A_STEP_OF_CONVERTING_AGAIN)),
             Self::CheckedByCrc64 { bytes } => {
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CHECKED_BY_CRC_64)
             }

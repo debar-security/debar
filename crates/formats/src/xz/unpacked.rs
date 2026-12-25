@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use debar_matching::{ByteWork, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
@@ -392,18 +392,17 @@ impl Unpacked<'_> {
         {
             self.work.charge_decoding_within_the_budget(work)?;
         }
-        let mut observed = block.filter(&self.decoded);
+        let mut observing = [block.filter(&self.decoded), None];
         if step.stop == Lzma2Stop::Ended {
-            observed = observed.saturating_add(block.finish_filtering());
+            observing[1] = block.finish_filtering();
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
         } else if step.stop == Lzma2Stop::HistoryOutgrown {
-            observed = observed.saturating_add(block.finish_filtering());
+            observing[1] = block.finish_filtering();
             block.history_outgrown = true;
         }
-        self.work.charge_bytes_within_the_budget(
-            ByteWork::ConvertedAgain,
-            u64::try_from(observed).unwrap_or(u64::MAX),
-        )?;
+        for observed in observing.into_iter().flatten() {
+            self.work.charge_decoding_within_the_budget(observed)?;
+        }
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
     }
 
@@ -526,28 +525,27 @@ impl Block {
         count
     }
 
-    fn filter(&mut self, decoded: &[u8]) -> usize {
+    fn filter(&mut self, decoded: &[u8]) -> Option<DecodingWork> {
         let before = self.settled.len();
         self.filters.push(decoded, &mut self.settled);
         self.observe_settled_from(before)
     }
 
-    fn finish_filtering(&mut self) -> usize {
+    fn finish_filtering(&mut self) -> Option<DecodingWork> {
         let before = self.settled.len();
         self.filters.finish(&mut self.settled);
         self.lzma2_ended = true;
         self.observe_settled_from(before)
     }
 
-    fn observe_settled_from(&mut self, before: usize) -> usize {
+    fn observe_settled_from(&mut self, before: usize) -> Option<DecodingWork> {
         let BlockHistory::ReadBackFromTheKeptContent(FilterUndone::SequentialBranches(checkpoints)) =
             &mut self.history
         else {
-            return 0;
+            return None;
         };
         let settled = self.settled.get(before..).unwrap_or_default();
-        checkpoints.observe(settled);
-        settled.len()
+        Some(checkpoints.observe(settled))
     }
 }
 

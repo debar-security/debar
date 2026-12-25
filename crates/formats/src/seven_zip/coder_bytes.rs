@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
@@ -542,10 +542,10 @@ impl CoderBytes<'_> {
         }
         if let Some(FilterUndone::SequentialBranches(checkpoints)) = &mut self.undone {
             let settled = into.get(before..).unwrap_or_default();
-            checkpoints.observe(settled);
+            let observing = checkpoints.observe(settled);
             self.archive
                 .work()
-                .charge_bytes_within_the_budget(ByteWork::ConvertedAgain, settled.length())?;
+                .charge_decoding_within_the_budget(observing)?;
         }
         let made = into.len().saturating_sub(before);
         Ok(made > 0 || !self.finished())

@@ -1,4 +1,3 @@
-use debar_matching::ByteWork;
 use debar_platform::input::InputError;
 
 use crate::branch_checkpoints::{BranchCheckpoints, CHECKPOINT_SPACING, X86_BRANCH_BYTES};
@@ -62,11 +61,10 @@ impl<K: OutputSoFar + ?Sized> FilteredOutputKept<'_, K> {
         if self.kept.read(from.at(), kept)? == EarlierRead::NotKept {
             return Ok(EarlierRead::NotKept);
         }
-        let converted = u64::try_from(kept.len()).unwrap_or(u64::MAX);
+        let converting = checkpoints.convert_back(from, kept);
         self.kept
             .work
-            .charge_bytes_within_the_budget(ByteWork::ConvertedAgain, converted)?;
-        checkpoints.convert_back(from, kept);
+            .charge_decoding_within_the_budget(converting)?;
         let Some(wanted) = usize::try_from(position.saturating_sub(from.at()))
             .ok()
             .and_then(|skipped| {

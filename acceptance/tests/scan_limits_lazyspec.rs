@@ -3,9 +3,26 @@
 
 #[path = "builders/costliest_inputs.rs"]
 mod costliest_inputs;
+#[path = "builders/costs_by_size.rs"]
+mod costs_by_size;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects)]
 mod cpio_archive;
+#[path = "builders/fsg_packed.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod fsg_packed;
+#[path = "builders/lzma_symbols.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod lzma_symbols;
+#[path = "builders/mew_packed.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod mew_packed;
+#[path = "builders/nspack_packed.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod nspack_packed;
+#[path = "builders/upx_packed.rs"]
+#[allow(dead_code, clippy::arithmetic_side_effects)]
+mod upx_packed;
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -1845,6 +1862,162 @@ mod content_cost {
         }
         println!("{}", measured.join("\n"));
         assert_eq!(overspent, Vec::<String>::new(), "{REQUIREMENT}");
+    }
+}
+
+mod content_cost_by_size {
+    #![allow(clippy::arithmetic_side_effects)]
+
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use acceptance::scan_time_envelope::INSTRUCTIONS_A_UNIT_STANDS_FOR;
+    use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
+
+    use super::costliest_inputs::FILE_TYPES;
+    use super::costs_by_size::{self, SIZES, Shape};
+    use super::work_units_to_scan;
+
+    const MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 70;
+    const MOST_INSTRUCTIONS_A_UNIT_OF_AN_ORDINARY_FILE_STANDS_FOR: u64 = 55;
+    const MOST_INSTRUCTIONS_A_UNIT_GROWS_BY_AS_THE_SIZE_DOUBLES: u64 = 10;
+    const FEWEST_INSTRUCTIONS_FOR_A_BYTE_DECODED: u64 = 1;
+    const MEASURED_AT_ONCE: usize = 4;
+    const SMALL_CLEAN_FILE: &[u8] = b"a small clean file of text\n";
+    const NO_MATCH: &str = "Test.Absent:0:*:6465626172206d6561737572656d656e74\n";
+
+    const REQUIREMENT: &str =
+        "LZMA, PPMd And MSZIP Content Costs No More Than It Is Charged At Any Size";
+    #[derive(Clone, Copy)]
+    struct Cost {
+        instructions: u64,
+        units: u64,
+    }
+
+    impl Cost {
+        const fn above(self, small: Self) -> Self {
+            Self {
+                instructions: self.instructions.saturating_sub(small.instructions),
+                units: self.units.saturating_sub(small.units),
+            }
+        }
+
+        fn instructions_a_unit(self) -> u64 {
+            self.instructions / self.units.max(1)
+        }
+    }
+
+    fn cost_of_scanning(image: &Path, directory: &Path, file: &[u8]) -> Cost {
+        std::fs::create_dir_all(directory).unwrap();
+        let input = directory.join("input");
+        write_file(&input, file).unwrap();
+        let instructions =
+            instructions_to_measure_scan(image, std::slice::from_ref(&input), directory).unwrap();
+        let units = work_units_to_scan(image, &input);
+        std::fs::remove_file(&input).unwrap();
+        Cost {
+            instructions,
+            units,
+        }
+    }
+
+    fn faults(shape: &Shape, costs: [Cost; SIZES.len()]) -> Vec<String> {
+        let [smallest, before_the_largest, largest] = costs;
+        let a_unit = costs.map(Cost::instructions_a_unit);
+        let most = if shape.ordinary {
+            MOST_INSTRUCTIONS_A_UNIT_OF_AN_ORDINARY_FILE_STANDS_FOR
+        } else {
+            MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR
+        };
+        let added = u64::try_from(SIZES[SIZES.len() - 1] - SIZES[0]).unwrap();
+        let least_units =
+            added * FEWEST_INSTRUCTIONS_FOR_A_BYTE_DECODED / INSTRUCTIONS_A_UNIT_STANDS_FOR;
+        [
+            (
+                a_unit.iter().any(|instructions| *instructions > most),
+                "undercharged",
+            ),
+            (
+                largest.instructions_a_unit()
+                    > before_the_largest.instructions_a_unit()
+                        + MOST_INSTRUCTIONS_A_UNIT_GROWS_BY_AS_THE_SIZE_DOUBLES,
+                "charged less and less as it grows",
+            ),
+            (
+                largest.units.saturating_sub(smallest.units) < least_units,
+                "not decoded to its end",
+            ),
+        ]
+        .into_iter()
+        .filter(|(at_fault, _)| *at_fault)
+        .map(|(_, fault)| format!("{}: {fault}: {a_unit:?} instructions a unit", shape.named))
+        .collect()
+    }
+
+    fn assert_charged_for_what_they_cost(shapes: &[Shape], named: &str) {
+        let directory = scratch_directory(named).unwrap();
+        let databases = directory.join("databases");
+        std::fs::create_dir(&databases).unwrap();
+        write_file(&databases.join("local.ndb"), NO_MATCH.as_bytes()).unwrap();
+        write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+        let image: PathBuf = compile(&databases, &directory, "loose").unwrap().image;
+        let small = cost_of_scanning(&image, &directory.join("small"), SMALL_CLEAN_FILE);
+        let next = AtomicUsize::new(0);
+        let measured_in_turn = |own: PathBuf| {
+            let mut found = Vec::new();
+            while let Some(shape) = shapes.get(next.fetch_add(1, Ordering::Relaxed)) {
+                let costs = SIZES
+                    .map(|size| cost_of_scanning(&image, &own, &(shape.build)(size)).above(small));
+                found.extend(faults(shape, costs));
+            }
+            found
+        };
+        let found: Vec<String> = std::thread::scope(|scope| {
+            let measuring: Vec<_> = (0..MEASURED_AT_ONCE)
+                .map(|at| {
+                    let own = directory.join(at.to_string());
+                    scope.spawn(|| measured_in_turn(own))
+                })
+                .collect();
+            measuring
+                .into_iter()
+                .flat_map(|measured| measured.join().unwrap())
+                .collect()
+        });
+        assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}");
+    }
+
+    #[test]
+    fn lzma_that_is_kept_is_charged_for_what_it_costs_at_every_size() {
+        assert_charged_for_what_they_cost(costs_by_size::LZMA_KEPT, "costs-of-lzma-kept");
+    }
+
+    #[test]
+    fn lzma_that_is_thrown_away_is_charged_for_what_it_costs_at_every_size() {
+        assert_charged_for_what_they_cost(
+            costs_by_size::LZMA_THROWN_AWAY,
+            "costs-of-lzma-thrown-away",
+        );
+    }
+
+    #[test]
+    fn seven_zip_archives_are_charged_for_what_they_cost_at_every_size() {
+        assert_charged_for_what_they_cost(costs_by_size::SEVEN_ZIP, "costs-of-7z");
+    }
+
+    #[test]
+    fn ppmd_is_charged_for_what_it_costs_at_every_size() {
+        assert_charged_for_what_they_cost(costs_by_size::PPMD, "costs-of-ppmd");
+    }
+
+    #[test]
+    fn programs_packed_by_lzma_are_charged_for_what_they_cost_at_every_size() {
+        assert_charged_for_what_they_cost(costs_by_size::PROGRAMS, "costs-of-packed-programs");
+    }
+
+    #[test]
+    fn mszip_folders_are_charged_for_what_they_cost_at_every_size() {
+        assert_charged_for_what_they_cost(costs_by_size::MSZIP, "costs-of-mszip");
     }
 }
 

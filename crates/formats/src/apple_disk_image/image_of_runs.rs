@@ -21,13 +21,18 @@ const ADC_STATE_BYTES: u64 = 0x1_0000;
 const LZMA_STATE_BESIDE_ITS_OUTPUT: u64 = 1024 * 1024;
 const LARGEST_RUN_KEPT: u64 = 1024 * 1024;
 const MOST_RUNS_KEPT: usize = 2;
-const MOST_RUNS_KEPT_BESIDE_ONE_BEING_READ: usize = MOST_RUNS_KEPT - 1;
 const BYTES_OF_RUNS_KEPT: u64 = 2 * LARGEST_RUN_KEPT;
 const LARGEST_BZIP2_BLOCK: u64 = 900_000;
 const BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK: u64 = 4;
 const ZLIB_STATE_BYTES: u64 = 48 * 1024;
 const UNITS_FOR_A_RUN_FOUND: u64 = 8;
 const BYTES_PASSED_OVER_FOR_A_UNIT: u64 = 8;
+const RUN_BEING_READ: usize = 1;
+const RUN_BEING_DECODED: usize = 1;
+
+const fn runs_kept_beside(others: usize) -> usize {
+    MOST_RUNS_KEPT.saturating_sub(others)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Placed {
@@ -385,7 +390,7 @@ impl<'o> ImageOfRuns<'o> {
             }
             self.kept
                 .borrow_mut()
-                .truncate(MOST_RUNS_KEPT_BESIDE_ONE_BEING_READ);
+                .truncate(runs_kept_beside(RUN_BEING_READ));
             *reading = self.decoder_of(&placed.run).map(|decoder| Reading {
                 index,
                 at: 0,
@@ -446,12 +451,10 @@ impl ImageOfRuns<'_> {
         let run = if let Some(place) = kept.iter().position(|kept| kept.index == index) {
             kept.remove(place)
         } else {
-            let most_kept = if self.reading.borrow().is_some() {
-                MOST_RUNS_KEPT_BESIDE_ONE_BEING_READ
-            } else {
-                MOST_RUNS_KEPT
-            };
-            kept.truncate(most_kept.saturating_sub(1));
+            let being_read = usize::from(self.reading.borrow().is_some());
+            kept.truncate(runs_kept_beside(
+                being_read.saturating_add(RUN_BEING_DECODED),
+            ));
             RunKept {
                 index,
                 bytes: self.decoded_whole(placed)?,

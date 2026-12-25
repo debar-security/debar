@@ -4,6 +4,8 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::ops::Range;
+
 use std::fmt::Write as _;
 
 use acceptance::apple_disk_image::{DiskImage, Holding, Partition, SECTOR, apple_disk_image};
@@ -24,6 +26,7 @@ const LARGE_DICTIONARY_PROPERTY: u8 = 22;
 const LARGE_DICTIONARY: u32 = 8 << 20;
 const X86_FILTER: u8 = 0x04;
 const ARM_FILTER: u8 = 0x07;
+const ARM_THUMB_FILTER: u8 = 0x08;
 const DELTA_FILTER: u8 = 0x03;
 const LONGEST_MATCH: usize = 273;
 const MOST_PACKED_IN_A_CHUNK: usize = 60_000;
@@ -32,7 +35,6 @@ const PACKED_IN_A_TINY_CHUNK: usize = 14;
 const ROOM_BESIDE_THE_PACKED_DATA: u32 = 0x8000;
 const ROOM_FOR_MEW_TABLES: i64 = 0x10_0000;
 const ROOM_FOR_MEW_PROCEDURES: u32 = 0x18_0000;
-const DECODED: usize = 128 << 10;
 const SMALLEST_PPMD_MEMORY: u32 = 1 << 11;
 const PPMD_MEMORY: u32 = 16 << 20;
 const HIGHEST_PPMD_ORDER: u8 = 64;
@@ -228,18 +230,27 @@ fn literals_after_repeats(length: usize) -> (Vec<u8>, Vec<u8>) {
 }
 
 fn matches(length: usize, of: usize, from: usize, up_to: usize) -> (Vec<u8>, Vec<u8>) {
-    let mut chunks = Lzma2Chunks::new();
     let before = if up_to > 4096 {
         PAST_THE_RECENT_OUTPUT
     } else {
         4096
     };
-    for piece in noise(before).chunks(1 << 16) {
+    matches_into(&noise(before), length, of, from..up_to)
+}
+
+fn matches_into(
+    before: &[u8],
+    length: usize,
+    of: usize,
+    distances: Range<usize>,
+) -> (Vec<u8>, Vec<u8>) {
+    let mut chunks = Lzma2Chunks::new();
+    for piece in before.chunks(1 << 16) {
         chunks.stored(piece);
     }
     let mut drawn = Drawn(11);
     chunks_of(length, chunks, move |symbols, _| {
-        symbols.copied_match(from + drawn.below(up_to - from), of);
+        symbols.copied_match(distances.start + drawn.below(distances.len()), of);
     })
 }
 
@@ -288,6 +299,14 @@ fn ppmd_folders(length: usize) -> Vec<u8> {
     seven_zip_archive(&Archive::new(&vec![Folder::of(method); folders], entries))
         .unwrap()
         .bytes
+}
+
+fn far_matches_into(repeated: &[u8], length: usize, filter: u8) -> Vec<u8> {
+    let before = repeated.repeat(PAST_THE_RECENT_OUTPUT / repeated.len());
+    xz_filtered(
+        matches_into(&before, length, 2, 1 << 20..before.len()),
+        &[(filter, &[])],
+    )
 }
 
 fn branches(length: usize) -> Vec<u8> {
@@ -506,6 +525,17 @@ pub const LZMA_KEPT: &[Shape] = &[
                 &[(ARM_FILTER, &[])],
             )
         },
+    ),
+    hostile(
+        "xz of far matches into call opcodes behind the x86 filter",
+        |n| far_matches_into(&[0xe8], n / 2, X86_FILTER),
+    ),
+    hostile("xz of far matches into calls behind the x86 filter", |n| {
+        far_matches_into(&[0xe8, 1, 2, 3, 0], n / 2, X86_FILTER)
+    }),
+    hostile(
+        "xz of far matches into branches behind the ARM-Thumb filter",
+        |n| far_matches_into(&[1, 0xf0, 2, 0xf8], n / 2, ARM_THUMB_FILTER),
     ),
     hostile(
         "xz of far matches of two bytes behind the delta filter",
@@ -730,4 +760,4 @@ pub const MSZIP: &[Shape] = &[
     }),
 ];
 
-pub const SMALLEST_SIZE: usize = DECODED;
+pub const SIZES: [usize; 3] = [32 << 10, 64 << 10, 128 << 10];
