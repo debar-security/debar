@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T05:06:30Z",
+ "generatedAt": "2026-12-25T05:16:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -442,7 +442,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 24,
+    "open": 25,
     "closed14d": 6,
     "active": 6,
     "waiting": 4
@@ -598,20 +598,9 @@
      "url": "https://github.com/debar-security/debar/issues/898",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "Open",
      "claim": null,
-     "pr": {
-      "number": 926,
-      "title": "Open HFS+ volumes in disk images",
-      "url": "https://github.com/debar-security/debar/pull/926",
-      "draft": true,
-      "conflicts": true,
-      "gates": {
-       "ci": "pending",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
+     "pr": null
     },
     {
      "number": 899,
@@ -786,6 +775,18 @@
      "gates": {
       "ci": "pass",
       "review": "pass-merges",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 926,
+     "title": "Open HFS+ volumes in disk images",
+     "url": "https://github.com/debar-security/debar/pull/926",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
       "harness": "pending"
      }
     },
@@ -1617,8 +1618,8 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
-       "review": "pass-merges",
+       "ci": "none",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2537,7 +2538,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -3357,9 +3358,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "889cb109a4490ce5fe0e8004397528a9a7973350",
-     "committedAt": "2026-12-25T04:18:43Z",
-     "commitsBehindMain": 1,
+     "sha": "0916844eead7f41181a3311655b18a293e3fa2a5",
+     "committedAt": "2026-12-25T04:46:39Z",
+     "commitsBehindMain": 0,
      "mainHead": "0916844eead7f41181a3311655b18a293e3fa2a5"
     },
     "checks": {
