@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T05:16:46Z",
+ "generatedAt": "2026-12-25T05:26:20Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -144,8 +144,8 @@
    "counts": {
     "open": 8,
     "closed14d": 3,
-    "active": 3,
-    "waiting": 0
+    "active": 2,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -239,17 +239,17 @@
      "url": "https://github.com/debar-security/debar/issues/939",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 945,
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "none",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -442,7 +442,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 25,
+    "open": 26,
     "closed14d": 6,
     "active": 6,
     "waiting": 4
@@ -660,9 +660,20 @@
      "url": "https://github.com/debar-security/debar/issues/934",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 964,
+      "title": "Scan the forks a BinHex file carries",
+      "url": "https://github.com/debar-security/debar/pull/964",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 935,
@@ -698,6 +709,26 @@
      "number": 990,
      "title": "An HFS+ volume in a disk image can go unrecognised and unnamed",
      "url": "https://github.com/debar-security/debar/issues/990",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 991,
+     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
+     "url": "https://github.com/debar-security/debar/issues/991",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 992,
+     "title": "A container signature for members of 0 bytes matches members of any size",
+     "url": "https://github.com/debar-security/debar/issues/992",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -796,18 +827,6 @@
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
      "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 964,
-     "title": "Scan the forks a BinHex file carries",
-     "url": "https://github.com/debar-security/debar/pull/964",
-     "draft": true,
-     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -1523,9 +1542,9 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1909,7 +1928,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pending",
        "harness": "none"
       }
      }
@@ -2165,9 +2184,9 @@
      "title": "Make a normalised page or text again from any place when it does not fit",
      "url": "https://github.com/debar-security/debar/pull/973",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "none",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -3885,11 +3904,11 @@
    "have": [],
    "gaps": [],
    "label": "goal: Tooling and process",
-   "state": "waiting",
+   "state": "active",
    "counts": {
-    "open": 13,
+    "open": 14,
     "closed14d": 7,
-    "active": 0,
+    "active": 1,
     "waiting": 1
    },
    "measurement": null,
@@ -4095,6 +4114,18 @@
      "gates": {
       "ci": "pass",
       "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 989,
+     "title": "Hold what Debar opens, names and documents as not scanned to one table",
+     "url": "https://github.com/debar-security/debar/pull/989",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
       "harness": "none"
      }
     }
