@@ -1773,8 +1773,8 @@ fn packages_within_files_already_read(scanner: &Scanner, requirement: &str) {
 }
 
 fn installers_whose_files_reach_a_limit(scanner: &Scanner, requirement: &str) {
-    let contents = unlike_anything(1, 3_000);
-    let files = [record("a.exe", &contents), record("b.exe", &contents)].concat();
+    let contents = unlike_anything(1, 40);
+    let files = record("a.exe", &contents).repeat(2_000);
     let stream = setup_stream(&[("c.exe", &contents)]);
     let program = program_with_resources(&[]);
     let claimed_from = program.len();
@@ -1783,9 +1783,9 @@ fn installers_whose_files_reach_a_limit(scanner: &Scanner, requirement: &str) {
         installer[CERTIFICATE_TABLE_AT + at..][..4]
             .copy_from_slice(&u32::try_from(field).unwrap().to_le_bytes());
     }
-    let native = scanner.native(&installer, &["--limits.objects=2"]);
+    let native = scanner.native(&installer, &["--limits.scan-work=32ms"]);
     let case = format!("{requirement}: a limit reached by the files before a setup");
-    for named in ["objects", INSTALLER] {
+    for named in ["scan-work", INSTALLER] {
         assert!(
             native.named.iter().any(|name| name == named),
             "{case}: {:?}",
