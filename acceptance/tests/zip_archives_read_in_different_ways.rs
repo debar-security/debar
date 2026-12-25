@@ -1274,18 +1274,16 @@ fn an_archive_carried_as_it_stands_is_read_once_where_it_is_carried_and_names_no
 }
 
 #[test]
-fn a_header_that_no_scanned_member_starts_with_is_named_whichever_directory_tells_of_it() {
+fn a_member_told_of_from_a_copy_it_does_not_lie_in_is_named() {
     let hidden = second();
-    let header = hidden.local_record();
     let in_the_comment = |member: &AnyMember| {
         let comment = member.local_record();
         laid_out(&[first()]).ended(&comment)
     };
     let hiding = Hiding::in_an_extra_field(b"", &hidden);
-    let told_of_in = |tells: AnyMember| {
+    let told_of_by_nothing = {
         let one = &hiding.of_the_first;
-        let comment = tells.local_record();
-        hiding.ended_by(one, &end_of(1, one.len(), hiding.bytes.len(), &comment))
+        hiding.ended_by(one, &end_of(1, one.len(), hiding.bytes.len(), b""))
     };
     let telling = {
         let listed = hiding.of_both();
@@ -1301,21 +1299,8 @@ fn a_header_that_no_scanned_member_starts_with_is_named_whichever_directory_tell
         let outer = end_of(1, hiding.of_the_first.len(), hiding.bytes.len(), &holder);
         [&hiding.bytes[..], directories, &outer].concat()
     };
-    let from_another_part = {
-        let first_part = hiding.ended_by(&hiding.of_the_first, b"");
-        let part_at = 512;
-        let listed = hidden.central_record(part_at + 30 + "a.txt".len() + 4);
-        let carrying = [&first_part[..], &listed].concat();
-        let told_at = part_at + first_part.len();
-        let end = [&end_of(1, listed.len(), told_at, b"")[..], b"after it"].concat();
-        tar_archive(&[Entry::file("one", &carrying), Entry::file("two", &end)])
-    };
-    let decoded_to_other_bytes = {
-        let data = [&deflate(b"plain words")[..], &header].concat();
-        compressed_as("c.txt", 12, &data, 11)
-    };
     check_each(
-        "zip-headers-no-member-starts-with",
+        "zip-members-outside-the-copy-telling-of-them",
         &[
             case(
                 "in the comment of the end record, where it is found",
@@ -1324,8 +1309,8 @@ fn a_header_that_no_scanned_member_starts_with_is_named_whichever_directory_tell
             ),
             case(
                 "in an extra field, told of by nothing",
-                told_of_in(AnyMember::stored("", b"")),
-                &[DAMAGED],
+                told_of_by_nothing,
+                &[],
             ),
             case(
                 "told of from stored data in a comment",
@@ -1337,15 +1322,73 @@ fn a_header_that_no_scanned_member_starts_with_is_named_whichever_directory_tell
                 from_a_comment(true),
                 &[DAMAGED],
             ),
+        ],
+    );
+}
+
+#[test]
+fn an_archive_whose_first_header_a_program_passes_over_is_named() {
+    const FILLED: &[u8] = b"\x01\x02\xff\xff";
+    let named = |name: &[u8]| {
+        AnyMember::stored("", &text("plain words ")).whose(|member| {
+            member.local.name = name.to_vec();
+            member.listed.name = name.to_vec();
+        })
+    };
+    let damaged = |name: &[u8], length: usize| {
+        let mut member = named(name);
+        member.local.extra = [FILLED, &vec![b'e'; length]].concat();
+        member
+    };
+    let whole = |member: AnyMember| archive_of(&[member, first()]);
+    let without_an_end = |member: AnyMember| laid_out(&[member, first()]).members;
+    let long = vec![b'n'; 513];
+    check_each(
+        "zip-first-headers-passed-over",
+        &[
+            case("a plain name", whole(named(b"a.txt")), &[]),
+            case("zeros behind the name", whole(named(b"a.txt\0\0")), &[]),
+            case("a name behind a zero", whole(named(b"\0a.txt")), &[DAMAGED]),
+            case("a zero inside", whole(named(b"a\0.txt")), &[DAMAGED]),
             case(
-                "told of from another part of a tar file",
-                from_another_part,
-                &[IN_USE, DAMAGED],
+                "a name behind a zero, behind other bytes",
+                in_a_file(&whole(named(b"\0a.txt"))),
+                &[DAMAGED],
             ),
             case(
-                "in data that decodes to other bytes",
-                archive_of(&[first(), decoded_to_other_bytes]),
+                "a name behind a zero, and no end record",
+                without_an_end(named(b"\0a.txt")),
                 &[DAMAGED],
+            ),
+            case(
+                "a name behind a zero, behind other bytes, and no end record",
+                in_a_file(&without_an_end(named(b"\0a.txt"))),
+                &[DAMAGED],
+            ),
+            case(
+                "an extra field cut short",
+                whole(damaged(b"a.txt", 512)),
+                &[],
+            ),
+            case(
+                "a longer extra field cut short",
+                whole(damaged(b"a.txt", 513)),
+                &[DAMAGED],
+            ),
+            case(
+                "an extra field cut short behind no name",
+                whole(damaged(b"", 1)),
+                &[DAMAGED],
+            ),
+            case(
+                "an extra field cut short behind a long name",
+                whole(damaged(&long, 1)),
+                &[DAMAGED],
+            ),
+            case(
+                "an extra field cut short behind a name one shorter",
+                whole(damaged(&long[1..], 1)),
+                &[],
             ),
         ],
     );
