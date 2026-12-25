@@ -1,7 +1,8 @@
 use std::io;
 
 use crate::nullsoft_installers::{
-    CHECKSUM, Method, block, installer, installer_around, packed_block, solid_installer,
+    CHECKSUM, Entry, Method, Pointers, block, installer, installer_around, packed_block, patches,
+    script, solid_installer,
 };
 
 const HEADER: &[u8] = b"a header block, a header block, a header block";
@@ -76,8 +77,10 @@ const EACH_PACKED: [(Method, [&str; 6]); 6] = [
     ),
 ];
 
+#[derive(Clone)]
 pub struct HostileInstaller {
     pub named: &'static str,
+    pub bytes_ahead: usize,
     pub bytes: Vec<u8>,
 }
 
@@ -138,6 +141,7 @@ pub fn hostile_installers(bytes: usize) -> io::Result<Vec<HostileInstaller>> {
         ] {
             all.push(HostileInstaller {
                 named,
+                bytes_ahead: 0,
                 bytes: installer,
             });
         }
@@ -186,7 +190,141 @@ pub fn hostile_installers(bytes: usize) -> io::Result<Vec<HostileInstaller>> {
     ] {
         all.push(HostileInstaller {
             named,
+            bytes_ahead: 0,
             bytes: behind_a_header(method, &many(&one, bytes))?,
+        });
+    }
+    all.extend(installers_whose_script_is_hostile(bytes)?);
+    all.extend(installers_whose_uninstallers_are_hostile(bytes)?);
+    Ok(all)
+}
+
+fn as_place(at: usize) -> u32 {
+    u32::try_from(at).unwrap_or(u32::MAX)
+}
+
+fn installers_whose_script_is_hostile(bytes: usize) -> io::Result<Vec<HostileInstaller>> {
+    let entries = bytes.div_euclid(16);
+    let far = as_place(bytes);
+    let extracts = |place: &dyn Fn(usize) -> u32| {
+        let entries: Vec<Entry> = (0..entries)
+            .map(|at| Entry::Extracts { file_at: place(at) })
+            .collect();
+        script(&entries, Pointers::Of32Bits)
+    };
+    let apart = extracts(&|at| as_place(at.saturating_mul(4)));
+    let backwards = extracts(&|at| far.saturating_sub(as_place(at)));
+    let alike = extracts(&|_| 12);
+    let long_words = many(&[0, 1, 0, 0], bytes);
+    let packed = packed_block(&Method::Deflate.packed(TINY)?);
+    let packed_all_over = many(&packed, bytes);
+    let mut all = Vec::new();
+    for (named, script, method, files, in_one) in [
+        (
+            "a script of places that overlap",
+            &apart,
+            Method::Deflate,
+            &long_words,
+            false,
+        ),
+        (
+            "a script of places in one deflated stream that overlap",
+            &apart,
+            Method::Deflate,
+            &long_words,
+            true,
+        ),
+        (
+            "a script of places in one LZMA stream that overlap",
+            &apart,
+            Method::USUAL_LZMA,
+            &long_words,
+            true,
+        ),
+        (
+            "a script that names places backwards",
+            &backwards,
+            Method::Deflate,
+            &packed_all_over,
+            false,
+        ),
+        (
+            "a script that names one place over and over",
+            &alike,
+            Method::Deflate,
+            &packed_all_over,
+            false,
+        ),
+    ] {
+        let blocks = if in_one {
+            let run = [
+                block(script, Method::Stored)?,
+                block(files, Method::Stored)?,
+            ]
+            .concat();
+            method.packed(&run)?
+        } else {
+            [block(script, method)?, block(files, Method::Stored)?].concat()
+        };
+        all.push(HostileInstaller {
+            named,
+            bytes_ahead: 0,
+            bytes: installer_around(&blocks, script.len(), 0, CHECKSUM),
+        });
+    }
+    Ok(all)
+}
+
+fn installers_whose_uninstallers_are_hostile(bytes: usize) -> io::Result<Vec<HostileInstaller>> {
+    let program = letters(bytes);
+    let own_data = installer(&[HEADER], Method::Deflate)?;
+    let places = || (0..bytes.div_euclid(16)).map(|at| as_place(at.saturating_mul(16)));
+    let patched = |length: usize| {
+        let one = vec![b'x'; length];
+        patches(&places().map(|at| (at, one.as_slice())).collect::<Vec<_>>())
+    };
+    let beside = as_place(bytes).saturating_add(1);
+    let outside = patches(&places().map(|_| (beside, &b"x"[..])).collect::<Vec<_>>());
+    let one_entry = |list: &[u8]| {
+        vec![Entry::WritesAnUninstaller {
+            patches_at: 0,
+            patch_bytes: as_place(list.len()),
+        }]
+    };
+    let few = patches(&[(0, b"patched")]);
+    let of_every_length: Vec<Entry> = (1..=places().count())
+        .map(|patch_bytes| Entry::WritesAnUninstaller {
+            patches_at: 0,
+            patch_bytes: as_place(patch_bytes),
+        })
+        .collect();
+    let apart = patched(1);
+    let overlapping = patched(40);
+    let mut all = Vec::new();
+    for (named, list, entries) in [
+        ("an uninstaller of tiny patches", &apart, one_entry(&apart)),
+        (
+            "an uninstaller of patches that overlap",
+            &overlapping,
+            one_entry(&overlapping),
+        ),
+        (
+            "an uninstaller of patches outside its program",
+            &outside,
+            one_entry(&outside),
+        ),
+        ("many uninstallers over one program", &few, of_every_length),
+    ] {
+        let script = script(&entries, Pointers::Of32Bits);
+        let mut blocks = Vec::new();
+        for file in [&script, list, &own_data] {
+            blocks.extend(block(file, Method::Deflate)?);
+        }
+        let installer = installer_around(&blocks, script.len(), 0, CHECKSUM);
+        all.push(HostileInstaller {
+            named,
+            bytes_ahead: program.len(),
+            bytes: [program.as_slice(), &installer].concat(),
         });
     }
     Ok(all)

@@ -1,4 +1,4 @@
-use debar_platform::input::{InputError, ObjectBytes as _};
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -6,8 +6,19 @@ use crate::object::Object;
 pub const FIRST_HEADER_BYTES: u64 = 28;
 pub const CHECKSUM_BYTES: u64 = 4;
 const HEADER: usize = 28;
+const FLAGS_AND_MARK: usize = 20;
+const MARK: &[u8] = b"\xef\xbe\xad\xdeNullsoftInst";
 const WITHOUT_A_CHECKSUM: u32 = 4;
 const EVERY_FLAG_WRITTEN: u32 = 0x1f;
+
+pub fn starts_with_a_first_header(object: &dyn ObjectBytes) -> Result<bool, InputError> {
+    if object.length() < FIRST_HEADER_BYTES {
+        return Ok(false);
+    }
+    let mut start = [0; FLAGS_AND_MARK];
+    object.read_at(0, &mut start)?;
+    Ok(start.ends_with(MARK))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FirstHeader {

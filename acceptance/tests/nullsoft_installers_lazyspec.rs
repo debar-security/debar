@@ -8,7 +8,8 @@
 use std::path::Path;
 
 use acceptance::nullsoft_installers::{
-    CHECKSUM, MARK, Method, block, installer, installer_around, packed_block, solid_installer,
+    CHECKSUM, Entry, MARK, Method, Pointers, block, installer, installer_around, packed_block,
+    patches, script, solid_installer,
 };
 use acceptance::{
     CompiledImage, ScratchDirectory, comparison_report_objects, compile, detections, lowercase_hex,
@@ -17,7 +18,9 @@ use acceptance::{
 use serde_json::Value as Json;
 use sha2::{Digest as _, Sha256};
 
-const FILE_TYPES: &str = "0:4:efbeadde4e756c6c736f6674496e7374:NSIS:CL_TYPE_ANY:CL_TYPE_NULSFT\n";
+const FILE_TYPES: &str = "0:4:efbeadde4e756c6c736f6674496e7374:NSIS:CL_TYPE_ANY:CL_TYPE_NULSFT\n\
+                          1:*:efbeadde4e756c6c736f6674496e7374:NSIS-SFX:CL_TYPE_ANY:CL_TYPE_NULSFT\n\
+                          0:0:4d5a:MS-EXE:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
 const BODIES: &str = "Test.Member:0:*:4d454d424552424f4459\n";
 const IN_AN_INSTALLER: &str = "Test.InAnInstaller;Engine:51-255,Container:CL_TYPE_NULSFT,\
                                Target:0;0;49545320534352495054\n";
@@ -226,6 +229,125 @@ fn what_else_an_nsis_installer_holds_is_scanned_in_native_mode_as_extra_content(
     let scan = scanned(&directory, &compiled.image, &file);
     assert_eq!(scan.detections, [MEMBER], "{REQUIREMENT}: a large file");
     assert_eq!(scan.limits_named, [""; 0], "{REQUIREMENT}: a large file");
+}
+
+fn behind_a_script(entries: &[Entry], blocks: &[u8], method: Method, is_solid: bool) -> Vec<u8> {
+    let script = script(entries, Pointers::Of32Bits);
+    let blocks = if is_solid {
+        let run = [&block(&script, Method::Stored).unwrap(), blocks].concat();
+        method.packed(&run).unwrap()
+    } else {
+        [&block(&script, method).unwrap(), blocks].concat()
+    };
+    installer_around(&blocks, script.len(), 0, CHECKSUM)
+}
+
+#[test]
+fn a_file_only_the_script_of_an_nsis_installer_leads_to_is_scanned_in_native_mode_as_extra_content()
+{
+    const REQUIREMENT: &str = "A File Only The Script Of An NSIS Installer Leads To Is Scanned In Native Mode As Extra Content";
+    let (directory, compiled) = databases("nsis-script", &[]);
+    let one_place = |file_at| [Entry::Extracts { file_at }; 3];
+    for method in READ_BY_BOTH {
+        for is_solid in [false, true] {
+            let holding = block(HOLDING, if is_solid { Method::Stored } else { method }).unwrap();
+            let covering = block(&[b"covering", holding.as_slice()].concat(), Method::Stored);
+            let astray = [&1_000_000_u32.to_le_bytes(), holding.as_slice()].concat();
+            for (blocks, file_at, named) in [
+                (covering.unwrap(), 12, &[][..]),
+                (astray, 4, &["damaged-structure"][..]),
+            ] {
+                let file = behind_a_script(&one_place(file_at), &blocks, method, is_solid);
+                let case = format!("{REQUIREMENT}: {method:?}, solid: {is_solid}, at {file_at}");
+                let digest = &digests(&[HOLDING])[0];
+                let times = |options: &[&str]| {
+                    let found = objects(&directory, &compiled.image, &file, options);
+                    let files = files_reported(&found);
+                    files.iter().filter(|file| *file == digest).count()
+                };
+                assert_eq!(times(&[]), 0, "{case}");
+                assert_eq!(times(&[UNPROVED]), 1, "{case}");
+                let scan = scanned(&directory, &compiled.image, &file);
+                assert_eq!(scan.verdict, "detected", "{case}");
+                assert_eq!(scan.limits_named, named, "{case}");
+            }
+        }
+        let first = block(FIRST, method).unwrap();
+        let behind = u32::try_from(first.len() + CHECKSUM.len()).unwrap();
+        let mut file = behind_a_script(&one_place(behind), &first, method, false);
+        file.extend(block(HOLDING, method).unwrap());
+        let scan = scanned(&directory, &compiled.image, &file);
+        assert_eq!(scan.verdict, "detected", "{REQUIREMENT}: behind its end");
+    }
+    let places: Vec<Entry> = (0..20_000)
+        .map(|file_at| Entry::Extracts { file_at })
+        .collect();
+    let overlapping = block(&[0, 1, 0, 0].repeat(5_000), Method::Stored).unwrap();
+    let file = behind_a_script(&places, &overlapping, Method::Deflate, false);
+    let scan = scanned(&directory, &compiled.image, &file);
+    assert_eq!(scan.verdict, "incomplete", "{REQUIREMENT}: overlapping");
+    assert!(
+        scan.limits_named.contains(&"extra-content".to_owned()),
+        "{REQUIREMENT}: {:?}",
+        scan.limits_named
+    );
+}
+
+#[test]
+fn the_uninstaller_an_nsis_installer_writes_is_scanned_whole_in_native_mode_as_extra_content() {
+    const REQUIREMENT: &str =
+        "The Uninstaller An NSIS Installer Writes Is Scanned Whole In Native Mode As Extra Content";
+    let (directory, compiled) = databases("nsis-uninstaller", &[]);
+    let own_data = installer(&[SCRIPT], Method::Deflate).unwrap();
+    for length_of_the_program in [2_000, 6 << 20] {
+        let program = [
+            b"MZ, which starts the program of an installer BODY".repeat(4),
+            vec![0xfe; length_of_the_program],
+        ]
+        .concat();
+        let end = program.len() - 4;
+        let at = u32::try_from(end).unwrap();
+        let list = patches(&[(at, b"MEMB"), (5, b"patched")]);
+        let mut whole = program.clone();
+        whole[end..].copy_from_slice(b"MEMB");
+        whole[5..12].copy_from_slice(b"patched");
+        whole.extend_from_slice(&own_data);
+        for method in READ_BY_BOTH.into_iter().chain([Method::Stored]) {
+            for is_solid in [false, true] {
+                let is_large = length_of_the_program > 1 << 20;
+                if is_solid && (is_large || method == Method::Stored) {
+                    continue;
+                }
+                let of_each = if is_solid { Method::Stored } else { method };
+                let first = block(FIRST, of_each).unwrap();
+                let names = Entry::WritesAnUninstaller {
+                    patches_at: u32::try_from(first.len()).unwrap(),
+                    patch_bytes: u32::try_from(list.len()).unwrap(),
+                };
+                let blocks = [
+                    first,
+                    block(&list, of_each).unwrap(),
+                    block(&own_data, of_each).unwrap(),
+                ]
+                .concat();
+                let installer = behind_a_script(&[names, names], &blocks, method, is_solid);
+                let file = [program.as_slice(), &installer].concat();
+                let case = format!("{REQUIREMENT}: {method:?}, solid: {is_solid}, {at} bytes");
+                let digest = &digests(&[&whole])[0];
+                let times = |options: &[&str]| {
+                    let found = objects(&directory, &compiled.image, &file, options);
+                    let every = found.iter().filter(|object| object["sha256"] == *digest);
+                    every.count()
+                };
+                assert_eq!(times(&[]), 0, "{case}");
+                let fits = !is_large || method == Method::Stored;
+                assert_eq!(times(&[UNPROVED]), usize::from(fits), "{case}");
+                let scan = scanned(&directory, &compiled.image, &file);
+                let limits: &[&str] = if fits { &[] } else { &["extra-content"] };
+                assert_eq!(scan.limits_named, limits, "{case}");
+            }
+        }
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@ mod bzip2_files;
 #[path = "../../../acceptance/src/hostile_nullsoft_installers.rs"]
 mod hostile_nullsoft_installers;
 #[path = "modules/module_opened_alone.rs"]
+#[allow(dead_code)]
 mod module_opened_alone;
 #[path = "../../../acceptance/src/nullsoft_installers.rs"]
 #[allow(dead_code)]
@@ -22,7 +23,9 @@ use debar_formats::{Limit, ModuleError, NULLSOFT_INSTALLERS, Reached};
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 use hostile_nullsoft_installers::{HostileInstaller, hostile_installers};
-use module_opened_alone::{Meters, Opened, opened_by, reserve_the_buffers};
+use module_opened_alone::{
+    Meters, Opened, each_output_found_behind, read_whole_where_made_again, reserve_the_buffers,
+};
 
 #[global_allocator]
 static ALLOCATOR: Cap<System> = Cap::new(System, usize::MAX);
@@ -43,12 +46,14 @@ fn alone() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn opened(file: Vec<u8>, meters: &Meters) -> Result<Opened, ModuleError> {
-    opened_by(
+fn opened(installer: HostileInstaller, meters: &Meters) -> Result<Opened, ModuleError> {
+    each_output_found_behind(
+        installer.bytes_ahead,
         &NULLSOFT_INSTALLERS,
         ObjectKind::NullsoftInstaller,
-        file,
+        installer.bytes,
         meters,
+        &mut |output| read_whole_where_made_again(&output),
     )
 }
 
@@ -64,13 +69,10 @@ fn reading_an_installer_costs_work_in_step_with_its_length_whatever_it_repeats()
             .into_iter()
             .enumerate()
         {
-            let HostileInstaller {
-                named: case,
-                bytes: file,
-            } = installer;
-            let length = u64::try_from(file.len()).unwrap_or(u64::MAX);
+            let case = installer.named;
+            let length = u64::try_from(installer.bytes.len()).unwrap_or(u64::MAX);
             let meters = Meters::allowing(None, None);
-            let parts = opened(file, &meters).map_or(0, |opened| opened.parts);
+            let parts = opened(installer, &meters).map_or(0, |opened| opened.parts);
             let spent = meters.spent();
             let at_half_the_length = before.get(at).copied().unwrap_or(u64::MAX);
             let in_step = spent >= length.div_euclid(FEWEST_BYTES_FOR_A_UNIT)
@@ -96,11 +98,8 @@ fn reading_an_installer_holds_no_more_than_one_decoder_and_a_little_whatever_it_
     let _alone = alone();
     reserve_the_buffers();
     for doubling in 0..DOUBLINGS {
-        for HostileInstaller {
-            named: case,
-            bytes: file,
-        } in hostile_installers(SMALLEST << doubling)?
-        {
+        for installer in hostile_installers(SMALLEST << doubling)? {
+            let case = installer.named;
             let meters = Meters {
                 most_held: Some(u64::try_from(HELD_BY_A_BOUNDED_READING)?),
                 ..Meters::allowing(None, None)
@@ -111,7 +110,7 @@ fn reading_an_installer_holds_no_more_than_one_decoder_and_a_little_whatever_it_
             ALLOCATOR
                 .set_limit(ALLOCATOR.allocated().saturating_add(held_at_most))
                 .map_err(|()| "more is already held")?;
-            let opened = opened(file, &meters);
+            let opened = opened(installer, &meters);
             ALLOCATOR
                 .set_limit(usize::MAX)
                 .map_err(|()| "more is already held")?;
@@ -124,18 +123,16 @@ fn reading_an_installer_holds_no_more_than_one_decoder_and_a_little_whatever_it_
 #[test]
 fn reading_an_installer_stops_where_its_work_runs_out() -> std::io::Result<()> {
     let _alone = alone();
-    let hostile = hostile_installers(SMALLEST)?
-        .into_iter()
-        .map(|installer| (installer.named, installer.bytes));
-    for (case, file) in hostile {
+    for installer in hostile_installers(SMALLEST)? {
+        let case = installer.named;
         let unlimited = Meters::allowing(None, None);
-        assert!(opened(file.clone(), &unlimited).is_ok(), "{case}");
+        assert!(opened(installer.clone(), &unlimited).is_ok(), "{case}");
         for part in 1..8u64 {
             let allowed = unlimited.work.spent().saturating_mul(part) / 8;
             let meters = Meters::allowing(Some(allowed), None);
             assert!(
                 matches!(
-                    opened(file.clone(), &meters),
+                    opened(installer.clone(), &meters),
                     Err(ModuleError::Input(InputError::WorkSpent))
                 ),
                 "{case}: {part} eighths of the work"
@@ -150,7 +147,7 @@ fn reading_an_installer_stops_where_its_work_runs_out() -> std::io::Result<()> {
             }
             let allowed = unlimited.beyond.spent().saturating_mul(part) / 8;
             let meters = Meters::allowing(None, Some(allowed));
-            let named = opened(file.clone(), &meters).is_ok_and(|opened| {
+            let named = opened(installer.clone(), &meters).is_ok_and(|opened| {
                 opened
                     .refusals
                     .contains(&Reached::BeyondTheReference(Limit::AddedScanTime))

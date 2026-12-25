@@ -11,6 +11,8 @@ mod one_stream;
 mod packed;
 mod parts;
 mod read_ahead;
+mod script;
+mod uninstaller;
 
 use std::collections::VecDeque;
 

@@ -13,13 +13,21 @@ use crate::deflate_decoder::{StoredLengths, WindowLeft};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow, PartBytes};
 use crate::nullsoft_installer::compression::{COMPRESSED, Coding, FIRST_BYTES_LOOKED_AT};
-use crate::nullsoft_installer::first_header::{FIRST_HEADER_BYTES, FirstHeader};
+use crate::nullsoft_installer::first_header::{
+    FIRST_HEADER_BYTES, FirstHeader, starts_with_a_first_header,
+};
 use crate::nullsoft_installer::in_place::inflated_in_place;
 use crate::nullsoft_installer::length_words::{LengthWords, WORD_BYTES};
 use crate::nullsoft_installer::one_block::{BlockEnd, OneBlock, WhenItDoesNotFit, decode};
 use crate::nullsoft_installer::parts::{
-    FileIs, HeaderBlock, Ready, as_it_lies, holds_nothing, read_from, reads_as_nothing_here,
+    FileIs, HeaderBlock, Ready, as_it_lies, hold_an_installer, holds_nothing, is_no_uninstaller,
+    read_from, reads_as_nothing_here,
 };
+use crate::nullsoft_installer::script::{
+    AfterAnUninstaller, FileNamed, Left, LeftByTheWalk, NamedByTheScript, ReadAtNamedPlaces,
+    UninstallerNamed, read_on_from, taken_up_to,
+};
+use crate::nullsoft_installer::uninstaller::{WholeUninstaller, WrittenBy, is_a_list_of_patches};
 use crate::object::Object;
 
 const UNITS_FOR_A_BLOCK: u64 = 8;
@@ -35,6 +43,9 @@ pub struct BlockByBlock {
     the_references: Option<TheReferencesWalk>,
     own: Option<OwnWalk>,
     to_read_by_itself: Option<ReadOnce>,
+    script: Option<NamedByTheScript>,
+    left: Option<LeftByTheWalk>,
+    read_at_named_places: ReadAtNamedPlaces,
 }
 
 struct TheReferencesWalk {
@@ -53,6 +64,7 @@ struct OwnWalk {
 struct Block {
     window: ObjectWindow,
     is_packed: bool,
+    is_cut_short: bool,
     file: FileIs,
 }
 
@@ -66,6 +78,14 @@ struct Reading {
     coding: Coding,
     first_complement_at: Option<u64>,
     is_damaged: bool,
+    packed_bytes_used: u64,
+}
+
+struct WholeBlock<'o> {
+    bytes: Object<'o>,
+    length: u64,
+    read: ObjectWindow,
+    read_on_from: [u64; 3],
 }
 
 impl BlockByBlock {
@@ -92,6 +112,9 @@ impl BlockByBlock {
             }),
             own: None,
             to_read_by_itself: None,
+            script: None,
+            left: None,
+            read_at_named_places: ReadAtNamedPlaces::none_yet(),
         }
     }
 
@@ -103,6 +126,250 @@ impl BlockByBlock {
     }
 
     pub fn goes_on<'o>(
+        &mut self,
+        installer: &Object<'o>,
+        header_block: &mut Option<HeaderBlock>,
+        context: &mut ModuleContext,
+        ready: &mut Ready<'o>,
+    ) -> Result<bool, ModuleError> {
+        if self.left.is_none() {
+            if self.walks_on(installer, header_block, context, ready)? {
+                if let Some(script) = &mut self.script
+                    && hold_an_installer(ready, installer)?
+                {
+                    script.the_file_walked_last_is_an_installer();
+                }
+                return Ok(true);
+            }
+            self.left = self.script.take().map(NamedByTheScript::the_walk_is_over);
+        }
+        let Some(left) = self.left.as_mut().and_then(Iterator::next) else {
+            return Ok(false);
+        };
+        match left {
+            Left::File(file) => self.named_file(file, installer, header_block, context, ready)?,
+            Left::Uninstaller(named) => {
+                let after = self.hands_a_whole_uninstaller_on(named, installer, context, ready)?;
+                if after == AfterAnUninstaller::ItsBlocksMayBeFiles {
+                    let at = named.patches_at;
+                    self.file_at(at, installer, header_block, context, ready)?;
+                    if let Some(patches) = self.block_at(at, installer)? {
+                        let behind = patches.window.end();
+                        self.file_at(behind, installer, header_block, context, ready)?;
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    fn block_at(&mut self, at: u64, installer: &Object<'_>) -> Result<Option<Block>, InputError> {
+        installer
+            .work()
+            .charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
+        let read = |at, into: &mut [u8]| installer.read_at(at, into);
+        let Some(word) = self.words.at(at, installer.length(), read)? else {
+            return Ok(None);
+        };
+        let offset = at.saturating_add(WORD_BYTES);
+        let present = installer.length().saturating_sub(offset);
+        let stated = u64::from(word & !COMPRESSED);
+        let length = stated.min(present);
+        Ok((length > 0).then_some(Block {
+            window: ObjectWindow { offset, length },
+            is_packed: word & COMPRESSED != 0,
+            is_cut_short: length < stated,
+            file: FileIs::Installed,
+        }))
+    }
+
+    fn named_file<'o>(
+        &mut self,
+        file: FileNamed,
+        installer: &Object<'o>,
+        header_block: &mut Option<HeaderBlock>,
+        context: &mut ModuleContext,
+        ready: &mut Ready<'o>,
+    ) -> Result<(), ModuleError> {
+        let block = self.block_at(file.at, installer)?;
+        let may_be_one = file.is_among_the_stated || block.is_some_and(|block| !block.is_cut_short);
+        if may_be_one {
+            self.file_at(file.at, installer, header_block, context, ready)?;
+        }
+        Ok(())
+    }
+
+    fn file_at<'o>(
+        &mut self,
+        at: u64,
+        installer: &Object<'o>,
+        header_block: &mut Option<HeaderBlock>,
+        context: &mut ModuleContext,
+        ready: &mut Ready<'o>,
+    ) -> Result<(), ModuleError> {
+        installer
+            .work()
+            .charge_within_the_budget(UNITS_FOR_WHAT_A_BLOCK_HOLDS)?;
+        match self.block_at(at, installer)? {
+            Some(block) => {
+                let length = block.window.length;
+                if !self.read_at_named_places.has_room_for(length, installer, 0) {
+                    context.reached_beyond_the_reference(Limit::ExtraSize);
+                    return Ok(());
+                }
+                self.read_as_written(block, None, installer, header_block, context, ready)
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn hands_a_whole_uninstaller_on<'o>(
+        &mut self,
+        named: UninstallerNamed,
+        installer: &Object<'o>,
+        context: &mut ModuleContext,
+        ready: &mut Ready<'o>,
+    ) -> Result<AfterAnUninstaller, ModuleError> {
+        let Some(program) = installer.bytes_ahead_where_it_was_found() else {
+            return Ok(named.after_none_of(u64::from(named.patch_bytes)));
+        };
+        let mut after = AfterAnUninstaller::NothingIsLeft;
+        hand_on_beyond_the_reference(context, ready, is_no_uninstaller, |beyond| {
+            let installer = read_beyond_the_reference(installer, beyond);
+            let program = read_beyond_the_reference(&program, beyond);
+            let at = named.patches_at;
+            let most = Some(named.patch_bytes);
+            let is_a_list = |bytes: &Object<'o>, beyond: &ModuleContext| {
+                let memory = beyond.regenerated_reading();
+                is_a_list_of_patches(bytes, program.length(), memory)
+            };
+            let Some(patches) = self.whole_block_at(at, most, &installer, is_a_list, beyond)?
+            else {
+                return Ok(None);
+            };
+            let is_an_installer = |bytes: &Object<'o>, _: &ModuleContext| {
+                starts_with_a_first_header(bytes).map_err(Into::into)
+            };
+            if !named.may_have_patches_of(patches.length) {
+                return Ok(None);
+            }
+            after = named.after_none_of(patches.length);
+            let mut behind_the_program = None;
+            for at in patches.read_on_from {
+                let block = self.whole_block_at(at, None, &installer, is_an_installer, beyond)?;
+                let Some(block) = block else {
+                    continue;
+                };
+                if starts_with_a_first_header(&block.bytes)? {
+                    behind_the_program = Some(block);
+                    break;
+                }
+                behind_the_program.get_or_insert(block);
+            }
+            let Some(behind_the_program) = behind_the_program else {
+                return Ok(None);
+            };
+            let handed_on = program.length();
+            let mut lies = WhereItLies::noted_in(beyond.accounts());
+            lies.read_on_from(patches.read);
+            lies.read_on_from(behind_the_program.read);
+            let written = WrittenBy {
+                program,
+                patches: patches.bytes,
+                behind_the_program: behind_the_program.bytes,
+            };
+            let whole = WholeUninstaller::written_by(written, lies, beyond.regenerated_reading())?;
+            if whole.is_some() {
+                after = AfterAnUninstaller::NothingIsLeft;
+                let read_at_named_places = &mut self.read_at_named_places;
+                if !read_at_named_places.has_room_for(handed_on, &installer, 0) {
+                    return Err(refused(Limit::ExtraSize));
+                }
+            }
+            Ok(whole.map(|whole| {
+                let bytes = PartBytes::Regenerable(Box::new(whole));
+                FileIs::Installed.part(bytes, FoundBy::DebarAlone)
+            }))
+        })?;
+        Ok(after)
+    }
+
+    fn whole_block_at<'o>(
+        &mut self,
+        at: u64,
+        most: Option<u32>,
+        installer: &Object<'o>,
+        is_as_wanted: impl Fn(&Object<'o>, &ModuleContext) -> Result<bool, ModuleError>,
+        context: &ModuleContext,
+    ) -> Result<Option<WholeBlock<'o>>, ModuleError> {
+        installer
+            .work()
+            .charge_within_the_budget(UNITS_FOR_WHAT_A_BLOCK_HOLDS)?;
+        let Some(block) = self
+            .block_at(at, installer)?
+            .filter(|block| !block.is_cut_short)
+        else {
+            return Ok(None);
+        };
+        let length = block.window.length;
+        if !self.read_at_named_places.has_room_for(length, installer, 0) {
+            return Err(refused(Limit::ExtraSize));
+        }
+        let up_to_most = |bytes: &Object<'o>| {
+            let most = most.map_or(u64::MAX, u64::from);
+            bytes.window(0, bytes.length().min(most))
+        };
+        let own = self.own_coding(block, installer)?;
+        let Some(coding) = own.filter(|_| block.is_packed) else {
+            let bytes = installer.window(block.window.offset, block.window.length);
+            return Ok(bytes
+                .and_then(|bytes| up_to_most(&bytes))
+                .map(|bytes| WholeBlock {
+                    bytes,
+                    length,
+                    read: block.window,
+                    read_on_from: taken_up_to(block.window, most.unwrap_or(u32::MAX)),
+                }));
+        };
+        let decoded = |coding, context: &ModuleContext| {
+            let when = WhenItDoesNotFit::IsRefused;
+            let window_left = WindowLeft::default();
+            let made = decode(installer, block.window, coding, &window_left, when, context)?;
+            match made.ended {
+                BlockEnd::Refused(limit) => return Err(refused(limit)),
+                BlockEnd::PastTheMostWritten => return Err(refused(Limit::LargestFile)),
+                BlockEnd::OfTheStream(_) => {}
+            }
+            let bytes = made.kept.and_then(|kept| {
+                let bytes = Object::kept(kept, installer.work());
+                up_to_most(&bytes)
+            });
+            let whole = bytes.map(|bytes| WholeBlock {
+                bytes,
+                length: made.length,
+                read: all_but_a_few_bytes(block.window, made.read),
+                read_on_from: read_on_from(block.window, made.read.length),
+            });
+            Ok((whole, made.first_complement_at))
+        };
+        let (made, first_complement_at) = decoded(coding, context)?;
+        let is_doubtful = match &made {
+            Some(made) => first_complement_at.is_some() && !is_as_wanted(&made.bytes, context)?,
+            None => false,
+        };
+        if is_doubtful {
+            let with = Coding::Deflate(StoredLengths::WithTheirComplements);
+            let (again, _) = decoded(with, context)?;
+            if let Some(again) = again
+                && is_as_wanted(&again.bytes, context)?
+            {
+                return Ok(Some(again));
+            }
+        }
+        Ok(made)
+    }
+
+    fn walks_on<'o>(
         &mut self,
         installer: &Object<'o>,
         header_block: &mut Option<HeaderBlock>,
@@ -126,6 +393,7 @@ impl BlockByBlock {
             }
             return Ok(false);
         };
+        let starts_at = self.at;
         let length = word & !COMPRESSED;
         let window = ObjectWindow {
             offset: self.at.saturating_add(WORD_BYTES),
@@ -136,9 +404,15 @@ impl BlockByBlock {
         if is_written.is_none() && self.is_over() {
             return Ok(false);
         }
+        if is_written.is_some()
+            && let Some(script) = &mut self.script
+        {
+            script.a_file_was_walked_at(starts_at);
+        }
         let block = Block {
             window: is_written.unwrap_or(window),
             is_packed: word & COMPRESSED != 0,
+            is_cut_short: is_written.is_some_and(|written| written.length < window.length),
             file: FileIs::numbered(self.number),
         };
         self.number = self.number.saturating_add(1);
@@ -339,6 +613,9 @@ impl BlockByBlock {
         ready: &mut Ready<'o>,
     ) -> Result<(), ModuleError> {
         let own = self.own_coding(block, installer)?;
+        if block.file == FileIs::TheHeader && before.is_none() {
+            *header_block = None;
+        }
         let read_before = match own {
             Some(own) if block.is_packed => {
                 let before = before.filter(|before| own.is_the_same_form_as(before.coding));
@@ -353,10 +630,12 @@ impl BlockByBlock {
                     Some(reading) => reading,
                     None => beyond.decoded(block, own, 0)?,
                 };
+                beyond.reads_the_script(block, reading, &mut self.script)?;
                 let is_damaged = match reading.first_complement_at {
                     Some(at) => {
                         let with = Coding::Deflate(StoredLengths::WithTheirComplements);
                         let again = beyond.decoded(block, with, at)?;
+                        beyond.reads_the_script(block, again, &mut self.script)?;
                         reading.is_damaged && again.is_damaged
                     }
                     None => reading.is_damaged,
@@ -377,6 +656,13 @@ impl BlockByBlock {
                     } else {
                         holds_too_little(block.window, context);
                     }
+                }
+                if block.file == FileIs::TheHeader {
+                    let header = header_block.as_ref();
+                    let header = header
+                        .and_then(|header| header.read_beyond_the_reference(installer, context));
+                    let starts = taken_up_to(block.window, self.header.header_length);
+                    self.script = NamedByTheScript::read_from(None, header, starts, context)?;
                 }
                 before.is_some()
             }
@@ -399,6 +685,23 @@ struct Beyond<'a, 'o, 'c, 's> {
 }
 
 impl Beyond<'_, '_, '_, '_> {
+    fn reads_the_script(
+        &mut self,
+        header: Block,
+        reading: Reading,
+        script: &mut Option<NamedByTheScript>,
+    ) -> Result<(), ModuleError> {
+        if header.file != FileIs::TheHeader {
+            return Ok(());
+        }
+        let block = self.header_block.as_ref();
+        let block =
+            block.and_then(|block| block.read_beyond_the_reference(self.installer, self.context));
+        let starts = read_on_from(header.window, reading.packed_bytes_used);
+        *script = NamedByTheScript::read_from(script.take(), block, starts, self.context)?;
+        Ok(())
+    }
+
     fn decoded(
         &mut self,
         block: Block,
@@ -434,13 +737,20 @@ impl Beyond<'_, '_, '_, '_> {
                     block.is_the_header(header_block, &kept);
                     decoded(kept, read_from(read, beyond))
                 }
-                (None, Coding::Deflate(stored_lengths)) => PartBytes::Regenerable(Box::new(
-                    inflated_in_place(&installer, block.window, stored_lengths, made.length, {
-                        let mut lies = WhereItLies::noted_in(beyond.accounts());
-                        lies.read_on_from(read);
-                        lies
-                    }),
-                )),
+                (None, Coding::Deflate(stored_lengths)) => {
+                    if block.file == FileIs::TheHeader {
+                        beyond.reached_silently(Limit::ExtraSize);
+                    }
+                    let mut lies = WhereItLies::noted_in(beyond.accounts());
+                    lies.read_on_from(read);
+                    PartBytes::Regenerable(Box::new(inflated_in_place(
+                        &installer,
+                        block.window,
+                        stored_lengths,
+                        made.length,
+                        lies,
+                    )))
+                }
                 (None, _) => return Ok(None),
             };
             Ok(Some(block.file.part(bytes, FoundBy::DebarAlone)))
@@ -469,6 +779,7 @@ impl Reading {
             coding,
             first_complement_at: None,
             is_damaged: false,
+            packed_bytes_used: u64::MAX,
         }
     }
 
@@ -477,6 +788,7 @@ impl Reading {
             coding,
             first_complement_at: made.first_complement_at,
             is_damaged: made.ended.is_damage(),
+            packed_bytes_used: made.read.length,
         }
     }
 }

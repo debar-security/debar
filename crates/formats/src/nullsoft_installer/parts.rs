@@ -2,12 +2,14 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, WhereItLies};
-use crate::beyond_the_reference::hand_on_beyond_the_reference;
+use crate::accounts::{ContentOwed, DecodingEnd, ReadFrom, Settlement, WhereItLies};
+use crate::beyond_the_reference::{hand_on_beyond_the_reference, read_beyond_the_reference};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::module::{ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
+use crate::nullsoft_installer::first_header::starts_with_a_first_header;
+use crate::object::Object;
 
 pub type Ready<'o> = VecDeque<ModuleOutput<'o>>;
 
@@ -51,6 +53,21 @@ pub enum HeaderBlock {
 }
 
 impl HeaderBlock {
+    pub fn read_beyond_the_reference<'o>(
+        &self,
+        installer: &Object<'o>,
+        context: &ModuleContext,
+    ) -> Option<Object<'o>> {
+        let installer = read_beyond_the_reference(installer, context);
+        match self {
+            Self::AsItLies(window) => installer.window(window.offset, window.length),
+            Self::Decoded(kept) => Some(Object::kept(
+                Rc::<dyn ObjectBytes>::clone(kept),
+                installer.work(),
+            )),
+        }
+    }
+
     pub fn as_an_object_of_its_own(
         &self,
         context: &mut ModuleContext,
@@ -77,6 +94,30 @@ pub const fn as_it_lies<'o>(window: ObjectWindow) -> PartBytes<'o> {
     }
 }
 
+pub fn hold_an_installer(ready: &Ready<'_>, outer: &Object<'_>) -> Result<bool, InputError> {
+    for output in ready {
+        let (ModuleOutput::Part(part)
+        | ModuleOutput::Settling {
+            settlement: Settlement::Part(part),
+            ..
+        }) = output
+        else {
+            continue;
+        };
+        let is_one = match &part.bytes {
+            PartBytes::Window { offset, length } => outer
+                .window(*offset, *length)
+                .map(|bytes| starts_with_a_first_header(&bytes)),
+            PartBytes::Decoded { kept, .. } => Some(starts_with_a_first_header(kept.as_ref())),
+            _ => None,
+        };
+        if is_one.transpose()? == Some(true) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn read_from(window: ObjectWindow, context: &ModuleContext) -> ReadFrom {
     let mut lies = WhereItLies::noted_in(context.accounts());
     lies.read_on_from(window);
@@ -89,4 +130,8 @@ pub fn holds_nothing(owed: ContentOwed) {
 
 pub fn reads_as_nothing_here(owed: ContentOwed) {
     owed.was_never_of_this_format("a block of an installer in a compression it is not in");
+}
+
+pub fn is_no_uninstaller(owed: ContentOwed) {
+    owed.was_never_of_this_format("what a script names for an uninstaller makes none");
 }

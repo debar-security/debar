@@ -24,10 +24,10 @@ use debar_formats::{
 };
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::ObjectBytes;
-use module_opened_alone::{Meters, each_output_of};
+use module_opened_alone::{Meters, each_output_found_behind};
 use nullsoft_installers::{
-    CHECKSUM, FIRST_HEADER_BYTES, MARK, Method, block, installer, installer_around, packed_block,
-    solid_installer,
+    CHECKSUM, Entry, FIRST_HEADER_BYTES, MARK, Method, Pointers, block, installer,
+    installer_around, packed_block, patches, script, solid_installer,
 };
 
 const HEADER: &[u8] = b"the header block, the header block, the header block, the header block";
@@ -88,6 +88,7 @@ fn found(part: &Part<'_>, file: &[u8]) -> Found {
             file[from..from + usize::try_from(*length).unwrap()].to_vec()
         }
         PartBytes::Decoded { kept, .. } => bytes_of(kept.as_ref()),
+        PartBytes::Regenerable(whole) => bytes_of(whole.as_ref()),
         _ => panic!("the store of this test refuses nothing"),
     };
     Found {
@@ -98,11 +99,16 @@ fn found(part: &Part<'_>, file: &[u8]) -> Found {
 }
 
 fn read(file: &[u8]) -> Read {
+    read_behind(&[], file)
+}
+
+fn read_behind(program: &[u8], file: &[u8]) -> Read {
     let mut all = Vec::new();
-    let opened = each_output_of(
+    let opened = each_output_found_behind(
+        program.len(),
         &NULLSOFT_INSTALLERS,
         ObjectKind::NullsoftInstaller,
-        file.to_vec(),
+        [program, file].concat(),
         &Meters::allowing(None, None),
         &mut |output| {
             match output {
@@ -350,5 +356,224 @@ fn a_checksum_left_out_or_not_told_of_changes_nothing() {
             assert_eq!(read.by_the_reference(), FILES, "{method:?}, flags {flags}");
             assert_eq!(read.named, [], "{method:?}, flags {flags}");
         }
+    }
+}
+
+type Build = fn(&[&[u8]], Method) -> std::io::Result<Vec<u8>>;
+
+struct Installer {
+    blocks: Vec<u8>,
+    header_length: usize,
+    method: Method,
+    is_solid: bool,
+}
+
+impl Installer {
+    fn of(script: &[u8], method: Method, is_solid: bool) -> Self {
+        let mut installer = Self {
+            blocks: Vec::new(),
+            header_length: script.len(),
+            method,
+            is_solid,
+        };
+        installer.push(script);
+        installer
+    }
+
+    fn push(&mut self, file: &[u8]) {
+        let method = if self.is_solid {
+            Method::Stored
+        } else {
+            self.method
+        };
+        self.blocks.extend(block(file, method).unwrap());
+    }
+
+    fn whole(self) -> Vec<u8> {
+        let blocks = if self.is_solid {
+            self.method.packed(&self.blocks).unwrap()
+        } else {
+            self.blocks
+        };
+        installer_around(&blocks, self.header_length, 0, CHECKSUM)
+    }
+}
+
+fn length_of(bytes: &[u8]) -> u32 {
+    u32::try_from(bytes.len()).unwrap()
+}
+
+fn each_way_to_write() -> impl Iterator<Item = (Method, bool)> {
+    EVERY_METHOD_THE_REFERENCE_READS
+        .into_iter()
+        .chain([
+            Method::Stored,
+            Method::DeflateStoredWithComplements,
+            Method::LzmaBehindAFilterByte { is_filtered: true },
+        ])
+        .flat_map(|method| [(method, false), (method, true)])
+        .filter(|way| *way != (Method::Stored, true))
+}
+
+fn block_bytes(file: &[u8], method: Method, is_solid: bool) -> u32 {
+    let method = if is_solid { Method::Stored } else { method };
+    length_of(&block(file, method).unwrap())
+}
+
+#[test]
+fn a_file_the_script_names_inside_another_or_behind_one_that_leads_astray_is_found() {
+    let hidden = b"a file the script names where no other starts, where no other starts";
+    for (method, is_solid) in each_way_to_write() {
+        for pointers in [Pointers::Of32Bits, Pointers::Of64Bits] {
+            let covering_method = if is_solid { method } else { Method::Stored };
+            let inside = if is_solid {
+                block(hidden, Method::Stored).unwrap()
+            } else {
+                block(hidden, method).unwrap()
+            };
+            let covering = [b"what covers it", inside.as_slice(), b"and goes on"].concat();
+            let first = block_bytes(PROGRAM, method, is_solid);
+            let script = script(
+                &[
+                    Entry::Extracts { file_at: 0 },
+                    Entry::Extracts {
+                        file_at: first + 4 + 14,
+                    },
+                    Entry::Extracts { file_at: first },
+                    Entry::Extracts {
+                        file_at: first + 4 + 14,
+                    },
+                ],
+                pointers,
+            );
+            let mut installer = Installer::of(&script, method, is_solid);
+            installer.push(PROGRAM);
+            if is_solid {
+                installer.push(&covering);
+            } else {
+                installer
+                    .blocks
+                    .extend(block(&covering, covering_method).unwrap());
+            }
+            installer.push(TEXT);
+            let read = read(&installer.whole());
+            let times = |file: &[u8]| {
+                let found = read.found.iter().filter(|found| found.bytes == file);
+                found.count()
+            };
+            let case = format!("{method:?}, solid: {is_solid}, {pointers:?}");
+            assert_eq!(times(hidden), 1, "{case}");
+            for file in [PROGRAM, covering.as_slice(), TEXT] {
+                assert_eq!(times(file), 1, "{case}");
+            }
+            assert!(read.by_debar_alone().contains(&&hidden[..]), "{case}");
+            assert_eq!(read.named, [], "{case}");
+        }
+    }
+}
+
+#[test]
+fn files_the_script_names_behind_a_length_that_leads_astray_are_found() {
+    let hidden = b"a file behind a length that leads astray, a length that leads astray";
+    for (method, is_solid) in each_way_to_write() {
+        let script = script(&[Entry::Extracts { file_at: 4 }], Pointers::Of32Bits);
+        let mut installer = Installer::of(&script, method, is_solid);
+        installer.blocks.extend(0x7fff_0000u32.to_le_bytes());
+        installer.push(hidden);
+        installer.push(TEXT);
+        let read = read(&installer.whole());
+        let case = format!("{method:?}, solid: {is_solid}");
+        assert!(read.by_debar_alone().contains(&&hidden[..]), "{case}");
+        assert!(read.named.contains(&Limit::DamagedStructure), "{case}");
+    }
+}
+
+#[test]
+fn a_file_behind_the_stated_end_that_the_script_names_is_found() {
+    let hidden = b"a file behind the stated end of its installer, behind the stated end";
+    for method in EVERY_METHOD_THE_REFERENCE_READS {
+        let behind = block_bytes(PROGRAM, method, false) + length_of(CHECKSUM);
+        let script = script(&[Entry::Extracts { file_at: behind }], Pointers::Of32Bits);
+        let mut installer = Installer::of(&script, method, false);
+        installer.push(PROGRAM);
+        let whole = [installer.whole(), block(hidden, method).unwrap()].concat();
+        let read = read(&whole);
+        assert_eq!(
+            read.by_debar_alone().last(),
+            Some(&&hidden[..]),
+            "{method:?}"
+        );
+        assert_eq!(read.named, [], "{method:?}");
+    }
+}
+
+#[test]
+fn a_file_the_script_reads_on_to_from_the_one_before_is_named() {
+    let script = script(&[Entry::Extracts { file_at: u32::MAX }], Pointers::Of32Bits);
+    let builds: [Build; 2] = [installer, solid_installer];
+    for build in builds {
+        let read = read(&build(&[&script, PROGRAM], Method::Deflate).unwrap());
+        assert_eq!(read.named, [Limit::DamagedStructure]);
+    }
+}
+
+#[test]
+fn a_whole_uninstaller_is_the_program_as_patched_and_the_data_behind_the_patches() {
+    let program = noise(3_000);
+    let own_data = installer(&[HEADER], Method::Deflate).unwrap();
+    let list = patches(&[(2_990, b"the icon"), (7, b"a sum"), (2_985, b"laid over")]);
+    let mut patched = program.clone();
+    patched[2_990..2_998].copy_from_slice(b"the icon");
+    patched[7..12].copy_from_slice(b"a sum");
+    patched[2_985..2_994].copy_from_slice(b"laid over");
+    let expected = [patched, own_data.clone()].concat();
+    for (method, is_solid) in each_way_to_write() {
+        let patches_at = block_bytes(PROGRAM, method, is_solid);
+        let names = Entry::WritesAnUninstaller {
+            patches_at,
+            patch_bytes: length_of(&list),
+        };
+        let script = script(&[names, names], Pointers::Of32Bits);
+        let mut installer = Installer::of(&script, method, is_solid);
+        for file in [PROGRAM, &list, &own_data, TEXT] {
+            installer.push(file);
+        }
+        let whole = installer.whole();
+        let case = format!("{method:?}, solid: {is_solid}");
+        let found = read_behind(&program, &whole);
+        let beyond = found.by_debar_alone();
+        let times = beyond.iter().filter(|found| **found == expected);
+        assert_eq!(times.count(), 1, "{case}");
+        assert!(found.found.iter().any(|found| found.bytes == own_data));
+        assert_eq!(found.named, [], "{case}");
+        let alone = read(&whole);
+        assert_eq!(alone.found.len() + 1, found.found.len(), "{case}");
+        assert_eq!(alone.named, [], "{case}");
+    }
+}
+
+#[test]
+fn an_uninstaller_no_block_of_the_walk_holds_is_found_whole() {
+    let program = noise(500);
+    let own_data = installer(&[HEADER], Method::Bzip2).unwrap();
+    let list = patches(&[(20, b"patched")]);
+    let mut expected = program.clone();
+    expected[20..27].copy_from_slice(b"patched");
+    expected.extend_from_slice(&own_data);
+    for (method, is_solid) in each_way_to_write() {
+        let names = Entry::WritesAnUninstaller {
+            patches_at: 4,
+            patch_bytes: length_of(&list),
+        };
+        let script = script(&[names], Pointers::Of64Bits);
+        let mut installer = Installer::of(&script, method, is_solid);
+        installer.blocks.extend(0x7fff_0000u32.to_le_bytes());
+        installer.push(&list);
+        installer.push(&own_data);
+        let found = read_behind(&program, &installer.whole());
+        assert!(
+            found.by_debar_alone().contains(&expected.as_slice()),
+            "{method:?}, solid: {is_solid}"
+        );
     }
 }

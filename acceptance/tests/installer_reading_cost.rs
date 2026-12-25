@@ -40,16 +40,17 @@ fn reader_alone() -> PathBuf {
         .join("installer_reading_cost")
 }
 
-fn cost_of_reading(reader: &Path, installer: &[u8], into: &Path) -> Cost {
+fn cost_of_reading(reader: &Path, installer: &HostileInstaller, into: &Path) -> Cost {
     std::fs::create_dir(into).unwrap();
     let input = into.join("installer");
-    write_file(&input, installer).unwrap();
+    write_file(&input, &installer.bytes).unwrap();
     let profile = into.join("callgrind.out");
     let charged = run(instruction_counter("callgrind")
         .arg("--toggle-collect=*read_alone*")
         .arg(format!("--callgrind-out-file={}", profile.display()))
         .arg(reader)
-        .arg(&input))
+        .arg(&input)
+        .arg(installer.bytes_ahead.to_string()))
     .unwrap();
     let text = std::fs::read_to_string(&profile).unwrap();
     Cost {
@@ -75,12 +76,13 @@ fn reading_an_installer_costs_about_what_it_is_charged_whatever_the_installer_re
     std::thread::scope(|threads| {
         for some in installers.chunks(installers.len().div_ceil(MEASURED_AT_ONCE)) {
             threads.spawn(move || {
-                for HostileInstaller { named, bytes, .. } in some {
+                for installer in some {
+                    let named = installer.named;
                     let into = directory.join(named.replace(' ', "-"));
                     let Cost {
                         instructions,
                         units,
-                    } = cost_of_reading(reader, bytes, &into);
+                    } = cost_of_reading(reader, installer, &into);
                     let line = format!(
                         "{named}: {instructions} instructions for {units} units, {} each",
                         instructions.div_euclid(units.max(1))

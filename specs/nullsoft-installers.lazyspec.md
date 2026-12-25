@@ -25,6 +25,18 @@ What a scan finds inside an installer made with NSIS, the Nullsoft Scriptable In
 - Where zlib data is stored and not compressed, versions of NSIS write it in two ways, and each file is scanned as both read it.
 - A comparison report leaves all of it out unless given `--unproved-extra-content`, and a limit that leaves it out is named.
 
+## A File Only The Script Of An NSIS Installer Leads To Is Scanned In Native Mode As Extra Content
+
+- The script gives the place of each file it installs. Where none of the files taken one after another starts at such a place, the file there is an object of its own, once, however often the script names it.
+- That finds a file inside another one, behind a length that leads astray, or, where each file is compressed by itself, behind the end the installer states.
+- Files laid over one another are scanned until they come to four times the bytes there are. The rest is left out, and the installer names `extra-content`.
+
+## The Uninstaller An NSIS Installer Writes Is Scanned Whole In Native Mode As Extra Content
+
+- An installer writes its uninstaller from the program it lies in, with a list of small changes, and puts data of its own behind it. The whole of it is one object, byte for byte what the installer writes.
+- The data by itself is an object as well, as it lies in the installer.
+- One that does not fit the memory for extra content is left out, and the installer names `extra-content`. A program that lies uncompressed in the scanned file takes none of that memory where the changes and the data are not compressed either.
+
 ## An NSIS Installer That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named
 
 - A file whose data breaks off or is damaged is scanned as far as it unpacks, and the files behind it are scanned where each file is compressed by itself.

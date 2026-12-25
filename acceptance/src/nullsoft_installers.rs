@@ -14,6 +14,89 @@ const LARGEST_STORED_BLOCK: usize = 60_000;
 const LZMA_PRESET: u32 = 6;
 const USUAL_DICTIONARY: u32 = 1 << 23;
 
+const EXTRACTS_A_FILE: u32 = 20;
+const WRITES_AN_UNINSTALLER: u32 = 62;
+const WORDS_OF_AN_ENTRY: usize = 7;
+const BLOCKS_LISTED: usize = 8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Entry {
+    Extracts { file_at: u32 },
+    WritesAnUninstaller { patches_at: u32, patch_bytes: u32 },
+}
+
+impl Entry {
+    const fn first_words(self) -> [u32; 4] {
+        match self {
+            Self::Extracts { file_at } => [EXTRACTS_A_FILE, 0, 1, file_at],
+            Self::WritesAnUninstaller {
+                patches_at,
+                patch_bytes,
+            } => [WRITES_AN_UNINSTALLER, 1, patches_at, patch_bytes],
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pointers {
+    Of32Bits,
+    Of64Bits,
+}
+
+#[must_use]
+pub fn script(entries: &[Entry], pointers: Pointers) -> Vec<u8> {
+    let wide = |at: usize| match pointers {
+        Pointers::Of32Bits => as_word(at).to_le_bytes().to_vec(),
+        Pointers::Of64Bits => u64::from(as_word(at)).to_le_bytes().to_vec(),
+    };
+    let listed_in = wide(0).len().saturating_add(4);
+    let entries_at = listed_in.saturating_mul(BLOCKS_LISTED).saturating_add(4);
+    let strings_at = entries
+        .len()
+        .saturating_mul(WORDS_OF_AN_ENTRY.saturating_mul(4))
+        .saturating_add(entries_at);
+    let mut script = vec![0; 4];
+    for (at, count) in [
+        (0, 0),
+        (0, 0),
+        (entries_at, entries.len()),
+        (strings_at, 0),
+        (0, 0),
+        (0, 0),
+        (0, 0),
+        (0, 0),
+    ] {
+        script.extend(wide(at));
+        script.extend_from_slice(&as_word(count).to_le_bytes());
+    }
+    for entry in entries {
+        let words = entry.first_words();
+        script.extend(words.into_iter().flat_map(u32::to_le_bytes));
+        script.resize(
+            script.len().saturating_add(
+                WORDS_OF_AN_ENTRY
+                    .saturating_sub(words.len())
+                    .saturating_mul(4),
+            ),
+            0,
+        );
+    }
+    script.extend_from_slice(b"the strings of the script");
+    script
+}
+
+#[must_use]
+pub fn patches(each: &[(u32, &[u8])]) -> Vec<u8> {
+    let mut list = Vec::new();
+    for (at, bytes) in each {
+        list.extend_from_slice(&as_word(bytes.len()).to_le_bytes());
+        list.extend_from_slice(&at.to_le_bytes());
+        list.extend_from_slice(bytes);
+    }
+    list.extend_from_slice(&[0; 4]);
+    list
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
     Stored,
