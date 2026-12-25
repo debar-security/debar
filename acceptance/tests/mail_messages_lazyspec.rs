@@ -889,6 +889,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         uuencoded_files_no_reading_decodes().as_slice(),
         &[data_ended_by_a_delimiter_no_header_declares()],
         &a_part_only_the_text_as_written_shows(),
+        &[two_documents_attached_with_a_malformed_escape_before_them()],
     ]
     .concat();
     let files: Vec<(String, Vec<u8>)> = not_scanned
@@ -1216,6 +1217,26 @@ fn a_part_only_the_text_as_written_shows() -> [(&'static str, String); 2] {
         );
         ("damaged-structure", mail(&multipart("mixed", &[&attached])))
     })
+}
+
+fn two_documents_attached_with_a_malformed_escape_before_them() -> (&'static str, String) {
+    let sections = multipart(
+        "mixed",
+        &[
+            &zip_attached(&a_zip_of(b"wor")),
+            &zip_attached(&a_zip_of(b"words")),
+        ],
+    )
+    .replace('=', "=3D")
+    .replacen("--b\n", "words =zz words\n--b\n", 1);
+    (
+        "bytes-in-use",
+        mail(&format!(
+            "Content-Type: multipart/mixed; boundary=outer\n\n--outer\n{HARMLESS_TEXT}\n--outer\n\
+Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}\n\n--outer--\n",
+            mail(&sections)
+        )),
+    )
 }
 
 fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {

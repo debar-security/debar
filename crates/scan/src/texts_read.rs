@@ -11,6 +11,7 @@ pub(crate) const ROOM_FOR_A_TEXT: u64 = 240;
 const ROOM_FOR_THE_CONTENT_OF_A_MESSAGE: u64 = 128;
 pub(crate) const ROOM_FOR_A_STRETCH_COVERED: u64 = 64;
 const ROOM_FOR_A_BLOCK_ANNOUNCED: u64 = 32;
+const ROOM_FOR_THE_END_OF_A_PART: u64 = 96;
 const UNITS_FOR_AN_ENTRY: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,9 +104,16 @@ pub(crate) struct PlaceOfAName {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct Starts {
+struct Extent {
     after: BytesBefore,
+    up_to: BytesBefore,
     is_the_same_once_decoded: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct FromTo {
+    after: u64,
+    up_to: u64,
 }
 
 pub(crate) struct MessageOpen<'o> {
@@ -123,7 +131,7 @@ impl MessageOpen<'_> {
 struct Text {
     container: Option<TextId>,
     lines: Option<LinesOfAText>,
-    starts: Option<Starts>,
+    extent: Option<Extent>,
     scanned: bool,
     may_be_read_otherwise: bool,
     a_text_in_it_is_missing: bool,
@@ -171,6 +179,7 @@ pub(crate) struct TextsRead {
     as_stated: BTreeMap<(TextId, u64), Covered>,
     blocks: BTreeMap<(TextId, u64), Covered>,
     blocks_announced: BTreeSet<(TextId, u64)>,
+    ends_at_its_delimiter: BTreeMap<(TextId, ReadAs, u64), Extent>,
     room: RoomForNames,
 }
 
@@ -183,6 +192,7 @@ impl TextsRead {
             as_stated: BTreeMap::new(),
             blocks: BTreeMap::new(),
             blocks_announced: BTreeSet::new(),
+            ends_at_its_delimiter: BTreeMap::new(),
             room,
         }
     }
@@ -229,7 +239,7 @@ impl TextsRead {
                 scanned: false,
                 may_be_read_otherwise,
                 a_text_in_it_is_missing: false,
-                starts: None,
+                extent: None,
             },
             accounts,
         )
@@ -266,7 +276,7 @@ impl TextsRead {
         let id = if let Some(known) = self.of_lines.get(&stretch) {
             *known
         } else {
-            let starts = self.starts(container, &lines, message);
+            let extent = self.extent(container, &lines, message);
             let may_be_read_otherwise =
                 lines.decoded == Decoded::AsWritten || self.may_be_read_otherwise(Some(container));
             let id = self.added(
@@ -281,7 +291,7 @@ impl TextsRead {
                     scanned: false,
                     may_be_read_otherwise,
                     a_text_in_it_is_missing: false,
-                    starts,
+                    extent,
                 },
                 accounts,
             )?;
@@ -349,18 +359,62 @@ impl TextsRead {
         }
     }
 
-    fn starts(
+    pub(crate) fn a_part_ends_at_its_delimiter(
+        &mut self,
+        container: TextId,
+        lines: LinesRead,
+        message: &mut MessageOpen<'_>,
+        accounts: &Accounts,
+    ) {
+        let is_stated_otherwise = self.text(container).is_some_and(|text| {
+            text.container
+                .zip(text.lines)
+                .and_then(|(within, lines)| covering(&self.as_stated, within, lines.from, lines.to))
+                .is_some()
+        });
+        let was_read_past_it = || {
+            let lines_from = |from, to| Stretch {
+                container,
+                from,
+                to,
+                decoded: Decoded::AsWritten,
+            };
+            let past_it = lines.to.saturating_add(1);
+            self.of_lines
+                .range(lines_from(lines.from, past_it)..lines_from(lines.from.saturating_add(1), 0))
+                .any(|(stretch, _)| ReadAs::from(stretch.decoded) == ReadAs::from(lines.decoded))
+        };
+        let may_be_asked_for = self.may_be_read_otherwise(Some(container))
+            && (is_stated_otherwise || was_read_past_it());
+        if may_be_asked_for
+            && self.has_room_for(ROOM_FOR_THE_END_OF_A_PART, accounts)
+            && let Some(extent) = self.extent(container, &lines, message)
+        {
+            self.ends_at_its_delimiter.insert(
+                (
+                    container,
+                    ReadAs::from(lines.decoded),
+                    extent.after.as_it_is,
+                ),
+                extent,
+            );
+        }
+    }
+
+    fn extent(
         &self,
         container: TextId,
         lines: &LinesRead,
         message: &mut MessageOpen<'_>,
-    ) -> Option<Starts> {
+    ) -> Option<Extent> {
         let after = message.bytes_before(lines.from)?;
+        let up_to = message.bytes_before(lines.to)?;
         let is_the_same_once_decoded = ReadAs::from(lines.decoded) != ReadAs::Base64
             || !self.may_be_read_otherwise(Some(container))
             || base64_is_the_same_once_decoded(&message.object, lines.from, lines.to).ok()?;
-        Some(Starts {
+        Some(Extent {
             after,
+            up_to,
             is_the_same_once_decoded,
         })
     }
@@ -370,23 +424,30 @@ impl TextsRead {
     }
 
     pub(crate) fn weighed(&self) -> TextsWeighed<'_> {
-        TextsWeighed {
+        let mut weighed = TextsWeighed {
             texts: self,
             read_as_stated: self.read_where_nothing_else_is_stated(),
-            scanned: self.scanned_where_they_start(),
-        }
+            scanned: self.scanned_by_their_extents(),
+            ends_in_a_decoding: BTreeMap::new(),
+        };
+        weighed.ends_in_a_decoding = weighed.ends_where_the_text_is_decoded();
+        weighed
     }
 
-    fn scanned_where_they_start(&self) -> BTreeMap<(TextId, ReadAs, u64), TextId> {
+    fn scanned_by_their_extents(&self) -> BTreeMap<(TextId, ReadAs, FromTo), TextId> {
         self.texts
             .iter()
             .enumerate()
             .filter(|(_, text)| text.scanned)
             .filter_map(|(at, text)| {
                 let read_as = ReadAs::from(text.lines?.decoded);
-                let after = text.starts?.after.as_it_is;
+                let extent = text.extent?;
+                let from_to = FromTo {
+                    after: extent.after.as_it_is,
+                    up_to: extent.up_to.as_it_is,
+                };
                 Some((
-                    (text.container?, read_as, after),
+                    (text.container?, read_as, from_to),
                     TextId::of_the_text_at(at),
                 ))
             })
@@ -444,9 +505,7 @@ impl TextsRead {
         from: u64,
         to: u64,
     ) -> Option<TextId> {
-        let (_, covered) = by.range((text, 0)..=(text, from)).next_back()?;
-        let is_scanned = self.text(covered.by).is_some_and(|text| text.scanned);
-        (covered.to >= to && is_scanned).then_some(covered.by)
+        covering(by, text, from, to).filter(|by| self.text(*by).is_some_and(|text| text.scanned))
     }
 
     fn read_where_nothing_else_is_stated(&self) -> Vec<bool> {
@@ -489,13 +548,92 @@ impl TextsRead {
     }
 }
 
+fn covering(
+    by: &BTreeMap<(TextId, u64), Covered>,
+    text: TextId,
+    from: u64,
+    to: u64,
+) -> Option<TextId> {
+    let (_, covered) = by.range((text, 0)..=(text, from)).next_back()?;
+    (covered.to >= to).then_some(covered.by)
+}
+
+impl Extent {
+    const fn length_read(&self, decoded: Decoded) -> Option<u64> {
+        let length = self.up_to.after(self.after);
+        match decoded {
+            Decoded::AsWritten => Some(length.as_it_is),
+            Decoded::QuotedPrintable => Some(length.once_decoded),
+            Decoded::Base64
+            | Decoded::Base64StartedAgainAfterPadding
+            | Decoded::Base64WithPaddingPassedOver
+            | Decoded::Uuencoded
+            | Decoded::YEnc => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PartEnded {
+    up_to: u64,
+    extent: Extent,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlaceInTheSame {
+    is_still_encoded: bool,
+    put_before: u64,
+    goes_on_before: u64,
+}
+
+impl PlaceInTheSame {
+    fn of(self, place: BytesBefore) -> Option<u64> {
+        let after = if self.is_still_encoded {
+            place.once_decoded
+        } else {
+            place.as_it_is
+        };
+        after
+            .checked_sub(self.put_before)
+            .map(|after| after.saturating_add(self.goes_on_before))
+    }
+}
+
+struct DecodedInstead {
+    decoding: TextId,
+    goes_on_before: u64,
+}
+
 pub(crate) struct TextsWeighed<'t> {
     texts: &'t TextsRead,
     read_as_stated: Vec<bool>,
-    scanned: BTreeMap<(TextId, ReadAs, u64), TextId>,
+    scanned: BTreeMap<(TextId, ReadAs, FromTo), TextId>,
+    ends_in_a_decoding: BTreeMap<(TextId, ReadAs, u64), PartEnded>,
 }
 
 impl TextsWeighed<'_> {
+    fn ends_where_the_text_is_decoded(&self) -> BTreeMap<(TextId, ReadAs, u64), PartEnded> {
+        self.texts
+            .ends_at_its_delimiter
+            .iter()
+            .filter_map(|((text, read_as, _), extent)| {
+                let instead = self.stated_instead_of(*text)?;
+                let place = PlaceInTheSame {
+                    is_still_encoded: true,
+                    put_before: self.put_before(*text),
+                    goes_on_before: instead.goes_on_before,
+                };
+                Some((
+                    (instead.decoding, *read_as, place.of(extent.after)?),
+                    PartEnded {
+                        up_to: place.of(extent.up_to)?,
+                        extent: *extent,
+                    },
+                ))
+            })
+            .collect()
+    }
+
     pub(crate) fn answer(&self, name: PlaceOfAName, against: HeldAgainst) -> bool {
         let PlaceOfAName { text, place, .. } = name;
         let is_read_as_stated = self
@@ -522,7 +660,7 @@ impl TextsWeighed<'_> {
         ) else {
             return false;
         };
-        let Some(after) = place.after.zip(self.start_of(decoding)) else {
+        let Some(after) = place.after.zip(self.extent_of(decoding)) else {
             return false;
         };
         let (block, start) = after;
@@ -538,7 +676,7 @@ impl TextsWeighed<'_> {
         let mut as_written = Some(name.text);
         while let Some(text) = as_written {
             if let Some(decoding) = self.stated_instead_of(text)
-                && self.reads_the_same(decoding, text, &read_from_it, name)
+                && self.reads_the_same(&decoding, text, &read_from_it, name)
             {
                 return true;
             }
@@ -548,19 +686,43 @@ impl TextsWeighed<'_> {
         false
     }
 
-    fn stated_instead_of(&self, as_written: TextId) -> Option<TextId> {
-        let text = self.texts.text(as_written)?;
-        let lines = text.lines?;
-        if lines.decoded != Decoded::AsWritten {
-            return None;
+    fn stated_instead_of(&self, as_written: TextId) -> Option<DecodedInstead> {
+        let mut text = as_written;
+        let mut goes_on_before = 0u64;
+        loop {
+            let read = self.texts.text(text)?;
+            let lines = read.lines?;
+            let start = read.extent?.after;
+            let container = read.container?;
+            if lines.decoded != Decoded::AsWritten {
+                return None;
+            }
+            let decoding =
+                self.texts
+                    .covering(&self.texts.as_stated, container, lines.from, lines.to);
+            if let Some(decoding) = decoding {
+                let ahead = start.after(self.extent_of(decoding)?.after).once_decoded;
+                return Some(DecodedInstead {
+                    decoding,
+                    goes_on_before: goes_on_before.saturating_add(ahead),
+                });
+            }
+            let is_the_rest_of_its_container = lines.put_before > 0;
+            if !is_the_rest_of_its_container {
+                return None;
+            }
+            let ahead = start.once_decoded.checked_sub(self.put_before(container))?;
+            goes_on_before = goes_on_before.saturating_add(ahead);
+            text = container;
         }
-        self.texts
-            .covering(&self.texts.as_stated, text.container?, lines.from, lines.to)
     }
 
     fn reads_the_same(
         &self,
-        decoding: TextId,
+        &DecodedInstead {
+            decoding,
+            goes_on_before,
+        }: &DecodedInstead,
         as_written: TextId,
         read_from_it: &[TextId],
         name: PlaceOfAName,
@@ -570,59 +732,98 @@ impl TextsWeighed<'_> {
                 && name.place.is_none()
                 && !name.in_what_was_made_from_it;
         }
-        let (Some(whole), Some(start)) = (self.start_of(decoding), self.start_of(as_written))
-        else {
-            return false;
+        let mut place = PlaceInTheSame {
+            is_still_encoded: true,
+            put_before: self.put_before(as_written),
+            goes_on_before,
         };
-        let mut goes_on_before = start.after.after(whole.after).once_decoded;
-        let mut put_before = self.put_before(as_written);
-        let mut is_still_encoded = true;
         let mut the_same = decoding;
-        let place_in_the_same = |after: BytesBefore, is_still_encoded, put_before, before: u64| {
-            if is_still_encoded {
-                after.once_decoded
-            } else {
-                after.as_it_is
-            }
-            .checked_sub(put_before)
-            .map(|after| after.saturating_add(before))
-        };
+        let mut part_ends_after = None;
         for text in read_from_it.iter().rev() {
-            let (Some(start), Some(lines)) = (self.start_of(*text), self.lines(*text)) else {
+            let (Some(lines), Some(whole)) = (self.lines(*text), self.extent_of(*text)) else {
                 return false;
             };
-            if is_still_encoded && !start.is_the_same_once_decoded {
-                return false;
+            if part_ends_after.is_some_and(|end| whole.after.as_it_is >= end) {
+                return true;
             }
             let read_as = ReadAs::from(lines.decoded);
-            let Some(found) =
-                place_in_the_same(start.after, is_still_encoded, put_before, goes_on_before)
-                    .and_then(|after| self.scanned_in(the_same, read_as, after))
-            else {
+            let read_to_its_end = PartEnded {
+                up_to: place.of(whole.up_to).unwrap_or(u64::MAX),
+                extent: whole,
+            };
+            let scanned_over = |ended: PartEnded| {
+                if place.is_still_encoded && !ended.extent.is_the_same_once_decoded {
+                    return None;
+                }
+                let from_to = FromTo {
+                    after: place.of(whole.after)?,
+                    up_to: ended.up_to,
+                };
+                self.scanned_in(the_same, read_as, from_to)
+            };
+            let found = if let Some(found) = scanned_over(read_to_its_end) {
+                part_ends_after = None;
+                found
+            } else if let Some(ended) = self.ended_at_its_delimiter(*text, the_same, place)
+                && let Some(found) = scanned_over(ended)
+            {
+                part_ends_after = ended.extent.length_read(lines.decoded);
+                found
+            } else {
                 return false;
             };
-            is_still_encoded &= matches!(read_as, ReadAs::WrittenOrQuotedPrintable(_));
-            goes_on_before = self.put_before(found);
-            put_before = u64::from(lines.put_before);
+            place = PlaceInTheSame {
+                is_still_encoded: place.is_still_encoded
+                    && matches!(read_as, ReadAs::WrittenOrQuotedPrintable(_)),
+                put_before: u64::from(lines.put_before),
+                goes_on_before: self.put_before(found),
+            };
             the_same = found;
         }
         match name.place {
-            None => !(is_still_encoded && name.in_what_was_made_from_it),
-            Some(place) => place
+            None => !(place.is_still_encoded && name.in_what_was_made_from_it),
+            Some(at) => at
                 .after
-                .and_then(|after| {
-                    place_in_the_same(after, is_still_encoded, put_before, goes_on_before)
-                })
+                .and_then(|after| place.of(after))
                 .is_some_and(|after| self.announces_a_block(the_same, after)),
         }
     }
 
-    fn scanned_in(&self, container: TextId, read_as: ReadAs, after: u64) -> Option<TextId> {
+    fn ended_at_its_delimiter(
+        &self,
+        text: TextId,
+        the_same: TextId,
+        place: PlaceInTheSame,
+    ) -> Option<PartEnded> {
+        let read = self.texts.text(text)?;
+        let read_as = ReadAs::from(read.lines?.decoded);
+        let after = read.extent?.after;
+        let in_the_decoding = self
+            .ends_in_a_decoding
+            .get(&(the_same, read_as, place.of(after)?));
+        if let Some(ended) = in_the_decoding {
+            return Some(*ended);
+        }
+        let extent =
+            *self
+                .texts
+                .ends_at_its_delimiter
+                .get(&(read.container?, read_as, after.as_it_is))?;
+        Some(PartEnded {
+            up_to: place.of(extent.up_to)?,
+            extent,
+        })
+    }
+
+    fn scanned_in(&self, container: TextId, read_as: ReadAs, from_to: FromTo) -> Option<TextId> {
         self.scanned
-            .get(&(container, read_as, after))
+            .get(&(container, read_as, from_to))
             .or_else(|| {
-                let (before, after) = self.in_the_message_opened_before(container, after)?;
-                self.scanned.get(&(before, read_as, after))
+                let (before, after) =
+                    self.in_the_message_opened_before(container, from_to.after)?;
+                let (_, up_to) = self.in_the_message_opened_before(container, from_to.up_to)?;
+                self.scanned
+                    .get(&(before, read_as, FromTo { after, up_to }))
             })
             .copied()
     }
@@ -647,7 +848,7 @@ impl TextsWeighed<'_> {
         let text = self.texts.text(text)?;
         let lines = text.lines?;
         let after = after.checked_sub(u64::from(lines.put_before))?;
-        let start = text.starts?.after.as_it_is;
+        let start = text.extent?.after.as_it_is;
         (lines.decoded == Decoded::AsWritten)
             .then_some((text.container?, start.saturating_add(after)))
     }
@@ -664,8 +865,8 @@ impl TextsWeighed<'_> {
         self.texts.text(text)?.lines
     }
 
-    fn start_of(&self, text: TextId) -> Option<Starts> {
-        self.texts.text(text)?.starts
+    fn extent_of(&self, text: TextId) -> Option<Extent> {
+        self.texts.text(text)?.extent
     }
 
     fn put_before(&self, text: TextId) -> u64 {

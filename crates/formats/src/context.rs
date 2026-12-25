@@ -763,6 +763,13 @@ impl<'s> ModuleContext<'s> {
         }
     }
 
+    pub(crate) fn a_part_ends_at_its_delimiter(&mut self, lines: LinesRead) {
+        if self.lines_have_room_for::<AlreadyRead>() {
+            self.already_read
+                .push(AlreadyRead::APartEndsAtItsDelimiter(lines));
+        }
+    }
+
     pub(crate) fn content_starts_at(&mut self, place: u64) {
         self.already_read.push(AlreadyRead::ContentStartsAt(place));
     }

@@ -1015,6 +1015,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .names_held_back
                     .texts
                     .was_opened_before(container, before),
+                AlreadyRead::APartEndsAtItsDelimiter(lines) => {
+                    self.names_held_back.texts.a_part_ends_at_its_delimiter(
+                        container,
+                        lines,
+                        &mut message,
+                        &self.accounts,
+                    );
+                }
                 AlreadyRead::ContentStartsAt(at) => {
                     self.names_held_back.texts.content_starts_at(
                         container,
@@ -1308,7 +1316,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             HeldWhileItWaits::InPlace(bytes) => (bytes, None),
             HeldWhileItWaits::Held { bytes, room } => (bytes, Some(room)),
             HeldWhileItWaits::LeftOut(limit) => {
-                self.left_out_of_the_queue(limit, parent);
+                match text {
+                    Some(text) => self.text_left_out_of_the_queue(limit, parent, text),
+                    None => self.left_out_of_the_queue(limit, parent),
+                }
                 return Ok(Child::LeftOutOfTheQueue);
             }
         };
@@ -1342,6 +1353,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn left_out_of_the_queue(&mut self, limit: Limit, parent: LayerId) {
         self.omission_recorded_at(limit, parent, OmittedContent::Extra);
         self.layers.mark_each_from_the_current_up_not_to_be_cached();
+    }
+
+    fn text_left_out_of_the_queue(&mut self, limit: Limit, parent: LayerId, text: TextId) {
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        if self.is_past_recording(limit) {
+            return;
+        }
+        let left_out = PlaceOfAName {
+            text,
+            place: None,
+            in_what_was_made_from_it: false,
+        };
+        self.named_unless_held_back(
+            Some(MetIn::ATextOfAMessage(left_out)),
+            Name::LeftOut(LimitEvent {
+                limit,
+                layer: parent,
+                declined_trust_only: false,
+                omitted: OmittedContent::Extra,
+            }),
+        );
     }
 
     fn found_held_while_it_waits(
@@ -5442,11 +5474,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn omission_recorded_at(&mut self, limit: Limit, layer: LayerId, omitted: OmittedContent) {
-        if self.ledger.charges_signature_trust() {
-            self.end_signature_trusts_work();
-            return;
-        }
-        if self.stopped_and_not_out_of_time(limit) {
+        if self.is_past_recording(limit) {
             return;
         }
         self.limit_event_kept(LimitEvent {
@@ -5455,6 +5483,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             declined_trust_only: false,
             omitted,
         });
+    }
+
+    fn is_past_recording(&mut self, limit: Limit) -> bool {
+        if self.ledger.charges_signature_trust() {
+            self.end_signature_trusts_work();
+            return true;
+        }
+        self.stopped_and_not_out_of_time(limit)
     }
 
     fn limit_event_kept(&mut self, reached: LimitEvent) {

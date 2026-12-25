@@ -198,9 +198,6 @@ fn in_pieces(
 enum In {
     TheData,
     ThePadding,
-    ADelimiter,
-    Headers { of_base64: bool },
-    WhatFollowsTheParts,
 }
 
 pub fn base64_is_the_same_once_decoded(
@@ -221,29 +218,6 @@ pub fn base64_is_the_same_once_decoded(
 
 impl In {
     fn after(self, text: &[u8]) -> Option<Self> {
-        match self {
-            Self::TheData | Self::ThePadding | Self::WhatFollowsTheParts
-                if text.starts_with(b"--") =>
-            {
-                Some(if text.ends_with(b"--") {
-                    Self::WhatFollowsTheParts
-                } else {
-                    Self::ADelimiter
-                })
-            }
-            Self::TheData | Self::ThePadding => self.after_data(text),
-            Self::WhatFollowsTheParts => text.is_empty().then_some(self),
-            Self::ADelimiter => Some(Self::Headers {
-                of_base64: states_base64(text),
-            }),
-            Self::Headers { of_base64 } if text.is_empty() => of_base64.then_some(Self::TheData),
-            Self::Headers { of_base64 } => Some(Self::Headers {
-                of_base64: of_base64 || states_base64(text),
-            }),
-        }
-    }
-
-    fn after_data(self, text: &[u8]) -> Option<Self> {
         let mut within = self;
         let mut after_an_escaped_blank = false;
         let mut rest = text;
@@ -270,15 +244,6 @@ impl In {
         }
         Some(within)
     }
-}
-
-fn states_base64(header: &[u8]) -> bool {
-    const STATED: &[u8] = b"content-transfer-encoding:";
-    header
-        .split_at_checked(STATED.len())
-        .is_some_and(|(name, value)| {
-            name.eq_ignore_ascii_case(STATED) && value.trim_ascii().eq_ignore_ascii_case(b"base64")
-        })
 }
 
 #[cfg(test)]
@@ -333,16 +298,6 @@ mod tests {
             ("QUJD=0AREVG\n", false),
             ("QUJD=BBREVG\n", false),
             ("QUJD=42REVG\n", false),
-            (
-                "QUJDRA=3D=3D\n--b\nContent-Transfer-Encoding: base64\nX: =42\n\nREVG\n--b--\n\n",
-                true,
-            ),
-            (
-                "QUJDRA=3D=3D\n--b\nContent-Transfer-Encoding: base64\n\nREVG=42\n",
-                false,
-            ),
-            ("QUJDRA=3D=3D\n--b\nX: y\n\nREVG\n", false),
-            ("QUJDRA=3D=3D\n--b--\nREVG\n", false),
         ] {
             let length = u64::try_from(text.len()).unwrap();
             let found = base64_is_the_same_once_decoded(&object(text), 0, length).unwrap();
