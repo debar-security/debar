@@ -1034,7 +1034,7 @@ fn an_egg_file_a_limit_refuses_is_named() {
         Entry::of("second.txt", Vec::new()).declaring(u64::try_from(second.len()).unwrap());
     let archive = solid_egg_archive_of(&comments, &[of_the_second], &[Block::deflated(&second)]);
     let seen = fixture.seen_with(&archive, &["--max-files", "3"]);
-    assert_eq!(seen.limits(), ["objects"], "{REQUIREMENT}");
+    assert_eq!(seen.limits(), ["files"], "{REQUIREMENT}");
     assert_eq!(seen.members().len(), comments.len(), "{REQUIREMENT}");
 }
 
