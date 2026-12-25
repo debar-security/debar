@@ -161,10 +161,6 @@ impl OpenSections {
         }
     }
 
-    pub fn any_part_may_follow(&self) -> bool {
-        self.sections.iter().any(OpenSection::is_open)
-    }
-
     pub fn delimiter(
         &self,
         line: &RawLine,

@@ -1,7 +1,8 @@
 use debar_matching::SetupWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::object::Object;
+use crate::mail::starts_a_block_a_mail_reader_decodes;
+use crate::object::{Object, ReadBesideIt};
 use crate::utf_16::{NOT_ASCII, ascii_of_one};
 
 mod decodable_lines;
@@ -84,10 +85,12 @@ impl<'o> EncodedDataInAText<'o> {
             uncharged: 0,
         };
         let shown = match encoded {
-            EncodedText::BinHex => reading.binhex_data_starts(),
-            EncodedText::Script => reading.an_encoded_script_starts(),
-            EncodedText::Uuencoded => reading.uuencoded_lines_start(),
-        }?;
+            EncodedText::BinHex => reading.binhex_data_starts()?,
+            EncodedText::Script => reading.an_encoded_script_starts()?,
+            EncodedText::Uuencoded => {
+                reading.uuencoded_lines_start()? && !reading.were_read_by_a_mail_reader(mark_at)?
+            }
+        };
         reading.charge()?;
         Ok(shown)
     }
@@ -367,6 +370,29 @@ impl Reading<'_, '_> {
         Ok(encoded.is_some_and(|bytes| bytes >= FULL_LINE))
     }
 
+    fn were_read_by_a_mail_reader(&mut self, mark_at: u64) -> Result<bool, InputError> {
+        if self.characters != Characters::OneByte
+            || self.text.text.is_read_beside_it() != ReadBesideIt::ItsUuencodedData
+        {
+            return Ok(false);
+        }
+        self.at = mark_at;
+        if self
+            .line_prefix()?
+            .is_none_or(|prefix| prefix.start != mark_at)
+        {
+            return Ok(false);
+        }
+        let mut line = Vec::new();
+        while ObjectBytes::length(line.as_slice()) < CHARACTERS_A_DECODER_READS_AS_A_LINE
+            && let Some(character) = self.peek()?.filter(|character| !ends_a_line(*character))
+        {
+            line.push(character);
+            self.step();
+        }
+        Ok(starts_a_block_a_mail_reader_decodes(&line))
+    }
+
     fn encoding_begun(&mut self) -> Result<Option<Encoding>, InputError> {
         if !self.takes(UUENCODED_LINE_START)? {
             return Ok(None);
@@ -551,6 +577,7 @@ mod tests {
     use memchr::memmem;
 
     use super::*;
+    use crate::object::{ReadingCharged, Regenerable};
 
     const UUENCODED: &[u8] = b"begin 644 words.txt\nM96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@96YC;V1E9\"!W;W)D<RP@\n`\nend\n";
     const BASE64: &[u8] = b"begin-base64 644 words.txt\nZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3JkcywgZW5jb2RlZCB3b3Jkcywg\n====\n";
@@ -558,6 +585,77 @@ mod tests {
     const SHORT: &[u8] = b"begin 644 words.txt\n%=V]R9',`\n`\nend\n";
     const BINHEX: &[u8] = b"(This file must be converted with BinHex 4.0)\r\r:#de39dPNEf`ZFfPd!&0*9#&6593K!*!%#aJ!N!3jU90*9#%!!`!!#aKb6'&e!I)\r";
     const SCRIPT: &[u8] = b"'**Start Encode**#@~^DgAAAA==\\ko$K6,JCJPAAA==^#~@";
+
+    struct ReadByAMailReader(Vec<u8>);
+
+    impl ObjectBytes for ReadByAMailReader {
+        fn length(&self) -> u64 {
+            ObjectBytes::length(self.0.as_slice())
+        }
+
+        fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+            self.0.as_slice().read_at(offset, into)
+        }
+    }
+
+    impl Regenerable for ReadByAMailReader {
+        fn release_reading_state(&self) {}
+
+        fn most_reading_state_bytes(&self) -> u64 {
+            0
+        }
+
+        fn is_read_beside_it(&self) -> ReadBesideIt {
+            ReadBesideIt::ItsUuencodedData
+        }
+    }
+
+    #[test]
+    fn a_block_is_shown_in_a_text_a_mail_reader_read_only_where_that_reader_decodes_none() {
+        let utf_16 = |text: &[u8]| -> Vec<u8> { text.iter().flat_map(|byte| [*byte, 0]).collect() };
+        let after = |before: &[u8], text: &[u8]| [before, text].concat();
+        let quoted = |mark: &str| {
+            let text = std::str::from_utf8(UUENCODED).unwrap();
+            format!("words\n{mark}{}", text.replace('\n', &format!("\n{mark}"))).into_bytes()
+        };
+        for (text, read_by_the_reader) in [
+            (UUENCODED.to_vec(), true),
+            (BASE64.to_vec(), true),
+            (after(b"words\n\n\n", UUENCODED), true),
+            (after(b"words\r\r", UUENCODED), true),
+            (after(b"words\n", BASE64), true),
+            (after(b"words\n", NAMED_IN_BASE64), true),
+            (after(UTF_8_MARK, UUENCODED), true),
+            (quoted("> "), false),
+            (quoted("|"), false),
+            (after(b"words\n\0", UUENCODED), false),
+            (utf_16(UUENCODED), false),
+        ] {
+            let shown = |object: Object<'_>| {
+                let mark: &[u8] = if text.starts_with(b"b\0") {
+                    b"b\0"
+                } else {
+                    b"begin"
+                };
+                let at = memmem::find(&text, mark).unwrap();
+                EncodedDataInAText::new(object)
+                    .starts_at(EncodedText::Uuencoded, u64::try_from(at).unwrap())
+                    .unwrap()
+            };
+            let alone = shown(Object::held(text.clone(), WorkMeter::unlimited()));
+            let beside = shown(Object::regenerable(
+                Box::new(ReadByAMailReader(text.clone())),
+                WorkMeter::unlimited(),
+                ReadingCharged::of_nothing(),
+            ));
+            assert_eq!(
+                (alone && !beside, beside == alone),
+                (read_by_the_reader, !read_by_the_reader),
+                "{:?}: alone {alone}, beside its reader {beside}",
+                String::from_utf8_lossy(&text)
+            );
+        }
+    }
 
     fn encoded_part_in(text: &[u8]) -> Option<EncodedText> {
         let object = Object::held(text.to_vec(), WorkMeter::unlimited());

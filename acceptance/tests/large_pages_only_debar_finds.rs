@@ -8,20 +8,19 @@ use acceptance::{
 use serde_json::Value;
 
 const FILE_TYPES: &str = "\
-0:0:46726f6d20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML
 ";
 const MARKER_WITHOUT_TAGS: &str = "Test.Marker:3:*:706c616e746564206d61726b6572\n";
-const MESSAGE_WHOSE_PAGE_GOES_ON_PAST_THE_NEXT_SEPARATOR: &str = "\
-From a@b.example Thu Jan  1 00:00:00 2026
-Subject: one
+const MESSAGE_WHOSE_PAGE_THE_REFERENCE_GOES_PAST: &str = "\
+From: a@b.example
+Content-Type: multipart/html; boundary=b
+
+--b
 Content-Type: text/html
 Content-Transfer-Encoding: quoted-printable
 
 <html>first=
-
-From c@d.example Thu Jan  1 00:00:01 2026
-Subject: two
 
 ";
 const SMALL_PAGE: usize = 8_000_000;
@@ -42,10 +41,10 @@ fn image(test: &str) -> (ScratchDirectory, CompiledImage) {
     (directory, compiled)
 }
 
-fn mailbox_holding_a_page_of(length: usize, repeated: &str, end: &str) -> String {
+fn message_holding_a_page_of(length: usize, repeated: &str, end: &str) -> String {
     let times = length.checked_div(repeated.len()).unwrap();
     [
-        MESSAGE_WHOSE_PAGE_GOES_ON_PAST_THE_NEXT_SEPARATOR,
+        MESSAGE_WHOSE_PAGE_THE_REFERENCE_GOES_PAST,
         &repeated.repeat(times),
         end,
     ]
@@ -55,11 +54,11 @@ fn mailbox_holding_a_page_of(length: usize, repeated: &str, end: &str) -> String
 fn scanned(
     directory: &ScratchDirectory,
     compiled: &CompiledImage,
-    mailbox: &str,
+    message: &str,
     settings: &[&str],
 ) -> ScanWithItsPeakMemory {
-    let input = directory.join("mailbox");
-    write_file(&input, mailbox.as_bytes()).unwrap();
+    let input = directory.join("message");
+    write_file(&input, message.as_bytes()).unwrap();
     native_scan_with_its_peak_memory(&compiled.image, settings, &input, directory).unwrap()
 }
 
@@ -80,12 +79,12 @@ fn a_page_of_100_mb_only_debar_finds_needs_no_more_memory_than_one_of_8() {
         "<style>a{url(data:image/png;base64,AAAA)}</style> x\n",
     ] {
         let [small, large] = [SMALL_PAGE, LARGE_PAGE].map(|length| {
-            let mailbox =
-                mailbox_holding_a_page_of(length, repeated, "<p>planted <b>marker</b></p>\n");
+            let message =
+                message_holding_a_page_of(length, repeated, "<p>planted <b>marker</b></p>\n");
             let scan = scanned(
                 &directory,
                 &compiled,
-                &mailbox,
+                &message,
                 &SAME_ROOM_FOR_WHAT_THE_REFERENCE_FINDS,
             );
             assert_eq!(
@@ -105,19 +104,19 @@ fn a_page_of_100_mb_only_debar_finds_needs_no_more_memory_than_one_of_8() {
 #[test]
 fn a_hostile_page_only_debar_finds_stops_at_the_added_scan_time_and_names_it() {
     let (directory, compiled) = image("hostile-page-only-debar-finds");
-    let mailbox = mailbox_holding_a_page_of(
+    let message = message_holding_a_page_of(
         SMALL_PAGE,
         "<script>var a=3D'b'+c; f(a)</script>\n",
         "<p>planted <b>marker</b></p>\n",
     );
-    let whole = scanned(&directory, &compiled, &mailbox, &[]);
+    let whole = scanned(&directory, &compiled, &message, &[]);
     assert_eq!(limits_named(&whole.result), Vec::<&str>::new());
     assert_eq!(whole.result["verdict"], "detected", "{}", whole.result);
 
     let stopped = scanned(
         &directory,
         &compiled,
-        &mailbox,
+        &message,
         &["--limits.extra-content-work=200ms"],
     );
     assert_eq!(

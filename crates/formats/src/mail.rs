@@ -1,5 +1,4 @@
 mod accounts;
-mod blocks_given;
 mod boundaries;
 mod content_left;
 mod decoded_text;
@@ -28,6 +27,7 @@ mod typed_bounces;
 mod walk;
 
 use crate::accounts::AccountsForItself;
+use crate::byte_store::StoreError;
 use crate::charged_list::ChargedItems;
 
 use debar_image::{FoundBy, ObjectKind};
@@ -36,6 +36,7 @@ use debar_platform::input::InputError;
 use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::formats::Format;
 use crate::limits::Limit;
+pub use crate::mail::encoded_blocks::starts_a_block_a_mail_reader_decodes;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::lines::Reading;
@@ -48,7 +49,7 @@ use crate::mail::walk::{Plan, Walker};
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
-use crate::object::Object;
+use crate::object::{Object, ReadBesideIt};
 
 pub const DEEPEST_MIME_NESTING: u32 = 64;
 const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
@@ -125,7 +126,9 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                     }
                     let plan = self.planned(context)?;
                     for limit in plan.iter().flat_map(|plan| &plan.limits_reached_silently) {
-                        context.reached_silently(*limit);
+                        if !is_named_by_what_is_read_beside(&self.object, *limit) {
+                            context.reached_silently(*limit);
+                        }
                     }
                     self.state = match plan {
                         Some(plan) => plan_outputs(plan),
@@ -164,7 +167,15 @@ impl<'o> PartSource<'o> for MessageParts<'o> {
                             Output::Uudecoded { from }
                         }
                     };
-                    let (bytes, written) = match self.bytes_of(&output, context)? {
+                    let made = match self.bytes_of(&output, context) {
+                        Err(ModuleError::Store(StoreError::Refused(_)))
+                            if self.is_read_again_where_it_does_not_fit(&output, context) =>
+                        {
+                            Produced::Nothing
+                        }
+                        made => made?,
+                    };
+                    let (bytes, written) = match made {
                         Produced::Nothing => continue,
                         Produced::PastALimitNamed(written) => (None, written),
                         Produced::Bytes(bytes, written) => (Some(bytes), written),
@@ -255,6 +266,10 @@ fn next_uuencoded_block<'o>(
     Ok(found)
 }
 
+fn is_named_by_what_is_read_beside(object: &Object<'_>, limit: Limit) -> bool {
+    limit == Limit::DamagedStructure && object.is_read_beside_it() == ReadBesideIt::ItsDecoding
+}
+
 fn deepest_mime_nesting(context: &ModuleContext) -> u32 {
     match context.deepest_level() {
         0 => DEEPEST_MIME_NESTING,
@@ -272,9 +287,6 @@ impl<'o> MessageParts<'o> {
     fn was_opened_before(&self, context: &ModuleContext) -> Result<bool, ModuleError> {
         if context.content_being_scanned() == ContentBeingScanned::Required {
             return Ok(false);
-        }
-        if self.object.mail_in_it_was_opened() {
-            return Ok(true);
         }
         let (Some(opened), Some(stated)) =
             (context.messages_opened(), self.stated_content(context))
@@ -334,6 +346,16 @@ impl<'o> MessageParts<'o> {
             uuencoded = lines.take_uuencoded_blocks();
         }
         Ok(Some(walker.walk(message, uuencoded)?))
+    }
+
+    fn is_read_again_where_it_does_not_fit(
+        &self,
+        output: &Output,
+        context: &ModuleContext,
+    ) -> bool {
+        context.content_being_scanned() == ContentBeingScanned::Extra
+            && self.handed_on.is_some()
+            && matches!(output, Output::Lines { .. } | Output::Uudecoded { .. })
     }
 
     fn walker<'w>(

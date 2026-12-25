@@ -26,13 +26,21 @@ pub trait Regenerable: ObjectBytes {
         false
     }
 
-    fn mail_in_it_was_opened(&self) -> bool {
-        false
+    fn is_read_beside_it(&self) -> ReadBesideIt {
+        ReadBesideIt::Nothing
     }
 
     fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
         None
     }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReadBesideIt {
+    #[default]
+    Nothing,
+    ItsUuencodedData,
+    ItsDecoding,
 }
 
 pub struct ReadApart {
@@ -236,10 +244,12 @@ impl<'o> Object<'o> {
     }
 
     #[must_use]
-    pub fn mail_in_it_was_opened(&self) -> bool {
+    pub fn is_read_beside_it(&self) -> ReadBesideIt {
         self.its_own_producer
             .as_ref()
-            .is_some_and(|producer| producer.mail_in_it_was_opened())
+            .map_or(ReadBesideIt::Nothing, |producer| {
+                producer.is_read_beside_it()
+            })
     }
 
     #[must_use]

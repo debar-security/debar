@@ -168,7 +168,7 @@ pub use module::{
     PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing, ToldInSeveralWays,
     TrustJudged, TrustJudgement, nothing_left_unopened,
 };
-pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
+pub use object::{Object, ReadApart, ReadBesideIt, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
     PictureFingerprint, WhyNoFingerprint, fingerprint_picture, recognised_picture,
 };

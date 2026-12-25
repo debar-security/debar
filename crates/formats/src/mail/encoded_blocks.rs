@@ -1,9 +1,7 @@
 use crate::mail::content_left::{Decoded, Irregular};
 use crate::mail::generous_headers::Encodings;
 use crate::mail::header_text::{contains, starts_with_ignoring_case};
-use crate::mail::line_decoding::{
-    lacks_blanks_at_its_end, uudecoded_line, uudecoded_line_with_its_blanks,
-};
+use crate::mail::line_decoding::{lacks_blanks_at_its_end, uudecoded_line};
 use crate::mail::lines::RawLine;
 use crate::mail::marker_lines::names_binhex;
 
@@ -54,7 +52,6 @@ pub struct BlockSearch {
 
 #[derive(Debug, Default)]
 struct UuencodedSearch {
-    goes_on_past_damage: bool,
     open: Option<UuencodedBlock>,
     after_a_line_of_no_data: bool,
 }
@@ -100,16 +97,6 @@ enum UuencodedLine {
 }
 
 impl BlockSearch {
-    pub fn going_on_past_damage() -> Self {
-        Self {
-            uuencoded: UuencodedSearch {
-                goes_on_past_damage: true,
-                ..UuencodedSearch::default()
-            },
-            ..Self::default()
-        }
-    }
-
     pub fn next(
         &mut self,
         line: &RawLine,
@@ -151,23 +138,6 @@ impl BlockSearch {
         } else if start.kind == Kind::Uuencoded && !is_decoded_first {
             self.uuencoded.starts(after);
         }
-    }
-
-    pub fn data_of(&self, line: &[u8]) -> Vec<u8> {
-        let mut data = Vec::new();
-        if start_of_a_block(line).is_some_and(|start| start.marks == 0) {
-            return data;
-        }
-        if self.uuencoded.open.is_some() && uuencoded(line) == UuencodedLine::Decodes {
-            uudecoded_line_with_its_blanks(line, &mut data);
-        }
-        if self.base64.is_some() {
-            data.extend(line.iter().filter(|byte| !byte.is_ascii_whitespace()));
-        }
-        if self.yenc.as_ref().is_some_and(|block| block.from.is_some()) {
-            data.extend_from_slice(line);
-        }
-        data
     }
 
     pub const fn any_block_is_open(&self) -> bool {
@@ -304,9 +274,7 @@ impl UuencodedSearch {
             }
             UuencodedLine::Damaged if block.decoded_a_line => {
                 block.damaged = true;
-                if start.is_some() || !self.goes_on_past_damage {
-                    self.ended(line.start, true, ended);
-                }
+                self.ended(line.start, true, ended);
             }
             UuencodedLine::Damaged if may_be_uuencoded(text) => {
                 block.damaged = true;
@@ -365,6 +333,10 @@ impl UuencodedSearch {
 
 pub fn may_announce_a_block(text: &[u8]) -> bool {
     start_of_a_block(text).is_some() || starts_encrypted_text(text) || names_binhex(text)
+}
+
+pub fn starts_a_block_a_mail_reader_decodes(text: &[u8]) -> bool {
+    start_of_a_block(text).is_some_and(|start| start.marks == 0)
 }
 
 pub fn starts_a_block(text: &[u8]) -> bool {
@@ -589,19 +561,6 @@ mod tests {
     fn uuencoded_data_cut_short_by_other_text_is_damaged() {
         let mut search = Search::through(TEXT, &["begin 644 a", "#86)C", "words, words"]);
         assert_eq!(search.ended(), [block(12, 18, Decoded::Uuencoded, true)]);
-    }
-
-    #[test]
-    fn a_search_going_on_past_damage_hands_the_whole_block_on_as_damaged() {
-        let mut search = Search {
-            blocks: BlockSearch::going_on_past_damage(),
-            ..Search::through(TEXT, &[])
-        };
-        for text in ["begin 644 a", "#86)C", "words, words", "#86)C", "`"] {
-            let line = search.line(text);
-            search.blocks.next(&line, line.after(), TEXT, false);
-        }
-        assert_eq!(search.ended(), [block(12, 37, Decoded::Uuencoded, true)]);
     }
 
     #[test]

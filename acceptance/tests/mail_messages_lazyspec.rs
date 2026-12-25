@@ -1085,6 +1085,88 @@ _______________\nA list\n"
     ]
 }
 
+fn ordinary_mail_with_an_uuencoded_file() -> Vec<(String, Vec<u8>)> {
+    const FILE: &str = "begin 644 a.txt\n,=V]R9',@/2!W;W)D\n`\nend\n";
+    let as_quoted_printable = |text: &str| text.replace('=', "=3D");
+    let mut messages = Vec::new();
+    for blank_lines in ["\n", "\n\n", "\n\n\n\n"] {
+        let body = format!("words{blank_lines}{FILE}\nwords\n");
+        let plain = format!("Content-Type: text/plain\n\n{body}");
+        let encoded = format!(
+            "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+            as_quoted_printable(&body)
+        );
+        let attached = format!("Content-Type: message/rfc822\n\n{}", mail(&plain));
+        let attached_encoded = format!(
+            "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+            as_quoted_printable(&mail(&plain))
+        );
+        for (name, message) in [
+            ("a body", mail(&plain)),
+            ("an encoded body", mail(&encoded)),
+            (
+                "a part",
+                mail(&multipart("mixed", &[HARMLESS_TEXT, &plain])),
+            ),
+            ("an encoded part", mail(&multipart("mixed", &[&encoded]))),
+            (
+                "a part gone past",
+                mail(&multipart("html", &[&encoded, &plain])),
+            ),
+            (
+                "an attached message",
+                mail(&multipart("mixed", &[&attached])),
+            ),
+            (
+                "an attached message in quoted-printable",
+                mail(&multipart("mixed", &[&attached_encoded])),
+            ),
+            ("a mailbox", mailbox(&[mail(&encoded), mail(&plain)])),
+        ] {
+            messages.push((
+                format!("an uuencoded file in {name}, behind {blank_lines:?}"),
+                message.into_bytes(),
+            ));
+        }
+    }
+    messages
+}
+
+fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
+    const LONGER_THAN_THE_EXTRA_CONTENT_HELD: usize = 5_000_000;
+    const LINE: &str = "Words and more words, one line of a letter like any other.\n";
+    let attached = |message: &str| {
+        let encoded = message.replace('=', "=3D");
+        mail(&format!(
+            "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}"
+        ))
+        .into_bytes()
+    };
+    let parts = mail(&multipart(
+        "mixed",
+        &[
+            HARMLESS_TEXT,
+            "Content-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\na=20b\n",
+        ],
+    ))
+    .replace("boundary=\"b\"", "boundary=\"--=_b\"")
+    .replace("--b", "----=_b");
+    let letter = |head: &str| {
+        mail(&format!(
+            "{head}\n{}",
+            LINE.repeat(LONGER_THAN_THE_EXTRA_CONTENT_HELD / LINE.len())
+        ))
+    };
+    vec![
+        ("a message of parts, attached".to_owned(), attached(&parts)),
+        ("a long letter, attached".to_owned(), attached(&letter(""))),
+        (
+            "a long letter that states its type, attached".to_owned(),
+            attached(&letter("Content-Type: text/plain\n")),
+        ),
+    ]
+}
+
 #[test]
 fn an_ordinary_mail_message_with_nothing_detected_is_clean() {
     const REQUIREMENT: &str = "An Ordinary Mail Message With Nothing Detected Is Clean";
@@ -1161,6 +1243,8 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     .collect();
     messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
     messages.extend(ordinary_mail_longer_than_the_extra_content_held());
+    messages.extend(ordinary_mail_with_an_uuencoded_file());
+    messages.extend(ordinary_messages_attached_in_quoted_printable());
     messages.push((
         "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
         mailbox(&[

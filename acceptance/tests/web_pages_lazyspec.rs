@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const TYPED_FROM_FIRST_BYTES: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
-const MAILBOX_TYPED_FROM_FIRST_BYTES: &str = "0:0:46726f6d20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n";
+const MAIL_TYPED_FROM_FIRST_BYTES: &str = "0:0:46726f6d20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n";
 const FOUND_WHILE_MATCHED: &str = "1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
 const EVERY_MATCH: &[&str] = &["--every-match"];
 const FIRST_MATCH: &[&str] = &[];
@@ -763,7 +763,7 @@ fn an_image_in_a_web_pages_style_is_matched_as_an_object_of_its_own() {
     const REQUIREMENT: &str = "An Image In A Web Page's Style Is Matched As An Object Of Its Own";
     let (directory, compiled) = pattern_databases(
         "web-pages-style-images",
-        &format!("{TYPED_FROM_FIRST_BYTES}{MAILBOX_TYPED_FROM_FIRST_BYTES}"),
+        &format!("{TYPED_FROM_FIRST_BYTES}{MAIL_TYPED_FROM_FIRST_BYTES}"),
         &[
             signature("Test.StyleImageOne", 0, "*", b"style image one"),
             signature("Test.StyleImageTwo", 0, "*", b"style image two"),
@@ -835,13 +835,11 @@ fn a_page_only_debar_finds_is_read_past_its_style_end(
     requirement: &str,
 ) {
     const MAIL_HEADERS: &str = "From a@b.example Thu Jan  1 00:00:00 2026\nSubject: one\n\
+Content-Type: multipart/html; boundary=b\n\n--b\n\
 Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n";
     const PAGE_BEGINS: &str = "<html>first";
-    const READ_ON_ONLY_BY_DEBAR: &str =
-        "\nFrom c@d.example Thu Jan  1 00:00:01 2026\nSubject: two\n\n";
     let head = [
         PAGE_BEGINS,
-        READ_ON_ONLY_BY_DEBAR,
         "<style>a{b:url(data:;base64,c3R5bGUgaW1hZ2Ugb25l)}",
     ]
     .concat();
@@ -851,9 +849,9 @@ Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n";
     ]
     .concat();
     let rest = String::from_utf8(page[PAGE_BEGINS.len()..].to_vec()).unwrap();
-    let mailbox = format!("{MAIL_HEADERS}{PAGE_BEGINS}=\n{rest}\n");
+    let message = format!("{MAIL_HEADERS}{PAGE_BEGINS}=\n{rest}\n");
 
-    let scanned = native_result(directory, image, NATIVE_EVERY_MATCH, mailbox.as_bytes());
+    let scanned = native_result(directory, image, NATIVE_EVERY_MATCH, message.as_bytes());
 
     assert_eq!(
         (scanned.detections, not_scanned_whats(&scanned.not_scanned)),
