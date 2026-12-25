@@ -544,15 +544,31 @@ const fn part_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> Part<'_> {
 }
 
 fn matched_as_a_script<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
+    decoded_view(
+        text,
+        PartRole::View {
+            matched_as: ObjectKind::Script,
+        },
+    )
+}
+
+pub fn matched_as_a_macro<'o>(source: Rc<dyn ObjectBytes>) -> Part<'o> {
+    decoded_view(
+        source,
+        PartRole::ViewWithoutHashLookups {
+            matched_as: ObjectKind::Ole2,
+        },
+    )
+}
+
+fn decoded_view<'o>(kept: Rc<dyn ObjectBytes>, role: PartRole) -> Part<'o> {
     Part {
         bytes: PartBytes::Decoded {
-            kept: text,
+            kept,
             from: ReadFrom::BytesOtherPartsHold,
             ended: DecodingEnd::WhereTheFormatEndsIt,
         },
-        role: PartRole::View {
-            matched_as: ObjectKind::Script,
-        },
+        role,
     }
 }
 
@@ -573,7 +589,9 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
         role: PartRole::Child {
             kind: match role {
                 PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
-                PartRole::View { matched_as } => Some(matched_as),
+                PartRole::View { matched_as } | PartRole::ViewWithoutHashLookups { matched_as } => {
+                    Some(matched_as)
+                }
                 PartRole::NormalisedChild => None,
             },
             found_by: FoundBy::DebarAlone,

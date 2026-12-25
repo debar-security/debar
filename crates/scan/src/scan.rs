@@ -24,13 +24,13 @@ use debar_image::{
 };
 use debar_matching::{
     AdmitsBeyondTheReference, BacktrackingBound, BlockedCertificates, BlockingRules,
-    ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, IconLikeness,
-    LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
+    ContainerSignatureTests, DigestNeed, ExecutableSection, GroupSelection, HashSettings,
+    IconLikeness, LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
     ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
     ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
-    TypeFound, WorkMeter, executable_section_detections, executable_section_digest_need,
-    selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
-    whole_object_trust, whole_object_trust_digest_need,
+    TypeFound, WholeObjectDigestNeeds, WorkMeter, executable_section_detections,
+    executable_section_digest_need, selection_tests_picture_fingerprints, whole_object_detections,
+    whole_object_digest_needs, whole_object_trust, whole_object_trust_digest_need,
 };
 
 use std::cell::{OnceCell, RefCell};
@@ -57,8 +57,8 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming, OwnBytesPass,
-    PlaceInTheTree, ProgramExecutable,
+    Arrival, BrokenUnlessOpenedAs, Embedding, FoundChild, HashLookups, Layer, Layers, Naming,
+    OwnBytesPass, PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
@@ -961,6 +961,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_view(
         &mut self,
         matched_as: ObjectKind,
+        hash_lookups: HashLookups,
         bytes: Object<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
@@ -974,6 +975,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers.push(Arrival::View, bytes, self.ledger.work());
         self.current_mut().kind = Some(matched_as);
+        self.current_mut().hash_lookups = hash_lookups;
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
         let flow = match self.pass(
@@ -2445,7 +2447,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
                 its_own_windows.as_slice()
             }
-            PartRole::NormalisedChild | PartRole::View { .. } => &[],
+            PartRole::NormalisedChild
+            | PartRole::View { .. }
+            | PartRole::ViewWithoutHashLookups { .. } => &[],
         };
         let places = self.places_of(&part, &its_own_windows);
         self.last_popped = LastPopped::NotScanned;
@@ -2518,7 +2522,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     &self.accounts,
                 );
             }
-            PartRole::NormalisedChild | PartRole::View { .. } => {}
+            PartRole::NormalisedChild
+            | PartRole::View { .. }
+            | PartRole::ViewWithoutHashLookups { .. } => {}
         }
         places
     }
@@ -2706,7 +2712,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 },
             ),
             PartRole::View { matched_as } => {
-                let child = self.scan_view(matched_as, bytes, room);
+                let child = self.scan_view(matched_as, HashLookups::Made, bytes, room);
+                drop(held);
+                child
+            }
+            PartRole::ViewWithoutHashLookups { matched_as } => {
+                let child = self.scan_view(matched_as, HashLookups::LeftOut, bytes, room);
                 drop(held);
                 child
             }
@@ -2731,8 +2742,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 self.refused_at_the_push(length)
             }
-            PartRole::View { .. } if length == 0 => Ok(None),
-            PartRole::View { .. } => self.view_refused_at_the_push(length, room),
+            PartRole::View { .. } | PartRole::ViewWithoutHashLookups { .. } if length == 0 => {
+                Ok(None)
+            }
+            PartRole::View { .. } | PartRole::ViewWithoutHashLookups { .. } => {
+                self.view_refused_at_the_push(length, room)
+            }
         }
     }
 
@@ -4555,7 +4570,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
-        let needs = whole_object_digest_needs(self.image, length, hashes);
+        let hash_lookups = self.current().hash_lookups;
+        let needs = match hash_lookups {
+            HashLookups::Made => whole_object_digest_needs(self.image, length, hashes),
+            HashLookups::LeftOut => WholeObjectDigestNeeds::default(),
+        };
         let digest_need = needs.detection_and_trust;
         let ancestors = self.layers.ancestor_kinds();
         let context = ObjectContext {
@@ -4629,14 +4648,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(PassEnd::Aborted);
             }
         }
-        let digests = self.current_mut().digests(digest_need)?;
-        if self.observer.records_sightings() && !digest_need.is_empty() {
-            self.sighted(Sight::Hashed(digests));
-        }
-        for detection in whole_object_detections(self.image, length, &digests, hashes)? {
-            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
-                return Ok(PassEnd::Aborted);
-            }
+        if hash_lookups == HashLookups::Made
+            && self.whole_object_hashes_looked_up(length, digest_need, hashes)? == Flow::Abort
+        {
+            return Ok(PassEnd::Aborted);
         }
         self.settled_events(
             outcomes.logical.events,
@@ -4644,6 +4659,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
             outcomes.types_found,
         )
+    }
+
+    fn whole_object_hashes_looked_up(
+        &mut self,
+        length: u64,
+        digest_need: DigestNeed,
+        hashes: HashSettings<'_>,
+    ) -> Result<Flow, ScanFailure> {
+        let digests = self.current_mut().digests(digest_need)?;
+        if self.observer.records_sightings() && !digest_need.is_empty() {
+            self.sighted(Sight::Hashed(digests));
+        }
+        for detection in whole_object_detections(self.image, length, &digests, hashes)? {
+            if self.alert(detection.name, detection.indicator)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+        }
+        Ok(Flow::Continue)
     }
 
     fn settled_events(

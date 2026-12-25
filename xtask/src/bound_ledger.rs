@@ -1489,6 +1489,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/ole2/performance_cache.rs",
+        name: "MOST_MODULES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-vba-xlm.md",
+        },
+    },
+    RecordedBound {
         path: "crates/scan/src/settings.rs",
         name: "LARGEST_VBA_MODULE",
         basis: Basis::Observed {

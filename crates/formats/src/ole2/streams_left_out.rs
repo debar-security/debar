@@ -13,7 +13,9 @@ use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
-use crate::ole2::folders::{PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM};
+use crate::ole2::folders::{
+    PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM, WORD_DOCUMENT_STREAM,
+};
 use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
 use crate::ole2::hangul_streams_left_out::{HangulDocument, HangulStreamsLeftOut};
 use crate::ole2::header::Geometry;
@@ -33,6 +35,7 @@ use crate::ole2::stream_decoding::{
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
+use crate::ole2::word_basic_macros::WordBasicMacros;
 
 const FIRST_ENTRY: EntryIndex = EntryIndex(0);
 const BITMAPS_BESIDE_THE_UNITS_READ: u64 = 5;
@@ -761,6 +764,11 @@ impl<'o> StreamsLeftOut<'o> {
         let package = decoded_as
             .filter(|name| *name == PACKAGE_STREAM)
             .and_then(|_| stream.read_apart());
+        if decoded_as == Some(WORD_DOCUMENT_STREAM)
+            && let Some(document) = stream.read_apart()
+        {
+            self.lost_something |= WordBasicMacros::may_be_in(document, context)?;
+        }
         if left.as_stored {
             let ended_before = match self.raw_stream_inflated(chain) {
                 Some(InflatedUpTo::TheEnd(up_to)) => Some(up_to),

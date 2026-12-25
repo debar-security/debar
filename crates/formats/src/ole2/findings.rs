@@ -4,7 +4,9 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::little_endian::Fields;
 use crate::ole2::directory::{DirectoryEntry, EntryType};
-use crate::ole2::folders::PACKAGE_STREAM;
+use crate::ole2::folders::{
+    COMPILED_PROJECT_STREAM, PACKAGE_STREAM, PRESENTATION_STREAM, WORD_DOCUMENT_STREAM,
+};
 use crate::ole2::hangul_documents::{
     DOCUMENT_INFORMATION_STREAM, HANGUL_HEADER_BYTES_READ, HANGUL_HEADER_STREAM, HangulHeader,
 };
@@ -14,12 +16,11 @@ use crate::ole2::stream_decoding::{CompressedAs, carries_the_compressed_stream_m
 use crate::raw_deflate_stream::StopsAt;
 
 const MACRO_STREAM_NAMES: [&str; 4] = [
-    "_vba_project",
-    "powerpoint document",
-    "worddocument",
+    COMPILED_PROJECT_STREAM,
+    PRESENTATION_STREAM,
+    WORD_DOCUMENT_STREAM,
     PACKAGE_STREAM,
 ];
-const VBA_PROJECT_NAME: &str = "_vba_project";
 pub const LISTED_WORKBOOK_NAME: &str = "workbook";
 const WORKBOOK_NAMES: [&str; 2] = [LISTED_WORKBOOK_NAME, "book"];
 const BOUNDSHEET: u16 = 0x85;
@@ -29,7 +30,7 @@ const DRAWING_GROUP: u16 = 0xeb;
 const BIFF_HEADER_BYTES: usize = 4;
 const BIFF_READ_BYTES: usize = 4096;
 const ENCRYPTION_STREAM_NAMES: [&str; 2] = ["encryptioninfo", "encryptedpackage"];
-const WORD_LIKE_NAMES: [&str; 2] = ["worddocument", "powerpoint document"];
+const WORD_LIKE_NAMES: [&str; 2] = [WORD_DOCUMENT_STREAM, PRESENTATION_STREAM];
 const WORD_IDENTIFIER: u16 = 0xa5ec;
 const WORD_FLAGS_AT: usize = 10;
 const WORD_ENCRYPTED_FLAG: u16 = 0x0100;
@@ -152,7 +153,7 @@ impl Findings {
 
     pub fn note_a_streams_name(&mut self, name: &str) {
         self.project.names_a_macro_stream |= MACRO_STREAM_NAMES.contains(&name);
-        self.project.holds_a_vba_project |= name == VBA_PROJECT_NAME;
+        self.project.holds_a_vba_project |= name == COMPILED_PROJECT_STREAM;
     }
 
     pub fn are_read_from_a_stream_named(name: &str) -> bool {

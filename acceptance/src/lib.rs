@@ -51,6 +51,7 @@ pub mod tar_archive;
 pub mod tnef_file;
 pub mod vba_project;
 pub mod windows_executable;
+pub mod word_6_document;
 pub mod xz_files;
 pub mod zip_archive;
 

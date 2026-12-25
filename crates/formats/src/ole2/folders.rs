@@ -8,6 +8,8 @@ use crate::ole2::stream_bytes::StreamChain;
 use crate::ole2::walk::{FolderId, TOP_FOLDER};
 
 pub const PROJECT_DIRECTORY_STREAM: &str = "dir";
+pub const COMPILED_PROJECT_STREAM: &str = "_vba_project";
+pub const WORD_DOCUMENT_STREAM: &str = "worddocument";
 pub const PRESENTATION_STREAM: &str = "powerpoint document";
 pub const PACKAGE_STREAM: &str = "_1_ole10native";
 const MAP_ENTRY_BYTES: u64 = 64;
@@ -34,7 +36,15 @@ pub struct Folders {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FolderOutput {
     Stream(StreamChain),
-    ProjectText { dir: StreamChain, folder: FolderId },
+    CompiledProject {
+        project: StreamChain,
+        folder: FolderId,
+    },
+    WordDocument(StreamChain),
+    ProjectText {
+        dir: StreamChain,
+        folder: FolderId,
+    },
     Workbook(StreamChain),
     Presentation(StreamChain),
     Package(StreamChain),
@@ -196,13 +206,24 @@ impl Folders {
 
 enum Task {
     Process(FolderId),
+    CompiledProject {
+        project: StreamChain,
+        folder: FolderId,
+    },
+    WordDocument(StreamChain),
     Projects(FolderId),
-    Project { dir: StreamChain, folder: FolderId },
+    Project {
+        dir: StreamChain,
+        folder: FolderId,
+    },
     Workbooks(FolderId),
     Workbook(StreamChain),
     Presentation(StreamChain),
     Package(StreamChain),
-    Scan { folder: FolderId, item: usize },
+    Scan {
+        folder: FolderId,
+        item: usize,
+    },
 }
 
 pub struct FolderScan {
@@ -213,6 +234,10 @@ pub struct FolderScan {
 }
 
 impl FolderScan {
+    pub fn a_stream_is_named(&self, name: &str) -> bool {
+        self.folders.ordinals.contains_key(&Some(name.to_owned()))
+    }
+
     pub fn streams_named(&self, folder: FolderId, name: &str) -> Vec<StreamChain> {
         let items = self.folders.items_of(folder);
         let Some(in_name_order) = &self.in_name_order else {
@@ -259,13 +284,26 @@ impl Iterator for FolderScan {
                     }
                     if self.steps.projects_are_read {
                         self.tasks.push(Task::Projects(folder));
+                        let documents = self.streams_named(folder, WORD_DOCUMENT_STREAM);
+                        self.tasks
+                            .extend(documents.into_iter().map(Task::WordDocument));
                         let presentations = self.streams_named(folder, PRESENTATION_STREAM);
                         self.tasks
                             .extend(presentations.into_iter().map(Task::Presentation));
+                        let projects = self.streams_named(folder, COMPILED_PROJECT_STREAM);
+                        self.tasks.extend(
+                            projects
+                                .into_iter()
+                                .map(|project| Task::CompiledProject { project, folder }),
+                        );
                     }
                     let packages = self.streams_named(folder, PACKAGE_STREAM);
                     self.tasks.extend(packages.into_iter().map(Task::Package));
                 }
+                Task::CompiledProject { project, folder } => {
+                    return Some(FolderOutput::CompiledProject { project, folder });
+                }
+                Task::WordDocument(chain) => return Some(FolderOutput::WordDocument(chain)),
                 Task::Projects(folder) => {
                     let directories = self.folders.project_directories_below(folder);
                     self.tasks.extend(

@@ -353,6 +353,9 @@ pub enum PartRole {
     View {
         matched_as: ObjectKind,
     },
+    ViewWithoutHashLookups {
+        matched_as: ObjectKind,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
