@@ -3,9 +3,9 @@ use std::rc::Rc;
 use debar_formats::{
     Accounts, BoundedMemory, ByteStore, ContentBeingScanned, ContextOfTheObject,
     DEFAULT_DEEPEST_RTF_OBJECT_DATA, DecoderHistoryHeld, FormatModule, INSTALL_SHIELD_PACKAGES,
-    INSTALL_SHIELD_PROGRAMS, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow,
-    PartBytes, ProducedBytesHeld, Production, ReadFrom, Room, Settlement, StoreError, StoreFault,
-    WorkBeyondTheReference,
+    INSTALL_SHIELD_PROGRAMS, Limit, ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow,
+    PartBytes, ProducedBytesHeld, Production, Reached, ReadFrom, Room, Settlement, StoreError,
+    StoreFault, WorkBeyondTheReference,
 };
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
@@ -163,6 +163,13 @@ pub fn opened_keeping(
             } => accounts.scanned(*lies),
             _ => {}
         }
+    }
+    drop(readings);
+    if context
+        .into_refusals()
+        .contains(&Reached::BeyondTheReference(Limit::AddedScanTime))
+    {
+        return Err(InputError::WorkSpent.into());
     }
     Ok(handed_on)
 }

@@ -25,6 +25,8 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 16] = [
         "a resource of an image's property list that is empty",
     ),
     ("arj/members.rs", "a member of no bytes"),
+    ("cabinet/files.rs", "a file of no bytes"),
+    ("egg/files.rs", "a file of no bytes"),
     (
         "install_shield/cabinet_sets.rs",
         "what lies behind the tables of a cabinet is no file",
@@ -33,8 +35,6 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 16] = [
         "install_shield/cabinet_sets.rs",
         "what lies between the headers of a cabinet is no file",
     ),
-    ("cabinet/files.rs", "a file of no bytes"),
-    ("egg/files.rs", "a file of no bytes"),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
@@ -48,7 +48,7 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 16] = [
     ("rar/entries.rs", "a file of no bytes"),
     ("zip/members.rs", "a ZIP entry said to hold no data"),
 ];
-const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 9] = [
+const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 7] = [
     (
         "arj.rs",
         "an ARJ mark with no main header after it that holds",
@@ -60,14 +60,6 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 9] = [
     (
         "install_shield.rs",
         "a mark with no cabinet header that holds behind it",
-    ),
-    (
-        "install_shield/marked_cabinets.rs",
-        "four letters with no InstallShield cabinet behind them",
-    ),
-    (
-        "install_shield/setups.rs",
-        "a mark of a setup with no file behind it",
     ),
     (
         "windows_executable_sections.rs",
