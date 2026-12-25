@@ -72,6 +72,7 @@ mod lzma_history;
 mod lzma_range_coder;
 mod lzx;
 mod mach_o_universal;
+mod made_again;
 mod mail;
 mod mew_packed_executables;
 mod module;

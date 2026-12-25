@@ -27,12 +27,14 @@ pub enum ScriptEnd {
     Finished(Box<FinishedScript>),
     LeftOutForItsMemory {
         most_to_write_its_own_tokens: Option<MostToWrite>,
+        most_held: u64,
     },
 }
 
 pub struct FinishedScript {
     pub writer: ScriptWriter,
     pub held: u64,
+    pub most_held: u64,
     pub cut_by_the_decoding_allowance: bool,
     pub most_to_write_its_own_tokens: Option<MostToWrite>,
 }
@@ -49,6 +51,7 @@ pub struct Script {
     pub most_held: Option<u64>,
     pub left_out_for_its_memory: bool,
     pub work: ViewWork,
+    most_held_so_far: u64,
     unpacked_bytes_read_at_once: usize,
 }
 
@@ -66,6 +69,7 @@ impl Script {
             most_held: bounds.most_held,
             left_out_for_its_memory: false,
             work,
+            most_held_so_far: 0,
             unpacked_bytes_read_at_once: UNPACKED_BYTES_READ_AT_ONCE,
         }
     }
@@ -88,6 +92,7 @@ impl Script {
     }
 
     pub fn leave_out_if_past_its_memory(&mut self, held: u64) {
+        self.most_held_so_far = self.most_held_so_far.max(held);
         if self.most_held.is_some_and(|most| held > most) {
             self.leave_out();
         }
@@ -127,6 +132,7 @@ impl Script {
         if self.left_out_for_its_memory {
             return ScriptEnd::LeftOutForItsMemory {
                 most_to_write_its_own_tokens,
+                most_held: self.most_held_so_far,
             };
         }
         let distinct_names = self.text.distinct_names();
@@ -134,6 +140,7 @@ impl Script {
         ScriptEnd::Finished(Box::new(FinishedScript {
             writer: ScriptWriter::new(self.tokens.into_tokens(), self.text, names, self.work),
             held,
+            most_held: self.most_held_so_far,
             cut_by_the_decoding_allowance: self.cut_by_the_decoding_allowance,
             most_to_write_its_own_tokens,
         }))
@@ -184,6 +191,7 @@ impl Script {
             current,
             open_parentheses,
             room,
+            most_held_so_far: 0,
             lexemes_to_the_next_look: LEXEMES_BETWEEN_LOOKS_AT_THE_MEMORY,
             past_its_room: false,
             work,
@@ -193,7 +201,10 @@ impl Script {
             recording.record_within_its_room(lexeme);
         });
         recording.look_at_the_memory();
-        if recording.past_its_room {
+        let most_held = recording.most_held_so_far.saturating_add(held_beside);
+        let past_its_room = recording.past_its_room;
+        self.most_held_so_far = self.most_held_so_far.max(most_held);
+        if past_its_room {
             self.leave_out();
         }
         read_to
@@ -248,6 +259,7 @@ struct Recording<'s> {
     current: &'s mut ScopeId,
     open_parentheses: &'s mut usize,
     room: Option<u64>,
+    most_held_so_far: u64,
     lexemes_to_the_next_look: usize,
     past_its_room: bool,
     work: &'s ViewWork,
@@ -268,7 +280,9 @@ impl Recording<'_> {
     }
 
     fn look_at_the_memory(&mut self) {
-        self.past_its_room |= self.room.is_some_and(|room| self.most_held() > room);
+        let held = self.most_held();
+        self.most_held_so_far = self.most_held_so_far.max(held);
+        self.past_its_room |= self.room.is_some_and(|room| held > room);
     }
 
     fn most_held(&self) -> u64 {

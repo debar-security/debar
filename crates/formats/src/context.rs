@@ -955,6 +955,19 @@ impl<'s> ModuleContext<'s> {
         &self.regenerated_reading
     }
 
+    pub(crate) fn places_kept_where_extra_content_did_not_fit(
+        &self,
+        refused: &ModuleError,
+    ) -> Option<BoundedMemory> {
+        match (self.content_being_scanned(), refused) {
+            (
+                ContentBeingScanned::Extra,
+                ModuleError::Store(StoreError::Refused(Limit::ExtraSize)),
+            ) => self.reading_beyond_the_reference.clone(),
+            _ => None,
+        }
+    }
+
     pub fn regenerated_reading_charged(
         &mut self,
         most_reading_state_bytes: u64,
