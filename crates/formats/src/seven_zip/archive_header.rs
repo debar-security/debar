@@ -1,8 +1,10 @@
-use crate::seven_zip::folder::{Coder, Folder};
+use debar_matching::SevenZipHeaderWork;
+
+use crate::seven_zip::folder::{Coder, Folder, streams_left_unbound};
 use crate::seven_zip::folder_on_demand::held_for_each_folder_member;
-use crate::seven_zip::header_reader::{
-    Bits, Checks, HeaderReader, Unread, beyond_the_flags, beyond_the_values_of_each_file,
-};
+use crate::seven_zip::folders::Folders;
+use crate::seven_zip::header_meter::HeaderMeter;
+use crate::seven_zip::header_reader::{Bits, Checks, ChecksPassed, HeaderReader, Unread};
 use crate::seven_zip::listed::Listed;
 use crate::seven_zip::methods::method_of;
 
@@ -62,16 +64,17 @@ pub struct StreamsInfo {
     pub data_offset: u64,
     pub bytes_of_all_packs: u64,
     pub pack_sizes: Option<Vec<u64>>,
-    pub folders: Vec<Folder>,
+    pub folders: Folders,
     pub unpack_streams: Option<UnpackStreams>,
 }
 
 impl StreamsInfo {
-    fn held_by_folders(&self) -> u64 {
-        self.folders
-            .iter()
+    fn held_by_folders(&self, meter: &HeaderMeter) -> Result<u64, Unread> {
+        Ok(self
+            .folders
+            .walked(meter)?
             .map(|folder| u64::from(folder.unpack_stream_count))
-            .fold(0, u64::saturating_add)
+            .fold(0, u64::saturating_add))
     }
 }
 
@@ -91,8 +94,8 @@ impl UnpackStreams {
             .copied()
     }
 
-    pub fn check(&self, index: u32) -> Option<u32> {
-        self.checks.of(index)
+    pub fn next_check_if_of(&self, index: u32, passed: &mut ChecksPassed) -> Option<u32> {
+        self.checks.next_if_of(index, passed)
     }
 }
 
@@ -166,7 +169,7 @@ pub fn archive_header(
         return Err(Unread::Damaged);
     }
     let files = files_info(reader)?;
-    reader.taken_if_next(END);
+    reader.taken_if_next(END)?;
     Ok((ArchiveHeader { streams, files }, of_folders))
 }
 
@@ -220,18 +223,23 @@ pub fn streams_info(
         }
     }
     if let Some(packs) = packs {
-        streams.take_the_packs(packs);
+        streams.take_the_packs(packs, reader.meter())?;
     }
-    if streams.folders.iter().any(Folder::sizes_contradict) {
+    if streams
+        .folders
+        .walked(reader.meter())?
+        .any(Folder::sizes_contradict)
+    {
         reader.holds_content_beside_the_list();
     }
-    let held = usize::try_from(streams.held_by_folders()).map_err(|_| Unread::Damaged)?;
+    let held =
+        usize::try_from(streams.held_by_folders(reader.meter())?).map_err(|_| Unread::Damaged)?;
     let of_folders = reader.listed(vec![(); held]);
     Ok((streams, of_folders))
 }
 
 impl StreamsInfo {
-    fn take_the_packs(&mut self, mut packs: PackInfo) {
+    fn take_the_packs(&mut self, mut packs: PackInfo, meter: &HeaderMeter) -> Result<(), Unread> {
         self.data_offset = packs.offset;
         self.bytes_of_all_packs = packs
             .sizes
@@ -239,7 +247,10 @@ impl StreamsInfo {
             .iter()
             .fold(0, |all, size| all.saturating_add(*size));
         let mut taken = Vec::new();
-        let of_folders = self.folders.iter().flat_map(|folder| &folder.pack_streams);
+        let of_folders = self
+            .folders
+            .walked(meter)?
+            .flat_map(|folder| &folder.pack_streams);
         for (index, _) in (0u32..).zip(of_folders) {
             let Some(size) = packs.sizes.taken() else {
                 break;
@@ -248,6 +259,7 @@ impl StreamsInfo {
             packs.digests.taken_if(|(of, _)| *of == index);
         }
         self.pack_sizes = Some(taken);
+        Ok(())
     }
 }
 
@@ -287,17 +299,17 @@ fn pack_info(reader: &mut HeaderReader<'_>) -> Result<PackInfo, Unread> {
     }
 }
 
-fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Unread> {
+fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Folders, Unread> {
     awaited(reader, FOLDER)?;
     let count = reader.count()?;
     reader.internal()?;
-    let mut folders = Vec::new();
+    let mut folders = Folders::default();
     for _ in 0..count {
         reader.hold(held_bytes::<Folder>())?;
-        folders.push(folder(reader)?);
+        folders.list(folder(reader)?);
     }
     awaited(reader, CODERS_UNPACK_SIZE)?;
-    for folder in &mut folders {
+    for folder in folders.walked_to_change_them(reader.meter())? {
         for _ in 0..folder.out_streams() {
             let size = reader.number()?;
             reader.hold(NUMBER_HELD_BYTES)?;
@@ -311,8 +323,10 @@ fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Unread> {
             CHECK => {
                 given.is_given(CHECK, reader);
                 let checks = reader.checks(count)?;
-                for (index, folder) in (0u32..).zip(folders.iter_mut()) {
-                    folder.check = checks.of(index);
+                let mut passed = ChecksPassed::default();
+                for (index, folder) in (0u32..).zip(folders.walked_to_change_them(reader.meter())?)
+                {
+                    folder.check = checks.next_if_of(index, &mut passed);
                 }
             }
             property => reader.property_beside_the_list(property)?,
@@ -321,6 +335,7 @@ fn unpack_info(reader: &mut HeaderReader<'_>) -> Result<Vec<Folder>, Unread> {
 }
 
 fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Unread> {
+    reader.meter().pay(SevenZipHeaderWork::FolderRead)?;
     let coder_count = reader.count()?;
     if !usize::try_from(coder_count).is_ok_and(|count| count <= MOST_CODERS) {
         return Err(Unread::Damaged);
@@ -343,8 +358,8 @@ fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Unread> {
         .checked_sub(bind_pair_count)
         .ok_or(Unread::Damaged)?;
     let pack_streams = if pack_stream_count == 1 {
-        let unbound = (0..in_streams)
-            .find(|stream| bind_pairs.iter().all(|(bound, _)| bound != stream))
+        let unbound = streams_left_unbound(in_streams, bind_pairs.iter().map(|(bound, _)| *bound))
+            .next()
             .ok_or(Unread::Damaged)?;
         reader.hold(STREAM_INDEX_HELD_BYTES)?;
         vec![unbound]
@@ -368,6 +383,7 @@ fn folder(reader: &mut HeaderReader<'_>) -> Result<Folder, Unread> {
 }
 
 fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Unread> {
+    reader.meter().pay(SevenZipHeaderWork::CoderRead)?;
     let mut flags = reader.byte()?;
     let id = reader.bytes(u64::from(flags & 0x0f))?;
     if id.len() > 8 {
@@ -423,12 +439,12 @@ fn coder(reader: &mut HeaderReader<'_>) -> Result<Coder, Unread> {
 
 fn substreams_info(
     reader: &mut HeaderReader<'_>,
-    folders: &mut [Folder],
+    folders: &mut Folders,
 ) -> Result<UnpackStreams, Unread> {
-    for folder in folders.iter_mut() {
+    for folder in folders.walked_to_change_them(reader.meter())? {
         folder.unpack_stream_count = 1;
     }
-    let mut count = u32::try_from(folders.len()).map_err(|_| Unread::Damaged)?;
+    let mut count = u32::try_from(folders.count()).map_err(|_| Unread::Damaged)?;
     let mut given = GivenOnce::default();
     let mut property;
     loop {
@@ -436,7 +452,7 @@ fn substreams_info(
         if property == UNPACK_STREAM_COUNTS {
             given.is_given(UNPACK_STREAM_COUNTS, reader);
             count = 0;
-            for folder in folders.iter_mut() {
+            for folder in folders.walked_to_change_them(reader.meter())? {
                 folder.unpack_stream_count = reader.count()?;
                 count = count
                     .checked_add(folder.unpack_stream_count)
@@ -451,7 +467,7 @@ fn substreams_info(
     }
     reader.hold(u64::from(count).saturating_mul(held_for_each_folder_member()))?;
     let mut sizes = Vec::new();
-    for folder in folders.iter() {
+    for folder in folders.walked(reader.meter())? {
         if folder.unpack_stream_count == 0 {
             continue;
         }
@@ -467,8 +483,10 @@ fn substreams_info(
         reader.hold(NUMBER_HELD_BYTES)?;
         sizes.push(folder.unpack_size().wrapping_sub(sum));
     }
-    let sizes_listed =
-        property == SIZE || folders.iter().all(|folder| folder.unpack_stream_count <= 1);
+    let sizes_listed = property == SIZE
+        || folders
+            .walked(reader.meter())?
+            .all(|folder| folder.unpack_stream_count <= 1);
     if property == SIZE {
         property = reader.number()?;
     }
@@ -494,19 +512,23 @@ fn substreams_info(
 
 fn substream_checks(
     reader: &mut HeaderReader<'_>,
-    folders: &[Folder],
+    folders: &Folders,
     count: u32,
 ) -> Result<Checks, Unread> {
     let listed_count: u32 = folders
-        .iter()
+        .walked(reader.meter())?
         .filter(|folder| folder.unpack_stream_count != 1 || folder.check.is_none())
         .map(|folder| folder.unpack_stream_count)
         .fold(0u32, u32::wrapping_add);
     let listed = reader.checks(listed_count)?;
+    reader.meter().pay(SevenZipHeaderWork::StreamsWalked {
+        streams: listed_count,
+    })?;
     let mut checks = Checks::default();
     let mut stream = 0u32;
     let mut listed_index = 0u32;
-    for folder in folders {
+    let mut passed = ChecksPassed::default();
+    for folder in folders.walked(reader.meter())? {
         if folder.unpack_stream_count == 1
             && let Some(check) = folder.check
         {
@@ -522,7 +544,7 @@ fn substream_checks(
             .min(listed_count.saturating_sub(listed_index));
         for _ in 0..taken {
             if stream < count {
-                if let Some(check) = listed.of(listed_index) {
+                if let Some(check) = listed.next_if_of(listed_index, &mut passed) {
                     reader.hold(NUMBER_HELD_BYTES)?;
                     checks.defined.push((stream, check));
                 }
@@ -592,15 +614,18 @@ fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Unread> {
                 given.is_given(property, reader);
                 let data = reader.bytes(size)?;
                 let beyond = match property {
-                    ANTI_ITEMS => beyond_the_flags(data, empty_stream_count),
+                    ANTI_ITEMS => reader.beyond_the_flags(data, empty_stream_count),
                     START_POSITIONS => {
-                        beyond_the_values_of_each_file(data, files.count, POSITION_BYTES)
+                        reader.beyond_the_values_of_each_file(data, files.count, POSITION_BYTES)
                     }
-                    _ => beyond_the_values_of_each_file(data, files.count, TIME_BYTES),
+                    _ => reader.beyond_the_values_of_each_file(data, files.count, TIME_BYTES),
                 };
                 match beyond {
                     Ok(beyond) => reader.holds_beside_the_list(beyond),
-                    Err(_) => reader.holds_content_beside_the_list(),
+                    Err(Unread::WorkSpent) => return Err(Unread::WorkSpent),
+                    Err(Unread::Damaged | Unread::BeyondTheAllowance) => {
+                        reader.holds_content_beside_the_list();
+                    }
                 }
             }
             _ => reader.sized_property_beside_the_list(property, size)?,
@@ -609,37 +634,30 @@ fn files_info(reader: &mut HeaderReader<'_>) -> Result<FilesInfo, Unread> {
 }
 
 fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Names, Unread> {
-    let (whole_units, odd_byte) = utf16.as_chunks::<2>();
+    let (mut units, odd_byte) = utf16.as_chunks::<2>();
     if !odd_byte.is_empty() {
         return Err(Unread::Damaged);
     }
-    let mut units = whole_units.iter();
     let mut names = Names::default();
     for _ in 0..count {
-        let mut name_ended = false;
-        let mut cut = false;
-        for unit in units.by_ref() {
-            if *unit == [0, 0] {
-                name_ended = true;
-                break;
-            }
-            let [low, _] = *unit;
-            if low == 0 {
-                cut = true;
-            }
-            if !cut {
-                reader.hold(1)?;
-                names.low_bytes.push(low);
-            }
-        }
-        if !name_ended {
+        let ends_at = units.iter().position(|unit| *unit == [0, 0]);
+        let (name, after) = units.split_at(ends_at.unwrap_or(units.len()));
+        reader.meter().pay(SevenZipHeaderWork::NameRead {
+            characters: name.len(),
+        })?;
+        let cut_at = name.iter().position(|[low, _]| *low == 0);
+        let kept = name.get(..cut_at.unwrap_or(name.len())).unwrap_or_default();
+        reader.hold(u64::try_from(kept.len()).unwrap_or(u64::MAX))?;
+        names.low_bytes.extend(kept.iter().map(|[low, _]| *low));
+        let [_, after_the_end @ ..] = after else {
             return Err(Unread::Damaged);
-        }
+        };
+        units = after_the_end;
         reader.hold(NAME_END_HELD_BYTES)?;
         let end = u32::try_from(names.low_bytes.len()).map_err(|_| Unread::Damaged)?;
         names.ends.push(end);
     }
-    if units.next().is_some() {
+    if !units.is_empty() {
         return Err(Unread::Damaged);
     }
     Ok(names)
@@ -648,6 +666,9 @@ fn names(reader: &mut HeaderReader<'_>, utf16: &[u8], count: u32) -> Result<Name
 #[cfg(test)]
 mod tests {
     use super::{CODERS_UNPACK_SIZE, END, FOLDER, unpack_info};
+    use debar_matching::WorkMeter;
+
+    use crate::seven_zip::header_meter::HeaderMeter;
     use crate::seven_zip::header_reader::{HeaderReader, Unread};
 
     const HELD_PER_HEADER_BYTE: u64 = 16;
@@ -669,7 +690,11 @@ mod tests {
             .unwrap_or(u64::MAX)
             .saturating_mul(HELD_PER_HEADER_BYTE);
 
-        let read = unpack_info(&mut HeaderReader::new(&header, allowance));
+        let read = unpack_info(&mut HeaderReader::new(
+            &header,
+            allowance,
+            HeaderMeter::charging(WorkMeter::unlimited()),
+        ));
 
         assert_eq!(read.err(), Some(Unread::BeyondTheAllowance));
     }

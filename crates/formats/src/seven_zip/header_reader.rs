@@ -1,13 +1,16 @@
+use debar_matching::SevenZipHeaderWork;
+
+use crate::seven_zip::header_meter::HeaderMeter;
 use crate::seven_zip::listed::{Listed, NotTaken};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
     Damaged,
     BeyondTheAllowance,
+    WorkSpent,
 }
 
 const LARGEST_COUNT: u64 = 0x8000_0000;
-const NUMBER_BYTES: u32 = 8;
 const CHECK_HELD_BYTES: u64 = 8;
 
 const DUMMY: u64 = 0x19;
@@ -26,10 +29,11 @@ pub struct HeaderReader<'h> {
     padding: Option<u8>,
     beside_the_list: BesideTheList,
     not_taken: NotTaken,
+    meter: HeaderMeter,
 }
 
 impl<'h> HeaderReader<'h> {
-    pub fn new(bytes: &'h [u8], allowance: u64) -> Self {
+    pub fn new(bytes: &'h [u8], allowance: u64, meter: HeaderMeter) -> Self {
         Self {
             bytes,
             allowance,
@@ -37,7 +41,12 @@ impl<'h> HeaderReader<'h> {
             padding: None,
             beside_the_list: BesideTheList::Padding,
             not_taken: NotTaken::default(),
+            meter,
         }
+    }
+
+    pub const fn meter(&self) -> &HeaderMeter {
+        &self.meter
     }
 
     pub const fn held(&self) -> u64 {
@@ -57,31 +66,30 @@ impl<'h> HeaderReader<'h> {
     }
 
     pub fn byte(&mut self) -> Result<u8, Unread> {
-        let (first, rest) = self.bytes.split_first().ok_or(Unread::Damaged)?;
-        self.bytes = rest;
-        Ok(*first)
+        self.bytes(1)?.first().copied().ok_or(Unread::Damaged)
     }
 
     pub fn bytes(&mut self, count: u64) -> Result<&'h [u8], Unread> {
-        let count = usize::try_from(count).map_err(|_| Unread::Damaged)?;
-        let (taken, rest) = self.bytes.split_at_checked(count).ok_or(Unread::Damaged)?;
+        let length = usize::try_from(count).map_err(|_| Unread::Damaged)?;
+        let (taken, rest) = self.bytes.split_at_checked(length).ok_or(Unread::Damaged)?;
+        self.meter
+            .pay(SevenZipHeaderWork::FieldRead { bytes: count })?;
         self.bytes = rest;
         Ok(taken)
     }
 
     pub fn number(&mut self) -> Result<u64, Unread> {
-        let first = self.byte()?;
-        let mut value = 0u64;
-        let mut mask = 0x80u8;
-        for index in 0..NUMBER_BYTES {
-            if first & mask == 0 {
-                let high = u64::from(first & mask.wrapping_sub(1));
-                return Ok(value.wrapping_add(high.wrapping_shl(index.saturating_mul(8))));
-            }
-            value |= u64::from(self.byte()?).wrapping_shl(index.saturating_mul(8));
-            mask >>= 1;
-        }
-        Ok(value)
+        let first = *self.bytes.first().ok_or(Unread::Damaged)?;
+        let more_bytes = first.leading_ones();
+        let number = self.bytes(u64::from(more_bytes).saturating_add(1))?;
+        let low = number
+            .iter()
+            .skip(1)
+            .rev()
+            .fold(0u64, |low, byte| low.wrapping_shl(8) | u64::from(*byte));
+        let high = u64::from(first & u8::MAX.checked_shr(more_bytes).unwrap_or(0));
+        let above_the_low = high.checked_shl(more_bytes.saturating_mul(8)).unwrap_or(0);
+        Ok(above_the_low | low)
     }
 
     pub fn count(&mut self) -> Result<u32, Unread> {
@@ -140,19 +148,23 @@ impl<'h> HeaderReader<'h> {
         Ok(())
     }
 
-    pub fn taken_if_next(&mut self, property: u64) {
+    pub fn taken_if_next(&mut self, property: u64) -> Result<(), Unread> {
         let from_here = self.bytes;
-        if self.number() != Ok(property) {
-            self.bytes = from_here;
+        match self.number() {
+            Ok(number) if number == property => {}
+            Err(Unread::WorkSpent) => return Err(Unread::WorkSpent),
+            Ok(_) | Err(Unread::Damaged | Unread::BeyondTheAllowance) => self.bytes = from_here,
         }
+        Ok(())
     }
 
-    pub fn ended(mut self) -> BesideTheList {
-        self.holds_beside_the_list(self.bytes);
+    pub fn ended(mut self) -> Result<BesideTheList, Unread> {
+        let after_the_list = self.bytes(self.left())?;
+        self.holds_beside_the_list(after_the_list);
         if !self.not_taken.is_nothing() {
             self.holds_content_beside_the_list();
         }
-        self.beside_the_list
+        Ok(self.beside_the_list)
     }
 
     pub fn listed<T>(&self, entries: Vec<T>) -> Listed<T> {
@@ -180,7 +192,10 @@ impl<'h> HeaderReader<'h> {
         if self.byte()? != 0 {
             return Ok(Flags::All);
         }
-        self.flags(count).map(Flags::Each)
+        let flags = self.flags(count)?;
+        self.meter
+            .pay(SevenZipHeaderWork::FlagsLookedUp { flags: count })?;
+        Ok(Flags::Each(flags))
     }
 
     pub fn checks(&mut self, count: u32) -> Result<Checks, Unread> {
@@ -205,23 +220,28 @@ impl Length for [u8] {
     }
 }
 
-pub fn beyond_the_flags(data: &[u8], count: u32) -> Result<&[u8], Unread> {
-    let mut flags = HeaderReader::new(data, 0);
-    flags.bytes(u64::from(count).div_ceil(8))?;
-    Ok(flags.bytes)
-}
+impl<'h> HeaderReader<'h> {
+    fn within(&self, data: &'h [u8]) -> Self {
+        Self::new(data, 0, self.meter.clone())
+    }
 
-pub fn beyond_the_values_of_each_file(
-    data: &[u8],
-    files: u32,
-    value_bytes: u64,
-) -> Result<&[u8], Unread> {
-    let mut values = HeaderReader::new(data, data.length());
-    values.values_of_each_file(files, value_bytes)?;
-    Ok(values.bytes)
-}
+    pub fn beyond_the_flags(&self, data: &'h [u8], count: u32) -> Result<&'h [u8], Unread> {
+        let mut flags = self.within(data);
+        flags.bytes(u64::from(count).div_ceil(8))?;
+        Ok(flags.bytes)
+    }
 
-impl HeaderReader<'_> {
+    pub fn beyond_the_values_of_each_file(
+        &self,
+        data: &'h [u8],
+        files: u32,
+        value_bytes: u64,
+    ) -> Result<&'h [u8], Unread> {
+        let mut values = self.within(data);
+        values.values_of_each_file(files, value_bytes)?;
+        Ok(values.bytes)
+    }
+
     pub fn values_of_each_file(&mut self, files: u32, value_bytes: u64) -> Result<(), Unread> {
         let defined = if self.byte()? == 0 {
             let flags = self.bytes(u64::from(files).div_ceil(8))?;
@@ -264,9 +284,7 @@ impl Bits {
     }
 
     pub fn set_count(&self) -> u32 {
-        (0..self.count)
-            .filter(|index| self.get(*index) == Some(true))
-            .fold(0u32, |set, _| set.saturating_add(1))
+        set_among(&self.packed, self.count)
     }
 }
 
@@ -290,27 +308,47 @@ pub struct Checks {
     pub defined: Vec<(u32, u32)>,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ChecksPassed(usize);
+
 impl Checks {
-    pub fn of(&self, index: u32) -> Option<u32> {
-        self.defined
-            .binary_search_by_key(&index, |(at, _)| *at)
-            .ok()
-            .and_then(|found| self.defined.get(found))
-            .map(|(_, check)| *check)
+    pub fn next_if_of(&self, index: u32, passed: &mut ChecksPassed) -> Option<u32> {
+        let (_, check) = self.defined.get(passed.0).filter(|(of, _)| *of == index)?;
+        passed.0 = passed.0.saturating_add(1);
+        Some(*check)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{HeaderReader, Unread};
+    use debar_matching::WorkMeter;
+
+    use super::{Checks, ChecksPassed, HeaderReader, Unread};
+    use crate::seven_zip::header_meter::HeaderMeter;
+
+    fn reader(bytes: &[u8], allowance: u64) -> HeaderReader<'_> {
+        HeaderReader::new(
+            bytes,
+            allowance,
+            HeaderMeter::charging(WorkMeter::unlimited()),
+        )
+    }
+
+    fn checks_of_both(checks: &Checks) -> (Option<u32>, Option<u32>) {
+        let mut passed = ChecksPassed::default();
+        (
+            checks.next_if_of(0, &mut passed),
+            checks.next_if_of(1, &mut passed),
+        )
+    }
 
     #[test]
     fn a_number_takes_one_more_byte_for_each_leading_one_bit() -> Result<(), Unread> {
-        assert_eq!(HeaderReader::new(&[0x7f], 0).number()?, 0x7f);
-        assert_eq!(HeaderReader::new(&[0x81, 0x02], 0).number()?, 0x0102);
-        assert_eq!(HeaderReader::new(&[0xc0, 0x34, 0x12], 0).number()?, 0x1234);
+        assert_eq!(reader(&[0x7f], 0).number()?, 0x7f);
+        assert_eq!(reader(&[0x81, 0x02], 0).number()?, 0x0102);
+        assert_eq!(reader(&[0xc0, 0x34, 0x12], 0).number()?, 0x1234);
         assert_eq!(
-            HeaderReader::new(&[0xff, 1, 2, 3, 4, 5, 6, 7, 8], 0).number()?,
+            reader(&[0xff, 1, 2, 3, 4, 5, 6, 7, 8], 0).number()?,
             0x0807_0605_0403_0201
         );
         Ok(())
@@ -318,19 +356,19 @@ mod tests {
 
     #[test]
     fn a_checks_list_holds_only_the_checks_it_defines() -> Result<(), Unread> {
-        let mut reader = HeaderReader::new(&[1, 1, 0, 0, 0, 2, 0, 0, 0], 64);
-        let checks = reader.checks(2)?;
-        assert_eq!((checks.of(0), checks.of(1)), (Some(1), Some(2)));
-        let mut reader = HeaderReader::new(&[0, 0b0100_0000, 9, 0, 0, 0], 64);
-        let checks = reader.checks(2)?;
-        assert_eq!((checks.of(0), checks.of(1)), (None, Some(9)));
+        let mut header = reader(&[1, 1, 0, 0, 0, 2, 0, 0, 0], 64);
+        let checks = header.checks(2)?;
+        assert_eq!(checks_of_both(&checks), (Some(1), Some(2)));
+        let mut header = reader(&[0, 0b0100_0000, 9, 0, 0, 0], 64);
+        let checks = header.checks(2)?;
+        assert_eq!(checks_of_both(&checks), (None, Some(9)));
         Ok(())
     }
 
     #[test]
     fn what_a_header_holds_is_bounded_by_its_allowance() {
         let flags = [0u8; 64];
-        let mut reader = HeaderReader::new(&flags, 32);
-        assert_eq!(reader.flags(512), Err(Unread::BeyondTheAllowance));
+        let mut header = reader(&flags, 32);
+        assert_eq!(header.flags(512), Err(Unread::BeyondTheAllowance));
     }
 }

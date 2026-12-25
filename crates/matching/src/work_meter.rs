@@ -13,6 +13,7 @@ mod matching_work;
 mod page_work;
 mod picture_work;
 mod setup_work;
+mod seven_zip_header_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
 pub use decoding_work::{Codec, Decoded, DecodingWork, FourStreamsJoined, RarFilter};
@@ -21,6 +22,7 @@ pub use lzfse_work::LzfseWork;
 pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
 pub use setup_work::SetupWork;
+pub use seven_zip_header_work::SevenZipHeaderWork;
 
 pub(crate) use instructions::PARTS_OF_A_UNIT;
 pub(crate) use matching_work::{
@@ -356,6 +358,14 @@ impl WorkMeter {
 
     pub fn charge_setup_within_the_budget(&self, setup: SetupWork) -> Result<(), InputError> {
         self.charge_parts_within_the_budget(setup.parts())
+    }
+
+    #[inline]
+    pub fn charge_seven_zip_header_within_the_budget(
+        &self,
+        walked: SevenZipHeaderWork,
+    ) -> Result<(), InputError> {
+        self.charge_parts_within_the_budget(walked.parts())
     }
 
     pub(crate) fn charge_probing_within_the_budget(
