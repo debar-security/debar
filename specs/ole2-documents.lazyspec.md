@@ -52,20 +52,52 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## The Modules A VBA Project's Performance Cache Names Are Matched As They Are Written
 
 - A project's `_VBA_PROJECT` stream caches, for the version of Office that wrote it, each module's stream name and the place in that stream where its source begins. Each module's source is decompressed from there, from every stream of that name in the same storage.
-- The source is matched with its letters, spaces and lines as the module holds them, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document; it is no object of its own and is tested against no hash signature.
+- The source is matched with its letters, spaces and lines as the module holds them, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document, and it is tested against no hash signature.
 - It is matched beside the project's text, which its `dir` stream gives, and also where the `dir` stream is missing or gives none.
-- A module that does not decompress takes no other with it. A cache that names a stream the document does not hold, that is cut short, or that counts more than 1,000 modules gives none.
+- A module that does not decompress, or whose stream the document does not hold, takes no other with it. A cache that is cut short gives the modules before the cut. One that counts more than 1,000 modules gives none.
+
+## Every Form A Performance Cache Is Written In Leads To Its Modules
+
+- A cache is read in either byte order, with one run of references or several, whatever lies between them, with or without the lengths before its count of modules, wherever its marks fall, and with modules of the shorter and the longer form.
+
+## A Module's Stream Is Found By The Name Its Cache Writes
+
+- A name is compared without regard to the case of its letters. A character outside printable ASCII is compared in the escaped form a storage's own names are given.
+- A name that is empty, starts with a zero or leads to no stream leaves out that module alone.
+
+## A Module Or Macro Is Judged As An Object Inside Its Document
+
+- A signature that names a container or intermediate layers sees the document around a module or macro as an OLE2 container, and what holds the document one layer further out.
+- A signature's size is compared with the module's or macro's own length. Offsets count from its first byte; one counted from the end matches in neither.
+
+## Streams Are Read Again For Their Macros In Proportion To Their Length
+
+- Modules and macros are read after everything else in the document, with an allowance of processor work of their own: a sixteenth of `limits.scan-work` for the scan and a sixteenth of `limits.all-programs-work` for signature programs. Whatever they meet, nothing else in the scan is lost.
+- All the modules, macros, names and storages that read a stream share one allowance: 32 times the stream's length. What lies past it is not read and names `damaged-structure`; what lies past the allowance of work names `scan-time`.
+- The same module, macro, cache or Word document is read once, however often it is named and however many storages share it.
 
 ## A Module The Performance Cache Names That Is Not Read Is Named
 
 - A module the cache names whose source does not decompress, or whose last chunk is longer than what its stream holds of it, names `damaged-structure`, and a file in which nothing is detected is `incomplete`.
-- A cache that cannot be read names `damaged-structure` only where its storage has no `dir` stream, since that stream names the same modules. An empty one names nothing.
+- A cache that cannot be read whole, or that names a stream the document does not hold, names `damaged-structure` unless the storage's `dir` stream gave modules and every other stream of the storage was read as a module.
+
+## A Stream Whose Modules No Text And No Cache Gives Is Named
+
+- A cache that names no module, in a storage holding a stream that neither its `dir` stream nor a cache gave as a module, names `damaged-structure`. It makes no difference that a `dir` stream is there: one that is empty, damaged or names other modules excuses nothing.
+- The project's own streams, `dir`, `_VBA_PROJECT` and those whose names start with `__SRP_`, need no reading as modules.
+
+## A Project Or Word Document No Storage Leads To Is Named
+
+- A `_VBA_PROJECT` stream whose directory entry no storage leads to names `damaged-structure` where it names a module or cannot be read, unless the project's text gave every module beside it. So does a `WordDocument` stream that lists macros.
 
 ## The Macros Of A Word 6 Or 95 Document Are Matched Deciphered
 
-- Each macro the command table of a `WordDocument` stream lists is matched as it is written, deciphered with its own key, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document; it is no object of its own and is tested against no hash signature.
+- Each macro the command table of a `WordDocument` stream lists is matched as it is written, deciphered with its own key, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document, and it is tested against no hash signature.
 - They are read whatever version the document says it is of.
-- Documents that lie in the same sectors have their macros matched once, as far as the longest of them reaches.
+
+## A Command Table Whose Place Passes The Largest Number Starts From The First Byte
+
+- The place of a Word document's commands is counted in 32 bits: a place past the largest such number starts over from the stream's first byte.
 
 ## A Macro Of A Word 6 Or 95 Document That Is Not Read Is Named
 
@@ -74,7 +106,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## A Module Or Macro Past A Limit Names That Limit
 
-- The file-size limit and what remains of the scan-size limit apply to each module and each macro. One past either is not matched, and that limit is named.
+- The file-size limit and what remains of the scan-size limit apply to each module and each macro. Of one past the file-size limit, or past the largest VBA module decompressed, what fits within it is matched, and the limit is named.
 
 ## A VBA Project's Text Is Converted From The Code Page It Names
 

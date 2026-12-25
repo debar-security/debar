@@ -19,7 +19,8 @@ pub enum CacheNumbers {
 }
 
 impl CacheNumbers {
-    fn number(self, number: usize) -> [u8; 2] {
+    #[must_use]
+    pub fn number(self, number: usize) -> [u8; 2] {
         let number = u16::try_from(number).unwrap_or(u16::MAX);
         match self {
             Self::LittleEndian => number.to_le_bytes(),
@@ -27,38 +28,127 @@ impl CacheNumbers {
         }
     }
 
-    fn text(self, text: &str) -> Vec<u8> {
+    #[must_use]
+    pub fn text(self, text: &str) -> Vec<u8> {
         match self {
             Self::LittleEndian => text.encode_utf16().flat_map(u16::to_le_bytes).collect(),
             Self::BigEndian => text.as_bytes().to_vec(),
         }
     }
+}
 
-    fn counted(self, text: &str) -> Vec<u8> {
-        let written = self.text(text);
-        [self.number(written.len()).as_slice(), &written].concat()
+pub struct RunOfReferences {
+    pub references: Vec<Vec<u8>>,
+    pub ends_with: [u8; 12],
+    pub before_the_next: Vec<u8>,
+}
+
+impl RunOfReferences {
+    #[must_use]
+    pub fn to(references: &[&str], numbers: CacheNumbers) -> Self {
+        Self {
+            references: references
+                .iter()
+                .map(|reference| numbers.text(reference))
+                .collect(),
+            ends_with: [0; 12],
+            before_the_next: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ModuleOfACache {
+    pub name: Vec<u8>,
+    pub offset: u32,
+    pub name_again: Vec<u8>,
+    pub in_the_longer_form: bool,
+    pub eights_before_the_offset: usize,
+}
+
+pub struct CacheOfModules {
+    pub numbers: CacheNumbers,
+    pub runs: Vec<RunOfReferences>,
+    pub zeros_before_the_mark: usize,
+    pub before_the_count: [Option<Vec<u8>>; 2],
+    pub modules: Vec<ModuleOfACache>,
+}
+
+impl CacheOfModules {
+    #[must_use]
+    pub fn naming(numbers: CacheNumbers, modules: &[(&str, u32)]) -> Self {
+        Self {
+            numbers,
+            runs: vec![RunOfReferences::to(
+                &["*\\G{000204EF-0000-0000-C000-000000000046}#4.0#9#VBE6.DLL#VBA"],
+                numbers,
+            )],
+            zeros_before_the_mark: 22,
+            before_the_count: [None, None],
+            modules: modules
+                .iter()
+                .map(|(name, offset)| ModuleOfACache {
+                    name: numbers.text(name),
+                    offset: *offset,
+                    ..ModuleOfACache::default()
+                })
+                .collect(),
+        }
+    }
+
+    #[must_use]
+    pub fn stream(&self) -> Vec<u8> {
+        let counted = |bytes: &[u8]| [self.numbers.number(bytes.len()).as_slice(), bytes].concat();
+        let mut stream = vec![0xcc, 0x61];
+        stream.extend_from_slice(&[0; 32]);
+        for run in &self.runs {
+            for reference in &run.references {
+                stream.extend(counted(reference));
+            }
+            stream.extend_from_slice(&run.ends_with);
+            stream.extend_from_slice(&run.before_the_next);
+        }
+        stream.extend(std::iter::repeat_n(0, self.zeros_before_the_mark));
+        stream.extend_from_slice(&[0xff; 2]);
+        for (length, bytes_after) in self.before_the_count.iter().zip([0, 100]) {
+            stream.extend(
+                length
+                    .as_ref()
+                    .map_or_else(|| vec![0xff; 2], |held| counted(held)),
+            );
+            stream.extend(std::iter::repeat_n(0, bytes_after));
+        }
+        stream.extend(self.numbers.number(self.modules.len()));
+        for module in &self.modules {
+            stream.extend(counted(&module.name));
+            stream.extend(counted(&module.name_again));
+            if module.in_the_longer_form {
+                stream.extend_from_slice(&[0xff, 0xff, 1, 1]);
+                stream.extend(counted(&[7; 6]));
+                stream.extend_from_slice(&[0; 8]);
+            } else {
+                stream.extend(counted(&[]));
+                stream.extend_from_slice(&[0; 10]);
+            }
+            stream.extend(self.numbers.number(module.eights_before_the_offset));
+            stream.extend(std::iter::repeat_n(
+                9,
+                module.eights_before_the_offset.saturating_mul(8),
+            ));
+            stream.extend_from_slice(&[0; 5]);
+            stream.extend(match self.numbers {
+                CacheNumbers::LittleEndian => module.offset.to_le_bytes(),
+                CacheNumbers::BigEndian => module.offset.to_be_bytes(),
+            });
+            stream.extend_from_slice(&[0; 2]);
+        }
+        stream
     }
 }
 
 #[must_use]
 pub fn vba_project_stream_caching(numbers: CacheNumbers, modules: &[(&str, u32)]) -> Vec<u8> {
-    let mut stream = vec![0xcc, 0x61];
-    stream.extend_from_slice(&[0; 32]);
-    stream.extend(numbers.counted("*\\G{000204EF-0000-0000-C000-000000000046}#4.0#9#VBE6.DLL#VBA"));
-    stream.extend_from_slice(&[0; 34]);
-    stream.extend_from_slice(&[0xff; 6]);
-    stream.extend_from_slice(&[0; 100]);
-    stream.extend(numbers.number(modules.len()));
-    for (name, offset) in modules {
-        stream.extend(numbers.counted(name));
-        stream.extend_from_slice(&[0; 21]);
-        stream.extend(match numbers {
-            CacheNumbers::LittleEndian => offset.to_le_bytes(),
-            CacheNumbers::BigEndian => offset.to_be_bytes(),
-        });
-        stream.extend_from_slice(&[0; 2]);
-    }
-    stream
+    CacheOfModules::naming(numbers, modules).stream()
 }
 
 #[must_use]

@@ -16,6 +16,7 @@ pub struct FieldsInOrder<S> {
     stream: StreamedContainer<S>,
     length: u64,
     pub at: u64,
+    bytes_read: u64,
     work: WorkMeter,
 }
 
@@ -25,6 +26,7 @@ impl<S: ObjectBytes> FieldsInOrder<S> {
             length: stream.length(),
             stream: StreamedContainer::new(stream, Reading::First),
             at: 0,
+            bytes_read: 0,
             work,
         }
     }
@@ -33,8 +35,8 @@ impl<S: ObjectBytes> FieldsInOrder<S> {
         self.length
     }
 
-    pub const fn is_past_its_end(&self) -> bool {
-        self.at >= self.length
+    pub const fn bytes_read(&self) -> u64 {
+        self.bytes_read
     }
 
     pub const fn skip(&mut self, bytes: u64) {
@@ -79,6 +81,7 @@ impl<S: ObjectBytes> FieldsInOrder<S> {
     fn fill(&mut self, field: &mut [u8]) -> Result<bool, InputError> {
         let is_held = self.holds(field.length());
         let bytes_read = if is_held { field.length() } else { 0 };
+        self.bytes_read = self.bytes_read.saturating_add(bytes_read);
         self.work
             .charge_setup_within_the_budget(SetupWork::DocumentWalk {
                 objects_read: 0,

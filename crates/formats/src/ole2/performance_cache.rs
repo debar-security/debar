@@ -25,27 +25,30 @@ const MOST_MODULES: u16 = 1000;
 const LOWEST_CONTROL_CHARACTER_WITHOUT_A_DIGIT: u8 = 10;
 const MODULE_HELD_BYTES: u64 = 128;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModuleAt {
-    pub stream_name: String,
+    pub stream_name: Option<String>,
     pub offset: u32,
 }
 
 impl ModuleAt {
     pub fn name_bytes(&self) -> u64 {
-        u64::try_from(self.stream_name.capacity()).unwrap_or(u64::MAX)
+        self.stream_name
+            .as_ref()
+            .map_or(0, |name| u64::try_from(name.capacity()).unwrap_or(u64::MAX))
     }
 }
 
-pub struct ModulesNamed {
+pub struct PerformanceCache {
     pub modules: Vec<ModuleAt>,
+    pub end: CacheEnd,
     held: GrowingRoom,
 }
 
-pub enum PerformanceCache {
-    Names(ModulesNamed),
-    HoldsNoModule,
-    Unreadable,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CacheEnd {
+    AfterItsModules,
+    BeforeItsModules,
     WithoutMemory,
 }
 
@@ -56,40 +59,41 @@ struct ReferencesRead {
 
 pub fn modules_named_in<S: ObjectBytes>(
     cache: &mut FieldsInOrder<S>,
-    names_a_stream: &dyn Fn(&str) -> bool,
     memory: &BoundedMemory,
 ) -> Result<PerformanceCache, InputError> {
-    if cache.length() == 0 {
-        return Ok(PerformanceCache::HoldsNoModule);
-    }
-    if cache.bytes()? != Some(CACHE_MARK) {
-        return Ok(PerformanceCache::Unreadable);
-    }
-    let Some(order) = past_the_references(cache)? else {
-        return Ok(PerformanceCache::Unreadable);
-    };
-    let count = match module_count(cache, order)? {
-        Some(0) => return Ok(PerformanceCache::HoldsNoModule),
-        Some(count) if count <= MOST_MODULES => count,
-        Some(_) | None => return Ok(PerformanceCache::Unreadable),
-    };
-    let mut named = ModulesNamed {
+    let mut read = PerformanceCache {
         modules: Vec::new(),
+        end: CacheEnd::BeforeItsModules,
         held: memory.growing_room(),
     };
+    if cache.length() == 0 {
+        read.end = CacheEnd::AfterItsModules;
+        return Ok(read);
+    }
+    if cache.bytes()? != Some(CACHE_MARK) {
+        return Ok(read);
+    }
+    let Some(order) = past_the_references(cache)? else {
+        return Ok(read);
+    };
+    let Some(count) = module_count(cache, order)?.filter(|count| *count <= MOST_MODULES) else {
+        return Ok(read);
+    };
     for _ in 0..count {
-        let Some(module) = module_at(cache, order, names_a_stream)? else {
-            return Ok(PerformanceCache::Unreadable);
+        let Some(module) = module_at(cache, order)? else {
+            return Ok(read);
         };
-        if !named
+        if !read
             .held
             .grown_by(MODULE_HELD_BYTES.saturating_add(module.name_bytes()))
         {
-            return Ok(PerformanceCache::WithoutMemory);
+            read.end = CacheEnd::WithoutMemory;
+            return Ok(read);
         }
-        named.modules.push(module);
+        read.modules.push(module);
     }
-    Ok(PerformanceCache::Names(named))
+    read.end = CacheEnd::AfterItsModules;
+    Ok(read)
 }
 
 fn past_the_references<S: ObjectBytes>(
@@ -185,13 +189,16 @@ fn first_bytes_of_the_characters(
     written: &[u8],
     order: ByteOrder,
 ) -> impl Iterator<Item = u8> + '_ {
-    let bytes_a_character = match order {
+    written
+        .chunks_exact(bytes_a_character(order))
+        .filter_map(|character| character.first().copied())
+}
+
+const fn bytes_a_character(order: ByteOrder) -> usize {
+    match order {
         ByteOrder::LittleEndian => 2,
         ByteOrder::BigEndian => 1,
-    };
-    written
-        .chunks_exact(bytes_a_character)
-        .filter_map(|character| character.first().copied())
+    }
 }
 
 fn module_count<S: ObjectBytes>(
@@ -233,7 +240,6 @@ fn length_or_none(length: u16) -> u64 {
 fn module_at<S: ObjectBytes>(
     cache: &mut FieldsInOrder<S>,
     order: ByteOrder,
-    names_a_stream: &dyn Fn(&str) -> bool,
 ) -> Result<Option<ModuleAt>, InputError> {
     let Some(length) = cache.u16(order)? else {
         return Ok(None);
@@ -241,9 +247,7 @@ fn module_at<S: ObjectBytes>(
     let Some(written) = cache.run_of(length)? else {
         return Ok(None);
     };
-    let Some(stream_name) = stream_name(&written, order).filter(|name| names_a_stream(name)) else {
-        return Ok(None);
-    };
+    let stream_name = stream_name(&written, order);
     let Some(length) = cache.u16(order)? else {
         return Ok(None);
     };
@@ -275,23 +279,44 @@ fn module_at<S: ObjectBytes>(
 }
 
 fn stream_name(written: &[u8], order: ByteOrder) -> Option<String> {
-    let mut name = String::new();
-    let mut characters = first_bytes_of_the_characters(written, order).peekable();
-    if characters.peek() == Some(&0) {
+    let bytes_a_character = bytes_a_character(order);
+    let whole = written
+        .len()
+        .saturating_sub(written.len() % bytes_a_character);
+    let written = written.get(..whole)?;
+    if written.first() == Some(&0) {
         return None;
     }
-    while let Some(character) = characters.next() {
+    let mut name = String::new();
+    for at in (0..whole).step_by(bytes_a_character) {
+        let character = *written.get(at)?;
         if (0x20..0x7f).contains(&character) {
             name.push(char::from(character.to_ascii_lowercase()));
         } else if character < LOWEST_CONTROL_CHARACTER_WITHOUT_A_DIGIT {
             name.push('_');
             name.push(char::from(b'0'.saturating_add(character)));
             name.push('_');
-        } else if order == ByteOrder::BigEndian && characters.peek().is_none() {
-            break;
+        } else if let Some(next) = written.get(at.saturating_add(1)) {
+            escaped_into(&mut name, character, *next);
         } else {
-            return None;
+            break;
         }
     }
     (!name.is_empty()).then_some(name)
+}
+
+fn escaped_into(name: &mut String, character: u8, next: u8) {
+    let high = if character.is_ascii() {
+        u16::from(character) << 8
+    } else {
+        0
+    };
+    let low = i16::from(i8::from_ne_bytes([next]));
+    let written = high | u16::from_ne_bytes(low.to_ne_bytes());
+    name.push('_');
+    for shift in [0, 4, 8] {
+        let letter = u8::try_from((written >> shift) & 0xf).unwrap_or(0);
+        name.push(char::from(b'a'.saturating_add(letter)));
+    }
+    name.push_str("aa_");
 }

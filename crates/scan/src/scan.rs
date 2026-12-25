@@ -8,13 +8,14 @@ use debar_formats::{
     Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
     PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production,
     ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
-    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
-    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    ReadingCharged, Regenerable, RoomToMatchAlone, RunEnd, RunFailure, SUBSIGNATURE_FACTS,
+    ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust,
+    SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays,
+    TriggerFacts, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons,
+    fingerprint_picture, holds_an_mbr_partition_table, links_in, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -60,8 +61,8 @@ use crate::evidence::{
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
 use crate::layers::{
-    Arrival, BrokenUnlessOpenedAs, Embedding, FoundChild, HashLookups, Layer, Layers, Naming,
-    OwnBytesPass, PlaceInTheTree, ProgramExecutable,
+    Arrival, BrokenUnlessOpenedAs, Embedding, FoundChild, Layer, Layers, Naming, OwnBytesPass,
+    PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
 use crate::not_scanned::{
@@ -233,6 +234,13 @@ fn scan_stopped_by(
         &held_by_modules,
         ledger.shared_work(),
     );
+    let matched_alone = Ledger::for_what_is_matched_alone(&settings.limits, stop);
+    let kept_to_match_alone = KeptBytes::new(
+        WhenMemoryIsFull::Spill(Arc::clone(settings.spill.0)),
+        settings.kept_bytes_settings(),
+        &held_by_modules,
+        matched_alone.shared_work(),
+    );
     let extra_work = ExtraWork::allowing(
         settings.limits.extra_content.longest_added_scan,
         stop.cloned(),
@@ -269,6 +277,8 @@ fn scan_stopped_by(
         settings,
         modules,
         ledger,
+        matched_alone,
+        kept_to_match_alone: &kept_to_match_alone,
         extra_ledger: None,
         extra_work: &extra_work,
         scanned_for,
@@ -689,6 +699,8 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     settings: &'s ScanSettings<'s>,
     modules: FormatModules<'r>,
     ledger: Ledger,
+    matched_alone: Ledger,
+    kept_to_match_alone: &'b KeptBytes,
     extra_ledger: Option<Ledger>,
     extra_work: &'b ExtraWork,
     scanned_for: ScannedFor,
@@ -749,6 +761,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let not_kept = self
             .kept
             .take_fault()
+            .or_else(|| self.kept_to_match_alone.take_fault())
             .or_else(|| self.extra_kept.take_fault());
         let flow = match not_kept {
             Some(not_kept) => Err(ScanFailure::Store(not_kept)),
@@ -977,7 +990,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_view(
         &mut self,
         matched_as: ObjectKind,
-        hash_lookups: HashLookups,
         bytes: Object<'o>,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
@@ -991,7 +1003,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers.push(Arrival::View, bytes, self.ledger.work());
         self.current_mut().kind = Some(matched_as);
-        self.current_mut().hash_lookups = hash_lookups;
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
         let flow = match self.pass(
@@ -1002,6 +1013,59 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(PassEnd::Aborted) => Ok(Flow::Abort),
             Err(failure) => Err(failure),
         };
+        let flow = self.stopped_if_the_work_was_spent(flow);
+        self.popped_after(flow)
+    }
+
+    fn on_the_ledger_of_what_is_matched_alone(
+        &mut self,
+        scanned: impl FnOnce(&mut Self) -> Result<Child, ScanFailure>,
+    ) -> Result<Child, ScanFailure> {
+        std::mem::swap(&mut self.ledger, &mut self.matched_alone);
+        let child = scanned(self);
+        let only_its_own_work_ended_it = self.ledger.scan_time_spent()
+            && !self.ledger.asked_to_stop()
+            && !self.a_first_match_was_made();
+        std::mem::swap(&mut self.ledger, &mut self.matched_alone);
+        Ok(match child? {
+            Child::Aborted if only_its_own_work_ended_it => Child::Refused(Limit::ScanTime),
+            child => child,
+        })
+    }
+
+    const fn ledger_of_what_is_matched_alone(&self) -> &Ledger {
+        if self.ledger.is_of_what_is_matched_alone() {
+            &self.ledger
+        } else {
+            &self.matched_alone
+        }
+    }
+
+    fn scan_alone(&mut self, kind: ObjectKind, bytes: Object<'o>) -> Result<Child, ScanFailure> {
+        if bytes.length() == 0 {
+            return Ok(Child::Scanned);
+        }
+        if let Err(limit) = self.ledger.count(bytes.length()) {
+            return self
+                .refused_unless(Err(limit))
+                .map(|refused| refused.unwrap_or(Child::Refused(limit)));
+        }
+        let of = self.current().id;
+        let hooks_the_owner_reaches = self.current().hooks_reached_as;
+        self.layers
+            .push(Arrival::MatchedAlone, bytes, self.ledger.work());
+        self.current_mut().kind = Some(kind);
+        self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
+        self.observer.view_pushed(self.current().id, of);
+        let flow = self
+            .pass(
+                GroupSelection::ForKindPlacedFromTheStartAlone(kind),
+                &MatchedGroups::default(),
+            )
+            .map(|end| match end {
+                PassEnd::Finished { .. } => Flow::Continue,
+                PassEnd::Aborted => Flow::Abort,
+            });
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.popped_after(flow)
     }
@@ -1829,6 +1893,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. }
                 | PartRole::ReadingOfOtherParts { .. }
                 | PartRole::NormalisedChild
+                | PartRole::MatchedAlone { .. }
         ) && self.nested_in_a_certificate_table()
         {
             Child::Aborted
@@ -1851,6 +1916,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             } if self.waits_as_extra_content(part) => {
                 self.extra_work
                     .meter()
+                    .charge_setup(SetupWork::ContentOutput);
+                false
+            }
+            ModuleOutput::Part(part)
+            | ModuleOutput::Settling {
+                settlement: Settlement::Part(part),
+                ..
+            } if matches!(part.role, PartRole::MatchedAlone { .. }) => {
+                self.ledger_of_what_is_matched_alone()
+                    .shared_work()
                     .charge_setup(SetupWork::ContentOutput);
                 false
             }
@@ -2234,6 +2309,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 PartRole::Child { .. }
                     | PartRole::ReadingOfOtherParts { .. }
                     | PartRole::NormalisedChild
+                    | PartRole::MatchedAlone { .. }
             )
         {
             return Ok(());
@@ -2324,6 +2400,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             context
         } else {
             context
+                .matching_alone_within(RoomToMatchAlone {
+                    room: self.ledger_of_what_is_matched_alone().room(),
+                    work: self.ledger_of_what_is_matched_alone().shared_work(),
+                    store: self.kept_to_match_alone,
+                })
                 .keeping_bytes_beyond_the_reference_in(self.extra_kept)
                 .metering_work_beyond_the_reference_by(self.extra_work)
                 .reading_beyond_the_reference_within(BoundedMemory::sharing(
@@ -2443,7 +2524,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limits_the_module_reached(&mut self, context: ModuleContext) -> Result<Flow, ScanFailure> {
-        if let Some(fault) = self.store().take_fault() {
+        if let Some(fault) = self
+            .store()
+            .take_fault()
+            .or_else(|| self.kept_to_match_alone.take_fault())
+        {
             return Err(ScanFailure::Store(fault));
         }
         let mut flow = Flow::Continue;
@@ -2533,9 +2618,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             PartRole::Child { .. } | PartRole::ReadingOfOtherParts { .. } => {
                 its_own_windows.as_slice()
             }
-            PartRole::NormalisedChild
-            | PartRole::View { .. }
-            | PartRole::ViewWithoutHashLookups { .. } => &[],
+            PartRole::NormalisedChild | PartRole::View { .. } | PartRole::MatchedAlone { .. } => {
+                &[]
+            }
         };
         let places = self.places_of(&part, &its_own_windows);
         self.last_popped = LastPopped::NotScanned;
@@ -2608,9 +2693,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     &self.accounts,
                 );
             }
-            PartRole::NormalisedChild
-            | PartRole::View { .. }
-            | PartRole::ViewWithoutHashLookups { .. } => {}
+            PartRole::NormalisedChild | PartRole::View { .. } | PartRole::MatchedAlone { .. } => {}
         }
         places
     }
@@ -2785,6 +2868,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         places: PlacesOfAPart,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
+        if matches!(part.role, PartRole::MatchedAlone { .. })
+            && !self.ledger.is_of_what_is_matched_alone()
+        {
+            return self.on_the_ledger_of_what_is_matched_alone(|scan| {
+                scan.part_scanned(part, places, room)
+            });
+        }
         let tables_read = self.tables_read_of_a_part(&part.bytes);
         if let PartRole::Child {
             kind,
@@ -2856,15 +2946,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 },
             ),
             PartRole::View { matched_as } => {
-                let child = self.scan_view(matched_as, HashLookups::Made, bytes, room);
+                let child = self.scan_view(matched_as, bytes, room);
                 drop(held);
                 child
             }
-            PartRole::ViewWithoutHashLookups { matched_as } => {
-                let child = self.scan_view(matched_as, HashLookups::LeftOut, bytes, room);
-                drop(held);
-                child
-            }
+            PartRole::MatchedAlone { kind } => self.scan_alone(kind, bytes),
         }
     }
 
@@ -2886,12 +2972,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 }
                 self.refused_at_the_push(length)
             }
-            PartRole::View { .. } | PartRole::ViewWithoutHashLookups { .. } if length == 0 => {
-                Ok(None)
-            }
-            PartRole::View { .. } | PartRole::ViewWithoutHashLookups { .. } => {
-                self.view_refused_at_the_push(length, room)
-            }
+            PartRole::View { .. } | PartRole::MatchedAlone { .. } if length == 0 => Ok(None),
+            PartRole::View { .. } => self.view_refused_at_the_push(length, room),
+            PartRole::MatchedAlone { .. } => self.refused_at_the_push(length),
         }
     }
 
@@ -4844,6 +4927,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 ))
             }
             GroupSelection::ForKind(_)
+            | GroupSelection::ForKindPlacedFromTheStartAlone(_)
             | GroupSelection::TypeRecognitionOnly(_)
             | GroupSelection::TypeRecognitionAtEveryOffset(_) => None,
         }
@@ -4877,10 +4961,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let bytes = self.current().bytes.clone();
         let length = bytes.length();
         let hashes = self.settings.hashes();
-        let hash_lookups = self.current().hash_lookups;
-        let needs = match hash_lookups {
-            HashLookups::Made => whole_object_digest_needs(self.image, length, hashes),
-            HashLookups::LeftOut => WholeObjectDigestNeeds::default(),
+        let hashes_are_looked_up = self.current().arrival.has_its_hashes_looked_up();
+        let needs = if hashes_are_looked_up {
+            whole_object_digest_needs(self.image, length, hashes)
+        } else {
+            WholeObjectDigestNeeds::default()
         };
         let digest_need = needs.detection_and_trust;
         let ancestors = self.layers.ancestor_kinds();
@@ -4955,7 +5040,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 return Ok(PassEnd::Aborted);
             }
         }
-        if hash_lookups == HashLookups::Made
+        if hashes_are_looked_up
             && self.whole_object_hashes_looked_up(length, digest_need, hashes)? == Flow::Abort
         {
             return Ok(PassEnd::Aborted);
@@ -5819,6 +5904,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .ledger
                 .work_spent()
                 .saturating_add(self.ledger.program_work_spent())
+                .saturating_add(self.matched_alone.work_spent())
+                .saturating_add(self.matched_alone.program_work_spent())
                 .saturating_add(self.extra_work.spent())
                 .saturating_add(self.accounts.work().spent()),
             pages_opened_from_the_spill: self.kept.pages_opened_from_the_spill(),

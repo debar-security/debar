@@ -552,11 +552,22 @@ fn matched_as_a_script<'o>(text: Rc<dyn ObjectBytes>) -> Part<'o> {
     )
 }
 
+pub fn what_fits_of(length: u64, context: &mut ModuleContext) -> Result<u64, Limit> {
+    let most = context.most_written_before_admission();
+    if length <= most {
+        return context.admit_a_view(length).map(|()| length);
+    }
+    match context.admit_a_view(length) {
+        Err(limit @ (Limit::MostFiles | Limit::ScanTime)) => Err(limit),
+        Ok(()) | Err(_) => context.admit_a_view(most).map(|()| most),
+    }
+}
+
 pub fn matched_as_a_macro<'o>(source: Rc<dyn ObjectBytes>) -> Part<'o> {
     decoded_view(
         source,
-        PartRole::ViewWithoutHashLookups {
-            matched_as: ObjectKind::Ole2,
+        PartRole::MatchedAlone {
+            kind: ObjectKind::Ole2,
         },
     )
 }
@@ -589,9 +600,7 @@ fn as_extra_content(Part { bytes, role }: Part<'_>) -> Part<'_> {
         role: PartRole::Child {
             kind: match role {
                 PartRole::Child { kind, .. } | PartRole::ReadingOfOtherParts { kind } => kind,
-                PartRole::View { matched_as } | PartRole::ViewWithoutHashLookups { matched_as } => {
-                    Some(matched_as)
-                }
+                PartRole::View { matched_as: kind } | PartRole::MatchedAlone { kind } => Some(kind),
                 PartRole::NormalisedChild => None,
             },
             found_by: FoundBy::DebarAlone,

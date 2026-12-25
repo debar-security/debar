@@ -151,8 +151,8 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unf
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
-    SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
+    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, RoomToMatchAlone,
+    ScannedFor, SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
     WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;

@@ -12,13 +12,16 @@ use crate::module::{ModuleError, ModuleOutput, PartBytes};
 use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
+use crate::ole2::fields_in_order::FieldsInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
 use crate::ole2::folders::{
-    PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM, WORD_DOCUMENT_STREAM,
+    COMPILED_PROJECT_STREAM, PACKAGE_STREAM, PRESENTATION_STREAM, PROJECT_DIRECTORY_STREAM,
+    WORD_DOCUMENT_STREAM,
 };
 use crate::ole2::hangul_documents::{HangulHeader, number_of_a_binary_item};
 use crate::ole2::hangul_streams_left_out::{HangulDocument, HangulStreamsLeftOut};
 use crate::ole2::header::Geometry;
+use crate::ole2::performance_cache::{CacheEnd, modules_named_in};
 use crate::ole2::powerpoint_storages::StoragesLeftOut;
 use crate::ole2::presentation_directory::{
     CURRENT_USER_STREAM, current_edit, is_of_the_format_before_1997, places_listed,
@@ -155,6 +158,7 @@ pub struct StreamsLeftOut<'o> {
     hangul_streams: HangulStreamsLeftOut,
     hangul_document: Option<HangulDocument>,
     projects: Option<ProjectsLeftOut>,
+    caches_out_of_reach: ChargedList<StreamChain>,
     holds_a_project_directory: bool,
     projects_wanted: ProjectsWanted,
     farthest_link: i32,
@@ -280,6 +284,7 @@ impl<'o> StreamsLeftOut<'o> {
             hangul_streams: HangulStreamsLeftOut::none_yet(memory),
             hangul_document: None,
             projects: None,
+            caches_out_of_reach: ChargedList::within(memory),
             holds_a_project_directory: false,
             projects_wanted,
             farthest_link: 0,
@@ -348,6 +353,9 @@ impl<'o> StreamsLeftOut<'o> {
         };
         let projects = self.projects.insert(projects);
         let Some(folder) = projects.next_folder() else {
+            self.caches_out_of_reach.sort_unstable();
+            self.lost_something |= projects
+                .leave_out_a_module_of(self.caches_out_of_reach.as_slice(), &self.sectors)?;
             return Ok(LeftOutStep::Ended);
         };
         let mut text_decoded = |decoding| {
@@ -595,9 +603,29 @@ impl<'o> StreamsLeftOut<'o> {
             };
             handed_over.given.storages = self.sectors.kept(&mut self.presentations, presentation);
         }
+        if !reached && name == Some(COMPILED_PROJECT_STREAM) {
+            self.note_a_cache_out_of_reach(entry.chain, &stream, context)?;
+        }
         let left = self.still_left(entry, name, handed_over, read_alike, named_alike);
         self.note_what_is_handed_over(entry.chain, name, handed_over, left);
         self.handed_over(entry.chain, stream, name, left, context, pending)
+    }
+
+    fn note_a_cache_out_of_reach(
+        &mut self,
+        chain: StreamChain,
+        stream: &ChainedStream<'_>,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        let Some(along) = stream.read_apart() else {
+            return Ok(());
+        };
+        let mut fields = FieldsInOrder::of(along, context.work());
+        let cache = modules_named_in(&mut fields, context.regenerated_reading())?;
+        if cache.end != CacheEnd::AfterItsModules || !cache.modules.is_empty() {
+            self.lost_something |= !self.sectors.kept(&mut self.caches_out_of_reach, chain);
+        }
+        Ok(())
     }
 
     fn still_left(

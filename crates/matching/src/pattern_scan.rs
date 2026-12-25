@@ -109,6 +109,7 @@ impl Default for PatternSettings<'_> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GroupSelection {
     ForKind(ObjectKind),
+    ForKindPlacedFromTheStartAlone(ObjectKind),
     ForKindRecognisingTypes(ObjectKind),
     ForKindRecognisingKindsBeyondTheReference(ObjectKind),
     TypeRecognitionOnly(ObjectKind),
@@ -118,7 +119,7 @@ pub enum GroupSelection {
 impl GroupSelection {
     const fn shape(self) -> SelectionShape {
         match self {
-            Self::ForKind(_) => SelectionShape::OwnGroups,
+            Self::ForKind(_) | Self::ForKindPlacedFromTheStartAlone(_) => SelectionShape::OwnGroups,
             Self::ForKindRecognisingTypes(_) => SelectionShape::WithTypeRecognition,
             Self::TypeRecognitionOnly(_) | Self::TypeRecognitionAtEveryOffset(_) => {
                 SelectionShape::TypeRecognitionOnly
@@ -141,7 +142,9 @@ impl GroupSelection {
             Self::ForKindRecognisingTypes(_)
             | Self::ForKindRecognisingKindsBeyondTheReference(_)
             | Self::TypeRecognitionAtEveryOffset(_) => true,
-            Self::ForKind(_) | Self::TypeRecognitionOnly(_) => false,
+            Self::ForKind(_)
+            | Self::ForKindPlacedFromTheStartAlone(_)
+            | Self::TypeRecognitionOnly(_) => false,
         }
     }
 
@@ -149,6 +152,7 @@ impl GroupSelection {
     pub const fn kind(self) -> ObjectKind {
         match self {
             Self::ForKind(kind)
+            | Self::ForKindPlacedFromTheStartAlone(kind)
             | Self::ForKindRecognisingTypes(kind)
             | Self::ForKindRecognisingKindsBeyondTheReference(kind)
             | Self::TypeRecognitionOnly(kind)
@@ -1790,6 +1794,7 @@ impl TypeWeighing {
                 winning_priority: None,
             },
             GroupSelection::ForKind(_)
+            | GroupSelection::ForKindPlacedFromTheStartAlone(_)
             | GroupSelection::ForKindRecognisingTypes(_)
             | GroupSelection::ForKindRecognisingKindsBeyondTheReference(_)
             | GroupSelection::TypeRecognitionOnly(_) => Self::NotWeighed,
@@ -4242,7 +4247,7 @@ fn selected_groups<'m>(
         GroupSelection::ForKindRecognisingKindsBeyondTheReference(_) => {
             kinds.and_then(|kinds| kinds.typing_rules().recognition_beyond_the_reference)
         }
-        GroupSelection::ForKind(_) => None,
+        GroupSelection::ForKind(_) | GroupSelection::ForKindPlacedFromTheStartAlone(_) => None,
     };
     let mut wanted: Vec<SignatureGroup> = Vec::new();
     let mut unchecked = None;
@@ -4256,6 +4261,7 @@ fn selected_groups<'m>(
             LayoutNeed::NeverResolved
         }
         GroupSelection::ForKind(kind)
+        | GroupSelection::ForKindPlacedFromTheStartAlone(kind)
         | GroupSelection::ForKindRecognisingTypes(kind)
         | GroupSelection::ForKindRecognisingKindsBeyondTheReference(kind) => {
             let description = kinds
@@ -4268,7 +4274,9 @@ fn selected_groups<'m>(
             if let Some(group) = types_found_in.filter(|group| !wanted.contains(group)) {
                 wanted.push(group);
             }
-            let layout = if description.executable {
+            let layout = if matches!(selection, GroupSelection::ForKindPlacedFromTheStartAlone(_)) {
+                LayoutNeed::NeverResolved
+            } else if description.executable {
                 LayoutNeed::Executable
             } else {
                 LayoutNeed::NotExecutable
