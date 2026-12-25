@@ -3528,8 +3528,8 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-two-marks")?;
     let hidden = iso_9660_image::Node::file_with(
-        "HIDDEN.EGG;1",
-        b"EGGA\0\x01words of an archive",
+        "HIDDEN.SIS;1",
+        b"\x7a\x1a\x20\x10\0\0\0\0words of an installer",
         iso_9660_image::Fields {
             flags: HIDDEN,
             ..iso_9660_image::Fields::default()
@@ -3560,7 +3560,7 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         named.sort();
         assert_eq!(
             named,
-            ["egg-archive", "hfs-plus-partition"]
+            ["hfs-plus-partition", "sis-file"]
                 .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
             "{requirement}: {name}: {record}"
         );
