@@ -128,11 +128,16 @@ impl KnownEntry {
         }
         let without_data = || (size.value == Some(0)).then_some(Self::WithoutData);
         let of_metadata = || size.value.filter(|size| *size > 0);
+        let is_named_as_a_folder = name.0.ends_with(b"/");
+        let holds_data = size.value.is_none_or(|size| size > 0);
+        if is_named_as_a_folder && holds_data && matches!(type_flag, 0 | b'K' | b'L') {
+            return None;
+        }
         match (type_flag, writer) {
             (0, Writer::Old | Writer::Gnu | Writer::Posix) | (b'0', _) | (b'7', Writer::Posix) => {
                 Some(Self::File {
                     size: size.value?,
-                    is_named_as_a_folder: name.0.ends_with(b"/"),
+                    is_named_as_a_folder,
                 })
             }
             (b'1', Writer::Old | Writer::Posix) | (b'5', Writer::Posix) => {

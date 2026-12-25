@@ -67,8 +67,8 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
   - the mark is none, GNU's, that of POSIX with version `00` or with zeros after it or after a space, or that of old star at the header's end. What follows it is as the writers of that mark leave it, and zeros elsewhere.
 - The known types, each under the marks it was measured with: a file (`0`, a zero byte, `7`), a link (`1`, `2`), a device, a folder, a pipe (`3` to `6`), GNU's folder list, sparse file, volume label, long name and long link (`D`, `S`, `V`, `L`, `K`), and extended headers (`x`, `X`, `g`).
 - What an entry holds is known too:
-  - a file with data is not named as a folder by its long name or its extended path, nor by its header where no long name stands in for that;
-  - a folder's list is names, each after the letter GNU tar gives it and before a zero byte, and zeros after the last;
+  - a file with data is not named as a folder by its long name or its extended path, nor by its header where no long name stands in for that; one of type zero is not so named whatever stands before it, nor is a long name or a long link;
+  - a folder's list is names, each after the letter GNU tar gives it and before a zero byte, and zeros after the last, and none of its blocks reads as a header with data by its numbers alone;
   - an entry of another type has no data. A hard link and a folder of old writers may still declare a size, where zeros or a header follow;
   - a long name is a path of at most 4,095 bytes with no name in it longer than 255 and no control character, with at most one zero byte after it;
   - extended headers are whole records of at most 96 KiB each, with keys that readers know, or in capitals a maker's name whose keys none of them knows, as POSIX leaves to makers, a path that is not empty and holds no end of line, and a size that is the header's own. One for every file gives no path and no size;
