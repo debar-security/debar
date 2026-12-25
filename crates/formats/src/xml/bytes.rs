@@ -30,6 +30,10 @@ impl<'o> XmlBytes<'o> {
         &self.object
     }
 
+    pub const fn bytes_held(&self) -> usize {
+        self.held.capacity()
+    }
+
     pub const fn ends_at(&self) -> u64 {
         self.ends_at
     }

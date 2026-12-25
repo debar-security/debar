@@ -51,7 +51,7 @@ use crate::module::{
 };
 use crate::object::Object;
 
-pub use crate::html::links::links_in;
+pub use crate::html::links::{LinksInAText, links_in};
 
 pub struct HtmlPages;
 

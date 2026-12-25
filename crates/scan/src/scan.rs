@@ -3314,7 +3314,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let work = self.ledger.shared_work();
         let references = self.content_switches()?.character_references;
         let mut alerted = Vec::new();
-        for link in links_in(text, references, &work)? {
+        let links = links_in(text, references, &work, &self.regenerated_reading)?;
+        if !links.had_room()
+            && self.limit_reached_silently(Limit::RegeneratedReadingMemory) == Flow::Abort
+        {
+            return Ok(Flow::Abort);
+        }
+        for link in links {
             let Some(finding) = rules.finding_in(&link, &work)? else {
                 continue;
             };

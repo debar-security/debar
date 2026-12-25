@@ -1,3 +1,4 @@
+use crate::memory_held::bytes_of;
 use crate::xar_archive::as_the_reference_reads::{Node, NodeRead, Subdocument, SubdocumentOpen};
 use crate::xar_archive::extent::{Encoding, Extent, Field, Fields};
 use crate::xar_archive::numbers::Number;
@@ -54,6 +55,10 @@ impl EveryMember {
             subdocument_open: None,
             some_were_not_understood: false,
         }
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        bytes_of::<Open>(self.open.capacity())
     }
 
     pub fn read(&mut self, read: &NodeRead<'_>) -> Option<Described> {

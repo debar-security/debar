@@ -19,6 +19,7 @@ use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
 use crate::iso_9660::structures_used::{NextLeft, StructuresUsed};
 use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::zisofs::{PackedAs, packed_as_it_states};
+use crate::memory_held::{MemoryHeld, bytes_of};
 use crate::object::Object;
 use crate::strided_bytes::{BetweenThePieces, Run, RunsInOrder, Strided};
 use crate::udf::extents::{Extents, RunsOfExtents};
@@ -50,6 +51,7 @@ pub struct VolumeListing {
     path_tables_read: PathTablesRead,
     files: FilesListed,
     found: VecDeque<FileFound>,
+    room_for_those_found: MemoryHeld,
     going_on: Option<ChargedList<Strided>>,
     memory: BoundedMemory,
     left: LeftUnread,
@@ -254,6 +256,7 @@ impl VolumeListing {
             path_tables_read: PathTablesRead::within(memory),
             files,
             found: VecDeque::new(),
+            room_for_those_found: MemoryHeld::within(memory),
             going_on: None,
             memory: memory.clone(),
             left: LeftUnread::default(),
@@ -306,7 +309,12 @@ impl VolumeListing {
         object: &Object<'_>,
     ) -> Result<Option<FileFound>, InputError> {
         loop {
-            self.list_the_content_left_by_readers(object)?;
+            if self.found.is_empty() && !self.the_udf_volume_lists_the_content_left() {
+                self.list_the_next_content_left_by_readers(object)?;
+            }
+            self.left.for_want_of_room |= !self
+                .room_for_those_found
+                .is_now(bytes_of::<FileFound>(self.found.capacity()));
             if let Some(found) = self.found.pop_front() {
                 return Ok(Some(found));
             }
@@ -367,6 +375,10 @@ impl VolumeListing {
                 extents,
                 volume: self.volume,
             }))
+    }
+
+    fn the_udf_volume_lists_the_content_left(&self) -> bool {
+        matches!(&self.udf, UdfBeside::BeingRead(udf) if udf.is_listing_content_left())
     }
 
     fn finish_the_udf_volume(&mut self) {
@@ -1085,8 +1097,11 @@ impl VolumeListing {
         Ok(())
     }
 
-    fn list_the_content_left_by_readers(&mut self, object: &Object<'_>) -> Result<(), InputError> {
-        loop {
+    fn list_the_next_content_left_by_readers(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<(), InputError> {
+        while self.found.is_empty() {
             match self.used.next_left() {
                 NextLeft::Content(left) => {
                     object
@@ -1101,6 +1116,7 @@ impl VolumeListing {
                 }
             }
         }
+        Ok(())
     }
 
     fn list_only(&mut self, run: Strided) {

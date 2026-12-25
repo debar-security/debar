@@ -90,7 +90,7 @@ impl<'o> Attributes<'o> {
         let Some(tree) = Tree::of(file.clone())? else {
             return Ok((attributes, of_the_fork.or(WasRead::Damaged)));
         };
-        let mut leaves = tree.leaves();
+        let mut leaves = tree.leaves(memory);
         let mut has_room = true;
         while let Some(place) = leaves.next()? {
             let bytes = leaves.node.get(place.at..place.ends_at).unwrap_or_default();
@@ -165,11 +165,11 @@ impl<'o> Attributes<'o> {
         self.file.as_ref()?.window(value.offset, value.length)
     }
 
-    pub fn leaves(&self) -> Result<Option<Leaves<'o>>, InputError> {
+    pub fn leaves(&self, memory: &BoundedMemory) -> Result<Option<Leaves<'o>>, InputError> {
         let Some(file) = &self.file else {
             return Ok(None);
         };
-        Ok(Tree::of(file.clone())?.map(Tree::leaves))
+        Ok(Tree::of(file.clone())?.map(|tree| tree.leaves(memory)))
     }
 }
 

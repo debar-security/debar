@@ -226,6 +226,9 @@ impl<'o> EverythingInTheVolume<'o> {
                 } => self.next_in_the_catalog((leaves, of_the_fork), file, context, beyond)?,
                 Phase::Attributes(mut leaves) => {
                     let Some(attribute) = next_attribute(&self.object, &mut leaves)? else {
+                        if leaves.were_read() == WasRead::NoRoom {
+                            named_if_not_read(WasRead::NoRoom, context);
+                        }
                         return Ok(None);
                     };
                     self.phase = Phase::Attributes(leaves);
@@ -272,7 +275,7 @@ impl<'o> EverythingInTheVolume<'o> {
                 context.reached_beyond_the_reference(Limit::DamagedStructure);
             }
             self.attributes
-                .leaves()?
+                .leaves(&self.memory)?
                 .map_or(Phase::Finished, Phase::Attributes)
         };
         Ok(None)
@@ -340,7 +343,7 @@ impl<'o> EverythingInTheVolume<'o> {
         let of_the_fork = found.read;
         if let Some(tree) = Tree::of(found.bytes.into_an_object())? {
             return Ok(Phase::Catalog {
-                leaves: tree.leaves(),
+                leaves: tree.leaves(&self.memory),
                 of_the_fork,
                 file: None,
             });
@@ -348,7 +351,7 @@ impl<'o> EverythingInTheVolume<'o> {
         named_if_not_read(of_the_fork.or(WasRead::Damaged), context);
         Ok(self
             .attributes
-            .leaves()?
+            .leaves(&self.memory)?
             .map_or(Phase::Finished, Phase::Attributes))
     }
 

@@ -4,6 +4,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
+use crate::memory_held::{MemoryHeld, bytes_of, half_of};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::xml::characters::Encoding;
@@ -53,6 +54,47 @@ impl HandedOnIn {
 pub enum Found {
     Run(Run),
     ChunksOfADocument(ChargedList<ObjectWindow>),
+}
+
+enum Released {
+    Found(Found),
+    TheAttributesOf(TagWithContent),
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TagWithContent {
+    declared: Declared,
+    ends_at: u64,
+}
+
+struct AttributesWithContent {
+    listed: ChargedList<ContentOfAnAttribute>,
+    handed_on: usize,
+}
+
+impl AttributesWithContent {
+    fn within(memory: &BoundedMemory) -> Self {
+        Self {
+            listed: ChargedList::within(memory),
+            handed_on: 0,
+        }
+    }
+
+    fn next_of(&mut self, tag: TagWithContent) -> Option<Run> {
+        let attribute = self.listed.as_slice().get(self.handed_on)?;
+        self.handed_on = self.handed_on.saturating_add(1);
+        Some(Run {
+            content: attribute.content,
+            declared: tag.declared,
+            read_by_the_reference: false,
+            window: attribute.window,
+            holds_markup: false,
+            asides: Asides::EndWhereTheyShould,
+            ends_with_a_tag_at: tag.ends_at,
+            handed_on_in: HandedOnIn::TheEnd,
+            texts_that_ended: TextsThatEnded::default(),
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -119,6 +161,7 @@ enum Reader<'o> {
     Strict(StrictReader<'o>),
     Tolerant(TolerantReader<'o>),
     Ended,
+    EndedForWantOfRoom,
 }
 
 const fn numbers_of(language: Language) -> NumbersOfReferences {
@@ -135,14 +178,15 @@ pub struct Walk<'o> {
     levels: Vec<Level>,
     run: Option<OpenRun>,
     waiting: VecDeque<Run>,
-    released: VecDeque<Found>,
+    released: VecDeque<Released>,
     last_tag_ended_at: u64,
     chunks: ChargedList<ObjectWindow>,
     memory: BoundedMemory,
+    held: MemoryHeld,
     pub encoding: Encoding,
     pub numbers: NumbersOfReferences,
     pub some_were_left_out: bool,
-    attributes: ChargedList<ContentOfAnAttribute>,
+    attributes: AttributesWithContent,
     the_reference_gave_up: bool,
     root: Root,
     may_have_misread: bool,
@@ -171,6 +215,7 @@ impl<'o> Walk<'o> {
         length: u64,
         memory: &BoundedMemory,
     ) -> Self {
+        let lists = half_of(memory);
         Self {
             language,
             length,
@@ -180,16 +225,21 @@ impl<'o> Walk<'o> {
             waiting: VecDeque::new(),
             released: VecDeque::new(),
             last_tag_ended_at: 0,
-            chunks: ChargedList::within(memory),
-            memory: memory.clone(),
+            chunks: ChargedList::within(&lists),
+            held: MemoryHeld::within(memory),
             encoding: Encoding::Utf8,
             numbers: numbers_of(language),
             some_were_left_out: false,
-            attributes: ChargedList::within(memory),
+            attributes: AttributesWithContent::within(&lists),
+            memory: lists,
             the_reference_gave_up: false,
             root: Root::NotRead,
             may_have_misread: false,
         }
+    }
+
+    pub const fn was_cut_short_for_want_of_room(&self) -> bool {
+        matches!(self.reader, Reader::EndedForWantOfRoom)
     }
 
     pub const fn left_content_it_may_have_misread(&self) -> bool {
@@ -202,20 +252,20 @@ impl<'o> Walk<'o> {
 
     pub fn next_found(&mut self) -> Result<Option<Found>, InputError> {
         loop {
-            if let Some(found) = self.released.pop_front() {
+            if let Some(found) = self.next_released() {
                 return Ok(Some(found));
             }
             let language = self.language;
             let mut declared = Declared::default();
             let (attributes, some_were_left_out) =
-                (&mut self.attributes, &mut self.some_were_left_out);
+                (&mut self.attributes.listed, &mut self.some_were_left_out);
             let mut note = |attribute: &Attribute| {
                 if let Some(content) = declared.note(language, attribute) {
                     *some_were_left_out |= !attributes.pushed(content);
                 }
             };
             match &mut self.reader {
-                Reader::Ended => return Ok(None),
+                Reader::Ended | Reader::EndedForWantOfRoom => return Ok(None),
                 Reader::Strict(reader) => {
                     let event = reader.next_event(&mut note)?;
                     self.encoding = reader.encoding();
@@ -234,6 +284,47 @@ impl<'o> Walk<'o> {
                     self.follow_tolerantly(event, declared)?;
                 }
             }
+            if !self.held.is_now(self.bytes_held()) {
+                self.end_for_want_of_room();
+            }
+        }
+    }
+
+    fn next_released(&mut self) -> Option<Found> {
+        loop {
+            let tag = match self.released.pop_front()? {
+                Released::Found(found) => return Some(found),
+                Released::TheAttributesOf(tag) => tag,
+            };
+            if let Some(run) = self.attributes.next_of(tag) {
+                self.released.push_front(Released::TheAttributesOf(tag));
+                return Some(Found::Run(run));
+            }
+            self.attributes = AttributesWithContent::within(&self.memory);
+        }
+    }
+
+    fn release(&mut self, run: Run) {
+        self.released.push_back(Released::Found(Found::Run(run)));
+    }
+
+    fn bytes_held(&self) -> usize {
+        let reader = match &self.reader {
+            Reader::Strict(reader) => reader.bytes_held(),
+            Reader::Tolerant(reader) => reader.bytes_held(),
+            Reader::Ended | Reader::EndedForWantOfRoom => 0,
+        };
+        reader
+            .saturating_add(bytes_of::<Level>(self.levels.capacity()))
+            .saturating_add(bytes_of::<Run>(self.waiting.capacity()))
+            .saturating_add(bytes_of::<Released>(self.released.capacity()))
+    }
+
+    fn end_for_want_of_room(&mut self) {
+        self.reader = Reader::EndedForWantOfRoom;
+        self.levels = Vec::new();
+        for run in std::mem::take(&mut self.waiting) {
+            self.release(run);
         }
     }
 
@@ -286,7 +377,9 @@ impl<'o> Walk<'o> {
             Event::Text => {}
             Event::TextBesideMarkup => self.note_markup(),
             Event::Finished => {
-                self.released.extend(self.waiting.drain(..).map(Found::Run));
+                while let Some(run) = self.waiting.pop_front() {
+                    self.release(run);
+                }
                 self.reader = Reader::Ended;
             }
             Event::Broken(fault) => self.go_on_tolerantly(fault),
@@ -297,7 +390,7 @@ impl<'o> Walk<'o> {
                 .waiting
                 .pop_front_if(|run| run.handed_on_in.is_before(push))
             {
-                self.released.push_back(Found::Run(run));
+                self.release(run);
             }
         }
         Ok(())
@@ -382,7 +475,7 @@ impl<'o> Walk<'o> {
             Reader::Strict(reader) => {
                 declared.settle(|prefix| reader.the_reference_reads_attributes_of(prefix))?;
             }
-            Reader::Tolerant(_) | Reader::Ended => {
+            Reader::Tolerant(_) | Reader::Ended | Reader::EndedForWantOfRoom => {
                 declared.settle(|_| Ok::<_, InputError>(true))?;
             }
         }
@@ -398,22 +491,18 @@ impl<'o> Walk<'o> {
             Reader::Strict(reader) if found.is_some() || left_alone_by_name => {
                 reader.is_declared(&tag.name)?
             }
-            Reader::Strict(_) | Reader::Tolerant(_) | Reader::Ended => false,
+            Reader::Strict(_)
+            | Reader::Tolerant(_)
+            | Reader::Ended
+            | Reader::EndedForWantOfRoom => false,
         };
-        for attribute in self.attributes.as_slice() {
-            self.released.push_back(Found::Run(Run {
-                content: attribute.content,
-                declared,
-                read_by_the_reference: false,
-                window: attribute.window,
-                holds_markup: false,
-                asides: Asides::EndWhereTheyShould,
-                ends_with_a_tag_at: tag.ends_at,
-                handed_on_in: HandedOnIn::TheEnd,
-                texts_that_ended: TextsThatEnded::default(),
-            }));
+        if self.attributes.listed.len() > 0 {
+            self.released
+                .push_back(Released::TheAttributesOf(TagWithContent {
+                    declared,
+                    ends_at: tag.ends_at,
+                }));
         }
-        self.attributes = ChargedList::within(&self.memory);
         Ok(Level {
             kept: found.map(|found| Kept {
                 content: found.content,
@@ -459,14 +548,14 @@ impl<'o> Walk<'o> {
         if self.language == Language::DataPackage || !run.read_by_the_reference || length == 0 {
             return;
         }
-        self.released.push_back(Found::Run(Run {
+        self.release(Run {
             window: ObjectWindow {
                 offset: run.window.offset,
                 length,
             },
             holds_markup: true,
             ..*run
-        }));
+        });
     }
 
     fn what_ends_at(&self, fault: Fault) -> Option<Run> {
@@ -499,7 +588,7 @@ impl<'o> Walk<'o> {
         if matches!(self.reader, Reader::Strict(_)) && !self.the_reference_gave_up {
             self.waiting.push_back(run);
         } else {
-            self.released.push_back(Found::Run(run));
+            self.release(run);
         }
     }
 
@@ -533,7 +622,8 @@ impl<'o> Walk<'o> {
         }
         let chunks = std::mem::replace(&mut self.chunks, ChargedList::within(&self.memory));
         if chunks.len() > 1 {
-            self.released.push_back(Found::ChunksOfADocument(chunks));
+            self.released
+                .push_back(Released::Found(Found::ChunksOfADocument(chunks)));
         }
     }
 
@@ -543,7 +633,7 @@ impl<'o> Walk<'o> {
                 self.release_the_texts_that_ended_before(push, &run);
                 run.read_by_the_reference = false;
             }
-            self.released.push_back(Found::Run(run));
+            self.release(run);
         }
     }
 

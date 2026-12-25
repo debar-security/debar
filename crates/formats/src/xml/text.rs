@@ -2,7 +2,7 @@ use debar_platform::input::InputError;
 
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::xml::bytes::XmlBytes;
+use crate::xml::bytes::{HELD_AT_ONCE, XmlBytes};
 use crate::xml::strict::{NumbersOfReferences, Reference};
 
 const UNITS_FOR_A_STOP: u64 = 5;
@@ -43,6 +43,12 @@ impl<'o> TextOfAnElement<'o> {
             numbers,
             inside_character_data: false,
         }
+    }
+
+    pub fn most_bytes_held_for(window: ObjectWindow) -> u64 {
+        window
+            .length
+            .min(u64::try_from(HELD_AT_ONCE).unwrap_or(u64::MAX))
     }
 
     pub fn position(&self) -> u64 {

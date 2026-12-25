@@ -4,7 +4,7 @@
 use std::sync::OnceLock;
 
 use debar_clamav_signatures::{DatabaseFile, compile};
-use debar_formats::{CharacterReferences, links_in};
+use debar_formats::{BoundedMemory, CharacterReferences, links_in};
 use debar_image::{Image, ImageBuilder};
 use debar_matching::{LinkRules, WorkMeter};
 
@@ -35,7 +35,14 @@ fn check_the_links_in(text: &[u8]) -> u64 {
     let image = Image::open(compiled_image()).unwrap();
     let work = WorkMeter::unlimited();
     let rules = LinkRules::of(&image, &work).unwrap();
-    for link in links_in(text.to_vec(), CharacterReferences::NamedAndNumeric, &work).unwrap() {
+    let links = links_in(
+        text.to_vec(),
+        CharacterReferences::NamedAndNumeric,
+        &work,
+        &BoundedMemory::bounded_by(None),
+    )
+    .unwrap();
+    for link in links {
         assert!(link.goes_to.len() <= LONGEST_ADDRESS_HELD);
         assert!(link.shows.len() <= LONGEST_ADDRESS_HELD + 1);
         rules.finding_in(&link, &work).unwrap();

@@ -13,6 +13,7 @@ use crate::decoding::Decoding;
 use crate::limits::Limit;
 use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
+use crate::zlib_stream::HELD_BY_A_ZLIB_STREAM_BYTES;
 
 const PIECE_BYTES: usize = 16 * 1024;
 const FEWEST_BYTES_AT_ONCE: usize = 512;
@@ -24,7 +25,6 @@ const MOST_RUNS_KEPT: usize = 2;
 const BYTES_OF_RUNS_KEPT: u64 = 2 * LARGEST_RUN_KEPT;
 const LARGEST_BZIP2_BLOCK: u64 = 900_000;
 const BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK: u64 = 4;
-const ZLIB_STATE_BYTES: u64 = 48 * 1024;
 const UNITS_FOR_A_RUN_FOUND: u64 = 8;
 const BYTES_PASSED_OVER_FOR_A_UNIT: u64 = 8;
 
@@ -280,7 +280,7 @@ impl<'o> ImageOfRuns<'o> {
         match run.holding {
             Holding::Adc => ADC_STATE_BYTES,
             Holding::Lzfse => LZFSE_STATE_BYTES,
-            Holding::Zlib => ZLIB_STATE_BYTES,
+            Holding::Zlib => HELD_BY_A_ZLIB_STREAM_BYTES,
             Holding::Bzip2 => LARGEST_BZIP2_BLOCK
                 .min(run.bytes_declared())
                 .saturating_mul(BZIP2_STATE_BYTES_FOR_EACH_OF_A_BLOCK),

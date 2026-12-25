@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::big_endian::{big_endian_u16, big_endian_u32};
+use crate::held_bytes::{BoundedMemory, ChargedRoom};
 use crate::limits::Limit;
 use crate::module::ObjectWindow;
 use crate::object::Object;
@@ -71,6 +72,9 @@ pub struct Leaves<'o> {
     nodes_passed: u32,
     records_met: u32,
     is_damaged: bool,
+    memory: BoundedMemory,
+    room: Option<ChargedRoom>,
+    had_no_room: bool,
     pub number: u32,
     pub node: Vec<u8>,
     next_record: usize,
@@ -216,13 +220,16 @@ impl<'o> Tree<'o> {
         }
     }
 
-    pub fn leaves(self) -> Leaves<'o> {
+    pub fn leaves(self, memory: &BoundedMemory) -> Leaves<'o> {
         Leaves {
             next_leaf: self.first_leaf,
             tree: self,
             nodes_passed: 0,
             records_met: 0,
             is_damaged: false,
+            memory: memory.clone(),
+            room: None,
+            had_no_room: false,
             number: 0,
             node: Vec::new(),
             next_record: 0,
@@ -232,9 +239,10 @@ impl<'o> Tree<'o> {
 
     pub fn each_record(
         self,
+        memory: &BoundedMemory,
         mut each: impl FnMut(LeafRecord<'_>) -> WasRead,
     ) -> Result<WasRead, InputError> {
-        let mut leaves = self.leaves();
+        let mut leaves = self.leaves(memory);
         while let Some(record) = leaves.next()? {
             let bytes = leaves
                 .node
@@ -287,7 +295,9 @@ impl Leaves<'_> {
     }
 
     pub const fn were_read(&self) -> WasRead {
-        if self.is_damaged || self.records_met != self.tree.records_of_all_leaves {
+        if self.had_no_room {
+            WasRead::NoRoom
+        } else if self.is_damaged || self.records_met != self.tree.records_of_all_leaves {
             WasRead::Damaged
         } else {
             WasRead::ToTheEnd
@@ -317,6 +327,14 @@ impl Leaves<'_> {
             .file
             .work()
             .charge_within_the_budget(UNITS_FOR_A_NODE)?;
+        if self.room.is_none() {
+            self.room = self.memory.room_for(u64::from(self.tree.node_size));
+        }
+        if self.room.is_none() {
+            self.had_no_room = true;
+            self.next_leaf = 0;
+            return Ok(false);
+        }
         self.nodes_passed = self.nodes_passed.saturating_add(1);
         self.number = self.next_leaf;
         self.node.resize(usize::from(self.tree.node_size), 0);
