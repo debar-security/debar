@@ -44,6 +44,8 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 ## What A Partition Table Lists And The Image Does Not Hold Is Named
 
 - `damaged-structure` is named when a partition does not lie wholly in the image, when a chain of logical partitions leads to no record or back to one it has passed, and when neither header of a GPT is whole.
+- A DMG that stores such a disk as it is, whole or with its zeros left out, is `clean`. A range that ends within the disk size the DMG states is not damaged, and neither is a GPT whose zeros are left out.
+- An HFS+ volume with a boot record of its own is `clean` in a partition.
 - `fat-volume`, `ntfs-volume` or `exfat-volume` is named when the first sector is also that of such a volume, whatever kind the image is.
 - An image that is whole, with nothing detected, is `clean`.
 - A file with the mark of an MBR and no partition listed in it is `clean`, and so is a Linux kernel whose code stands where the partitions of an MBR would be listed.
@@ -54,4 +56,4 @@ What a scan finds on a disk image that holds a partition table, as a user of the
 - What is found in its bytes behind the mark, such as an archive between two partitions, is scanned after the partitions.
 - A file with the mark of an MBR whose partitions do not check out keeps its own kind, and is scanned as that.
 - An image with a GPT or an Apple partition map and an MBR is of the MBR's kind, unless the mark of an archive or a web page stands before the MBR's: then it keeps the kind of its map.
-- A partition table of an image that keeps its own kind is read too, whatever that kind is.
+- A partition table of an image that keeps its own kind is read too, whatever that kind is, such as a GPT behind the text of a letter.

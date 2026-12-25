@@ -31,6 +31,9 @@ use serde_json::{Value, json};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::partition_tables::{
+    AppleRange, GuidDisk, apple_disk, boot_record, disk_holding, slot,
+};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::szdd_file::{NO_LETTER, compressed};
 use acceptance::tar_archive::{self, tar_archive};
@@ -644,6 +647,50 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
     files
 }
 
+fn disks_a_switch_leaves_unopened() -> Vec<Unopened> {
+    let body = [MARK, &[0; 512][MARK.len()..]].concat();
+    let record = boot_record(b"", &[slot(0x83, 8, 2)]);
+    let apple = |block_size| {
+        let range = AppleRange {
+            name: b"one",
+            holds: b"Apple_HFS",
+            first: 8,
+            blocks: 2,
+        };
+        apple_disk(block_size, 24, &[range], &[(8, &body)])
+    };
+    let mut files = vec![unopened(
+        disk_holding(24, &[(0, &record), (8, &body)]),
+        "ARCHIVE:0xFF7FFFFF:0:255",
+        "mbr-partition-table",
+        "archive-mbr",
+    )];
+    for block_size in [512, 2048] {
+        files.push(unopened(
+            apple(block_size),
+            "ARCHIVE:0xFDFFFFFF:0:255",
+            "apple-partition-map",
+            "archive-apm",
+        ));
+    }
+    for sector_size in [512, 4096] {
+        let mut without_a_boot_record = GuidDisk::of(sector_size, 80, &[(40, 41)]);
+        without_a_boot_record.boot_record = vec![0; 512];
+        for disk in [
+            GuidDisk::of(sector_size, 80, &[(40, 41)]),
+            without_a_boot_record,
+        ] {
+            files.push(unopened(
+                disk.written(&[(40, &body)]),
+                "ARCHIVE:0xFEFFFFFF:0:255",
+                "gpt-partition-table",
+                "archive-gpt",
+            ));
+        }
+    }
+    files
+}
+
 #[test]
 fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause() {
     const REQUIREMENT: &str =
@@ -728,6 +775,36 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );
+}
+
+#[test]
+fn a_disk_a_switch_line_leaves_unopened_is_named_whatever_else_it_starts_as() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-disks",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let every_one = databases.image("on", &[]);
+    for (at, disk) in disks_a_switch_leaves_unopened().iter().enumerate() {
+        let named = format!("{REQUIREMENT}: {at} {}", disk.what);
+        assert_eq!(
+            databases.native(&every_one, &disk.file)["verdict"],
+            "detected",
+            "{named}"
+        );
+        let image = databases.image(&format!("off-{at}"), &[("own.cfg", disk.line)]);
+        let result = databases.native(&image, &disk.file);
+        assert_eq!(result["verdict"], "incomplete", "{named}: {result}");
+        assert_eq!(
+            result["findings"],
+            json!([finding(disk.what, disk.switch)]),
+            "{named}"
+        );
+    }
 }
 
 #[test]

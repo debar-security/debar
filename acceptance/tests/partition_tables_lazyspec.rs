@@ -5,6 +5,8 @@
     clippy::arithmetic_side_effects
 )]
 
+use acceptance::apple_disk_image::{DiskImage, Holding, Partition, apple_disk_image};
+use acceptance::hfs_plus_volume::{File, HfsPlusVolume, hfs_plus_volume};
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::partition_tables::{
     AppleRange, GUID_ENTRIES, GuidDisk, PROTECTIVE, SECTOR, STATUS_AT, Slot, apple_disk,
@@ -561,4 +563,142 @@ fn a_disk_image_that_starts_as_another_kind_of_file_is_opened_too() {
     let objects = bench.objects(&refused, &["--every-match"]);
     assert_eq!(objects.len(), 1, "{REQUIREMENT}");
     assert_eq!(objects[0]["type"], "CL_TYPE_GIF", "{REQUIREMENT}");
+}
+
+const EMAIL: &[u8] = b"From: a@b.test\nTo: c@d.test\nSubject: s\nMIME-Version: 1.0\n\nbody\n";
+const MANY: usize = 40;
+const SECTORS_IN_A_RUN: usize = 40;
+const SECTORS_BEHIND: usize = 200;
+
+fn guid_disk_that_starts_as(start: &[u8], sector_size: usize) -> Vec<u8> {
+    let mut disk = ordinary_guid_disk(sector_size);
+    let lines = b"a line of a letter\n".repeat(MANY);
+    disk[..SECTOR].copy_from_slice(&[start, &lines].concat()[..SECTOR]);
+    disk
+}
+
+#[test]
+fn a_partition_table_no_other_reading_of_the_image_opens_is_read() {
+    const REQUIREMENT: &str = "A Disk Image That Starts As Another Kind Of File Is Opened Too";
+    let bench = Bench::named("partition-tables-in-text");
+    for sector_size in [512, 4096] {
+        for start in [EMAIL, b"a letter\n"] {
+            let native = bench.scanned(&guid_disk_that_starts_as(start, sector_size));
+            assert_eq!(
+                native.detections,
+                [FOUND_FIRST, FOUND_SECOND],
+                "{REQUIREMENT}: {sector_size}"
+            );
+        }
+    }
+}
+
+fn partitioned_disks_of(contents: &[u8]) -> Vec<Vec<u8>> {
+    let sectors = contents.len().div_ceil(SECTOR);
+    let length = u32::try_from(sectors).unwrap();
+    let last = u64::from(length) + 39;
+    let mut guid = GuidDisk::of(512, sectors + SECTORS_BEHIND, &[(40, last)]);
+    guid.boot_record = boot_record(b"", &[slot(PROTECTIVE, 1, length + 199)]);
+    vec![
+        disk_holding(
+            sectors + SECTORS_BEHIND,
+            &[
+                (0, &boot_record(b"", &[slot(0xaf, 8, length)])),
+                (8, contents),
+            ],
+        ),
+        guid.written(&[(40, contents)]),
+        apple_disk(
+            512,
+            sectors + SECTORS_BEHIND,
+            &[listed(b"one", 8, length)],
+            &[(8, contents)],
+        ),
+    ]
+}
+
+fn image_storing(disk: &[u8], leaves_zeros_out: bool) -> Vec<u8> {
+    let sectors: Vec<_> = disk.chunks(SECTOR).collect();
+    let is_zero = |sector: &[u8]| sector.iter().all(|byte| *byte == 0);
+    let is_left_out = |at: usize| {
+        let stretch = at / SECTORS_IN_A_RUN * SECTORS_IN_A_RUN;
+        leaves_zeros_out
+            && sectors[stretch..]
+                .iter()
+                .take(SECTORS_IN_A_RUN)
+                .all(|sector| is_zero(sector))
+    };
+    let numbers: Vec<_> = (0..sectors.len()).collect();
+    let whole = numbers
+        .chunk_by(|before, next| is_left_out(*before) == is_left_out(*next))
+        .fold(Partition::named("whole disk"), |partition, run| {
+            let (holding, packed) = if is_left_out(run[0]) {
+                (Holding::Zeros, Vec::new())
+            } else {
+                (
+                    Holding::Stored,
+                    disk[run[0] * SECTOR..][..run.len() * SECTOR].to_vec(),
+                )
+            };
+            partition.followed_by(holding, run.len(), packed)
+        })
+        .terminated();
+    let mut image = apple_disk_image(&DiskImage::of(vec![whole])).bytes;
+    let sectors_stated_at = image.len() - SECTOR + 492;
+    let stated = u64::try_from(sectors.len()).unwrap().to_be_bytes();
+    write_at(&mut image, sectors_stated_at, &stated);
+    image
+}
+
+#[test]
+fn an_image_that_stores_a_partitioned_disk_as_it_is_is_whole() {
+    const REQUIREMENT: &str = "What A Partition Table Lists And The Image Does Not Hold Is Named";
+    let bench = Bench::named("partition-tables-in-images");
+    let plain = b"a plain text in a partition\n".repeat(MANY);
+    let found = [FIRST, &plain].concat();
+    for leaves_zeros_out in [false, true] {
+        for (number, disk) in partitioned_disks_of(&plain).iter().enumerate() {
+            let native = bench.scanned(&image_storing(disk, leaves_zeros_out));
+            let case = format!("{REQUIREMENT}: {number}, {leaves_zeros_out}");
+            assert_eq!(native.named, Vec::<String>::new(), "{case}");
+            assert_eq!(native.verdict, "clean", "{case}");
+        }
+        for (number, disk) in partitioned_disks_of(&found).iter().enumerate() {
+            let native = bench.scanned(&image_storing(disk, leaves_zeros_out));
+            assert_eq!(native.detections, [FOUND_FIRST], "{REQUIREMENT}: {number}");
+        }
+    }
+}
+
+#[test]
+fn a_disk_that_ends_in_an_image_s_trailer_is_still_named_when_its_table_is_damaged() {
+    const REQUIREMENT: &str = "What A Partition Table Lists And The Image Does Not Hold Is Named";
+    let bench = Bench::named("partition-tables-before-a-trailer");
+    let turning_back = boot_record(b"", &[slot(0x83, 1, 2), slot(0x05, 0, 5)]);
+    let disk = disk_listing(&[slot(0x05, 10, 20)], &[(10, &turning_back)]);
+    for leaves_zeros_out in [false, true] {
+        let native = bench.scanned(&image_storing(&disk, leaves_zeros_out));
+        let case = format!("{REQUIREMENT}: {leaves_zeros_out}");
+        assert!(native.named.contains(&DAMAGED.to_owned()), "{case}");
+        assert!(native.named.iter().all(|name| name == DAMAGED), "{case}");
+    }
+}
+
+#[test]
+fn a_volume_with_a_boot_record_of_its_own_is_no_damaged_disk_in_a_partition() {
+    const REQUIREMENT: &str = "What A Partition Table Lists And The Image Does Not Hold Is Named";
+    let bench = Bench::named("partition-tables-over-volumes");
+    let mut volume = HfsPlusVolume::of(vec![File::holding("one", PLAIN)]);
+    volume.boot_blocks = vec![0; 2 * SECTOR];
+    let mut volume = hfs_plus_volume(&volume).bytes;
+    let sectors = u32::try_from(volume.len() / SECTOR).unwrap();
+    for first in [0, 1] {
+        let record = boot_record(b"", &[slot(0xaf, first, sectors - first)]);
+        write_at(&mut volume, 0, &record);
+        for (number, disk) in partitioned_disks_of(&volume).iter().enumerate() {
+            let native = bench.scanned(disk);
+            let case = format!("{REQUIREMENT}: {number}, {first}");
+            assert_eq!(native.named, Vec::<String>::new(), "{case}");
+        }
+    }
 }

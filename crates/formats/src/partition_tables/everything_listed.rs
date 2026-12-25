@@ -34,6 +34,7 @@ pub struct EverythingListed {
     disk_length: u64,
     stated_length: u64,
     leaves_runs_out: bool,
+    data_fork_ends_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,6 +140,9 @@ impl EverythingListed {
                 .map_or(0, Trailer::length_of_the_disk)
                 .max(disk.length()),
             leaves_runs_out: image_with_a_list.is_some_and(Trailer::leaves_runs_out),
+            data_fork_ends_at: image_with_a_list
+                .and_then(Trailer::data_fork_within)
+                .map(|data_fork| data_fork.end()),
         };
         listed.table(first_sector())?;
         let reads_its_start = tables == TablesToRead::OnTheWholeDisk;

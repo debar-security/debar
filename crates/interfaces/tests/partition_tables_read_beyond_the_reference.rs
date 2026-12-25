@@ -18,7 +18,8 @@ mod partition_tables;
 use std::ops::Range;
 
 use debar_formats::{
-    APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, GUID_PARTITION_TABLES, MASTER_BOOT_RECORDS,
+    APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, FormatModule, GUID_PARTITION_TABLES,
+    MASTER_BOOT_RECORDS,
 };
 use numbered_disks::{guid_header_with, numbered, sectors_of, with_both_guid_headers};
 use one_format_scans::{OneFormat, Scanned};
@@ -50,6 +51,7 @@ const REFUSING_THE_BOOT_RECORD: Slot = Slot {
     ..NOTHING
 };
 
+type OtherModule = (&'static dyn FormatModule, (u32, &'static [u8]));
 type SlotsAndWhatTheyList<'a> = (&'a str, &'a [Slot], &'a [Range<usize>]);
 
 fn record_on_a_disk(slots: &[Slot], pieces: &[(usize, &[u8])]) -> Vec<u8> {
@@ -725,4 +727,38 @@ fn an_entry_behind_the_count_of_an_apple_map_is_read() {
     }
     let seen = APPLE_MAPS.scanned(&disk);
     assert_each_is_an_object(&seen, &disk, &[8..10, 12..15], "behind the count");
+}
+
+#[test]
+fn a_table_is_read_whichever_kind_the_object_takes_when_it_is_typed_again() {
+    let guid = GuidDisk::of(512, 80, &[(40, 41)]);
+    let filled = numbered(100, &[]);
+    let disk = guid.written(&[(40, &filled[..2 * SECTOR])]);
+    let listed = &disk[40 * SECTOR..42 * SECTOR];
+    let retyped: [(OneFormat, OtherModule); 4] = [
+        (BOOT_RECORDS, (&GUID_PARTITION_TABLES, (512, b"EFI"))),
+        (GUID_TABLES, (&GUID_PARTITION_TABLES, (512, b"EFI"))),
+        (GUID_TABLES, (&MASTER_BOOT_RECORDS, (510, &[0x55, 0xaa]))),
+        (GUID_TABLES, (&APPLE_PARTITION_MAPS, (512, b"EFI"))),
+    ];
+    for (typed_as, (module, mark)) in retyped {
+        let seen = typed_as.scanned_also_retyped_by(&disk, module, mark);
+        assert!(seen.times_holding(listed) > 0, "{:?}", module.kinds());
+        assert_eq!(seen.named(), NOBODY, "{:?}", module.kinds());
+    }
+}
+
+#[test]
+fn a_part_from_the_first_sector_on_is_read_when_the_whole_was_not() {
+    const ONLY_THE_KIND: OneFormat = OneFormat {
+        for_any_kind: &[],
+        ..BOOT_RECORDS
+    };
+    let slots = [slot(0x83, 0, 40), slot(0x83, 50, 2), NOTHING];
+    let disk = record_on_a_disk(&slots, &[]);
+    for scans in [BOOT_RECORDS, ONLY_THE_KIND] {
+        let seen = scans.scanned(&disk);
+        assert!(seen.times_holding(&sectors_of(&disk, 0..40)) > 0);
+        assert!(seen.times_holding(&sectors_of(&disk, 50..52)) > 0);
+    }
 }

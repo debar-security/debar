@@ -135,3 +135,61 @@ impl HandedOn {
             .saturating_add(1)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const fn window(offset: u64, length: u64) -> ObjectWindow {
+        ObjectWindow { offset, length }
+    }
+
+    #[test]
+    fn a_part_from_the_start_takes_as_read_only_what_was_read_by_then() {
+        let whole = TablesRead::default();
+        let part = whole.of_a_part_from_the_start();
+        let part_of_the_part = part.of_a_part_from_the_start();
+        assert!(!part.is_everything_at_the_start());
+        assert!(!part_of_the_part.is_everything_at_the_start());
+        whole.everything_is_read_now();
+        assert!(part.is_everything_at_the_start());
+        assert!(part_of_the_part.is_everything_at_the_start());
+        assert!(!part.is_everything());
+        assert!(!whole.is_everything_at_the_start());
+    }
+
+    #[test]
+    fn a_window_is_found_in_the_record_of_what_a_part_starts_and_not_the_other_way_round() {
+        let memory = BoundedMemory::bounded_by(None);
+        let whole = TablesRead::default();
+        let part = whole.of_a_part_from_the_start();
+        whole.hands_on_as_the_reference_reads(window(8, 2), &memory);
+        whole.hands_on_everything_listed(&[window(1, 3), window(4, 4)], &memory);
+        part.hands_on_as_the_reference_reads(window(20, 1), &memory);
+        for held in [window(8, 2), window(1, 3), window(4, 4)] {
+            assert!(whole.hands_on_already(held), "{held:?}");
+            assert!(
+                part.hands_on_already_apart_from_everything_listed(held),
+                "{held:?}"
+            );
+        }
+        assert!(!whole.hands_on_already_apart_from_everything_listed(window(1, 3)));
+        for another in [window(8, 3), window(1, 4), window(20, 1)] {
+            assert!(!whole.hands_on_already(another), "{another:?}");
+        }
+        assert_eq!(whole.looks_to_find_a_window(), 3);
+        assert_eq!(part.looks_to_find_a_window(), 5);
+    }
+
+    #[test]
+    fn a_window_there_was_no_room_to_record_is_handed_on_again() {
+        let memory = BoundedMemory::bounded_by(Some(0));
+        let whole = TablesRead::default();
+        whole.hands_on_as_the_reference_reads(window(8, 2), &memory);
+        whole.hands_on_everything_listed(&[window(1, 3)], &memory);
+        assert!(!whole.hands_on_already(window(8, 2)));
+        assert!(!whole.hands_on_already(window(1, 3)));
+    }
+}

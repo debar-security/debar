@@ -49,6 +49,13 @@ pub fn guid_tables_read(
             }
             header_read(disk, place, sector_size, listed, &mut found)?;
         }
+        let last_of_the_data_fork = listed
+            .data_fork_ends_at
+            .and_then(|end| end.checked_div(sector_size)?.checked_sub(1))
+            .filter(|place| !places.contains(place));
+        if let Some(place) = last_of_the_data_fork {
+            header_read(disk, place, sector_size, listed, &mut found)?;
+        }
     }
     listed.is_damaged |= found.any && !found.one_is_whole && !listed.leaves_runs_out;
     Ok(())
