@@ -8,7 +8,7 @@ use super::SpillSetupError;
 use crate::directory_descriptor::{ChildFile, DirectoryDescriptor};
 pub use crate::directory_trust::NotTrustedBecause;
 use crate::directory_trust::{DirectoryRefusal, TrustedAlong, open_trusted_directory};
-use crate::effective_user::EffectiveUser;
+use crate::effective_user::{EffectiveUser, UserShown};
 
 const NAME_PREFIX: &str = "debar-spill-";
 const BEING_MADE_PREFIX: &str = "debar-spill-making-";
@@ -231,7 +231,7 @@ fn take_the_lock(
         Err(reason) if was_put_in_its_place(&reason) => return Ok(None),
         Err(reason) => return Err(reason),
     };
-    if !is_this_users_directory(&place.metadata()?) {
+    if !is_this_users_directory(&place)? {
         return Ok(None);
     }
     place.set_mode(ONLY_THIS_USER)?;
@@ -273,8 +273,9 @@ fn was_put_in_its_place(opening: &io::Error) -> bool {
     )
 }
 
-fn is_this_users_directory(found: &Metadata) -> bool {
-    found.is_dir() && EffectiveUser::of_this_process().is(found.uid())
+fn is_this_users_directory(directory: &DirectoryDescriptor) -> io::Result<bool> {
+    Ok(directory.metadata()?.is_dir()
+        && EffectiveUser::of_this_process().is(UserShown::owning(directory.held())?))
 }
 
 fn holds_its_lock(directory: &DirectoryDescriptor, lock: &File) -> io::Result<bool> {
@@ -342,13 +343,11 @@ fn left_by_an_ended_process(spill: &DirectoryDescriptor, name: &OsStr) -> Checke
 }
 
 fn check_the_candidate(directory: DirectoryDescriptor) -> Checked {
-    let Ok(found) = directory.metadata() else {
+    let (Ok(found), Ok(this_users)) = (directory.metadata(), is_this_users_directory(&directory))
+    else {
         return Checked::CouldNotCheck;
     };
-    if !found.is_dir()
-        || !EffectiveUser::of_this_process().is(found.uid())
-        || found.mode() & PERMISSION_BITS != ONLY_THIS_USER
-    {
+    if !this_users || found.mode() & PERMISSION_BITS != ONLY_THIS_USER {
         return Checked::NotOurs;
     }
     match open_or_claim_the_lock(&directory) {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
 
 use super::{FilesystemError, Operation, failed};
-use crate::effective_user::EffectiveUser;
+use crate::effective_user::{EffectiveUser, RefusedOwner, UserShown};
 
 const READABLE_OR_WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o066;
 
@@ -30,8 +30,9 @@ impl fmt::Display for PrivateFileRefused {
             }
             Self::OwnedByAnotherUser { path, owner } => write!(
                 formatter,
-                "{} is owned by user {owner}, not by this user",
-                path.display()
+                "{} is owned by {}, not by this user",
+                path.display(),
+                RefusedOwner(*owner)
             ),
             Self::OpenToOthers { path, mode } => write!(
                 formatter,
@@ -71,10 +72,11 @@ pub fn read_private_file(
             path: path.to_path_buf(),
         });
     }
-    if !EffectiveUser::of_this_process().is(metadata.uid()) {
+    let owner = UserShown::owning(&file).map_err(unreadable(Operation::Inspect))?;
+    if !EffectiveUser::of_this_process().is(owner) {
         return Err(PrivateFileRefused::OwnedByAnotherUser {
             path: path.to_path_buf(),
-            owner: metadata.uid(),
+            owner: owner.number(),
         });
     }
     if metadata.nlink() != 1 {

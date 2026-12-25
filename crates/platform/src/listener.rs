@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 use std::ffi::OsStr;
 use std::fs::{File, TryLockError};
-use std::os::unix::fs::MetadataExt as _;
 
 use crate::descriptor_passing::{self, OneByte};
 use crate::directory_descriptor::{ChildFile, DirectoryDescriptor};
@@ -23,7 +22,7 @@ pub use crate::directory_trust::NotTrustedBecause;
 use crate::directory_trust::{
     DirectoryRefusal, TrustedAlong, open_trusted_directory, writable_by_no_one_else,
 };
-use crate::effective_user::EffectiveUser;
+use crate::effective_user::{EffectiveUser, RefusedOwner, UserShown};
 use passed_in::{MalformedVariable, PassedDescriptors};
 use socket_setup::{Readiness, Waiting};
 
@@ -257,7 +256,7 @@ impl fmt::Display for ListenerError {
                 directory.display(),
                 match because {
                     NotTrustedBecause::OwnedBy(owner) =>
-                        format!("it is owned by user {owner}, not this user or the administrator"),
+                        format!("it is owned by {}, not this user or the administrator", RefusedOwner(*owner)),
                     NotTrustedBecause::WritableByOthersWithoutStickyBit => "other users may write it and it has no sticky bit, so they could replace the socket".to_owned(),
                     NotTrustedBecause::WritableByOthers => "other users may write it, so they could take the socket's name first".to_owned(),
                     NotTrustedBecause::ALinkInItsPath(link) =>
@@ -604,7 +603,8 @@ fn lock_the_name(
     }
     .map_err(failed(ListenerStep::Lock))?;
     let found = lock.metadata().map_err(failed(ListenerStep::Lock))?;
-    if !found.is_file() || !EffectiveUser::of_this_process().is(found.uid()) {
+    let owner = UserShown::owning(&lock).map_err(failed(ListenerStep::Lock))?;
+    if !found.is_file() || !EffectiveUser::of_this_process().is(owner) {
         return Err(ListenerError::LockNotThisUsers {
             path: path.with_file_name(&lock_name),
         });

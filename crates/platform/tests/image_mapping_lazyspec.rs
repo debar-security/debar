@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use debar_platform::filesystem::publish_read_only_file;
 use debar_platform::mapped_file::{
     CopyRefusal, DeclaredLength, FilesystemType, HowMapped, MappedFile, MappingError, MappingRules,
-    Overlay, Placement, SharedFolder, SharedFolderRefusal, vouch_for_a_shared_folder,
+    Overlay, Placement, SharedFolder, SharedFolderRefusal, why_a_shared_folder_is_refused,
 };
 
 const MAPPED_IN_PLACE: [(&str, i64); 6] = [
@@ -430,35 +430,58 @@ fn an_image_in_a_shared_folder_written_only_by_the_updater_is_mapped_in_place_fr
     }
 
     let folder = scratch_directory(&std::env::temp_dir(), "shared-folder");
-    let owner = std::fs::metadata(&folder).unwrap().uid();
-    for (mode, vouched) in [
-        (0o755, Ok(())),
-        (0o700, Ok(())),
+    let image = folder.join("image");
+    std::fs::write(&image, b"an image").unwrap();
+    let why_refused = || {
+        why_a_shared_folder_is_refused(
+            &std::fs::File::open(&image).unwrap(),
+            &std::fs::File::open(&folder).unwrap(),
+        )
+        .unwrap()
+    };
+    for (mode, refused) in [
+        (0o755, None),
+        (0o700, None),
         (
             0o775,
-            Err(SharedFolderRefusal::WritableByOthers { mode: 0o775 }),
+            Some(SharedFolderRefusal::WritableByOthers { mode: 0o775 }),
         ),
         (
             0o757,
-            Err(SharedFolderRefusal::WritableByOthers { mode: 0o757 }),
+            Some(SharedFolderRefusal::WritableByOthers { mode: 0o757 }),
         ),
         (
             0o1777,
-            Err(SharedFolderRefusal::WritableByOthers { mode: 0o1777 }),
+            Some(SharedFolderRefusal::WritableByOthers { mode: 0o1777 }),
         ),
     ] {
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode)).unwrap();
         assert_eq!(
-            vouch_for_a_shared_folder(owner, &std::fs::metadata(&folder).unwrap()),
-            vouched,
+            why_refused(),
+            refused,
             "{requirement}: a folder of mode {mode:o}"
         );
     }
-    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+#[cfg_attr(miri, ignore = "Miri does not support giving a file to another user")]
+fn an_image_in_a_shared_folder_is_refused_where_its_owner_does_not_own_the_folder() {
+    let requirement = "An Image In A Shared Folder Written Only By The Updater Is Mapped In Place From A Network Filesystem";
+    let folder = scratch_directory(&std::env::temp_dir(), "shared-folder-of-another");
+    let owner = std::fs::metadata(&folder).unwrap().uid();
+    let image = folder.join("image");
+    std::fs::write(&image, b"an image").unwrap();
     let another_owner = owner.wrapping_add(54_321);
+    std::os::unix::fs::chown(&image, Some(another_owner), None).unwrap();
     assert_eq!(
-        vouch_for_a_shared_folder(another_owner, &std::fs::metadata(&folder).unwrap()),
-        Err(SharedFolderRefusal::OwnedByAnotherUser {
+        why_a_shared_folder_is_refused(
+            &std::fs::File::open(&image).unwrap(),
+            &std::fs::File::open(&folder).unwrap(),
+        )
+        .unwrap(),
+        Some(SharedFolderRefusal::OwnedByAnotherUser {
             folder_owner: owner,
             image_owner: another_owner,
         }),

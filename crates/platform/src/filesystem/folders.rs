@@ -12,7 +12,8 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use super::{BoundedReadError, FilesystemError, Operation, failed};
-use crate::effective_user::EffectiveUser;
+use crate::directory_descriptor::DirectoryDescriptor;
+use crate::effective_user::{EffectiveUser, RefusedOwner, UserShown};
 use crate::threads::{ThreadsError, start_thread};
 
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
@@ -91,8 +92,9 @@ impl fmt::Display for FolderRefusal {
             }
             Self::OwnedByAnotherUser { folder, owner } => write!(
                 formatter,
-                "{} is owned by user {owner}, not by this user",
-                folder.display()
+                "{} is owned by {}, not by this user",
+                folder.display(),
+                RefusedOwner(*owner)
             ),
             Self::WritableByOthers { folder, mode } => write!(
                 formatter,
@@ -106,17 +108,19 @@ impl fmt::Display for FolderRefusal {
 impl std::error::Error for FolderRefusal {}
 
 pub fn refuse_unless_only_this_user_may_write(folder: &Path) -> Result<(), FolderRefusal> {
-    let metadata = std::fs::metadata(folder)
-        .map_err(|reason| FolderRefusal::Unreadable(failed(Operation::Inspect, folder)(reason)))?;
+    let unreadable = |reason| FolderRefusal::Unreadable(failed(Operation::Inspect, folder)(reason));
+    let opened = DirectoryDescriptor::pin(folder).map_err(unreadable)?;
+    let metadata = opened.metadata().map_err(unreadable)?;
     if !metadata.is_dir() {
         return Err(FolderRefusal::NotAFolder {
             folder: folder.to_path_buf(),
         });
     }
-    if !EffectiveUser::of_this_process().is(metadata.uid()) {
+    let owner = UserShown::owning(opened.held()).map_err(unreadable)?;
+    if !EffectiveUser::of_this_process().is(owner) {
         return Err(FolderRefusal::OwnedByAnotherUser {
             folder: folder.to_path_buf(),
-            owner: metadata.uid(),
+            owner: owner.number(),
         });
     }
     let mode = metadata.mode() & 0o7777;

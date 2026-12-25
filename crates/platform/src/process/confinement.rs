@@ -520,6 +520,8 @@ mod on_linux {
     use std::io;
     use std::path::Path;
 
+    use crate::effective_user::keep_the_numbering_for_a_confined_process;
+
     use super::super::ProcessError;
     use super::super::landlock_ruleset::LandlockRuleset;
     use super::super::no_new_privileges::forbid_new_privileges;
@@ -535,6 +537,7 @@ mod on_linux {
         reading: &[&Path],
         writing: &[&Path],
     ) -> Result<Confinement, ProcessError> {
+        keep_the_numbering_for_a_confined_process();
         recorded(confine(
             |ruleset| {
                 for folder in reading {
@@ -556,6 +559,7 @@ mod on_linux {
 
     pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
         let _ = crate::threads::cores_available();
+        keep_the_numbering_for_a_confined_process();
         recorded(
             confine(
                 |ruleset| {
