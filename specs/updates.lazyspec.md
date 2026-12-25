@@ -35,13 +35,29 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 
 ## A Detached Signature Longer Than 64 KiB, Or That Cannot Be Read, Is Refused
 
-- One longer than 64 KiB is refused before it is decoded, naming the bound.
+- One longer than 64 KiB is refused before it is read further or decoded, naming the signature file and the bound.
 - One for Debar's functionality level that cannot be read, or whose certificates' dates cannot, is refused; the signature in the database's header does not stand in for it.
 - `debar-compiler` refuses both as the update does, and the image at `image.path` is left unchanged.
+- The next update from the same folder, with the publisher's signature in place, is made.
+
+## A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried
+
+- The download ends once it passes 64 KiB, or before it starts when the mirror states a greater length, naming the file's address and the bound.
+- The mirror is passed over without another attempt, and the update from the next one exits 2.
+- With no other mirror the update is refused, and `image.path` is left as it was.
+
+## Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory
+
+- `debar-compiler` refuses one within 10,000 million instructions and 1 MiB of memory for each of these, counted and not timed:
+  - one that carries no certificate;
+  - one whose set of certificates is as long as the file has room for;
+  - one with as many certificates, or as many signers, as are read, each of long names;
+  - one with as many certificates as are read, each of the largest key that is used, which form a chain to no trusted root.
 
 ## A Detached Signature Carrying More Than 16 Certificates Is Refused Before Any Key Is Used
 
 - The update is refused, naming the bound.
+- The same bound holds for the members of every other set the signature holds, and is judged before any member is decoded.
 - The image at `image.path` is left unchanged.
 
 ## A Signing Key Beyond 8192 Bits Or An Exponent Outside 3 To 32 Bits Is Refused Before Use

@@ -4,6 +4,7 @@ use md5::Md5;
 use sha2::Digest as _;
 
 use crate::certificate_dates::{CertificateDatesRule, ExpiredCertificates, OutOfDateCertificate};
+use crate::detached_signature_file::DetachedSignatureFile;
 use crate::signatures::{
     DetachedSignatureInvalid, DetachedVerification, detached_signature_holds,
     header_signature_holds,
@@ -99,7 +100,7 @@ pub fn read_header(contents: &[u8]) -> Result<ContainerHeader, HeaderError> {
 
 pub fn verify_signature(
     contents: &[u8],
-    detached_signature: Option<&[u8]>,
+    detached_signature: Option<DetachedSignatureFile<'_>>,
     dates: CertificateDatesRule,
 ) -> Result<VerifiedSignature, SignatureRefused> {
     let (header_bytes, payload) = contents

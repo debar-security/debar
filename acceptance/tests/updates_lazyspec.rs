@@ -15,11 +15,15 @@ use std::process::{Command, Output};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use acceptance::{
-    pinned_databases, release_binaries, run, scratch_directory,
+    instruction_counter, peak_heap_of, pinned_databases, release_binaries, run, scratch_directory,
     scratch_directory_on_a_linux_filesystem,
 };
+use costly_detached_signatures::{CostlySignature, costly_detached_signatures};
 use loopback_certificates::loopback_certificates;
 use loopback_mirror::{LoopbackMirror, Served, Tls};
+
+#[path = "builders/costly_detached_signatures.rs"]
+mod costly_detached_signatures;
 
 #[path = "builders/loopback_mirror.rs"]
 mod loopback_mirror;
@@ -378,23 +382,39 @@ fn detached_signature_by_a_key(modulus: &[u8], exponent: &[u8], container: &[u8]
         bit_string(&[0x00; 16]),
     ]
     .concat();
+    signed_by(
+        &[name, serial].concat(),
+        &tagged(0x30, &certificate),
+        container,
+        |_| vec![0x00; 16],
+    )
+}
+
+fn signed_by(
+    signer: &[u8],
+    certificates: &[u8],
+    container: &[u8],
+    signature_of: impl Fn(&[u8]) -> Vec<u8>,
+) -> Vec<u8> {
     let digest = <sha2::Sha256 as sha2::Digest>::digest(container);
     let content_type = attribute(&CONTENT_TYPE_ARCS, &object_identifier(&DATA_CONTENT_ARCS));
     let message_digest = attribute(&MESSAGE_DIGEST_ARCS, &tagged(0x04, digest.as_slice()));
+    let attributes = [content_type, message_digest].concat();
+    let signature = signature_of(&tagged(0x31, &attributes));
     let signer = [
         positive_integer(&[0x01]),
-        tagged(0x30, &[name, serial].concat()),
+        tagged(0x30, signer),
         algorithm(&SHA256_ARCS),
-        tagged(0xa0, &[content_type, message_digest].concat()),
+        tagged(0xa0, &attributes),
         algorithm(&RSA_ENCRYPTION_ARCS),
-        tagged(0x04, &[0x00; 16]),
+        tagged(0x04, &signature),
     ]
     .concat();
     let signed_data = [
         positive_integer(&[0x01]),
         tagged(0x31, &algorithm(&SHA256_ARCS)),
         tagged(0x30, &object_identifier(&DATA_CONTENT_ARCS)),
-        tagged(0xa0, &tagged(0x30, &certificate)),
+        tagged(0xa0, certificates),
         tagged(0x31, &tagged(0x30, &signer)),
     ]
     .concat();
@@ -597,7 +617,7 @@ fn a_detached_signature_carrying_more_than_16_certificates_is_refused_before_any
     let refused = deployment.update(&[]);
     assert_refused_and_unchanged(&deployment, &refused, before, REQUIREMENT);
     assert!(
-        text(&refused.stderr).contains("MoreCertificatesThan { most: 16 }"),
+        text(&refused.stderr).contains("MoreMembersOfASetThan { most: 16 }"),
         "{REQUIREMENT}: {refused:?}"
     );
 }
@@ -1236,8 +1256,17 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
     let too_long = format!("{genuine}#{}\n", "a".repeat(65_536));
     let cut_short = genuine.trim_end().get(..5_000).unwrap().to_owned();
     for (signature, named) in [
-        (too_long, "LongerThan { most_bytes: 65536 }"),
-        (cut_short, "SignatureOrCertificateDateUnreadable"),
+        (
+            too_long,
+            [
+                "bytecode-339.cvd.sign",
+                "is larger than the 65536 bytes it may hold",
+            ],
+        ),
+        (
+            cut_short,
+            ["bytecode.cvd", "SignatureOrCertificateDateUnreadable"],
+        ),
     ] {
         fs::write(deployment.source.join("bytecode-339.cvd.sign"), &signature).unwrap();
         let refused = deployment.update(&[ALLOW_EXPIRED]);
@@ -1255,10 +1284,152 @@ fn a_detached_signature_longer_than_64_kib_or_that_cannot_be_read_is_refused() {
         for output in [refused, compiled] {
             let message = text(&output.stderr);
             assert!(
-                message.contains("bytecode.cvd") && message.contains(named),
+                named.iter().all(|named| message.contains(named)),
                 "{REQUIREMENT}: {message}"
             );
         }
+    }
+    fs::write(
+        deployment.source.join("bytecode-339.cvd.sign"),
+        pinned("bytecode-339.cvd.sign"),
+    )
+    .unwrap();
+    let next = deployment.update(&[]);
+    assert_eq!(next.status.code(), Some(0), "{REQUIREMENT}: {next:?}");
+}
+
+const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
+const MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE: u64 = 10_000_000_000;
+const MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE: u64 = 1_048_576;
+
+fn instructions_and_heap_to_refuse(
+    folder: &Path,
+    container: &[u8],
+    signature: &[u8],
+    requirement: &str,
+) -> (u64, u64) {
+    let databases = folder.join("databases");
+    let _ = fs::remove_dir_all(&databases);
+    fs::create_dir(&databases).unwrap();
+    fs::write(databases.join("bytecode.cvd"), container).unwrap();
+    fs::write(databases.join("bytecode-339.cvd.sign"), signature).unwrap();
+    let refused_under = |mut counter: Command| {
+        let refused = counter
+            .arg(&release_binaries().unwrap().compiler)
+            .arg("--databases")
+            .arg(&databases)
+            .arg("--image")
+            .arg(folder.join("image"))
+            .arg("--account")
+            .arg(folder.join("account"))
+            .output()
+            .unwrap();
+        assert!(
+            !refused.status.success()
+                && text(&refused.stderr).contains("the detached signature is invalid"),
+            "{requirement}: {refused:?}"
+        );
+    };
+    let profile = folder.join("callgrind.out");
+    let mut callgrind = instruction_counter("callgrind");
+    callgrind.arg(format!("--callgrind-out-file={}", profile.display()));
+    refused_under(callgrind);
+    let instructions = fs::read_to_string(&profile)
+        .unwrap()
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("summary:")
+                .or_else(|| line.strip_prefix("totals:"))
+        })
+        .unwrap()
+        .trim()
+        .parse()
+        .unwrap();
+    let profile = folder.join("massif.out");
+    let mut massif = instruction_counter("massif");
+    massif.arg(format!("--massif-out-file={}", profile.display()));
+    refused_under(massif);
+    (instructions, peak_heap_of(&profile).unwrap())
+}
+
+#[test]
+fn refusing_a_detached_signature_of_at_most_64_kib_takes_at_most_a_fixed_amount_of_work_and_memory()
+{
+    const REQUIREMENT: &str = "Refusing A Detached Signature Of At Most 64 KiB Takes At Most A Fixed Amount Of Work And Memory";
+    let folder = scratch_directory("updates-signature-cost").unwrap();
+    let container = pinned("bytecode.cvd")[..1_024].to_vec();
+    for CostlySignature { shape, file } in costly_detached_signatures(&container) {
+        assert!(
+            file.len() <= LONGEST_DETACHED_SIGNATURE,
+            "{REQUIREMENT}: {shape}"
+        );
+        let (instructions, heap) =
+            instructions_and_heap_to_refuse(&folder, &container, &file, REQUIREMENT);
+        println!(
+            "{shape}: {} bytes, {instructions} instructions, {heap} bytes",
+            file.len()
+        );
+        assert!(
+            instructions <= MOST_INSTRUCTIONS_TO_REFUSE_A_SIGNATURE,
+            "{REQUIREMENT}: {shape}: {instructions} instructions"
+        );
+        assert!(
+            heap <= MOST_HEAP_BYTES_TO_REFUSE_A_SIGNATURE,
+            "{REQUIREMENT}: {shape}: {heap} bytes"
+        );
+    }
+}
+
+#[test]
+fn a_mirror_s_detached_signature_longer_than_64_kib_is_ended_there_and_the_next_mirror_is_tried() {
+    const REQUIREMENT: &str = "A Mirror's Detached Signature Longer Than 64 KiB Is Ended There, And The Next Mirror Is Tried";
+    let (deployment, published) = deployment_holding_main("mirror-signature-length");
+    let daily = || ("daily.cvd", Served::File(pinned("daily.cvd")));
+    let main = || ("main.cvd", Served::File(pinned("main.cvd")));
+    let endless = Served::Endless {
+        version_answer: Vec::new(),
+    };
+    let stated = Served::File(vec![b'#'; 65_537]);
+    let refused = [endless, stated].map(|signature| {
+        mirror_serving(vec![daily(), ("daily-28165.cvd.sign", signature), main()])
+    });
+    let good = mirror_serving(vec![
+        daily(),
+        (
+            "daily-28165.cvd.sign",
+            Served::File(pinned("daily-28165.cvd.sign")),
+        ),
+        main(),
+    ]);
+    let addresses = [&refused[0].address, &refused[1].address].map(String::as_str);
+
+    let alone = deployment.update_from_mirrors(&addresses, &[]);
+    assert_refused_and_unchanged(&deployment, &alone, published, REQUIREMENT);
+    let with_another =
+        deployment.update_from_mirrors(&[addresses[0], addresses[1], &good.address], &[]);
+    assert_eq!(
+        with_another.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {with_another:?}"
+    );
+    assert_ne!(deployment.published(), published, "{REQUIREMENT}");
+
+    for output in [alone, with_another] {
+        let message = text(&output.stderr);
+        for address in addresses {
+            let named = format!(
+                "{address}/daily-28165.cvd.sign: the file is larger than the 65536 bytes it may hold"
+            );
+            assert!(message.contains(&named), "{REQUIREMENT}: {message}");
+        }
+    }
+    for mirror in refused {
+        let asked = mirror
+            .requests()
+            .iter()
+            .filter(|request| request.contains(".cvd.sign"))
+            .count();
+        assert_eq!(asked, 2, "{REQUIREMENT}: once in each update");
     }
 }
 

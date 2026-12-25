@@ -29,6 +29,7 @@ pub enum UpdateError {
     Lock(FolderLockError),
     Filesystem(FilesystemError),
     SourceRead(TimedReadError),
+    DetachedSignatureUnreadable(BoundedReadError),
     FileNameNotText(PathBuf),
     NotWholeAndSigned {
         file: String,
@@ -118,6 +119,7 @@ impl UpdateError {
             | Self::Lock(_)
             | Self::Filesystem(_)
             | Self::SourceRead(_)
+            | Self::DetachedSignatureUnreadable(_)
             | Self::FileNameNotText(_)
             | Self::Clock(_)
             | Self::NoRoom { .. }
@@ -251,7 +253,9 @@ impl fmt::Display for UpdateError {
                 formatter,
                 "the proxy's credentials, read only from proxy-credentials in update.directory, are refused: {refusal}"
             ),
-            Self::RetryLaterUnreadable(error) => write!(formatter, "{error}"),
+            Self::DetachedSignatureUnreadable(error) | Self::RetryLaterUnreadable(error) => {
+                write!(formatter, "{error}")
+            }
             Self::RetryLaterRecordMalformed { path } => write!(
                 formatter,
                 "{} is malformed; remove it to forget every mirror's retry-later time",

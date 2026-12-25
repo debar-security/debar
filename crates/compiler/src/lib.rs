@@ -6,14 +6,16 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use debar_clamav_signatures::{
-    Account, DatabaseError, DatabaseFile, NamedAs, compile_within, named_as,
+    Account, DatabaseError, DatabaseFile, LONGEST_DETACHED_SIGNATURE_FILE, NamedAs, compile_within,
+    is_a_detached_signature_file, named_as,
 };
 use debar_image::{
     BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, LeftOutBecause,
     SignaturesLeftOut, first_and_how_many_more,
 };
 use debar_platform::filesystem::{
-    FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
+    BoundedReadError, FilesystemError, FolderOfFilesError, PreparedFile, read_file,
+    read_file_of_at_most, regular_files_in,
 };
 
 pub use account_report::account_report;
@@ -30,6 +32,7 @@ pub const MOST_FILES_NAMED: usize = 10;
 pub enum CompileError {
     Filesystem(FilesystemError),
     Databases(FolderOfFilesError),
+    DetachedSignature(BoundedReadError),
     FileNameNotText(PathBuf),
     SameNameTwice(String),
     MisnamedDatabases(Vec<String>),
@@ -60,6 +63,7 @@ impl fmt::Display for CompileError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Filesystem(error) => write!(formatter, "{error}"),
+            Self::DetachedSignature(error) => write!(formatter, "{error}"),
             Self::Databases(error) => write!(
                 formatter,
                 "{error}; give a folder that holds the database files themselves"
@@ -141,6 +145,7 @@ impl CompileError {
             }
             Self::Filesystem(_)
             | Self::Databases(_)
+            | Self::DetachedSignature(_)
             | Self::FileNameNotText(_)
             | Self::SameNameTwice(_)
             | Self::MisnamedDatabases(_)
@@ -187,7 +192,8 @@ pub fn compile_directories(
             if contents.iter().any(|(held, _)| *held == name) {
                 return Err(CompileError::SameNameTwice(name));
             }
-            contents.push((name, read_file(&path).map_err(CompileError::Filesystem)?));
+            let read = read_database_or_signature(&name, &path)?;
+            contents.push((name, read));
         }
     }
     refuse_misnamed_databases(contents.iter().map(|(name, _)| name.as_str()))?;
@@ -224,6 +230,15 @@ pub fn compile_directories(
         account,
         settings_every_signature_needs: needed.into_iter().map(setting_for).collect(),
     })
+}
+
+fn read_database_or_signature(name: &str, path: &Path) -> Result<Vec<u8>, CompileError> {
+    if is_a_detached_signature_file(name) {
+        read_file_of_at_most(path, LONGEST_DETACHED_SIGNATURE_FILE)
+            .map_err(CompileError::DetachedSignature)
+    } else {
+        read_file(path).map_err(CompileError::Filesystem)
+    }
 }
 
 fn refuse_misnamed_databases<'n>(names: impl Iterator<Item = &'n str>) -> Result<(), CompileError> {

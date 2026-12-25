@@ -9,6 +9,8 @@ use sha2::{Digest as _, Sha256, Sha512};
 use x509_cert::Certificate;
 
 use crate::certificate_dates::{DatabaseValidityMoment, OutOfDateCertificate};
+use crate::detached_signature_file::DetachedSignatureFile;
+use crate::members_of_sets::{SetsRefused, refuse_sets_of_more_than};
 
 const SIX_BIT_DIGITS: &[u8; 64] =
     b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+/";
@@ -29,9 +31,8 @@ const DETACHED_SIGNATURE_LEVEL: u32 = 230;
 const DETACHED_FORMAT_LINE: &str = "#clamsign";
 const DETACHED_FORMAT_VERSION: &str = "1.0";
 const DETACHED_SIGNATURE_FORMAT: &str = "pkcs7-pem";
-const LONGEST_DETACHED_SIGNATURE: usize = 65_536;
 const DEEPEST_CHAIN: usize = 8;
-const MOST_CERTIFICATES_IN_A_SIGNATURE: usize = 16;
+const MOST_MEMBERS_OF_A_SET: usize = 16;
 const TRUSTED_ROOT_FINGERPRINT: [u8; 32] = [
     0x6b, 0x3d, 0x4e, 0x1b, 0x5e, 0x26, 0x31, 0x8c, 0x0b, 0xb6, 0xa2, 0x2f, 0xb1, 0x20, 0x6d, 0x28,
     0x7f, 0xa3, 0xfb, 0x0c, 0x5f, 0xe3, 0x4e, 0xeb, 0xbf, 0x86, 0x13, 0x95, 0x4f, 0x8a, 0x64, 0xa7,
@@ -73,10 +74,7 @@ pub enum DetachedSignatureInvalid {
     SignatureDoesNotVerify,
     ChainDoesNotReachTheTrustedRoot,
     SignatureOrCertificateDateUnreadable,
-    LongerThan {
-        most_bytes: usize,
-    },
-    MoreCertificatesThan {
+    MoreMembersOfASetThan {
         most: usize,
     },
     KeyBeyondTheLimits {
@@ -192,7 +190,7 @@ pub fn index_signature_holds(signed_lines: &[&[u8]], signature: &[u8]) -> bool {
 #[must_use]
 pub fn detached_signature_holds(
     container: &[u8],
-    sign_file: &[u8],
+    sign_file: DetachedSignatureFile<'_>,
     level: u32,
     moment: DatabaseValidityMoment,
 ) -> DetachedVerification {
@@ -208,16 +206,11 @@ pub fn detached_signature_holds(
 pub(crate) fn detached_signature_reaches(
     trusted_root: &[u8; 32],
     container: &[u8],
-    sign_file: &[u8],
+    sign_file: DetachedSignatureFile<'_>,
     level: u32,
     moment: DatabaseValidityMoment,
 ) -> DetachedVerification {
-    if sign_file.len() > LONGEST_DETACHED_SIGNATURE {
-        return DetachedVerification::Invalid(DetachedSignatureInvalid::LongerThan {
-            most_bytes: LONGEST_DETACHED_SIGNATURE,
-        });
-    }
-    let Ok(text) = std::str::from_utf8(sign_file) else {
+    let Ok(text) = std::str::from_utf8(sign_file.contents()) else {
         return DetachedVerification::CannotVerify;
     };
     let mut lines = text.lines();
@@ -258,12 +251,9 @@ pub(crate) fn detached_signature_reaches(
         if level < lowest || highest.is_some_and(|highest| level > highest) {
             continue;
         }
-        let Some(signed) = signed_data(data) else {
-            return DetachedVerification::Invalid(
-                DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable,
-            );
-        };
-        return match verify_signed_data(&signed, container, trusted_root, moment) {
+        let verified = signed_data(data)
+            .and_then(|signed| verify_signed_data(&signed, container, trusted_root, moment));
+        return match verified {
             Ok(None) => DetachedVerification::Verified,
             Ok(Some(certificate)) => {
                 DetachedVerification::VerifiedByAnOutOfDateCertificate(certificate)
@@ -274,13 +264,24 @@ pub(crate) fn detached_signature_reaches(
     DetachedVerification::CannotVerify
 }
 
-fn signed_data(base64: &str) -> Option<SignedData> {
-    let signature = Base64::decode_vec(base64).ok()?;
-    let info = ContentInfo::from_der(&signature).ok()?;
+fn signed_data(base64: &str) -> Result<SignedData, DetachedSignatureInvalid> {
+    let unreadable = DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable;
+    let signature = Base64::decode_vec(base64).map_err(|_| unreadable)?;
+    refuse_sets_of_more_than(MOST_MEMBERS_OF_A_SET, &signature).map_err(
+        |refused| match refused {
+            SetsRefused::Unreadable => unreadable,
+            SetsRefused::MoreMembersThan { most } => {
+                DetachedSignatureInvalid::MoreMembersOfASetThan { most }
+            }
+        },
+    )?;
+    let info = ContentInfo::from_der(&signature).map_err(|_| unreadable)?;
     if info.content_type != SIGNED_DATA {
-        return None;
+        return Err(unreadable);
     }
-    info.content.decode_as::<SignedData>().ok()
+    info.content
+        .decode_as::<SignedData>()
+        .map_err(|_| unreadable)
 }
 
 fn verify_signed_data(
@@ -289,12 +290,6 @@ fn verify_signed_data(
     trusted_root: &[u8; 32],
     moment: DatabaseValidityMoment,
 ) -> Result<Option<OutOfDateCertificate>, DetachedSignatureInvalid> {
-    let carried: usize = signed.certificates.iter().map(|set| set.0.len()).sum();
-    if carried > MOST_CERTIFICATES_IN_A_SIGNATURE {
-        return Err(DetachedSignatureInvalid::MoreCertificatesThan {
-            most: MOST_CERTIFICATES_IN_A_SIGNATURE,
-        });
-    }
     let certificates: Vec<&Certificate> = signed
         .certificates
         .iter()
@@ -616,33 +611,36 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_signature_carrying_more_certificates_than_the_most_is_refused_before_any_is_checked() {
-        let most = MOST_CERTIFICATES_IN_A_SIGNATURE;
-        let refused = verify_signed_data(
-            &signed_data_carrying(most.saturating_add(1)),
+    fn refusal_of_a_signature_carrying(certificates: usize) -> DetachedVerification {
+        let signed = signed_data_carrying(certificates).to_der().unwrap();
+        let information = ContentInfo {
+            content_type: SIGNED_DATA,
+            content: der::Any::from_der(&signed).unwrap(),
+        };
+        let line = Base64::encode_string(&information.to_der().unwrap());
+        let file = format!("#clamsign-1.0\n230::pkcs7-pem:{line}\n");
+        detached_signature_holds(
             b"",
-            &TRUSTED_ROOT_FINGERPRINT,
+            DetachedSignatureFile::new("daily-1.cvd.sign", file.as_bytes()).unwrap(),
+            DETACHED_SIGNATURE_LEVEL,
             AT_THE_EPOCH,
-        );
+        )
+    }
+
+    #[test]
+    fn a_signature_carrying_more_certificates_than_the_most_is_refused_before_any_is_read() {
+        let most = MOST_MEMBERS_OF_A_SET;
         assert_eq!(
-            refused,
-            Err(DetachedSignatureInvalid::MoreCertificatesThan { most })
+            refusal_of_a_signature_carrying(most.saturating_add(1)),
+            DetachedVerification::Invalid(DetachedSignatureInvalid::MoreMembersOfASetThan { most })
         );
     }
 
     #[test]
     fn a_signature_carrying_the_most_certificates_goes_on_to_be_checked() {
-        let most = MOST_CERTIFICATES_IN_A_SIGNATURE;
-        let checked = verify_signed_data(
-            &signed_data_carrying(most),
-            b"",
-            &TRUSTED_ROOT_FINGERPRINT,
-            AT_THE_EPOCH,
-        );
         assert_eq!(
-            checked,
-            Err(DetachedSignatureInvalid::SignatureDoesNotVerify)
+            refusal_of_a_signature_carrying(MOST_MEMBERS_OF_A_SET),
+            DetachedVerification::Invalid(DetachedSignatureInvalid::SignatureDoesNotVerify)
         );
     }
 

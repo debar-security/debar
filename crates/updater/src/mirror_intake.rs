@@ -4,8 +4,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use debar_clamav_update_rules::{
-    HeaderError, VERSION_ANSWER_LENGTH, VerificationError, detached_signature_name,
-    mirrored_databases, version_answer, whole_database_file,
+    HeaderError, LONGEST_DETACHED_SIGNATURE_FILE, VERSION_ANSWER_LENGTH, VerificationError,
+    detached_signature_name, mirrored_databases, version_answer, whole_database_file,
 };
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{PrivateFileRefused, read_private_file};
@@ -328,7 +328,11 @@ impl<'a> PreparedMirrors<'a> {
                 Ok(address) => address,
                 Err(failure) => return Ok(MirrorEnd::Unusable(failure)),
             };
-            match self.get(&signature_address, Wanted::Whole, &mut budget) {
+            match self.get(
+                &signature_address,
+                Wanted::WholeOfAtMost(LONGEST_DETACHED_SIGNATURE_FILE),
+                &mut budget,
+            ) {
                 Fetched::Found(detached) => staging.keep_received(&signature, &detached, update)?,
                 Fetched::NotFound => {}
                 Fetched::Ended(end) => return Ok(end),
@@ -353,10 +357,19 @@ impl<'a> PreparedMirrors<'a> {
                     status,
                 }))
             }
-            Err(error) => Fetched::Ended(MirrorEnd::Failed(MirrorFailure::Network {
-                address: address.to_string(),
-                error,
-            })),
+            Err(error) => {
+                let another_attempt_may_succeed =
+                    !matches!(error, NetworkError::LongerThanTheFileMayBe { .. });
+                let failure = MirrorFailure::Network {
+                    address: address.to_string(),
+                    error,
+                };
+                Fetched::Ended(if another_attempt_may_succeed {
+                    MirrorEnd::Failed(failure)
+                } else {
+                    MirrorEnd::Unusable(failure)
+                })
+            }
         }
     }
 }
