@@ -1294,6 +1294,7 @@ impl ListedApart {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn what_any_reading_of_a_zip_extracts_is_scanned_in_native_mode() {
     const REQUIREMENT: &str = "What Any Reading Of A ZIP Extracts Is Scanned In Native Mode";
     let (directory, compiled) = databases("zip-read-as-each-program-does", "");
@@ -1432,6 +1433,241 @@ fn what_any_reading_of_a_zip_extracts_is_scanned_in_native_mode() {
     let found = scan(&more_than_is_read, &[]);
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(named(&found), ["damaged-structure"], "{REQUIREMENT}");
+}
+
+const LISTED_METHOD_AT: usize = 10;
+const LISTED_PLACE_AT: usize = 42;
+
+impl ListedApart {
+    fn listing_another_method(mut self) -> Self {
+        self.held[LISTED_METHOD_AT] = 12;
+        self
+    }
+
+    fn listed_by_its_place_in_the_file(mut self) -> Self {
+        for (record, at) in [
+            (&mut self.held, 30 + "shown.txt".len() + 4),
+            (&mut self.shown, 0),
+        ] {
+            let place = u32::try_from(self.before + at).unwrap();
+            record[LISTED_PLACE_AT..LISTED_PLACE_AT + 4].copy_from_slice(&place.to_le_bytes());
+        }
+        self
+    }
+
+    fn told_where_the_last_says_and_its_length_misleads(&self, length: usize) -> Vec<u8> {
+        let end = end_of(1, length, self.bytes.len(), b"");
+        [&self.bytes[..], &self.held, &self.shown, &end].concat()
+    }
+
+    fn told_by_the_length_of_the_last_alone(&self) -> Vec<u8> {
+        let end = end_of(1, self.held.len(), self.bytes.len() - 2 * self.before, b"");
+        [&self.bytes[..], &self.held, &end].concat()
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn a_member_one_program_alone_extracts_from_a_zip_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str = "What Any Reading Of A ZIP Extracts Is Scanned In Native Mode";
+    const HELD_AT: usize = 30 + "shown.txt".len() + 4;
+    let (directory, compiled) = databases("zip-read-as-one-program-does", "");
+    let contents = text_holding(MEMBER_BODY, "what one extracts").repeat(4);
+    let member = AnyMember::deflated("held.txt", &contents);
+    let another_mark = |mark: [u8; 4]| member.clone().whose(|member| member.local.mark = mark);
+    let at_the_start = || ListedApart::holding(&member, b"");
+    let behind_bytes =
+        || ListedApart::holding(&member, b"#!/bin/sh\nexit 0\n").listed_by_its_place_in_the_file();
+
+    let past_what_a_place_counts_to = {
+        let mut apart = at_the_start();
+        let told = u32::MAX - 1;
+        apart.held[LISTED_PLACE_AT..LISTED_PLACE_AT + 4].copy_from_slice(&told.to_le_bytes());
+        let said = apart.bytes.len() - HELD_AT - 2;
+        let end = end_of(1, apart.held.len(), said, b"");
+        let bytes = [&apart.bytes[..], &apart.held, &end].concat();
+        let last = end_of(1, apart.shown.len(), bytes.len(), b"");
+        [&bytes[..], &apart.shown, &last].concat()
+    };
+    let with_a_zip64_record = |mark: &[u8]| {
+        let apart = at_the_start();
+        let starts_at = apart.bytes.len();
+        let mut ends = zip64_ends(1, apart.held.len(), starts_at, starts_at + apart.held.len());
+        ends[..4].copy_from_slice(mark);
+        [&apart.bytes[..], &apart.held, &ends].concat()
+    };
+    let with_another_mark_in_the_directory = {
+        let mut apart = at_the_start();
+        apart.held[..4].copy_from_slice(b"PK\x07\x08");
+        let end = end_of(1, apart.held.len(), apart.bytes.len(), b"");
+        [&apart.bytes[..], &apart.held, &end].concat()
+    };
+    let an_end_record_read_as_a_header = [
+        &another_mark(*b"PK\x05\x06").local_record()[..],
+        &vec![0; 70_000],
+    ]
+    .concat();
+    let sharing_bytes = {
+        let holding = AnyMember::stored("holding.bin", &member.local_record());
+        let listed = [
+            holding.central_record(0),
+            member.central_record(30 + "holding.bin".len()),
+        ]
+        .concat();
+        let bytes = holding.local_record();
+        let end = end_of(2, listed.len(), bytes.len(), b"");
+        [bytes, listed, end].concat()
+    };
+    let in_a_stored_member = {
+        const DATA_AT: usize = 30 + "inside.zip".len();
+        let mut apart = at_the_start();
+        let place = u32::try_from(DATA_AT + HELD_AT).unwrap();
+        apart.held[LISTED_PLACE_AT..LISTED_PLACE_AT + 4].copy_from_slice(&place.to_le_bytes());
+        let end = end_of(1, apart.shown.len(), DATA_AT + apart.bytes.len(), b"");
+        let inside = [&apart.bytes[..], &apart.held, &apart.shown, &end].concat();
+        archive_of(&[AnyMember::stored("inside.zip", &inside)])
+    };
+
+    let with_sizes_only_the_listing_tells = {
+        let member = member.clone().streamed(b"").whose(|member| {
+            let sizes = [&member.listed.real, &member.listed.compressed]
+                .map(|size| u64::from(*size).to_le_bytes())
+                .concat();
+            member.listed.flags = 0;
+            member.listed.compressed = u32::MAX;
+            member.listed.real = u32::MAX;
+            member.listed_at = Some(u32::MAX);
+            member.listed.extra = [&[1, 0, 24, 0][..], &sizes, &[0; 8]].concat();
+            member.then = Vec::new();
+        });
+        let listed = member.central_record(0);
+        let bytes = member.local_record();
+        let end = end_of(1, listed.len(), bytes.len(), b"");
+        [bytes, listed, end].concat()
+    };
+
+    for (told, file) in [
+        (
+            "as its header tells",
+            at_the_start()
+                .listing_another_method()
+                .told_by_an_end_record_before_the_last(),
+        ),
+        (
+            "with no mark on its header",
+            ListedApart::holding(&another_mark(*b"PK\x03\x05"), b"")
+                .told_where_it_is_said_to_start(),
+        ),
+        ("past what a place counts to", past_what_a_place_counts_to),
+        (
+            "by a ZIP64 record with no mark",
+            with_a_zip64_record(b"PK\x06\x05"),
+        ),
+        ("by a ZIP64 record whose end record is cut off", {
+            let whole = with_a_zip64_record(b"PK\x06\x06");
+            whole[..whole.len() - 22].to_vec()
+        }),
+        (
+            "by its place in the file",
+            behind_bytes().told_by_the_length_of_the_last_alone(),
+        ),
+        (
+            "where the last says",
+            behind_bytes()
+                .listing_another_method()
+                .told_where_the_last_says_and_its_length_misleads(at_the_start().shown.len()),
+        ),
+        (
+            "where the last says, of no length",
+            behind_bytes()
+                .listing_another_method()
+                .told_where_the_last_says_and_its_length_misleads(0),
+        ),
+        (
+            "past another mark in the directory",
+            with_another_mark_in_the_directory,
+        ),
+        (
+            "by an end record read as a header",
+            an_end_record_read_as_a_header,
+        ),
+        ("sharing bytes with another", sharing_bytes),
+        (
+            "by its place in the file, as its header tells",
+            behind_bytes()
+                .listing_another_method()
+                .told_by_the_length_of_the_last_alone(),
+        ),
+        (
+            "with sizes only the listing tells",
+            with_sizes_only_the_listing_tells,
+        ),
+        ("in a stored member", in_a_stored_member),
+    ] {
+        let input = directory.join("input");
+        write_file(&input, &file).unwrap();
+        let found = native_scan(&compiled.image, &input, &[]);
+        assert!(
+            native_detections(&found).contains(&"Test.Member.UNOFFICIAL"),
+            "{REQUIREMENT}: {told}: {found}"
+        );
+    }
+}
+
+#[test]
+fn a_further_reading_of_a_zip_that_fails_names_a_file_only_where_a_program_writes_past_the_fault() {
+    const REQUIREMENT: &str = "What Any Reading Of A ZIP Extracts Is Scanned In Native Mode";
+    let (directory, compiled) = databases("zip-read-further-and-failing", "");
+    let contents = text_holding(MEMBER_BODY, "what decodes").repeat(4);
+    let member = AnyMember::deflated("held.txt", &contents);
+    let that_does_not_decode = {
+        member.clone().whose(|member| {
+            member.data = vec![0b0000_0111; 40];
+            for header in [&mut member.local, &mut member.listed] {
+                header.compressed = 40;
+            }
+        })
+    };
+    let where_the_last_misleads = |member: &AnyMember| {
+        let apart =
+            ListedApart::holding(member, b"#!/bin/sh\nexit 0\n").listed_by_its_place_in_the_file();
+        apart.told_where_the_last_says_and_its_length_misleads(apart.shown.len())
+    };
+    let behind_an_archive_of = |first: AnyMember| {
+        let plain = AnyMember::deflated("plain.txt", &text_holding(b"nothing", "a sound archive"));
+        [archive_of(&[first]), archive_of(&[plain])].concat()
+    };
+
+    for (told, file, verdict, limits) in [
+        (
+            "where another archive's member lies, which is no Deflate",
+            behind_an_archive_of(AnyMember::stored("empty.txt", b"")),
+            "clean",
+            &[][..],
+        ),
+        (
+            "where another archive's member lies, which ends early",
+            behind_an_archive_of(AnyMember::deflated("short.txt", b"short")),
+            "clean",
+            &[],
+        ),
+        (
+            "Deflate a program goes on past",
+            where_the_last_misleads(&that_does_not_decode),
+            "incomplete",
+            &["damaged-structure", "damaged-structure"],
+        ),
+    ] {
+        let input = directory.join("input");
+        write_file(&input, &file).unwrap();
+        let found = native_scan(&compiled.image, &input, &[]);
+        assert_eq!(found["verdict"], verdict, "{REQUIREMENT}: {told}: {found}");
+        assert_eq!(
+            named_limits(&found),
+            limits,
+            "{REQUIREMENT}: {told}: {found}"
+        );
+    }
 }
 
 fn in_a_stored_block(bytes: &[u8]) -> Vec<u8> {

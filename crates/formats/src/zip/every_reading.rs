@@ -151,7 +151,6 @@ impl Ways {
         Way::ByItsLengthWhereTheLastMisleads,
         Way::ByTheLengthOfTheLast,
     ]);
-    const TELLING_FOR_THE_WHOLE_FILE: Self = Self::of(&[Way::ByTheLengthOfTheLast]);
 
     const fn of(ways: &[Way]) -> Self {
         let mut held = 0;
@@ -489,8 +488,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
         let mut copy = copy.filter(|_| way.ways.hold_any_of(Ways::ALIKE_IN_A_COPY));
         let mut at = way.starts_at;
         while let Some(fixed) = self.records.read::<46>(at)? {
-            let is_marked_as_one = fixed.starts_with(CENTRAL_RECORD_MAGIC);
-            if !is_marked_as_one {
+            if !fixed.starts_with(CENTRAL_RECORD_MAGIC) {
                 let is_taken_for_one = way.ways.hold_any_of(Ways::GOING_ON_PAST_OTHER_MARKS)
                     && MARKS_TAKEN_FOR_A_RECORDS
                         .iter()
@@ -509,11 +507,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                 break;
             }
             let ends_at = at.saturating_add(length);
-            let record = RecordRead {
-                at,
-                fixed,
-                is_marked_as_one,
-            };
+            let record = RecordRead { at, fixed };
             let around = copy.filter(|copy| copy.start <= at && ends_at <= copy.end);
             self.each_reading_of(&record, way, around)?;
             at = ends_at;
@@ -529,15 +523,9 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     ) -> Result<(), InputError> {
         let central = Fields::of(&record.fixed);
         let told = each_way_a_zip64_field_tells(self.archive, record.at, &central)?;
-        for (index, told) in told.iter().enumerate() {
+        for told in told {
             let place = told.local_header_at.wrapping_add(way.base);
             let Some(place) = self.place_in_the_file(place) else {
-                if index == 0
-                    && record.is_marked_as_one
-                    && way.ways.hold_any_of(Ways::TELLING_FOR_THE_WHOLE_FILE)
-                {
-                    self.left_out(record.at);
-                }
                 continue;
             };
             self.member_read_at(place, &central, told.compressed, way, copy)?;
@@ -690,7 +678,6 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
 struct RecordRead {
     at: u64,
     fixed: [u8; 46],
-    is_marked_as_one: bool,
 }
 
 #[derive(Clone, Copy)]
