@@ -79,6 +79,7 @@ fn read(language: Language, document: Vec<u8>) -> String {
 fn limit_of(reached: Reached) -> String {
     let (Reached::Alerting(limit)
     | Reached::DecliningTrust(limit)
+    | Reached::CuttingShort(limit)
     | Reached::Silently(limit)
     | Reached::BeyondTheReference(limit)) = reached;
     format!("{limit:?} ")

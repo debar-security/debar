@@ -134,6 +134,10 @@ impl ScanRoom for WatchedRoom {
     fn keep_beyond_a_handed_on_part(&self, bytes: u64) {
         self.kept_beyond.set(bytes);
     }
+
+    fn set_aside_for_later_views(&self, _: u64) {}
+
+    fn take_up_what_was_set_aside(&self) {}
 }
 
 struct Pulled {

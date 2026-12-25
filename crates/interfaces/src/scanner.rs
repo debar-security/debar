@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use debar_platform::input::{InputError, ScannedFile};
+use debar_platform::threads::ThreadCount;
 use debar_scan::{ProcessSpill, ScanSettings, SpillOfTheProcess};
 
 use crate::admission::{Admission, AdmittedPeak};
@@ -59,7 +60,11 @@ impl Scanner {
         let process = settings.command_settings();
         let scans_at_once = process.scans_at_once();
         let spill = ProcessSpill::in_directory(&process.spill_directory, scans_at_once);
-        let admission = Admission::for_scans_at_once(scans_at_once, process.memory_budget);
+        let admitted_at_once = settings
+            .most_scans_the_shared_spill_directory_holds()
+            .and_then(|held| ThreadCount::new(held.min(scans_at_once.get())))
+            .unwrap_or(scans_at_once);
+        let admission = Admission::for_scans_at_once(admitted_at_once, process.memory_budget);
         Ok(Self {
             image: image.clone(),
             check_interval: process.image_check_interval,

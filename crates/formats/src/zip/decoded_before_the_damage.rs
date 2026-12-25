@@ -12,11 +12,16 @@ use crate::module::ModuleError;
 use crate::object::Object;
 use crate::zip::decoded::{Method, decode};
 
+pub struct DecodedAhead {
+    pub decoded: Rc<dyn ObjectBytes>,
+    pub read: u64,
+}
+
 pub fn decoded_before_the_damage(
     method: Method,
     compressed: &Object<'_>,
     context: &mut ModuleContext,
-) -> Result<Option<Rc<dyn ObjectBytes>>, ModuleError> {
+) -> Result<Option<DecodedAhead>, ModuleError> {
     let wanted = match proof_of_what_was_held_in(method) {
         ProofOfItsKind::ByTheComparison => context.content_the_reference_passes_over_is_scanned(),
         ProofOfItsKind::NoneYet => {
@@ -35,7 +40,7 @@ pub fn decoded_before_the_damage(
     }
     let read_again = compressed.clone().read_again_and_metered_by(work);
     let decoded = decoded_within_the_extra_limits(method, &read_again, context);
-    let Some((decoded, extent)) =
+    let Some((decoded, extent, read)) =
         contained_beyond_the_reference(FoundBy::DebarAlone, decoded, context)?
     else {
         return Ok(None);
@@ -43,7 +48,7 @@ pub fn decoded_before_the_damage(
     if matches!(extent, Extent::Cut { .. }) {
         context.reached_beyond_the_reference(Limit::LargestFile);
     }
-    Ok(Some(decoded))
+    Ok(Some(DecodedAhead { decoded, read }))
 }
 
 enum ProofOfItsKind {
@@ -62,7 +67,7 @@ fn decoded_within_the_extra_limits(
     method: Method,
     compressed: &Object<'_>,
     context: &ModuleContext,
-) -> Result<(Rc<dyn ObjectBytes>, Extent), ModuleError> {
+) -> Result<(Rc<dyn ObjectBytes>, Extent, u64), ModuleError> {
     compressed
         .work()
         .charge_setup_within_the_budget(SetupWork::CompressedMember)?;
@@ -74,7 +79,7 @@ fn decoded_within_the_extra_limits(
         production.as_mut(),
         u64::MAX,
     ) {
-        Ok((_, extent)) => Ok((production.finished(), extent)),
+        Ok(member) => Ok((production.finished(), member.extent, member.read)),
         Err(error) => {
             released_unfinished(production);
             Err(error)
