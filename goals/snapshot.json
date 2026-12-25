@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T21:18:51Z",
+ "generatedAt": "2026-12-25T21:55:40Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -337,8 +337,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -520,8 +520,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -541,8 +541,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -562,8 +562,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1054,8 +1054,8 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
-       "harness": "none"
+       "review": "pass",
+       "harness": "pending"
       }
      }
     },
@@ -1296,7 +1296,7 @@
     },
     {
      "number": 859,
-     "title": "Compressed pictures in an Excel workbook are not scanned, and the result does not say so",
+     "title": "Compressed pictures in Excel workbooks and Word documents are not scanned, and the result does not say so",
      "url": "https://github.com/debar-security/debar/issues/859",
      "state": "open",
      "closedAt": null,
@@ -1800,7 +1800,7 @@
    "counts": {
     "open": 10,
     "closed14d": 19,
-    "active": 4,
+    "active": 6,
     "waiting": 1
    },
    "measurement": null,
@@ -1856,8 +1856,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1888,9 +1888,20 @@
      "url": "https://github.com/debar-security/debar/issues/912",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1084,
+      "title": "Leave a picture incomplete when the system refuses its memory, instead of ending the process",
+      "url": "https://github.com/debar-security/debar/pull/1084",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1024,
@@ -1898,9 +1909,20 @@
      "url": "https://github.com/debar-security/debar/issues/1024",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1085,
+      "title": "Charge weighing an expression and counting a match for what they cost",
+      "url": "https://github.com/debar-security/debar/pull/1085",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1062,
@@ -2782,8 +2804,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -2834,8 +2856,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
