@@ -38,6 +38,7 @@ use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
 use crate::object::Object;
+use crate::stretches::views_in_what_is_held;
 
 pub use crate::html::links::links_in;
 
@@ -67,23 +68,26 @@ impl FormatModule for HtmlPages {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        if context
-            .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, object.length())
-            .is_err()
-        {
-            return Ok(Box::new(PageViews::Finished));
-        }
-        let without_tags = match context
-            .admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, object.length())
-        {
+        Ok(views_in_what_is_held(object, context, views_of_a_page))
+    }
+}
+
+fn views_of_a_page<'o>(
+    page: Object<'o>,
+    context: &mut ModuleContext,
+) -> Box<dyn PartSource<'o> + 'o> {
+    if context
+        .admit_a_view_bounded_by(ViewSizeBound::NormalisedPage, page.length())
+        .is_err()
+    {
+        return Box::new(PageViews::Finished);
+    }
+    let without_tags =
+        match context.admit_a_view_bounded_by(ViewSizeBound::PageWithoutTags, page.length()) {
             Ok(()) => WithoutTags::Matched,
             Err(_) => WithoutTags::BeyondItsBound,
         };
-        Ok(Box::new(PageViews::WithoutCommentsNext(
-            object,
-            without_tags,
-        )))
-    }
+    Box::new(PageViews::WithoutCommentsNext(page, without_tags))
 }
 
 fn next_style_image<'o>(

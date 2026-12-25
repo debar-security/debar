@@ -1,6 +1,7 @@
 mod accounts;
 mod boundaries;
 mod content_left;
+mod decoded_text;
 mod encoded_blocks;
 mod generous_headers;
 mod generous_reader;
@@ -21,7 +22,7 @@ mod output;
 mod similarity;
 mod stated_boundaries;
 mod stored;
-mod stretch_bytes;
+
 mod text_lines;
 mod typed_bounces;
 mod walk;
@@ -320,6 +321,9 @@ impl<'o> MessageParts<'o> {
         {
             return Ok(false);
         }
+        if self.object.mail_in_it_was_opened() {
+            return Ok(true);
+        }
         let (Some(opened), Some(stated)) =
             (context.messages_opened(), self.stated_content(context))
         else {
@@ -454,7 +458,7 @@ impl<'o> MessageParts<'o> {
                     decoded: Decoded::QuotedPrintable,
                     ..ContentLeft::the_whole_of(&self.object)
                 },
-                BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce,
+                BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive,
             )?,
             _ => announces_an_encoded_block(
                 &decoded,

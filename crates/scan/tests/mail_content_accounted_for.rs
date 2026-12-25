@@ -7,7 +7,7 @@ mod mail_message_from_fuzz_input;
 use debar_image::{
     ByteSet, Category, Image, ImageBuilder, Indicator, KindDescription, MagicTable, MaskedByte,
     ObjectKind, OwnBytes, Pattern, PatternElement, PatternOutcome, PatternSignature, Placement,
-    RecognitionRank, SignatureGroup, TypingRules,
+    RecognitionRank, SignatureGroup, TextNormalisation, TypingRules,
 };
 use debar_scan::{
     Completion, FinishedObject, FormatModules, Limit, Matching, ObjectObserver, ScanSettings,
@@ -24,7 +24,19 @@ const GENERIC: SignatureGroup = SignatureGroup(0);
 const BINHEX_NOTICE: &[u8] = b"(This file must be converted with BinHex 4.0)";
 
 fn image_with_a_signature_for(content: &[u8]) -> Vec<u8> {
+    image_of(ImageBuilder::new(), content)
+}
+
+fn image_with_a_signature_for_normalised(content: &[u8]) -> Vec<u8> {
     let mut builder = ImageBuilder::new();
+    builder.set_text_normalisation(TextNormalisation {
+        normalised_in_pieces_of: 128 * 1024,
+    });
+    builder.add_type_magic(MagicTable::Files, 0, b"<html>", ObjectKind::Html);
+    image_of(builder, content)
+}
+
+fn image_of(mut builder: ImageBuilder, content: &[u8]) -> Vec<u8> {
     builder.set_typing(TypingRules {
         prefix_length: 1024,
         recognition_group: None,
@@ -46,6 +58,7 @@ fn image_with_a_signature_for(content: &[u8]) -> Vec<u8> {
         ObjectKind::BinaryData,
         ObjectKind::Mail,
         ObjectKind::BinHex,
+        ObjectKind::Html,
     ] {
         builder.describe_object_kind(
             kind,
@@ -606,6 +619,91 @@ Content-Type: a/b\nContent-Transfer-Encoding: quoted-printable\n\n\
     ]
 }
 
+fn on_two_lines_in_quoted_printable(line: &str) -> String {
+    let encoded: Vec<String> = line.bytes().map(|byte| format!("={byte:02X}")).collect();
+    let (first, second) = encoded.split_at(encoded.len() / 2);
+    format!("{}=\n{}", first.concat(), second.concat())
+}
+
+fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Found)> {
+    use Found::{Detected, DetectedAndNamed};
+    let marker = base64_marker_at_every_place_in_a_group();
+    let another = format!("\n{DATED}{HEAD}");
+    vec![
+        (
+            "base64 that ends before the second separator",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: base64\n\nQUJD\n{another}\n\
+{marker}QQ==\nQQ==\n{another}\nwords\n"
+            ),
+            Detected,
+        ),
+        (
+            "an undeclared delimiter in the second message",
+            format!(
+                "{DATED}{HEAD}\nwords\n{another}Content-Transfer-Encoding: base64\n\nQQ==\n\
+--x\nContent-Transfer-Encoding: quoted-printable\n\n{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            DetectedAndNamed,
+        ),
+        (
+            "an undeclared delimiter past a separator, in text stated in two encodings",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\
+Content-Transfer-Encoding: base64\n\nwords\n{another}\n--x\nContent-Type: text/plain\n\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            Detected,
+        ),
+        (
+            "a delimiter of an earlier message in a later one that is encoded",
+            format!(
+                "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=b\n\n--b\n\nwords\n\
+{another}Content-Transfer-Encoding: quoted-printable\n\nwords\n--b--\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            DetectedAndNamed,
+        ),
+        (
+            "uuencoded lines, each written on two lines, behind a plain announcement",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+begin 644 a.txt\n{}\n`\nend\n",
+                on_two_lines_in_quoted_printable(MARKER_UUENCODED)
+            ),
+            Detected,
+        ),
+        (
+            "a separator behind a line of blanks in the headers of a section",
+            format!(
+                "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=b\n \n{DATED}{HEAD}\n\
+--b\nContent-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n--b--\n"
+            ),
+            Detected,
+        ),
+        (
+            "an attached message that goes on past a separator and begins like no message",
+            format!(
+                "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: \
+quoted-printable\n\nX-Words: words\nContent-Transfer-Encoding:=20base64\n\nQUJD\n{another}\n\
+{}",
+                marker.replace("UExB", "U=45xB")
+            ),
+            Detected,
+        ),
+        (
+            "a block whose lines are encoded past a separator, behind a first line that is not",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+begin 644 a.bin\n{}\n`\nend\n",
+                MARKER_UUENCODED.replace('=', "=3D").replace(';', "=3B")
+            ),
+            Detected,
+        ),
+    ]
+}
+
 fn mailboxes_of_base64_with_lone_signs_of_padding() -> Vec<(&'static str, String, Found)> {
     use Found::{Clean, Detected};
     let first = format!("{DATED}{HEAD}Content-Transfer-Encoding: base64\n\n");
@@ -622,9 +720,29 @@ fn mailboxes_of_base64_with_lone_signs_of_padding() -> Vec<(&'static str, String
             Detected,
         ),
         (
+            "base64 that ends between the first separator and the next",
+            format!(
+                "{}\nQQ==\n\n{DATED}{HEAD}\nwords\n",
+                goes_on(FIRST_LINE_IN_BASE64)
+            ),
+            Detected,
+        ),
+        (
             "a sign of padding behind one letter of a group",
             goes_on(&format!("{FIRST_LINE_IN_BASE64}Q=\n=")),
             Detected,
+        ),
+        (
+            "a sign of padding, two letters and another sign",
+            goes_on(&format!("{FIRST_LINE_IN_BASE64}=QQ=\nQQ")),
+            Detected,
+        ),
+        (
+            "padding between the first separator and the base64",
+            goes_on(&format!(
+                "{FIRST_LINE_IN_BASE64}\n\n{DATED}{HEAD}\nQQ==QQ==QQ==QQ=="
+            )),
+            Clean,
         ),
         (
             "one sign of padding behind two letters of a group",
@@ -1567,11 +1685,18 @@ fn a_decoded_part_is_scanned_again_as_mail_only_when_nothing_else_opens_it() {
             "{opened_by}"
         );
     }
-    assert_eq!(
-        objects_with("quoted-printable", &format!("words=\n\n{block}")),
-        and_the_block
-    );
     let read_again_as_mail = 1;
+    let block_without_an_escape = in_lines(uuencoded(b"harmless"));
+    for (block, objects) in [
+        (&block_without_an_escape, and_the_block),
+        (&block, and_the_block + read_again_as_mail),
+    ] {
+        assert_eq!(
+            objects_with("quoted-printable", &format!("words=\n\n{block}")),
+            objects,
+            "{block}"
+        );
+    }
     for first_field in ["X-Odd: 1", "From: a@b.c"] {
         assert_eq!(
             objects_under(first_field, "base64", &format!("words\n\n{block}")),
@@ -1780,6 +1905,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
         mailboxes_whose_section_never_closes(),
         mailboxes_whose_parts_begin_behind_a_separator(),
         mailboxes_of_base64_with_lone_signs_of_padding(),
+        mailboxes_whose_later_messages_are_encoded(),
         encoded_content_readers_disagree_on(),
         uuencoded_content_readers_disagree_on(),
     ]
@@ -1812,7 +1938,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
 }
 
 #[test]
-fn a_mailbox_larger_than_what_is_held_is_read_as_one_message_in_stretches() {
+fn a_mailbox_larger_than_what_is_held_is_read_as_one_message() {
     const MOST_BYTES_HELD: u64 = 4 << 20;
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
@@ -1828,6 +1954,51 @@ fn a_mailbox_larger_than_what_is_held_is_read_as_one_message_in_stretches() {
         let words = "w".repeat(shift);
         let marked = mailbox(&format!("{words}{MARKER_IN_QUOTED_PRINTABLE}"));
         assert_eq!(found_in(&image, marked.as_bytes()), Found::Detected);
+    }
+}
+
+#[test]
+fn a_mailbox_larger_than_what_is_held_is_one_page_or_text_matched_normalised() {
+    const MESSAGES: usize = 100;
+    const LINES: usize = 1200;
+    let image = image_with_a_signature_for_normalised(b"planted normalised marker");
+    let image = Image::open(&image).unwrap();
+    let lines = (0..LINES)
+        .map(|line| format!("line {line} holds words that stay words\n"))
+        .collect::<Vec<String>>()
+        .concat();
+    for (first, planted) in [
+        (
+            "Content-Type: text/html\nContent-Transfer-Encoding: quoted-printable\n\n<html>words=20\n",
+            "PLANTED <!-- words -->normalised=\n marker",
+        ),
+        (
+            "Content-Transfer-Encoding: quoted-printable\n\nwords=20\n",
+            "PLANTED   normalised=\n \t marker",
+        ),
+    ] {
+        let mailbox = |marked: Option<usize>| -> String {
+            let later = (0..MESSAGES)
+                .map(|message| {
+                    let words = if marked == Some(message) {
+                        planted
+                    } else {
+                        "words"
+                    };
+                    format!("{DATED}{HEAD}\n{lines}{words}\n\n")
+                })
+                .collect::<Vec<String>>()
+                .concat();
+            format!("{DATED}{HEAD}{first}\n{later}")
+        };
+        assert_eq!(found_in(&image, mailbox(None).as_bytes()), Found::Clean);
+        for marked in [1, MESSAGES / 2, MESSAGES - 2] {
+            assert_eq!(
+                found_in(&image, mailbox(Some(marked)).as_bytes()),
+                Found::Detected,
+                "{first}: message {marked}"
+            );
+        }
     }
 }
 
@@ -1850,6 +2021,40 @@ fn mail_in_a_mailbox_read_as_one_message_is_opened_only_as_it_is_written() {
             "{encoding}"
         );
     }
+}
+
+#[test]
+fn an_attached_message_is_opened_although_a_text_not_typed_as_mail_held_the_same() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let in_quoted_printable = |text: &str| -> String {
+        text.lines()
+            .map(|line| {
+                let encoded: Vec<String> =
+                    line.bytes().map(|byte| format!("={byte:02X}")).collect();
+                format!("{}\n", encoded.concat())
+            })
+            .collect::<Vec<String>>()
+            .concat()
+    };
+    let before = in_quoted_printable("Content-Type: multipart/mixed; boundary=i\n\n--i\n\nw\n");
+    let after = in_quoted_printable(&format!(
+        "--i\nContent-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n--i--\n"
+    ));
+    let encoded = |first: &str| {
+        let first = in_quoted_printable(first);
+        format!(
+            "Content-Transfer-Encoding: quoted-printable\n\n\
+{first}{before}\n{DATED}{HEAD}\n{after}\n"
+        )
+    };
+    let mailbox = format!(
+        "{DATED}{HEAD}Content-Type: multipart/mixed; boundary=o\n\n--o\n{}--o\n\
+Content-Type: message/rfc822\n{}--o--\n",
+        encoded("Foo: a"),
+        encoded("From: a")
+    );
+    assert_eq!(found_in(&image, mailbox.as_bytes()), Found::Detected);
 }
 
 #[test]

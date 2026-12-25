@@ -1,5 +1,4 @@
 use std::collections::VecDeque;
-use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
@@ -15,6 +14,7 @@ use crate::mail::content_left::{
     Base64UpToItsPadding, BlocksSearchedFor, ContentLeft, Decoded, Irregular, MailInIt,
     announces_an_encoded_block, decode, first_line_of,
 };
+use crate::mail::decoded_text::DecodedText;
 use crate::mail::encoded_blocks::{
     BlockEnded, BlockSearch, EncodedBlock, starts_a_block, without_marks_of_a_quoted_line,
 };
@@ -28,11 +28,9 @@ use crate::mail::line_work::{charge_a_header_line, charge_a_part};
 use crate::mail::lines::{LineReader, RawLine, Reading as Pass, charge_work_on};
 use crate::mail::mailbox_separator::{MAILBOX_SEPARATOR, is_dated_as_a_mailbox_separator};
 use crate::mail::marker_lines::is_a_binhex_notice;
-use crate::mail::messages_opened::StatedContent;
 use crate::mail::open_sections::{
     Closed, Delimiter, DelimiterKind, OpenSections, ReadBy, SectionStated, starts_a_part_of,
 };
-use crate::mail::stretch_bytes::{StretchBytes, StretchReadLast};
 use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
@@ -67,7 +65,6 @@ pub struct GenerousReader<'o> {
     possible_message: Option<PossibleMessage>,
     read_as: ReadAs,
     first_separator: Option<u64>,
-    stretch_read_last: Option<Rc<StretchReadLast>>,
     undeclared: Option<UndeclaredDelimiter>,
 }
 
@@ -169,6 +166,7 @@ enum HeadersOf {
     APartThatIsAMessage,
 }
 
+#[derive(Clone)]
 struct Content {
     from: u64,
     first_text: Option<u64>,
@@ -228,7 +226,6 @@ impl<'o> GenerousReader<'o> {
                 some_text_goes_on: false,
             },
             first_separator: None,
-            stretch_read_last: None,
             undeclared: None,
         }
     }
@@ -306,7 +303,7 @@ impl<'o> GenerousReader<'o> {
                 length: left.to.saturating_sub(left.from),
             }
         } else if left.mail_in_it == MailInIt::WasOpenedAsItIsWritten {
-            self.stretch_decoded_as_it_is_read(*left, context)?
+            self.decoded_as_it_is_read(*left)?
         } else {
             let mut production = context.produce_beyond_the_reference()?;
             decode(&self.object, left, production.as_mut())?;
@@ -321,24 +318,10 @@ impl<'o> GenerousReader<'o> {
         })
     }
 
-    fn stretch_decoded_as_it_is_read(
-        &self,
-        stretch: ContentLeft,
-        context: &ModuleContext,
-    ) -> Result<PartBytes<'o>, ModuleError> {
-        let read_last = self
-            .stretch_read_last
-            .as_ref()
+    fn decoded_as_it_is_read(&self, left: ContentLeft) -> Result<PartBytes<'o>, ModuleError> {
+        let text = DecodedText::of(&self.object, left, &self.memory)?
             .ok_or(ModuleError::Store(StoreError::Refused(Limit::ExtraSize)))?;
-        let bytes = StretchBytes::of(&self.object, stretch, read_last)?;
-        if let (Some(opened), Some(work)) = (
-            context.messages_opened(),
-            context.work_beyond_the_reference(),
-        ) {
-            let text = Object::kept(Rc::new(bytes.clone()), work.clone());
-            opened.is_the_first_to_open(StatedContent::of(&text)?);
-        }
-        Ok(PartBytes::Regenerable(Box::new(bytes)))
+        Ok(PartBytes::Regenerable(Box::new(text)))
     }
 
     fn typed_as_mail(
@@ -487,10 +470,9 @@ impl<'o> GenerousReader<'o> {
                 .undeclared
                 .take_if(|delimiter| delimiter.ends == line.start)
         {
-            if self.first_separator.is_some() {
-                self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
-                self.at = At::LeftUntilTheNextDelimiter;
-                return Ok(());
+            if self.read_as == ReadAs::OneMessage && self.first_separator.is_some() {
+                self.base64_ended_past_a_separator(&delimiter, context)?;
+                return self.within_what_is_open(line, context);
             }
             return self.part_behind(delimiter, line, context);
         }
@@ -506,7 +488,7 @@ impl<'o> GenerousReader<'o> {
             let begins_a_message = self.after_a_blank_line || !in_headers;
             if self.read_as == ReadAs::OneMessage {
                 if begins_a_message {
-                    self.goes_past_a_separator(line.start);
+                    self.goes_past_a_separator(line.start, context)?;
                 }
             } else if is_dated_as_a_mailbox_separator(&line.text) {
                 if begins_a_message {
@@ -517,6 +499,27 @@ impl<'o> GenerousReader<'o> {
             }
         }
         self.within_what_is_open(line, context)
+    }
+
+    fn base64_ended_past_a_separator(
+        &mut self,
+        delimiter: &UndeclaredDelimiter,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
+        let read_on = match &self.at {
+            At::Content(part) if part.encodings.quoted_printable => {
+                let mut read_on = part.clone();
+                read_on.encodings.base64 = false;
+                Some(read_on)
+            }
+            _ => None,
+        };
+        if let At::Content(part) = &mut self.at {
+            part.encodings.quoted_printable = false;
+        }
+        self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
+        self.at = read_on.map_or(At::LeftUntilTheNextDelimiter, At::Content);
+        Ok(())
     }
 
     const fn goes_on_as_data_past_any_text(&self) -> bool {
@@ -550,7 +553,11 @@ impl<'o> GenerousReader<'o> {
         self.within_what_is_open(header, context)
     }
 
-    fn goes_past_a_separator(&mut self, separator: u64) {
+    fn goes_past_a_separator(
+        &mut self,
+        separator: u64,
+        context: &mut ModuleContext,
+    ) -> Result<(), InputError> {
         self.first_separator.get_or_insert(separator);
         if let At::Content(content)
         | At::OutsideEveryPart {
@@ -561,12 +568,15 @@ impl<'o> GenerousReader<'o> {
             content.past_a_separator.get_or_insert(separator);
         }
         if !self.some_text_may_go_on() {
+            self.end_what_is_open(separator, separator, context)?;
             self.at = At::TheEnd;
         }
+        Ok(())
     }
 
     fn some_text_may_go_on(&self) -> bool {
         self.sections.any_part_may_follow()
+            || matches!(self.at, At::Headers(_))
             || matches!(&self.at, At::Content(body)
                 if body.encodings.quoted_printable
                     || (body.encodings.base64 && body.base64.ended_at.is_none()))
@@ -990,6 +1000,12 @@ impl<'o> GenerousReader<'o> {
         ends: u64,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
+        let ends_text_of_a_later_message = self.sections.is_of_an_earlier_message(delimiter)
+            && matches!(&self.at, At::Content(part)
+                if part.encodings.base64 || part.encodings.quoted_printable);
+        if ends_text_of_a_later_message {
+            self.reached(Limit::DamagedStructure, context);
+        }
         self.end_what_is_open(starts, starts.min(self.previous_ends), context)?;
         let closed = self.sections.reached(delimiter);
         self.name_the_sections_never_read(&closed, context);
@@ -1152,42 +1168,26 @@ impl<'o> GenerousReader<'o> {
         if is_a_message {
             return self.account_for(whole, None, context);
         }
-        if self.stretch_read_last.is_none() {
-            self.stretch_read_last = StretchReadLast::within(&self.memory).map(Rc::new);
-        }
-        let begins_as_mail = self.typed_as_mail(&whole, context)?;
-        for stretch in whole.in_stretches() {
-            self.stretch_past_a_separator(stretch, begins_as_mail, context)?;
-        }
-        Ok(())
-    }
-
-    fn stretch_past_a_separator(
-        &mut self,
-        stretch: ContentLeft,
-        begins_as_mail: bool,
-        context: &ModuleContext,
-    ) -> Result<(), InputError> {
         let announces_a_block = announces_an_encoded_block(
             &self.object,
-            &stretch,
-            BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotAnnounce,
+            &whole,
+            BlocksSearchedFor::ThoseTheLinesAsWrittenDoNotGive,
         )?;
-        let mail_in_it = if begins_as_mail || announces_a_block {
-            MailInIt::IsOpened
-        } else {
-            MailInIt::WasOpenedAsItIsWritten
-        };
-        self.left.push_back(self.accounts.found(ContentLeft {
-            mail_in_it,
-            ..stretch
-        }));
-        if announces_a_block && !self.typed_as_mail(&stretch, context)? {
+        let is_typed_as_mail = self.typed_as_mail(&whole, context)?;
+        if announces_a_block && !is_typed_as_mail {
             self.left.push_back(self.accounts.found(ContentLeft {
                 is_a_message: true,
-                ..stretch
+                ..whole
             }));
         }
+        self.left.push_back(self.accounts.found(ContentLeft {
+            mail_in_it: if is_typed_as_mail || announces_a_block {
+                MailInIt::IsOpened
+            } else {
+                MailInIt::WasOpenedAsItIsWritten
+            },
+            ..whole
+        }));
         Ok(())
     }
 

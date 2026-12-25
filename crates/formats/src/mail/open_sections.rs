@@ -224,6 +224,12 @@ impl OpenSections {
         }
     }
 
+    pub fn is_of_an_earlier_message(&self, delimiter: Delimiter) -> bool {
+        self.sections
+            .get(delimiter.section)
+            .is_some_and(|section| section.message != self.message)
+    }
+
     pub fn reached(&mut self, delimiter: Delimiter) -> Vec<Closed> {
         let closed = self.close_down_to(delimiter.section.saturating_add(1));
         if let Some(section) = self.sections.last_mut() {

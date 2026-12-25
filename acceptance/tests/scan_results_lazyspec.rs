@@ -4205,6 +4205,33 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn damaged_and_whole_mail_messages() -> [DamagedAndWhole; 3] {
+    const UUENCODED: &str = "Content-Type: text/plain\n\nbegin 644 a.bin\n#86)C\n#86)C\n`\nend\n";
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    let multipart = |stated: &str| {
+        mail(&format!(
+            "Content-Type: multipart/mixed{stated}\n\n--b\n\nwords\n--b--\n"
+        ))
+    };
+    [
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-is-not-stated",
+            damaged: multipart(""),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-never-appears",
+            damaged: multipart("; boundary=another"),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-with-a-damaged-uuencoded-block",
+            damaged: mail(&UUENCODED.replacen("#86)C", "zz", 1)),
+            whole: mail(UUENCODED),
+        },
+    ]
+}
+
 fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let files = scratch_directory("scan-results-encrypted-pdf")?;
@@ -4289,42 +4316,11 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
     ])
 }
 
-fn damaged_and_whole_of_every_format() -> Checked<Vec<DamagedAndWhole>> {
-    Ok(damaged_and_whole_files()?
-        .into_iter()
-        .chain(damaged_and_whole_pdfs()?)
-        .chain(damaged_and_whole_zip_archives())
-        .chain(zip_members_whose_headers_give_less_than_the_directory()?)
-        .chain(damaged_and_whole_ole2_documents()?)
-        .chain(damaged_and_whole_mail_messages())
-        .collect())
-}
-
-fn damaged_and_whole_mail_messages() -> [DamagedAndWhole; 3] {
-    const UUENCODED: &str = "Content-Type: text/plain\n\nbegin 644 a.bin\n#86)C\n#86)C\n`\nend\n";
-    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
-    let multipart = |stated: &str| {
-        mail(&format!(
-            "Content-Type: multipart/mixed{stated}\n\n--b\n\nwords\n--b--\n"
-        ))
-    };
-    [
-        DamagedAndWhole {
-            name: "mail-message-whose-boundary-is-not-stated",
-            damaged: multipart(""),
-            whole: multipart("; boundary=b"),
-        },
-        DamagedAndWhole {
-            name: "mail-message-whose-boundary-never-appears",
-            damaged: multipart("; boundary=another"),
-            whole: multipart("; boundary=b"),
-        },
-        DamagedAndWhole {
-            name: "mail-message-with-a-damaged-uuencoded-block",
-            damaged: mail(&UUENCODED.replacen("#86)C", "zz", 1)),
-            whole: mail(UUENCODED),
-        },
-    ]
+fn damaged_and_whole_documents() -> Checked<Vec<DamagedAndWhole>> {
+    let mut documents = damaged_and_whole_pdfs()?;
+    documents.extend(damaged_and_whole_ole2_documents()?);
+    documents.extend(damaged_and_whole_mail_messages());
+    Ok(documents)
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -4468,7 +4464,12 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let files = scratch_directory("scan-results-damaged-structure")?;
     let mut damaged = Vec::new();
     let mut whole = Vec::new();
-    for file in damaged_and_whole_of_every_format()? {
+    for file in damaged_and_whole_files()?
+        .into_iter()
+        .chain(damaged_and_whole_documents()?)
+        .chain(damaged_and_whole_zip_archives())
+        .chain(zip_members_whose_headers_give_less_than_the_directory()?)
+    {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
         whole.extend(alone_and_inside_a_zip(
             &format!("{}-undamaged", file.name),

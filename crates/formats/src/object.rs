@@ -24,6 +24,10 @@ pub trait Regenerable: ObjectBytes {
         false
     }
 
+    fn mail_in_it_was_opened(&self) -> bool {
+        false
+    }
+
     fn where_it_lies(&self) -> Option<Box<WhereItLies>> {
         None
     }
@@ -208,6 +212,13 @@ impl<'o> Object<'o> {
     #[must_use]
     pub fn is_read_from_the_scanned_input(&self) -> bool {
         self.source == Source::ScannedInput
+    }
+
+    #[must_use]
+    pub fn mail_in_it_was_opened(&self) -> bool {
+        self.its_own_producer
+            .as_ref()
+            .is_some_and(|producer| producer.mail_in_it_was_opened())
     }
 
     #[must_use]

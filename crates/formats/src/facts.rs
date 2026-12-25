@@ -108,11 +108,11 @@ pub enum Unsupported {
     WebPageViewsAfterATrustedView,
     Zip64MemberSizes,
     VbaProjectWithoutUnicodeModuleNames,
-    VbaProjectCodePage,
     SmimeMessage,
     MailMessageFragment,
     BinhexFile,
     UuencodedText,
+    VbaProjectCodePage,
     InnoSetupInstaller,
     InstallShieldInstaller,
 }

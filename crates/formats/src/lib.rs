@@ -70,6 +70,7 @@ mod scan_room;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
+mod stretches;
 mod szdd;
 mod tar;
 mod upack_packed_executables;

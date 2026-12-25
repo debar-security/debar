@@ -412,15 +412,15 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))
         }
-        Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
-            Some(not_built("vba-project-code-page"))
-        }
         Fact::Unsupported(Unsupported::SmimeMessage) => Some(not_built("s-mime-message")),
         Fact::Unsupported(Unsupported::MailMessageFragment) => {
             Some(not_built("mail-message-fragment"))
         }
         Fact::Unsupported(Unsupported::BinhexFile) => Some(not_built("binhex-file")),
         Fact::Unsupported(Unsupported::UuencodedText) => Some(not_built("uuencoded-file")),
+        Fact::Unsupported(Unsupported::VbaProjectCodePage) => {
+            Some(not_built("vba-project-code-page"))
+        }
         Fact::Unsupported(Unsupported::InnoSetupInstaller) => {
             Some(not_built("inno-setup-installer"))
         }
