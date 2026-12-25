@@ -266,7 +266,7 @@ impl ObjectReader {
             }
             None => {
                 let is_past_every_length = end_of_the_stream.is_some_and(|end| {
-                    found.no_length_reaches_past_it(text, end, lengths, next_object)
+                    found.no_length_leads_past_it(text, end, lengths, next_object)
                 });
                 bounds.extend(
                     found.beside_each_shorter_length(is_past_every_length, &lengths.stated),
@@ -416,7 +416,7 @@ struct Bounds {
 }
 
 impl Bounds {
-    fn no_length_reaches_past_it<T: Searchable + ?Sized>(
+    fn no_length_leads_past_it<T: Searchable + ?Sized>(
         &self,
         text: &T,
         end_of_the_stream: u64,
@@ -431,7 +431,7 @@ impl Bounds {
             && lengths.are_all_told_apart
             && lengths.are_all_found
             && lengths.each_is_a_count
-            && lengths.stated.iter().all(|stated| *stated <= self.length)
+            && (self.length == 0 || lengths.stated.iter().all(|stated| *stated <= self.length))
             && text
                 .find(END_OF_AN_OBJECT, end_of_the_object, after_the_object)
                 .is_some()

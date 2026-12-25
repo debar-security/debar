@@ -2734,6 +2734,10 @@ fn white_space_and_a_keyword_cut_short_around_the_data_name_nothing(requirement:
         [stream.as_bytes(), page, b"\r\n\tendstream"].concat(),
         String::from("a page whose lines all start with a tab"),
     ));
+    cases.push((
+        b"<</Length 1100\r/Type\r/Metadata\r/Subtype \r/XML>>\rstream\rendstream".to_vec(),
+        String::from("metadata of a length beside no data, as software of a scanner writes it"),
+    ));
     for (stream, case) in cases {
         write_file(&input, &pdf(&[b"<< /Type /Catalog >>", &stream])).unwrap();
         let scanned = native_scan(&compiled.image, &[], &input).unwrap();
