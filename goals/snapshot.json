@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T01:13:46Z",
+ "generatedAt": "2026-12-25T01:25:30Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -552,10 +552,10 @@
       "title": "Scan the files inside ARJ archives",
       "url": "https://github.com/debar-security/debar/pull/918",
       "draft": false,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "pass",
+       "ci": "pending",
+       "review": "pass-merges",
        "harness": "pending"
       }
      }
@@ -688,9 +688,9 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1443,9 +1443,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 36,
+    "open": 37,
     "closed14d": 20,
-    "active": 11,
+    "active": 12,
     "waiting": 4
    },
    "measurement": null,
@@ -2100,6 +2100,18 @@
       "review": "pending",
       "harness": "pending"
      }
+    },
+    {
+     "number": 973,
+     "title": "Make a normalised page or text again from any place when it does not fit",
+     "url": "https://github.com/debar-security/debar/pull/973",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
     }
    ]
   },
@@ -2118,7 +2130,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 48,
+    "open": 49,
     "closed14d": 12,
     "active": 10,
     "waiting": 3
@@ -2592,6 +2604,16 @@
      "number": 971,
      "title": "A malformed baseline JPEG decoded as a whole picture costs up to 1.5 times the most its charge allows",
      "url": "https://github.com/debar-security/debar/issues/971",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 974,
+     "title": "Decoding a cabinet's MSZIP folders costs more work than it is charged",
+     "url": "https://github.com/debar-security/debar/issues/974",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3221,9 +3243,9 @@
      "title": "Name settings for what they bound, and the limits in results after them",
      "url": "https://github.com/debar-security/debar/pull/829",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "none",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
