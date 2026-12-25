@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/help_file/members.rs"
+freed-in-a-decoded-run = "it is one byte repeated, or the reference's reading of it was handed on alike"
+
+[[reason]]
+path = "crates/formats/src/help_file/members.rs"
+freed-in-a-decoded-run = "it does not decode: past the section's end nothing need be there, and before it the damage is named"

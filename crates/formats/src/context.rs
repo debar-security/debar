@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use debar_image::{FoundBy, ObjectKind, SecondsSinceTheEpoch, TypeMagic};
 use debar_matching::{TrustingRules, WorkMeter};
-use debar_platform::input::ObjectBytes;
+use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
 use crate::auxiliary_content::{AuxiliaryContentKept, AuxiliaryKept};
@@ -15,10 +15,11 @@ use crate::held_bytes::{
 };
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
-use crate::module::ToldByItsListing;
+use crate::module::{ModuleError, ToldByItsListing};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
+use crate::tables_read::TablesRead;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -65,6 +66,7 @@ pub struct ModuleContext<'s> {
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
+    tables_read: TablesRead,
     told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
     content_switches: ContentSwitches,
@@ -76,6 +78,14 @@ pub struct ContentSwitches {
     pub page_scripts: PageScripts,
     pub lzw_streams: LzwStreams,
     pub normalised_text: NormalisedText,
+    pub partition_tables: PartitionTablesOpened,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionTablesOpened {
+    pub boot_records: bool,
+    pub guid_tables: bool,
+    pub apple_maps: bool,
 }
 
 impl ContentSwitches {
@@ -84,6 +94,11 @@ impl ContentSwitches {
         page_scripts: PageScripts::Normalised,
         lzw_streams: LzwStreams::Decoded,
         normalised_text: NormalisedText::Matched,
+        partition_tables: PartitionTablesOpened {
+            boot_records: true,
+            guid_tables: true,
+            apple_maps: true,
+        },
     };
 }
 
@@ -360,9 +375,28 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            tables_read: TablesRead::default(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
+        }
+    }
+
+    #[must_use]
+    pub fn where_the_tables_read_are(mut self, tables_read: TablesRead) -> Self {
+        self.tables_read = tables_read;
+        self
+    }
+
+    #[must_use]
+    pub const fn tables_read(&self) -> &TablesRead {
+        &self.tables_read
+    }
+
+    pub fn reads_every_table_of_the_object(&self) {
+        self.tables_read.everything_is_read_now();
+        if let Some(accounts) = &self.accounts {
+            accounts.all_its_bytes_are_in_use();
         }
     }
 
@@ -602,9 +636,21 @@ impl<'s> ModuleContext<'s> {
                         limit => limit.of_extra_content(),
                     });
                 }
+                Reached::ByTheReferenceAlone(_) => {}
                 Reached::DecliningTrust(limit) => self.trust_declined_for(limit),
             }
         }
+    }
+
+    pub(crate) fn left_out_for_want_of_work(
+        &mut self,
+        error: ModuleError,
+    ) -> Result<(), ModuleError> {
+        if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || self.scan_stopped() {
+            return Err(error);
+        }
+        self.reached_beyond_the_reference(Limit::AddedScanTime);
+        Ok(())
     }
 
     #[must_use]
@@ -729,7 +775,7 @@ impl<'s> ModuleContext<'s> {
             | Reached::Silently(recorded)
             | Reached::CuttingShort(recorded)
             | Reached::BeyondTheReference(recorded) => *recorded == limit,
-            Reached::DecliningTrust(_) => false,
+            Reached::ByTheReferenceAlone(_) | Reached::DecliningTrust(_) => false,
         })
     }
 
@@ -785,6 +831,17 @@ impl<'s> ModuleContext<'s> {
 
     pub fn admit(&mut self, needed: u64) -> Result<(), Limit> {
         self.admit_a_declared_size(Some(needed))
+    }
+
+    pub fn admit_what_is_not_there(&mut self, stated: u64) -> Result<(), Limit> {
+        let admitted = self.room().admit(stated);
+        if let Err(limit) = admitted {
+            self.record(match limit {
+                Limit::LargestFile | Limit::LargestScan => Reached::ByTheReferenceAlone(limit),
+                limit => Reached::Alerting(limit),
+            });
+        }
+        admitted
     }
 
     pub fn admit_a_declared_size(&mut self, declared: Option<u64>) -> Result<(), Limit> {
@@ -896,6 +953,19 @@ impl<'s> ModuleContext<'s> {
 
     pub(crate) const fn regenerated_reading(&self) -> &BoundedMemory {
         &self.regenerated_reading
+    }
+
+    pub(crate) fn places_kept_where_extra_content_did_not_fit(
+        &self,
+        refused: &ModuleError,
+    ) -> Option<BoundedMemory> {
+        match (self.content_being_scanned(), refused) {
+            (
+                ContentBeingScanned::Extra,
+                ModuleError::Store(StoreError::Refused(Limit::ExtraSize)),
+            ) => self.reading_beyond_the_reference.clone(),
+            _ => None,
+        }
     }
 
     pub fn regenerated_reading_charged(

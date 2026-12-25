@@ -1,0 +1,8 @@
+{
+  "have": [
+    "7z: stored, LZMA, LZMA2, PPMd, x86 and ARM branch filters, BCJ2"
+  ],
+  "gaps": [
+    "7z: Deflate, BZip2 and the other methods and filters"
+  ]
+}

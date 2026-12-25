@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use xtask::borrowed_pieces::release_blockers;
-use xtask::bound_ledger::{LEDGER, UNSETTLED};
-use xtask::bounds::{bound_findings, is_checked_source};
+use xtask::bound_ledger::UNSETTLED;
+use xtask::bounds::{bound_findings, is_a_bounds_file, is_checked_source, recorded_bounds};
 use xtask::cost_search::{self, CostSearch};
 use xtask::dependency_audits::{
     AUDIT_CONFIGURATION, AUDIT_FOLDER, AUDITS, IMPORTED_AUDITS, audit_findings,
@@ -17,6 +17,7 @@ use xtask::exact_versions::loose_requirements;
 use xtask::fuzz_allowances::FuzzTree;
 use xtask::fuzz_corpus::{OWN_FUZZ_CORPUS_SETTING, fuzz_corpus_directory};
 use xtask::fuzz_roots::{WorkspaceMember, fuzz_roots, pinned_channel};
+use xtask::fuzz_run::FuzzRun;
 use xtask::fuzz_tree::{
     FuzzTreeReading, lies_under_a_symlink, list_directory, paths_changed_between,
     read_the_fuzz_tree, the_fuzz_tree_screen,
@@ -38,6 +39,7 @@ use xtask::semantic_version::{
 };
 use xtask::setting_defaults::SETTINGS_TABLE;
 use xtask::shard::Shard;
+use xtask::start;
 use xtask::task_outcome::{TaskError, TaskReport};
 use xtask::unsafe_code::{
     UNSAFE_BLOCKS, crate_roots, roots_without_the_promise, unsafe_inventory_findings, unsafe_uses,
@@ -64,7 +66,6 @@ const XTASK_MANIFEST: &str = "xtask/Cargo.toml";
 const FUZZ_MANIFEST: &str = "fuzz/Cargo.toml";
 const FUZZ_PACKAGE: &str = "debar-fuzz";
 const FUZZ_SECONDS_PER_TARGET: u32 = 60;
-const FUZZ_SEEDS_DIRECTORY: &str = "seeds";
 const THE_LIBRARY: &str = "debar";
 const THE_LIBRARY_MANIFEST: &str = "crates/interfaces/Cargo.toml";
 const THE_LIBRARYS_DOCUMENTATION: &str = "target/doc/debar.json";
@@ -282,20 +283,11 @@ fn main() -> ExitCode {
             let shard = Shard::parse(shard)?;
             run_tests(&root, Some(shard))
         }
-        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, None),
+        [task] if task == "fuzz" => run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET),
         [task, seconds] if task == "fuzz" => seconds
             .parse()
             .map_err(|_| usage())
-            .and_then(|seconds| run_fuzz_targets(&root, seconds, None)),
-        [task, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
-            let shard = Shard::parse(shard)?;
-            run_fuzz_targets(&root, FUZZ_SECONDS_PER_TARGET, Some(shard))
-        }
-        [task, seconds, option, shard] if task == "fuzz" && option == SHARD_OPTION => {
-            let seconds = seconds.parse().map_err(|_| usage())?;
-            let shard = Shard::parse(shard)?;
-            run_fuzz_targets(&root, seconds, Some(shard))
-        }
+            .and_then(|seconds| run_fuzz_targets(&root, seconds)),
         [task, options @ ..] if task == "cost-search" => {
             let asked = CostSearch::from_arguments(options, std::env::var_os("CI").is_some())?;
             Ok(cost_search::run(&root, &asked, &pinned_databases(&root)?)?)
@@ -339,7 +331,7 @@ fn run_board_task(name: &str, task: BoardTask, arguments: &[String]) -> ExitCode
 fn usage() -> Failure {
     let checks: Vec<&str> = EVERY_CHANGE.iter().map(|check| check.name()).collect();
     Failure(format!(
-        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS] [--shard NUMBER/COUNT]  run every fuzz target, or one round-robin share, for SECONDS each (default {FUZZ_SECONDS_PER_TARGET})\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
+        "usage: cargo xtask <task>\n  workflow-advisories [--must-audit]  audit the workflows against GitHub's advisories; GitHub refusing over its limit is said and passes unless --must-audit is given\n  check          run every check below; `check --without-tests` runs all but tests\n  tests --shard NUMBER/COUNT  run one round-robin share of the tests, the share CI runs\n  {}\n  miri           run the platform crate's tests, and the held image's, under Miri\n  fuzz [SECONDS]  run every fuzz target for SECONDS each (default {FUZZ_SECONDS_PER_TARGET}), as many at once as the machine has processors\n  {}\n                 search every format, or those named, for files whose scan costs more than twice what it is charged, or less than half of it when looking for cheap ones (default 60 seconds and three at once); fails when it finds one\n  release-check  fail while architecture-overview/ROADMAP.md lists a borrowed piece, a fuzzing crash input is still downloadable from the repository's workflow artifacts (needs GH_TOKEN), or debar's version is wrong for what changed since the previous release\n  {RELEASE_ARCHIVE} [{JOBS_OPTION} COUNT]  build the programs from this commit and pack them as a release does, into {RELEASE_ARCHIVE_DIRECTORY}; the same commit gives the same bytes wherever it is built\n{BOARD_TASK_USAGE}",
         checks.join("\n  "),
         cost_search::USAGE
     ))
@@ -368,12 +360,33 @@ fn screen_the_fuzz_manifest(root: &Path) -> Result<(), Failure> {
 }
 
 fn run_tests(root: &Path, shard: Option<Shard>) -> Result<(), Failure> {
+    let every_test = ["nextest", "run", "--workspace", "--locked"];
+    build_the_tests_and_what_they_measure(root, &every_test)?;
     let partition = shard.map(Shard::nextest_partition);
-    let mut arguments = vec!["nextest", "run", "--workspace", "--locked"];
+    let mut arguments = every_test.to_vec();
     if let Some(partition) = &partition {
         arguments.extend(["--partition", partition]);
     }
     run_command(root, "cargo", &arguments)
+}
+
+fn build_the_tests_and_what_they_measure(root: &Path, every_test: &[&str]) -> Result<(), Failure> {
+    let tests_alone = [every_test, &["--no-run"]].concat();
+    std::thread::scope(|scope| {
+        let release_binaries = scope.spawn(|| run_command(root, "cargo", &["release-binaries"]));
+        let tests = run_command(root, "cargo", &tests_alone);
+        let release_binaries = release_binaries.join().unwrap_or_else(|_| {
+            Err(Failure(
+                "building the release binaries was cut short".to_owned(),
+            ))
+        });
+        match (tests, release_binaries) {
+            (Err(Failure(tests)), Err(Failure(release_binaries))) => {
+                Err(Failure(format!("{tests}\n{release_binaries}")))
+            }
+            (tests, release_binaries) => tests.and(release_binaries),
+        }
+    })
 }
 
 fn run_every_change_check(root: &Path, checks: &[Check]) -> Result<(), Failure> {
@@ -422,7 +435,7 @@ fn run_miri(root: &Path) -> Result<(), Failure> {
     )
 }
 
-fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(), Failure> {
+fn run_fuzz_targets(root: &Path, seconds: u32) -> Result<(), Failure> {
     let corpus_directory = shared_fuzz_corpus(root)?;
     let checked = check_lint_tables_of_the_fuzz_tree(root)?;
     screen_the_fuzz_manifest(root)?;
@@ -443,34 +456,21 @@ fn run_fuzz_targets(root: &Path, seconds: u32, shard: Option<Shard>) -> Result<(
     run_command(&fuzz, "cargo", &[&toolchain, "fuzz", "build"])?;
     fuzz_sources_are_unchanged_since(root, &checked)?;
     let listing = command_output(&fuzz, "cargo", &[&toolchain, "fuzz", "list"])?;
-    let time_limit = format!("-max_total_time={seconds}");
-    let failed: Vec<&str> = listing
+    let targets: Vec<&str> = listing
         .lines()
         .map(str::trim)
         .filter(|target| !target.is_empty())
-        .enumerate()
-        .filter(|(position, _)| shard.is_none_or(|shard| shard.takes_position(*position)))
-        .map(|(_, target)| target)
-        .filter(|target| {
-            eprintln!("==> fuzz {target} for {seconds} s");
-            let corpus = corpus_directory.join(target);
-            let seeds = format!("{FUZZ_SEEDS_DIRECTORY}/{target}");
-            let Some(corpus) = corpus.to_str() else {
-                eprintln!("the shared fuzz corpus for {target} has a path that is not UTF-8");
-                return true;
-            };
-            if let Err(error) = std::fs::create_dir_all(corpus) {
-                eprintln!("cannot make the shared fuzz corpus {corpus}: {error}");
-                return true;
-            }
-            let mut arguments = vec![toolchain.as_str(), "fuzz", "run", target, corpus];
-            if fuzz.join(&seeds).is_dir() {
-                arguments.push(&seeds);
-            }
-            arguments.extend(["--", &time_limit]);
-            run_command(&fuzz, "cargo", &arguments).is_err()
-        })
         .collect();
+    if targets.is_empty() {
+        return Err(Failure("cargo fuzz lists no target to run".to_owned()));
+    }
+    let run = FuzzRun {
+        fuzz_workspace: &fuzz,
+        toolchain: &toolchain,
+        corpus_directory: &corpus_directory,
+        seconds,
+    };
+    let failed = run.failures(&targets, std::thread::available_parallelism()?);
     if failed.is_empty() {
         Ok(())
     } else {
@@ -685,26 +685,38 @@ fn check_layers(root: &Path) -> Result<(), Failure> {
 }
 
 fn check_bounds(root: &Path) -> Result<(), Failure> {
-    let sources = tracked_paths(root)?
-        .into_iter()
-        .filter(|path| is_checked_source(path))
-        .map(|path| {
-            Ok(TextFile {
-                text: read_text(root, &path)?,
-                path,
-            })
-        })
-        .collect::<Result<Vec<_>, Failure>>()?;
+    let tracked = tracked_paths(root)?;
+    let sources = tracked_texts(root, &tracked, is_checked_source)?;
+    let bounds_files = tracked_texts(root, &tracked, is_a_bounds_file)?;
     let settings_table = TextFile {
         text: read_text(root, SETTINGS_TABLE)?,
         path: SETTINGS_TABLE.to_owned(),
     };
-    report_findings(&bound_findings(
+    let (ledger, mut findings) = recorded_bounds(&bounds_files);
+    findings.extend(bound_findings(
         &sources,
         &settings_table,
-        LEDGER,
+        &ledger,
         UNSETTLED,
-    ))
+    ));
+    report_findings(&findings)
+}
+
+fn tracked_texts(
+    root: &Path,
+    tracked: &[String],
+    wanted: fn(&str) -> bool,
+) -> Result<Vec<TextFile>, Failure> {
+    tracked
+        .iter()
+        .filter(|path| wanted(path))
+        .map(|path| {
+            Ok(TextFile {
+                text: read_text(root, path)?,
+                path: path.clone(),
+            })
+        })
+        .collect()
 }
 
 fn workspace_members(root: &Path) -> Result<Vec<WorkspaceMember>, Failure> {
@@ -1042,7 +1054,7 @@ fn run_command_with_environment(
     arguments: &[&str],
     environment: &[(&str, &str)],
 ) -> Result<(), Failure> {
-    let status = Command::new(program)
+    let status = start::program(program)
         .args(arguments)
         .envs(environment.iter().copied())
         .current_dir(root)
@@ -1059,7 +1071,7 @@ fn run_command_with_environment(
 }
 
 fn command_output(root: &Path, program: &str, arguments: &[&str]) -> Result<String, Failure> {
-    let output = Command::new(program)
+    let output = start::program(program)
         .args(arguments)
         .current_dir(root)
         .output()

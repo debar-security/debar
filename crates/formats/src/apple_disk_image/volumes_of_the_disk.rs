@@ -4,8 +4,8 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::apple_disk_image::block_table::SECTOR_BYTES;
 use crate::apple_disk_image::disk_of_tables::OnTheDisk;
-use crate::apple_disk_image::trailer::big_endian_u32;
-use crate::file_system_volume::file_system_volume;
+use crate::big_endian::big_endian_u32;
+use crate::file_system_volume::{file_system_volume_held_in, is_a_disc};
 use crate::little_endian::Fields;
 use crate::object::Object;
 
@@ -24,8 +24,6 @@ const FEWEST_BYTES_BETWEEN_GUID_ENTRIES: u64 = 128;
 const APPLE_PARTITION_MARK: &[u8] = b"PM";
 const APPLE_PARTITION_ENTRY_BYTES: usize = 16;
 const APPLE_DRIVER_MARK: &[u8] = b"ER";
-const VOLUME_OF_A_DISC_AT: u64 = 32_769;
-const MARKS_OF_A_DISC: [&[u8]; 2] = [b"CD001", b"BEA01"];
 const UNITS_FOR_A_PARTITION_LOOKED_UP: u64 = 24;
 
 pub fn every_volume_is_shown_by_a_table(
@@ -114,12 +112,7 @@ impl DiskInTables<'_, '_> {
     }
 
     fn is_one_volume(&self) -> Result<bool, InputError> {
-        let mark: [u8; 5] = self.read(VOLUME_OF_A_DISC_AT)?;
-        if MARKS_OF_A_DISC.contains(&mark.as_slice()) {
-            return Ok(true);
-        }
-        let start: [u8; SECTOR] = self.read(0)?;
-        Ok(file_system_volume(&start, self.disk)?.is_some())
+        Ok(is_a_disc(self.disk)? || file_system_volume_held_in(self.disk)?.is_some())
     }
 
     fn volumes_of_the_boot_record(&self) -> Result<Volumes, InputError> {
@@ -139,7 +132,7 @@ impl DiskInTables<'_, '_> {
             let first = u64::from(Fields::of(entry).u32_at(8));
             let count = u64::from(Fields::of(entry).u32_at(12));
             volumes = volumes.with(match kind {
-                0 => Volumes::NoneFound,
+                0 if count == 0 => Volumes::NoneFound,
                 KIND_THAT_POINTS_TO_A_GUID_TABLE if self.holds_a_guid_header()? => {
                     Volumes::NoneFound
                 }
@@ -324,5 +317,45 @@ mod tests {
         let disk = Object::held(disk, work.clone());
         assert!(!every_volume_is_shown_by_a_table(&disk, &[]).unwrap());
         assert!(work.spent() >= u64::from(ENTRIES) * UNITS_FOR_A_PARTITION_LOOKED_UP);
+    }
+    fn boot_record_listing(kind_of_the_second: u8, sectors_of_the_second: u32) -> Vec<u8> {
+        let mut disk = vec![0u8; 8 * SECTOR];
+        for (at, kind, first, count) in [
+            (446, 0x83, 1u32, 2),
+            (462, kind_of_the_second, 4, sectors_of_the_second),
+        ] {
+            let entry = disk.get_mut(at..).unwrap().first_chunk_mut::<16>().unwrap();
+            *entry.get_mut(4).unwrap() = kind;
+            entry
+                .get_mut(8..12)
+                .unwrap()
+                .copy_from_slice(&first.to_le_bytes());
+            entry
+                .get_mut(12..)
+                .unwrap()
+                .copy_from_slice(&count.to_le_bytes());
+        }
+        disk.get_mut(MASTER_BOOT_RECORD_MARK_AT..SECTOR)
+            .unwrap()
+            .copy_from_slice(&MASTER_BOOT_RECORD_MARK);
+        disk
+    }
+
+    #[test]
+    fn a_partition_listed_without_a_kind_is_a_volume_when_it_has_sectors() {
+        let first_alone = [OnTheDisk {
+            starts_at: 512,
+            length: 1024,
+        }];
+        for (kind, sectors, every_volume_is_shown) in
+            [(0, 0, true), (0, 2, false), (0x83, 2, false)]
+        {
+            let disk = Object::held(boot_record_listing(kind, sectors), WorkMeter::unlimited());
+            assert_eq!(
+                every_volume_is_shown_by_a_table(&disk, &first_alone).unwrap(),
+                every_volume_is_shown,
+                "{kind} {sectors}"
+            );
+        }
     }
 }

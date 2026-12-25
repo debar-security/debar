@@ -1,0 +1,3 @@
+[[reason]]
+path = "crates/formats/src/mail.rs"
+not-yet-on-the-accounts = "mail"

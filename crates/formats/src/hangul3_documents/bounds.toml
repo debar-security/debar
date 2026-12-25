@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/hangul3_documents/paragraphs.rs"
+name = "DEEPEST_PARAGRAPH"
+observed = "knowledge/hangul-documents.md"

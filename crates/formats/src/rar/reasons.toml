@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/rar/entries.rs"
+never-of-its-format = "a directory or a link"
+
+[[reason]]
+path = "crates/formats/src/rar/entries.rs"
+never-of-its-format = "a file of no bytes"

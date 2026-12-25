@@ -1,7 +1,8 @@
+use std::rc::Rc;
+
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use debar_image::FoundBy;
-use debar_matching::WorkMeter;
 use memchr::memmem;
 
 use crate::byte_store::{Production, StoreError, released_unfinished, write_within};
@@ -9,9 +10,9 @@ use crate::context::ModuleContext;
 use crate::html::kept_text::{Clusters, KeptText};
 use crate::html::output::Ready;
 use crate::html::page_chunks::{PageInChunks, PageReading, Reread};
-use crate::html::page_normaliser::View;
+use crate::html::page_made_again::{Form, PageMadeAgain};
 use crate::module::{ModuleError, Part, PartBytes, PartRole};
-use crate::object::Object;
+use crate::object::{Object, ReadingCharged, Regenerable as _};
 
 const DATA_URI_START: &str = "data:";
 const URL_FUNCTION: &str = "url";
@@ -50,88 +51,104 @@ impl StyleDataWatch {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct StyleCharacters {
+    unfinished: Vec<u8>,
+}
+
+impl StyleCharacters {
+    pub fn follow(&mut self, piece: &[u8], into: &mut Vec<u8>) {
+        if piece.is_empty() {
+            return;
+        }
+        let mut bytes = std::mem::take(&mut self.unfinished);
+        bytes.extend_from_slice(piece);
+        let mut rest = bytes.as_slice();
+        while let Err(not_utf8) = std::str::from_utf8(rest) {
+            let (valid, after) = rest.split_at(not_utf8.valid_up_to());
+            into.extend_from_slice(valid);
+            let Some(invalid) = not_utf8.error_len() else {
+                self.unfinished = after.to_vec();
+                return;
+            };
+            into.extend_from_slice(REPLACEMENT);
+            rest = after.get(invalid..).unwrap_or_default();
+        }
+        into.extend_from_slice(rest);
+    }
+
+    pub fn end(&mut self, into: &mut Vec<u8>) {
+        if !std::mem::take(&mut self.unfinished).is_empty() {
+            into.extend_from_slice(REPLACEMENT);
+        }
+    }
+}
+
 pub struct StyleCollector {
     production: Box<dyn Production>,
-    unfinished_character: Vec<u8>,
+    characters: StyleCharacters,
+    piece: Vec<u8>,
 }
 
 impl StyleCollector {
     pub fn new(production: Box<dyn Production>) -> Self {
         Self {
             production,
-            unfinished_character: Vec::new(),
+            characters: StyleCharacters::default(),
+            piece: Vec::new(),
         }
     }
 
     pub fn collect(&mut self, piece: &[u8]) -> Result<(), StoreError> {
-        if piece.is_empty() {
-            return Ok(());
-        }
-        let mut bytes = std::mem::take(&mut self.unfinished_character);
-        bytes.extend_from_slice(piece);
-        let mut rest = bytes.as_slice();
-        loop {
-            match std::str::from_utf8(rest) {
-                Ok(text) => {
-                    self.production.write(text.as_bytes())?;
-                    return Ok(());
-                }
-                Err(not_utf8) => {
-                    let (valid, after) = rest.split_at(not_utf8.valid_up_to());
-                    self.production.write(valid)?;
-                    let Some(invalid) = not_utf8.error_len() else {
-                        self.unfinished_character = after.to_vec();
-                        return Ok(());
-                    };
-                    self.production.write(REPLACEMENT)?;
-                    rest = after.get(invalid..).unwrap_or_default();
-                }
-            }
-        }
+        self.piece.clear();
+        self.characters.follow(piece, &mut self.piece);
+        self.production.write(&self.piece)
     }
 
     fn finished_text(mut self) -> Result<Box<dyn Production>, StoreError> {
-        if !self.unfinished_character.is_empty() {
-            self.production.write(REPLACEMENT)?;
-        }
+        self.piece.clear();
+        self.characters.end(&mut self.piece);
+        self.production.write(&self.piece)?;
         Ok(self.production)
     }
+}
 
-    fn images(self, work: WorkMeter) -> Result<StyleImages, StoreError> {
-        let production = self.finished_text()?;
-        Ok(StyleImages {
-            text: KeptText::new(production.finished(), work),
+pub struct StyleImages<'o> {
+    text: KeptText<'o>,
+    resume_at: u64,
+    _reading_charged: Option<ReadingCharged>,
+}
+
+impl<'o> StyleImages<'o> {
+    pub fn of_the_page(page: &Object<'_>, context: &ModuleContext) -> Result<Self, ModuleError> {
+        let mut style = StyleCollector::new(context.produce()?);
+        if let Err(refused) = collect_the_style_of(page, context, &mut style) {
+            released_unfinished(style.production);
+            return Err(refused);
+        }
+        let production = style.finished_text()?;
+        Ok(Self {
+            text: KeptText::new(production.finished(), context.work()),
             resume_at: 0,
+            _reading_charged: None,
         })
     }
-}
 
-pub struct StyleImages {
-    text: KeptText,
-    resume_at: u64,
-}
-
-impl StyleImages {
-    pub fn of_the_page(page: &Object<'_>, context: &ModuleContext) -> Result<Self, ModuleError> {
-        let mut chunks = PageInChunks::new(
-            page.clone(),
-            PageReading::passing_over_scripts(context.content_switches().character_references),
-        );
-        let mut style = StyleCollector::new(context.produce()?);
-        while chunks.normalise_a_chunk(Reread::Yes)? {
-            style.collect(chunks.style_text())?;
-            for view in View::ALL {
-                chunks.output(view).let_go_of(Ready::Every);
-            }
-            chunks.data_uri_files().let_go();
-        }
-        Ok(style.images(context.work())?)
+    pub fn made_again(page: &Rc<PageMadeAgain<'o>>, context: &mut ModuleContext) -> Option<Self> {
+        let text = page.form(Form::Style);
+        let reading_charged =
+            context.regenerated_reading_charged(text.most_reading_state_bytes())?;
+        Some(Self {
+            text: KeptText::new(Rc::new(text), context.work()),
+            resume_at: 0,
+            _reading_charged: Some(reading_charged),
+        })
     }
 
-    pub fn next_image<'o>(
+    pub fn next_image<'p>(
         &mut self,
         context: &mut ModuleContext,
-    ) -> Result<StyleSearch<'o>, ModuleError> {
+    ) -> Result<StyleSearch<'p>, ModuleError> {
         while let Some(found) = next_image_data(&mut self.text, self.resume_at)? {
             self.resume_at = found.resume_at;
             match decoded(&self.text, found.data, context)? {
@@ -144,7 +161,7 @@ impl StyleImages {
         Ok(StyleSearch::NoDataLeft)
     }
 
-    fn stopped_at_undecodable_data<'o>(&mut self) -> Result<StyleSearch<'o>, ModuleError> {
+    fn stopped_at_undecodable_data<'p>(&mut self) -> Result<StyleSearch<'p>, ModuleError> {
         let end = self.text.length();
         let more_left = self
             .text
@@ -159,6 +176,22 @@ impl StyleImages {
     }
 }
 
+fn collect_the_style_of(
+    page: &Object<'_>,
+    context: &ModuleContext,
+    style: &mut StyleCollector,
+) -> Result<(), ModuleError> {
+    let mut chunks = PageInChunks::new(
+        page.clone(),
+        PageReading::passing_over_scripts(context.content_switches().character_references),
+    );
+    while chunks.normalise_a_chunk(Reread::Yes)? {
+        style.collect(chunks.style_text())?;
+        chunks.let_go_of_what_is(Ready::Every);
+    }
+    Ok(())
+}
+
 pub enum StyleSearch<'o> {
     Image(Part<'o>),
     StoppedWithDataLeft,
@@ -170,7 +203,7 @@ struct FoundData {
     resume_at: u64,
 }
 
-fn next_image_data(text: &mut KeptText, from: u64) -> Result<Option<FoundData>, ModuleError> {
+fn next_image_data(text: &mut KeptText<'_>, from: u64) -> Result<Option<FoundData>, ModuleError> {
     let end = text.length();
     let mut at = from;
     loop {
@@ -195,7 +228,7 @@ fn next_image_data(text: &mut KeptText, from: u64) -> Result<Option<FoundData>, 
 }
 
 fn after_whitespace_then(
-    text: &mut KeptText,
+    text: &mut KeptText<'_>,
     from: u64,
     end: u64,
     delimiter: char,
@@ -216,7 +249,7 @@ fn after_whitespace_then(
 }
 
 fn closing_parenthesis(
-    text: &mut KeptText,
+    text: &mut KeptText<'_>,
     from: u64,
     end: u64,
 ) -> Result<Option<u64>, ModuleError> {
@@ -234,7 +267,7 @@ fn closing_parenthesis(
 }
 
 fn base64_data(
-    text: &mut KeptText,
+    text: &mut KeptText<'_>,
     start: u64,
     end: u64,
 ) -> Result<Option<(u64, u64)>, ModuleError> {
@@ -264,7 +297,7 @@ fn base64_data(
 }
 
 fn trimmed(
-    text: &mut KeptText,
+    text: &mut KeptText<'_>,
     start: u64,
     end: u64,
     trimmed_away: impl Fn(char) -> bool + Copy,
@@ -282,7 +315,7 @@ enum Decoded<'o> {
 }
 
 fn decoded<'o>(
-    text: &KeptText,
+    text: &KeptText<'_>,
     (start, end): (u64, u64),
     context: &mut ModuleContext,
 ) -> Result<Decoded<'o>, ModuleError> {
@@ -315,7 +348,7 @@ fn decoded<'o>(
 }
 
 struct SegmentsOf<'t> {
-    text: &'t KeptText,
+    text: &'t KeptText<'t>,
     at: u64,
     end: u64,
 }
@@ -372,10 +405,12 @@ fn as_length(length: usize) -> u64 {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
+    use debar_matching::WorkMeter;
+
     use super::*;
     use crate::byte_store::ProducedInMemory;
 
-    fn kept(text: &str) -> KeptText {
+    fn kept(text: &str) -> KeptText<'static> {
         let mut production: Box<dyn Production> = Box::new(ProducedInMemory::default());
         production.write(text.as_bytes()).unwrap();
         KeptText::new(production.finished(), WorkMeter::unlimited())

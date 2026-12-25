@@ -1,51 +1,62 @@
 use std::path::Path;
+use std::process::Command;
 
 use serde_json::Value;
 
-use crate::{Failure, release_binaries, write_file};
+use crate::{Outcome, release_binaries, write_file};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeScan {
-    pub found: Vec<String>,
-    pub named: Vec<String>,
     pub verdict: String,
+    pub detections: Vec<String>,
+    pub named: Vec<String>,
 }
 
-pub fn native_scan(directory: &Path, image: &Path, contents: &[u8]) -> Result<NativeScan, Failure> {
+impl NativeScan {
+    #[must_use]
+    pub fn signatures_found(&self) -> Vec<String> {
+        let mut names = self.detections.clone();
+        names.sort();
+        names.dedup();
+        names
+    }
+}
+
+pub fn native_scan(
+    directory: &Path,
+    image: &Path,
+    contents: &[u8],
+    settings: &[&str],
+) -> Outcome<NativeScan> {
     let input = directory.join("scanned");
     write_file(&input, contents)?;
-    let output = std::process::Command::new(&release_binaries()?.debar)
+    let output = Command::new(&release_binaries()?.debar)
         .env_clear()
-        .arg("scan")
-        .arg("--image")
+        .args(["scan", "--image"])
         .arg(image)
         .arg("--matching.every-match=true")
+        .args(settings)
         .arg(&input)
-        .output()
-        .map_err(|error| Failure(format!("cannot run debar: {error}")))?;
-    let native: Value = serde_json::from_slice(&output.stdout)
-        .map_err(|error| Failure(format!("debar's result line is not JSON: {error}")))?;
-    let mut found = texts(&native, "detections", &["signature", "name"]);
-    found.sort();
-    found.dedup();
+        .output()?;
+    let record: Value = serde_json::from_slice(&output.stdout)
+        .map_err(|error| format!("{error}: {}", String::from_utf8_lossy(&output.stderr)))?;
+    let texts = |field: &str, keys: &[&str]| -> Vec<String> {
+        record
+            .get(field)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| keys.iter().find_map(|key| entry.get(*key)?.as_str()))
+            .map(str::to_owned)
+            .collect()
+    };
     Ok(NativeScan {
-        found,
-        named: texts(&native, "findings", &["limit", "what"]),
-        verdict: native
+        verdict: record
             .get("verdict")
             .and_then(Value::as_str)
-            .unwrap_or_default()
+            .ok_or("a scan states its verdict")?
             .to_owned(),
+        detections: texts("detections", &["name"]),
+        named: texts("findings", &["limit", "what"]),
     })
-}
-
-fn texts(native: &Value, list: &str, keys: &[&str]) -> Vec<String> {
-    native
-        .get(list)
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| keys.iter().find_map(|key| entry.get(*key)?.as_str()))
-        .map(str::to_owned)
-        .collect()
 }
