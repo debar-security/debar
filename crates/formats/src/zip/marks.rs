@@ -110,6 +110,10 @@ impl<'a, 'o> RecordsMarked<'a, 'o> {
         Ok(marked)
     }
 
+    pub fn holds_no_record(&mut self) -> Result<bool, InputError> {
+        Ok(self.end_records.next_from(0)?.is_none() && self.zip64_records.next_from(0)?.is_none())
+    }
+
     fn has_room_for_more(&self) -> bool {
         self.end_records.kept.len() < MOST_PLACES_KEPT
             && self.zip64_records.kept.len() < MOST_PLACES_KEPT

@@ -288,7 +288,7 @@ enum Standing {
 
 impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
-        if self.marked.end_records.next_from(0)?.is_none() {
+        if self.marked.holds_no_record()? {
             return self.settled_by_its_first_header();
         }
         let by_its_own_statements = self.settled_by_its_own_statements()?;
