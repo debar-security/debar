@@ -64,10 +64,10 @@ What a scan finds at the places an extended signature names inside a Windows exe
 - Where the reference scanner cannot read an executable's header, no section is detected.
 - A section over 1 GiB is not hashed.
 - Skipping a section over 1 GiB names `largest-hashed-section` among the limits reached and raises no limit alert.
-- Hashing sections counts against the scan time limit; it starts only while that limit allows.
-- Sections are hashed until the bytes hashed for one object would pass `limits.section-hash-bytes-per-object-byte` times the object's size, 4 by default, whatever the scan time limit.
+- Hashing sections counts against the scan work limit; it starts only while that limit allows.
+- Sections are hashed until the bytes hashed for one object would pass `limits.section-hash-bytes-per-object-byte` times the object's size, 4 by default, whatever the scan work limit.
 - Reaching that bound names `section-hash-bytes-per-object-byte` among the limits reached and raises no limit alert.
-- Once started, hashing runs on to that bound even past the scan time limit, and then names `scan-time` among the limits reached.
+- Once started, hashing runs on to that bound even past the scan work limit, and then names `scan-work` among the limits reached.
 - Sections hashed before hashing stopped are still looked up.
 
 ## A Windows Executable Whose Icon Is Like An Icon Signature In The Named Groups Is Detected

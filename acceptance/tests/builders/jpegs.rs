@@ -947,6 +947,149 @@ pub fn jpeg_of_restarted_scans(scans: usize, restarts_in_a_scan: usize) -> Vec<u
     out
 }
 
+pub const SIDE_OF_MADE_UP_SYMBOLS: u16 = 512;
+
+#[derive(Clone, Copy)]
+pub enum ScanSymbols {
+    InFirstScans,
+    InRefiningScans,
+    InScansOfTheWholePictureDecoder,
+    AroundRestarts,
+    OfTheLongestCodeInFirstScans,
+    OfTheLongestCodeInScansOfTheWholePictureDecoder,
+    EveryOneWritten,
+    EveryOneWrittenForTheWholePictureDecoder,
+}
+
+pub fn jpeg_of_scans_of_symbols(scans: usize, symbols: ScanSymbols) -> Vec<u8> {
+    const SIDE: u16 = SIDE_OF_MADE_UP_SYMBOLS;
+    const BLOCKS: usize = 64 * 64;
+    const BLOCKS_BETWEEN_RESTARTS: u16 = 3;
+    const A_VALUE_OF_ONE_BIT: u8 = 0x01;
+    const A_VALUE_OF_FIFTEEN_BITS: u8 = 0x0f;
+    const END_OF_BLOCK: u8 = 0x00;
+    const BYTES_WITHOUT_A_SYMBOL_LEFT: usize = 4;
+    const SHORTEST_CODE: usize = 1;
+    const LONGEST_CODE: usize = 16;
+    let whole_picture = matches!(
+        symbols,
+        ScanSymbols::InScansOfTheWholePictureDecoder
+            | ScanSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+            | ScanSymbols::EveryOneWrittenForTheWholePictureDecoder
+    );
+    let every_one_written = matches!(
+        symbols,
+        ScanSymbols::EveryOneWritten | ScanSymbols::EveryOneWrittenForTheWholePictureDecoder
+    );
+    let of_the_longest_code = matches!(
+        symbols,
+        ScanSymbols::OfTheLongestCodeInFirstScans
+            | ScanSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder
+    );
+    let value = if of_the_longest_code {
+        (A_VALUE_OF_FIFTEEN_BITS, LONGEST_CODE)
+    } else {
+        (A_VALUE_OF_ONE_BIT, SHORTEST_CODE)
+    };
+    let mut out = vec![0xff, SOI];
+    let mut flat_table = vec![0];
+    flat_table.extend([1_u8; 64]);
+    segment(&mut out, DQT, &flat_table);
+    let mut frame = vec![8];
+    frame.extend_from_slice(&SIDE.to_be_bytes());
+    frame.extend_from_slice(&SIDE.to_be_bytes());
+    frame.extend_from_slice(&[1, 1, 0x11, 0]);
+    segment(&mut out, SOF_PROGRESSIVE, &frame);
+    for (class_and_place, (only_symbol, length_of_its_code)) in [
+        (0x00_u8, (END_OF_BLOCK, SHORTEST_CODE)),
+        (0x10, value),
+        (0x11, (END_OF_BLOCK, SHORTEST_CODE)),
+    ] {
+        let mut table = vec![class_and_place];
+        table.extend(
+            (SHORTEST_CODE..=LONGEST_CODE).map(|length| u8::from(length == length_of_its_code)),
+        );
+        table.push(only_symbol);
+        segment(&mut out, DHT, &table);
+    }
+    let around_restarts = matches!(symbols, ScanSymbols::AroundRestarts);
+    if around_restarts {
+        segment(&mut out, DRI, &BLOCKS_BETWEEN_RESTARTS.to_be_bytes());
+    }
+    let mut coded = |header: [u8; 6], bytes_of_a_block: usize| {
+        segment(&mut out, SOS, &header);
+        if around_restarts {
+            let intervals = BLOCKS.div_ceil(usize::from(BLOCKS_BETWEEN_RESTARTS));
+            for interval in 0..intervals {
+                out.extend(vec![
+                    0;
+                    bytes_of_a_block * usize::from(BLOCKS_BETWEEN_RESTARTS)
+                ]);
+                if interval + 1 < intervals {
+                    out.extend([0xff, 0xd0 + (interval % 8) as u8]);
+                }
+            }
+        } else if every_one_written {
+            out.extend(vec![0; bytes_of_a_block * BLOCKS]);
+        } else {
+            out.extend([0; BYTES_WITHOUT_A_SYMBOL_LEFT]);
+        }
+        if whole_picture {
+            segment(&mut out, DQT, &flat_table);
+        }
+    };
+    coded([1, 1, 0x00, 0, 0, 0], 1);
+    let refining = matches!(symbols, ScanSymbols::InRefiningScans);
+    for scan in 1..scans {
+        if refining && scan > 1 {
+            coded([1, 1, 0x01, 1, 63, 0x10], 8);
+        } else {
+            coded([1, 1, 0x00, 1, 63, u8::from(refining)], 16);
+        }
+    }
+    out.extend_from_slice(&[0xff, EOI]);
+    out
+}
+
+pub fn jpeg_of_refining_scans_skipping_zeros_for_the_whole_picture_decoder(
+    scans: usize,
+) -> Vec<u8> {
+    const SIDE: u16 = 1024;
+    const BLOCKS: usize = 128 * 128;
+    const SIXTEEN_ZEROS: u8 = 0xf0;
+    const ONE_CODE_OF_ONE_BIT: [u8; 16] = [1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let flat_table = [[0_u8].as_slice(), &[1; 64]].concat();
+    let side = SIDE.to_be_bytes();
+    let mut out = vec![0xff, SOI];
+    segment(&mut out, DQT, &flat_table);
+    segment(
+        &mut out,
+        SOF_PROGRESSIVE,
+        &[&[8], side.as_slice(), &side, &[1, 1, 0x11, 0]].concat(),
+    );
+    for (class_and_place, only_symbol) in [(0x00, 0), (0x10, SIXTEEN_ZEROS)] {
+        segment(
+            &mut out,
+            DHT,
+            &[
+                &[class_and_place],
+                ONE_CODE_OF_ONE_BIT.as_slice(),
+                &[only_symbol],
+            ]
+            .concat(),
+        );
+    }
+    segment(&mut out, SOS, &[1, 1, 0x00, 0, 0, 0]);
+    out.extend([0; BLOCKS / 8]);
+    segment(&mut out, DQT, &flat_table);
+    for _ in 1..scans {
+        segment(&mut out, SOS, &[1, 1, 0x00, 1, 63, 0x10]);
+        out.extend([0; BLOCKS / 2]);
+    }
+    out.extend([0xff, EOI]);
+    out
+}
+
 pub fn with_a_progressive_mark_only_the_header_walk_reads(jpeg: &[u8]) -> Vec<u8> {
     let short_application_segment = [0xff, 0xe0, 0x00, 0x06, b'J', b'F', b'I', b'F', 0xff, 0xc2];
     [&jpeg[..2], &short_application_segment[..], &jpeg[2..]].concat()

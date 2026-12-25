@@ -185,6 +185,58 @@ fn baseline_pictures() -> Vec<(String, Vec<u8>)> {
     pictures
 }
 
+const ENCODED_PROGRESSIVE_JPEGS: [&[u8]; 10] = [
+    include_bytes!("encoded-jpegs/progressive-420-203x141.jpg"),
+    include_bytes!("encoded-jpegs/progressive-420-restarting-203x141.jpg"),
+    include_bytes!("encoded-jpegs/progressive-422-96x64.jpg"),
+    include_bytes!("encoded-jpegs/progressive-440-96x64.jpg"),
+    include_bytes!("encoded-jpegs/progressive-444-61x47.jpg"),
+    include_bytes!("encoded-jpegs/progressive-444-restarting-96x64.jpg"),
+    include_bytes!("encoded-jpegs/progressive-dc-per-component-420-203x141.jpg"),
+    include_bytes!("encoded-jpegs/progressive-grey-203x141.jpg"),
+    include_bytes!("encoded-jpegs/progressive-grey-restarting-61x47.jpg"),
+    include_bytes!("encoded-jpegs/progressive-refining-optimised-444-96x64.jpg"),
+];
+
+fn progressive_pictures() -> Vec<(String, Vec<u8>)> {
+    let mut pictures: Vec<(String, Vec<u8>)> = ENCODED_PROGRESSIVE_JPEGS
+        .into_iter()
+        .enumerate()
+        .map(|(number, bytes)| (format!("encoded progressive {number}"), bytes.to_vec()))
+        .collect();
+    for (width, height) in [(1, 1), (7, 5), (17, 9), (33, 47), (130, 70)] {
+        for sampling in [(1, 1), (2, 1), (1, 2), (2, 2)] {
+            for (pattern, repeated_last_scans) in [(1, 0), (4, 2)] {
+                let colour = jpegs::colour(width, height, sampling)
+                    .with_pattern(pattern)
+                    .progressive(repeated_last_scans);
+                let name = format!("progressive {width}x{height} {sampling:?} {pattern}");
+                pictures.push((format!("{name} restarting"), {
+                    let restarting = colour.clone().restarting_every(2);
+                    restarting.encoded()
+                }));
+                pictures.push((name, colour.encoded()));
+            }
+        }
+        pictures.push((
+            format!("progressive grey {width}x{height}"),
+            jpegs::grey(width, height)
+                .with_pattern(2)
+                .progressive(0)
+                .encoded(),
+        ));
+        for transform in [None, Some(0), Some(1), Some(2)] {
+            pictures.push((
+                format!("progressive four components {width}x{height} {transform:?}"),
+                jpegs::four_components(width, height, transform)
+                    .progressive(0)
+                    .encoded(),
+            ));
+        }
+    }
+    pictures
+}
+
 struct Mutations(u64);
 
 impl Mutations {
@@ -242,11 +294,17 @@ fn every_baseline_picture_gives_the_fingerprint_of_the_held_decoder() {
 }
 
 #[test]
-fn every_damaged_baseline_picture_gives_the_fingerprint_of_the_held_decoder_or_none_as_it_does() {
-    let mut mutations = Mutations(0x5eed);
+fn every_progressive_picture_gives_the_fingerprint_of_the_held_decoder() {
+    for (name, bytes) in progressive_pictures() {
+        agreement(&name, &bytes);
+    }
+}
+
+fn assert_damaged_pictures_agree(pictures: Vec<(String, Vec<u8>)>, seed: u64) {
+    let mut mutations = Mutations(seed);
     let mut panicked = 0;
     let mut compared = 0;
-    for (name, bytes) in baseline_pictures() {
+    for (name, bytes) in pictures {
         for mutant in 0..MUTANTS_OF_EACH_PICTURE {
             let mutated = mutations.mutant_of(&bytes);
             match agreement(&format!("{name}, mutant {mutant}"), &mutated) {
@@ -259,6 +317,17 @@ fn every_damaged_baseline_picture_gives_the_fingerprint_of_the_held_decoder_or_n
         compared > panicked * 20,
         "{compared} compared, {panicked} panicked"
     );
+}
+
+#[test]
+fn every_damaged_baseline_picture_gives_the_fingerprint_of_the_held_decoder_or_none_as_it_does() {
+    assert_damaged_pictures_agree(baseline_pictures(), 0x5eed);
+}
+
+#[test]
+fn every_damaged_progressive_picture_gives_the_fingerprint_of_the_held_decoder_or_none_as_it_does()
+{
+    assert_damaged_pictures_agree(progressive_pictures(), 0x0005_ca75);
 }
 
 #[test]
@@ -313,6 +382,8 @@ fn least_memory_admitting(bytes: &[u8]) -> u64 {
 fn a_grey_baseline_jpeg_at_the_largest_side_fingerprinted_is_admitted_in_under_four_mebibytes() {
     let bytes = jpegs::grey(23_000, 23_000).headers_only();
     let least = least_memory_admitting(&bytes);
-    println!("least memory.picture admitting the large grey baseline JPEG: {least} bytes");
+    println!(
+        "least memory.picture-or-script admitting the large grey baseline JPEG: {least} bytes"
+    );
     assert!(least < 4 << 20, "{least}");
 }

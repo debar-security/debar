@@ -684,7 +684,7 @@ fn an_encrypted_pdfs_object_streams_read_again_give_the_same_plaintext_however_l
                     &[
                         "--matching.every-match=true",
                         &format!("--memory.produced-bytes={produced}"),
-                        &format!("--memory.regenerated-reading={reading}"),
+                        &format!("--memory.container-reading={reading}"),
                     ],
                     &input,
                 )

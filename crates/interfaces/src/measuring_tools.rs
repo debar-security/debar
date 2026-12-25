@@ -7,13 +7,15 @@ use debar_platform::command_line::environment_variables;
 use debar_platform::terminal::terminal_safe;
 use debar_platform::threads::ThreadCount;
 use debar_scan::{
-    CertificateTrust, DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS, DeepestLevel, Facts, Limits,
-    Matching, NotScannedRecords, ObjectSteps, PictureHashes, ScanSettings, ScanTime,
-    SignaturePrograms, SpillOfTheProcess, UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
+    CertificateTrust, DeepestLevel, Facts, Limits, Matching, NotScannedRecords, ObjectSteps,
+    PictureHashes, ScanSettings, ScanTime, SignaturePrograms, SpillOfTheProcess,
+    UnprovedExtraContent, UnsignedPrograms, ValidityMoment,
 };
 
 use crate::comparison_report::write_comparison_report;
-use crate::effective_settings::{EffectiveSettings, GivenSettings};
+use crate::effective_settings::{
+    EffectiveSettings, GivenSettings, refusal_of_a_setting_no_longer_taken,
+};
 use crate::matched_content_lines::matched_content_lines;
 use crate::scan_measurement::measure_scan;
 use crate::setting_values::{Kind, Value};
@@ -37,7 +39,10 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   not matched in an object larger than BYTES (default 104857600; 0 matches them in any object).\n\
   SCAN OPTION is --raw-only, which types each object and matches it once against the\n\
   signatures for any kind, with no other pass, no object found inside it and no limit alert,\n\
-  or a limit: --max-scan-time MILLISECONDS (default 300000, counted as work done, never on a\n\
+  or a limit, in place of its default. No option changes three defaults, those of the scanner\n\
+  the signatures were written for: a web page over 40 MiB is not matched, one over 8 MiB is\n\
+  not matched without its tags, and text over 20 MiB is not normalised. The limits are\n\
+  --max-scan-time MILLISECONDS (default 300000, counted as work done, never on a\n\
   clock), --max-files COUNT, --max-scan-size BYTES, --max-file-size BYTES,\n\
   --max-decoded-script-size BYTES (the bytes decoding may add to one script of a web page,\n\
   default 16777216) (0 switches each off),\n\
@@ -52,7 +57,7 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
        debar measure-scan --image IMAGE [--threads COUNT] [--every-match] PATH...\n\
   Scans every regular file under each PATH as a top-level object, COUNT files at once (default\n\
   1), each to its first strong detection unless --every-match is given, and prints how many bytes were scanned, how many were read and read again, how fast, how\n\
-  much of the scan time limit's work they took, and the verdict and detections of every file\n\
+  much of the scan work limit's work they took, and the verdict and detections of every file\n\
   with any, as JSON. It is for measuring throughput, not for users.\n\
   comparison-report and measure-scan take image.copy-directory, image.largest-copied and\n\
   image.map-overlay-in-place from the environment, as debar settings does.\n\
@@ -68,11 +73,11 @@ const USAGE: &str = "usage: debar comparison-report --image IMAGE [--objects DIR
   memory.decoder, the most\n\
   history the MSZIP CAB folders being decoded hold together at every depth, and that each\n\
   PPMd or BCJ2 7z folder or xz block with more than one filter holds on its own, a size such\n\
-  as 1MiB (default 64MiB); limits.scan-time, the work one scan may do, a duration such as 1ms\n\
+  as 1MiB (default 64MiB); limits.scan-work, the work one scan may do, a duration such as 1ms\n\
   or 2s (0ms allows no work; unbounded switches the limit off; default 300000ms);\n\
   limits.depth, a level such as 0; limits.reads-per-scanned-byte, a count such as 4;\n\
-  limits.solid-blocks-kept, the most decoded bytes the solid blocks a scan keeps at once hold\n\
-  together, a size such as 1MiB, or unbounded (default 2GiB); limits.files, the most objects\n\
+  limits.decoded-solid-archive-size, the most decoded bytes the solid blocks a scan keeps at once hold\n\
+  together, a size such as 1MiB, or unbounded (default 2GiB); limits.objects, the most objects\n\
   one scan covers, a count such as 2; image.copy-directory,\n\
   image.largest-copied and image.map-overlay-in-place, as debar settings describes\n\
   them, which the environment may also give. It is for checking that what is held never changes what a signature sees,\n\
@@ -121,12 +126,37 @@ impl Unwanted {
     }
 }
 
-#[derive(Clone, Copy, Default)]
+const MEBIBYTE: u64 = 1024 * 1024;
+const LARGEST_PAGE_THE_FORMATS_SCANNER_NORMALISES: u64 = 40 * MEBIBYTE;
+const LARGEST_PAGE_THE_FORMATS_SCANNER_MATCHES_WITHOUT_TAGS: u64 = 8 * MEBIBYTE;
+const LARGEST_OBJECT_THE_FORMATS_SCANNER_MATCHES_EXPRESSIONS_IN: u64 = 100 * MEBIBYTE;
+const LARGEST_TEXT_THE_FORMATS_SCANNER_NORMALISES: u64 = 20 * MEBIBYTE;
+
+#[derive(Clone, Copy)]
 struct ScanLimits {
     limits: Limits,
     alert_on_limits: bool,
     object_steps: ObjectSteps,
     unproved_extra_content: UnprovedExtraContent,
+}
+
+impl ScanLimits {
+    fn of_the_formats_scanner() -> Self {
+        Self {
+            limits: Limits {
+                largest_page_normalised: Some(LARGEST_PAGE_THE_FORMATS_SCANNER_NORMALISES),
+                largest_page_without_tags: Some(
+                    LARGEST_PAGE_THE_FORMATS_SCANNER_MATCHES_WITHOUT_TAGS,
+                ),
+                largest_text_normalised: Some(LARGEST_TEXT_THE_FORMATS_SCANNER_NORMALISES),
+                most_held_for_a_script: None,
+                ..Limits::default()
+            },
+            alert_on_limits: false,
+            object_steps: ObjectSteps::default(),
+            unproved_extra_content: UnprovedExtraContent::default(),
+        }
+    }
 }
 
 enum Request {
@@ -286,11 +316,11 @@ const MATCHED_CONTENT_SETTINGS: [&str; 11] = [
     "memory.produced-bytes",
     "memory.read-ahead",
     "memory.decoder",
-    "limits.scan-time",
+    "limits.scan-work",
     "limits.depth",
     "limits.reads-per-scanned-byte",
-    "limits.solid-blocks-kept",
-    "limits.files",
+    "limits.decoded-solid-archive-size",
+    "limits.objects",
 ];
 
 fn matched_content_settings_from(
@@ -310,7 +340,8 @@ fn matched_content_settings_from(
                     rest.first().and_then(|next| next.to_str()),
                 )));
             }
-            Some(_) | None => return None,
+            Some((name, _)) => return refusal_of_a_setting_no_longer_taken(name).map(Err),
+            None => return refusal_of_a_setting_no_longer_taken(setting).map(Err),
         }
         options = rest;
     }
@@ -366,12 +397,11 @@ fn validity_moment_from(options: &[OsString]) -> Option<(ValidityMoment, &[OsStr
                 | Value::Absent
                 | Value::Versions(_)
                 | Value::SpillSpace(_)
-                | Value::SpillMode(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
-                | Value::DiskSpace(_)
                 | Value::ExcludedPaths(_)
-                | Value::MemoryBudget(_) => None,
+                | Value::MemoryBudget(_)
+                | Value::OfAnotherSetting => None,
             }
         }
         _ => Some((ValidityMoment::ScanTime, options)),
@@ -399,14 +429,14 @@ fn regular_expression_limit(options: &[OsString]) -> Option<(Option<u64>, &[OsSt
             Some(((bytes != 0).then_some(bytes), rest))
         }
         _ => Some((
-            Some(DEFAULT_LARGEST_OBJECT_FOR_REGULAR_EXPRESSIONS),
+            Some(LARGEST_OBJECT_THE_FORMATS_SCANNER_MATCHES_EXPRESSIONS_IN),
             options,
         )),
     }
 }
 
 fn scan_limits_from(mut options: &[OsString]) -> Option<(ScanLimits, &[OsString])> {
-    let mut scan_limits = ScanLimits::default();
+    let mut scan_limits = ScanLimits::of_the_formats_scanner();
     loop {
         match options {
             [flag, rest @ ..] if flag == "--alert-exceeds-max" => {
