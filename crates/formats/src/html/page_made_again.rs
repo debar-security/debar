@@ -1,22 +1,49 @@
 use std::rc::Rc;
 
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::context::PageReading;
 use crate::held_bytes::BoundedMemory;
-use crate::html::output::Ready;
 use crate::html::page_chunks::{ChunkPlace, PageInChunks, Reread};
 use crate::html::page_normaliser::View;
+use crate::html::style_images::StyleCharacters;
 use crate::made_again::{MadeAgain, MadeFromPlaces, Making, Places, Start};
 use crate::object::Object;
+
+const WORK_OF_NORMALISING_A_BYTE_IN_BYTES: u64 = 1;
+const WORK_OF_NORMALISING_A_BYTE_BY_ITSELF_IN_BYTES: u64 = 12;
+const WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES: u64 = 28;
+const WORK_OF_KEEPING_A_BYTE_OF_A_STYLE_IN_BYTES: u64 = 2;
+const BYTES_A_PIECE_IS_COPIED_THROUGH: u64 = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Form {
+    Normalised(View),
+    Style,
+}
+
+impl Form {
+    const ALL: [Self; 4] = [
+        Self::Normalised(View::WithoutComments),
+        Self::Normalised(View::WithoutTags),
+        Self::Normalised(View::Scripts),
+        Self::Style,
+    ];
+
+    const fn view_read(self) -> View {
+        match self {
+            Self::Normalised(view) => view,
+            Self::Style => View::WithoutComments,
+        }
+    }
+}
 
 pub struct PageMadeAgain<'o> {
     page: Object<'o>,
     reading: PageReading,
     places: Places<PagePlace>,
-    without_comments: MeasuredForm,
-    without_tags: MeasuredForm,
-    scripts: MeasuredForm,
+    measured: [MeasuredForm; 4],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -28,7 +55,17 @@ struct MeasuredForm {
 
 struct PagePlace {
     chunk: ChunkPlace,
-    last_outside_a_script: usize,
+    style: StyleCharacters,
+    style_made_before: u64,
+}
+
+impl PagePlace {
+    const fn made_before(&self, form: Form) -> u64 {
+        match form {
+            Form::Normalised(view) => self.chunk.made_before(view),
+            Form::Style => self.style_made_before,
+        }
+    }
 }
 
 impl<'o> PageMadeAgain<'o> {
@@ -38,136 +75,202 @@ impl<'o> PageMadeAgain<'o> {
         memory: &BoundedMemory,
         mut each_chunk: impl FnMut(&PageInChunks<'o>),
     ) -> Result<Option<Self>, InputError> {
-        let mut chunks = PageInChunks::over(page.clone(), reading);
+        let mut making = MakingAForm {
+            chunks: PageInChunks::over(page.clone(), reading),
+            style: StyleCharacters::default(),
+            form: Form::Style,
+            work: page.work(),
+        };
         let mut places = Places::within(memory);
-        let mut last_outside_a_script = 0;
-        let mut measured = [MeasuredForm::default(); 3];
-        loop {
-            let bytes_held = chunks.bytes_a_place_holds();
-            if places.wants_one_at(chunks.next_chunk_at(), bytes_held) {
-                let chunk = chunks.place();
-                if !chunk.is_in_a_script() {
-                    last_outside_a_script = places.count();
-                }
+        let mut first_awaiting = 0;
+        let mut measured = [MeasuredForm::default(); 4];
+        let mut style = Vec::new();
+        while !making.chunks.is_finished() {
+            let [.., style_measured] = &measured;
+            let bytes_held = making.chunks.bytes_a_place_holds();
+            let at = making.chunks.next_chunk_at();
+            if places.wants_one_at(at, bytes_held) {
                 let place = PagePlace {
-                    chunk,
-                    last_outside_a_script,
+                    chunk: making.chunks.place(),
+                    style: making.style.clone(),
+                    style_made_before: style_measured.length,
                 };
-                if !places.fits(chunks.next_chunk_at(), place, bytes_held) {
+                if !places.fits(at, place, bytes_held) {
                     return Ok(None);
                 }
             }
-            if !chunks.normalise_a_chunk(Reread::Yes)? {
-                break;
+            making.normalise_a_chunk()?;
+            if let Some(scripts) = making.chunks.scripts_behind_the_awaited_script() {
+                for place in places.noted_from(first_awaiting) {
+                    place.chunk.goes_on_behind_the_open_script(&scripts);
+                }
             }
-            let ready = chunks.ready();
-            for (view, form) in View::ALL.into_iter().zip(&mut measured) {
-                form.measure(&mut chunks, view, ready);
+            if !making.chunks.places_await_the_end_of_a_script() {
+                first_awaiting = places.count();
             }
-            each_chunk(&chunks);
-            chunks.let_go_of_what_is(ready);
+            style.clear();
+            making.write_what_is_ready_of_the_style(&mut style);
+            let ready = making.chunks.ready();
+            for (form, measured) in Form::ALL.into_iter().zip(&mut measured) {
+                let piece = match form {
+                    Form::Normalised(view) => {
+                        ObjectBytes::length(making.chunks.output(view).ready(ready))
+                    }
+                    Form::Style => ObjectBytes::length(style.as_slice()),
+                };
+                measured.grows_by(piece, making.chunks.most_bytes_held(form.view_read()));
+            }
+            each_chunk(&making.chunks);
+            making.chunks.let_go_of_what_is(ready);
         }
-        let [without_comments, without_tags, scripts] = measured;
         Ok(Some(Self {
             page: page.clone(),
             reading,
             places,
-            without_comments,
-            without_tags,
-            scripts,
+            measured,
         }))
     }
 
-    pub fn view(self: &Rc<Self>, view: View) -> MadeAgain<ViewMadeAgain<'o>> {
-        MadeAgain::new(ViewMadeAgain {
+    pub fn form(self: &Rc<Self>, form: Form) -> MadeAgain<FormOfAPage<'o>> {
+        MadeAgain::new(FormOfAPage {
             page: Rc::clone(self),
-            view,
+            form,
         })
     }
 
-    pub const fn length(&self, view: View) -> u64 {
-        self.measured(view).length
+    pub const fn length(&self, form: Form) -> u64 {
+        self.measured(form).length
     }
 
-    const fn measured(&self, view: View) -> &MeasuredForm {
-        match view {
-            View::WithoutComments => &self.without_comments,
-            View::WithoutTags => &self.without_tags,
-            View::Scripts => &self.scripts,
+    const fn measured(&self, form: Form) -> &MeasuredForm {
+        let [without_comments, without_tags, scripts, style] = &self.measured;
+        match form {
+            Form::Normalised(View::WithoutComments) => without_comments,
+            Form::Normalised(View::WithoutTags) => without_tags,
+            Form::Normalised(View::Scripts) => scripts,
+            Form::Style => style,
         }
     }
 }
 
 impl MeasuredForm {
-    fn measure(&mut self, chunks: &mut PageInChunks<'_>, view: View, ready: Ready) {
-        self.length = chunks.output(view).length();
-        self.longest_piece = self
-            .longest_piece
-            .max(ObjectBytes::length(chunks.output(view).ready(ready)));
-        self.most_state_bytes = self.most_state_bytes.max(chunks.most_bytes_held(view));
+    fn grows_by(&mut self, piece: u64, state_bytes: u64) {
+        self.length = self.length.saturating_add(piece);
+        self.longest_piece = self.longest_piece.max(piece);
+        self.most_state_bytes = self.most_state_bytes.max(state_bytes);
     }
 }
 
-pub struct ViewMadeAgain<'o> {
+pub struct FormOfAPage<'o> {
     page: Rc<PageMadeAgain<'o>>,
-    view: View,
+    form: Form,
 }
 
-pub struct MakingAView<'o> {
+pub struct MakingAForm<'o> {
     chunks: PageInChunks<'o>,
-    view: View,
+    style: StyleCharacters,
+    form: Form,
+    work: WorkMeter,
 }
 
-impl<'o> MadeFromPlaces for ViewMadeAgain<'o> {
-    type Making = MakingAView<'o>;
+impl<'o> MadeFromPlaces for FormOfAPage<'o> {
+    type Making = MakingAForm<'o>;
 
     fn length(&self) -> u64 {
-        self.page.length(self.view)
+        self.page.length(self.form)
     }
 
     fn start_for(&self, offset: u64) -> Option<Start> {
         let places = &self.page.places;
-        let last = places.last_made_up_to(offset, |place| place.chunk.made_before(self.view))?;
-        let place = match self.view {
-            View::WithoutComments | View::WithoutTags => last,
-            View::Scripts => places.place(last)?.last_outside_a_script,
-        };
+        let place = places.last_made_up_to(offset, |place| place.made_before(self.form))?;
         Some(Start {
             place,
-            made_before_it: places.place(place)?.chunk.made_before(self.view),
+            made_before_it: places.place(place)?.made_before(self.form),
         })
     }
 
-    fn making_from(&self, place: usize) -> Option<MakingAView<'o>> {
+    fn making_from(&self, place: usize) -> Option<MakingAForm<'o>> {
         let place = self.page.places.place(place)?;
-        Some(MakingAView {
+        Some(MakingAForm {
             chunks: PageInChunks::resumed_at(
                 self.page.page.clone(),
                 self.page.reading,
                 &place.chunk,
-                self.view,
+                self.form.view_read(),
             ),
-            view: self.view,
+            style: place.style.clone(),
+            form: self.form,
+            work: self.page.page.work(),
         })
     }
 
     fn most_state_bytes(&self) -> u64 {
-        let measured = self.page.measured(self.view);
-        measured
-            .most_state_bytes
-            .saturating_add(measured.longest_piece.saturating_mul(2))
+        let measured = self.page.measured(self.form);
+        measured.most_state_bytes.saturating_add(
+            measured
+                .longest_piece
+                .saturating_mul(BYTES_A_PIECE_IS_COPIED_THROUGH),
+        )
     }
 }
 
-impl Making for MakingAView<'_> {
+impl MakingAForm<'_> {
+    fn normalise_a_chunk(&mut self) -> Result<bool, InputError> {
+        let before = self.work_done_in_bytes();
+        let normalised = self.chunks.normalise_a_chunk(Reread::Yes)?;
+        let of_the_style = ObjectBytes::length(self.chunks.style_text())
+            .saturating_mul(WORK_OF_KEEPING_A_BYTE_OF_A_STYLE_IN_BYTES);
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::ConvertedAgain,
+            self.work_done_in_bytes()
+                .saturating_sub(before)
+                .saturating_add(of_the_style),
+        )?;
+        Ok(normalised)
+    }
+
+    fn work_done_in_bytes(&self) -> u64 {
+        let normalised = self
+            .chunks
+            .next_chunk_at()
+            .saturating_mul(WORK_OF_NORMALISING_A_BYTE_IN_BYTES);
+        let one_by_one = self
+            .chunks
+            .bytes_read_one_by_one()
+            .saturating_mul(WORK_OF_NORMALISING_A_BYTE_BY_ITSELF_IN_BYTES);
+        let of_scripts = self
+            .chunks
+            .script_bytes_read()
+            .saturating_mul(WORK_OF_READING_A_BYTE_OF_A_SCRIPT_IN_BYTES);
+        normalised
+            .saturating_add(one_by_one)
+            .saturating_add(of_scripts)
+    }
+
+    fn write_what_is_ready_of_the_style(&mut self, into: &mut Vec<u8>) {
+        self.style.follow(self.chunks.style_text(), into);
+        if self.chunks.is_finished() {
+            self.style.end(into);
+        }
+    }
+}
+
+impl Making for MakingAForm<'_> {
     fn next_piece(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
         let made_before = into.len();
         while into.len() == made_before {
-            if !self.chunks.normalise_a_chunk(Reread::Yes)? {
+            if !self.normalise_a_chunk()? {
                 return Ok(false);
             }
             let ready = self.chunks.ready();
-            into.extend_from_slice(self.chunks.output(self.view).ready(ready));
+            match self.form {
+                Form::Normalised(view) => {
+                    let piece = self.chunks.output(view).ready(ready);
+                    into.reserve_exact(piece.len());
+                    into.extend_from_slice(piece);
+                }
+                Form::Style => self.write_what_is_ready_of_the_style(into),
+            }
             self.chunks.let_go_of_what_is(ready);
         }
         Ok(true)
@@ -182,6 +285,7 @@ mod tests {
 
     use super::*;
     use crate::context::CharacterReferences;
+    use crate::html::output::Ready;
 
     const PIECES_OF_PAGES: [&str; 40] = [
         "<html>",
@@ -266,23 +370,31 @@ mod tests {
     fn assert_made_again_as_in_one_pass(name: &str, page: &[u8]) {
         let page = Object::held(page.to_vec(), WorkMeter::unlimited());
         let mut chunks = PageInChunks::over(page.clone(), reading());
-        while chunks.normalise_a_chunk(Reread::No).unwrap() {}
+        let mut characters = StyleCharacters::default();
+        let mut style = Vec::new();
+        while chunks.normalise_a_chunk(Reread::No).unwrap() {
+            characters.follow(chunks.style_text(), &mut style);
+        }
+        characters.end(&mut style);
         let made_again = Rc::new(
             PageMadeAgain::of(&page, reading(), &unbounded(), |_| {})
                 .unwrap()
                 .unwrap(),
         );
-        for view in View::ALL {
-            let whole = chunks.output(view).ready(Ready::Every).to_vec();
-            let form = made_again.view(view);
+        for of_the_page in Form::ALL {
+            let whole = match of_the_page {
+                Form::Normalised(view) => chunks.output(view).ready(Ready::Every).to_vec(),
+                Form::Style => style.clone(),
+            };
+            let form = made_again.form(of_the_page);
             assert_eq!(
                 form.length(),
                 ObjectBytes::length(whole.as_slice()),
-                "{name}: {view:?}"
+                "{name}: {of_the_page:?}"
             );
             let mut read = vec![0; whole.len()];
             form.read_at(0, &mut read).unwrap();
-            assert!(read == whole, "{name}: {view:?}, read whole");
+            assert!(read == whole, "{name}: {of_the_page:?}, read whole");
             let mut number = numbers(7);
             for wanted in [1, 300, 70_000, 200_000] {
                 for _ in 0..12 {
@@ -292,7 +404,7 @@ mod tests {
                     let mut bytes = vec![0; expected.len()];
                     form.read_at(u64::try_from(start).unwrap(), &mut bytes)
                         .unwrap();
-                    assert!(bytes == expected, "{name}: {view:?}, {start}..{end}");
+                    assert!(bytes == expected, "{name}: {of_the_page:?}, {start}..{end}");
                 }
             }
             let mut beyond = vec![0; whole.len().saturating_add(1)];
@@ -380,5 +492,194 @@ mod tests {
             );
             drop(made_again);
         }
+    }
+
+    fn work_of_reading_backwards(page: &[u8], form: Form) -> u64 {
+        const READ: u64 = 4096;
+
+        let work = WorkMeter::unlimited();
+        let page = Object::held(page.to_vec(), work.clone());
+        let made_again = Rc::new(
+            PageMadeAgain::of(&page, reading(), &unbounded(), |_| {})
+                .unwrap()
+                .unwrap(),
+        );
+        let form = made_again.form(form);
+        let before = work.spent();
+        let mut end = form.length();
+        while end > 0 {
+            let start = end.saturating_sub(READ);
+            let mut bytes = vec![0; usize::try_from(end.saturating_sub(start)).unwrap()];
+            form.read_at(start, &mut bytes).unwrap();
+            end = start;
+        }
+        work.spent().saturating_sub(before)
+    }
+
+    #[test]
+    fn reading_a_form_backwards_costs_twice_as_much_when_the_page_is_twice_as_long() {
+        let short_script = format!("<script>{}</script>", "a='b'+c;".repeat(250));
+        let long_script = format!("<script>{}</script>", "a='b'+c;".repeat(12_500));
+        let tag = format!("<a {}>x</a>", "b=c ".repeat(20_000));
+        for (name, begins, repeated, form) in [
+            (
+                "scripts of 2 KB",
+                "",
+                &short_script,
+                Form::Normalised(View::Scripts),
+            ),
+            (
+                "scripts of 100 KB",
+                "",
+                &long_script,
+                Form::Normalised(View::Scripts),
+            ),
+            (
+                "long tags",
+                "",
+                &tag,
+                Form::Normalised(View::WithoutComments),
+            ),
+            (
+                "words",
+                "",
+                &"some words ".to_owned(),
+                Form::Normalised(View::WithoutTags),
+            ),
+            (
+                "style",
+                "",
+                &"<style>a{url(data:a/b;base64,QUJD)}</style>        ".to_owned(),
+                Form::Style,
+            ),
+            (
+                "one tag",
+                "<a",
+                &" b=c".to_owned(),
+                Form::Normalised(View::WithoutComments),
+            ),
+            (
+                "one script tag in a plain language",
+                "<script language=javascript",
+                &" b=c".to_owned(),
+                Form::Normalised(View::WithoutComments),
+            ),
+        ] {
+            let page = |length: usize| {
+                format!("<html>{begins}{}", repeated.repeat(length / repeated.len())).into_bytes()
+            };
+            let once = work_of_reading_backwards(&page(1_000_000), form);
+            let twice = work_of_reading_backwards(&page(2_000_000), form);
+            assert!(once > 0);
+            assert!(
+                twice.saturating_mul(10) <= once.saturating_mul(23),
+                "{name}: {once} and {twice}"
+            );
+        }
+    }
+
+    #[test]
+    fn making_a_form_again_is_charged_for_the_page_and_more_for_its_scripts() {
+        let work_of_making = |page: String| {
+            let work = WorkMeter::unlimited();
+            let page = Object::held(page.into_bytes(), work.clone());
+            PageMadeAgain::of(&page, reading(), &unbounded(), |_| {})
+                .unwrap()
+                .unwrap();
+            work.spent()
+        };
+        let words = work_of_making(format!("<html>{}", "a='b'+c; ".repeat(100_000)));
+        let script = work_of_making(format!("<html><script>{}", "a='b'+c; ".repeat(100_000)));
+        assert!(words > 900_000 / 2, "{words}");
+        assert!(script > words.saturating_mul(3), "{script} against {words}");
+    }
+
+    #[test]
+    fn a_script_that_holds_a_place_open_leaves_the_next_place_behind_it() {
+        let script = format!("<script>{}</script>", "a='b'+c;".repeat(20_000));
+        let page = Object::held(
+            format!("<html>{}", script.repeat(4)).into_bytes(),
+            WorkMeter::unlimited(),
+        );
+        let made_again = PageMadeAgain::of(&page, reading(), &unbounded(), |_| {})
+            .unwrap()
+            .unwrap();
+        let places: Vec<u64> = (0..made_again.places.count())
+            .filter_map(|place| made_again.places.place(place))
+            .map(|place| place.made_before(Form::Normalised(View::Scripts)))
+            .collect();
+        assert!(places.is_sorted());
+        assert_eq!(
+            places
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            5
+        );
+    }
+
+    #[test]
+    fn reading_far_ahead_makes_only_what_lies_behind_the_nearest_place() {
+        let work = WorkMeter::unlimited();
+        let page = Object::held(
+            format!("<html>{}", "some words ".repeat(400_000)).into_bytes(),
+            work.clone(),
+        );
+        let made_again = Rc::new(
+            PageMadeAgain::of(&page, reading(), &unbounded(), |_| {})
+                .unwrap()
+                .unwrap(),
+        );
+        let whole = work.spent();
+        let form = made_again.form(Form::Normalised(View::WithoutTags));
+        form.read_at(0, &mut [0; 16]).unwrap();
+        form.read_at(form.length().saturating_sub(16), &mut [0; 16])
+            .unwrap();
+        assert!(work.spent().saturating_sub(whole) < whole / 10);
+    }
+
+    #[test]
+    fn an_encoded_script_tag_is_written_again_with_every_argument_it_has() {
+        let written = |page: &str| {
+            let page = Object::held(page.as_bytes().to_vec(), WorkMeter::unlimited());
+            let mut chunks = PageInChunks::over(page, reading());
+            while chunks.normalise_a_chunk(Reread::No).unwrap() {}
+            let written = chunks
+                .output(View::WithoutComments)
+                .ready(Ready::Every)
+                .to_vec();
+            String::from_utf8(written).unwrap()
+        };
+        let encoded = written("<script a=B b language=JScript.Encode language=x c='D'>x");
+        assert!(
+            encoded.contains("<script a=\"b\" b language=\"javascript\" language=\"x\" c=\"d\">"),
+            "{encoded}"
+        );
+        let plain = written("<script a=B language=x language=JScript.Encode c='D'>x");
+        assert_eq!(plain.matches("<script").count(), 1, "{plain}");
+    }
+
+    #[test]
+    fn places_are_charged_for_the_arguments_a_script_tag_holds_open() {
+        let charged = |arguments: &str| {
+            let page = format!(
+                "<html><script {} language=JScript.Encode b=\"{}\">",
+                arguments,
+                "x".repeat(400_000)
+            );
+            let page = Object::held(page.into_bytes(), WorkMeter::unlimited());
+            let memory = unbounded();
+            let made_again = PageMadeAgain::of(&page, reading(), &memory, |_| {})
+                .unwrap()
+                .unwrap();
+            let each = u64::try_from(size_of::<PagePlace>()).unwrap();
+            let places = u64::try_from(made_again.places.count()).unwrap();
+            assert!(memory.held() >= places.saturating_mul(each));
+            memory.held()
+        };
+        let value = "v".repeat(1000);
+        let long_values = charged(&format!("a={value} ").repeat(20));
+        assert!(long_values >= 20_000, "{long_values}");
+        assert!(long_values > charged("a=v "));
     }
 }

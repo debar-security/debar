@@ -69,6 +69,10 @@ impl<P> Places<P> {
         true
     }
 
+    pub fn noted_from(&mut self, index: usize) -> &mut [P] {
+        self.noted.get_mut(index..).unwrap_or_default()
+    }
+
     pub const fn count(&self) -> usize {
         self.noted.len()
     }
@@ -88,6 +92,7 @@ struct Reading<M> {
     making: M,
     made: Vec<u8>,
     made_from: u64,
+    last_piece: usize,
 }
 
 impl<M: Making> Reading<M> {
@@ -96,15 +101,17 @@ impl<M: Making> Reading<M> {
     }
 
     fn make_more(&mut self) -> Result<bool, InputError> {
-        if self.made.len() > 2 * MADE_BYTES_KEPT_BEHIND_A_READ {
-            let let_go = self
-                .made
-                .len()
-                .saturating_sub(MADE_BYTES_KEPT_BEHIND_A_READ);
+        let let_go = self
+            .made
+            .len()
+            .saturating_sub(MADE_BYTES_KEPT_BEHIND_A_READ)
+            .min(self.last_piece);
+        if let_go >= MADE_BYTES_KEPT_BEHIND_A_READ {
             self.made.drain(..let_go);
             self.made.shrink_to(2 * MADE_BYTES_KEPT_BEHIND_A_READ);
             self.made_from = self.made_from.saturating_add(as_length(let_go));
         }
+        self.last_piece = self.made.len();
         self.making.next_piece(&mut self.made)
     }
 
@@ -151,6 +158,7 @@ impl<F: MadeFromPlaces> MadeAgain<F> {
             making: self.form.making_from(start.place)?,
             made: Vec::new(),
             made_from: start.made_before_it,
+            last_piece: 0,
         })
     }
 }
@@ -219,4 +227,74 @@ impl<F: MadeFromPlaces> Regenerable for MadeAgain<F> {
 
 fn as_length(length: usize) -> u64 {
     u64::try_from(length).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    const PIECE: usize = 1000;
+    const PIECES: usize = 1000;
+
+    struct Counting;
+
+    struct CountingFrom(usize);
+
+    impl MadeFromPlaces for Counting {
+        type Making = CountingFrom;
+
+        fn length(&self) -> u64 {
+            as_length(PIECE * PIECES)
+        }
+
+        fn start_for(&self, _offset: u64) -> Option<Start> {
+            Some(Start {
+                place: 0,
+                made_before_it: 0,
+            })
+        }
+
+        fn making_from(&self, place: usize) -> Option<CountingFrom> {
+            Some(CountingFrom(place))
+        }
+
+        fn most_state_bytes(&self) -> u64 {
+            0
+        }
+    }
+
+    impl Making for CountingFrom {
+        fn next_piece(&mut self, into: &mut Vec<u8>) -> Result<bool, InputError> {
+            into.extend_from_slice(&[u8::try_from(self.0 % 251).unwrap(); PIECE]);
+            self.0 = self.0.saturating_add(1);
+            Ok(self.0 <= PIECES)
+        }
+    }
+
+    fn made_bytes_held(form: &MadeAgain<Counting>) -> usize {
+        form.reading
+            .borrow()
+            .as_ref()
+            .map_or(0, |reading| reading.made.capacity())
+    }
+
+    #[test]
+    fn a_reading_keeps_a_window_of_what_it_made_and_nothing_once_released() {
+        let form = MadeAgain::new(Counting);
+        for piece in 0..PIECES {
+            let mut bytes = vec![0; PIECE];
+            form.read_at(as_length(piece * PIECE), &mut bytes).unwrap();
+            assert!(bytes.iter().all(|&byte| usize::from(byte) == piece % 251));
+            assert!(
+                made_bytes_held(&form) <= MADE_BYTES_COPIED_AS_THEY_GROW,
+                "{}",
+                made_bytes_held(&form)
+            );
+        }
+        assert!(made_bytes_held(&form) > 0);
+        form.release_reading_state();
+        assert_eq!(made_bytes_held(&form), 0);
+    }
 }

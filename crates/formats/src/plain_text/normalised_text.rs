@@ -1,3 +1,4 @@
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::{Production, write_within};
@@ -244,6 +245,10 @@ impl<'o> Stream<'o> {
         self.buffer.resize(take, 0);
         if self.read_again {
             self.raw.read_again_at(self.read, &mut self.buffer)?;
+            self.raw.work().charge_bytes_within_the_budget(
+                ByteWork::ConvertedAgain,
+                take.length_as_offset(),
+            )?;
         } else {
             self.raw.read_at(self.read, &mut self.buffer)?;
         }
@@ -379,5 +384,17 @@ mod tests {
         assert_eq!(held_after, 0);
         assert_eq!(within(held), (held, 0));
         assert_eq!(within(held - 1), (0, 0));
+    }
+
+    #[test]
+    fn making_a_text_again_is_charged_for_every_byte_it_reads() {
+        const LENGTH: usize = 600_000;
+        let work = debar_matching::WorkMeter::unlimited();
+        let object = Object::held(b"\x01".repeat(LENGTH), work.clone());
+        let piece = PieceLength::of_raw_bytes(PIECE_OF_THE_PINNED_DATABASES).unwrap();
+        made_again_from_places(&object, piece, &BoundedMemory::bounded_by(None))
+            .unwrap()
+            .unwrap();
+        assert!(work.spent() >= u64::try_from(LENGTH / 2).unwrap());
     }
 }

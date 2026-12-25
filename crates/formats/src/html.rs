@@ -32,7 +32,7 @@ use crate::held_bytes::{ChargedRoom, HeldPieces, Pieces};
 use crate::html::data_uris::DataUrisOfAPage;
 use crate::html::output::{Output, Ready};
 use crate::html::page_chunks::{PageInChunks, Reread};
-use crate::html::page_made_again::PageMadeAgain;
+use crate::html::page_made_again::{Form, PageMadeAgain};
 use crate::html::page_normaliser::View;
 use crate::html::style_images::{StyleDataWatch, StyleImages, StyleSearch};
 use crate::limits::Limit;
@@ -92,12 +92,15 @@ fn next_style_image<'o>(
     page: Object<'o>,
     kept: ViewBytes<'o>,
     later: LaterViews<'o>,
-    images: Option<Box<StyleImages>>,
+    images: Option<Box<StyleImages<'o>>>,
     context: &mut ModuleContext,
 ) -> Result<(PageViews<'o>, Option<ModuleOutput<'o>>), ModuleError> {
-    let mut images = match images {
-        Some(images) => images,
-        None => Box::new(StyleImages::of_the_page(&page, context)?),
+    let (kept, later, images) = match images {
+        Some(images) => (kept, later, Some(images)),
+        None => style_images_of(&page, kept, later, context)?,
+    };
+    let Some(mut images) = images else {
+        return Ok((PageViews::WithoutCommentsKept(page, kept, later), None));
     };
     Ok(match images.next_image(context)? {
         StyleSearch::Image(image) => (
@@ -114,6 +117,33 @@ fn next_style_image<'o>(
     })
 }
 
+type ViewsAndStyleImages<'o> = (ViewBytes<'o>, LaterViews<'o>, Option<Box<StyleImages<'o>>>);
+
+fn style_images_of<'o>(
+    page: &Object<'o>,
+    kept: ViewBytes<'o>,
+    later: LaterViews<'o>,
+    context: &mut ModuleContext,
+) -> Result<ViewsAndStyleImages<'o>, ModuleError> {
+    let (made_again, later) = match kept {
+        ViewBytes::MadeAgain(made_again, _) => (made_again, later),
+        ViewBytes::Kept(kept) => match StyleImages::of_the_page(page, context) {
+            Ok(images) => return Ok((ViewBytes::Kept(kept), later, Some(Box::new(images)))),
+            Err(refused) => {
+                let without_tags = later.without_tags_are_matched();
+                let data_uris = later.data_uris;
+                drop((kept, later));
+                let made_again = page_made_again(page, context, refused, |_| {})?;
+                let later = LaterViews::made_again(&made_again, without_tags, data_uris);
+                (made_again, later)
+            }
+        },
+    };
+    let images = StyleImages::made_again(&made_again, context).map(Box::new);
+    let first = ViewBytes::MadeAgain(made_again, View::WithoutComments);
+    Ok((first, later, images))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum WithoutTags {
     Matched,
@@ -126,7 +156,7 @@ enum PageViews<'o> {
         Object<'o>,
         ViewBytes<'o>,
         LaterViews<'o>,
-        Option<Box<StyleImages>>,
+        Option<Box<StyleImages<'o>>>,
     ),
     WithoutCommentsKept(Object<'o>, ViewBytes<'o>, LaterViews<'o>),
     WithoutTagsNext(Object<'o>, LaterViews<'o>),
@@ -180,7 +210,9 @@ impl<'o> ViewBytes<'o> {
         ModuleOutput::Part(Part {
             bytes: match self {
                 Self::Kept(kept) => PartBytes::Kept(kept),
-                Self::MadeAgain(page, view) => PartBytes::Regenerable(Box::new(page.view(view))),
+                Self::MadeAgain(page, view) => {
+                    PartBytes::Regenerable(Box::new(page.form(Form::Normalised(view))))
+                }
             },
             role: PartRole::View { matched_as },
         })
@@ -295,7 +327,31 @@ impl<'o> PartSource<'o> for PageViews<'o> {
     }
 }
 
-impl LaterViews<'_> {
+impl<'o> LaterViews<'o> {
+    fn made_again(
+        page: &Rc<PageMadeAgain<'o>>,
+        without_tags: WithoutTags,
+        data_uris: DataUrisFound,
+    ) -> Self {
+        let later = |view| LaterView {
+            length: page.length(Form::Normalised(view)),
+            residence: LaterViewResidence::MadeAgain(Rc::clone(page)),
+        };
+        Self {
+            without_tags: (without_tags == WithoutTags::Matched).then(|| later(View::WithoutTags)),
+            scripts: later(View::Scripts),
+            data_uris,
+        }
+    }
+
+    const fn without_tags_are_matched(&self) -> WithoutTags {
+        if self.without_tags.is_some() {
+            WithoutTags::Matched
+        } else {
+            WithoutTags::BeyondItsBound
+        }
+    }
+
     fn hold_content(&self) -> bool {
         self.without_tags
             .as_ref()
@@ -425,17 +481,9 @@ fn first_view_made_again<'o>(
     if facts.a_script_was_cut_by_the_decoding_allowance {
         context.reached_silently(Limit::MostDecodedScriptBytes);
     }
-    let later = |view| LaterView {
-        length: made_again.length(view),
-        residence: LaterViewResidence::MadeAgain(Rc::clone(&made_again)),
-    };
+    let data_uris = DataUrisFound::counted(facts.data_uris);
     Ok(FirstView {
-        later: LaterViews {
-            without_tags: (without_tags_bound == WithoutTags::Matched)
-                .then(|| later(View::WithoutTags)),
-            scripts: later(View::Scripts),
-            data_uris: DataUrisFound::counted(facts.data_uris),
-        },
+        later: LaterViews::made_again(&made_again, without_tags_bound, data_uris),
         style: facts.style_data_uris(),
         kept: Some(ViewBytes::MadeAgain(made_again, View::WithoutComments)),
     })

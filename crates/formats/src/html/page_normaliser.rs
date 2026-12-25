@@ -27,6 +27,8 @@ const ENCODED_SCRIPT_LANGUAGES: [(&[u8], &[u8]); 2] = [
     (b"jscript.encode", b"javascript"),
     (b"vbscript.encode", b"vbscript"),
 ];
+const LANGUAGE: &[u8] = b"language";
+const ARGUMENTS_READ_AGAIN: [&[u8]; 5] = [b"href", b"src", b"dynsrc", b"title", b"action"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
@@ -128,6 +130,13 @@ impl HighByteGroup {
     }
 }
 
+fn decoded_language(language: &[u8]) -> Option<&'static [u8]> {
+    ENCODED_SCRIPT_LANGUAGES
+        .iter()
+        .find(|(encoded, _)| language.eq_ignore_ascii_case(encoded))
+        .map(|(_, decoded)| *decoded)
+}
+
 pub fn is_a_full_stop(group: &[u8]) -> bool {
     FULL_STOPS.iter().any(|stop| stop.as_slice() == group)
 }
@@ -143,11 +152,20 @@ struct Argument {
     has_a_value: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum LanguageOfAScript {
+    #[default]
+    NotRead,
+    Encoded,
+    Plain,
+}
+
 #[derive(Clone, Default)]
 struct Tag {
     name: Vec<u8>,
     arguments: Vec<Argument>,
     argument_bytes: usize,
+    language: LanguageOfAScript,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
@@ -159,12 +177,12 @@ struct Tag {
 impl Tag {
     fn store_argument_without_value(&mut self) {
         if !self.argument_name.is_empty() {
-            self.arguments.push(Argument {
-                name: std::mem::take(&mut self.argument_name),
+            let name = std::mem::take(&mut self.argument_name);
+            self.keep_if_it_is_read_again(Argument {
+                name,
                 value: Vec::new(),
                 has_a_value: false,
             });
-            self.count_the_last_argument();
         }
         self.argument_name_ended = false;
     }
@@ -178,25 +196,45 @@ impl Tag {
             value.remove(0);
             value.pop();
         }
-        self.arguments.push(Argument {
-            name: std::mem::take(&mut self.argument_name),
+        let name = std::mem::take(&mut self.argument_name);
+        self.keep_if_it_is_read_again(Argument {
+            name,
             value,
             has_a_value: true,
         });
-        self.count_the_last_argument();
         self.argument_name_ended = false;
         self.quote = None;
         self.quoting_ended = false;
         self.skipping_whitespace_in_value = false;
     }
 
-    fn count_the_last_argument(&mut self) {
-        if let Some(last) = self.arguments.last() {
+    fn keep_if_it_is_read_again(&mut self, argument: Argument) {
+        let kept = if self.name == b"script" {
+            self.may_be_written_again_after(&argument)
+        } else {
+            ARGUMENTS_READ_AGAIN.contains(&argument.name.as_slice())
+                && self.argument(&argument.name).is_none()
+        };
+        if kept {
             self.argument_bytes = self
                 .argument_bytes
-                .saturating_add(last.name.capacity())
-                .saturating_add(last.value.capacity());
+                .saturating_add(argument.name.capacity())
+                .saturating_add(argument.value.capacity());
+            self.arguments.push(argument);
         }
+    }
+
+    fn may_be_written_again_after(&mut self, argument: &Argument) -> bool {
+        if self.language == LanguageOfAScript::NotRead && argument.name == LANGUAGE {
+            if decoded_language(&argument.value).is_some() {
+                self.language = LanguageOfAScript::Encoded;
+            } else {
+                self.language = LanguageOfAScript::Plain;
+                self.arguments = Vec::new();
+                self.argument_bytes = 0;
+            }
+        }
+        self.language != LanguageOfAScript::Plain
     }
 
     const fn bytes_held(&self) -> usize {
@@ -211,6 +249,15 @@ impl Tag {
             .saturating_add(self.argument_bytes)
             .saturating_add(self.argument_name.capacity())
             .saturating_add(self.value.capacity())
+    }
+
+    const fn bytes_a_place_holds(&self) -> usize {
+        self.name
+            .len()
+            .saturating_add(self.arguments.len().saturating_mul(size_of::<Argument>()))
+            .saturating_add(self.argument_bytes)
+            .saturating_add(self.argument_name.len())
+            .saturating_add(self.value.len())
     }
 
     fn argument(&self, name: &[u8]) -> Option<&Argument> {
@@ -362,6 +409,20 @@ impl PageNormaliser {
             .saturating_add(self.media_type.capacity())
             .saturating_add(self.data_uri_files.bytes_held())
             .saturating_add(self.style.bytes_held())
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.text_group
+            .0
+            .len()
+            .saturating_add(self.value_group.0.len())
+            .saturating_add(self.tag.bytes_a_place_holds())
+            .saturating_add(self.entity_name.len())
+            .saturating_add(self.without_comments.bytes_a_place_holds())
+            .saturating_add(self.without_tags.bytes_a_place_holds())
+            .saturating_add(self.media_type.len())
+            .saturating_add(self.data_uri_files.bytes_a_place_holds())
+            .saturating_add(self.style.bytes_a_place_holds())
     }
 
     pub const fn made_before(&self, view: View) -> Option<u64> {
@@ -956,14 +1017,11 @@ impl PageNormaliser {
             .tag
             .arguments
             .iter_mut()
-            .find(|argument| argument.name == b"language")
+            .find(|argument| argument.name == LANGUAGE)
         else {
             return;
         };
-        let Some((_, decoded)) = ENCODED_SCRIPT_LANGUAGES
-            .iter()
-            .find(|(encoded, _)| language.value.eq_ignore_ascii_case(encoded))
-        else {
+        let Some(decoded) = decoded_language(&language.value) else {
             return;
         };
         language.value = decoded.to_vec();

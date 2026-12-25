@@ -58,6 +58,10 @@ impl StyleText {
             .saturating_mul(size_of::<Range<usize>>())
     }
 
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.spans.len().saturating_mul(size_of::<Range<usize>>())
+    }
+
     pub fn spans(&self) -> &[Range<usize>] {
         &self.spans
     }
