@@ -220,6 +220,16 @@ fn a_document_in_the_table_the_reference_may_write_otherwise_is_scanned_and_name
     let document = "<subdoc><a>MEMBERBODY</a></subdoc>";
     let nested = |inside: &str| document.replace("<a>", &format!("<a>{inside}"));
     let not_handed_on = "content-found-and-not-handed-on";
+    let short = archive(
+        b"<xar><subdoc xmlns='u'><b></b></subdoc><toc></toc></xar>",
+        FIRST,
+    )
+    .unwrap();
+    assert_eq!(
+        scanned(&directory, &compiled.image, &short).left_out,
+        [not_handed_on],
+        "{REQUIREMENT}: a short document"
+    );
     for (named, encoding, before, root, document, said) in [
         ("exactly", "UTF-8", "", "<xar>", nested(""), None),
         (

@@ -797,15 +797,17 @@ fn anew(
         table.past_ascii,
         production.as_mut(),
     )?;
-    if production.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
+    let is_exact = likeness == LikeTheReference::ToTheByte
+        && !subdocument.may_be_written_otherwise
+        && table.every_character_is_known;
+    if is_exact && production.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
         released_unfinished(production);
         return Ok(None);
     }
-    let is_exact = !subdocument.may_be_written_otherwise && table.every_character_is_known;
     Ok(Some((
         production.finished(),
         if is_exact {
-            likeness
+            LikeTheReference::ToTheByte
         } else {
             LikeTheReference::Nearly
         },
