@@ -1,5 +1,3 @@
-use std::collections::VecDeque;
-
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
@@ -40,8 +38,8 @@ impl ModuleAt {
 }
 
 pub struct ModulesNamed {
-    pub modules: VecDeque<ModuleAt>,
-    pub held: GrowingRoom,
+    pub modules: Vec<ModuleAt>,
+    held: GrowingRoom,
 }
 
 pub enum PerformanceCache {
@@ -76,7 +74,7 @@ pub fn modules_named_in<S: ObjectBytes>(
         Some(_) | None => return Ok(PerformanceCache::Unreadable),
     };
     let mut named = ModulesNamed {
-        modules: VecDeque::new(),
+        modules: Vec::new(),
         held: memory.growing_room(),
     };
     for _ in 0..count {
@@ -89,7 +87,7 @@ pub fn modules_named_in<S: ObjectBytes>(
         {
             return Ok(PerformanceCache::WithoutMemory);
         }
-        named.modules.push_back(module);
+        named.modules.push(module);
     }
     Ok(PerformanceCache::Names(named))
 }

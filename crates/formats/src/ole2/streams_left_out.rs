@@ -765,6 +765,7 @@ impl<'o> StreamsLeftOut<'o> {
             .filter(|name| *name == PACKAGE_STREAM)
             .and_then(|_| stream.read_apart());
         if decoded_as == Some(WORD_DOCUMENT_STREAM)
+            && !self.lost_something
             && let Some(document) = stream.read_apart()
         {
             self.lost_something |= WordBasicMacros::may_be_in(document, context)?;

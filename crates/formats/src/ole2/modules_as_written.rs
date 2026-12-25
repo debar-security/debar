@@ -11,7 +11,7 @@ use crate::ole2::compressed_container::{Decompressed, Decompression, StreamedCon
 use crate::ole2::fields_in_order::FieldsInOrder;
 use crate::ole2::folders::{FolderScan, PROJECT_DIRECTORY_STREAM};
 use crate::ole2::macros_looked_for::MacrosLookedFor;
-use crate::ole2::performance_cache::{ModulesNamed, PerformanceCache, modules_named_in};
+use crate::ole2::performance_cache::{PerformanceCache, modules_named_in};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{ChainedStream, StreamChain};
 use crate::ole2::stream_decoding::matched_as_a_macro;
@@ -19,12 +19,14 @@ use crate::ole2::walk::FolderId;
 use crate::pulled::Reading;
 
 const OBJECTS_READ_IN_THE_TIME_A_SOURCE_IS_TAKEN_UP: u64 = 4;
+const SEARCHES_FOR_A_MODULE: u64 = 1;
 const BYTES_EXAMINED_IN_THE_TIME_A_TOKENS_BYTE_IS_READ: u64 = 2;
 
 pub struct ModulesAsWritten<'o> {
     sectors: Rc<Sectors<'o>>,
     folder: FolderId,
-    named: ModulesNamed,
+    cache: Rc<PerformanceCache>,
+    modules_taken_up: usize,
     streams_of_a_module: Vec<StreamChain>,
     offset: u32,
 }
@@ -34,21 +36,18 @@ impl<'o> ModulesAsWritten<'o> {
         sectors: &Rc<Sectors<'o>>,
         (project, folder): (StreamChain, FolderId),
         scan: &FolderScan,
+        looked_for: &mut MacrosLookedFor,
         context: &mut ModuleContext,
     ) -> Result<Option<Self>, ModuleError> {
-        let Some(cache) = ChainedStream::measured(Rc::clone(sectors), project)? else {
+        let Some(cache) = cache_in(sectors, project, scan, looked_for, context)? else {
             return Ok(None);
         };
-        let read = modules_named_in(
-            &mut FieldsInOrder::of(cache, context.work()),
-            &|name| scan.a_stream_is_named(name),
-            sectors.memory(),
-        )?;
-        match read {
-            PerformanceCache::Names(named) => Ok(Some(Self {
+        match *cache {
+            PerformanceCache::Names(_) => Ok(Some(Self {
                 sectors: Rc::clone(sectors),
                 folder,
-                named,
+                cache,
+                modules_taken_up: 0,
                 streams_of_a_module: Vec::new(),
                 offset: 0,
             })),
@@ -95,10 +94,21 @@ impl<'o> ModulesAsWritten<'o> {
                 }
                 continue;
             }
-            let Some(module) = self.named.modules.pop_front() else {
+            let PerformanceCache::Names(named) = &*self.cache else {
                 return Ok(None);
             };
-            if !looked_for.a_module_for_the_first_time(&module) {
+            let Some(module) = named.modules.get(self.modules_taken_up) else {
+                return Ok(None);
+            };
+            self.modules_taken_up = self.modules_taken_up.saturating_add(1);
+            context
+                .work()
+                .charge_setup_within_the_budget(SetupWork::DocumentWalk {
+                    objects_read: 0,
+                    bytes_examined: module.name_bytes(),
+                    searches: SEARCHES_FOR_A_MODULE,
+                })?;
+            if !looked_for.a_module_for_the_first_time(module) {
                 continue;
             }
             self.offset = module.offset;
@@ -158,6 +168,35 @@ impl<'o> ModulesAsWritten<'o> {
         Ok(Some(
             owed.handed_on_as(matched_as_a_macro(production.finished())),
         ))
+    }
+}
+
+fn cache_in(
+    sectors: &Rc<Sectors<'_>>,
+    project: StreamChain,
+    scan: &FolderScan,
+    looked_for: &mut MacrosLookedFor,
+    context: &ModuleContext,
+) -> Result<Option<Rc<PerformanceCache>>, ModuleError> {
+    if let Some(cache) = looked_for.cache_read_before(project) {
+        sectors.charge_an_entry_kept()?;
+        return Ok(Some(cache));
+    }
+    loop {
+        let Some(stream) = ChainedStream::measured(Rc::clone(sectors), project)? else {
+            return Ok(None);
+        };
+        let cache = Rc::new(modules_named_in(
+            &mut FieldsInOrder::of(stream, context.work()),
+            &|name| scan.a_stream_is_named(name),
+            sectors.memory(),
+        )?);
+        if matches!(*cache, PerformanceCache::WithoutMemory) && looked_for.forget_the_caches_read()
+        {
+            continue;
+        }
+        looked_for.cache_read(project, &cache);
+        return Ok(Some(cache));
     }
 }
 

@@ -65,6 +65,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 - Each macro the command table of a `WordDocument` stream lists is matched as it is written, deciphered with its own key, against the signatures for OLE2 objects and those for any kind, logical ones included. Its detections are reported on the document; it is no object of its own and is tested against no hash signature.
 - They are read whatever version the document says it is of.
+- Documents that lie in the same sectors have their macros matched once, as far as the longest of them reaches.
 
 ## A Macro Of A Word 6 Or 95 Document That Is Not Read Is Named
 
@@ -152,7 +153,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 
 ## Work On An OLE2 Directory Grows With The File, Whatever The Directory Says
 
-- A document twice as large takes at most two and a half times the work, however its directory's entries share streams, link to one another or repeat.
+- A document twice as large takes at most two and a half times the work, however its directory's entries share streams, link to one another or repeat. So does the work on the macros they share, taken by itself.
 
 ## The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own
 

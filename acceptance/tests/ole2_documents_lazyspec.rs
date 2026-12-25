@@ -3434,12 +3434,180 @@ fn documents_whose_streams_multiply_work() -> [(&'static str, DocumentOf); 9] {
     ]
 }
 
+fn entries_named(document: &[u8], layout: Layout, entries: usize, name: &str) -> Vec<usize> {
+    let written: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
+    (1..entries)
+        .filter(|&index| {
+            let at = directory_entry_offset(layout, index);
+            let length = entry_field(document, layout, index, DIRECTORY_NAME_LENGTH_FIELD) & 0xffff;
+            document[at..].starts_with(&written)
+                && usize::try_from(length).unwrap() == written.len() + 2
+        })
+        .collect()
+}
+
+fn sharing_the_first_stream_named(
+    name: &str,
+    nodes: &[Node],
+    entries: usize,
+    size_of: fn(u32, usize) -> u32,
+) -> Vec<u8> {
+    let (mut document, layout) = ole2_document_with_layout(nodes);
+    let named = entries_named(&document, layout, entries, name);
+    let whole = |field| {
+        named
+            .iter()
+            .map(|index| {
+                (
+                    entry_field(&document, layout, *index, DIRECTORY_SIZE_FIELD),
+                    *index,
+                )
+            })
+            .max()
+            .map(|(_, index)| entry_field(&document, layout, index, field))
+            .unwrap()
+    };
+    let (start, size) = (whole(DIRECTORY_START_FIELD), whole(DIRECTORY_SIZE_FIELD));
+    for (number, index) in named.into_iter().enumerate() {
+        set_entry_field(&mut document, layout, index, DIRECTORY_START_FIELD, start);
+        let shared = size_of(size, number);
+        set_entry_field(&mut document, layout, index, DIRECTORY_SIZE_FIELD, shared);
+    }
+    document
+}
+
+const THE_SAME_SIZE: fn(u32, usize) -> u32 = |size, _| size;
+const A_BYTE_LESS_EACH: fn(u32, usize) -> u32 =
+    |size, number| size - u32::try_from(number).unwrap();
+
+fn word_document_of_macros(macros: usize, bytes_after_them: usize) -> Vec<u8> {
+    let entries: Vec<[u8; 24]> = (0..macros)
+        .map(|at| macro_entry(9, 40, 0x300 + at % 64))
+        .collect();
+    let commands = [&[0xff], macro_table(macros, &entries.concat()).as_slice()].concat();
+    word_document_stream(WordVersion::Six, &commands, &vec![0; bytes_after_them])
+}
+
+fn without_its_macros(mut word_document: Vec<u8>) -> Vec<u8> {
+    const COMMANDS_LENGTH_AT: usize = 0x11c;
+    word_document[COMMANDS_LENGTH_AT..COMMANDS_LENGTH_AT + 4].fill(0);
+    word_document
+}
+
+fn documents_beside_each_other(contents: &[u8], size_of: fn(u32, usize) -> u32) -> Vec<u8> {
+    let streams = contents.len() / 24;
+    let mut nodes = vec![Node::stream("WordDocument", contents)];
+    nodes.extend(std::iter::repeat_n(
+        Node::stream("WordDocument", &[]),
+        streams - 1,
+    ));
+    sharing_the_first_stream_named("WordDocument", &nodes, streams + 1, size_of)
+}
+
+fn in_folders_sharing(shared: &str, folders: usize, held: &[(&str, &[u8])]) -> Vec<u8> {
+    let nodes: Vec<Node> = (0..folders)
+        .map(|number| {
+            let streams = held
+                .iter()
+                .map(|(name, contents)| {
+                    let is_empty = number > 0 && *name == shared;
+                    Node::stream(name, if is_empty { &[] } else { contents })
+                })
+                .collect();
+            Node::storage(&format!("S{number}"), streams)
+        })
+        .collect();
+    let entries = folders * (held.len() + 1) + 1;
+    sharing_the_first_stream_named(shared, &nodes, entries, THE_SAME_SIZE)
+}
+
+struct WithAndWithoutMacros {
+    with: Vec<u8>,
+    without: Vec<u8>,
+}
+
+type WithAndWithoutMacrosOf = fn(usize) -> WithAndWithoutMacros;
+
+fn documents_whose_macros_are_shared() -> [(&'static str, WithAndWithoutMacrosOf); 5] {
+    [
+        ("Word documents sharing one stream of macros", |streams| {
+            let stream = word_document_of_macros(streams, 0);
+            WithAndWithoutMacros {
+                with: documents_beside_each_other(&stream, THE_SAME_SIZE),
+                without: documents_beside_each_other(&without_its_macros(stream), THE_SAME_SIZE),
+            }
+        }),
+        (
+            "Word documents sharing one stream of macros, each saying it is a byte shorter",
+            |streams| {
+                let stream = word_document_of_macros(streams, 2 * streams);
+                let shorter = A_BYTE_LESS_EACH;
+                WithAndWithoutMacros {
+                    with: documents_beside_each_other(&stream, shorter),
+                    without: documents_beside_each_other(&without_its_macros(stream), shorter),
+                }
+            },
+        ),
+        (
+            "folders of Word documents sharing one stream of macros",
+            |folders| {
+                let stream = word_document_of_macros(folders, 0);
+                let of = |contents: &[u8]| {
+                    in_folders_sharing("WordDocument", folders, &[("WordDocument", contents)])
+                };
+                WithAndWithoutMacros {
+                    with: of(&stream),
+                    without: of(&without_its_macros(stream.clone())),
+                }
+            },
+        ),
+        ("projects in folders sharing one module", |folders| {
+            let source: Vec<u8> = (0..40 * folders)
+                .map(|at| b'a' + u8::try_from((at * at + at / 7) % 26).unwrap())
+                .collect();
+            let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[("Module1", 0)]);
+            let mut of_no_module = vba_project_stream_caching(CacheNumbers::LittleEndian, &[]);
+            of_no_module.resize(cache.len(), 0);
+            projects_in_folders(
+                "Module1",
+                folders,
+                [&cache, &of_no_module],
+                &compressed(&source),
+            )
+        }),
+        ("projects in folders sharing one cache", |folders| {
+            let cache = vba_project_stream_caching(CacheNumbers::LittleEndian, &[]);
+            let reference = &cache[34..36 + usize::from(cache[34])];
+            let long = [&cache[..34], &reference.repeat(folders)].concat();
+            let of_no_module = [&[0], &long[1..]].concat();
+            projects_in_folders("_VBA_PROJECT", folders, [&long, &of_no_module], &[])
+        }),
+    ]
+}
+
+fn projects_in_folders(
+    shared: &str,
+    folders: usize,
+    [cache, cache_of_no_module]: [&[u8]; 2],
+    module: &[u8],
+) -> WithAndWithoutMacros {
+    let of = |cache: &[u8]| {
+        let held = [("_VBA_PROJECT", cache), ("Module1", module)];
+        in_folders_sharing(shared, folders, &held)
+    };
+    WithAndWithoutMacros {
+        with: of(cache),
+        without: of(cache_of_no_module),
+    }
+}
+
 #[test]
 fn work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says() {
     const REQUIREMENT: &str =
         "Work On An OLE2 Directory Grows With The File, Whatever The Directory Says";
     const FEWER: usize = 400;
     const MOST_GROWTH_WHEN_DOUBLED: f64 = 2.5;
+    const MOST_GROWTH_OF_THE_WORK_ON_MACROS: f64 = 2.2;
     let (directory, compiled) = databases("ole2-hostile-directory");
     for (case, document) in documents_whose_streams_multiply_work() {
         let work = |streams| work_on(&directory, &compiled.image, &document(streams));
@@ -3447,6 +3615,18 @@ fn work_on_an_ole2_directory_grows_with_the_file_whatever_the_directory_says() {
         assert!(
             growth <= MOST_GROWTH_WHEN_DOUBLED,
             "{REQUIREMENT}: {case}: twice the file took {growth} times the work"
+        );
+    }
+    for (case, documents) in documents_whose_macros_are_shared() {
+        let work = |streams| {
+            let WithAndWithoutMacros { with, without } = documents(streams);
+            work_on(&directory, &compiled.image, &with)
+                - work_on(&directory, &compiled.image, &without)
+        };
+        let growth = work(4 * FEWER) / work(2 * FEWER);
+        assert!(
+            growth <= MOST_GROWTH_OF_THE_WORK_ON_MACROS,
+            "{REQUIREMENT}: {case}: twice the file took {growth} times the work on its macros"
         );
     }
     for (case, damage) in directories_that_multiply_work() {
@@ -4817,6 +4997,32 @@ fn the_macros_of_a_word_6_or_95_document_are_matched_deciphered() {
     let stream = word_document_with_macros(WordVersion::Six, &[], &[plain(FIRST_AS_WRITTEN)]);
     let twice = scans.detected(&word_file(&stream));
     assert_eq!(twice, found_in(true, false), "{REQUIREMENT}: without a key");
+    let stream = word_document_with_macros(
+        WordVersion::Six,
+        &[],
+        &[
+            enciphered(FIRST_AS_WRITTEN, 7),
+            enciphered(SECOND_AS_WRITTEN, 7),
+        ],
+    );
+    let folders = [
+        Node::stream("WordDocument", &stream),
+        Node::stream("WordDocument", &[]),
+    ]
+    .map(|document| Node::storage("S", vec![document]));
+    let size_of: [fn(u32, usize) -> u32; 2] =
+        [
+            A_BYTE_LESS_EACH,
+            |size, number| if number == 0 { size - 1 } else { size },
+        ];
+    for size_of in size_of {
+        let document = sharing_the_first_stream_named("WordDocument", &folders, 5, size_of);
+        assert_eq!(
+            scans.detected(&document),
+            found_in(true, true),
+            "{REQUIREMENT}: listed twice, once cut short"
+        );
+    }
 }
 
 #[test]

@@ -137,12 +137,31 @@ impl Folders {
             .projects_are_read
             .then(|| self.streams_in_name_order())
             .flatten();
+        let word_documents = steps
+            .projects_are_read
+            .then(|| self.word_documents_from_shortest())
+            .flatten();
         FolderScan {
             folders: self,
             steps,
             tasks: vec![Task::Process(TOP_FOLDER)],
             in_name_order,
+            word_documents,
         }
+    }
+
+    fn word_documents_from_shortest(&self) -> Option<ChargedList<StreamChain>> {
+        let mut documents = ChargedList::within(&self.memory);
+        for folder in (0..self.items.len()).map(FolderId) {
+            for chain in FolderScan::named_among(self.items_of(folder), WORD_DOCUMENT_STREAM) {
+                if !documents.pushed(chain) {
+                    return None;
+                }
+            }
+        }
+        documents.sort_unstable();
+        documents.join_neighbours(|before, next| before == next);
+        Some(documents)
     }
 
     fn streams_in_name_order(&self) -> Option<ChargedList<(FolderId, usize)>> {
@@ -231,6 +250,7 @@ pub struct FolderScan {
     steps: FolderSteps,
     tasks: Vec<Task>,
     in_name_order: Option<ChargedList<(FolderId, usize)>>,
+    word_documents: Option<ChargedList<StreamChain>>,
 }
 
 impl FolderScan {
@@ -253,6 +273,28 @@ impl FolderScan {
             .take_while(|stream| self.folders.place_of(**stream) == wanted)
             .filter_map(|(_, item)| items.get(*item));
         Self::named_among(named, name)
+    }
+
+    pub fn longest_word_document_from(
+        &self,
+        document: StreamChain,
+        mini_stream_cutoff: u32,
+    ) -> StreamChain {
+        let from_shortest = self
+            .word_documents
+            .as_ref()
+            .map_or(&[][..], ChargedList::as_slice);
+        let after_those_that_share_its_sectors = from_shortest.partition_point(|other| {
+            other.start < document.start
+                || other.start == document.start
+                    && (document.declared_size >= mini_stream_cutoff
+                        || other.declared_size < mini_stream_cutoff)
+        });
+        after_those_that_share_its_sectors
+            .checked_sub(1)
+            .and_then(|longest| from_shortest.get(longest))
+            .copied()
+            .unwrap_or(document)
     }
 
     fn named_among<'i>(items: impl IntoIterator<Item = &'i Item>, name: &str) -> Vec<StreamChain> {
