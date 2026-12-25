@@ -149,4 +149,4 @@ Rules that are written down but not yet enforced by a machine. Each is removed f
 - The audit of the C and assembly in `ring`, by the plan in `dependency-audits.md` (#1030); the first release does not wait for it. Every other crate linked into a release is audited, or exempted there with a reason.
 - Mutation testing with cargo-mutants and coverage with cargo-llvm-cov, weekly. Both tools are in the toolchain image.
 - Resource budgets (Constitution §12) gated on allocation counts and proportional set size. Start time and throughput are gated on instruction counts and memory on private and resident bytes read from `/proc`.
-- A piece is marked done only after a deep security review of it against the security model in `PRODUCT.md`. A release also waits for #99, no open `security` issue and a full audit.
+- A piece is marked done only after a deep security review of it against the security model in `PRODUCT.md`. A release also waits for #99, no open `security` issue and the full audit that "First release" describes.

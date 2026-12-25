@@ -42,13 +42,13 @@ The names and addresses are also in `xtask/src/dependency_audits.rs`, so a chang
 
 An audit covers the features its note names, and `cargo vet` does not look at features, so turning on another one needs a new reading. `deny.toml` bans the crates exempted because no feature links them, and the feature that would compile unsafe code an audit left out.
 
-An exemption is the last resort: it needs a reason that says what is missing, and it is removed when the audit is written.
+An exemption is the last resort: it needs a reason that says what is missing, and it is removed when the audit is written. It is for the version it names: `cargo vet` alone would let a later one in on somebody's audit of the change between the two, so `cargo xtask dependencies` refuses an exempted crate that `Cargo.lock` has at another version.
 
 ## ring's C and assembly
 
 `ring` does the cryptography of `debar update`'s TLS connection. It is linked into `debar`, and no byte of a scanned file reaches it. Its version 0.17.14 brings about 30,000 lines of C and headers, and assembly for Linux of about 31,500 lines on x86_64 and 13,900 on aarch64, most of it written by scripts from BoringSSL. One reading of that by eye would prove little, so it is exempted until the five steps below are done, in their order (#1030).
 
-**The first release does not wait for them.** The owner accepts version 0.17.14, and no other, for the first release with this part of it unread. `cargo vet` holds the exemption to that version, so another version fails the check until somebody decides on it anew.
+**The first release does not wait for them.** The owner accepts version 0.17.14, and no other, for the first release with this part of it unread. `cargo xtask dependencies` holds the exemption to that version, so another version fails the check until somebody decides on it anew.
 
 - **Unread by us**: its C, its headers, its assembly and the scripts that write it, and the edge between them and its Rust. With the assembly trusted as BoringSSL's where it matches theirs, about 7,000 lines and 85 declarations are left to read by hand; 5,056 of those lines are the C linked into `debar` on x86_64, and what aarch64 links is not counted.
 - **Shown without reading it**: the published crate's source is that of the commit it names; all 24 files of Linux assembly come out of its scripts byte for byte (step 2); and 4,832 of Wycheproof's vectors gave no wrong answer on x86_64, with the C also under the sanitizers, for the signatures and ciphers of TLS and one set of processor features (part of step 5).
