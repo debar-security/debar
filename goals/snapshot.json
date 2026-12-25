@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T07:43:58Z",
+ "generatedAt": "2026-12-25T07:55:34Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -144,8 +144,8 @@
    "counts": {
     "open": 8,
     "closed14d": 3,
-    "active": 1,
-    "waiting": 2
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -218,13 +218,13 @@
      "url": "https://github.com/debar-security/debar/issues/937",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 957,
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "fail",
@@ -239,13 +239,13 @@
      "url": "https://github.com/debar-security/debar/issues/939",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 945,
       "title": "Scan the files a OneNote section holds",
       "url": "https://github.com/debar-security/debar/pull/945",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "pass",
@@ -304,8 +304,8 @@
    "counts": {
     "open": 7,
     "closed14d": 1,
-    "active": 2,
-    "waiting": 1
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -399,7 +399,7 @@
      "number": 867,
      "title": "Scan the page text and objects held in PDF streams the reference misreads",
      "url": "https://github.com/debar-security/debar/pull/867",
-     "draft": false,
+     "draft": true,
      "conflicts": true,
      "gates": {
       "ci": "fail",
@@ -442,10 +442,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 26,
+    "open": 27,
     "closed14d": 6,
-    "active": 6,
-    "waiting": 5
+    "active": 11,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -525,13 +525,13 @@
      "url": "https://github.com/debar-security/debar/issues/891",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 924,
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "pass",
@@ -546,13 +546,13 @@
      "url": "https://github.com/debar-security/debar/issues/892",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 924,
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "pass",
@@ -567,13 +567,13 @@
      "url": "https://github.com/debar-security/debar/issues/893",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 905,
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "pass",
@@ -615,7 +615,7 @@
       "title": "Open disk images by their MBR, GPT or Apple partition map",
       "url": "https://github.com/debar-security/debar/pull/954",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -768,6 +768,16 @@
      "pr": null
     },
     {
+     "number": 1005,
+     "title": "A sound HFS+ volume in a disk image is never clean",
+     "url": "https://github.com/debar-security/debar/issues/1005",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 882,
      "title": "Scan the files of CAB folders compressed with Quantum",
      "url": "https://github.com/debar-security/debar/issues/882",
@@ -833,7 +843,7 @@
      "number": 919,
      "title": "Scan the files of UDF disk images",
      "url": "https://github.com/debar-security/debar/pull/919",
-     "draft": false,
+     "draft": true,
      "conflicts": false,
      "gates": {
       "ci": "pass",
@@ -845,11 +855,11 @@
      "number": 926,
      "title": "Open HFS+ volumes in disk images",
      "url": "https://github.com/debar-security/debar/pull/926",
-     "draft": false,
-     "conflicts": true,
+     "draft": true,
+     "conflicts": false,
      "gates": {
-      "ci": "fail",
-      "review": "pass",
+      "ci": "pending",
+      "review": "stale",
       "harness": "pending"
      }
     },
@@ -1207,12 +1217,12 @@
     "Large real-file corpus comparison"
    ],
    "label": "goal: Same detections proven by the harness",
-   "state": "waiting",
+   "state": "active",
    "counts": {
     "open": 12,
     "closed14d": 9,
-    "active": 0,
-    "waiting": 1
+    "active": 1,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1312,13 +1322,13 @@
      "url": "https://github.com/debar-security/debar/issues/848",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 868,
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "pass",
@@ -1459,8 +1469,8 @@
    "counts": {
     "open": 38,
     "closed14d": 27,
-    "active": 8,
-    "waiting": 4
+    "active": 12,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1622,13 +1632,13 @@
      "url": "https://github.com/debar-security/debar/issues/821",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 914,
       "title": "Scan the pages and files inside Windows help files (CHM)",
       "url": "https://github.com/debar-security/debar/pull/914",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "fail",
@@ -1663,13 +1673,13 @@
      "url": "https://github.com/debar-security/debar/issues/900",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 921,
       "title": "Account for all a tar or CPIO archive holds",
       "url": "https://github.com/debar-security/debar/pull/921",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "fail",
@@ -1755,16 +1765,16 @@
      "url": "https://github.com/debar-security/debar/issues/968",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 985,
       "title": "Judge every end record of a ZIP by what it tells of, wherever it lies",
       "url": "https://github.com/debar-security/debar/pull/985",
-      "draft": false,
+      "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "fail",
        "review": "pass",
        "harness": "pending"
       }
@@ -2189,7 +2199,7 @@
      "number": 925,
      "title": "Account for all a CAB archive holds",
      "url": "https://github.com/debar-security/debar/pull/925",
-     "draft": false,
+     "draft": true,
      "conflicts": false,
      "gates": {
       "ci": "fail",
@@ -2241,8 +2251,8 @@
    "counts": {
     "open": 42,
     "closed14d": 17,
-    "active": 6,
-    "waiting": 2
+    "active": 7,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -2855,7 +2865,7 @@
      "number": 721,
      "title": "Charge Deflate content only at the shared codec input and code tables, well under twice its cost",
      "url": "https://github.com/debar-security/debar/pull/721",
-     "draft": false,
+     "draft": true,
      "conflicts": false,
      "gates": {
       "ci": "fail",
@@ -3642,8 +3652,8 @@
    "counts": {
     "open": 6,
     "closed14d": 0,
-    "active": 2,
-    "waiting": 1
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -3683,13 +3693,13 @@
      "url": "https://github.com/debar-security/debar/issues/738",
      "state": "open",
      "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
       "number": 740,
       "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
       "url": "https://github.com/debar-security/debar/pull/740",
-      "draft": false,
+      "draft": true,
       "conflicts": true,
       "gates": {
        "ci": "fail",
