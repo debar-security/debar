@@ -15,6 +15,7 @@ const SMALLEST_NODE: u16 = 512;
 const SPARE_HEADER_FROM_THE_END: u64 = 1024;
 const MARKS_AS_THE_REFERENCE_READS_THEM: [&[u8]; 2] = [b"H+\0\x04", b"HX\0\x05"];
 const MARKS: [&[u8]; 2] = [b"H+", b"HX"];
+const MARKS_THE_OTHER_WAY_ROUND: [&[u8]; 2] = [b"+H", b"XH"];
 const VERSIONS: [u16; 2] = [4, 5];
 const VERSION_AT: usize = 2;
 const ATTRIBUTES_OF_THE_VOLUME_AT: usize = 4;
@@ -104,7 +105,10 @@ impl Volume {
             return Ok(false);
         }
         object.read_at(HEADER_AT, &mut mark)?;
-        Ok(MARKS.contains(&mark.as_slice()))
+        Ok(MARKS
+            .iter()
+            .chain(&MARKS_THE_OTHER_WAY_ROUND)
+            .any(|known| *known == mark))
     }
 
     pub fn is_what_a_file_holds(object: &Object<'_>) -> Result<bool, InputError> {
