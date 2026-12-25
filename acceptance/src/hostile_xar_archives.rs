@@ -14,6 +14,7 @@ const UNPACK_TO_FAR_MORE: [&str; 5] = [
     "a large LZMA member of short matches",
     "members that share one stream",
 ];
+const LZMA_STREAM_OF_NO_STATED_LENGTH: &[u8] = b"\x5d\x00\x00\x80\x00\xff\xff\xff\xff\xff\xff\xff\xff\x00\x3a\x1a\x4a\x20\xc2\xcb\x5e\x42\x03\x77\xff\xff\xeb\x48\x80\x00";
 const LZMA_PROPERTIES: u8 = 0x5d;
 
 pub struct HostileArchive {
@@ -322,6 +323,10 @@ pub fn hostile_archives(bytes: usize) -> io::Result<Vec<HostileArchive>> {
         (
             "tiny LZMA streams at the end",
             Method::LzmaAlone.packed(TINY)?,
+        ),
+        (
+            "tiny LZMA streams of no stated length at the end",
+            LZMA_STREAM_OF_NO_STATED_LENGTH.to_vec(),
         ),
         (
             "LZMA streams of zeros at the end",
