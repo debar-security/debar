@@ -10,7 +10,7 @@ use crate::hfs_plus::folded_names::compared_by_units;
 use crate::hfs_plus::volume::{Fork, extents_at};
 use crate::object::Object;
 
-const LONGEST_KEY: u16 = 266;
+const BYTES_OF_A_FULL_KEY: u16 = 266;
 const LIST_OF_ACCESS: &[u8] =
     b"\0c\0o\0m\0.\0a\0p\0p\0l\0e\0.\0s\0y\0s\0t\0e\0m\0.\0S\0e\0c\0u\0r\0i\0t\0y";
 const NUMBER_AT: usize = 2;
@@ -61,10 +61,10 @@ fn name_in(key: &[u8]) -> &[u8] {
 
 impl RecordsOfATree for Reading<'_, '_, '_> {
     fn takes_keys_up_to(&mut self, longest: u16, _compared_as: u8) -> bool {
-        longest == LONGEST_KEY
+        longest == BYTES_OF_A_FULL_KEY
     }
 
-    fn has_keys_of_any_length_in_every_index(&self) -> bool {
+    fn are_attributes(&self) -> bool {
         true
     }
 

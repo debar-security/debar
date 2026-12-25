@@ -72,12 +72,12 @@ fn linked_file(name: &str, links: u32, chained: Option<Chained>) -> File {
     })
 }
 
-fn chained(first: u32, before: u32, after: u32) -> Option<Chained> {
-    Some(Chained {
+const fn chained(first: u32, before: u32, after: u32) -> Chained {
+    Chained {
         first,
         before,
         after,
-    })
+    }
 }
 
 fn with_links(links: Vec<File>, linked: Vec<File>) -> HfsPlusVolume {
@@ -135,12 +135,31 @@ fn a_whole_volume_is_named_for_nothing() {
         ("links", two_links([None; 3])),
         (
             "links in a chain",
-            two_links([chained(0, 0, 17), chained(0, 16, 0), chained(16, 0, 0)]),
+            two_links([
+                Some(chained(0, 0, 17)),
+                Some(chained(0, 16, 0)),
+                Some(chained(16, 0, 0)),
+            ]),
         ),
         ("a file nobody links to", with_links(Vec::new(), Vec::new())),
     ] {
         assert_eq!(named(&sound(volume).bytes), Vec::<String>::new(), "{case}");
     }
+}
+
+#[test]
+fn a_tree_of_attributes_as_macos_heads_it_holds_up_and_no_other_tree_does() {
+    const TYPE_AT: usize = 50;
+    const WHAT_ITS_KEYS_ARE_AT: usize = 52;
+    const ONLY_LONG_KEYS: u32 = 2;
+    let mut volume = Changed::of(many_files());
+    let attributes = volume.written.attributes.start;
+    volume.put(attributes + TYPE_AT, &[0xff]);
+    volume.put_word(attributes + WHAT_ITS_KEYS_ARE_AT, ONLY_LONG_KEYS);
+    assert_eq!(named(&volume.written.bytes), Vec::<String>::new());
+    let catalog = volume.written.catalog.start;
+    volume.put(catalog + TYPE_AT, &[0xff]);
+    assert_eq!(named(&volume.written.bytes), [DAMAGED]);
 }
 
 #[test]
@@ -166,23 +185,32 @@ fn links_that_do_not_agree_with_the_file_they_lead_to_are_named() {
         ),
         (
             "a chain from elsewhere",
-            chain([chained(0, 0, 17), chained(0, 16, 0)], chained(17, 0, 0)),
+            chain(
+                [Some(chained(0, 0, 17)), Some(chained(0, 16, 0))],
+                Some(chained(17, 0, 0)),
+            ),
         ),
         (
             "a chain that goes on",
-            chain([chained(0, 0, 17), chained(0, 16, 16)], chained(16, 0, 0)),
+            chain(
+                [Some(chained(0, 0, 17)), Some(chained(0, 16, 16))],
+                Some(chained(16, 0, 0)),
+            ),
         ),
         (
             "a chain that goes back elsewhere",
-            chain([chained(0, 0, 17), chained(0, 0, 0)], chained(16, 0, 0)),
+            chain(
+                [Some(chained(0, 0, 17)), Some(chained(0, 0, 0))],
+                Some(chained(16, 0, 0)),
+            ),
         ),
         (
             "a chain nothing starts",
-            chain([None; 2], chained(16, 0, 0)),
+            chain([None; 2], Some(chained(16, 0, 0))),
         ),
         (
             "a chain of one link",
-            chain([chained(0, 0, 17), None], chained(16, 0, 0)),
+            chain([Some(chained(0, 0, 17)), None], Some(chained(16, 0, 0))),
         ),
     ] {
         assert_eq!(named(&sound(volume).bytes), [DAMAGED], "{case}");
@@ -383,13 +411,13 @@ type Free = &'static [Range<usize>];
 
 const FREE_IN_A_VOLUME_HEADER: Free = &[4..16, 20..32, 55..63, 64..79, 80..112, 440..444];
 const FREE_IN_THE_HEADER_OF_A_TREE: Free = &[12..14, 44..50, 52..248];
-const FREE_IN_A_NODE: Free = &[12..14];
+const FREE_IN_A_NODE: Free = std::slice::from_ref(&(12..14));
 const FREE_IN_A_FOLDER: Free = &[2..3, 12..83, 84..88];
 const FREE_IN_A_FILE: Free = &[2..8, 12..44, 47..83, 84..88, 94..100, 176..180];
-const FREE_IN_A_THREAD: Free = &[2..4];
-const FREE_IN_A_KEY_OF_FURTHER_PIECES: Free = &[3..4];
+const FREE_IN_A_THREAD: Free = std::slice::from_ref(&(2..4));
+const FREE_IN_A_KEY_OF_FURTHER_PIECES: Free = std::slice::from_ref(&(3..4));
 const FREE_IN_AN_ATTRIBUTE_OF_FOUR_UNITS_AND_TWO_BYTES: Free = &[2..4, 14..22, 26..34, 38..40];
-const HOW_NAMES_ARE_COMPARED: Free = &[51..52];
+const HOW_NAMES_ARE_COMPARED: Free = std::slice::from_ref(&(51..52));
 
 fn holds(free: Free, from: usize, at: usize) -> bool {
     at.checked_sub(from)

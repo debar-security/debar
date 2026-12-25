@@ -17,7 +17,7 @@ use crate::hfs_plus::forks::KindOfFork;
 use crate::hfs_plus::volume::Volume;
 use crate::object::Object;
 
-const LONGEST_KEY: u16 = 516;
+const BYTES_OF_A_FULL_KEY: u16 = 516;
 const KEY_WITHOUT_A_NAME: usize = 6;
 const UNITS_AT: usize = 4;
 const UNITS_OF_A_NAME: std::ops::RangeInclusive<usize> = 1..=255;
@@ -234,13 +234,13 @@ impl RecordsOfATree for Reading<'_, '_, '_> {
         let is_known = self.regards_case
             || compared_as == COMPARED_WITHOUT_REGARD_TO_CASE
             || (compared_as == 0 && !self.may_regard_case);
-        longest == LONGEST_KEY && is_known
+        longest == BYTES_OF_A_FULL_KEY && is_known
     }
 
     fn is_a_key(&self, key: &[u8]) -> bool {
         let units = usize::from(big_endian_u16(key, UNITS_AT));
         key.len() == KEY_WITHOUT_A_NAME.saturating_add(units.saturating_mul(2))
-            && key.len() <= usize::from(LONGEST_KEY)
+            && key.len() <= usize::from(BYTES_OF_A_FULL_KEY)
     }
 
     fn compared(&self, one: &[u8], other: &[u8]) -> Ordering {

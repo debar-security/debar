@@ -416,12 +416,6 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
         }
     }
     bytes.extend(&volume.behind_the_volume);
-    let place = |extents: &[Extent], length: usize| {
-        let start = extents
-            .first()
-            .map_or(0, |extent| extent.first.saturating_mul(BLOCK));
-        start..start.saturating_add(length)
-    };
     Written {
         extents: place(&extents_placed, extents_file.len()),
         catalog: place(&catalog_placed, catalog_file.len()),
@@ -429,6 +423,13 @@ pub fn hfs_plus_volume(volume: &HfsPlusVolume) -> Written {
         allocation: place(&allocation_placed, bitmap.len()),
         bytes,
     }
+}
+
+fn place(extents: &[Extent], length: usize) -> std::ops::Range<usize> {
+    let start = extents
+        .first()
+        .map_or(0, |extent| extent.first.saturating_mul(BLOCK));
+    start..start.saturating_add(length)
 }
 
 fn blocks_of(extents: &[Extent]) -> usize {

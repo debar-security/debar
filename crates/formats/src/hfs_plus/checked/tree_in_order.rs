@@ -11,10 +11,11 @@ use crate::object::Object;
 
 const BACK_AT: usize = 4;
 const LAST_LEAF_AT: usize = 28;
-const LONGEST_KEY_AT: usize = 34;
+const BYTES_OF_A_FULL_KEY_AT: usize = 34;
 const FREE_NODES_AT: usize = 40;
 const TYPE_AT: usize = 50;
-const TYPES_OF_A_VOLUMES_OWN_TREES: [u8; 2] = [0, 0xff];
+const TYPE_OF_A_VOLUMES_OWN_TREE: u8 = 0;
+const TYPE_MACOS_GIVES_THE_ATTRIBUTES: u8 = 0xff;
 const COMPARISON_AT: usize = 51;
 const ATTRIBUTES_AT: usize = 52;
 const HAS_LONG_KEYS: u32 = 2;
@@ -37,7 +38,7 @@ pub struct Record<'n> {
 
 pub trait RecordsOfATree {
     fn takes_keys_up_to(&mut self, longest: u16, compared_as: u8) -> bool;
-    fn has_keys_of_any_length_in_every_index(&self) -> bool {
+    fn are_attributes(&self) -> bool {
         false
     }
     fn is_a_key(&self, key: &[u8]) -> bool;
@@ -102,7 +103,7 @@ pub fn each_record_in_order(
 fn header_of(tree: &Tree<'_>, first: &Node, records: &mut dyn RecordsOfATree) -> Checked<Header> {
     let places = [0, 1, 2].map(|index| first.record(index).map(|place| (place.at, place.ends_at)));
     let attributes = big_endian_u32(&first.bytes, ATTRIBUTES_AT);
-    let longest_key = big_endian_u16(&first.bytes, LONGEST_KEY_AT);
+    let longest_key = big_endian_u16(&first.bytes, BYTES_OF_A_FULL_KEY_AT);
     let compared_as = first.bytes.get(COMPARISON_AT).copied().unwrap_or(0);
     agreed(
         first.records() == RECORDS_OF_A_HEADER
@@ -114,10 +115,10 @@ fn header_of(tree: &Tree<'_>, first: &Node, records: &mut dyn RecordsOfATree) ->
                 ]
             && first.is_a_header()
             && big_endian_u32(&first.bytes, BACK_AT) == 0
-            && first
-                .bytes
-                .get(TYPE_AT)
-                .is_some_and(|own| TYPES_OF_A_VOLUMES_OWN_TREES.contains(own))
+            && first.bytes.get(TYPE_AT).is_some_and(|own| {
+                *own == TYPE_OF_A_VOLUMES_OWN_TREE
+                    || (*own == TYPE_MACOS_GIVES_THE_ATTRIBUTES && records.are_attributes())
+            })
             && attributes & HAS_LONG_KEYS != 0
             && DEPTHS.contains(&tree.depth())
             && records.takes_keys_up_to(longest_key, compared_as),
@@ -126,7 +127,7 @@ fn header_of(tree: &Tree<'_>, first: &Node, records: &mut dyn RecordsOfATree) ->
         last_leaf: big_endian_u32(&first.bytes, LAST_LEAF_AT),
         longest_key,
         free_nodes: big_endian_u32(&first.bytes, FREE_NODES_AT),
-        has_keys_of_any_length_in_its_index: records.has_keys_of_any_length_in_every_index()
+        has_keys_of_any_length_in_its_index: records.are_attributes()
             || attributes & HAS_KEYS_OF_ANY_LENGTH_IN_ITS_INDEX != 0,
     })
 }

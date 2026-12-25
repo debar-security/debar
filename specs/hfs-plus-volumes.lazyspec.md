@@ -42,7 +42,9 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 - A partition that also bears the mark of another volume, such as APFS, XFS, SquashFS or ISO 9660, is scanned as that too, which names or opens it.
 - `mbr-partition-table` is named where an MBR lists partitions beside the volume.
 - `not-built` is named for a volume whose journal holds changes not yet made to it.
-- `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.
 - The HFS volume around a wrapped HFS+ one is not opened itself, and is named `hfs-volume`.
-- Every HFS+ volume Debar recognises is named `hfs-plus-partition`, with the cause `not-built`, also one that is whole and whose files were all scanned. So a disk image in which Debar recognises one is never `clean`.
+- A volume that does not hold up as a whole names `damaged-structure`, also one whose files were all scanned. It holds up when its two headers agree; each of its trees is whole and in order from its root to its leaves; every file and folder has its thread, and every thread its file or folder; every folder leads to the root and counts what lies in it; every hard link leads to a file that counts its links; every fork's pieces are as many blocks as it states and hold its length; every further piece and every attribute belongs to a file; no two forks share a block; its map says in use exactly the blocks that something holds; and its header counts the files, folders and free blocks there are.
+- A volume that holds up, and of which nothing else is named here, adds nothing to the verdict: a disk image that holds only such a volume and no detection is `clean`.
+- Dates, owners, permissions, what the Finder keeps, reserved fields and the way a name is spelled in Unicode do not decide whether a volume holds up.
+- `not-built` is named for a volume with hard links to folders, as backups of macOS hold them, for Debar does not check those.
 - A volume other readers read in another way than Debar is `incomplete` too: one with an empty piece in the middle of a fork, further pieces that overlap, keys of another length than the format gives them, or every number written the other way round.
