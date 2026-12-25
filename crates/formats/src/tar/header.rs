@@ -22,6 +22,7 @@ const STANDARD_MAGIC_END: usize = MAGIC_AT + STANDARD_MAGIC.len();
 const SPACE: u8 = b' ';
 const NOT_A_NUMBER: i32 = -1;
 const IN_BASE_256: u8 = 0x80;
+const SET_BETWEEN_DIGITS: u8 = b'_';
 const BYTES_OF_A_SUM: usize = 4;
 
 pub type Block = [u8; BLOCK_BYTES];
@@ -101,27 +102,39 @@ pub fn a_reader_finds_its_checksum(block: &Block) -> bool {
         signed_sum = signed_sum.wrapping_add(i64::from(i8::from_ne_bytes([byte])));
     }
     let is_a_sum = |value: u64| value == unsigned_sum || value == signed_sum.unsigned_abs();
-    let in_octal = field
-        .split(|byte| !is_octal(*byte))
-        .filter(|digits| !digits.is_empty())
-        .any(|digits| is_a_sum(number_of(digits, 3, |digit| digit.wrapping_sub(b'0'))));
+    let in_octal = |also: u8| {
+        field
+            .split(|byte| !is_octal(*byte) && *byte != also)
+            .filter(|digits| !digits.is_empty())
+            .any(|digits| is_a_sum(octal_number_of(digits)))
+    };
     let in_other_digits = field.split_first().is_some_and(|(first, rest)| {
         let last = rest.get(rest.len().saturating_sub(BYTES_OF_A_SUM)..);
         match first {
             b'+' | b'-' => is_a_sum(number_of(rest, 6, base_64_digit)),
             first if first & IN_BASE_256 != 0 => {
-                is_a_sum(number_of(last.unwrap_or_default(), 8, |byte| byte))
+                let value = number_of(last.unwrap_or_default(), 8, |byte| byte);
+                is_a_sum(value) || value == signed_sum.cast_unsigned() & u64::from(u32::MAX)
             }
             _ => false,
         }
     });
-    in_octal || in_other_digits
+    in_octal(b'0') || in_octal(SET_BETWEEN_DIGITS) || in_other_digits
 }
 
 fn number_of(digits: &[u8], bits: u32, value_of: impl Fn(u8) -> u8) -> u64 {
     digits.iter().fold(0u64, |value, digit| {
         value.wrapping_shl(bits) | u64::from(value_of(*digit))
     })
+}
+
+fn octal_number_of(digits: &[u8]) -> u64 {
+    digits
+        .iter()
+        .filter(|digit| **digit != SET_BETWEEN_DIGITS)
+        .fold(0u64, |value, digit| {
+            value.wrapping_shl(3) | u64::from(digit.wrapping_sub(b'0'))
+        })
 }
 
 const fn base_64_digit(digit: u8) -> u8 {

@@ -201,6 +201,25 @@ fn is_clean_or_damaged_where_nothing_is_recorded(archive: &[u8]) {
 }
 
 #[test]
+fn a_file_too_short_for_a_header_is_named_only_where_it_shows_the_mark_of_one() {
+    let settings = b"[aliases]\ntest = pytest\n".repeat(30);
+    for length in [10, 22, 257, 262, BLOCK - 1] {
+        assert_eq!(
+            named_in_tar(&settings[..length]),
+            Vec::<String>::new(),
+            "{length}"
+        );
+        is_clean_where_nothing_is_recorded(&TAR_ARCHIVES, &settings[..length]);
+    }
+    assert_eq!(named_in_tar(&settings[..BLOCK])[0], DAMAGED);
+
+    let archive = tar_archive(&[Entry::file("a", &text(1, 900))]);
+    for length in [262, 263, BLOCK - 1] {
+        assert_eq!(named_in_tar(&archive[..length]), [DAMAGED], "{length}");
+    }
+}
+
+#[test]
 fn a_tar_cut_short_is_named_wherever_it_is_cut() {
     let archive = tar_archive(&[
         Entry::file("a", &text(0, 900)),

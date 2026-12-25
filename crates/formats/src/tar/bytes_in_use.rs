@@ -22,7 +22,9 @@ pub fn bytes_in_use(
     while at < archive.length() {
         archive.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
         let Some(block) = block_at(archive, at)? else {
-            each(within(archive, at, BLOCK_LENGTH));
+            if at > 0 {
+                each(within(archive, at, BLOCK_LENGTH));
+            }
             break;
         };
         if block.iter().all(|byte| *byte == 0) {

@@ -138,6 +138,9 @@ impl<'o> Entries<'o> {
             return Ok(Header::Ended);
         }
         if read < BLOCK_LENGTH {
+            if header_at == 0 && !has_posix_magic(&block) {
+                return Ok(Header::Ended);
+            }
             if context.records_wanted() {
                 context.reached_silently(Limit::DamagedStructure);
             }
