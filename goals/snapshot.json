@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T00:08:58Z",
+ "generatedAt": "2026-12-25T00:21:44Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -429,7 +429,7 @@
      "title": "Scan the page text and objects held in PDF streams the reference misreads",
      "url": "https://github.com/debar-security/debar/pull/867",
      "draft": false,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "fail",
       "review": "pending",
@@ -658,7 +658,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -759,9 +759,9 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -837,7 +837,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
+      "review": "pass",
       "harness": "pending"
      }
     },
