@@ -10,13 +10,14 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const PIECE: u64 = 64 * 1024;
-const BYTES_OF_A_FIRST_MARK: u64 = 6;
-const FIRST_MARKS_BEHIND_ZEROS: [(&[u8], u64); 5] = [
+const BYTES_OF_A_FIRST_MARK: u64 = 16;
+const FIRST_MARKS_BEHIND_ZEROS: [(&[u8], u64); 6] = [
     (b"\x01CD001", 32_768),
     (b"CD001", 32_769),
     (b"BEA01", 32_769),
     (b"H+\0\x04", 1024),
     (b"HX\0\x05", 1024),
+    (b"\xef\xbe\xad\xdeNullsoftInst", 4),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,7 +130,7 @@ pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>
     Ok(None)
 }
 
-pub fn start_of_the_disk_marked_at(
+pub fn start_of_what_is_marked_at(
     object: &Object<'_>,
     first_not_zero: u64,
     not_before: u64,
@@ -166,7 +167,7 @@ pub fn what_follows_the_end(
         .saturating_sub(end)
         .checked_rem(in_blocks_of)
         .unwrap_or(0);
-    let offset = start_of_the_disk_marked_at(archive, found, end)?
+    let offset = start_of_what_is_marked_at(archive, found, end)?
         .unwrap_or_else(|| found.saturating_sub(into_its_block));
     Ok(Some(ObjectWindow {
         offset,
