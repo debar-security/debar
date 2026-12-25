@@ -13,6 +13,8 @@ use sha2::{Digest as _, Sha256};
 
 pub mod apple_disk_image;
 pub mod authenticode_signing;
+pub mod binhex;
+pub mod binhex_hostile;
 pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;

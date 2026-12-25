@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 12] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -24,6 +24,22 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
         "a resource of an image's property list that is empty",
     ),
     ("arj/members.rs", "a member of no bytes"),
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "a fork of no bytes",
+    ),
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "a fork read again with the whole file",
+    ),
+    (
+        "binhex/streams_as_the_format_defines.rs",
+        "a fork of no bytes",
+    ),
+    (
+        "binhex/streams_as_the_format_defines.rs",
+        "a few bytes or zeros behind the forks",
+    ),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
@@ -34,7 +50,40 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 8] = [
         "a dir stream that is no compressed container",
     ),
 ];
-const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
+const FREED_IN_A_DECODED_RUN: [(&str, &str); 8] = [
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "the header names the forks and their lengths",
+    ),
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "a check of two bytes follows the data fork",
+    ),
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "a fork this short is no object to scan",
+    ),
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "a check of two bytes follows the resource fork",
+    ),
+    (
+        "binhex/stream_as_the_reference_reads.rs",
+        "the whole file is read again as extra content",
+    ),
+    (
+        "binhex/streams_as_the_format_defines.rs",
+        "the header names the forks and their lengths",
+    ),
+    (
+        "binhex/streams_as_the_format_defines.rs",
+        "a check of two bytes follows a fork",
+    ),
+    (
+        "binhex/streams_as_the_format_defines.rs",
+        "a fork this short is no object to scan, and one too large is named",
+    ),
+];
 const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),

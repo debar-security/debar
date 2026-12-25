@@ -371,6 +371,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Never a false positive because**: each detection is one the reference scanner makes on the same file in an archive without the split entry before it.
 - **Admitted by**: the comparison harness's verified cause `rar-extra-content` (its pull request 43): an extractor independent of Debar, 7-Zip, finds the entries after a skipped split directory or encrypted entry, in a volume it lists without error, and extracts each file, stored or compressed, decoding a compressed one with 7-Zip's own decoder and keeping it only when its size and CRC-32 equal those its header lists; a file Debar scans there is proved only when its SHA-256 equals that extraction, and each detection Debar makes there passes only when the reference scanner makes it on that content under the carrier's trust and context.
 
+## A BinHex file is read as its format defines where the reference scanner leaves content unread
+
+- **Debar reports**: in native mode, the detections in the forks that lie before damage, in a stream further down the file or after a line of text, in bytes behind the forks and in a stream whose header does not hold. A check that fails, a stream cut short and a header that does not hold name `damaged-structure`, so with nothing detected the file is `incomplete`.
+- **The reference scanner reports**: the forks it reads before the damage, nothing for the rest, and `OK` for a fork that fails its check.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; this is extra content (`specs/extra-content.lazyspec.md`).
+- **Proved by**: `specs/binhex-files.lazyspec.md`, "What The Reference Scanner Leaves Unread Of A BinHex File Is Scanned In Native Mode" and "Damage In A BinHex File Is Named".
+- **Never a false positive because**: the content is what the file's own encoding decodes to. Proof that the reference scanner makes each detection on that content is still owed, so a comparison report leaves it out unless given `--unproved-extra-content`.
+
 # Gaps
 
 Entries 2 to 6 have no requirement of their own yet. [#155](https://github.com/debar-security/debar/issues/155) lists what each needs.

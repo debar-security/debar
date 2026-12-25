@@ -9,6 +9,7 @@ mod authenticode;
 mod autoit;
 mod auxiliary_content;
 mod beyond_the_reference;
+mod binhex;
 mod branch_checkpoints;
 mod branch_conversion;
 mod byte_store;
@@ -158,6 +159,7 @@ pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
 pub use arj::{ARJ_ARCHIVES, ArjArchives};
 pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
+pub use binhex::{BINHEX_FILES, BinHexFiles};
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
@@ -234,4 +236,5 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &WINDOWS_EXECUTABLE_SIGNATURES,
     &PACKED_EXECUTABLES,
     &INSTALLER_PAYLOADS,
+    &BINHEX_FILES,
 ];

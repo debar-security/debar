@@ -298,6 +298,7 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ArchiveGzip
         | EngineFeature::ArchiveBzip2
         | EngineFeature::ArchiveSzdd
+        | EngineFeature::ArchiveBinhex
         | EngineFeature::ArchiveCab
         | EngineFeature::ArchiveOle2
         | EngineFeature::ArchiveTar
@@ -343,7 +344,6 @@ const fn thing_switched(feature: EngineFeature) -> ThingSwitched {
         | EngineFeature::ExecutableCatalogs
         | EngineFeature::ExecutableImportHashes
         | EngineFeature::ArchiveChm
-        | EngineFeature::ArchiveBinhex
         | EngineFeature::ArchiveSis
         | EngineFeature::ArchiveNsis
         | EngineFeature::ArchiveInstallShield

@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
 use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, TRAILER_BYTES, adc_run, apple_disk_image,
 };
+use acceptance::binhex::{BinHexFile, notice_line};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::hangul_document::{
     BYTES_BEFORE_THE_CIPHERED, COMPRESSED, document_information, header, raw_deflate,
@@ -63,6 +64,7 @@ const MARKERS: [&[u8]; 5] = [
 const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
+0:0:28546869732066696c65206d75737420626520636f6e76657274656420776974682042696e48657820342e3029:BinHex:CL_TYPE_ANY:CL_TYPE_BINHEX
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
 0:0:377abcaf271c:7zip:CL_TYPE_ANY:CL_TYPE_7Z
@@ -265,6 +267,29 @@ fn planted_autoit_script(version: Version) -> Planted {
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
         file: written.bytes,
+    }
+}
+
+fn planted_binhex_file() -> Planted {
+    let [first, second, third, fourth, fifth] = MARKERS;
+    let fork = |marker| text_starting_with(marker, 30);
+    let file = BinHexFile::holding(&fork(first), &fork(second));
+    let mut bytes = file.bytes();
+    for stream in [
+        BinHexFile::holding(&fork(third), &fork(fourth)),
+        BinHexFile::holding(&fork(fifth), b""),
+    ] {
+        bytes.extend(stream.stream());
+        bytes.push(b'\n');
+    }
+    Planted {
+        name: "binhex".to_owned(),
+        structure: std::iter::once(notice_line(file.line_end).len()..bytes.len()).collect(),
+        file: bytes,
+        markers: MARKERS.len(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
     }
 }
 
@@ -731,6 +756,11 @@ fn never_lose_a_part_silently(of: &str, every: &[Planted]) {
         write_file(&directory.join(&planted.name), &planted.file).unwrap();
         assert_eq!(silent, [], "{}", planted.name);
     }
+}
+
+#[test]
+fn a_binhex_file_damaged_in_one_byte_never_loses_a_fork_silently() {
+    never_lose_a_part_silently("binhex", &[planted_binhex_file()]);
 }
 
 #[test]

@@ -12,6 +12,9 @@ mod arj_archive;
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "../../../acceptance/src/binhex.rs"]
+#[allow(dead_code)]
+mod binhex;
 #[path = "../../../acceptance/src/hangul3_document.rs"]
 #[allow(dead_code)]
 mod hangul3_document;
@@ -40,10 +43,11 @@ mod tnef_file;
 use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
+use binhex::BinHexFile;
 use debar_formats::{
-    ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS,
-    LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource,
-    SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
+    ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, BINHEX_FILES, FormatModule,
+    HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
+    Object, PartSource, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -191,6 +195,14 @@ fn forgotten_silently(by: &'static dyn FormatModule, file: &[u8], parts: usize) 
 fn a_stream_a_module_forgets_is_named_whichever_it_is() {
     for document in document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() {
         each_part_forgotten_is_named(&OLE2_DOCUMENTS, &document, LENGTHS.len());
+    }
+}
+
+#[test]
+fn a_fork_of_a_binhex_file_a_module_forgets_is_named_whichever_it_is() {
+    for (data, resource) in [(70, 300), (20_000, 9_000)] {
+        let file = BinHexFile::holding(&text(0, data), &text(1, resource));
+        each_part_forgotten_is_named(&BINHEX_FILES, &file.bytes(), 2);
     }
 }
 

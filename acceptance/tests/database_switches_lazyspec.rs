@@ -34,6 +34,7 @@ use serde_json::{Value, json};
 use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
 };
+use acceptance::binhex::BinHexFile;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
 use acceptance::hangul3_document::{self, Hangul3Document, picture};
@@ -653,6 +654,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "ARCHIVE:0x3fffffef",
             "szdd-file",
             "archive-szdd",
+        ),
+        unopened(
+            BinHexFile::holding(MARK, b"").bytes(),
+            "ARCHIVE:0x3ffffdff",
+            "binhex-file",
+            "archive-binhex",
         ),
         unopened(
             lha_archive::lha_archive(&[lha_archive::Entry::stored("a", MARK)]),

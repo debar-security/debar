@@ -5258,7 +5258,8 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Lha
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
-        | ObjectKind::Ole2 => VolumeBehindTheMark::Named,
+        | ObjectKind::Ole2
+        | ObjectKind::BinHex => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian
@@ -5305,7 +5306,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Jpeg
         | ObjectKind::Tiff
         | ObjectKind::Riff
-        | ObjectKind::BinHex
         | ObjectKind::CryptFf
         | ObjectKind::Uuencoded
         | ObjectKind::HtmlUtf16
