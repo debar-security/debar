@@ -1,7 +1,8 @@
 #![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
 use debar_formats::{
-    Accounts, BoundedMemory, Decoded, Limit, LinesRead, ObjectWindow, OpenedMessage, ReadBecause,
+    Accounts, BoundedMemory, Decoded, Limit, LinesRead, Object, ObjectWindow, OpenedMessage,
+    PlacesOnceDecoded, ReadBecause,
 };
 use debar_matching::WorkMeter;
 
@@ -9,7 +10,9 @@ use super::{MetIn, Name, NamesHeldBack, ROOM_FOR_A_NAME, UNITS_FOR_A_NAME};
 use crate::not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 use crate::readings_of_other_parts::PlaceInAContainer;
 use crate::report::{LayerId, LimitEvent, OmittedContent};
-use crate::texts_read::{ROOM_FOR_A_TEXT, TextId};
+use crate::texts_read::{
+    MessageOpen, Place, PlaceOfAName, ROOM_FOR_A_STRETCH_COVERED, ROOM_FOR_A_TEXT, TextId,
+};
 
 const WHOLE: (u64, u64) = (100, 200);
 
@@ -17,6 +20,18 @@ struct Held {
     names: NamesHeldBack,
     accounts: Accounts,
     message: TextId,
+    every_text: Vec<u8>,
+}
+
+fn message_open(text: &[u8]) -> MessageOpen<'static> {
+    MessageOpen {
+        object: Object::held(text.to_vec(), WorkMeter::unlimited()),
+        places: PlacesOnceDecoded::default(),
+    }
+}
+
+fn no_escapes() -> Vec<u8> {
+    b"w".repeat(2_000)
 }
 
 impl Held {
@@ -33,6 +48,7 @@ impl Held {
             names,
             accounts,
             message,
+            every_text: no_escapes(),
         }
     }
 
@@ -47,11 +63,13 @@ impl Held {
             from,
             to,
             decoded,
+            put_before: 0,
             because,
         };
+        let mut message = message_open(&self.every_text);
         self.names
             .texts
-            .lines_of(container, lines, &self.accounts)
+            .lines_of(container, lines, &mut message, &self.accounts)
             .unwrap()
     }
 
@@ -94,16 +112,39 @@ impl Held {
         self.names.hold_back(met_in, name, &self.accounts).is_ok()
     }
 
-    fn damage(&mut self, text: TextId, place: Option<u64>) -> bool {
-        self.holds(MetIn::ATextOfAMessage { text, place }, left_out(text))
+    fn met_in(&self, text: TextId, at: Option<u64>) -> PlaceOfAName {
+        PlaceOfAName {
+            text,
+            place: at.map(|at| Place {
+                at,
+                after: message_open(&self.every_text).bytes_before(at),
+            }),
+            in_what_was_made_from_it: false,
+        }
+    }
+
+    fn damage(&mut self, text: TextId, at: Option<u64>) -> bool {
+        let met_in = self.met_in(text, at);
+        self.holds(MetIn::ATextOfAMessage(met_in), left_out())
+    }
+
+    fn damage_in_what_was_made_from(&mut self, text: TextId) -> bool {
+        let met_in = PlaceOfAName {
+            in_what_was_made_from_it: true,
+            ..self.met_in(text, None)
+        };
+        self.holds(MetIn::ATextOfAMessage(met_in), left_out())
+    }
+
+    fn scanned(&mut self, container: TextId, stretch: (u64, u64), decoded: Decoded) -> TextId {
+        let text = self.lines(container, stretch, decoded, ReadBecause::ItMayBeReadSoToo);
+        self.names.texts.was_scanned(text);
+        text
     }
 
     fn uuencoded_data(&mut self, text: TextId, at: u64) {
-        let met_in = MetIn::ATextOfAMessage {
-            text,
-            place: Some(at),
-        };
-        assert!(self.holds(met_in, not_scanned()));
+        let met_in = self.met_in(text, Some(at));
+        assert!(self.holds(MetIn::ATextOfAMessage(met_in), not_scanned()));
     }
 
     fn opened_as(&mut self, text: TextId, before: TextId, content_from: u64) {
@@ -111,9 +152,13 @@ impl Held {
             opening: before.as_an_opening(),
             content_from: 0,
         };
-        self.names
-            .texts
-            .was_opened_before(text, before, content_from);
+        let mut message = message_open(&self.every_text);
+        for (text, content_from) in [(TextId::opened_as(before.opening), 0), (text, content_from)] {
+            self.names
+                .texts
+                .content_starts_at(text, content_from, &mut message, &self.accounts);
+        }
+        self.names.texts.was_opened_before(text, before);
     }
 
     fn named(mut self) -> usize {
@@ -121,10 +166,10 @@ impl Held {
     }
 }
 
-fn left_out(TextId(text): TextId) -> Name {
+fn left_out() -> Name {
     Name::LeftOut(LimitEvent {
         limit: Limit::DamagedStructure,
-        layer: LayerId(u64::try_from(text).unwrap()),
+        layer: LayerId(0),
         declined_trust_only: false,
         omitted: OmittedContent::Extra,
     })
@@ -144,7 +189,6 @@ fn a_decoding_the_headers_state_answers_for_the_same_lines_as_written() {
     let written = held.as_written(held.message, WHOLE);
     held.as_stated_and_scanned(held.message, WHOLE);
     assert!(held.damage(written, None));
-    held.uuencoded_data(written, 5);
     assert_eq!(held.named(), 0);
 }
 
@@ -187,13 +231,76 @@ fn what_is_met_in_the_decoding_the_headers_state_is_never_held_back() {
 }
 
 #[test]
-fn an_answer_holds_for_everything_made_of_the_lines_as_written() {
+fn a_decoding_answers_only_for_the_parts_it_read_at_the_same_places() {
+    for (place, decoded, is_scanned, named) in [
+        (10, Decoded::Base64, true, 0),
+        (11, Decoded::Base64, true, 1),
+        (10, Decoded::YEnc, true, 1),
+        (10, Decoded::Base64, false, 1),
+    ] {
+        let mut held = Held::of_a_message();
+        let written = held.as_written(held.message, WHOLE);
+        let stated = held.as_stated_and_scanned(held.message, WHOLE);
+        let part = held.scanned(written, (10, 50), Decoded::Base64StartedAgainAfterPadding);
+        let the_same = held.lines(stated, (place, 40), decoded, ReadBecause::ItMayBeReadSoToo);
+        if is_scanned {
+            held.names.texts.was_scanned(the_same);
+        }
+        assert!(held.damage(part, None));
+        assert!(held.damage_in_what_was_made_from(part));
+        assert_eq!(held.named(), 2 * named, "{place} {decoded:?} {is_scanned}");
+    }
+}
+
+#[test]
+fn a_part_of_a_message_attached_as_written_is_answered_by_the_same_part_of_the_same_message() {
+    for (inner, named) in [(20, 0), (21, 1)] {
+        let mut held = Held::of_a_message();
+        let written = held.as_written(held.message, WHOLE);
+        let stated = held.as_stated_and_scanned(held.message, WHOLE);
+        let attached = held.as_written(written, (10, 90));
+        let the_same = held.scanned(stated, (10, 90), Decoded::AsWritten);
+        let part = held.scanned(attached, (20, 30), Decoded::Base64);
+        held.scanned(the_same, (inner, 30), Decoded::Base64);
+        assert!(held.damage(part, None));
+        assert_eq!(held.named(), named, "{inner}");
+    }
+}
+
+#[test]
+fn what_was_made_from_lines_that_are_still_encoded_is_not_answered() {
     let mut held = Held::of_a_message();
     let written = held.as_written(held.message, WHOLE);
     held.as_stated_and_scanned(held.message, WHOLE);
-    let inside = held.as_stated_and_scanned(written, (10, 20));
-    assert!(held.damage(inside, None));
+    assert!(held.damage_in_what_was_made_from(written));
+    assert_eq!(held.named(), 1);
+}
+
+#[test]
+fn a_part_of_a_message_opened_before_answers_as_the_part_of_the_message_itself() {
+    let mut held = Held::of_a_message();
+    let before = held.scanned(held.message, (300, 400), Decoded::AsWritten);
+    held.scanned(before, (10, 50), Decoded::Base64);
+    let written = held.as_written(held.message, WHOLE);
+    let stated = held.as_stated_and_scanned(held.message, WHOLE);
+    held.opened_as(stated, before, 5);
+    let part = held.scanned(written, (15, 50), Decoded::Base64);
+    assert!(held.damage(part, None));
     assert_eq!(held.named(), 0);
+}
+
+#[test]
+fn base64_with_escapes_in_the_middle_of_its_data_is_not_answered() {
+    for (escape, named) in [(b"=0A", 1), (b"www", 0)] {
+        let mut held = Held::of_a_message();
+        held.every_text.splice(30..33, escape.iter().copied());
+        let written = held.as_written(held.message, WHOLE);
+        let stated = held.as_stated_and_scanned(held.message, WHOLE);
+        let part = held.scanned(written, (10, 50), Decoded::Base64);
+        held.scanned(stated, (10, 50), Decoded::Base64);
+        assert!(held.damage(part, None));
+        assert_eq!(held.named(), named);
+    }
 }
 
 #[test]
@@ -218,13 +325,32 @@ fn texts_that_were_opened_as_one_another_do_not_answer_for_themselves() {
 }
 
 #[test]
-fn damage_in_lines_the_headers_state_as_encoded_is_answered_where_they_are_decoded() {
+fn damage_of_a_block_is_answered_where_the_stated_decoding_has_a_block_too() {
     let mut held = Held::of_a_message();
-    held.as_stated_and_scanned(held.message, WHOLE);
-    for place in [99, 100, 199, 200] {
+    let stated = held.as_stated_and_scanned(held.message, WHOLE);
+    held.a_block_announced_at(stated, 40, false);
+    let written = held.as_written(held.message, WHOLE);
+    for place in [99, 140, 141, 200] {
         assert!(held.damage(held.message, Some(place)));
     }
-    assert_eq!(held.named(), 2);
+    for place in [40, 41] {
+        assert!(held.damage(written, Some(place)));
+        held.uuencoded_data(written, place);
+    }
+    assert_eq!(held.named(), 3 + 2);
+}
+
+#[test]
+fn a_block_of_a_part_is_found_in_the_message_that_holds_the_part() {
+    let mut held = Held::of_a_message();
+    let stated = held.as_stated_and_scanned(held.message, WHOLE);
+    held.a_block_announced_at(stated, 40, true);
+    held.scanned(stated, (30, 90), Decoded::AsWritten);
+    let written = held.as_written(held.message, WHOLE);
+    let part = held.as_written(written, (30, 90));
+    held.uuencoded_data(part, 10);
+    held.uuencoded_data(part, 11);
+    assert_eq!(held.named(), 1);
 }
 
 #[test]
@@ -291,9 +417,10 @@ fn a_text_not_recorded_leaves_only_what_holds_it_without_an_answer() {
 
 #[test]
 fn a_text_refused_for_want_of_room_is_missing_in_what_holds_it() {
-    for (room, named) in [(4 * ROOM_FOR_A_TEXT, 0), (4 * ROOM_FOR_A_TEXT - 1, 1)] {
+    const ROOM_FOR_FOUR_TEXTS_ONE_STATED: u64 = 4 * ROOM_FOR_A_TEXT + ROOM_FOR_A_STRETCH_COVERED;
+    for (missing, named) in [(0, 0), (1, 1)] {
         let accounts = Accounts::kept_apart(
-            BoundedMemory::bounded_by(Some(room)),
+            BoundedMemory::bounded_by(Some(ROOM_FOR_FOUR_TEXTS_ONE_STATED - missing)),
             WorkMeter::unlimited(),
         );
         let extra_content = BoundedMemory::bounded_by(Some(ROOM_FOR_A_NAME));
@@ -303,6 +430,7 @@ fn a_text_refused_for_want_of_room_is_missing_in_what_holds_it() {
             names,
             accounts,
             message,
+            every_text: no_escapes(),
         };
         let written = held.as_written(message, WHOLE);
         held.as_stated_and_scanned(message, WHOLE);
@@ -310,9 +438,14 @@ fn a_text_refused_for_want_of_room_is_missing_in_what_holds_it() {
             from: 10,
             to: 20,
             decoded: Decoded::AsWritten,
+            put_before: 0,
             because: ReadBecause::ItMayBeReadSoToo,
         };
-        let recorded = held.names.texts.lines_of(written, inside, &held.accounts);
+        let mut open = message_open(&held.every_text);
+        let recorded = held
+            .names
+            .texts
+            .lines_of(written, inside, &mut open, &held.accounts);
         assert_eq!(recorded.is_some(), named == 0);
         assert!(held.damage(written, None));
         assert_eq!(held.named(), named);
@@ -344,7 +477,7 @@ fn damage_of_a_reading_of_other_parts_is_answered_once_each_part_is_scanned() {
             .readings
             .one_read_from(LayerId(0), &[window], None, &held.accounts)
             .unwrap();
-        assert!(held.holds(MetIn::AReadingOfOtherParts(reading), left_out(held.message)));
+        assert!(held.holds(MetIn::AReadingOfOtherParts(reading), left_out()));
         if scanned {
             let place = PlaceInAContainer::read_from(LayerId(0), &[window]).unwrap();
             held.names.readings.scanned_by_itself(place);

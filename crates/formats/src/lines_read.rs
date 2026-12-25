@@ -22,7 +22,7 @@ pub struct LinesRead {
     pub from: u64,
     pub to: u64,
     pub decoded: Decoded,
-    pub put_before: u64,
+    pub put_before: u8,
     pub because: ReadBecause,
 }
 

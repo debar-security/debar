@@ -19,7 +19,7 @@ use crate::module::ModuleError;
 use crate::object::Object;
 
 pub const BOUNCE_HEADER: &[u8] = b"Received: by clamd (bounce)\n";
-const BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS: u64 = 24;
+const BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS: u8 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum YencStart {

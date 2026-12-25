@@ -66,6 +66,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - Base64 and yEnc data ends at a line of a delimiter's form that no header declared, when a content header follows it, and the message is `incomplete`, naming `damaged-structure`.
 - A line dropped from what a part was scanned as does not count as scanned: the part is scanned as extra content too.
 - Damage, uuencoded data and content that does not fit `memory.extra-content` are named unless another reading of the same lines answers for them: the quoted-printable decoding their headers state, when every escape in it is well formed, or, for uuencoded data, its block decoded whole. Either answers only once what it decoded to has been scanned.
+- That decoding answers for a part, and for what was made of the part, only when it holds a part read the same way that begins at the same place, and for a block only when it holds one announced there. Base64 data is not answered when an escape changes more of it than its end.
 - What the supported signature format's scanner scans in the message is still scanned.
 
 ## An Ordinary Mail Message With Nothing Detected Is Clean
@@ -74,6 +75,7 @@ What a scan finds inside a mail message (a file typed as mail or as MHTML, or a 
 - So is a mailbox whose separators, `From ` with an address and a date, follow no blank line, and text whose first line only starts with `From `.
 - So is a mailbox holding a message whose section never closes before the next message begins.
 - So is a message holding an uuencoded file, forwarded as an attached message in quoted-printable any number of times.
+- So is a message with two documents attached in base64, and one whose first header is its content type, forwarded as an attached message in quoted-printable.
 
 ## MIME Parts Nested More Than 64 Deep Are Not Opened, Whatever The Recursion Limit
 

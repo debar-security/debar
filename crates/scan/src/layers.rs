@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
 use debar_formats::{
-    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable, ReleasedLater,
-    ToldByItsListing,
+    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, PlacesOnceDecoded,
+    Regenerable, ReleasedLater, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -134,6 +134,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
     pub(crate) within: Within,
+    pub(crate) places_once_decoded: PlacesOnceDecoded,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
     pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
@@ -236,6 +237,7 @@ impl<'o> Layer<'o> {
                 | Arrival::View
                 | Arrival::Embedded(_) => parent.within.of_a_part(),
             }),
+            places_once_decoded: PlacesOnceDecoded::default(),
             place: None,
             program_executable: ProgramExecutable::NotRead,
             blocks_programs_read: None,

@@ -48,7 +48,7 @@ pub struct ModuleContext<'s> {
     work: WorkMeter,
     refusals: Vec<Reached>,
     damaged_in_the_lines_at: Vec<u64>,
-    room_for_the_lines: Option<Rc<RefCell<GrowingRoom>>>,
+    rooms_for_the_lines: Vec<Rc<RefCell<GrowingRoom>>>,
     already_read: Vec<AlreadyRead>,
     opening: Option<u64>,
     lines_handed_on: Option<LinesRead>,
@@ -375,7 +375,7 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
-            room_for_the_lines: None,
+            rooms_for_the_lines: Vec::new(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
@@ -384,9 +384,9 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
-        self.room_for_the_lines = accounts
-            .as_ref()
-            .map(|accounts| Rc::new(RefCell::new(accounts.memory().growing_room())));
+        if let Some(accounts) = &accounts {
+            self.lines_have_room_in(accounts.memory());
+        }
         self.accounts = accounts;
         self
     }
@@ -590,6 +590,7 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
+        self.lines_have_room_in(&memory);
         self.reading_beyond_the_reference = Some(memory);
         self
     }
@@ -779,11 +780,20 @@ impl<'s> ModuleContext<'s> {
         self.lines_handed_on.take()
     }
 
+    fn lines_have_room_in(&mut self, memory: &BoundedMemory) {
+        self.rooms_for_the_lines
+            .push(Rc::new(RefCell::new(memory.growing_room())));
+    }
+
     fn lines_have_room_for<Entry>(&self) -> bool {
-        self.room_for_the_lines.as_ref().is_none_or(|room| {
-            u64::try_from(size_of::<Entry>())
-                .is_ok_and(|bytes| room.borrow_mut().grown_by(bytes.saturating_mul(2)))
-        })
+        let bytes = u64::try_from(size_of::<Entry>())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(2);
+        self.rooms_for_the_lines.is_empty()
+            || self
+                .rooms_for_the_lines
+                .iter()
+                .any(|room| room.borrow_mut().grown_by(bytes))
     }
 
     pub fn take_already_read(&mut self) -> Vec<AlreadyRead> {

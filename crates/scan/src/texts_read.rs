@@ -7,19 +7,32 @@ use debar_formats::{
 
 use crate::room_for_names::RoomForNames;
 
-pub(crate) const ROOM_FOR_A_TEXT: u64 = 512;
+pub(crate) const ROOM_FOR_A_TEXT: u64 = 240;
+const ROOM_FOR_THE_CONTENT_OF_A_MESSAGE: u64 = 128;
+pub(crate) const ROOM_FOR_A_STRETCH_COVERED: u64 = 64;
+const ROOM_FOR_A_BLOCK_ANNOUNCED: u64 = 32;
 const UNITS_FOR_AN_ENTRY: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct TextId(pub(crate) usize);
+pub(crate) struct TextId(u32);
 
 impl TextId {
+    const NEVER_GIVEN: Self = Self(u32::MAX);
+
+    fn of_the_text_at(index: usize) -> Self {
+        u32::try_from(index).map_or(Self::NEVER_GIVEN, Self)
+    }
+
+    fn index(self) -> usize {
+        usize::try_from(self.0).unwrap_or(usize::MAX)
+    }
+
     pub(crate) fn as_an_opening(self) -> u64 {
-        u64::try_from(self.0).unwrap_or(u64::MAX)
+        u64::from(self.0)
     }
 
     pub(crate) fn opened_as(opening: u64) -> Self {
-        Self(usize::try_from(opening).unwrap_or(usize::MAX))
+        u32::try_from(opening).map_or(Self::NEVER_GIVEN, Self)
     }
 }
 
@@ -95,18 +108,40 @@ pub(crate) struct Starts {
     is_the_same_once_decoded: bool,
 }
 
+pub(crate) struct MessageOpen<'o> {
+    pub(crate) object: Object<'o>,
+    pub(crate) places: PlacesOnceDecoded,
+}
+
+impl MessageOpen<'_> {
+    pub(crate) fn bytes_before(&mut self, place: u64) -> Option<BytesBefore> {
+        self.places.bytes_before(place, &self.object).ok()
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 struct Text {
     container: Option<TextId>,
-    lines: Option<LinesRead>,
+    lines: Option<LinesOfAText>,
+    starts: Option<Starts>,
     scanned: bool,
     may_be_read_otherwise: bool,
-    opened_before: Option<OpenedMessage>,
-    content_from: u64,
-    content_after: Option<BytesBefore>,
     a_text_in_it_is_missing: bool,
-    starts: Option<Starts>,
-    places_in_it: PlacesOnceDecoded,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct LinesOfAText {
+    from: u64,
+    to: u64,
+    decoded: Decoded,
+    put_before: u8,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ContentOfAMessage {
+    from: u64,
+    after: Option<BytesBefore>,
+    opened_before: Option<OpenedMessage>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,6 +166,7 @@ struct Stretch {
 
 pub(crate) struct TextsRead {
     texts: Vec<Text>,
+    contents: BTreeMap<TextId, ContentOfAMessage>,
     of_lines: BTreeMap<Stretch, TextId>,
     as_stated: BTreeMap<(TextId, u64), Covered>,
     blocks: BTreeMap<(TextId, u64), Covered>,
@@ -142,6 +178,7 @@ impl TextsRead {
     pub(crate) fn kept_in(room: RoomForNames) -> Self {
         Self {
             texts: Vec::new(),
+            contents: BTreeMap::new(),
             of_lines: BTreeMap::new(),
             as_stated: BTreeMap::new(),
             blocks: BTreeMap::new(),
@@ -160,13 +197,21 @@ impl TextsRead {
             }
             return None;
         }
-        let id = TextId(self.texts.len());
+        let id = TextId::of_the_text_at(self.texts.len());
         self.texts.push(text);
         Some(id)
     }
 
-    pub(crate) fn misses_a_text_in(&mut self, TextId(at): TextId) {
-        if let Some(text) = self.texts.get_mut(at) {
+    fn text(&self, id: TextId) -> Option<&Text> {
+        self.texts.get(id.index())
+    }
+
+    fn has_room_for(&mut self, bytes: u64, accounts: &Accounts) -> bool {
+        self.room.admits(bytes, UNITS_FOR_AN_ENTRY, accounts)
+    }
+
+    pub(crate) fn misses_a_text_in(&mut self, id: TextId) {
+        if let Some(text) = self.texts.get_mut(id.index()) {
             text.a_text_in_it_is_missing = true;
         }
     }
@@ -183,19 +228,15 @@ impl TextsRead {
                 lines: None,
                 scanned: false,
                 may_be_read_otherwise,
-                opened_before: None,
-                content_from: 0,
-                content_after: None,
                 a_text_in_it_is_missing: false,
                 starts: None,
-                places_in_it: PlacesOnceDecoded::default(),
             },
             accounts,
         )
     }
 
     fn may_be_read_otherwise(&self, text: Option<TextId>) -> bool {
-        text.and_then(|TextId(at)| self.texts.get(at))
+        text.and_then(|text| self.text(text))
             .is_some_and(|text| text.may_be_read_otherwise)
     }
 
@@ -203,16 +244,17 @@ impl TextsRead {
         &mut self,
         container: TextId,
         lines: LinesRead,
-        object: &Object<'_>,
+        message: &mut MessageOpen<'_>,
         accounts: &Accounts,
     ) -> Option<TextId> {
         if let ReadBecause::ABlockIsAnnounced { at, .. } = lines.because
-            && let Some(after) = self.bytes_before(container, at, object)
+            && let Some(after) = message.bytes_before(at)
+            && self.has_room_for(ROOM_FOR_A_BLOCK_ANNOUNCED, accounts)
         {
             self.blocks_announced.insert((container, after.as_it_is));
         }
         let lines = LinesRead {
-            to: without_blanks_at_the_end(object, lines.from, lines.to).ok()?,
+            to: without_blanks_at_the_end(&message.object, lines.from, lines.to).ok()?,
             ..lines
         };
         let stretch = Stretch {
@@ -224,21 +266,22 @@ impl TextsRead {
         let id = if let Some(known) = self.of_lines.get(&stretch) {
             *known
         } else {
-            let starts = self.starts(container, &lines, object);
+            let starts = self.starts(container, &lines, message);
             let may_be_read_otherwise =
                 lines.decoded == Decoded::AsWritten || self.may_be_read_otherwise(Some(container));
             let id = self.added(
                 Text {
                     container: Some(container),
-                    lines: Some(lines),
+                    lines: Some(LinesOfAText {
+                        from: lines.from,
+                        to: lines.to,
+                        decoded: lines.decoded,
+                        put_before: lines.put_before,
+                    }),
                     scanned: false,
                     may_be_read_otherwise,
-                    opened_before: None,
-                    content_from: 0,
-                    content_after: None,
                     a_text_in_it_is_missing: false,
                     starts,
-                    places_in_it: PlacesOnceDecoded::default(),
                 },
                 accounts,
             )?;
@@ -246,6 +289,10 @@ impl TextsRead {
             id
         };
         match lines.because {
+            ReadBecause::ItMayBeReadSoToo
+            | ReadBecause::ItsBlocksAreSought
+            | ReadBecause::ABlockIsAnnounced { whole: false, .. } => {}
+            _ if !self.has_room_for(ROOM_FOR_A_STRETCH_COVERED, accounts) => {}
             ReadBecause::TheHeadersStateOnlyThis => {
                 self.as_stated.insert(
                     (container, lines.from),
@@ -255,7 +302,7 @@ impl TextsRead {
                     },
                 );
             }
-            ReadBecause::ABlockIsAnnounced { at, whole: true } => {
+            ReadBecause::ABlockIsAnnounced { at, .. } => {
                 self.blocks.insert(
                     (container, at),
                     Covered {
@@ -264,57 +311,58 @@ impl TextsRead {
                     },
                 );
             }
-            ReadBecause::ABlockIsAnnounced { whole: false, .. }
-            | ReadBecause::ItMayBeReadSoToo
-            | ReadBecause::ItsBlocksAreSought => {}
         }
         Some(id)
     }
 
-    pub(crate) fn was_scanned(&mut self, TextId(at): TextId) {
-        if let Some(text) = self.texts.get_mut(at) {
+    pub(crate) fn was_scanned(&mut self, id: TextId) {
+        if let Some(text) = self.texts.get_mut(id.index()) {
             text.scanned = true;
         }
     }
 
-    pub(crate) fn content_starts_at(&mut self, text: TextId, at: u64, object: &Object<'_>) {
-        let content_after = self.bytes_before(text, at, object);
-        if let Some(text) = self.texts.get_mut(text.0) {
-            text.content_from = at;
-            text.content_after = content_after;
+    pub(crate) fn content_starts_at(
+        &mut self,
+        text: TextId,
+        at: u64,
+        message: &mut MessageOpen<'_>,
+        accounts: &Accounts,
+    ) {
+        if !self.contents.contains_key(&text)
+            && self.has_room_for(ROOM_FOR_THE_CONTENT_OF_A_MESSAGE, accounts)
+        {
+            self.contents.insert(
+                text,
+                ContentOfAMessage {
+                    from: at,
+                    after: message.bytes_before(at),
+                    opened_before: None,
+                },
+            );
         }
     }
 
-    pub(crate) fn was_opened_before(&mut self, TextId(at): TextId, before: OpenedMessage) {
-        if let Some(text) = self.texts.get_mut(at) {
-            text.opened_before = Some(before);
+    pub(crate) fn was_opened_before(&mut self, text: TextId, before: OpenedMessage) {
+        match self.contents.get_mut(&text) {
+            Some(content) => content.opened_before = Some(before),
+            None => self.misses_a_text_in(TextId::opened_as(before.opening)),
         }
     }
 
     fn starts(
-        &mut self,
+        &self,
         container: TextId,
         lines: &LinesRead,
-        object: &Object<'_>,
+        message: &mut MessageOpen<'_>,
     ) -> Option<Starts> {
-        let after = self.bytes_before(container, lines.from, object)?;
+        let after = message.bytes_before(lines.from)?;
         let is_the_same_once_decoded = ReadAs::from(lines.decoded) != ReadAs::Base64
             || !self.may_be_read_otherwise(Some(container))
-            || base64_is_the_same_once_decoded(object, lines.from, lines.to).ok()?;
+            || base64_is_the_same_once_decoded(&message.object, lines.from, lines.to).ok()?;
         Some(Starts {
             after,
             is_the_same_once_decoded,
         })
-    }
-
-    pub(crate) fn bytes_before(
-        &mut self,
-        text: TextId,
-        place: u64,
-        object: &Object<'_>,
-    ) -> Option<BytesBefore> {
-        let text = self.texts.get_mut(text.0)?;
-        text.places_in_it.bytes_before(place, object).ok()
     }
 
     pub(crate) fn may_answer(&self, name: PlaceOfAName) -> bool {
@@ -337,7 +385,10 @@ impl TextsRead {
             .filter_map(|(at, text)| {
                 let read_as = ReadAs::from(text.lines?.decoded);
                 let after = text.starts?.after.as_it_is;
-                Some(((text.container?, read_as, after), TextId(at)))
+                Some((
+                    (text.container?, read_as, after),
+                    TextId::of_the_text_at(at),
+                ))
             })
             .collect()
     }
@@ -349,12 +400,13 @@ impl TextsRead {
             if self.is_covered(&self.blocks, text, place) {
                 return true;
             }
-            let Some(read) = self.texts.get(text.0) else {
+            let Some(read) = self.text(text) else {
                 return false;
             };
-            if let Some(before) = read.opened_before
+            if let Some(content) = self.contents.get(&text)
+                && let Some(before) = content.opened_before
                 && let Some(place) = place
-                    .checked_sub(read.content_from)
+                    .checked_sub(content.from)
                     .and_then(|ahead| before.content_from.checked_add(ahead))
                 && self.is_covered(&self.blocks, TextId::opened_as(before.opening), place)
             {
@@ -393,21 +445,22 @@ impl TextsRead {
         to: u64,
     ) -> Option<TextId> {
         let (_, covered) = by.range((text, 0)..=(text, from)).next_back()?;
-        let is_scanned = self
-            .texts
-            .get(covered.by.0)
-            .is_some_and(|text| text.scanned);
+        let is_scanned = self.text(covered.by).is_some_and(|text| text.scanned);
         (covered.to >= to && is_scanned).then_some(covered.by)
     }
 
     fn read_where_nothing_else_is_stated(&self) -> Vec<bool> {
-        let mut leads_to: Vec<(TextId, usize)> = Vec::new();
+        let mut leads_to: Vec<(TextId, TextId)> = self
+            .contents
+            .iter()
+            .filter_map(|(text, content)| {
+                Some((*text, TextId::opened_as(content.opened_before?.opening)))
+            })
+            .collect();
         let mut reached = vec![false; self.texts.len()];
         let mut to_follow = Vec::new();
-        for (at, text) in self.texts.iter().enumerate() {
-            if let Some(before) = text.opened_before {
-                leads_to.push((TextId(at), TextId::opened_as(before.opening).0));
-            }
+        for (index, text) in self.texts.iter().enumerate() {
+            let at = TextId::of_the_text_at(index);
             match (text.container, text.lines) {
                 _ if text.a_text_in_it_is_missing => to_follow.push(at),
                 (None, _) => to_follow.push(at),
@@ -419,16 +472,16 @@ impl TextsRead {
         }
         leads_to.sort_unstable();
         while let Some(at) = to_follow.pop() {
-            let Some(first_time) = reached.get_mut(at).filter(|reached| !**reached) else {
+            let Some(first_time) = reached.get_mut(at.index()).filter(|reached| !**reached) else {
                 continue;
             };
             *first_time = true;
-            let from = leads_to.partition_point(|(text, _)| *text < TextId(at));
+            let from = leads_to.partition_point(|(text, _)| *text < at);
             to_follow.extend(
                 leads_to
                     .iter()
                     .skip(from)
-                    .take_while(|(text, _)| *text == TextId(at))
+                    .take_while(|(text, _)| *text == at)
                     .map(|(_, next)| *next),
             );
         }
@@ -445,7 +498,11 @@ pub(crate) struct TextsWeighed<'t> {
 impl TextsWeighed<'_> {
     pub(crate) fn answer(&self, name: PlaceOfAName, against: HeldAgainst) -> bool {
         let PlaceOfAName { text, place, .. } = name;
-        let is_read_as_stated = self.read_as_stated.get(text.0).copied().unwrap_or(true);
+        let is_read_as_stated = self
+            .read_as_stated
+            .get(text.index())
+            .copied()
+            .unwrap_or(true);
         if !is_read_as_stated && self.a_decoding_stated_read_it_too(name) {
             return true;
         }
@@ -486,13 +543,13 @@ impl TextsWeighed<'_> {
                 return true;
             }
             read_from_it.push(text);
-            as_written = self.texts.texts.get(text.0).and_then(|text| text.container);
+            as_written = self.texts.text(text).and_then(|text| text.container);
         }
         false
     }
 
     fn stated_instead_of(&self, as_written: TextId) -> Option<TextId> {
-        let text = self.texts.texts.get(as_written.0)?;
+        let text = self.texts.text(as_written)?;
         let lines = text.lines?;
         if lines.decoded != Decoded::AsWritten {
             return None;
@@ -546,7 +603,7 @@ impl TextsWeighed<'_> {
             };
             is_still_encoded &= matches!(read_as, ReadAs::WrittenOrQuotedPrintable(_));
             goes_on_before = self.put_before(found);
-            put_before = lines.put_before;
+            put_before = u64::from(lines.put_before);
             the_same = found;
         }
         match name.place {
@@ -587,32 +644,33 @@ impl TextsWeighed<'_> {
     }
 
     fn in_the_container_as_written(&self, text: TextId, after: u64) -> Option<(TextId, u64)> {
-        let text = self.texts.texts.get(text.0)?;
+        let text = self.texts.text(text)?;
         let lines = text.lines?;
-        let after = after.checked_sub(lines.put_before)?;
+        let after = after.checked_sub(u64::from(lines.put_before))?;
         let start = text.starts?.after.as_it_is;
         (lines.decoded == Decoded::AsWritten)
             .then_some((text.container?, start.saturating_add(after)))
     }
 
     fn in_the_message_opened_before(&self, text: TextId, after: u64) -> Option<(TextId, u64)> {
-        let text = self.texts.texts.get(text.0)?;
-        let before = TextId::opened_as(text.opened_before?.opening);
-        let content = self.texts.texts.get(before.0)?.content_after?;
-        let ahead = after.checked_sub(text.content_after?.as_it_is)?;
-        Some((before, content.as_it_is.saturating_add(ahead)))
+        let content = self.texts.contents.get(&text)?;
+        let before = TextId::opened_as(content.opened_before?.opening);
+        let the_same = self.texts.contents.get(&before)?;
+        let ahead = after.checked_sub(content.after?.as_it_is)?;
+        Some((before, the_same.after?.as_it_is.saturating_add(ahead)))
     }
 
-    fn lines(&self, text: TextId) -> Option<LinesRead> {
-        self.texts.texts.get(text.0)?.lines
+    fn lines(&self, text: TextId) -> Option<LinesOfAText> {
+        self.texts.text(text)?.lines
     }
 
     fn start_of(&self, text: TextId) -> Option<Starts> {
-        self.texts.texts.get(text.0)?.starts
+        self.texts.text(text)?.starts
     }
 
     fn put_before(&self, text: TextId) -> u64 {
-        self.lines(text).map_or(0, |lines| lines.put_before)
+        self.lines(text)
+            .map_or(0, |lines| u64::from(lines.put_before))
     }
 
     fn is_decoded_from_quoted_printable(&self, text: TextId) -> bool {

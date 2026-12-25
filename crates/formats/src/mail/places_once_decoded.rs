@@ -3,9 +3,11 @@ use memchr::memchr;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::mail::line_decoding::hex_digit;
+use crate::mail::lines::{LineReader, Reading};
 use crate::object::Object;
 
-const PIECE: usize = 8 * 1024;
+const PIECE: usize = 2 * 1024;
+const BYTES_READ_BACK_AT_ONCE: u64 = 64;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct BytesBefore {
@@ -32,11 +34,20 @@ enum Escape {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct PlacesOnceDecoded {
-    at: u64,
+struct Counted {
+    up_to: u64,
     escape: Escape,
     before: BytesBefore,
 }
+
+#[derive(Debug, Default)]
+pub struct PlacesOnceDecoded {
+    last: Counted,
+    kept: Vec<Counted>,
+    widened: u32,
+}
+
+const PLACES_KEPT: usize = 512;
 
 impl PlacesOnceDecoded {
     pub fn bytes_before(
@@ -44,18 +55,46 @@ impl PlacesOnceDecoded {
         place: u64,
         object: &Object<'_>,
     ) -> Result<BytesBefore, InputError> {
-        if place < self.at {
-            *self = Self::default();
+        if place < self.last.up_to {
+            let not_after = self.kept.partition_point(|kept| kept.up_to <= place);
+            self.last = not_after
+                .checked_sub(1)
+                .and_then(|nearest| self.kept.get(nearest))
+                .copied()
+                .unwrap_or_default();
         }
-        let from = self.at;
+        let from = self.last.up_to;
         in_pieces(object, from, place, |piece| {
-            self.passes_over(piece);
+            self.last.passes_over(piece);
+            self.last.up_to = self.last.up_to.saturating_add(ObjectBytes::length(piece));
+            self.keep_the_last();
             true
         })?;
-        self.at = place;
-        Ok(self.before)
+        Ok(self.last.before)
     }
 
+    fn keep_the_last(&mut self) {
+        let apart = u64::try_from(PIECE)
+            .unwrap_or(u64::MAX)
+            .checked_shl(self.widened)
+            .unwrap_or(u64::MAX);
+        let kept_up_to = self.kept.last().map_or(0, |kept| kept.up_to);
+        if self.last.up_to < kept_up_to.saturating_add(apart) {
+            return;
+        }
+        if self.kept.len() == PLACES_KEPT {
+            let mut is_kept = false;
+            self.kept.retain(|_| {
+                is_kept = !is_kept;
+                !is_kept
+            });
+            self.widened = self.widened.saturating_add(1);
+        }
+        self.kept.push(self.last);
+    }
+}
+
+impl Counted {
     fn passes_over(&mut self, piece: &[u8]) {
         let mut rest = piece;
         while !rest.is_empty() {
@@ -112,21 +151,26 @@ pub fn without_blanks_at_the_end(
     from: u64,
     to: u64,
 ) -> Result<u64, InputError> {
-    const MOST_LOOKED_AT: u64 = 64;
-    let to = to.min(object.length());
-    let start = from.max(to.saturating_sub(MOST_LOOKED_AT)).min(to);
-    let mut end = start;
-    let mut at = start;
-    in_pieces(object, start, to, |piece| {
-        for byte in piece {
-            at = at.saturating_add(1);
-            if !is_blank(*byte) {
-                end = at;
+    let mut end = to.min(object.length());
+    while end > from {
+        let start = from.max(end.saturating_sub(BYTES_READ_BACK_AT_ONCE));
+        let mut without_blanks = None;
+        let mut at = start;
+        in_pieces(object, start, end, |piece| {
+            for byte in piece {
+                at = at.saturating_add(1);
+                if !is_blank(*byte) {
+                    without_blanks = Some(at);
+                }
             }
+            true
+        })?;
+        if let Some(without_blanks) = without_blanks {
+            return Ok(without_blanks);
         }
-        true
-    })?;
-    Ok(end)
+        end = start;
+    }
+    Ok(from.min(to))
 }
 
 fn in_pieces(
@@ -159,76 +203,54 @@ enum In {
     WhatFollowsTheParts,
 }
 
-struct Base64Lines {
-    within: In,
-    line: Vec<u8>,
-    is_the_same_once_decoded: bool,
-}
-
-const LONGEST_LINE_LOOKED_AT: usize = 1024;
-
 pub fn base64_is_the_same_once_decoded(
     object: &Object<'_>,
     from: u64,
     to: u64,
 ) -> Result<bool, InputError> {
-    let mut lines = Base64Lines {
-        within: In::TheData,
-        line: Vec::new(),
-        is_the_same_once_decoded: true,
-    };
-    in_pieces(object, from, to, |piece| {
-        for byte in piece {
-            if *byte == b'\n' {
-                lines.ends_a_line();
-            } else if lines.line.len() < LONGEST_LINE_LOOKED_AT {
-                lines.line.push(*byte);
-            } else {
-                lines.is_the_same_once_decoded = false;
-            }
+    let mut lines = LineReader::new(object, from, to, Reading::Again);
+    let mut within = In::TheData;
+    while let Some(line) = lines.next_line()? {
+        match within.after(line.text.trim_ascii_end()) {
+            Some(next) => within = next,
+            None => return Ok(false),
         }
-        lines.is_the_same_once_decoded
-    })?;
-    lines.ends_a_line();
-    Ok(lines.is_the_same_once_decoded)
+    }
+    Ok(true)
 }
 
-impl Base64Lines {
-    fn ends_a_line(&mut self) {
-        let line = std::mem::take(&mut self.line);
-        let text = line.trim_ascii_end();
-        let next = match self.within {
-            In::TheData | In::ThePadding | In::WhatFollowsTheParts if text.starts_with(b"--") => {
+impl In {
+    fn after(self, text: &[u8]) -> Option<Self> {
+        match self {
+            Self::TheData | Self::ThePadding | Self::WhatFollowsTheParts
+                if text.starts_with(b"--") =>
+            {
                 Some(if text.ends_with(b"--") {
-                    In::WhatFollowsTheParts
+                    Self::WhatFollowsTheParts
                 } else {
-                    In::ADelimiter
+                    Self::ADelimiter
                 })
             }
-            In::TheData | In::ThePadding => self.after_data(text),
-            In::WhatFollowsTheParts => text.is_empty().then_some(In::WhatFollowsTheParts),
-            In::ADelimiter => Some(In::Headers {
+            Self::TheData | Self::ThePadding => self.after_data(text),
+            Self::WhatFollowsTheParts => text.is_empty().then_some(self),
+            Self::ADelimiter => Some(Self::Headers {
                 of_base64: states_base64(text),
             }),
-            In::Headers { of_base64 } if text.is_empty() => of_base64.then_some(In::TheData),
-            In::Headers { of_base64 } => Some(In::Headers {
+            Self::Headers { of_base64 } if text.is_empty() => of_base64.then_some(Self::TheData),
+            Self::Headers { of_base64 } => Some(Self::Headers {
                 of_base64: of_base64 || states_base64(text),
             }),
-        };
-        match next {
-            Some(next) => self.within = next,
-            None => self.is_the_same_once_decoded = false,
         }
     }
 
-    fn after_data(&self, text: &[u8]) -> Option<In> {
-        let mut within = self.within;
+    fn after_data(self, text: &[u8]) -> Option<Self> {
+        let mut within = self;
         let mut after_an_escaped_blank = false;
         let mut rest = text;
         while let Some((&byte, after)) = rest.split_first() {
             rest = after;
             if byte != b'=' {
-                if within == In::ThePadding || after_an_escaped_blank {
+                if within == Self::ThePadding || after_an_escaped_blank {
                     return None;
                 }
                 continue;
@@ -241,7 +263,7 @@ impl Base64Lines {
                 return None;
             }
             match hex_digit(high).wrapping_shl(4) | hex_digit(low) {
-                b'=' => within = In::ThePadding,
+                b'=' => within = Self::ThePadding,
                 blank if is_blank(blank) => after_an_escaped_blank = true,
                 _ => return None,
             }
@@ -304,7 +326,7 @@ mod tests {
             ("QUJDRA=3D=\r\n=3D\r\n", true),
             ("QUJD=0D=0A=\nREVG=20\n", true),
             ("QUJ=\nD\n", true),
-            ("QUJDRA==\n", true),
+            ("QUJDRA==\n", false),
             ("QUJD=3DREVG\n", false),
             ("QUJDRA=3D=3D\nREVG\n", false),
             ("QUJD=20REVG\n", false),

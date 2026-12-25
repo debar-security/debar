@@ -10,6 +10,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::process::Command;
 
+use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
     scratch_directory, write_file,
@@ -18,6 +19,7 @@ use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "\
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:5375626a6563743a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
@@ -886,6 +888,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         damaged_blocks_only_decoding_shows().as_slice(),
         uuencoded_files_no_reading_decodes().as_slice(),
         &[data_ended_by_a_delimiter_no_header_declares()],
+        &a_part_only_the_text_as_written_shows(),
     ]
     .concat();
     let files: Vec<(String, Vec<u8>)> = not_scanned
@@ -942,7 +945,18 @@ fn uuencoded_files_no_reading_decodes() -> Vec<(&'static str, String)> {
     let full_line = format!("M{}\n", "86%A".repeat(15));
     let with_a_mode_of_four_digits = format!("begin 0644 a.bin\n{full_line}`\nend\n");
     let quoted = format!("> begin 644 a.bin\n> {full_line}> `\n> end\n");
+    let attached = |text: &str| {
+        mail(&multipart(
+            "mixed",
+            &[&format!(
+                "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+                mail(&format!("Content-Type: text/plain\n\n{text}"))
+            )],
+        ))
+    };
+    let decoded_once_attached = DECODED_AS_IT_STANDS.replace('=', "=3D");
     [
+        attached(&format!("words\n{decoded_once_attached}words\n{quoted}")),
         gone_past(&format!(
             "{looks_encoded}====\n{with_a_mode_of_four_digits}"
         )),
@@ -952,15 +966,7 @@ fn uuencoded_files_no_reading_decodes() -> Vec<(&'static str, String)> {
         gone_past(&format!(
             "{looks_encoded}{DECODED_AS_IT_STANDS}words\n{quoted}"
         )),
-        mail(&multipart(
-            "mixed",
-            &[&format!(
-                "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
-                mail(&format!(
-                    "Content-Type: text/plain\n\nwords =zz words\n\n{quoted}"
-                ))
-            )],
-        )),
+        attached(&format!("words =zz words\n\n{quoted}")),
     ]
     .into_iter()
     .map(|message| ("uuencoded-file", message))
@@ -1186,13 +1192,49 @@ fn ordinary_mail_with_an_uuencoded_file() -> Vec<(String, Vec<u8>)> {
     messages
 }
 
+fn a_zip_of(contents: &[u8]) -> Vec<u8> {
+    zip_archive(&[Member::stored("a.txt", contents)])
+}
+
+fn zip_attached(archive: &[u8]) -> String {
+    format!(
+        "Content-Type: application/zip\nContent-Transfer-Encoding: base64\n\n{}\n",
+        Base64::encode_string(archive)
+    )
+}
+
+fn a_part_only_the_text_as_written_shows() -> [(&'static str, String); 2] {
+    let mut archive = a_zip_of(&b"words ".repeat(20));
+    archive.truncate(80);
+    let shown = zip_attached(&archive);
+    let hidden_by_a_soft_break = shown.replace("zip\n", "zip\nSubject: words =\n");
+    let other_data_once_decoded = shown.replace("UEsDBB", "UEsD\n=BB");
+    [hidden_by_a_soft_break, other_data_once_decoded].map(|part| {
+        let attached = format!(
+            "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+            mail(&part)
+        );
+        ("damaged-structure", mail(&multipart("mixed", &[&attached])))
+    })
+}
+
 fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
+    const PADDED_BASE64: &str =
+        "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nd29yZHMgd29yZA==\n";
     const LONGER_THAN_THE_EXTRA_CONTENT_HELD: usize = 5_000_000;
     const LINE: &str = "Words and more words, one line of a letter like any other.\n";
     let attached = |message: &str| {
         let encoded = message.replace('=', "=3D");
         mail(&format!(
             "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}"
+        ))
+        .into_bytes()
+    };
+    let attached_beside_a_text = |message: &str| {
+        let encoded = message.replace('=', "=3D");
+        mail(&format!(
+            "Content-Type: multipart/mixed; boundary=outer\n\n--outer\n{HARMLESS_TEXT}\n--outer\n\
+Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}\n\n--outer--\n"
         ))
         .into_bytes()
     };
@@ -1213,6 +1255,33 @@ fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
     };
     vec![
         ("a message of parts, attached".to_owned(), attached(&parts)),
+        (
+            "a message of two documents, attached".to_owned(),
+            attached_beside_a_text(&mail(&multipart(
+                "mixed",
+                &[
+                    &zip_attached(&a_zip_of(b"w")),
+                    &zip_attached(&a_zip_of(b"words")),
+                ],
+            ))),
+        ),
+        (
+            "a message of two documents of whole groups, attached".to_owned(),
+            attached_beside_a_text(&mail(&multipart(
+                "mixed",
+                &[
+                    &zip_attached(&a_zip_of(b"wor")),
+                    &zip_attached(&a_zip_of(b"words")),
+                ],
+            ))),
+        ),
+        (
+            "a message that states its type first, attached".to_owned(),
+            attached_beside_a_text(&format!(
+                "Content-Type: multipart/mixed; boundary=b\nFrom: a@b.c\nSubject: s\n\n\
+--b\n{PADDED_BASE64}\n--b\n{PADDED_BASE64}\n--b--\n"
+            )),
+        ),
         ("a long letter, attached".to_owned(), attached(&letter(""))),
         (
             "a long letter that states its type, attached".to_owned(),

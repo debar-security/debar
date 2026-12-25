@@ -86,7 +86,7 @@ use crate::settings::{
     SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
-use crate::texts_read::{Place, PlaceOfAName, TextId, Within};
+use crate::texts_read::{MessageOpen, Place, PlaceOfAName, TextId, Within};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
@@ -950,29 +950,34 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => handed_on?,
         };
         let container = self.text_of_the_current()?;
-        let object = self.lines_of_the_current();
+        let mut message = self.the_message_open();
         let text =
             self.names_held_back
                 .texts
-                .lines_of(container, lines, &object, &self.accounts)?;
+                .lines_of(container, lines, &mut message, &self.accounts);
+        self.current_mut().places_once_decoded = message.places;
+        let text = text?;
         if part.bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             self.names_held_back.texts.was_scanned(text);
         }
         Some(text)
     }
 
-    fn lines_of_the_current(&self) -> Object<'o> {
-        self.current()
-            .bytes
-            .clone()
-            .read_again_and_metered_by(self.accounts.work().clone())
+    fn the_message_open(&mut self) -> MessageOpen<'o> {
+        let work = self.accounts.work().clone();
+        let current = self.current_mut();
+        MessageOpen {
+            object: current.bytes.clone().read_again_and_metered_by(work),
+            places: std::mem::take(&mut current.places_once_decoded),
+        }
     }
 
     fn name_met_in(&mut self, text: TextId, at: Option<u64>) -> MetIn {
-        let object = self.lines_of_the_current();
-        let place = at.map(|at| Place {
-            at,
-            after: self.names_held_back.texts.bytes_before(text, at, &object),
+        let place = at.map(|at| {
+            let mut message = self.the_message_open();
+            let after = message.bytes_before(at);
+            self.current_mut().places_once_decoded = message.places;
+            Place { at, after }
         });
         MetIn::ATextOfAMessage(PlaceOfAName {
             text,
@@ -985,7 +990,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if already_read.is_empty() {
             return;
         }
-        let object = self.lines_of_the_current();
+        let mut message = self.the_message_open();
         for read in already_read {
             let Some(container) = self.text_of_the_current() else {
                 if let AlreadyRead::TheSameMessage { before } = read {
@@ -1000,7 +1005,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     if let Some(text) = self.names_held_back.texts.lines_of(
                         container,
                         lines,
-                        &object,
+                        &mut message,
                         &self.accounts,
                     ) {
                         self.names_held_back.texts.was_scanned(text);
@@ -1010,12 +1015,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .names_held_back
                     .texts
                     .was_opened_before(container, before),
-                AlreadyRead::ContentStartsAt(at) => self
-                    .names_held_back
-                    .texts
-                    .content_starts_at(container, at, &object),
+                AlreadyRead::ContentStartsAt(at) => {
+                    self.names_held_back.texts.content_starts_at(
+                        container,
+                        at,
+                        &mut message,
+                        &self.accounts,
+                    );
+                }
             }
         }
+        self.current_mut().places_once_decoded = message.places;
     }
 
     fn named(&mut self, name: Name) {
