@@ -5,9 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/disk_image_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod disk_image_scans;
+mod optical_image_scans;
 #[path = "modules/iso_9660_discs.rs"]
 #[allow(dead_code)]
 mod iso_9660_discs;
@@ -17,7 +17,7 @@ mod iso_9660_image;
 
 use debar_formats::ISO_9660_IMAGES;
 use debar_scan::Limits;
-use disk_image_scans::{Scanned, scanned_by, scanned_within};
+use optical_image_scans::{Scanned, scanned_by, scanned_within};
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, INNER, JOLIET, NAMED, NOT_ACCOUNTED_FOR, PRIMARY,
     ROOT, SECOND, SECTOR, SUPPLEMENTARY, a_directory, boot_entry, descriptor, directory, file,

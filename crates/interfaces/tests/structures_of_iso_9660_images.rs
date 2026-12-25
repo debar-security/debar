@@ -5,9 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/disk_image_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod disk_image_scans;
+mod optical_image_scans;
 #[path = "modules/iso_9660_discs.rs"]
 #[allow(dead_code)]
 mod iso_9660_discs;
@@ -20,7 +20,7 @@ use std::io::Write;
 use debar_formats::ISO_9660_IMAGES;
 use debar_image::FoundBy;
 use debar_scan::Limits;
-use disk_image_scans::{
+use optical_image_scans::{
     LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_by, scanned_within,
 };
 use iso_9660_discs::{

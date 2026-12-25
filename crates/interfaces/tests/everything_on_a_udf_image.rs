@@ -5,9 +5,9 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/disk_image_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod disk_image_scans;
+mod optical_image_scans;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
@@ -16,7 +16,7 @@ mod iso_9660_image;
 mod udf_image;
 
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
-use disk_image_scans::{Scanned, scanned_by};
+use optical_image_scans::{Scanned, scanned_by};
 use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
 use udf_image::{
     Extent, Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, tagged, udf_image,

@@ -1,6 +1,6 @@
 use debar_formats::ISO_9660_IMAGES;
 
-use crate::disk_image_scans::{Scanned, scanned_by};
+use crate::optical_image_scans::{Scanned, scanned_by};
 use crate::iso_9660_image::{self, DIRECTORY, Fields};
 
 pub const SECTOR: usize = 2048;

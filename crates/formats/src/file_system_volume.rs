@@ -40,11 +40,11 @@ const SQUASHFS_VERSIONS: std::ops::RangeInclusive<u16> = 1..=4;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileSystemVolume {
     HfsPlus,
+    Hfs,
     Apfs,
     ExFat,
     Ntfs,
     Fat,
-    Hfs,
     Ext,
     Xfs,
     SquashFs,

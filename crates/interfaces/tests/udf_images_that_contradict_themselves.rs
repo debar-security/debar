@@ -5,15 +5,15 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/disk_image_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod disk_image_scans;
+mod optical_image_scans;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
 
 use debar_formats::UDF_IMAGES;
-use disk_image_scans::{Scanned, scanned_by};
+use optical_image_scans::{Scanned, scanned_by};
 use udf_image::{Form, PartitionKind, UdfFile, UdfNode, Volume, sealed_again, udf_image};
 
 const SECTOR: usize = 2048;

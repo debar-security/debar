@@ -5,20 +5,20 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/disk_image_scans.rs"]
-#[allow(dead_code)]
-mod disk_image_scans;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
+#[path = "modules/optical_image_scans.rs"]
+#[allow(dead_code)]
+mod optical_image_scans;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
 
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use debar_image::FoundBy;
-use disk_image_scans::{Forgetting, HandedOn, Scanned, scanned_by};
 use iso_9660_image::{Contents, Fields, Node, iso_9660_image};
+use optical_image_scans::{Forgetting, HandedOn, Scanned, scanned_by};
 use udf_image::{
     DELETED, Extent, FIRST_FILE_SECTOR, Form, HIDDEN, PartitionKind, UdfFile, UdfNode, Volume,
     udf_image, udf_volume_put_on,

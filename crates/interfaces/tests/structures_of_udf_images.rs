@@ -5,12 +5,12 @@
     clippy::arithmetic_side_effects
 )]
 
-#[path = "modules/disk_image_scans.rs"]
-#[allow(dead_code)]
-mod disk_image_scans;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
+#[path = "modules/optical_image_scans.rs"]
+#[allow(dead_code)]
+mod optical_image_scans;
 #[path = "../../../acceptance/tests/builders/udf_image.rs"]
 #[allow(dead_code)]
 mod udf_image;
@@ -20,8 +20,8 @@ use std::io::Write as _;
 use debar_formats::{ISO_9660_IMAGES, UDF_IMAGES};
 use debar_image::FoundBy;
 use debar_scan::Limits;
-use disk_image_scans::{Scanned, scanned_by, scanned_within};
 use iso_9660_image::{Contents, DIRECTORY, Fields, Node, iso_9660_image};
+use optical_image_scans::{Scanned, scanned_by, scanned_within};
 use udf_image::{
     DELETED, Extent, FIRST_FILE_SECTOR, Form, PartitionKind, UdfFile, UdfNode, Volume,
     sealed_again, tagged, udf_image, udf_volume_put_on,
