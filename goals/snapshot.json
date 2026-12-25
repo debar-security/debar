@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T10:10:41Z",
+ "generatedAt": "2026-12-25T10:24:18Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -352,9 +352,9 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -2219,7 +2219,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 41,
+    "open": 42,
     "closed14d": 18,
     "active": 7,
     "waiting": 0
@@ -2620,6 +2620,16 @@
      "number": 971,
      "title": "A malformed baseline JPEG decoded as a whole picture costs up to 1.5 times the most its charge allows",
      "url": "https://github.com/debar-security/debar/issues/971",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1021,
+     "title": "The night's fuzzing of main did not finish",
+     "url": "https://github.com/debar-security/debar/issues/1021",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3292,9 +3302,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "eba80c8ddbfa2f80452faeba5c73a92b0c9beb6f",
-     "committedAt": "2026-12-25T08:30:24Z",
-     "commitsBehindMain": 1,
+     "sha": "5d9125010dd559244d5a05607fe10cc707d45cf9",
+     "committedAt": "2026-12-25T09:55:25Z",
+     "commitsBehindMain": 0,
      "mainHead": "5d9125010dd559244d5a05607fe10cc707d45cf9"
     },
     "checks": {
@@ -4114,7 +4124,7 @@
      "title": "Build what the tests measure once, before any test waits for it",
      "url": "https://github.com/debar-security/debar/pull/1019",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "none",
