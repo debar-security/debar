@@ -5258,6 +5258,10 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Lha
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
+        | ObjectKind::XmlWord
+        | ObjectKind::XmlSpreadsheet
+        | ObjectKind::XmlDataPackage
+        | ObjectKind::XmlHangul
         | ObjectKind::Ole2 => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
@@ -5331,10 +5335,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Iso9660
         | ObjectKind::GuidPartitionTable
         | ObjectKind::ApplePartitionMap
-        | ObjectKind::XmlDataPackage
-        | ObjectKind::XmlWord
-        | ObjectKind::XmlSpreadsheet
-        | ObjectKind::XmlHangul
         | ObjectKind::WindowsShortcut
         | ObjectKind::Udf
         | ObjectKind::Alz
