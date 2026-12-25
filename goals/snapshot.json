@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T16:55:35Z",
+ "generatedAt": "2026-12-25T17:26:38Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -142,11 +142,11 @@
     "XDP packages"
    ],
    "label": "goal: Detection: office documents",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 3,
     "closed14d": 6,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -157,12 +157,20 @@
      "url": "https://github.com/debar-security/debar/issues/1034",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": {
-      "branch": null,
-      "stale": true
-     },
-     "pr": null
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1068,
+      "title": "Scan Office documents encrypted with the default password decrypted",
+      "url": "https://github.com/debar-security/debar/pull/1068",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "pending",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1035,
@@ -872,7 +880,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 12,
     "active": 1,
     "waiting": 0
@@ -914,6 +922,16 @@
      "number": 1043,
      "title": "Some forms of body and logical signatures are refused",
      "url": "https://github.com/debar-security/debar/issues/1043",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1069,
+     "title": "Debar and the reference agree on 50,000 real files",
+     "url": "https://github.com/debar-security/debar/issues/1069",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1092,7 +1110,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1259,7 +1277,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1776,7 +1794,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -2587,9 +2605,9 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 10,
+    "open": 9,
     "closed14d": 3,
-    "active": 6,
+    "active": 5,
     "waiting": 0
    },
    "measurement": null,
@@ -2688,27 +2706,6 @@
       "number": 1048,
       "title": "Refuse an update that would publish without one of the publisher's databases",
       "url": "https://github.com/debar-security/debar/pull/1048",
-      "draft": true,
-      "conflicts": false,
-      "gates": {
-       "ci": "pending",
-       "review": "none",
-       "harness": "none"
-      }
-     }
-    },
-    {
-     "number": 1045,
-     "title": "In a user namespace, another user's files can pass for the scanner's own",
-     "url": "https://github.com/debar-security/debar/issues/1045",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Progress",
-     "claim": null,
-     "pr": {
-      "number": 1058,
-      "title": "Take a file for Debar's own only where its owner's number stands for one user",
-      "url": "https://github.com/debar-security/debar/pull/1058",
       "draft": true,
       "conflicts": false,
       "gates": {
@@ -3076,11 +3073,11 @@
     "Daemon only if continuous scanning or the reference scanner's daemon protocol is needed and agreed"
    ],
    "label": "goal: After the first release",
-   "state": "not-started",
+   "state": "active",
    "counts": {
-    "open": 132,
+    "open": 133,
     "closed14d": 0,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -4336,6 +4333,27 @@
      "pr": null
     },
     {
+     "number": 1045,
+     "title": "In a user namespace, another user's files can pass for the scanner's own",
+     "url": "https://github.com/debar-security/debar/issues/1045",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1058,
+      "title": "Take a file for Debar's own only where its owner's number stands for one user",
+      "url": "https://github.com/debar-security/debar/pull/1058",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
+    },
+    {
      "number": 1046,
      "title": "Three small gaps around the mapped image and passed sockets",
      "url": "https://github.com/debar-security/debar/issues/1046",
@@ -4414,7 +4432,6 @@
  "problems": [
   "#1036 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1035 is labelled claimed but no comment names its branch, so it reads as unclaimed",
-  "#1034 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1015 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#857 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#820 is labelled claimed but no comment names its branch, so it reads as unclaimed"
