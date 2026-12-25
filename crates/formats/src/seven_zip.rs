@@ -21,6 +21,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::seven_zip::entries::Entries;
@@ -28,6 +29,13 @@ use crate::seven_zip::entries::Entries;
 pub struct SevenZipArchives;
 
 pub static SEVEN_ZIP_ARCHIVES: SevenZipArchives = SevenZipArchives;
+
+pub const FORMAT: Format = Format {
+    name: "seven_zip",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::SevenZipSelfExtracting],
+    opened_by: &[&SEVEN_ZIP_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::SevenZip];
 
