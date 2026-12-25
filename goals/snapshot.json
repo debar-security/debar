@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T22:32:09Z",
+ "generatedAt": "2026-12-25T22:45:11Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -166,7 +166,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1846,11 +1846,19 @@
      "state": "open",
      "closedAt": null,
      "progress": "In Progress",
-     "claim": {
-      "branch": "memory-between-parts",
-      "stale": false
-     },
-     "pr": null
+     "claim": null,
+     "pr": {
+      "number": 1092,
+      "title": "Count what formats keep in memory between the parts of a file",
+      "url": "https://github.com/debar-security/debar/pull/1092",
+      "draft": true,
+      "conflicts": true,
+      "gates": {
+       "ci": "none",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 672,
@@ -3111,7 +3119,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 139,
+    "open": 140,
     "closed14d": 0,
     "active": 1,
     "waiting": 0
@@ -4513,6 +4521,16 @@
      "number": 1088,
      "title": "Debian packages, RPM packages and Zstandard files read as clean though their content is not opened",
      "url": "https://github.com/debar-security/debar/issues/1088",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1093,
+     "title": "memory.budget at auto does not read a limit on the process's address space",
+     "url": "https://github.com/debar-security/debar/issues/1093",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
