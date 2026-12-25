@@ -41,7 +41,6 @@ pub enum Limit {
     RegularExpressionSteps,
     RegularExpressionChoices,
     RegularExpressionStack,
-    RegularExpressionInstructionsPerStep,
     WaitingCandidates,
     HeldTypeFinds,
     TypeFindsLeftOut,
@@ -52,6 +51,7 @@ pub enum Limit {
     ProgramState,
     ProgramBuffers,
     PictureMemory,
+    ScriptMemory,
     LargestEmbeddedExecutable,
 }
 
@@ -109,7 +109,6 @@ impl Limit {
             | Self::RegularExpressionSteps
             | Self::RegularExpressionChoices
             | Self::RegularExpressionStack
-            | Self::RegularExpressionInstructionsPerStep
             | Self::HeldTypeFinds
             | Self::TypeFindsLeftOut
             | Self::WaitingCandidates
@@ -121,6 +120,7 @@ impl Limit {
             | Self::ProgramTime
             | Self::ProgramState
             | Self::PictureMemory
+            | Self::ScriptMemory
             | Self::LargestEmbeddedExecutable
             | Self::ProgramBuffers => false,
         }
@@ -131,6 +131,7 @@ impl Limit {
 pub enum Reached {
     Alerting(Limit),
     Silently(Limit),
+    CuttingShort(Limit),
     BeyondTheReference(Limit),
     DecliningTrust(Limit),
 }

@@ -1812,7 +1812,7 @@ fn finishing_after(instructions: u32) -> Program {
 }
 
 #[test]
-fn a_run_whose_last_work_lands_exactly_on_the_scan_time_limit_finishes_and_one_unit_past_it_is_refused()
+fn a_run_whose_last_work_lands_exactly_on_the_scan_work_limit_finishes_and_one_unit_past_it_is_refused()
  {
     const RATE: u64 = 3;
     let program = finishing_after(30);

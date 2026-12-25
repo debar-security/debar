@@ -52,15 +52,12 @@ pub struct UpdateSettings {
     pub compile_time: Duration,
     pub download_size: u64,
     pub download_time: Duration,
-    pub disk_space: u64,
     pub image_size: u64,
     pub keep_previous: u64,
     pub shared_image_folder: bool,
     pub keep_replaced_images_for: Option<Duration>,
     pub confinement_required: bool,
     pub skip_unsupported_signatures: bool,
-    pub program_proof_values: u64,
-    pub program_proof_steps: u64,
     pub program_proof_database_steps: u64,
 }
 
