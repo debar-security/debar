@@ -2831,6 +2831,7 @@ mod expression_search_cost {
     const NO_FILE_TYPES: &[u8] = b"0:0:7e7e7e7e7e7e7e7e:Never there:CL_TYPE_ANY:CL_TYPE_MAIL\n";
     const EXPRESSIONS: usize = 100;
     const FILE_BYTES: usize = 64 * 1024;
+    const BYTES_OF_MATCHES: usize = 4 * 1024;
 
     struct Shape {
         described: &'static str,
@@ -2926,7 +2927,7 @@ mod expression_search_cost {
         },
         Shape {
             described: "a wide gap before text the file holds",
-            expression: |number| format!(".{{0,900}}some words{number}?"),
+            expression: |number| format!(".{{0,900}}some words(?:{number})?"),
             options: "s",
             repeated: "some words ",
         },
@@ -2958,29 +2959,57 @@ mod expression_search_cost {
         },
     ];
 
-    fn compiled(shape: &Shape, expressions: usize, into: &Path) -> PathBuf {
+    struct Signature {
+        described: &'static str,
+        written: fn(usize) -> String,
+        repeated: &'static str,
+    }
+
+    const SIGNATURES_THAT_SEARCH_NOTHING: [Signature; 4] = [
+        Signature {
+            described: "an expression waiting for more matches than the file holds",
+            written: |number| format!("0&1;4d41524b;0>5/needle{number}[a-z]+x/"),
+            repeated: "some words ",
+        },
+        Signature {
+            described: "an expression waiting for text the file lacks",
+            written: |number| format!("0&1&2;4d41524b;ffeeddccbbaa99;0&1/needle{number}[a-z]+x/"),
+            repeated: "some words ",
+        },
+        Signature {
+            described: "an expression waiting while every match is counted",
+            written: |number| format!("0&1;4d41524b;0>50000/needle{number}[a-z]+x/"),
+            repeated: "MARK ",
+        },
+        Signature {
+            described: "text counted at every match",
+            written: |number| format!("0>{};4d41524b", 50_000 + number),
+            repeated: "MARK ",
+        },
+    ];
+
+    fn compiled(written: impl Fn(usize) -> String, signatures: usize, into: &Path) -> PathBuf {
         let databases = into.join("databases");
         std::fs::create_dir_all(&databases).unwrap();
-        let mut signatures = String::new();
-        for number in 0..expressions {
+        let mut lines = String::new();
+        for number in 0..signatures {
             writeln!(
-                signatures,
-                "Test.Expression{number};Target:0;0&1;4d41524b;0/{}/{}",
-                (shape.expression)(number),
-                shape.options
+                lines,
+                "Test.Expression{number};Target:0;{}",
+                written(number)
             )
             .unwrap();
         }
-        write_file(&databases.join("local.ldb"), signatures.as_bytes()).unwrap();
+        write_file(&databases.join("local.ldb"), lines.as_bytes()).unwrap();
         write_file(&databases.join("types.ftm"), NO_FILE_TYPES).unwrap();
         compile(&databases, into, "expression-search")
             .unwrap()
             .image
     }
 
-    fn measured(image: &Path, shape: &Shape, bytes: usize, into: &Path) -> (u64, u64) {
+    fn measured(image: &Path, repeated: &str, bytes: usize, into: &Path) -> (u64, u64) {
         let mut content = b"MARK ".to_vec();
-        content.extend(shape.repeated.bytes().cycle().take(bytes));
+        content.extend(repeated.bytes().cycle().take(bytes));
         let input = into.join("content");
         write_file(&input, &content).unwrap();
         (
@@ -2989,38 +3018,66 @@ mod expression_search_cost {
         )
     }
 
+    fn past_its_charge(described: &str, once: (u64, u64), twice: (u64, u64)) -> Option<String> {
+        let instructions = twice.0.saturating_sub(once.0);
+        let stood_for = twice
+            .1
+            .saturating_sub(once.1)
+            .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR);
+        println!("{described}: {instructions} instructions, charged {stood_for}");
+        (instructions > MOST_TIMES_THE_CHARGE * stood_for)
+            .then(|| format!("{described}: {instructions} for {stood_for}"))
+    }
+
     #[test]
     fn searching_for_a_signatures_regular_expression_never_costs_more_than_twice_what_it_is_charged()
      {
         let directory = scratch_directory("expression-search-cost").unwrap();
         let mut past_the_charge = Vec::new();
         for shape in &SHAPES {
-            let image = compiled(shape, EXPRESSIONS, &directory);
-            let once = measured(&image, shape, FILE_BYTES, &directory);
-            let twice_the_file = measured(&image, shape, 2 * FILE_BYTES, &directory);
-            let image = compiled(shape, 2 * EXPRESSIONS, &directory);
-            let twice_the_expressions = measured(&image, shape, FILE_BYTES, &directory);
+            let written = |number| {
+                format!(
+                    "0&1;4d41524b;0/{}/{}",
+                    (shape.expression)(number),
+                    shape.options
+                )
+            };
+            let image = compiled(written, EXPRESSIONS, &directory);
+            let once = measured(&image, shape.repeated, FILE_BYTES, &directory);
+            let twice_the_file = measured(&image, shape.repeated, 2 * FILE_BYTES, &directory);
+            let image = compiled(written, 2 * EXPRESSIONS, &directory);
+            let twice_the_expressions = measured(&image, shape.repeated, FILE_BYTES, &directory);
             for (doubled, twice) in [
                 ("file", twice_the_file),
                 ("expressions", twice_the_expressions),
             ] {
-                let instructions = twice.0.saturating_sub(once.0);
-                let stood_for = twice
-                    .1
-                    .saturating_sub(once.1)
-                    .saturating_mul(INSTRUCTIONS_A_UNIT_STANDS_FOR);
-                println!(
-                    "{}, twice the {doubled}: {instructions} instructions, charged {stood_for}",
-                    shape.described
-                );
-                if instructions > MOST_TIMES_THE_CHARGE * stood_for {
-                    past_the_charge.push(format!(
-                        "{}, twice the {doubled}: {instructions} for {stood_for}",
-                        shape.described
-                    ));
-                }
+                let described = format!("{}, twice the {doubled}", shape.described);
+                past_the_charge.extend(past_its_charge(&described, once, twice));
             }
         }
+        assert!(
+            past_the_charge.is_empty(),
+            "{REQUIREMENT}: {past_the_charge:?}"
+        );
+    }
+
+    #[test]
+    fn a_signature_that_searches_nothing_never_costs_more_than_twice_what_it_is_charged() {
+        let directory = scratch_directory("signatures-that-search-nothing").unwrap();
+        let past_the_charge: Vec<String> = SIGNATURES_THAT_SEARCH_NOTHING
+            .iter()
+            .filter_map(|signature| {
+                let measured_with = |signatures| {
+                    let image = compiled(signature.written, signatures, &directory);
+                    measured(&image, signature.repeated, BYTES_OF_MATCHES, &directory)
+                };
+                past_its_charge(
+                    signature.described,
+                    measured_with(EXPRESSIONS),
+                    measured_with(2 * EXPRESSIONS),
+                )
+            })
+            .collect();
         assert!(
             past_the_charge.is_empty(),
             "{REQUIREMENT}: {past_the_charge:?}"

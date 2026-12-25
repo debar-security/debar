@@ -9,6 +9,7 @@ use debar_image::{
 
 use crate::executable_layout::LayoutState;
 use crate::pattern_scan::{PatternDetection, PatternScanError, PatternSettings};
+use crate::work_meter::{CandidateWork, WorkMeter};
 
 const BITS_PER_WORD: u32 = u64::BITS;
 
@@ -386,7 +387,10 @@ impl<'m> LogicalState<'m> {
         index: u16,
         matches: &CountedMatches,
         pass: MatchingPass,
+        work: &WorkMeter,
     ) -> Result<Counted, PatternScanError> {
+        work.charge_candidates_within_the_budget(CandidateWork::Counted)
+            .map_err(PatternScanError::Input)?;
         let record = self
             .view
             .signature(id)

@@ -82,6 +82,22 @@ pub(crate) fn match_plug_ins<'m>(
     object: &mut WholeObject<'_>,
     work: &mut WorkMeter,
 ) -> Result<RegularExpressions, PatternScanError> {
+    let mut searched = RegularExpressions::default();
+    match match_each_plug_in(group, plug_ins, state, request, object, work, &mut searched) {
+        Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => Ok(searched),
+        Err(error) => Err(error),
+    }
+}
+
+fn match_each_plug_in<'m>(
+    group: SignatureGroup,
+    plug_ins: &PlugInSubsignatures<'m>,
+    state: &mut LogicalState<'_>,
+    request: &PlugInRequest<'_, 'm>,
+    object: &mut WholeObject<'_>,
+    work: &mut WorkMeter,
+    searched: &mut RegularExpressions,
+) -> Result<(), PatternScanError> {
     let object_length = object.length();
     let windows = Windows::of(
         request.windows,
@@ -89,7 +105,7 @@ pub(crate) fn match_plug_ins<'m>(
     );
     for record in plug_ins.comparisons() {
         let record = record.map_err(|reason| malformed(group, reason))?;
-        compare_bytes(&record, state, object, &windows)?;
+        compare_bytes(&record, state, object, &windows, work)?;
     }
     if let Some(hash) = request.image_fuzzy_hash {
         for (signature, subsignature) in plug_ins.image_hash_subsignatures(hash) {
@@ -99,6 +115,7 @@ pub(crate) fn match_plug_ins<'m>(
                     subsignature,
                     &CountedMatches::Once,
                     MatchingPass::Main,
+                    work,
                 )?;
                 if counted.saturated {
                     break;
@@ -111,13 +128,10 @@ pub(crate) fn match_plug_ins<'m>(
         .largest_object_for_regular_expressions
         .is_some_and(|largest| object_length > largest)
     {
-        return any_would_be_searched(group, plug_ins, state, request, object_length);
+        *searched = any_would_be_searched(group, plug_ins, state, request, object_length, work)?;
+        return Ok(());
     }
-    let mut searched = RegularExpressions::default();
-    match search_expressions(group, plug_ins, state, request, object, work, &mut searched) {
-        Ok(()) | Err(PatternScanError::Input(InputError::WorkSpent)) => Ok(searched),
-        Err(error) => Err(error),
-    }
+    search_expressions(group, plug_ins, state, request, object, work, searched)
 }
 
 fn search_expressions<'m>(
@@ -146,11 +160,11 @@ fn search_expressions<'m>(
         let Some(record) = expression_to_search(
             group,
             plug_ins,
-            index,
-            trigger,
+            (index, trigger),
             state,
             request,
             object_length,
+            work,
         )?
         else {
             continue;
@@ -189,6 +203,7 @@ fn search_expressions<'m>(
                 record.subsignature,
                 &CountedMatches::EachStart(starts),
                 MatchingPass::Main,
+                work,
             )?;
         }
     }
@@ -281,17 +296,18 @@ fn any_would_be_searched<'m>(
     state: &LogicalState<'_>,
     request: &PlugInRequest<'_, 'm>,
     object_length: u64,
+    work: &WorkMeter,
 ) -> Result<RegularExpressions, PatternScanError> {
     for (index, trigger) in plug_ins.expression_triggers().enumerate() {
         if armed_to_run(trigger, state)
             && expression_to_search(
                 group,
                 plug_ins,
-                index,
-                trigger,
+                (index, trigger),
                 state,
                 request,
                 object_length,
+                work,
             )?
             .is_some_and(|record| {
                 subject_of(
@@ -328,12 +344,14 @@ fn armed_to_run(trigger: ExpressionTrigger, state: &LogicalState<'_>) -> bool {
 fn expression_to_search<'m>(
     group: SignatureGroup,
     plug_ins: &PlugInSubsignatures<'m>,
-    index: usize,
-    trigger: ExpressionTrigger,
+    (index, trigger): (usize, ExpressionTrigger),
     state: &LogicalState<'_>,
     request: &PlugInRequest<'_, 'm>,
     object_length: u64,
+    work: &WorkMeter,
 ) -> Result<Option<ExpressionRecord<'m>>, PatternScanError> {
+    work.charge_expression_within_the_budget(ExpressionWork::TriggerWeighed)
+        .map_err(PatternScanError::Input)?;
     if !state.may_report_here(
         trigger.signature,
         request.image,
@@ -374,11 +392,11 @@ fn first_ends_read_once<'m>(
         let Some(record) = expression_to_search(
             group,
             plug_ins,
-            index,
-            trigger,
+            (index, trigger),
             state,
             request,
             object_length,
+            work,
         )?
         else {
             continue;
@@ -471,6 +489,7 @@ fn compare_bytes(
     state: &mut LogicalState<'_>,
     object: &mut WholeObject<'_>,
     windows: &Windows,
+    work: &WorkMeter,
 ) -> Result<(), PatternScanError> {
     let comparison = &record.comparison;
     if !state.has_pattern(record.signature, comparison.subsignature)? {
@@ -512,6 +531,7 @@ fn compare_bytes(
                 record.subsignature,
                 &CountedMatches::Once,
                 MatchingPass::Main,
+                work,
             )?;
             if counted.saturated {
                 break;
