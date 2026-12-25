@@ -17,12 +17,20 @@ use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, S
 use crate::context::ModuleContext;
 use crate::egg::as_the_format_states_it::{Bytes, Place, Stated, step_at};
 use crate::egg::files::Files;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 
 pub struct EggArchives;
 
 pub static EGG_ARCHIVES: EggArchives = EggArchives;
+
+pub const FORMAT: Format = Format {
+    name: "egg",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::EggSelfExtracting],
+    opened_by: &[&EGG_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Egg];
 

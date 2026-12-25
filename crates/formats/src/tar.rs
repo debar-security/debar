@@ -14,6 +14,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::tar::entries::Entries;
@@ -22,6 +23,13 @@ use crate::tar::header::{BLOCK_BYTES, Recognised, recognised_header};
 pub struct TarArchives;
 
 pub static TAR_ARCHIVES: TarArchives = TarArchives;
+
+pub const FORMAT: Format = Format {
+    name: "tar",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&TAR_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::PosixTar, ObjectKind::OldTar];
 

@@ -14,6 +14,7 @@ use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, S
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -29,6 +30,13 @@ use crate::onenote::section::{FilesOfASection, files_of_a_section};
 pub struct OneNoteSections;
 
 pub static ONENOTE_SECTIONS: OneNoteSections = OneNoteSections;
+
+pub const FORMAT: Format = Format {
+    name: "onenote",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&ONENOTE_SECTIONS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::OneNote];
 

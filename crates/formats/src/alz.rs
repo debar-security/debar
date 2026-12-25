@@ -13,12 +13,20 @@ use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, S
 use crate::alz::members::Members;
 use crate::alz::walk::{Bytes, Place, Stated, step_at};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 
 pub struct AlzArchives;
 
 pub static ALZ_ARCHIVES: AlzArchives = AlzArchives;
+
+pub const FORMAT: Format = Format {
+    name: "alz",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&ALZ_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Alz];
 

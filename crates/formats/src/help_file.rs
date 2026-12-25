@@ -17,6 +17,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::help_file::header::{Header, HeaderRead, header_of};
 use crate::help_file::listing::{Chunks, Listed, Listing};
 use crate::help_file::members::HelpFileMembers;
@@ -26,6 +27,13 @@ use crate::object::Object;
 pub struct HelpFiles;
 
 pub static HELP_FILES: HelpFiles = HelpFiles;
+
+pub const FORMAT: Format = Format {
+    name: "help_file",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&HELP_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MicrosoftHelp];
 
