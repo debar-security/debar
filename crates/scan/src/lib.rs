@@ -20,6 +20,7 @@ mod process_spill;
 mod program_runs;
 mod readings_of_other_parts;
 mod report;
+mod room_for_names;
 mod scan;
 mod scan_end;
 mod scan_time;

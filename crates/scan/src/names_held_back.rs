@@ -1,8 +1,9 @@
-use debar_formats::{Accounts, GrowingRoom};
+use debar_formats::{Accounts, BoundedMemory};
 
 use crate::not_scanned::ContentNotScanned;
 use crate::readings_of_other_parts::{ReadingId, ReadingsOfOtherParts};
 use crate::report::LimitEvent;
+use crate::room_for_names::RoomForNames;
 use crate::texts_read::{HeldAgainst, TextId, TextsRead};
 
 const ROOM_FOR_A_NAME: u64 = 128;
@@ -28,16 +29,16 @@ pub(crate) struct NamesHeldBack {
     pub(crate) readings: ReadingsOfOtherParts,
     pub(crate) texts: TextsRead,
     names: Vec<NameHeldBack>,
-    room: GrowingRoom,
+    room: RoomForNames,
 }
 
 impl NamesHeldBack {
-    pub(crate) fn kept_in(accounts: &Accounts) -> Self {
+    pub(crate) fn kept_in(accounts: &Accounts, extra_content: &BoundedMemory) -> Self {
         Self {
             readings: ReadingsOfOtherParts::kept_in(accounts),
-            texts: TextsRead::kept_in(accounts),
+            texts: TextsRead::kept_in(RoomForNames::within(accounts, extra_content)),
             names: Vec::new(),
-            room: accounts.memory().growing_room(),
+            room: RoomForNames::within(accounts, extra_content),
         }
     }
 
@@ -52,11 +53,9 @@ impl NamesHeldBack {
             MetIn::ATextOfAMessage { text, place } => !self.texts.may_answer(text, place),
         };
         let is_held = !nothing_can_answer
-            && accounts
-                .work()
-                .charge_within_the_budget(UNITS_FOR_A_NAME)
-                .is_ok()
-            && self.room.grown_by(ROOM_FOR_A_NAME);
+            && self
+                .room
+                .admits(ROOM_FOR_A_NAME, UNITS_FOR_A_NAME, accounts);
         if !is_held {
             return Err(name);
         }

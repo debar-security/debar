@@ -9,7 +9,7 @@ use super::{MetIn, Name, NamesHeldBack, ROOM_FOR_A_NAME, UNITS_FOR_A_NAME};
 use crate::not_scanned::{ContentNotScanned, NotScannedCause, WhatWasNotScanned};
 use crate::readings_of_other_parts::PlaceInAContainer;
 use crate::report::{LayerId, LimitEvent, OmittedContent};
-use crate::texts_read::TextId;
+use crate::texts_read::{ROOM_FOR_A_TEXT, TextId};
 
 const WHOLE: (u64, u64) = (100, 200);
 
@@ -27,7 +27,7 @@ impl Held {
     fn within(room: Option<u64>, work: u64) -> Self {
         let accounts =
             Accounts::kept_apart(BoundedMemory::bounded_by(room), WorkMeter::allowing(work));
-        let mut names = NamesHeldBack::kept_in(&accounts);
+        let mut names = NamesHeldBack::kept_in(&accounts, &BoundedMemory::bounded_by(Some(0)));
         let message = names.texts.message_within(None, &accounts).unwrap();
         Self {
             names,
@@ -276,34 +276,58 @@ fn a_block_of_a_text_does_not_answer_for_what_the_text_was_decoded_from() {
 }
 
 #[test]
-fn every_name_is_given_once_anything_could_not_be_recorded() {
-    let texts = 3 * 256;
-    let answered = |room| {
-        let mut held = Held::within(Some(room), u64::MAX);
-        let written = held.as_written(held.message, WHOLE);
-        held.as_stated_and_scanned(held.message, WHOLE);
-        assert!(held.damage(written, None));
-        let lines = LinesRead {
-            from: 300,
-            to: 400,
+fn a_text_not_recorded_leaves_only_what_holds_it_without_an_answer() {
+    let mut held = Held::of_a_message();
+    let mut texts = Vec::new();
+    for start in [0, 1_000] {
+        let stretch = (start, start + 100);
+        texts.push(held.as_written(held.message, stretch));
+        held.as_stated_and_scanned(held.message, stretch);
+    }
+    let [of_a_missing_text, another] = texts[..] else {
+        unreachable!()
+    };
+    held.names.texts.misses_a_text_in(of_a_missing_text);
+    assert!(held.damage(of_a_missing_text, None));
+    assert!(held.damage(another, None));
+    assert_eq!(held.named(), 1);
+}
+
+#[test]
+fn a_text_refused_for_want_of_room_is_missing_in_what_holds_it() {
+    for (room, named) in [(4 * ROOM_FOR_A_TEXT, 0), (4 * ROOM_FOR_A_TEXT - 1, 1)] {
+        let accounts = Accounts::kept_apart(
+            BoundedMemory::bounded_by(Some(room)),
+            WorkMeter::unlimited(),
+        );
+        let extra_content = BoundedMemory::bounded_by(Some(ROOM_FOR_A_NAME));
+        let mut names = NamesHeldBack::kept_in(&accounts, &extra_content);
+        let message = names.texts.message_within(None, &accounts).unwrap();
+        let mut held = Held {
+            names,
+            accounts,
+            message,
+        };
+        let written = held.as_written(message, WHOLE);
+        held.as_stated_and_scanned(message, WHOLE);
+        let inside = LinesRead {
+            from: 10,
+            to: 20,
             decoded: Decoded::AsWritten,
             because: ReadBecause::ItMayBeReadSoToo,
         };
-        let one_more = held
-            .names
-            .texts
-            .lines_of(held.message, lines, &held.accounts);
-        (one_more.is_some(), held.named())
-    };
-    assert_eq!(answered(texts + 256 + ROOM_FOR_A_NAME), (true, 0));
-    assert_eq!(answered(texts + 255 + ROOM_FOR_A_NAME), (false, 1));
+        let recorded = held.names.texts.lines_of(written, inside, &held.accounts);
+        assert_eq!(recorded.is_some(), named == 0);
+        assert!(held.damage(written, None));
+        assert_eq!(held.named(), named);
+    }
 }
 
 #[test]
 fn a_name_is_held_back_only_with_room_and_work_for_it() {
     for (room, work, is_held) in [(0, 0, true), (1, 0, false), (0, 1, false)] {
         let mut held = Held::within(
-            Some(2 * 256 + ROOM_FOR_A_NAME - room),
+            Some(2 * ROOM_FOR_A_TEXT + ROOM_FOR_A_NAME - room),
             3 * UNITS_FOR_A_NAME - work,
         );
         let written = held.as_written(held.message, WHOLE);

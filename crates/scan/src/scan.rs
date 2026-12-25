@@ -263,7 +263,13 @@ fn scan_stopped_by(
         ),
     );
     let mut scan = Scan {
-        names_held_back: NamesHeldBack::kept_in(&accounts),
+        names_held_back: NamesHeldBack::kept_in(
+            &accounts,
+            &BoundedMemory::sharing(
+                &held_beyond_the_reference,
+                settings.limits.extra_content.most_bytes_held,
+            ),
+        ),
         damage_in_the_lines_at: None,
         accounts,
         image,
@@ -948,7 +954,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn note_what_was_already_read(&mut self, already_read: Vec<AlreadyRead>) {
         for read in already_read {
             let Some(container) = self.text_of_the_current() else {
-                return;
+                if let AlreadyRead::TheSameMessage { before, .. } = read {
+                    self.names_held_back
+                        .texts
+                        .misses_a_text_in(TextId::opened_as(before.opening));
+                }
+                continue;
             };
             match read {
                 AlreadyRead::LinesScannedInAPart(lines) => {

@@ -1,8 +1,10 @@
 use std::collections::BTreeMap;
 
-use debar_formats::{Accounts, Decoded, GrowingRoom, LinesRead, OpenedMessage, ReadBecause};
+use debar_formats::{Accounts, Decoded, LinesRead, OpenedMessage, ReadBecause};
 
-const ROOM_FOR_A_TEXT: u64 = 256;
+use crate::room_for_names::RoomForNames;
+
+pub(crate) const ROOM_FOR_A_TEXT: u64 = 256;
 const UNITS_FOR_AN_ENTRY: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -11,6 +13,10 @@ pub(crate) struct TextId(pub(crate) usize);
 impl TextId {
     pub(crate) fn as_an_opening(self) -> u64 {
         u64::try_from(self.0).unwrap_or(u64::MAX)
+    }
+
+    pub(crate) fn opened_as(opening: u64) -> Self {
+        Self(usize::try_from(opening).unwrap_or(usize::MAX))
     }
 }
 
@@ -52,6 +58,7 @@ struct Text {
     may_be_read_otherwise: bool,
     opened_before: Option<OpenedMessage>,
     content_from: u64,
+    a_text_in_it_is_missing: bool,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -79,38 +86,39 @@ pub(crate) struct TextsRead {
     of_lines: BTreeMap<Stretch, TextId>,
     as_stated: BTreeMap<(TextId, u64), Covered>,
     blocks: BTreeMap<(TextId, u64), Covered>,
-    room: GrowingRoom,
-    all_was_recorded: bool,
+    room: RoomForNames,
 }
 
 impl TextsRead {
-    pub(crate) fn kept_in(accounts: &Accounts) -> Self {
+    pub(crate) fn kept_in(room: RoomForNames) -> Self {
         Self {
             texts: Vec::new(),
             of_lines: BTreeMap::new(),
             as_stated: BTreeMap::new(),
             blocks: BTreeMap::new(),
-            room: accounts.memory().growing_room(),
-            all_was_recorded: true,
+            room,
         }
     }
 
-    fn admits(&mut self, room: u64, accounts: &Accounts) -> bool {
-        let admitted = accounts
-            .work()
-            .charge_within_the_budget(UNITS_FOR_AN_ENTRY)
-            .is_ok()
-            && self.room.grown_by(room);
-        self.all_was_recorded &= admitted;
-        admitted
+    fn added(&mut self, text: Text, accounts: &Accounts) -> Option<TextId> {
+        if !self
+            .room
+            .admits(ROOM_FOR_A_TEXT, UNITS_FOR_AN_ENTRY, accounts)
+        {
+            if let Some(container) = text.container {
+                self.misses_a_text_in(container);
+            }
+            return None;
+        }
+        let id = TextId(self.texts.len());
+        self.texts.push(text);
+        Some(id)
     }
 
-    fn added(&mut self, text: Text, accounts: &Accounts) -> Option<TextId> {
-        self.admits(ROOM_FOR_A_TEXT, accounts).then(|| {
-            let id = TextId(self.texts.len());
-            self.texts.push(text);
-            id
-        })
+    pub(crate) fn misses_a_text_in(&mut self, TextId(at): TextId) {
+        if let Some(text) = self.texts.get_mut(at) {
+            text.a_text_in_it_is_missing = true;
+        }
     }
 
     pub(crate) fn message_within(
@@ -127,6 +135,7 @@ impl TextsRead {
                 may_be_read_otherwise,
                 opened_before: None,
                 content_from: 0,
+                a_text_in_it_is_missing: false,
             },
             accounts,
         )
@@ -162,6 +171,7 @@ impl TextsRead {
                     may_be_read_otherwise,
                     opened_before: None,
                     content_from: 0,
+                    a_text_in_it_is_missing: false,
                 },
                 accounts,
             )?;
@@ -237,8 +247,7 @@ impl TextsRead {
                 && let Some(place) = place
                     .checked_sub(read.content_from)
                     .and_then(|ahead| before.content_from.checked_add(ahead))
-                && let Ok(opening) = usize::try_from(before.opening)
-                && self.is_covered(&self.blocks, TextId(opening), place)
+                && self.is_covered(&self.blocks, TextId::opened_as(before.opening), place)
             {
                 return true;
             }
@@ -280,12 +289,11 @@ impl TextsRead {
         let mut reached = vec![false; self.texts.len()];
         let mut to_follow = Vec::new();
         for (at, text) in self.texts.iter().enumerate() {
-            if let Some(before) = text.opened_before
-                && let Ok(opening) = usize::try_from(before.opening)
-            {
-                leads_to.push((TextId(at), opening));
+            if let Some(before) = text.opened_before {
+                leads_to.push((TextId(at), TextId::opened_as(before.opening).0));
             }
             match (text.container, text.lines) {
+                _ if text.a_text_in_it_is_missing => to_follow.push(at),
                 (None, _) => to_follow.push(at),
                 (Some(container), Some(lines))
                     if lines.decoded == Decoded::AsWritten
@@ -319,9 +327,6 @@ pub(crate) struct TextsWeighed<'t> {
 
 impl TextsWeighed<'_> {
     pub(crate) fn answer(&self, text: TextId, place: Option<u64>, against: HeldAgainst) -> bool {
-        if !self.texts.all_was_recorded {
-            return false;
-        }
         let TextId(at) = text;
         if !self.read_as_stated.get(at).copied().unwrap_or(true) {
             return true;
