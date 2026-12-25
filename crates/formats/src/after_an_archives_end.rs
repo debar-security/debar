@@ -5,10 +5,19 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
+use crate::little_endian::read_within;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
 const PIECE: u64 = 64 * 1024;
+const BYTES_OF_A_FIRST_MARK: u64 = 6;
+const FIRST_MARKS_BEHIND_ZEROS: [(&[u8], u64); 5] = [
+    (b"\x01CD001", 32_768),
+    (b"CD001", 32_769),
+    (b"BEA01", 32_769),
+    (b"H+\0\x04", 1024),
+    (b"HX\0\x05", 1024),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EntryTheEndCuts {
@@ -120,6 +129,23 @@ pub fn first_byte_not_zero(object: &Object<'_>, from: u64) -> Result<Option<u64>
     Ok(None)
 }
 
+pub fn start_of_the_disk_marked_at(
+    object: &Object<'_>,
+    first_not_zero: u64,
+    not_before: u64,
+) -> Result<Option<u64>, InputError> {
+    let present = object
+        .length()
+        .saturating_sub(first_not_zero)
+        .min(BYTES_OF_A_FIRST_MARK);
+    let read = read_within(object, first_not_zero, present)?.unwrap_or_default();
+    Ok(FIRST_MARKS_BEHIND_ZEROS
+        .iter()
+        .find(|(mark, _)| read.starts_with(mark))
+        .and_then(|(_, zeros)| first_not_zero.checked_sub(*zeros))
+        .filter(|start| *start >= not_before))
+}
+
 pub fn what_follows_the_end(
     archive: &Object<'_>,
     end: u64,
@@ -133,15 +159,17 @@ pub fn what_follows_the_end(
         Err(InputError::WorkSpent) => None,
         found => found?,
     };
-    Ok(found.map(|found| {
-        let into_its_block = found
-            .saturating_sub(end)
-            .checked_rem(in_blocks_of)
-            .unwrap_or(0);
-        let offset = found.saturating_sub(into_its_block);
-        ObjectWindow {
-            offset,
-            length: archive.length().saturating_sub(offset),
-        }
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    let into_its_block = found
+        .saturating_sub(end)
+        .checked_rem(in_blocks_of)
+        .unwrap_or(0);
+    let offset = start_of_the_disk_marked_at(archive, found, end)?
+        .unwrap_or_else(|| found.saturating_sub(into_its_block));
+    Ok(Some(ObjectWindow {
+        offset,
+        length: archive.length().saturating_sub(offset),
     }))
 }
