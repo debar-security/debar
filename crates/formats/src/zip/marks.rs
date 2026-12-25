@@ -56,10 +56,7 @@ impl<'a, 'o> MarksOfEither<'a, 'o> {
         }
     }
 
-    pub fn next_from(
-        &mut self,
-        from: u64,
-    ) -> Result<Option<(u64, &'static [u8])>, InputError> {
+    pub fn next_from(&mut self, from: u64) -> Result<Option<(u64, &'static [u8])>, InputError> {
         const MAY_BEGIN_A_MARK: u64 = 3;
         let mut from = from;
         loop {
@@ -97,9 +94,10 @@ impl<'a, 'o> MarksOfEither<'a, 'o> {
                 NextInTheWindow::Nowhere => true,
             };
             if !is_known {
-                *next = memchr::memmem::find(left, mark).map_or(NextInTheWindow::Nowhere, |index| {
-                    NextInTheWindow::At(from.saturating_add(as_offset(index)))
-                });
+                *next = memchr::memmem::find(left, mark)
+                    .map_or(NextInTheWindow::Nowhere, |index| {
+                        NextInTheWindow::At(from.saturating_add(as_offset(index)))
+                    });
             }
         }
         self.next

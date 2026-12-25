@@ -203,6 +203,28 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
+    pub(crate) fn objects_its_search_opened_as(&self, kind: ObjectKind) -> Vec<u64> {
+        let mut opened_at: Vec<u64> = self
+            .objects_its_search_found
+            .iter()
+            .filter(|found| found.scanned_as == kind)
+            .map(|found| found.starts_at)
+            .collect();
+        opened_at.sort_unstable();
+        opened_at
+    }
+
+    pub(crate) fn members_left_out_by_name_at(&self) -> Vec<u64> {
+        let mut left_out_at: Vec<u64> = self
+            .members_left_out
+            .iter()
+            .filter(|(_, left_out)| matches!(left_out, LeftOutOfAFind::NamedBy(_)))
+            .map(|(starts_at, _)| *starts_at)
+            .collect();
+        left_out_at.sort_unstable();
+        left_out_at
+    }
+
     pub(crate) fn the_part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
         self.windows_of_parts_waiting
             .range(..=at)

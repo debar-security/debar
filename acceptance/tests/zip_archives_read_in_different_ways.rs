@@ -1037,16 +1037,16 @@ fn telling_inside_a_member(
 }
 
 fn listed_from_the_start_of(host: &[u8], members: &[AnyMember]) -> Vec<u8> {
-    let (bytes, directory) = members.iter().fold(
-        (host.to_vec(), Vec::new()),
-        |(bytes, directory), member| {
-            let listed = member.central_record(bytes.len());
-            (
-                [bytes, member.local_record()].concat(),
-                [directory, listed].concat(),
-            )
-        },
-    );
+    let (bytes, directory) =
+        members
+            .iter()
+            .fold((host.to_vec(), Vec::new()), |(bytes, directory), member| {
+                let listed = member.central_record(bytes.len());
+                (
+                    [bytes, member.local_record()].concat(),
+                    [directory, listed].concat(),
+                )
+            });
     let entries = u16::try_from(members.len()).unwrap();
     let end = end_of(entries, directory.len(), bytes.len(), b"");
     [bytes, directory, end].concat()
@@ -1207,8 +1207,8 @@ fn in_stored_blocks_of(length: usize, bytes: &[u8]) -> Vec<u8> {
         .collect()
 }
 
-fn compressed_as(name: &str, method: u16, data: Vec<u8>, real: usize) -> AnyMember {
-    AnyMember::stored(name, &data).whose(|member| {
+fn compressed_as(name: &str, method: u16, data: &[u8], real: usize) -> AnyMember {
+    AnyMember::stored(name, data).whose(|member| {
         for header in [&mut member.local, &mut member.listed] {
             header.method = method;
             header.real = u32::try_from(real).unwrap();
@@ -1236,7 +1236,7 @@ fn an_archive_carried_as_it_stands_is_read_once_where_it_is_carried_and_names_no
     }));
     let in_blocks = |method, inner: &[u8], length| {
         let data = in_stored_blocks_of(length, inner);
-        let holder = compressed_as("inner.zip", method, data, inner.len());
+        let holder = compressed_as("inner.zip", method, &data, inner.len());
         archive_of(&[holder.clone(), first(), holder])
     };
     let one = |bytes: &[u8]| Entry::file("one", bytes);
@@ -1259,7 +1259,11 @@ fn an_archive_carried_as_it_stands_is_read_once_where_it_is_carried_and_names_no
                 &[SECOND_SCANNED],
             ),
             case("cut by the blocks", in_blocks(8, &long, 65_535), &[]),
-            case("cut by short blocks", in_blocks(8, &small, 40), &[SECOND_SCANNED]),
+            case(
+                "cut by short blocks",
+                in_blocks(8, &small, 40),
+                &[SECOND_SCANNED],
+            ),
             case(
                 "twice in a tar file",
                 tar_archive(&[one(&small), one(&small)]),
@@ -1308,7 +1312,7 @@ fn a_header_that_no_scanned_member_starts_with_is_named_whichever_directory_tell
     };
     let decoded_to_other_bytes = {
         let data = [&deflate(b"plain words")[..], &header].concat();
-        compressed_as("c.txt", 12, data, 11)
+        compressed_as("c.txt", 12, &data, 11)
     };
     check_each(
         "zip-headers-no-member-starts-with",

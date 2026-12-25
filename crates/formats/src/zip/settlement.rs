@@ -12,8 +12,8 @@ use crate::object::Object;
 use crate::zip::copied_out::{CopiedOut, DataOfAMember};
 use crate::zip::directories::{
     CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
-    LOCAL_HEADER_LENGTH, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
-    central_record_length, charge_a_structure, holds_the_magic, last_end_record,
+    LOCAL_HEADER_LENGTH, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR, central_record_length,
+    charge_a_structure, holds_the_magic, last_end_record,
 };
 use crate::zip::headers::{
     DeclaredSizes, LOCAL_HEADER_MAGIC, LONGEST_NAME_TESTED, alike_but_for_separators,
@@ -269,6 +269,7 @@ pub fn settled(
         marks: MarksOfEither::of(archive, [END_RECORD_MAGIC, &LOCAL_HEADER_MAGIC]),
         end_records_copied: CopiedOut::end_records(archive),
         headers_copied: CopiedOut::local_headers(archive),
+        listing_only_what_lies_in: None,
         headers_not_read: ChargedList::within(memory),
         members_handed_on: ChargedList::within(memory),
         records: ReadInPieces::of(archive),
@@ -289,6 +290,7 @@ struct Settling<'a, 'o> {
     marks: MarksOfEither<'a, 'o>,
     end_records_copied: CopiedOut<'a, 'o>,
     headers_copied: CopiedOut<'a, 'o>,
+    listing_only_what_lies_in: Option<(Directory, Range<u64>)>,
     headers_not_read: ChargedList<u64>,
     members_handed_on: ChargedList<MemberHandedOn>,
     records: ReadInPieces<'a, 'o>,
@@ -433,11 +435,10 @@ impl Settling<'_, '_> {
         if self.not_kept_in_memory.is_some() {
             return Ok(self.not_kept_in_memory);
         }
-        self.members_handed_on.sort_by_key(|member| member.header_at);
-        let headers = std::mem::replace(
-            &mut self.headers_not_read,
-            ChargedList::within(self.memory),
-        );
+        self.members_handed_on
+            .sort_by_key(|member| member.header_at);
+        let headers =
+            std::mem::replace(&mut self.headers_not_read, ChargedList::within(self.memory));
         for at in headers.as_slice().iter().copied() {
             charge_a_structure(self.archive)?;
             let members = self.members_handed_on.as_slice();
@@ -517,6 +518,15 @@ impl Settling<'_, '_> {
         copy: &Range<u64>,
         directory: &Directory,
     ) -> Result<bool, InputError> {
+        let is_known = self
+            .listing_only_what_lies_in
+            .as_ref()
+            .is_some_and(|(known, within)| {
+                known == directory && copy.start <= within.start && within.end <= copy.end
+            });
+        if is_known {
+            return Ok(true);
+        }
         let mut at = directory.starts_at;
         while let Some(record) = self.central_record_at(at)? {
             let next = at.saturating_add(record.length);
@@ -538,7 +548,11 @@ impl Settling<'_, '_> {
                 }
             }
         }
-        Ok(directory.starts_at >= copy.start)
+        let lists_only_that = directory.starts_at >= copy.start;
+        if lists_only_that {
+            self.listing_only_what_lies_in = Some((*directory, copy.clone()));
+        }
+        Ok(lists_only_that)
     }
 
     fn a_header_lies_unread_at(&self, at: u64) -> Result<bool, InputError> {
@@ -591,11 +605,7 @@ impl Settling<'_, '_> {
         }
     }
 
-    fn followed(
-        &mut self,
-        directory: &Directory,
-        ends_at: u64,
-    ) -> Result<Followed, InputError> {
+    fn followed(&mut self, directory: &Directory, ends_at: u64) -> Result<Followed, InputError> {
         let mut listed = 0u64;
         let mut at = directory.starts_at;
         let mut found_after = self.last_statement_at;

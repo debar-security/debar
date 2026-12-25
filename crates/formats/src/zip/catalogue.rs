@@ -436,13 +436,14 @@ impl Catalogue {
             &self.memory,
             told_in_several_ways,
             &mut |member| {
-            if !member.holds_nothing() {
-                not_read = not_read.saturating_add(1);
-                if unread_is_scanned && not_read <= most_files {
-                    self.pending.push_back(Indexed::ListedMember(member));
+                if !member.holds_nothing() {
+                    not_read = not_read.saturating_add(1);
+                    if unread_is_scanned && not_read <= most_files {
+                        self.pending.push_back(Indexed::ListedMember(member));
+                    }
                 }
-            }
-        })?;
+            },
+        )?;
         let is_contradicted = matches!(settled, Settled::Contradicted { .. });
         if is_contradicted && told_in_several_ways == ToldInSeveralWays::LeftOut {
             self.pending.truncate(pending_before);

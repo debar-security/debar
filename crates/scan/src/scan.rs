@@ -1203,22 +1203,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !named && told_in_several_ways == ToldInSeveralWays::LeftOut {
             return Ok(());
         }
-        let mut opened_at: Vec<u64> = self
+        let opened_at = self
             .current()
-            .objects_its_search_found
-            .iter()
-            .filter(|found| found.scanned_as == FOUND_AS_ONE_MEMBER)
-            .map(|found| found.starts_at)
-            .collect();
-        opened_at.sort_unstable();
-        let mut left_out_by_name_at: Vec<u64> = self
-            .current()
-            .members_left_out
-            .iter()
-            .filter(|(_, left_out)| matches!(left_out, LeftOutOfAFind::NamedBy(_)))
-            .map(|(starts_at, _)| *starts_at)
-            .collect();
-        left_out_by_name_at.sort_unstable();
+            .objects_its_search_opened_as(FOUND_AS_ONE_MEMBER);
+        let left_out_by_name_at = self.current().members_left_out_by_name_at();
         let apart = self.accounts.read_apart(&self.current().bytes);
         let memory = self.accounts.memory().clone();
         let modules = self.modules;
@@ -1252,11 +1240,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let is_settled = matches!(
             settled,
-            Ok(
-                Settled::EveryListedMemberIsAccountedFor
-                    | Settled::BytesAreListedTwice { .. }
-                    | Settled::AHeaderIsLeftOut { .. }
-            )
+            Ok(Settled::EveryListedMemberIsAccountedFor
+                | Settled::BytesAreListedTwice { .. }
+                | Settled::AHeaderIsLeftOut { .. })
         );
         if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
             not_read.clear();

@@ -36,6 +36,24 @@ pub struct CopiedOut<'a, 'o> {
     archive: &'a Object<'o>,
     mark: &'static [u8],
     of: Option<DecodedAgain<'o>>,
+    last_copy: Option<FoundCopied>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct FoundCopied {
+    data: DataOfAMember,
+    starts_at: u64,
+    mark_at: u64,
+    mark_decoded_at: u64,
+}
+
+impl FoundCopied {
+    fn goes_on_at(&self, data: DataOfAMember, at: u64, decoded_at: u64) -> bool {
+        self.data == data
+            && at.checked_sub(self.mark_at).is_some_and(|onwards| {
+                self.mark_decoded_at.checked_add(onwards) == Some(decoded_at)
+            })
+    }
 }
 
 impl<'a, 'o> CopiedOut<'a, 'o> {
@@ -44,6 +62,7 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
             archive,
             mark: END_RECORD_MAGIC,
             of: None,
+            last_copy: None,
         }
     }
 
@@ -52,6 +71,7 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
             archive,
             mark: &LOCAL_HEADER_MAGIC,
             of: None,
+            last_copy: None,
         }
     }
 
@@ -61,15 +81,26 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
         at: u64,
     ) -> Result<Option<Range<u64>>, InputError> {
         let archive = self.archive;
+        let last_copy = self.last_copy;
         let record = read_within(archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
         while let Some(copy) = self.next_mark_decoded_from(data)? {
             if !copy.from_the_mark.starts_with(&record) || record.is_empty() {
                 continue;
             }
-            let copied_before =
-                bytes_ending_alike(archive, data.starts_at..at, copy.before_the_mark)?;
+            let known = last_copy.filter(|last| last.goes_on_at(data, at, copy.decoded_at));
+            let not_compared = known.map_or(data.starts_at, |last| last.mark_at)..at;
+            let alike_from = bytes_alike_from(archive, not_compared.clone(), copy.before_the_mark)?;
+            let starts_at = known
+                .filter(|_| alike_from == not_compared.start)
+                .map_or(alike_from, |last| last.starts_at);
+            self.last_copy = Some(FoundCopied {
+                data,
+                starts_at,
+                mark_at: at,
+                mark_decoded_at: copy.decoded_at,
+            });
             return Ok(Some(
-                at.saturating_sub(copied_before)..at.saturating_add(record.as_slice().length()),
+                starts_at..at.saturating_add(record.as_slice().length()),
             ));
         }
         Ok(None)
@@ -115,12 +146,14 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
 struct AroundAMark<'d> {
     before_the_mark: &'d [u8],
     from_the_mark: &'d [u8],
+    decoded_at: u64,
 }
 
 struct DecodedAgain<'o> {
     data: DataOfAMember,
     stream: Stream<'o>,
     held: Vec<u8>,
+    forgotten: u64,
     searched: usize,
     is_whole: bool,
 }
@@ -141,6 +174,7 @@ impl<'o> DecodedAgain<'o> {
             data,
             stream: Stream::new(method, compressed, u64::MAX),
             held: Vec::new(),
+            forgotten: 0,
             searched: 0,
             is_whole: false,
         })
@@ -179,12 +213,17 @@ impl<'o> DecodedAgain<'o> {
         Ok(Some(AroundAMark {
             before_the_mark,
             from_the_mark,
+            decoded_at: self.forgotten.saturating_add(as_offset(at)),
         }))
     }
 
     fn decode_on(&mut self, archive: &Object<'_>) -> Result<(), InputError> {
-        let forgotten = self.searched.saturating_sub(LONGEST_STORED_BLOCK);
-        self.held.drain(..forgotten.min(self.held.len()));
+        let forgotten = self
+            .searched
+            .saturating_sub(LONGEST_STORED_BLOCK)
+            .min(self.held.len());
+        self.held.drain(..forgotten);
+        self.forgotten = self.forgotten.saturating_add(as_offset(forgotten));
         self.searched = self.searched.saturating_sub(forgotten);
         let before = self.held.len();
         self.held.resize(before.saturating_add(DECODED_AT_ONCE), 0);
@@ -197,33 +236,36 @@ impl<'o> DecodedAgain<'o> {
     }
 }
 
-fn bytes_ending_alike(
+fn bytes_alike_from(
     archive: &Object<'_>,
     raw: Range<u64>,
     decoded: &[u8],
 ) -> Result<u64, InputError> {
-    let mut alike = 0u64;
+    let mut alike_from = raw.end;
     let mut decoded = decoded;
     loop {
-        let end = raw.end.saturating_sub(alike);
         let length = COMPARED_AT_ONCE
-            .min(end.saturating_sub(raw.start))
+            .min(alike_from.saturating_sub(raw.start))
             .min(decoded.length());
         if length == 0 {
-            return Ok(alike);
+            return Ok(alike_from);
         }
         charge_searched(archive, length)?;
         let raw_piece =
-            read_within(archive, end.saturating_sub(length), length)?.unwrap_or_default();
-        let count = raw_piece
-            .iter()
-            .rev()
-            .zip(decoded.iter().rev())
-            .take_while(|(one, other)| one == other)
-            .count();
-        alike = alike.saturating_add(as_offset(count));
+            read_within(archive, alike_from.saturating_sub(length), length)?.unwrap_or_default();
+        let count = if decoded.ends_with(&raw_piece) {
+            raw_piece.len()
+        } else {
+            raw_piece
+                .iter()
+                .rev()
+                .zip(decoded.iter().rev())
+                .take_while(|(one, other)| one == other)
+                .count()
+        };
+        alike_from = alike_from.saturating_sub(as_offset(count));
         if as_offset(count) < length {
-            return Ok(alike);
+            return Ok(alike_from);
         }
         decoded = decoded
             .get(..decoded.len().saturating_sub(count))
