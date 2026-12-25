@@ -8,8 +8,8 @@ mod ppmd_units;
 #[path = "../../../crates/formats/src/rar/ppmd_model.rs"]
 mod ppmd_model;
 
-use ppmd_model::{BINARY_SCALE, Choice, Choices, PpmdModel, SymbolCoding};
-use ppmd_units::{Broken, Steps};
+use ppmd_model::{BINARY_SCALE, Choice, PpmdModel, StateRecord, SymbolCoding, UnmaskedStates};
+use ppmd_units::{Steps, Stop};
 
 const TOP: u32 = 1 << 24;
 const BOTTOM: u32 = 1 << 15;
@@ -198,9 +198,7 @@ impl PpmdEncoder {
 struct Free;
 
 impl Steps for Free {
-    type Stop = Broken;
-
-    fn take(&mut self, _steps: u32) -> Result<(), Broken> {
+    fn take(&mut self, _steps: u32) -> Result<(), Stop> {
         Ok(())
     }
 }
@@ -239,18 +237,33 @@ impl Encoding {
         }
         self.output
     }
+
+    fn among(&mut self, choices: impl Iterator<Item = (u8, u32)>, total: u32) -> Choice {
+        self.range /= total;
+        let mut below = 0u32;
+        for (index, (symbol, frequency)) in choices.enumerate() {
+            if frequency != 0 && self.wants(symbol) {
+                self.low = self.low.wrapping_add(below.wrapping_mul(self.range));
+                self.range = self.range.wrapping_mul(frequency);
+                self.normalised();
+                return Choice::Found(index);
+            }
+            below += frequency;
+        }
+        self.low = self.low.wrapping_add(below.wrapping_mul(self.range));
+        self.range = self.range.wrapping_mul(total - below);
+        Choice::Escaped
+    }
 }
 
 impl Steps for Encoding {
-    type Stop = Broken;
-
-    fn take(&mut self, _steps: u32) -> Result<(), Broken> {
+    fn take(&mut self, _steps: u32) -> Result<(), Stop> {
         Ok(())
     }
 }
 
 impl SymbolCoding for Encoding {
-    fn one_of_two(&mut self, symbol: u8, probability: u32) -> Result<bool, Broken> {
+    fn one_of_two(&mut self, symbol: u8, probability: u32) -> Result<bool, Stop> {
         let bound = (self.range >> 14) * probability;
         if self.wants(symbol) {
             self.range = bound;
@@ -262,24 +275,16 @@ impl SymbolCoding for Encoding {
         Ok(false)
     }
 
-    fn among(&mut self, choices: &Choices<'_>) -> Result<Choice, Broken> {
-        self.range /= choices.total;
-        let mut below = 0u32;
-        for (index, (symbol, frequency)) in choices.each().enumerate() {
-            if frequency != 0 && self.wants(symbol) {
-                self.low = self.low.wrapping_add(below.wrapping_mul(self.range));
-                self.range = self.range.wrapping_mul(frequency);
-                self.normalised();
-                return Ok(Choice::Found(index));
-            }
-            below += frequency;
-        }
-        self.low = self.low.wrapping_add(below.wrapping_mul(self.range));
-        self.range = self.range.wrapping_mul(choices.total - below);
-        Ok(Choice::Escaped)
+    fn among_all(&mut self, states: &[StateRecord], total: u32) -> Result<Choice, Stop> {
+        let choices = states.iter().map(|state| (state[0], u32::from(state[1])));
+        Ok(self.among(choices, total))
     }
 
-    fn after_an_escape(&mut self) -> Result<(), Broken> {
+    fn among_the_unmasked(&mut self, unmasked: &UnmaskedStates<'_>) -> Result<Choice, Stop> {
+        Ok(self.among(unmasked.each(), unmasked.total))
+    }
+
+    fn after_an_escape(&mut self) -> Result<(), Stop> {
         self.normalised();
         Ok(())
     }

@@ -1,13 +1,15 @@
 const START_TESTED: usize = 16;
 const LHA_METHOD_AT: usize = 2;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum UnopenedFormat {
-    SymbianInstaller,
-    OneNote,
-    Lha,
-    AppleDiskImage,
-    EncryptedAppleDiskImage,
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum UnopenedFormat {
+        SymbianInstaller,
+        OneNote,
+        Lha,
+        AppleDiskImage,
+        EncryptedAppleDiskImage,
+    }
 }
 
 const FIRST_BYTES: [(&[u8], UnopenedFormat); 5] = [

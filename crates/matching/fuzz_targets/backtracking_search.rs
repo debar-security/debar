@@ -12,7 +12,6 @@ const FUZZ_BOUNDS: BacktrackingBounds = BacktrackingBounds {
     steps_per_start: Some(2_000),
     live_choices: Some(200),
     stack_entries: DEFAULT_STACK_ENTRIES,
-    instructions_per_step: None,
 };
 const DEEPEST: u32 = 6;
 const LONGEST_SUBJECT: usize = 256;

@@ -27,7 +27,7 @@ There is no decision log: never create one, write to one, or treat one as settle
 | Where requirements live | `lazyspec.md` |
 | Who audited each dependency, whose audits we accept, and what waits | `architecture-overview/dependency-audits.md` |
 | Work set aside for later | `DEFERRED.md` |
-| What Debar does not scan, and why | `docs/not-scanned.md` |
+| What Debar does not scan, and why | `docs/not-scanned/` |
 | How a user checks a release, and builds it again to compare | `docs/checking-a-release.md` |
 | Which signature databases Debar supports, and what happens with the others | `docs/signature-databases.md` |
 | Work to do, who holds it, and its state | GitHub issues on the "Debar" board, https://github.com/orgs/debar-security/projects/1 |
@@ -84,7 +84,8 @@ Every task runs through the repository's skills; each `SKILL.md` carries its own
 
 - **Work starts by claiming its issue.** No change starts until its GitHub issue is claimed: find it (the work in hand, open issues, open pull requests) or create one, then `./in-toolchain cargo xtask claim <issue>...` (with `GH_TOKEN` exported). One branch holds an issue at a time; exit 3 means someone else holds it: stop, report the holder, never take over their branch. Steps: `.claude/skills/claim/SKILL.md` (Claude: `/claim`).
 - **Handing work in follows `.claude/skills/pr/SKILL.md`** (Claude: `/pr`), always as a pull request: `main` takes no direct pushes, and a pull request merges only when its required checks pass. It closes the issues the branch holds.
-- A change that drops, defers or adds support for a format updates `docs/not-scanned.md` in the same pull request, as `docs/beyond-the-reference.md` already requires for its cases.
+- A change that drops, defers or adds support for a format updates `docs/not-scanned/` in the same pull request, as `docs/beyond-the-reference.md` already requires for its cases.
+- A format has a file in `crates/formats/src` with its `FORMAT`: its name, its kinds and the modules that open it, none while Debar does not open it. A new one adds that file, its `mod` line and its line in `FORMATS` (`crates/formats/src/formats.rs`). A change that opens one gives its `FORMAT` a module and removes its page in `docs/not-scanned/not-yet/`.
 - One piece of work at a time within each of the three tracks in `architecture-overview/ROADMAP.md`, in the order it gives; the tracks run together.
 - A piece starts with its design agreed with a person: its principles in `PRODUCT.md`, how it spans the layers in `architecture-overview/ARCHITECTURE.md`, what it builds as requirements in `specs/`.
 - Requirements are written through `/lazyspec`, each married to its test. Before finishing any task, run `/lazyspec-validate`.

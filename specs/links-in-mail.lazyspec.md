@@ -34,9 +34,9 @@ What a scan reports for the links in a mail message, checked by default against 
 - A text part with a name and no encoding stated is checked as its lines decoded as base64.
 - An attachment, a part that is not text, a text larger than the signature format's scanner checks and a web page outside mail are not checked.
 
-## Checking The Links Of A Message Counts Against The Scan Time Limit
+## Checking The Links Of A Message Counts Against The Scan Work Limit
 
-- A message with more links than the scan time allows to check is not wholly scanned, naming the scan time limit.
+- A message with more links than the scan work limit allows to check is not wholly scanned, naming that limit.
 - With no monitored address in the databases, no link is read.
 
 ## Ordinary Mail That Links Where It Says Is Not Reported

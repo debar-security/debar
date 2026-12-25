@@ -21,6 +21,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::files_of_an_image::FilesOfAnImage;
@@ -33,6 +34,13 @@ use crate::object::Object;
 pub struct Iso9660Images;
 
 pub static ISO_9660_IMAGES: Iso9660Images = Iso9660Images;
+
+pub const FORMAT: Format = Format {
+    name: "iso_9660",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&ISO_9660_IMAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Iso9660];
 const FIRST_DESCRIPTOR_OF_AN_IMAGE_AT: u64 = 32_768;

@@ -14,7 +14,6 @@ pub struct BacktrackingBounds {
     pub steps_per_start: Option<u64>,
     pub live_choices: Option<u64>,
     pub stack_entries: u64,
-    pub instructions_per_step: Option<u64>,
 }
 
 impl BacktrackingBounds {
@@ -22,7 +21,6 @@ impl BacktrackingBounds {
         steps_per_start: Some(DEFAULT_STEPS_PER_START),
         live_choices: Some(DEFAULT_LIVE_CHOICES),
         stack_entries: DEFAULT_STACK_ENTRIES,
-        instructions_per_step: None,
     };
 }
 
@@ -37,7 +35,6 @@ pub enum BacktrackingBound {
     Steps,
     Choices,
     Stack,
-    InstructionsPerStep,
 }
 const UNSET: usize = usize::MAX;
 const FIRST_STACK_ENTRIES_HELD: usize = 4;
@@ -179,7 +176,6 @@ struct Machine<'p, 'm, 's, S> {
     choices: u64,
     fuel: u64,
     most_fuel: u64,
-    fuel_bound: BacktrackingBound,
     most_steps: u64,
     most_choices: u64,
     most_stack_entries: usize,
@@ -208,15 +204,7 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
             .and_then(|slots| slots.checked_add(usize::try_from(program.register_count()).ok()?))
             .ok_or(BacktrackingProgramMalformed)?;
         let instruction_count = u64::try_from(program.instruction_count()).unwrap_or(u64::MAX);
-        let (instructions_per_step, instructions_bound) = match bounds.instructions_per_step {
-            Some(allowed) if allowed <= instruction_count => {
-                (allowed, BacktrackingBound::InstructionsPerStep)
-            }
-            Some(_) | None => (
-                instruction_count.saturating_add(1),
-                BacktrackingBound::Steps,
-            ),
-        };
+        let instructions_per_step = instruction_count.saturating_add(1);
         Ok(Self {
             program,
             subject,
@@ -232,7 +220,6 @@ impl<'p, 'm, 's, S: SubjectBytes> Machine<'p, 'm, 's, S> {
                     .saturating_add(1)
                     .saturating_mul(instructions_per_step)
             }),
-            fuel_bound: instructions_bound,
             most_steps: bounds.steps_per_start.unwrap_or(u64::MAX),
             most_choices: bounds.live_choices.unwrap_or(u64::MAX),
             most_stack_entries: usize::try_from(bounds.stack_entries).unwrap_or(usize::MAX),
@@ -531,11 +518,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         let steps_left = self.most_steps.saturating_sub(self.steps);
         let instructions_left = self.most_fuel.saturating_sub(self.fuel);
         if tries > steps_left.min(instructions_left) {
-            return Err(reached(if steps_left <= instructions_left {
-                BacktrackingBound::Steps
-            } else {
-                self.fuel_bound
-            }));
+            return Err(reached(BacktrackingBound::Steps));
         }
         self.steps = self.steps.saturating_add(tries);
         self.fuel = self.fuel.saturating_add(tries);
@@ -637,7 +620,7 @@ impl<S: SubjectBytes> Machine<'_, '_, '_, S> {
         loop {
             self.fuel = self.fuel.saturating_add(1);
             if self.fuel > self.most_fuel {
-                return Err(reached(self.fuel_bound));
+                return Err(reached(BacktrackingBound::Steps));
             }
             if !reserved.burn(PARTS_OF_A_UNIT) {
                 Self::charge(work, PARTS_OF_A_UNIT)?;
@@ -1096,7 +1079,6 @@ mod tests {
                 steps_per_start: None,
                 live_choices: None,
                 stack_entries: most_entries,
-                instructions_per_step: None,
             };
             let mut machine = Machine::new(&program, &mut subject, bounds).unwrap();
             assert_eq!(
@@ -1147,47 +1129,6 @@ mod tests {
         search_subject(&program, &mut &subject[..], from, true, bounds, work).unwrap()
     }
 
-    fn captured_abc() -> ExpressionTree {
-        ExpressionTree::Concat(
-            (1..=3)
-                .zip(*b"abc")
-                .map(|(group, byte)| ExpressionTree::Capture {
-                    group,
-                    item: Box::new(ExpressionTree::literal(&[byte])),
-                })
-                .collect(),
-        )
-    }
-
-    const TWO_INSTRUCTIONS: BacktrackingBounds = BacktrackingBounds {
-        steps_per_start: Some(1),
-        live_choices: None,
-        stack_entries: DEFAULT_STACK_ENTRIES,
-        instructions_per_step: Some(1),
-    };
-
-    #[test]
-    fn a_search_stopped_by_its_instruction_ceiling_names_it_and_keeps_the_work_it_did_not_run() {
-        let needed = {
-            let mut work = WorkMeter::unlimited();
-            search_with(&captured_abc(), b"abc", 0, TWO_INSTRUCTIONS, &mut work);
-            work.spent()
-        };
-        for allowed in [needed, needed.saturating_add(1)] {
-            let mut work = WorkMeter::allowing(allowed);
-
-            let searched = search_with(&captured_abc(), b"abc", 0, TWO_INSTRUCTIONS, &mut work);
-
-            assert_eq!(
-                searched,
-                BacktrackingSearch::GaveUp(BacktrackingBound::InstructionsPerStep),
-                "{allowed} units allowed"
-            );
-            assert_eq!(work.spent(), needed, "{allowed} units allowed");
-            assert!(!work.ran_out(), "{allowed} units allowed");
-        }
-    }
-
     #[test]
     fn a_search_runs_no_instruction_on_less_than_a_whole_unit_of_work() {
         let mut work = WorkMeter::allowing(1);
@@ -1226,54 +1167,40 @@ mod tests {
         ])
     }
 
+    const ONE_STEP: BacktrackingBounds = BacktrackingBounds {
+        steps_per_start: Some(1),
+        live_choices: None,
+        stack_entries: DEFAULT_STACK_ENTRIES,
+    };
+
     #[test]
-    fn the_instruction_ceiling_reached_by_lookbehind_trials_is_named_for_instructions_per_step_only_where_it_binds()
-     {
+    fn trials_that_take_no_step_stop_at_the_instructions_the_steps_allow_and_keep_the_work_not_run()
+    {
         let mut subject = [b'a'; 250];
         subject[220] = b'c';
         let pattern = after_no_a_run_then_b();
-        let instruction_count = {
-            let compiled = compile_backtracking(&pattern).unwrap();
-            u64::try_from(
-                BacktrackingProgram::read(&compiled)
-                    .unwrap()
-                    .instruction_count(),
-            )
-            .unwrap()
+        let needed = {
+            let mut work = WorkMeter::unlimited();
+            search_with(&pattern, &subject, 220, ONE_STEP, &mut work);
+            work.spent()
         };
-        let searched = |instructions_per_step| {
-            search_with(
-                &pattern,
-                &subject,
-                220,
-                BacktrackingBounds {
-                    steps_per_start: Some(1),
-                    live_choices: None,
-                    stack_entries: DEFAULT_STACK_ENTRIES,
-                    instructions_per_step,
-                },
-                &mut WorkMeter::unlimited(),
-            )
-        };
+        for allowed in [needed, needed + 1] {
+            let mut work = WorkMeter::allowing(allowed);
 
-        for binding in [2, instruction_count] {
+            let searched = search_with(&pattern, &subject, 220, ONE_STEP, &mut work);
+
             assert_eq!(
-                searched(Some(binding)),
-                BacktrackingSearch::GaveUp(BacktrackingBound::InstructionsPerStep),
-                "{binding} of {instruction_count} instructions"
-            );
-        }
-        for not_binding in [Some(instruction_count + 1), Some(1_000_000_000), None] {
-            assert_eq!(
-                searched(not_binding),
+                searched,
                 BacktrackingSearch::GaveUp(BacktrackingBound::Steps),
-                "{not_binding:?} of {instruction_count} instructions"
+                "{allowed} units allowed"
             );
+            assert_eq!(work.spent(), needed, "{allowed} units allowed");
+            assert!(!work.ran_out(), "{allowed} units allowed");
         }
     }
 
     #[test]
-    fn a_search_that_overruns_its_steps_names_the_steps_whatever_its_instructions_per_step() {
+    fn a_search_that_overruns_its_steps_names_the_steps() {
         let a_run_then_b = ExpressionTree::Concat(vec![
             ExpressionTree::Repetition(Box::new(TreeRepetition {
                 min: 0,
@@ -1283,19 +1210,13 @@ mod tests {
             })),
             ExpressionTree::literal(b"b"),
         ]);
-        let bounds = BacktrackingBounds {
-            steps_per_start: Some(1),
-            live_choices: None,
-            stack_entries: DEFAULT_STACK_ENTRIES,
-            instructions_per_step: Some(100),
-        };
 
         assert_eq!(
             search_with(
                 &a_run_then_b,
                 b"aaaa",
                 0,
-                bounds,
+                ONE_STEP,
                 &mut WorkMeter::unlimited()
             ),
             BacktrackingSearch::GaveUp(BacktrackingBound::Steps)

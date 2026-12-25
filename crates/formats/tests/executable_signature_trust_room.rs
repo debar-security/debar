@@ -299,6 +299,7 @@ fn judged_reading(object: Object<'_>, most_trust_memory: u64, keeps: TheCopy) ->
             Reached::DecliningTrust(limit) => Some(limit),
             Reached::Alerting(_)
             | Reached::Silently(_)
+            | Reached::CuttingShort(_)
             | Reached::BeyondTheReference(_)
             | Reached::ByTheReferenceAlone(_) => None,
         })

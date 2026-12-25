@@ -19,6 +19,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::held_bytes::BoundedMemory;
 use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::structures_used::StructuresUsed;
@@ -33,6 +34,13 @@ use crate::udf::volume_listing::UdfListing;
 pub struct UdfImages;
 
 pub static UDF_IMAGES: UdfImages = UdfImages;
+
+pub const FORMAT: Format = Format {
+    name: "udf",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&UDF_IMAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Udf];
 
