@@ -10,8 +10,8 @@ Each kind is one page with the same fields, in this order:
 
 - **What**: the format, compression method or part of a format.
 - **What Debar does instead**: how the content is matched, and what the verdict says about it.
-- **Named**: for a format Debar recognises and does not open, the name a scan gives it. A test holds these pages, the formats in `crates/formats/src/formats.rs` and those names to the same set.
+- **Named**: the names a scan gives this content, where it names it as not built. A test holds these names and those in the code to the same set.
 - **Why**: in Debar's own terms, either "not built yet", with the issue or roadmap piece that builds it, or "not planned", with the reason.
 - **Status**: "Not yet", with its issue, or "Not planned", with the date it was decided.
 
-The pages are in two folders: `not-planned`, and `not-yet` for what is not built yet. A new kind gets a page named as its title, a kind that is now scanned loses its page, and one whose status changes moves to the other folder. The page of a format Debar recognises and does not open is named as its file in `crates/formats/src` instead.
+The pages are in two folders: `not-planned`, and `not-yet` for what is not built yet. A new kind gets a page named as its title, a kind that is now scanned loses its page, and one whose status changes moves to the other folder. A format that `crates/formats/src/formats.rs` lists as not opened has its page in `not-yet`, named as its file in `crates/formats/src`. The change that opens it removes that page.

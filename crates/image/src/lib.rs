@@ -16,6 +16,7 @@ mod hash_partition;
 mod icon_signatures;
 mod image;
 mod layout;
+mod listed_enum;
 mod logical_expression;
 mod logical_group;
 mod matching_counts;

@@ -463,7 +463,6 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
 #[cfg(test)]
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
-    use std::iter;
     use std::path::Path;
 
     use debar_formats::{BUILT_IN_MODULES, FORMATS, Format};
@@ -512,71 +511,26 @@ mod tests {
             .collect()
     }
 
-    fn volumes() -> impl Iterator<Item = FileSystemVolume> {
-        iter::successors(Some(FileSystemVolume::HfsPlus), |volume| match volume {
-            FileSystemVolume::HfsPlus => Some(FileSystemVolume::Hfs),
-            FileSystemVolume::Hfs => Some(FileSystemVolume::Apfs),
-            FileSystemVolume::Apfs => Some(FileSystemVolume::ExFat),
-            FileSystemVolume::ExFat => Some(FileSystemVolume::Ntfs),
-            FileSystemVolume::Ntfs => Some(FileSystemVolume::Fat),
-            FileSystemVolume::Fat => Some(FileSystemVolume::Ext),
-            FileSystemVolume::Ext => Some(FileSystemVolume::Xfs),
-            FileSystemVolume::Xfs => Some(FileSystemVolume::SquashFs),
-            FileSystemVolume::SquashFs => None,
-        })
-    }
-
-    fn formats_known_by_their_first_bytes() -> impl Iterator<Item = UnopenedFormat> {
-        iter::successors(
-            Some(UnopenedFormat::SymbianInstaller),
-            |format| match format {
-                UnopenedFormat::SymbianInstaller => Some(UnopenedFormat::OneNote),
-                UnopenedFormat::OneNote => Some(UnopenedFormat::Lha),
-                UnopenedFormat::Lha => Some(UnopenedFormat::AppleDiskImage),
-                UnopenedFormat::AppleDiskImage => Some(UnopenedFormat::EncryptedAppleDiskImage),
-                UnopenedFormat::EncryptedAppleDiskImage => None,
-            },
-        )
-    }
-
-    fn xml_documents() -> impl Iterator<Item = XmlDocument> {
-        iter::successors(Some(XmlDocument::Word2003), |document| match document {
-            XmlDocument::Word2003 => Some(XmlDocument::Excel2003),
-            XmlDocument::Excel2003 => Some(XmlDocument::Hangul),
-            XmlDocument::Hangul => None,
-        })
-    }
-
-    fn installers() -> impl Iterator<Item = LeftUnscanned> {
-        [
-            Unsupported::InnoSetupInstaller,
-            Unsupported::InstallShieldInstaller,
-        ]
-        .into_iter()
-        .filter_map(|installer| left_unscanned_by(Fact::Unsupported(installer)))
+    fn is_found_inside_an_opened_format(kind: ObjectKind) -> bool {
+        FORMATS
+            .iter()
+            .any(|format| !format.opened_by.is_empty() && format.found_inside.contains(&kind))
     }
 
     fn named_by_a_scan() -> BTreeSet<&'static str> {
-        let of_opened_formats: BTreeSet<&str> = ObjectKind::ALL
+        let kinds = ObjectKind::ALL
             .into_iter()
-            .filter(|kind| is_opened(*kind))
+            .filter(|kind| !is_opened(*kind) && !is_found_inside_an_opened_format(*kind))
             .filter_map(kind_left_unopened)
-            .map(|unopened| unopened.what)
-            .collect();
-        ObjectKind::ALL
+            .map(|unopened| unopened.what);
+        let volumes = FileSystemVolume::ALL.into_iter().map(volume_left_unopened);
+        let formats = UnopenedFormat::ALL.into_iter().map(format_left_unopened);
+        let documents = XmlDocument::ALL.into_iter().map(xml_document_left_unopened);
+        let unsupported = Unsupported::ALL
             .into_iter()
-            .filter_map(kind_left_unopened)
-            .map(|unopened| unopened.what)
-            .chain(
-                volumes()
-                    .map(volume_left_unopened)
-                    .chain(formats_known_by_their_first_bytes().map(format_left_unopened))
-                    .chain(xml_documents().map(xml_document_left_unopened))
-                    .chain(installers())
-                    .map(|left| left.what),
-            )
-            .filter(|what| !of_opened_formats.contains(what))
-            .collect()
+            .filter_map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)));
+        let others = volumes.chain(formats).chain(documents).chain(unsupported);
+        kinds.chain(others.map(|left| left.what)).collect()
     }
 
     fn names_on_the_pages() -> BTreeMap<String, BTreeSet<String>> {
@@ -585,6 +539,7 @@ mod tests {
             .unwrap()
             .into_iter()
             .filter(|page| !page.ends_with("README.md"))
+            .filter(|page| page.extension().is_some_and(|extension| extension == "md"))
             .filter_map(|page| {
                 let text = String::from_utf8(read_file(&page).unwrap()).unwrap();
                 let names = text
@@ -596,7 +551,11 @@ mod tests {
                 let stem = page.file_stem().unwrap().to_str().unwrap();
                 Some((stem.to_owned(), names))
             })
-            .collect()
+            .fold(BTreeMap::new(), |mut pages, (page, names)| {
+                let before = pages.insert(page.clone(), names);
+                assert_eq!(before, None, "{page} stands in two folders");
+                pages
+            })
     }
 
     #[test]
@@ -632,11 +591,14 @@ mod tests {
     }
 
     #[test]
-    fn the_pages_name_exactly_what_a_scan_names_of_the_formats_not_opened() {
+    fn each_name_a_scan_gives_to_what_debar_does_not_open_stands_on_one_page_and_no_other_does() {
         let pages = names_on_the_pages();
-        let on_the_pages: BTreeSet<&str> = pages.values().flatten().map(String::as_str).collect();
+        let mut on_the_pages: Vec<&str> = pages.values().flatten().map(String::as_str).collect();
+        on_the_pages.sort_unstable();
 
-        assert_eq!(on_the_pages, named_by_a_scan());
+        let named: Vec<&str> = named_by_a_scan().into_iter().collect();
+
+        assert_eq!(on_the_pages, named);
     }
 
     #[test]
