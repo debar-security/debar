@@ -3,7 +3,7 @@ use debar_platform::input::InputError;
 use crate::xml::characters::{Broken, Encoding};
 use crate::xml::declaration::{DECLARATION_READ, Declared, DeclaredCharacters, declaration_in};
 use crate::xml::names::pass_a_name;
-use crate::xml::strict::{Entities, Event, Place, StrictReader, UNITS_FOR_A_STOP};
+use crate::xml::strict::{DocumentType, Entities, Event, Place, StrictReader, UNITS_FOR_A_STOP};
 
 const DOCUMENT_TYPE_OPENS: &[u8] = b"<!DOCTYPE";
 const UNITS_FOR_A_PART_OF_THE_SUBSET: u64 = 8;
@@ -29,7 +29,9 @@ impl StrictReader<'_> {
             return Ok(false);
         };
         self.encoding = encoding;
-        self.is_read_by_the_reference = known_to_the_reference;
+        self.is_read_by_the_reference = known_to_the_reference
+            && declaration.begins_as_it_should
+            && declaration.ends_as_it_should;
         self.bytes.pass(ends_at);
         Ok(true)
     }
@@ -42,6 +44,7 @@ impl StrictReader<'_> {
         if !first_of_its_kind || !self.bytes.pass_if_next(DOCUMENT_TYPE_OPENS)? {
             return Err(Broken::Malformed);
         }
+        self.document_type = DocumentType::DeclaresNothing;
         self.pass_spaces()?;
         pass_a_name(&mut self.bytes, self.encoding)?;
         loop {
@@ -122,6 +125,7 @@ impl StrictReader<'_> {
     }
 
     fn markup_declaration(&mut self) -> Result<(), Broken> {
+        self.document_type = DocumentType::DeclaresSomething;
         pass_a_name(&mut self.bytes, self.encoding)?;
         loop {
             match self.pass_up_to_one_of(b"\"'<>")? {

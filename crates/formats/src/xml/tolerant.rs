@@ -23,6 +23,10 @@ impl<'o> TolerantReader<'o> {
         Self { bytes }
     }
 
+    pub fn position(&self) -> u64 {
+        self.bytes.position()
+    }
+
     pub fn next_event(
         &mut self,
         each_attribute: &mut dyn FnMut(&Attribute),

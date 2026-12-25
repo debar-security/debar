@@ -7,7 +7,7 @@ use crate::xml::characters::{Broken, IN_DOUBLE_QUOTES, IN_SINGLE_QUOTES, pass_ch
 use crate::xml::names::{Name, NameHash, ShortText, pass_a_name};
 use crate::xml::strict::{
     Addresses, Attribute, DEEPEST_ELEMENTS, Entities, Event, LONGEST_SHORT_VALUE_AS_WRITTEN,
-    OpenElement, Place, ShortValue, StrictReader, Tag,
+    Namespaces, OpenElement, Place, ShortValue, StrictReader, Tag,
 };
 
 const MOST_ATTRIBUTES_OF_A_TAG: usize = 4_096;
@@ -169,7 +169,13 @@ impl StrictReader<'_> {
     }
 
     fn note_a_declaration(&mut self, name: &Name, value: ObjectWindow) -> Result<(), Broken> {
-        if name.prefix != Some(PREFIX_OF_DECLARATIONS) || value.length == 0 {
+        let declares = name.prefix == Some(PREFIX_OF_DECLARATIONS)
+            || (name.prefix.is_none() && name.local_hash == PREFIX_OF_DECLARATIONS);
+        if !declares {
+            return Ok(());
+        }
+        self.namespaces = Namespaces::SomeDeclared;
+        if value.length == 0 {
             return Ok(());
         }
         if name.local_hash == PREFIX_KNOWN_EVERYWHERE

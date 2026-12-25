@@ -10,7 +10,7 @@ pub const IN_CHARACTER_DATA: u8 = 1 << 6;
 pub const IN_AN_INSTRUCTION: u8 = 1 << 7;
 const CONTROL: u8 = 1;
 const PAST_ASCII: u8 = 1 << 1;
-const MOST_BYTES_IN_A_CHARACTER: usize = 4;
+pub const MOST_BYTES_IN_A_CHARACTER: usize = 4;
 const NO_CHARACTER: &[u8] = "\u{fffe}".as_bytes();
 const NO_CHARACTER_EITHER: &[u8] = "\u{ffff}".as_bytes();
 const BYTES_CHECKED_FOR_A_UNIT: u64 = 6;
@@ -70,6 +70,19 @@ fn class(byte: u8) -> u8 {
 
 pub const fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\t' | b'\n' | b'\r')
+}
+
+pub fn pass_spaces(bytes: &mut XmlBytes<'_>) -> Result<bool, InputError> {
+    let from = bytes.position();
+    loop {
+        let rest = bytes.rest()?;
+        let held = rest.len();
+        let spaces = rest.iter().take_while(|byte| is_space(**byte)).count();
+        bytes.pass(spaces);
+        if spaces < held || held == 0 {
+            return Ok(bytes.position() > from);
+        }
+    }
 }
 
 pub fn pass_characters(

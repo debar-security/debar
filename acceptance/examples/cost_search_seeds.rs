@@ -770,6 +770,18 @@ fn onenote() {
     out("onenote", "saved_online.one", &section_saved_online(&files));
 }
 
+fn xar_archives() {
+    use acceptance::xar_archive::{Members, Method};
+    let files = [
+        (Method::Zlib, TEXT),
+        (Method::LzmaAlone, CSV),
+        (Method::Stored, TEXT),
+        (Method::Bzip2, CSV),
+    ];
+    let members = Members::holding(&files).unwrap();
+    out("xar", "archive.xar", &members.archive().unwrap());
+}
+
 fn xml_documents() {
     use acceptance::xml_document::Language;
     for (name, language) in [
@@ -999,6 +1011,7 @@ fn main() {
     ole2();
     rtf();
     onenote();
+    xar_archives();
     xml_documents();
     pdf_encrypted();
     pictures();

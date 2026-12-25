@@ -11,8 +11,8 @@ use crate::object::Object;
 use crate::xml::characters::Encoding;
 use crate::xml::declaration::{
     BYTE_ORDER_MARK, DECLARATION_ENDS, DECLARATION_READ, Declared, DeclaredCharacters,
-    READ_FIRST_OF_A_DECLARATION, ReadAsItLies, declaration_in, is_the_rest_of_a_declaration,
-    opens_with_a_declaration,
+    READ_FIRST_OF_A_DECLARATION, ReadAsItLies, declaration_in, ends_as_it_should,
+    is_the_rest_of_a_declaration, opens_with_a_declaration,
 };
 use crate::xml::transcoded::one_byte::{OneByte, OneByteReading};
 use crate::xml::transcoded::switches::{Switches, SwitchingFamily};
@@ -231,6 +231,7 @@ impl Written {
 #[derive(Debug, Clone, Copy)]
 pub struct Transcoded {
     pub encoding: Encoding,
+    pub names_an_encoding: bool,
     pub known_to_the_reference: bool,
 }
 
@@ -254,6 +255,7 @@ enum Follows {
 #[derive(Debug, Clone, Copy)]
 struct Conversion {
     characters: CharactersToTranscode,
+    names_an_encoding: bool,
     known_to_the_reference: bool,
     starts_at: usize,
     follows: Follows,
@@ -285,7 +287,8 @@ fn opening(starts: &[u8], work: &WorkMeter) -> Result<Opening, InputError> {
             known_to_the_reference,
         } => Opening::ToTranscode(Conversion {
             characters,
-            known_to_the_reference,
+            names_an_encoding: true,
+            known_to_the_reference: known_to_the_reference && declaration.begins_as_it_should,
             starts_at: declaration.encoding_is_named_until,
             follows: Follows::RestOfTheDeclaration,
         }),
@@ -316,21 +319,26 @@ fn opening_in_wide_characters(
     let starts_at = opening.bytes_of_the_mark;
     let characters = CharactersToTranscode::Wide(opening.wide);
     let text = transcoded_starts(starts.get(starts_at..).unwrap_or_default(), characters);
+    let declaration = match declaration_in(&text, work)? {
+        Declared::Understood(declaration) => Some(declaration),
+        Declared::NotUnderstood => None,
+    };
     let is_said_alike = opening.known_to_the_reference
-        && match declaration_in(&text, work)? {
-            Declared::NotUnderstood => false,
-            Declared::Understood(declaration) => match declaration.characters {
-                DeclaredCharacters::Utf16 => opening.wide.is_in_two_bytes(),
-                DeclaredCharacters::ToTranscode {
-                    characters: CharactersToTranscode::Wide(declared),
-                    ..
-                } => declared.goes_on_from(opening.wide),
-                characters => characters == DeclaredCharacters::IN_UTF_8,
-            },
-        };
+        && declaration.is_some_and(|declaration| match declaration.characters {
+            DeclaredCharacters::Utf16 => opening.wide.is_in_two_bytes(),
+            DeclaredCharacters::ToTranscode {
+                characters: CharactersToTranscode::Wide(declared),
+                ..
+            } => declared.goes_on_from(opening.wide),
+            characters => characters == DeclaredCharacters::IN_UTF_8,
+        });
     let conversion = Conversion {
         characters,
-        known_to_the_reference: is_said_alike,
+        names_an_encoding: declaration.is_some_and(|declaration| declaration.names_an_encoding),
+        known_to_the_reference: is_said_alike
+            && declaration.is_some_and(|declaration| {
+                declaration.begins_as_it_should && declaration.ends_as_it_should
+            }),
         starts_at,
         follows: if opens_with_a_declaration(&text) {
             Follows::Declaration
@@ -354,6 +362,7 @@ fn opening_in_ebcdic(
     let text = transcoded_starts(starts, before);
     let whole = |known_to_the_reference| Conversion {
         characters: before,
+        names_an_encoding: true,
         known_to_the_reference,
         starts_at: 0,
         follows: Follows::Declaration,
@@ -371,12 +380,15 @@ fn opening_in_ebcdic(
         {
             Opening::ToTranscode(Conversion {
                 characters: CharactersToTranscode::OneByte(declared),
-                known_to_the_reference,
+                names_an_encoding: true,
+                known_to_the_reference: known_to_the_reference && declaration.begins_as_it_should,
                 starts_at: named_until,
                 follows: Follows::RestOfTheDeclaration,
             })
         }
-        DeclaredCharacters::IN_UTF_8 => Opening::ToTranscode(whole(true)),
+        DeclaredCharacters::IN_UTF_8 => Opening::ToTranscode(whole(
+            declaration.begins_as_it_should && declaration.ends_as_it_should,
+        )),
         DeclaredCharacters::ReadInPlace { .. }
         | DeclaredCharacters::ToTranscode { .. }
         | DeclaredCharacters::Utf16
@@ -403,7 +415,8 @@ pub fn in_utf_8(object: &Object<'_>, context: &mut ModuleContext) -> Result<InUt
         Opening::ToTranscode(conversion) => conversion,
     };
     let mut production = context.produce()?;
-    match transcode(object, conversion, production.as_mut())? {
+    let ended = transcode(object, conversion, production.as_mut())?;
+    match ended.outcome {
         Outcome::IsNoSuchDocument => {
             let after_the_name = starts.get(conversion.starts_at..).unwrap_or_default();
             let as_it_lies = if conversion.characters.hold_ascii() {
@@ -426,7 +439,9 @@ pub fn in_utf_8(object: &Object<'_>, context: &mut ModuleContext) -> Result<InUt
             } else {
                 Encoding::HoldsAscii
             },
-            known_to_the_reference: conversion.known_to_the_reference,
+            names_an_encoding: conversion.names_an_encoding,
+            known_to_the_reference: conversion.known_to_the_reference
+                && ended.the_declaration_ends_as_it_should,
         },
     }))
 }
@@ -469,6 +484,11 @@ enum Outcome {
     IsNoSuchDocument,
 }
 
+struct Ended {
+    outcome: Outcome,
+    the_declaration_ends_as_it_should: bool,
+}
+
 struct Beginning {
     a_byte_order_mark_may_follow: bool,
     follows: Follows,
@@ -477,14 +497,20 @@ struct Beginning {
 
 enum Begun {
     NotYet,
-    At(usize),
+    At {
+        from: usize,
+        the_declaration_ends_as_it_should: bool,
+    },
     Never,
 }
 
 impl Beginning {
     fn begun(&self) -> Begun {
         if self.follows == Follows::Document {
-            return Begun::At(0);
+            return Begun::At {
+                from: 0,
+                the_declaration_ends_as_it_should: true,
+            };
         }
         let mark = if self.a_byte_order_mark_may_follow && self.held.starts_with(BYTE_ORDER_MARK) {
             BYTE_ORDER_MARK.len()
@@ -506,10 +532,13 @@ impl Beginning {
         {
             return Begun::Never;
         }
-        Begun::At(
-            mark.saturating_add(end)
+        Begun::At {
+            from: mark
+                .saturating_add(end)
                 .saturating_add(DECLARATION_ENDS.len()),
-        )
+            the_declaration_ends_as_it_should: self.follows != Follows::RestOfTheDeclaration
+                || ends_as_it_should(declaration),
+        }
     }
 }
 
@@ -517,7 +546,7 @@ fn transcode(
     object: &Object<'_>,
     conversion: Conversion,
     into: &mut dyn Production,
-) -> Result<Outcome, ModuleError> {
+) -> Result<Ended, ModuleError> {
     let mut reading = Reading::of(conversion.characters);
     let mut written = Written {
         bytes: Vec::new(),
@@ -533,6 +562,7 @@ fn transcode(
     });
     let mut at = u64::try_from(conversion.starts_at).unwrap_or(u64::MAX);
     let mut piece = Vec::new();
+    let mut ends_well = false;
     let mut is_read = false;
     while !is_read {
         let length = object.length().saturating_sub(at).min(READ_AT_ONCE);
@@ -552,19 +582,34 @@ fn transcode(
             held.held.extend_from_slice(&written.bytes);
             match held.begun() {
                 Begun::NotYet => beginning = Some(held),
-                Begun::At(from) => into.write(held.held.get(from..).unwrap_or_default())?,
-                Begun::Never => return Ok(Outcome::IsNoSuchDocument),
+                Begun::At {
+                    from,
+                    the_declaration_ends_as_it_should,
+                } => {
+                    ends_well = the_declaration_ends_as_it_should;
+                    into.write(held.held.get(from..).unwrap_or_default())?;
+                }
+                Begun::Never => {
+                    return Ok(Ended {
+                        outcome: Outcome::IsNoSuchDocument,
+                        the_declaration_ends_as_it_should: false,
+                    });
+                }
             }
         } else {
             into.write(&written.bytes)?;
         }
     }
-    Ok(if beginning.is_some() {
+    let outcome = if beginning.is_some() {
         Outcome::IsNoSuchDocument
     } else if written.some_was_malformed {
         Outcome::Malformed
     } else {
         Outcome::WellFormed
+    };
+    Ok(Ended {
+        outcome,
+        the_declaration_ends_as_it_should: ends_well,
     })
 }
 

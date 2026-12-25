@@ -1553,7 +1553,6 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
 }
 
 const UNOPENED_TYPES: &[(&str, &str)] = &[
-    ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
@@ -1969,12 +1968,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_XAR")),
+        Member::stored("inner", &tagged_as("CL_TYPE_EGG")),
     ]);
     files.push(left(
-        "xar-archive-inside-a-zip",
+        "egg-archive-inside-a-zip",
         inside,
-        "xar-archive",
+        "egg-archive",
         "not-built",
     ));
     files.push(left(
@@ -2452,7 +2451,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged_as("CL_TYPE_XAR");
+    let mut contents = tagged_as("CL_TYPE_EGG");
     contents.extend_from_slice(b" and listed as a false positive");
     contents
 }
@@ -2698,7 +2697,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "xar-archive-listed-as-a-false-positive",
+            "egg-archive-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -2788,8 +2787,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-xar-archive");
-    let mut contents = tagged_as("CL_TYPE_XAR");
+    let detected_with_unopened_content = files.join("detected-egg-archive");
+    let mut contents = tagged_as("CL_TYPE_EGG");
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2805,7 +2804,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("xar-archive".to_owned(), "not-built".to_owned())],
+            [("egg-archive".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -3560,8 +3559,7 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         named.sort();
         assert_eq!(
             named,
-            ["hfs-plus-partition", "sis-file"]
-                .map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
+            ["hfs-plus-partition", "sis-file"].map(|what| (what.to_owned(), NOT_BUILT.to_owned())),
             "{requirement}: {name}: {record}"
         );
         assert_eq!(exit, Some(2), "{requirement}: {name}");

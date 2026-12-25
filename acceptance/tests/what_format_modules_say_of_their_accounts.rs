@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 18] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 19] = [
     ("alz/members.rs", "a file of no bytes"),
     (
         "apple_disk_image.rs",
@@ -50,6 +50,10 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 18] = [
     ),
     ("rar/entries.rs", "a directory or a link"),
     ("rar/entries.rs", "a file of no bytes"),
+    (
+        "xar_archive.rs",
+        "content of a XAR archive that the supported format does not hold",
+    ),
     ("xml_documents.rs", "a text that holds no coded bytes"),
     ("zip/members.rs", "a ZIP entry said to hold no data"),
 ];

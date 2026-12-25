@@ -1678,6 +1678,97 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/xar_archive.rs",
+        name: "LARGEST_HEADER",
+        basis: Basis::Security {
+            risk: "a header that claims half the file as its own would have it handed on and not named as bytes nothing accounts for",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive.rs",
+        name: "LARGEST_CHECKSUM_OR_KEY",
+        basis: Basis::Security {
+            risk: "a table that calls any stretch of the file a checksum would have it pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/every_member.rs",
+        name: "MOST_MEMBERS_OPEN_AT_ONCE",
+        basis: Basis::Security {
+            risk: "elements opened in one another without end would each hold their fields",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_REFERENCE_IN_TEXT",
+        basis: Basis::Format {
+            fact: "the longest reference the known programs write in a text, &quot;, is 6 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_PLAIN_TAG",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_PLAIN_NAME",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_PLAIN_ATTRIBUTES",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "DEEPEST_PLAIN_ELEMENT",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_DIGITS_OF_A_PLAIN_NUMBER",
+        basis: Basis::Security {
+            risk: "a table written otherwise than the known programs write theirs would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_HEXADECIMAL_DIGITS_OF_A_CHARACTER",
+        basis: Basis::Format {
+            fact: "the last character of Unicode, U+10FFFF, has 6 hexadecimal digits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_RUN_OF_SPACES_KEPT_AS_A_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form/different_names.rs",
+        name: "MOST_DIFFERENT_NAMES",
+        basis: Basis::Security {
+            risk: "the reference's XML library stops at a table once its dictionary of names is full, and a table with too many would pass without a name",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/unpacked.rs",
+        name: "LARGEST_LZMA_DICTIONARY",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/xml/characters.rs",
         name: "MOST_BYTES_IN_A_CHARACTER",
         basis: Basis::Format {

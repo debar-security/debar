@@ -115,6 +115,7 @@ mod tnef;
 mod udf;
 mod unix_path;
 mod unopened_format;
+mod unpacking;
 mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
@@ -251,6 +252,7 @@ pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecut
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xar_archive::{XAR_ARCHIVES, XarArchives};
 pub use xml_document::{XmlDocument, office_document_in_xml};
 pub use xml_documents::{
     EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,

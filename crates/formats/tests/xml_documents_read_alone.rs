@@ -613,7 +613,7 @@ fn a_declaration_is_understood_or_its_document_is_named() {
             "the word before the name",
             word,
             in_utf_7("<?xml version='encoding' encoding='utf-7'?>"),
-            "firstone",
+            "+firstone",
         ),
         (
             "a name without quotes",

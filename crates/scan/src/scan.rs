@@ -5895,6 +5895,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
         | ObjectKind::Ole2
+        | ObjectKind::Xar
         | ObjectKind::XmlWord
         | ObjectKind::XmlSpreadsheet
         | ObjectKind::XmlDataPackage
@@ -5954,7 +5955,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Uuencoded
         | ObjectKind::HtmlUtf16
         | ObjectKind::JavaClass
-        | ObjectKind::Xar
         | ObjectKind::ScannerMetadata
         | ObjectKind::PostScript
         | ObjectKind::PythonCompiled

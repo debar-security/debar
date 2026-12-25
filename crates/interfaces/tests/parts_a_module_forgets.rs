@@ -90,9 +90,15 @@ mod tar_archive;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
+#[path = "../../../acceptance/src/xar_archive.rs"]
+#[allow(dead_code)]
+mod xar_archive;
 #[path = "../../../acceptance/src/xml_document.rs"]
 #[allow(dead_code)]
 mod xml_document;
+#[path = "../../../acceptance/src/xz_files.rs"]
+#[allow(dead_code)]
+mod xz_files;
 #[path = "../../../acceptance/src/zip_archive.rs"]
 #[allow(dead_code)]
 mod zip_archive;
@@ -107,7 +113,7 @@ use debar_formats::{
     EGG_ARCHIVES, FormatModule, HANGUL_3_DOCUMENTS, HANGUL_XML_DOCUMENTS, LHA_ARCHIVES,
     ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, ONENOTE_SECTIONS, Object, PartSource,
     RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TAR_ARCHIVES, TNEF_FILES,
-    WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, ZIP_ARCHIVES,
+    WORD_XML_DOCUMENTS, XAR_ARCHIVES, XML_DATA_PACKAGES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -132,6 +138,7 @@ use tnef_file::{
     BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
     property_list, rich_text_property, title, tnef_file, version,
 };
+use xar_archive::{Members, Method as XarMethod};
 use xml_document::base64_lines;
 use zip_archive::{Member as ZipMember, zip_archive};
 
@@ -329,6 +336,26 @@ fn a_file_in_an_xml_document_that_a_module_forgets_is_named_whichever_it_is() {
         document.push_str(closes);
         each_part_forgotten_is_named(by, document.as_bytes(), lengths.len());
     }
+}
+
+#[test]
+fn a_member_of_a_xar_archive_that_a_module_forgets_is_named_whichever_it_is() {
+    let methods = [
+        XarMethod::Stored,
+        XarMethod::Zlib,
+        XarMethod::LzmaAlone,
+        XarMethod::Stored,
+    ];
+    let texts: Vec<Vec<u8>> = (0u32..)
+        .zip([70, 6_000, 513, 9_000])
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let members: Vec<(XarMethod, &[u8])> = methods
+        .into_iter()
+        .zip(texts.iter().map(Vec::as_slice))
+        .collect();
+    let archive = Members::holding(&members).unwrap().archive().unwrap();
+    each_part_forgotten_is_named(&XAR_ARCHIVES, &archive, methods.len() + 1);
 }
 
 #[test]

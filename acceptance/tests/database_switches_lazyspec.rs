@@ -810,15 +810,15 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
-    let never_opened = databases.image("xar-off", &[("own.cfg", "ARCHIVE:0x3ff7ffff")]);
-    let xar = [&b"xar!"[..], &[0; 40]].concat();
+    let never_opened = databases.image("cryptff-off", &[("own.cfg", "OTHER:0x7faf")]);
+    let cryptff = [&b"\xb6\xb9\xac\xae\xfe\xff\xff\xff"[..], &[0; 40]].concat();
     assert_eq!(
-        databases.native(&never_opened, &xar)["findings"],
-        databases.native(&every_one, &xar)["findings"],
+        databases.native(&never_opened, &cryptff)["findings"],
+        databases.native(&every_one, &cryptff)["findings"],
         "{REQUIREMENT}: content Debar never opens"
     );
     assert_eq!(
-        databases.native(&never_opened, &xar)["findings"][0]["cause"],
+        databases.native(&never_opened, &cryptff)["findings"][0]["cause"],
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );

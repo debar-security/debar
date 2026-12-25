@@ -1,7 +1,6 @@
 mod active_mime;
 mod base64_text;
 mod content;
-mod inflating;
 mod readings;
 mod walk;
 
@@ -12,7 +11,8 @@ use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, DecodingEnd, ReadFrom, WhereItLies};
-use crate::byte_store::{StoreError, released_unfinished};
+use crate::beyond_the_reference::{hand_on_beyond_the_reference, refused};
+use crate::byte_store::released_unfinished;
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::facts::LeftByASwitch;
 use crate::formats::Format;
@@ -22,13 +22,13 @@ use crate::module::{
     PartRole, PartSource, Stage,
 };
 use crate::object::Object;
+use crate::unpacking::{UnpackingEnd, name_the_end};
 use crate::xml::characters::Encoding;
 use crate::xml::text::{Asides, Markup, TextOfAnElement};
 use crate::xml::transcoded::{InUtf8, TranscodedDocument, in_utf_8};
 use crate::xml_documents::active_mime::{is_active_mime, unpack_into};
 use crate::xml_documents::base64_text::ReadingOfTheReference;
 use crate::xml_documents::content::{Content, DeclaredEncoding};
-use crate::xml_documents::inflating::InflatingEnd;
 use crate::xml_documents::readings::{
     Coding, FEWEST_DIGITS_OF_CONTENT_NOT_SAID_TO_BE_BASE64, Source, Surveyed,
 };
@@ -483,14 +483,14 @@ impl<'o> EmbeddedContent<'o> {
         let inflated = source.inflate_into(coding, most_written, production.as_mut())?;
         let length = production.length();
         if length == 0 {
-            self.the_reference_stopped = inflated.ended == InflatingEnd::Damaged;
+            self.the_reference_stopped = inflated.ended == UnpackingEnd::Damaged;
             released_unfinished(production);
             context
                 .left_out_under(Limit::DamagedStructure)
                 .settles(owed);
             return Ok(false);
         }
-        if inflated.ended == InflatingEnd::PastTheMostWritten {
+        if inflated.ended == UnpackingEnd::PastTheMostWritten {
             context.charge_noting_any_refusal(
                 length.saturating_add(
                     most_written
@@ -511,7 +511,7 @@ impl<'o> EmbeddedContent<'o> {
         )));
         let whole = matches!(
             inflated.ended,
-            InflatingEnd::AsTheFormatEndsIt | InflatingEnd::PastTheMostWritten
+            UnpackingEnd::AsTheFormatEndsIt | UnpackingEnd::PastTheMostWritten
         );
         if !whole {
             context.reached_silently(Limit::DamagedStructure);
@@ -555,34 +555,12 @@ impl<'o> EmbeddedContent<'o> {
         context: &mut ModuleContext,
         read: impl FnOnce(&mut ModuleContext) -> Result<Option<Part<'o>>, ModuleError>,
     ) -> Result<(), ModuleError> {
-        let Some(mut beyond) = context.beyond_the_reference() else {
-            return Ok(());
-        };
-        let owed = beyond.content_owed();
-        let made = match beyond.no_place_beyond_the_reference() {
-            Some(limit) => Err(refused(limit)),
-            None => read(&mut beyond),
-        };
-        let limit = match made {
-            Ok(Some(part)) => {
-                context.name_what_was_left_out_of(beyond);
-                self.ready.push_back(owed.handed_on_as(part));
-                return Ok(());
-            }
-            Ok(None) => {
-                owed.was_never_of_this_format("a text that holds no coded bytes");
-                context.name_what_was_left_out_of(beyond);
-                return Ok(());
-            }
-            Err(ModuleError::Store(StoreError::Refused(limit))) => limit,
-            Err(ModuleError::Input(InputError::WorkSpent)) if !context.scan_stopped() => {
-                Limit::AddedScanTime
-            }
-            Err(error) => return Err(error),
-        };
-        beyond.left_out_under(limit).settles(owed);
-        context.name_what_was_left_out_of(beyond);
-        Ok(())
+        hand_on_beyond_the_reference(
+            context,
+            &mut self.ready,
+            |owed| owed.was_never_of_this_format("a text that holds no coded bytes"),
+            read,
+        )
     }
 
     fn the_whole_run(
@@ -707,7 +685,7 @@ fn whole_reading<'o>(
         let mut production = beyond.produce()?;
         let inflated = source.inflate_into(coding, most_written, production.as_mut())?;
         let length = production.length();
-        let is_whole = inflated.ended == InflatingEnd::AsTheFormatEndsIt
+        let is_whole = inflated.ended == UnpackingEnd::AsTheFormatEndsIt
             && inflated.after_the_end <= LARGEST_OBJECT_LEFT_UNSCANNED;
         if length > 0 && (is_whole || (run.declared.compressed && !was_handed_on)) {
             name_the_end(inflated.ended, beyond);
@@ -757,20 +735,6 @@ fn decoded_beyond<'o>(
         beyond,
     );
     Ok((part, kept))
-}
-
-const fn refused(limit: Limit) -> ModuleError {
-    ModuleError::Store(StoreError::Refused(limit))
-}
-
-fn name_the_end(ended: InflatingEnd, context: &mut ModuleContext) {
-    match ended {
-        InflatingEnd::AsTheFormatEndsIt => {}
-        InflatingEnd::Damaged | InflatingEnd::InputRanOut => {
-            context.reached_silently(Limit::DamagedStructure);
-        }
-        InflatingEnd::PastTheMostWritten => context.reached_silently(Limit::LargestFile),
-    }
 }
 
 const fn is_mostly_base64(surveyed: &Surveyed) -> bool {

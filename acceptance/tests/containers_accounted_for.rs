@@ -86,6 +86,9 @@ use acceptance::tnef_file::{
     message_properties, message_text, packed_rich_text, property, property_list,
     rich_text_property, title, tnef_file, version,
 };
+use acceptance::xar_archive::{
+    Members, Method as XarMethod, archive_around, table_of_contents, zlib as zlib_stream,
+};
 use acceptance::xml_document::{Language, base64_lines, file_types, stored_deflate};
 use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::zip_archive::{Member as ZipMember, zip_archive};
@@ -119,6 +122,9 @@ const FILE_TYPES: &str = "\
 0:0:49545346:MS CHM:CL_TYPE_ANY:CL_TYPE_MSCHM
 1:*:014344303031:ISO9660:CL_TYPE_ANY:CL_TYPE_ISO9660
 1:0,32768:004245413031:UDF:CL_TYPE_ANY:CL_TYPE_UDF
+0:0:78617221:XAR:CL_TYPE_ANY:CL_TYPE_XAR
+0:0:425a68:BZip2:CL_TYPE_ANY:CL_TYPE_BZ
+0:0:fd377a585a00:XZ:CL_TYPE_ANY:CL_TYPE_XZ
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
@@ -148,6 +154,8 @@ const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
 const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
+const XAR_MAGIC_BYTES: usize = 4;
+const LZMA_HEADER_BYTES: usize = 13;
 const EMBEDDED_FILE_BYTES: usize = 100;
 const ZIP_MAGIC_BYTES: usize = 4;
 const SECTION_MARK_BYTES: usize = 16;
@@ -564,6 +572,34 @@ fn planted_package() -> Planted {
             chunk,
         ],
     )
+}
+
+fn planted_xar_archive() -> Planted {
+    let texts = MARKERS.map(|marker| text_starting_with(marker, LARGE_STREAM_BYTES));
+    let members: Vec<(XarMethod, &[u8])> = XarMethod::ALL
+        .into_iter()
+        .zip(texts.iter().map(Vec::as_slice))
+        .collect();
+    let members = Members::holding(&members).unwrap();
+    let file = members.archive().unwrap();
+    let heap_at = file.len() - members.heap.len();
+    let packed = |method: XarMethod, text: &[u8]| method.packed(text).unwrap().len();
+    let stored_ends_at = heap_at + LARGE_STREAM_BYTES;
+    let lzma_at = stored_ends_at + packed(XarMethod::Zlib, &texts[1]);
+    let lzma_ends_at = lzma_at + packed(XarMethod::LzmaAlone, &texts[2]);
+    Planted {
+        name: "xar".to_owned(),
+        markers: MARKERS.len(),
+        structure: vec![
+            XAR_MAGIC_BYTES..heap_at,
+            stored_ends_at..lzma_at + LZMA_HEADER_BYTES,
+            lzma_ends_at..file.len(),
+        ],
+        file,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
 }
 
 fn planted_szdd_file(name: &'static str, letter: u8) -> Planted {
@@ -1663,4 +1699,41 @@ fn an_hwpml_document_damaged_in_one_byte_never_loses_a_part_silently() {
 #[test]
 fn an_xdp_package_damaged_in_one_byte_never_loses_a_part_silently() {
     never_lose_a_part_silently("xdp", &[planted_package()]);
+}
+
+#[test]
+fn a_xar_archive_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_silently("xar", &[planted_xar_archive()]);
+}
+
+#[test]
+fn a_xar_archive_whose_table_is_changed_in_one_byte_never_loses_a_part_silently() {
+    let texts = MARKERS.map(|marker| text_starting_with(marker, EMBEDDED_FILE_BYTES));
+    let members: Vec<(XarMethod, &[u8])> = XarMethod::ALL
+        .into_iter()
+        .zip(texts.iter().map(Vec::as_slice))
+        .collect();
+    let members = Members::holding(&members).unwrap();
+    let table = table_of_contents(&members.files);
+    let directory = scratch_directory("containers-accounted-for-xar-table").unwrap();
+    let (_image, scanner) = scanner(&directory, MarkersLie::AnywhereInAnObject);
+    let mut silent = Vec::new();
+    for at in 0..table.len() {
+        for changed in [table[at] ^ 0x01, table[at] ^ 0x80, 0x00, b'<', b'9'] {
+            if changed == table[at] {
+                continue;
+            }
+            let mut damaged = table.clone();
+            damaged[at] = changed;
+            let archive = archive_around(
+                &zlib_stream(&damaged).unwrap(),
+                damaged.len(),
+                &members.heap,
+            );
+            if seen(&scanner, &archive, MARKERS.len()) == Seen::Silent {
+                silent.push((at, changed));
+            }
+        }
+    }
+    assert_eq!(silent, []);
 }

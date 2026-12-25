@@ -5,12 +5,12 @@ use crate::byte_store::Production;
 use crate::deflate_decoder::DeflateDecoder;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
+use crate::unpacking::{Unpacking, UnpackingEnd};
 use crate::xml::strict::NumbersOfReferences;
 use crate::xml::text::{Markup, TextOfAnElement};
 use crate::xml_documents::base64_text::{
     ReadingOfTheReference, ReferenceSurvey, WholeDecoder, WholeReading,
 };
-use crate::xml_documents::inflating::{Inflating, InflatingEnd};
 
 const FEWEST_LETTERS_FOR_A_SPACE_IN_BASE64: u64 = 16;
 pub const FEWEST_DIGITS_OF_CONTENT_NOT_SAID_TO_BE_BASE64: u64 = 64;
@@ -188,7 +188,7 @@ impl Source<'_, '_> {
         most_written: Option<u64>,
         production: &mut dyn Production,
     ) -> Result<InflatedRun, ModuleError> {
-        let mut inflating = Inflating::new(
+        let mut inflating = Unpacking::new(
             DeflateDecoder::raw(self.object.work()),
             most_written,
             production,
@@ -204,7 +204,7 @@ impl Source<'_, '_> {
 }
 
 pub struct InflatedRun {
-    pub ended: InflatingEnd,
+    pub ended: UnpackingEnd,
     pub after_the_end: u64,
 }
 

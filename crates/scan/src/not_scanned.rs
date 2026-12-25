@@ -314,6 +314,7 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::ExcelXmlDocument => "excel-2003-xml-document",
             LeftByASwitch::HangulXmlDocument => "hwp-xml-document",
             LeftByASwitch::XmlDataPackage => "xdp-package",
+            LeftByASwitch::XarArchive => "xar-archive",
             LeftByASwitch::CompressedFlashFile => "compressed-flash-file",
             LeftByASwitch::MachOUniversalBinary => "mach-o-universal-binary",
             LeftByASwitch::UpxPackedImage => "upx-packed-image",
