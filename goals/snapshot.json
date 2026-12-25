@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T02:39:12Z",
+ "generatedAt": "2026-12-25T03:00:57Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -253,7 +253,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -475,8 +475,8 @@
    "counts": {
     "open": 25,
     "closed14d": 4,
-    "active": 8,
-    "waiting": 4
+    "active": 6,
+    "waiting": 6
    },
    "measurement": null,
    "issues": [
@@ -577,17 +577,17 @@
      "url": "https://github.com/debar-security/debar/issues/891",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 924,
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -598,17 +598,17 @@
      "url": "https://github.com/debar-security/debar/issues/892",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 924,
       "title": "Scan the files inside EGG and ALZ archives",
       "url": "https://github.com/debar-security/debar/pull/924",
-      "draft": true,
-      "conflicts": true,
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pending",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -837,7 +837,7 @@
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
       "ci": "pending",
       "review": "pending",
