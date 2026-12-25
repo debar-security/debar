@@ -2,15 +2,14 @@ pub(crate) mod resource_pages;
 mod resource_tree;
 mod version_blocks;
 
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use resource_pages::ResourcePages;
 use resource_tree::version_data_entries;
-use version_blocks::{VersionBlocks, VersionResource};
+use version_blocks::VersionBlocks;
 
 const DATA_ENTRY_BYTES: u64 = 16;
 const DATA_ENTRY_SIZE_AT: u64 = 4;
@@ -38,26 +37,19 @@ pub fn string_keys(
     let mut pages = ResourcePages::new(object, work);
     let data_entries = version_data_entries(&mut pages, addresses, resources.address)?;
     let mut blocks = VersionBlocks::new(&mut pages);
-    let mut resources_read: BTreeMap<u64, Option<VersionResource>> = BTreeMap::new();
-    let mut keys = BTreeSet::new();
     let mut starts_whose_keys_are_kept = BTreeSet::new();
     for data_entry in data_entries {
         let Some((start, available)) = resource_data(blocks.pages(), addresses, data_entry)? else {
             continue;
         };
-        let resource = match resources_read.entry(start) {
-            Entry::Occupied(read) => read.into_mut(),
-            Entry::Vacant(unread) => unread.insert(blocks.resource_at(start)?),
-        };
-        if let Some(resource) = resource
-            && u64::from(resource.length) <= available
-            && starts_whose_keys_are_kept.insert(start)
-        {
-            blocks.pages().charge_keys(resource.string_keys.len())?;
-            keys.extend(resource.string_keys.iter().copied());
+        if starts_whose_keys_are_kept.contains(&start) {
+            continue;
+        }
+        if blocks.keep_keys_of_a_resource_within(start, available)? {
+            starts_whose_keys_are_kept.insert(start);
         }
     }
-    Ok(keys.into_iter().collect())
+    Ok(blocks.into_keys())
 }
 
 fn resource_data(

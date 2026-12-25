@@ -92,5 +92,6 @@ pub use whole_object::{ChargedObjectBytes, DEFAULT_WHOLE_OBJECT_BYTES};
 pub use work_meter::{
     ByteWork, CertificateWork, Codec, Decoded, DecodingWork, FourStreamsJoined,
     INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, LzfseWork, PageStep, PictureCounts, RarFilter,
-    SetupWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter, WorkSetAside,
+    ResourceWork, SetupWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL, WorkMeter,
+    WorkSetAside,
 };

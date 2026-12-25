@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use debar_platform::input::InputError;
 
@@ -21,16 +21,21 @@ const SHORTEST_VALUE: u64 = 2;
 const BLOCK_ALIGNMENT: u64 = 4;
 const VALUE_LENGTH_AT: u64 = 2;
 
-pub struct VersionResource {
-    pub length: u16,
-    pub string_keys: Vec<u64>,
-}
-
 pub struct VersionBlocks<'p, 'o> {
     pages: &'p mut ResourcePages<'o>,
-    keys_of_strings: BTreeMap<u64, Option<u64>>,
+    keys: BTreeSet<u64>,
+    names_read: BTreeSet<u64>,
+    strings_passed: BTreeMap<u64, Passed>,
+    walks: Vec<Walked>,
 }
 
+#[derive(Clone, Copy)]
+struct Passed {
+    towards: u64,
+    by_walk: usize,
+}
+
+#[derive(Clone, Copy)]
 enum Walked {
     Finished,
     Stopped,
@@ -40,7 +45,10 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
     pub fn new(pages: &'p mut ResourcePages<'o>) -> Self {
         Self {
             pages,
-            keys_of_strings: BTreeMap::new(),
+            keys: BTreeSet::new(),
+            names_read: BTreeSet::new(),
+            strings_passed: BTreeMap::new(),
+            walks: Vec::new(),
         }
     }
 
@@ -48,15 +56,21 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
         self.pages
     }
 
-    pub fn resource_at(&mut self, start: u64) -> Result<Option<VersionResource>, InputError> {
-        let Some(length) = self.pages.u16_at(start)? else {
-            return Ok(None);
+    pub fn into_keys(self) -> Vec<u64> {
+        self.keys.into_iter().collect()
+    }
+
+    pub fn keep_keys_of_a_resource_within(
+        &mut self,
+        start: u64,
+        available: u64,
+    ) -> Result<bool, InputError> {
+        let Some(length) = self.pages.u16_at(start)?.map(u64::from) else {
+            return Ok(false);
         };
-        let mut resource = VersionResource {
-            length,
-            string_keys: Vec::new(),
-        };
-        let length = u64::from(length);
+        if length > available {
+            return Ok(false);
+        }
         if length <= VERSION_INFO_CHILDREN_AT
             || self.pages.u16_at(start.saturating_add(VALUE_LENGTH_AT))?
                 != Some(VERSION_INFO_FIXED_BYTES)
@@ -66,22 +80,16 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
                 .u32_at(start.saturating_add(FIXED_FILE_INFO_SIGNATURE_AT))?
                 != Some(FIXED_FILE_INFO_SIGNATURE)
         {
-            return Ok(Some(resource));
+            return Ok(true);
         }
         self.children(
             start.saturating_add(VERSION_INFO_CHILDREN_AT),
             length.saturating_sub(VERSION_INFO_CHILDREN_AT),
-            &mut resource.string_keys,
         )?;
-        Ok(Some(resource))
+        Ok(true)
     }
 
-    fn children(
-        &mut self,
-        mut child: u64,
-        mut remaining: u64,
-        keys: &mut Vec<u64>,
-    ) -> Result<(), InputError> {
+    fn children(&mut self, mut child: u64, mut remaining: u64) -> Result<(), InputError> {
         let mut var_file_info_passed = false;
         while remaining > SHORTEST_BLOCK_REMAINDER {
             let Some(child_length) = self.pages.u16_at(child)?.map(u64::from) else {
@@ -105,7 +113,6 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
                 self.string_tables(
                     child.saturating_add(STRING_FILE_INFO_TABLES_AT),
                     child_length.saturating_sub(STRING_FILE_INFO_TABLES_AT),
-                    keys,
                 )?;
             }
             return Ok(());
@@ -113,12 +120,7 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
         Ok(())
     }
 
-    fn string_tables(
-        &mut self,
-        mut table: u64,
-        mut remaining: u64,
-        keys: &mut Vec<u64>,
-    ) -> Result<(), InputError> {
+    fn string_tables(&mut self, mut table: u64, mut remaining: u64) -> Result<(), InputError> {
         while remaining > SHORTEST_BLOCK_REMAINDER {
             let Some(table_length) = self.pages.u16_at(table)?.map(u64::from) else {
                 return Ok(());
@@ -130,7 +132,6 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
             let strings = self.strings(
                 table.saturating_add(STRING_TABLE_STRINGS_AT),
                 table_length.saturating_sub(STRING_TABLE_STRINGS_AT),
-                keys,
             )?;
             if let Walked::Stopped = strings {
                 return Ok(());
@@ -140,13 +141,38 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
         Ok(())
     }
 
-    fn strings(
+    fn strings(&mut self, first: u64, length: u64) -> Result<Walked, InputError> {
+        let end = first.saturating_add(length);
+        let by_walk = self.walks.len();
+        let walked = self.strings_not_yet_passed(
+            first,
+            Passed {
+                towards: end,
+                by_walk,
+            },
+        )?;
+        self.walks.push(walked);
+        Ok(walked)
+    }
+
+    fn strings_not_yet_passed(
         &mut self,
         mut string: u64,
-        mut remaining: u64,
-        keys: &mut Vec<u64>,
+        walk: Passed,
     ) -> Result<Walked, InputError> {
-        while remaining > SHORTEST_BLOCK_REMAINDER {
+        loop {
+            let remaining = walk.towards.saturating_sub(string);
+            if remaining <= SHORTEST_BLOCK_REMAINDER {
+                return Ok(Walked::Finished);
+            }
+            self.pages.charge_records(1)?;
+            let passed_before = self.strings_passed.insert(string, walk);
+            if let Some(before) = passed_before
+                && before.towards == walk.towards
+                && let Some(walked) = self.walks.get(before.by_walk)
+            {
+                return Ok(*walked);
+            }
             let Some(declared) = self.pages.u16_at(string)? else {
                 return Ok(Walked::Stopped);
             };
@@ -154,29 +180,24 @@ impl<'p, 'o> VersionBlocks<'p, 'o> {
             if length > remaining || length <= SHORTEST_STRING {
                 return Ok(Walked::Stopped);
             }
-            if let Some(key) = self.key_of_string(string, length)? {
-                keys.push(key);
+            if self.names_read.insert(string) {
+                self.keep_key_of_string(string, length)?;
             }
             string = string.saturating_add(length);
-            remaining = remaining.saturating_sub(length);
         }
-        Ok(Walked::Finished)
     }
 
-    fn key_of_string(&mut self, string: u64, length: u64) -> Result<Option<u64>, InputError> {
-        if let Some(known) = self.keys_of_strings.get(&string) {
-            return Ok(*known);
-        }
-        let key = match self.pages.bytes(string, length)? {
-            Some(bytes) => {
-                let key_end = key_end(&bytes);
-                (key_end < length && length.saturating_sub(key_end) > SHORTEST_VALUE)
-                    .then(|| string.saturating_add(BLOCK_KEY_AT))
-            }
-            None => None,
+    fn keep_key_of_string(&mut self, string: u64, length: u64) -> Result<(), InputError> {
+        let Some(bytes) = self.pages.bytes(string, length)? else {
+            return Ok(());
         };
-        self.keys_of_strings.insert(string, key);
-        Ok(key)
+        let key_end = key_end(&bytes);
+        self.pages.charge_name(key_end)?;
+        if key_end < length && length.saturating_sub(key_end) > SHORTEST_VALUE {
+            self.pages.charge_records(1)?;
+            self.keys.insert(string.saturating_add(BLOCK_KEY_AT));
+        }
+        Ok(())
     }
 
     fn has_key(&mut self, block: u64, key: &str) -> Result<bool, InputError> {

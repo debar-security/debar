@@ -13,6 +13,7 @@ mod lzfse_work;
 mod matching_work;
 mod page_work;
 mod picture_work;
+mod resource_work;
 mod setup_work;
 
 pub use byte_work::{ByteWork, TOUCH_MODEL_BYTES, UNITS_FOR_A_PAGE_OPENED_FROM_THE_SPILL};
@@ -22,6 +23,7 @@ pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 pub use lzfse_work::LzfseWork;
 pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
+pub use resource_work::ResourceWork;
 pub use setup_work::SetupWork;
 
 pub(crate) use instructions::PARTS_OF_A_UNIT;
