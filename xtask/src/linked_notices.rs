@@ -221,12 +221,13 @@ fn linked_crates(tree: &str, metadata: &str) -> Result<Vec<Linked>, NoticeError>
             let folder = field(package, "manifest_path")
                 .and_then(|manifest| Path::new(manifest).parent())
                 .ok_or(MetadataError::MissingField("manifest_path"))?;
-            let said = |name| field(package, name).unwrap_or("not stated").to_owned();
+            let said =
+                |name, not_stated: &str| field(package, name).unwrap_or(not_stated).to_owned();
             Ok(Linked {
                 name: name.to_owned(),
                 version: version.to_owned(),
-                licence: said("license"),
-                source: said("repository"),
+                licence: said("license", "licence not stated"),
+                source: said("repository", "repository not stated"),
                 published: package
                     .get("source")
                     .is_some_and(|source| !source.is_null()),
