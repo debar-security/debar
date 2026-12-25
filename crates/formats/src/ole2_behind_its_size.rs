@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
     Stage,
@@ -13,6 +14,13 @@ pub struct Ole2DocumentsBehindTheirSize;
 
 pub static OLE2_DOCUMENTS_BEHIND_THEIR_SIZE: Ole2DocumentsBehindTheirSize =
     Ole2DocumentsBehindTheirSize;
+
+pub const FORMAT: Format = Format {
+    name: "ole2_behind_its_size",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&OLE2_DOCUMENTS_BEHIND_THEIR_SIZE],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::HangulOle2];
 const SIZE_BYTES: u64 = 4;

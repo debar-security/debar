@@ -5,6 +5,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
     Stage,
@@ -14,6 +15,13 @@ use crate::object::Object;
 pub struct PartitionsOfAnyKind;
 
 pub static PARTITIONS_OF_ANY_KIND: PartitionsOfAnyKind = PartitionsOfAnyKind;
+
+pub const FORMAT: Format = Format {
+    name: "any_partition",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&PARTITIONS_OF_ANY_KIND],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AnyPartition];
 

@@ -27,6 +27,7 @@ use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::lha::members::Members;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
@@ -34,6 +35,13 @@ use crate::object::Object;
 pub struct LhaArchives;
 
 pub static LHA_ARCHIVES: LhaArchives = LhaArchives;
+
+pub const FORMAT: Format = Format {
+    name: "lha",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&LHA_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Lha];
 
