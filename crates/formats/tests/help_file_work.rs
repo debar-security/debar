@@ -53,6 +53,9 @@ const MOST_UNITS_FOR_A_DECODER_THAT_FAILS: u64 = 1_500;
 const FEWEST_UNITS_FOR_A_FRAME_THAT_FAILS_AFTER_ITS_TREES: u64 = 10_000;
 const MOST_UNITS_FOR_A_FRAME_OF_ONE_LETTER: u64 = 12_000;
 const MOST_TIMES_A_SECTION_IS_PAID_FOR: u64 = 4;
+const INTERVALS_IN_TURN: usize = 8;
+const DECODER_MEMORY_WITH_PLACES_FOR_MOST_OF_THEM: u64 = 768 * 1024;
+const MOST_BYTES_OF_A_WINDOW_FILLED_AGAIN_FOR_A_UNIT: u64 = 140;
 const MOST_UNITS_PAST_THE_LAST_CHARGE: u64 = 40_000;
 
 struct Counted;
@@ -123,6 +126,15 @@ fn opened_with(
     work: &WorkMeter,
     beyond: Option<&BeyondTheReference>,
 ) -> Result<usize, ModuleError> {
+    opened_holding(file, work, beyond, DECODER_HISTORY)
+}
+
+fn opened_holding(
+    file: Vec<u8>,
+    work: &WorkMeter,
+    beyond: Option<&BeyondTheReference>,
+    largest_decoder_history: u64,
+) -> Result<usize, ModuleError> {
     let held = ProducedBytesHeld::default();
     let context = ModuleContext::new(
         ContextOfTheObject {
@@ -141,7 +153,7 @@ fn opened_with(
             largest_text_normalised: None,
             largest_vba_module: None,
             deepest_rtf_object_data: DEFAULT_DEEPEST_RTF_OBJECT_DATA,
-            largest_decoder_history: DECODER_HISTORY,
+            largest_decoder_history,
             found_inside_another: false,
             facts_wanted: false,
             records_wanted: false,
@@ -513,6 +525,118 @@ fn pages_that_go_from_one_interval_to_another_and_back_decode_neither_anew_each_
     assert!(
         back_and_forth <= in_order.saturating_mul(MOST_TIMES_A_SECTION_IS_PAID_FOR),
         "{back_and_forth} units, {in_order} in order"
+    );
+    Ok(())
+}
+
+#[test]
+fn intervals_there_are_no_places_for_cost_the_others_theirs_in_no_order_of_the_pages()
+-> Result<(), &'static str> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = 16usize;
+    let section = bytes_without_a_pattern(
+        INTERVALS_IN_TURN
+            .saturating_mul(frames)
+            .saturating_mul(FRAME_BYTES),
+    );
+    let help = HelpFile {
+        interval_frames: frames,
+        ..HelpFile::default()
+    }
+    .with_unlisted_compressed(&section);
+    let pages = INTERVALS_IN_TURN.saturating_mul(frames);
+    let last = INTERVALS_IN_TURN.saturating_sub(1);
+    let paid = |largest_decoder_history: u64, turn: &dyn Fn(usize, usize) -> usize| {
+        let file = listing(&help, pages.saturating_mul(2), |entry| {
+            if !entry.is_multiple_of(2) {
+                return (section.len(), PAGE_BYTES);
+            }
+            let page = entry / 2;
+            let round = page.checked_div(INTERVALS_IN_TURN).unwrap_or(0);
+            let interval = turn(round, page.checked_rem(INTERVALS_IN_TURN).unwrap_or(0));
+            let frame = interval.saturating_mul(frames).saturating_add(round);
+            (frame.saturating_mul(FRAME_BYTES), PAGE_BYTES)
+        })
+        .written()
+        .ok_or("not written")?
+        .bytes;
+        let work = WorkMeter::unlimited();
+        let handed_on = opened_holding(file, &work, None, largest_decoder_history);
+        assert!(matches!(handed_on, Ok(handed_on) if handed_on == pages));
+        Ok::<_, &'static str>(work.spent())
+    };
+    let forth = |_: usize, turn: usize| turn;
+    let back = |_: usize, turn: usize| last.saturating_sub(turn);
+    let to_and_fro = |round: usize, turn: usize| {
+        if round.is_multiple_of(2) {
+            turn
+        } else {
+            last.saturating_sub(turn)
+        }
+    };
+    let with_places_for_all = paid(DECODER_HISTORY, &forth)?;
+    let orders: [&dyn Fn(usize, usize) -> usize; 3] = [&forth, &back, &to_and_fro];
+    for (order, turn) in orders.into_iter().enumerate() {
+        let paid = paid(DECODER_MEMORY_WITH_PLACES_FOR_MOST_OF_THEM, turn)?;
+        assert!(
+            paid <= with_places_for_all.saturating_mul(MOST_TIMES_A_SECTION_IS_PAID_FOR),
+            "order {order}: {paid} units, {with_places_for_all} with places for all"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_window_filled_again_for_a_decoder_that_goes_on_is_paid_for_by_its_bytes()
+-> Result<(), &'static str> {
+    let _alone = MEASURED_ALONE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let frames = 64usize;
+    let section = vec![b'a'; frames.saturating_mul(2).saturating_mul(FRAME_BYTES)];
+    let pages = frames.saturating_mul(2);
+    let paid = |window_bits: u32| {
+        let help = HelpFile {
+            interval_frames: frames,
+            ..HelpFile::default()
+        }
+        .with_unlisted_compressed(&section)
+        .compressed_by(LzxSettings {
+            window_bits,
+            blocks: LzxBlocks::Verbatim,
+            translation_size: None,
+        });
+        let file = listing(&help, pages.saturating_mul(2), |entry| {
+            if !entry.is_multiple_of(2) {
+                return (section.len(), PAGE_BYTES);
+            }
+            let page = entry / 2;
+            let interval = page.checked_rem(2).unwrap_or(0);
+            let frame = interval.saturating_mul(frames).saturating_add(page / 2);
+            (frame.saturating_mul(FRAME_BYTES), PAGE_BYTES)
+        })
+        .written()
+        .ok_or("not written")?
+        .bytes;
+        let work = WorkMeter::unlimited();
+        assert!(matches!(opened(file, &work), Ok(handed_on) if handed_on == pages));
+        Ok::<_, &'static str>(work.spent())
+    };
+    let small = paid(15)?;
+    let large = paid(21)?;
+    let filled_again_in_the_large_one: usize = (1..frames)
+        .map(|decoded| decoded.saturating_sub(1).saturating_mul(FRAME_BYTES))
+        .sum::<usize>()
+        .saturating_mul(2);
+    let owed = u64::try_from(filled_again_in_the_large_one)
+        .unwrap_or(0)
+        .checked_div(MOST_BYTES_OF_A_WINDOW_FILLED_AGAIN_FOR_A_UNIT)
+        .unwrap_or(0);
+    assert!(
+        large >= small.saturating_add(owed),
+        "{large} units with a window of 2 MiB, {small} with one of 32 KiB, {owed} owed"
     );
     Ok(())
 }

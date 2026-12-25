@@ -45,6 +45,7 @@ const INTERVAL_BYTES: usize = 2 * FRAME_BYTES;
 const SECOND_IDENTIFIER_AT: usize = 40;
 const LENGTH_OF_THE_FILE_AT: usize = 56;
 const FIRST_LISTING_CHUNK_AT: usize = 32;
+const ENOUGH_TO_DECODE_THE_SECTION_A_FEW_TIMES: ScanTime = ScanTime::from_milliseconds(500);
 const LESS_THAN_THE_SMALLEST_WINDOW: u64 = 32 * 1024 - 1;
 
 struct Forgetting {
@@ -413,6 +414,46 @@ fn pages_of_several_intervals_in_turn_are_read_as_in_the_order_they_lie_in() {
             );
         }
     }
+}
+
+#[test]
+fn pages_in_turn_whose_decoders_have_no_place_kept_are_named_once_the_scan_time_is_spent() {
+    let frames = 32;
+    let section = with_calls(2 * frames * FRAME_BYTES);
+    let report_of = |translation_size: i32| {
+        let mut help = HelpFile {
+            interval_frames: frames,
+            ..HelpFile::default()
+        }
+        .with_unlisted_compressed(&section)
+        .compressed_by(LzxSettings {
+            window_bits: 16,
+            blocks: LzxBlocks::Verbatim,
+            translation_size: Some(u32::from_ne_bytes(translation_size.to_ne_bytes())),
+        });
+        for page in 0..2 * frames {
+            let frame = page % 2 * frames + page / 2;
+            help = help
+                .with_entry(&format!("/{page:03}"), 1, frame * FRAME_BYTES, FRAME_BYTES)
+                .with_entry(
+                    &format!("/{page:03}-drops-the-decoder"),
+                    1,
+                    section.len(),
+                    5,
+                );
+        }
+        let mut settings = ScanSettings {
+            not_scanned: NotScannedRecords::Kept,
+            ..ScanSettings::default()
+        };
+        settings.limits.longest_scan = Some(ENOUGH_TO_DECODE_THE_SECTION_A_FEW_TIMES);
+        scanned_with(&settings, Vec::new(), &bytes_of(&help)).0
+    };
+    let with_places = report_of(12_000_000);
+    assert!(!named(&with_places).contains(&"ScanTime".to_owned()));
+    let without = report_of(-65_536);
+    assert_eq!(without.verdict, Verdict::NotWhollyScanned);
+    assert!(named(&without).contains(&"ScanTime".to_owned()));
 }
 
 #[test]

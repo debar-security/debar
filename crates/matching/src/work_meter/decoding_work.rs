@@ -4,6 +4,7 @@ const INSTRUCTIONS_FOR_A_CABINET_FILE: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED: u64 = 13_000;
 const INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED: u64 = 22_000;
 const INSTRUCTIONS_FOR_LZX_STARTED_AFRESH: u64 = 500;
+const BYTES_OF_AN_LZX_WINDOW_FILLED_AGAIN_FOR_ONE_INSTRUCTION: u64 = 2;
 const INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK: u64 = 600;
 const INSTRUCTIONS_FOR_A_HELP_FILE_ENTRY: u64 = 145;
 const INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY: u64 = 16;
@@ -151,6 +152,7 @@ pub enum DecodingWork {
     MszipFolderOpened,
     LzxFolderOpened,
     LzxStartedAfresh,
+    LzxWindowFilledAgain { bytes: u64 },
     HelpFileChunk,
     HelpFileEntry { bytes: u64 },
     HelpFileStretch,
@@ -174,6 +176,9 @@ impl DecodingWork {
             Self::MszipFolderOpened => INSTRUCTIONS_FOR_AN_MSZIP_FOLDER_OPENED,
             Self::LzxFolderOpened => INSTRUCTIONS_FOR_AN_LZX_FOLDER_OPENED,
             Self::LzxStartedAfresh => INSTRUCTIONS_FOR_LZX_STARTED_AFRESH,
+            Self::LzxWindowFilledAgain { bytes } => {
+                bytes.div_ceil(BYTES_OF_AN_LZX_WINDOW_FILLED_AGAIN_FOR_ONE_INSTRUCTION)
+            }
             Self::HelpFileChunk => INSTRUCTIONS_FOR_A_HELP_FILE_CHUNK,
             Self::HelpFileEntry { bytes } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_OF_A_HELP_FILE_ENTRY)

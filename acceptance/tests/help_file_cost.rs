@@ -489,6 +489,8 @@ fn pages_of_several_intervals_in_turn(
     what: &str,
     window_bits: u32,
     translation_size: Option<u32>,
+    frame: &[u8],
+    page_bytes: usize,
 ) -> Shape {
     let intervals = 4;
     let frames = 48;
@@ -497,11 +499,7 @@ fn pages_of_several_intervals_in_turn(
         blocks: LzxBlocks::Verbatim,
         translation_size,
     };
-    let mut one: Vec<u8> = (0..)
-        .flat_map(|line: u32| format!("line {line} of an interval\n").into_bytes())
-        .take(FRAME_BYTES)
-        .collect::<Vec<_>>()
-        .repeat(frames);
+    let mut one = frame.repeat(frames);
     if translation_size.is_some() {
         one.iter_mut().step_by(5).for_each(|byte| *byte = 0xe8);
     }
@@ -513,7 +511,7 @@ fn pages_of_several_intervals_in_turn(
     };
     let help = (0..intervals * frames).fold(help, |help, page| {
         let frame = page % intervals * frames + page / intervals;
-        help.with_entry(&format!("/{page:03}"), 1, frame * FRAME_BYTES, FRAME_BYTES)
+        help.with_entry(&format!("/{page:03}"), 1, frame * FRAME_BYTES, page_bytes)
             .with_entry(
                 &format!("/{page:03}-drops-the-decoder"),
                 1,
@@ -567,20 +565,37 @@ fn shapes() -> Vec<Shape> {
     shapes.push(frames_cut_by_the_end_of_the_file(2_000));
     shapes.push(a_byte_repeated_passed_over_many_times());
     shapes.push(intervals_kept_one_by_one_and_passed_over());
+    let lines: Vec<u8> = (0..)
+        .flat_map(|line: u32| format!("line {line} of an interval\n").into_bytes())
+        .take(FRAME_BYTES)
+        .collect();
     shapes.push(pages_of_several_intervals_in_turn(
         "a small window",
         15,
         None,
+        &lines,
+        FRAME_BYTES,
     ));
     shapes.push(pages_of_several_intervals_in_turn(
         "a large window",
         21,
         None,
+        &lines,
+        FRAME_BYTES,
     ));
     shapes.push(pages_of_several_intervals_in_turn(
         "calls translated back",
         21,
         Some(1 << 24),
+        &lines,
+        FRAME_BYTES,
+    ));
+    shapes.push(pages_of_several_intervals_in_turn(
+        "a large window over one letter, a few bytes of each frame",
+        21,
+        None,
+        &vec![b'a'; FRAME_BYTES],
+        100,
     ));
     shapes.push(intervals_past_the_end_of_the_file(20_000, 1));
     shapes.push(intervals_past_the_end_of_the_file(2_000, 60));

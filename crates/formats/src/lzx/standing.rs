@@ -1,3 +1,4 @@
+use debar_matching::DecodingWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::compressed_input::CompressedBytes;
@@ -109,24 +110,20 @@ impl<B: CompressedBytes> LzxFrames<'_, B> {
         let mut at = made_from;
         while at < self.produced {
             let length = self.produced.saturating_sub(at).min(frame_bytes);
-            self.frame.clear();
-            self.frame.resize(usize::try_from(length).unwrap_or(0), 0);
-            made.read_at(at.saturating_sub(made_from), &mut self.frame)?;
-            if self.translation_possible {
-                calls_translated_forth(
-                    &mut self.frame,
-                    at.checked_div(frame_bytes).unwrap_or(0),
-                    at,
-                    self.translation_size,
-                    self.input.tally(),
-                )?;
-            }
+            made.charge_decoding(DecodingWork::LzxWindowFilledAgain { bytes: length })?;
             let held_at = self.place_in_the_window(at);
-            if let Some(into) = self
-                .window
-                .bytes_mut(held_at..held_at.saturating_add(self.frame.len()))
-            {
-                into.copy_from_slice(&self.frame);
+            let held_through = held_at.saturating_add(usize::try_from(length).unwrap_or(0));
+            if let Some(into) = self.window.bytes_mut(held_at..held_through) {
+                made.read_at(at.saturating_sub(made_from), into)?;
+                if self.translation_possible {
+                    calls_translated_forth(
+                        into,
+                        at.checked_div(frame_bytes).unwrap_or(0),
+                        at,
+                        self.translation_size,
+                        self.input.tally(),
+                    )?;
+                }
             }
             at = at.saturating_add(length);
         }

@@ -230,6 +230,13 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: The reference scanner does not open these files, so their pages are extra content, which waits within `limits.extra-size` until the content the reference scanner scans is done.
 - **Status**: Not yet. No issue. Three of the eight files of Free Pascal's own documentation are longer than the defaults allow.
 
+## Help files whose pages use up the scan time
+
+- **What**: The later pages of a Windows help file (CHM) made so that its pages are read in turn from several intervals of its compressed section, and whose section translates the addresses of calls in programs.
+- **What Debar does instead**: It goes on in each interval from where its decoder stopped, which with calls translated can cost several times what decoding the section once costs; where the size they are translated for is negative, it decodes the interval from its start again. The pages reached within `limits.scan-time` are scanned. The scan of a file that uses it up is reported not wholly scanned, naming `scan-time`.
+- **Why**: Going on needs the content before a page as the decoder made it, with its calls translated forth again, and a translation for a negative size cannot be undone. Decoding ahead instead loses pages of other files.
+- **Status**: Not yet. [#975](https://github.com/debar-security/debar/issues/975). The reference scanner reads all pages of some of these files within its own time limit.
+
 ## Other archive and compressed-file formats
 
 - **What**: ARJ, LHA and LZH, ALZ, EGG, XAR, TNEF, BinHex and SIS files.
