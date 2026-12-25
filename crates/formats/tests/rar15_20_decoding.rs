@@ -8,11 +8,14 @@
 
 #[path = "../../../acceptance/tests/builders/rar15_compression.rs"]
 mod rar15_compression;
+#[allow(dead_code)]
 #[path = "../../../acceptance/tests/builders/rar20_compression.rs"]
 mod rar20_compression;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "work_budget/stopping.rs"]
+mod stopping;
 
 use std::rc::Rc;
 
@@ -29,6 +32,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use rar_archive::{Archive, Entry, Format};
 use rar15_compression::{Op, Writer, literals};
 use rar20_compression::{Block, Stream, Token};
+use stopping::{Walk, assert_the_work_budget_stops_inside_the_entry};
 const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
 const RAR4_FIRST_FILE_HEADER_AT: usize = 7 + 13;
 
@@ -210,6 +214,14 @@ fn noise(length: usize, seed: u64) -> Vec<u8> {
         .collect()
 }
 fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
+    walked_counting_parts(archive, work, &mut 0)
+}
+
+fn walked_counting_parts(
+    archive: Vec<u8>,
+    work: &WorkMeter,
+    parts: &mut usize,
+) -> Result<(), ModuleError> {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY, UNBOUNDED);
@@ -217,9 +229,19 @@ fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleErro
     let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
     loop {
         let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY, UNBOUNDED);
-        if entries.next(&mut walking)?.is_none() {
-            return Ok(());
+        match entries.next(&mut walking)? {
+            Some(ModuleOutput::Part(_)) => *parts += 1,
+            Some(_) => {}
+            None => return Ok(()),
         }
+    }
+}
+
+fn walk_of(archive: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
+    move |work| {
+        let mut parts = 0;
+        let ended = walked_counting_parts(archive.to_vec(), work, &mut parts);
+        Walk { parts, ended }
     }
 }
 
@@ -917,4 +939,35 @@ fn a_rar_1_5_file_after_one_whose_window_did_not_fit_continues_it_and_is_named_n
         walked.reached,
         [Limit::LargestDecoderHistory, Limit::LargestDecoderHistory]
     );
+}
+
+#[test]
+fn one_long_rar_1_5_or_rar_2_0_entry_stops_inside_the_entry_when_the_work_budget_runs_out() {
+    let mut matching_ops = literals(b"abcdefg");
+    matching_ops.extend((0..8_000).map(|_| Op::LongMatch {
+        length: 200,
+        distance: 7,
+    }));
+    for (name, ops) in [
+        ("1.5 literals", literals(&noise(200_000, 9))),
+        ("1.5 long matches", matching_ops),
+    ] {
+        let contents = Writer::output_of(&ops, &[]);
+        let entry = of_version(15, "a.bin", &contents, Writer::new().entry(&ops));
+        assert_the_work_budget_stops_inside_the_entry(name, walk_of(&archive(&[entry])));
+    }
+    let literal_tokens: Vec<Token> = noise(200_000, 9).into_iter().map(Token::Literal).collect();
+    let mut matching_tokens = vec![Token::Literal(b'x')];
+    matching_tokens.extend((0..8_000).map(|_| Token::Match {
+        length: 200,
+        distance: 1,
+    }));
+    for (name, tokens) in [
+        ("2.0 literals", literal_tokens),
+        ("2.0 long matches", matching_tokens),
+    ] {
+        let contents = lz20_output(&tokens, &[]);
+        let entry = of_version(20, "a.bin", &contents, stream_bytes(&[Block::Lz(tokens)]));
+        assert_the_work_budget_stops_inside_the_entry(name, walk_of(&archive(&[entry])));
+    }
 }

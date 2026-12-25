@@ -9,7 +9,7 @@ use crate::context::ModuleContext;
 use crate::decoded_child::DecodedChild;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
-use crate::xz::unpacked::Unpacked;
+pub use crate::xz::unpacked::Unpacked;
 
 pub struct XzFiles;
 

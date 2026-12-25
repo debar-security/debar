@@ -13,6 +13,8 @@ mod rar3_ppmd_encoding;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "work_budget/stopping.rs"]
+mod stopping;
 
 use std::io::Write;
 use std::rc::Rc;
@@ -31,6 +33,7 @@ use rar3_compression::{
     Block, FilterRecord, Lengths, StandardFilter, Stream, Token, compressed, literals, program_of,
 };
 use rar3_ppmd_encoding::{PpmdEncoder, PpmdHeader, PpmdSymbol};
+use stopping::{Walk, assert_the_work_budget_stops_inside_the_entry};
 
 const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
 
@@ -844,6 +847,14 @@ fn filters_run_over_their_whole_register_size_are_charged_until_the_scan_runs_ou
 }
 
 fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
+    walked_counting_parts(archive, work, &mut 0)
+}
+
+fn walked_counting_parts(
+    archive: Vec<u8>,
+    work: &WorkMeter,
+    parts: &mut usize,
+) -> Result<(), ModuleError> {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
@@ -851,9 +862,19 @@ fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleErro
     let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
     loop {
         let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
-        if entries.next(&mut walking)?.is_none() {
-            return Ok(());
+        match entries.next(&mut walking)? {
+            Some(ModuleOutput::Part(_)) => *parts += 1,
+            Some(_) => {}
+            None => return Ok(()),
         }
+    }
+}
+
+fn walk_of(archive: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
+    move |work| {
+        let mut parts = 0;
+        let ended = walked_counting_parts(archive.to_vec(), work, &mut parts);
+        Walk { parts, ended }
     }
 }
 
@@ -887,4 +908,21 @@ fn an_old_style_comment_whose_last_write_is_empty_names_damage_and_is_not_scanne
 #[test]
 fn every_table_length_written_as_a_change_from_zero_gives_a_complete_code() {
     assert_eq!(Lengths::complete().all.len(), 404);
+}
+
+#[test]
+fn one_long_rar_3_entry_stops_inside_the_entry_when_the_work_budget_runs_out() {
+    let noise = noise(200_000, 9);
+    let mut matching = literals(b"x");
+    matching.extend((0..8_000).map(|_| Token::Match {
+        length: 200,
+        distance: 1,
+    }));
+    for (name, contents, tokens) in [
+        ("3.x literals", noise.clone(), literals(&noise)),
+        ("3.x long matches", vec![b'x'; 1 + 200 * 8_000], matching),
+    ] {
+        let entry = packed("a.bin", &contents, one_block(tokens));
+        assert_the_work_budget_stops_inside_the_entry(name, walk_of(&archive(&[entry])));
+    }
 }
