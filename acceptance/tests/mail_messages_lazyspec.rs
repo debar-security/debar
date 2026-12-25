@@ -880,6 +880,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
     let not_scanned = [
         content_that_cannot_be_scanned().as_slice(),
         damaged_blocks_only_decoding_shows().as_slice(),
+        uuencoded_files_no_reading_decodes().as_slice(),
     ]
     .concat();
     let files: Vec<(String, Vec<u8>)> = not_scanned
@@ -919,6 +920,46 @@ fn damaged_blocks_only_decoding_shows() -> [(&'static str, String); 2] {
             )),
         )
     })
+}
+
+fn uuencoded_files_no_reading_decodes() -> Vec<(&'static str, String)> {
+    const DECODED_AS_IT_STANDS: &str = "begin 644 a.txt\n,=V]R9',@/2!W;W)D\n`\nend\n";
+    let gone_past = |text: &str| {
+        mail(&multipart(
+            "html",
+            &[&format!(
+                "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\n{}\n",
+                Base64::encode_string(text.as_bytes())
+            )],
+        ))
+    };
+    let looks_encoded = "Content-Transfer-Encoding: quoted-printable\n\n";
+    let full_line = format!("M{}\n", "86%A".repeat(15));
+    let with_a_mode_of_four_digits = format!("begin 0644 a.bin\n{full_line}`\nend\n");
+    let quoted = format!("> begin 644 a.bin\n> {full_line}> `\n> end\n");
+    [
+        gone_past(&format!(
+            "{looks_encoded}====\n{with_a_mode_of_four_digits}"
+        )),
+        gone_past(&format!(
+            "\u{feff}{looks_encoded}====\n{with_a_mode_of_four_digits}"
+        )),
+        gone_past(&format!(
+            "{looks_encoded}{DECODED_AS_IT_STANDS}words\n{quoted}"
+        )),
+        mail(&multipart(
+            "mixed",
+            &[&format!(
+                "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}",
+                mail(&format!(
+                    "Content-Type: text/plain\n\nwords =zz words\n\n{quoted}"
+                ))
+            )],
+        )),
+    ]
+    .into_iter()
+    .map(|message| ("uuencoded-file", message))
+    .collect()
 }
 
 fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
@@ -1165,6 +1206,41 @@ fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
     ]
 }
 
+fn ordinary_uuencoded_files_encoded_again_with_each_forward() -> Vec<(String, Vec<u8>)> {
+    const FILE: &str = "begin 644 a.txt\n,4$=/2D5.251/4T-6\n \nend\n";
+    let as_quoted_printable = |text: &str| text.replace('=', "=3D").replace("\n \n", "\n=20\n");
+    let mut message = mail(&multipart(
+        "mixed",
+        &[
+            HARMLESS_TEXT,
+            &format!("Content-Type: text/plain\n\nThe file:\n{FILE}"),
+        ],
+    ))
+    .replace("boundary=b", "boundary=\"b0\"")
+    .replace("--b", "--b0");
+    let mut messages = Vec::new();
+    for forwards in 1..=3 {
+        let boundary = format!("b{forwards}");
+        message = mail(&format!(
+            "Content-Type: multipart/mixed; boundary=\"{boundary}\"\n\n\
+--{boundary}\nContent-Type: text/plain\nContent-Transfer-Encoding: quoted-printable\n\n\
+a =3D b\n\n--{boundary}\nContent-Type: message/rfc822\n\
+Content-Transfer-Encoding: quoted-printable\n\n{}\n--{boundary}--\n",
+            as_quoted_printable(&message)
+        ));
+        for (line_ends, contents) in [
+            ("LF", message.clone()),
+            ("CR LF", message.replace('\n', "\r\n")),
+        ] {
+            messages.push((
+                format!("an uuencoded file forwarded {forwards} times, with {line_ends}"),
+                contents.into_bytes(),
+            ));
+        }
+    }
+    messages
+}
+
 #[test]
 fn an_ordinary_mail_message_with_nothing_detected_is_clean() {
     const REQUIREMENT: &str = "An Ordinary Mail Message With Nothing Detected Is Clean";
@@ -1243,6 +1319,7 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     messages.extend(ordinary_mail_longer_than_the_extra_content_held());
     messages.extend(ordinary_mail_with_an_uuencoded_file());
     messages.extend(ordinary_messages_attached_in_quoted_printable());
+    messages.extend(ordinary_uuencoded_files_encoded_again_with_each_forward());
     messages.push((
         "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
         mailbox(&[

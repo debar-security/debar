@@ -6,7 +6,7 @@ const ROOM_FOR_A_TEXT: u64 = 256;
 const UNITS_FOR_AN_ENTRY: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct TextId(usize);
+pub(crate) struct TextId(pub(crate) usize);
 
 impl TextId {
     pub(crate) fn as_an_opening(self) -> u64 {
