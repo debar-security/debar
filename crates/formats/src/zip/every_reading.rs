@@ -861,20 +861,16 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     fn handed_on(&mut self, data_at: u64, read: ReadAsTold, if_it_fails: IfItFails) {
         let packed = self.packed_in_the_file(data_at, read.packed);
         let reading = Reading::of(data_at, read.method, packed, read.flags);
-        let real = if read.method == STORED {
-            packed
-        } else {
-            read.real
-        };
-        self.handed_on_once(
-            reading,
+        let of_its_bytes = if read.method == STORED {
             ReadAsTold {
                 packed,
-                real,
+                real: packed,
                 ..read
-            },
-            if_it_fails,
-        );
+            }
+        } else {
+            ReadAsTold { packed, ..read }
+        };
+        self.handed_on_once(reading, of_its_bytes, if_it_fails);
         if read.is_stored_yet_grows() && packed == read.packed {
             self.handed_on_once(
                 reading.decoded_though_stored(),
@@ -885,28 +881,25 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     }
 
     fn handed_on_once(&mut self, reading: Reading, read: ReadAsTold, if_it_fails: IfItFails) {
-        let ReadAsTold {
-            method,
-            packed,
-            real,
-            flags,
-        } = read;
-        if packed == 0 || !self.made.is_new(reading, if_it_fails) {
+        if read.packed == 0 || !self.made.is_new(reading, if_it_fails) {
             return;
         }
-        let Some(left) = self.left_for_packed_bytes.checked_sub(packed) else {
+        let Some(left) = self.left_for_packed_bytes.checked_sub(read.packed) else {
             self.left_out(reading.data_at);
             return;
         };
         self.left_for_packed_bytes = left;
         (self.not_made)(ListedMember {
             starts_at: reading.data_at,
-            length: packed,
+            length: read.packed,
             told: ToldByItsListing {
-                compressed_size: packed,
-                real_size: real,
-                method,
-                read_as: ReadAs::DataAlone { flags, if_it_fails },
+                compressed_size: read.packed,
+                real_size: read.real,
+                method: read.method,
+                read_as: ReadAs::DataAlone {
+                    flags: read.flags,
+                    if_it_fails,
+                },
             },
         });
     }

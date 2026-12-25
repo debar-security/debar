@@ -313,26 +313,6 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
                 &[DAMAGED, SECOND_SCANNED],
             ),
             case(
-                "in the data of another, stored in fewer bytes than its size",
-                in_a_file(&inside_the_data_of_another(&told_as_stored(
-                    unknown_to_a_carver(),
-                ))),
-                &[DAMAGED, SECOND_SCANNED],
-            ),
-            case(
-                "in an extra field, stored in fewer bytes than its size",
-                in_a_file(&inside_the_extra_field_of_another(
-                    &told_as_stored(second()),
-                    false,
-                )),
-                &[DAMAGED, SECOND_SCANNED],
-            ),
-            case(
-                "ZIP64 end records, stored in fewer bytes than its size",
-                listed_by_zip64_end_records_alone(&told_as_stored(unknown_to_a_carver())),
-                &[SECOND_SCANNED],
-            ),
-            case(
                 "a header of no known kind before a long comment",
                 in_a_file(&laid_out(&[unknown_to_a_carver()]).ended(&long_comment)),
                 &[SECOND_SCANNED],
@@ -354,6 +334,35 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
                 "encrypted where listed alone, in a file",
                 in_a_file(&archive_of(&[encrypted_where_listed])),
                 &[DAMAGED, ENCRYPTED_MEMBER],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn a_member_stored_in_fewer_bytes_than_its_size_is_scanned_as_what_it_decodes_to() {
+    check_each(
+        "zip-stored-in-fewer-bytes",
+        &[
+            case(
+                "in the data of another, stored in fewer bytes than its size",
+                in_a_file(&inside_the_data_of_another(&told_as_stored(
+                    unknown_to_a_carver(),
+                ))),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "in an extra field, stored in fewer bytes than its size",
+                in_a_file(&inside_the_extra_field_of_another(
+                    &told_as_stored(second()),
+                    false,
+                )),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "ZIP64 end records, stored in fewer bytes than its size",
+                listed_by_zip64_end_records_alone(&told_as_stored(unknown_to_a_carver())),
+                &[SECOND_SCANNED],
             ),
         ],
     );
