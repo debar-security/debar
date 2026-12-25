@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T04:28:11Z",
+ "generatedAt": "2026-12-25T04:42:24Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -227,7 +227,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -2091,9 +2091,9 @@
      "title": "Account for all a CAB archive holds",
      "url": "https://github.com/debar-security/debar/pull/925",
      "draft": true,
-     "conflicts": true,
+     "conflicts": false,
      "gates": {
-      "ci": "pass",
+      "ci": "pending",
       "review": "pending",
       "harness": "pending"
      }
@@ -3296,9 +3296,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "3d8336a0e47009f027b672c814730df9a8b3184a",
-     "committedAt": "2026-12-25T03:45:42Z",
-     "commitsBehindMain": 1,
+     "sha": "10852bedccdea4b6c2aa316fafffd5ee5a8f311d",
+     "committedAt": "2026-12-25T04:13:38Z",
+     "commitsBehindMain": 0,
      "mainHead": "10852bedccdea4b6c2aa316fafffd5ee5a8f311d"
     },
     "checks": {
