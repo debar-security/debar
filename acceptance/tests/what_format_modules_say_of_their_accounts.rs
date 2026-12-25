@@ -6,7 +6,11 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 2] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 3] = [
+    (
+        "install_shield/cabinet_sets.rs",
+        "what lies between the headers of a cabinet is no file",
+    ),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",
