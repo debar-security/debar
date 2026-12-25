@@ -922,7 +922,7 @@ fn object_with(placed: &[(usize, &[u8])], length: usize) -> Vec<u8> {
 }
 
 #[test]
-fn a_first_part_end_pushed_out_of_the_latest_ends_no_longer_admits_the_next_part() {
+fn a_first_part_followed_by_others_too_close_to_the_next_part_still_admits_it() {
     let model = two_parts(b"abcd", 150, Some(200), b"efgh");
     let object = object_with(
         &[
@@ -943,11 +943,12 @@ fn a_first_part_end_pushed_out_of_the_latest_ends_no_longer_admits_the_next_part
             .map(|chunk| engine_detections(&image, &object, &[*chunk], true))
             .collect::<BTreeSet<Vec<String>>>()
     };
-    assert_eq!(detections(2), BTreeSet::from([Vec::new()]));
-    assert_eq!(
-        detections(8),
-        BTreeSet::from([vec!["Test.Parts".to_owned()]])
-    );
+    for latest in [2, 8] {
+        assert_eq!(
+            detections(latest),
+            BTreeSet::from([vec!["Test.Parts".to_owned()]])
+        );
+    }
 }
 
 #[test]
@@ -1236,6 +1237,110 @@ impl ObjectBytes for OnlyReadAgain<'_> {
 
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.0.read_at(offset, into)
+    }
+}
+
+fn one_part_before_ab(
+    first: Vec<PatternElement>,
+    minimum: u32,
+    maximum: u32,
+    placement: Placement,
+) -> Model {
+    let mut elements = first;
+    elements.push(PatternElement::PartBreak {
+        minimum,
+        maximum: Some(maximum),
+    });
+    elements.extend(exact_bytes(b"ab"));
+    Model {
+        names: vec!["Test.Chain".to_owned()],
+        patterns: vec![Pattern {
+            before: None,
+            elements,
+            after: None,
+        }],
+        placements: vec![placement],
+    }
+}
+
+fn assert_found_alike_read_again(model: &Model, object: &[u8], expected: &[&str]) {
+    assert_eq!(
+        naive_detections(model, object),
+        expected.iter().map(|name| (*name).to_owned()).collect()
+    );
+    let bytes = model.image();
+    let image = Image::open(&bytes).unwrap();
+    let released_at_once = MatchingBounds {
+        whole_object_bytes: Some(0),
+        ..MatchingBounds::DEFAULT
+    };
+    let hidden = OnlyReadAgain(object);
+    for chunks in [&[1][..], &[7, 13][..], &[4096][..], &[100_000][..]] {
+        for every_match in [true, false] {
+            assert_eq!(
+                engine_detections(&image, object, chunks, every_match),
+                expected,
+                "chunks {chunks:?}, every_match {every_match}"
+            );
+            assert_eq!(
+                detections_reading(
+                    &image,
+                    object,
+                    ObjectSource::Read(&hidden),
+                    chunks,
+                    every_match,
+                    &released_at_once,
+                ),
+                expected,
+                "read again, chunks {chunks:?}, every_match {every_match}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_part_of_several_lengths_reaches_the_next_part_from_each_of_its_ends() {
+    let exactly = |bytes: &[u8]| bytes.iter().copied().map(MaskedByte::exactly).collect();
+    let mut first = vec![PatternElement::Choice(vec![exactly(b"a"), exactly(b"00")])];
+    first.extend(exact_bytes(b"aa"));
+    let model = one_part_before_ab(first, 3, 6, Placement::Anywhere);
+    for (object, expected) in [
+        (&b"aaaa~~~~~~ab"[..], &["Test.Chain"][..]),
+        (&b"aaaa~~~~~~~ab"[..], &[][..]),
+        (&b"aaa~~~ab"[..], &["Test.Chain"][..]),
+        (&b"aaaa~~ab"[..], &["Test.Chain"][..]),
+        (&b"aaaaa~~~~~~ab"[..], &["Test.Chain"][..]),
+    ] {
+        assert_found_alike_read_again(&model, object, expected);
+    }
+}
+
+#[test]
+fn a_first_part_placed_over_a_range_reaches_the_next_part_from_each_of_its_places() {
+    let placed = |shift| {
+        one_part_before_ab(
+            exact_bytes(b"XYZZ").collect(),
+            3,
+            6,
+            Placement::FromStart { distance: 0, shift },
+        )
+    };
+    let near_the_second = b"XYZZ.......XYZZ....ab..";
+    assert_found_alike_read_again(&placed(20), near_the_second, &["Test.Chain"]);
+    assert_found_alike_read_again(&placed(11), near_the_second, &["Test.Chain"]);
+    assert_found_alike_read_again(&placed(10), near_the_second, &[]);
+    for places in [
+        [100, 4_090, 9_000],
+        [4_093, 4_097, 20_000],
+        [8_191, 8_195, 16_384],
+        [1, 2_000, 12_287],
+    ] {
+        let object = object_with(&places.map(|at| (at, &b"XYZZ"[..])), 30_000);
+        for place in places {
+            let mut object = object.clone();
+            object[place + 9..place + 11].copy_from_slice(b"ab");
+            assert_found_alike_read_again(&placed(20_000), &object, &["Test.Chain"]);
+        }
     }
 }
 
