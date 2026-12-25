@@ -731,9 +731,9 @@ mod tests {
         const BYTES_OF_AN_EMPTY_SCRIPT: u64 = 17;
         for (instructions, to_match_a_byte) in [
             (NO_UNPACKING, 5),
-            (NO_UNPACKING, 74),
+            (NO_UNPACKING, 1_000),
             (EVERY_UNPACKING, 5),
-            (EVERY_UNPACKING, 74),
+            (EVERY_UNPACKING, 1_000),
         ] {
             let meter = WorkMeter::unlimited();
             let work = ViewWork::unpacking_within(
