@@ -125,6 +125,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "A VBA Project's Text Is Converted From The Code Page It Names".
 - **Never a false positive because**: the text is the project's own source, decompressed and normalised as the reference scanner does, and its ASCII is what the document's macros are written in. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## Members and words of a compiled AutoIt script the reference scanner misses are scanned
+
+- **Debar reports**: in native mode, the detections in a compiled AutoIt script's members after a packed one of fewer than four bytes, in those from an `EA06` member with no kind on, in those of an archive whose mark lies past the file's first byte, in those of each archive that follows the last member read of another, and in an `EA06` script written with all the characters of its strings where the reference scanner drops some. A member damaged, cut short, packed in a way Debar does not know, or missing where one is due makes the file `incomplete`, naming `damaged-structure` or `undecoded-compression`.
+- **The reference scanner reports**: only what the members it reaches match, with half of a string in Cyrillic or Chinese missing, and `OK` when nothing does.
+- **Settings that matter**: `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time`; the members are extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves them out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/autoit-scripts.lazyspec.md`, "Members The Reference Scanner Misses Are Scanned In Native Mode", "An EA06 Script Is Scanned As The Text Its Tokens Stand For" and "A Compiled AutoIt Script Not Read Whole Is Incomplete, Naming What Was Left".
+- **Never a false positive because**: each member holds the bytes the archive gives it, unpacked as the reference scanner unpacks the members it reaches. The comparison harness's proof of these detections is still outstanding (Constitution §1).
+
 ## Compressed streams of every OLE2 document are scanned as stored and inflated
 
 - **Debar reports**: in native mode, the detections in what a compressed stream inflates to, also in a document whose streams the reference scanner scans only as stored, and the detections in its stored bytes, those after its compressed data included, also where the reference scanner scans only what it inflates to.
@@ -277,6 +285,15 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/arj-archives.lazyspec.md`, "What An ARJ Holds Beside Its Files' Own Bytes Is Scanned".
 - **Never a false positive because**: each such file is one an ARJ extractor writes out, byte for byte, and each detection is one the reference scanner makes on those bytes scanned on their own.
 - **Admitted by**: the comparison harness's verified cause `arj-part` (its pull request 121): an extractor independent of Debar reads the archive's headers itself and has 7-Zip decode each file, or `lhasa` where 7-Zip refuses one of methods 1 to 3, keeping it only when its size and CRC-32 equal those its header lists, and finds the comments and extended headers where the header's own check holds; a part Debar scans there is proved only when its SHA-256 equals that of one of these, and a detection in it only when the reference scanner makes the same one on the part scanned alone. A file of method 4 that 7-Zip refuses is not proved, so a detection only in it needs a person to look at it.
+
+## What the reference scanner goes past in an LHA archive is scanned
+
+- **Debar reports**: the detections in the files of an LHA archive that the reference scanner steps over or drops: those compressed by `-lh2-`, `-lh3-`, `-lhx-`, `-pm1-` or `-pm2-`, those LHARK compressed under the name `-lh7-`, those whose packer left out the last byte of their data because it held only zero bits, and those behind a damaged header, or behind the archive's end mark, such as another archive's. Each is scanned only when its decoded bytes have the size and the CRC-16 its header lists; any other names `damaged-structure`. Also the detections in the comments and other header fields and extensions Debar does not read, and in the data of a directory. All of it is extra content, and none of it but the files the reference scanner steps over is tested against container signatures.
+- **The reference scanner reports**: nothing in those files, and only what the archive's own bytes match in those texts.
+- **Settings that matter**: LHA archive scanning on (the default), and `limits.extra-files`, `limits.extra-size` and `limits.added-scan-time` (`specs/extra-content.lazyspec.md`).
+- **Proved by**: `specs/lha-archives.lazyspec.md`, "An LHA File The Reference Scanner Loses Is Scanned" and "What An LHA Holds Beside Its Files' Own Bytes Is Scanned".
+- **Never a false positive because**: each such file is one an LHA extractor writes out, byte for byte, and each detection is one the reference scanner makes on those bytes scanned on their own. A CRC-16 lets one in 65,536 damaged files through, when the size holds as well; the bytes scanned then are still bytes the archive's data decodes to.
+- **Admitted by**: the comparison harness's verified cause `lha-part` (its pull request 121): an extractor independent of Debar reads the archive's headers itself and has `lhasa` decode each file, keeping it only when its size and CRC-16 equal those its header lists, and finds the comments and header fields where a header's check or its file's holds; a part Debar scans there is proved only when its SHA-256 equals that of one of these, and a detection in it only when the reference scanner makes the same one on the part scanned alone. `lhasa` does not read `-lh2-` and `-lh3-`, so a detection only in such a file is not proved, and a person has to look at it.
 
 ## A RAR marker in the last bytes of the first 2 MiB is found
 

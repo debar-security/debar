@@ -214,7 +214,7 @@ A module that leaves something out and says nothing would make the file read as 
 | --- | --- |
 | `ByItsPartsAndItsBytesInUse` | everything below. The format has tables that say which bytes are in use (`StatesBytesInUse`) |
 | `ByItsParts` | all but bytes in use: the format has no such tables |
-| `NotYet`, with its name | only content it says it owes, and only that costs anything. Each is listed in `acceptance/tests/what_format_modules_say_of_their_accounts.rs`, a list that ends empty |
+| `NotYet`, with its name | only content it says it owes, and only that costs anything. Such a module opens no decoded run: its parts are not checked, so the run would never be accounted for and the file would be named for content it was given. Each is listed in `acceptance/tests/what_format_modules_say_of_their_accounts.rs`, a list that ends empty |
 
 **What a module hands back**
 
@@ -235,6 +235,10 @@ A module that leaves something out and says nothing would make the file read as 
 These findings have the cause `not-accounted-for`. They are added unless the module already named content it left out of that object, since the file then says so. What the core names about the object on its own, such as a signature program that was not run or a matching limit, does not silence them. An object trusted by its signature is not checked, as the rest of it is not scanned.
 
 **What the account costs matching: nothing.** It has room of its own (1 MiB of the scan's fixed state), a work meter of its own (a sixteenth of `limits.scan-time`), and reads apart from the scan's, as extra content does. Every step is charged before it is taken, and an account refused room or work takes no more: the file is named `account-of-what-was-scanned`, never passed over. It is kept only when a scan reports what it left out, so the comparison report does not change.
+
+**Where an object was recognised.** Some formats, such as a disk image, are recognised by a mark that may lie anywhere in the object, and place everything relative to it. The scan core runs such a module once for each mark it acts on, and `Object::recognised_at` tells both `open` and `bytes_in_use` which mark that run is for. It is `None` for an object typed in any other way, and for every part.
+
+**What an earlier run handed on.** One image can hold two formats that list the same files, and the scan runs a module for each, on the same object. A module that says where a part lies as it hands it on (`ContentOwed::lying_at`) lets later runs on that object pass over it: `Object::was_handed_on` tells both `open` and `bytes_in_use` whether the part they would hand on from one place was already taken. The asking module says how it found the part, because the scan takes parts in two ways: one it scanned spares any other reading of that place, and one that waits as extra content, which a limit may still leave out, spares only a reading that would wait as well. The answer is no for a part a limit refused, one only named, a view, one handed on under a kind the module chose or whose decoding ended early, since another module may read more in it, and one there was no room to note, and it never speaks of the current run's own parts. So a module passes over what was taken and reads everything else itself, whatever the other module found. The part keeps the kind of container it was first found in, and both modules must tell scattered parts apart in the same way, or each reads its own. Saying nothing costs nothing, and the other module then hands the part on again.
 
 **Why "in use" and not "every byte".** Ordinary documents hold old text in free sectors and behind the ends of streams. Asking for every byte calls many of them incomplete.
 

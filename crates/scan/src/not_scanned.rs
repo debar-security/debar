@@ -1,5 +1,6 @@
 use debar_formats::{
-    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, Unsupported,
+    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, UnopenedFormat,
+    Unsupported, XmlDocument,
 };
 use debar_image::{EngineFeature, ObjectKind};
 
@@ -57,6 +58,7 @@ pub(crate) struct KindLeftUnopened {
 pub(crate) enum Structure {
     StandsUnopened(ObjectKind),
     MbrPartitionTable,
+    UuencodedLines,
 }
 
 pub(crate) const BYTES_IN_USE: LeftUnscanned = LeftUnscanned {
@@ -81,6 +83,7 @@ pub(crate) const OBJECT_FOUND_PAST_THE_RECORDED_COUNT: LeftUnscanned = LeftUnsca
     cause: NotScannedCause::Limit,
 };
 
+const UUENCODED_FILE: &str = "uuencoded-file";
 const ANY_START: &[&[u8]] = &[];
 const COMPRESSED_FLASH_STARTS: &[&[u8]] = &[b"CWS", b"ZWS"];
 pub(crate) const LONGEST_START_TESTED: u64 = 3;
@@ -90,6 +93,18 @@ const fn content(what: &'static str) -> KindLeftUnopened {
         what,
         only_when_it_starts_with: ANY_START,
         shown_by: None,
+    }
+}
+
+const COMPRESSED_FLASH_FILE: KindLeftUnopened = KindLeftUnopened {
+    only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
+    ..content("compressed-flash-file")
+};
+
+const fn content_shown_by(what: &'static str, structure: Structure) -> KindLeftUnopened {
+    KindLeftUnopened {
+        shown_by: Some(structure),
+        ..content(what)
     }
 }
 
@@ -147,11 +162,12 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         | ObjectKind::Rar5SelfExtracting
         | ObjectKind::Rar14SelfExtracting
         | ObjectKind::Rar4FoundByDebarAlone => Some(content("rar-archive")),
+        ObjectKind::BtrfsVolume => Some(content("btrfs-volume")),
         ObjectKind::Arj => Some(content("arj-archive")),
-        ObjectKind::ArjSelfExtracting => Some(KindLeftUnopened {
-            shown_by: Some(Structure::StandsUnopened(kind)),
-            ..content("arj-archive")
-        }),
+        ObjectKind::ArjSelfExtracting => Some(content_shown_by(
+            "arj-archive",
+            Structure::StandsUnopened(kind),
+        )),
         ObjectKind::Egg | ObjectKind::EggSelfExtracting => Some(content("egg-archive")),
         ObjectKind::SelfExtracting => Some(content("self-extracting-archive")),
         ObjectKind::Lha => Some(content("lha-archive")),
@@ -160,7 +176,7 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::MicrosoftHelp => Some(content("chm-file")),
         ObjectKind::MicrosoftSzdd => Some(content("szdd-file")),
         ObjectKind::Tnef => Some(content("tnef-file")),
-        ObjectKind::BinHex => Some(content("binhex-file")),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(content("binhex-file")),
         ObjectKind::SymbianInstaller => Some(content("sis-file")),
         ObjectKind::Iso9660 => Some(content("iso-9660-image")),
         ObjectKind::Udf => Some(content("udf-image")),
@@ -169,10 +185,10 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HfsPlusPartition => Some(content("hfs-plus-partition")),
         ObjectKind::GuidPartitionTable => Some(content("gpt-partition-table")),
         ObjectKind::ApplePartitionMap => Some(content("apple-partition-map")),
-        ObjectKind::MasterBootRecord => Some(KindLeftUnopened {
-            shown_by: Some(Structure::MbrPartitionTable),
-            ..content("mbr-partition-table")
-        }),
+        ObjectKind::MasterBootRecord => Some(content_shown_by(
+            "mbr-partition-table",
+            Structure::MbrPartitionTable,
+        )),
         ObjectKind::NullsoftInstaller => Some(content("nsis-installer")),
         ObjectKind::AutoIt => Some(content("autoit-script")),
         ObjectKind::InstallShieldMsi => Some(content("installshield-installer")),
@@ -184,14 +200,14 @@ pub(crate) const fn kind_left_unopened(kind: ObjectKind) -> Option<KindLeftUnope
         ObjectKind::HangulOle2 => Some(content("hwp-ole2-document")),
         ObjectKind::OneNote => Some(content("onenote-document")),
         ObjectKind::HtmlUtf16 => Some(content("utf-16-web-page")),
-        ObjectKind::Uuencoded => Some(content("uuencoded-file")),
-        ObjectKind::ScriptEncoded => Some(content("encoded-script")),
+        ObjectKind::Uuencoded => Some(content_shown_by(UUENCODED_FILE, Structure::UuencodedLines)),
+        ObjectKind::UuencodedDataInAText => Some(content(UUENCODED_FILE)),
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(content("encoded-script"))
+        }
         ObjectKind::CryptFf => Some(content("cryptff-file")),
         ObjectKind::RichText => Some(content("rtf-document")),
-        ObjectKind::Flash => Some(KindLeftUnopened {
-            only_when_it_starts_with: COMPRESSED_FLASH_STARTS,
-            ..content("compressed-flash-file")
-        }),
+        ObjectKind::Flash => Some(COMPRESSED_FLASH_FILE),
     }
 }
 
@@ -233,7 +249,7 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::MicrosoftHelp => Some(EngineFeature::ArchiveChm),
         ObjectKind::MicrosoftSzdd => Some(EngineFeature::ArchiveSzdd),
         ObjectKind::Tnef => Some(EngineFeature::MailTnef),
-        ObjectKind::BinHex => Some(EngineFeature::ArchiveBinhex),
+        ObjectKind::BinHex | ObjectKind::BinHexDataInAText => Some(EngineFeature::ArchiveBinhex),
         ObjectKind::SymbianInstaller => Some(EngineFeature::ArchiveSis),
         ObjectKind::Iso9660 => Some(EngineFeature::ArchiveIso9660),
         ObjectKind::Udf => Some(EngineFeature::ArchiveUdf),
@@ -248,8 +264,12 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         ObjectKind::XmlWord | ObjectKind::XmlSpreadsheet => Some(EngineFeature::DocumentMsXml),
         ObjectKind::Hangul3 | ObjectKind::XmlHangul => Some(EngineFeature::DocumentHwp),
         ObjectKind::OneNote => Some(EngineFeature::DocumentOneNote),
-        ObjectKind::Uuencoded => Some(EngineFeature::OtherUuencoded),
-        ObjectKind::ScriptEncoded => Some(EngineFeature::OtherScriptEncoder),
+        ObjectKind::Uuencoded | ObjectKind::UuencodedDataInAText => {
+            Some(EngineFeature::OtherUuencoded)
+        }
+        ObjectKind::ScriptEncoded | ObjectKind::EncodedScriptInAText => {
+            Some(EngineFeature::OtherScriptEncoder)
+        }
         ObjectKind::CryptFf => Some(EngineFeature::OtherCryptFf),
         ObjectKind::Untyped
         | ObjectKind::Text
@@ -257,6 +277,7 @@ pub(crate) const fn opened_only_with(kind: ObjectKind) -> Option<EngineFeature> 
         | ObjectKind::TextUtf16LittleEndian
         | ObjectKind::TextUtf16BigEndian
         | ObjectKind::BinaryData
+        | ObjectKind::BtrfsVolume
         | ObjectKind::Unreadable
         | ObjectKind::Elf
         | ObjectKind::MachO
@@ -318,6 +339,31 @@ pub(crate) const fn volume_left_unopened(volume: FileSystemVolume) -> LeftUnscan
         FileSystemVolume::ExFat => "exfat-volume",
         FileSystemVolume::Ntfs => "ntfs-volume",
         FileSystemVolume::Fat => "fat-volume",
+        FileSystemVolume::Hfs => "hfs-volume",
+        FileSystemVolume::Ext => "ext-volume",
+        FileSystemVolume::Xfs => "xfs-volume",
+        FileSystemVolume::SquashFs => "squashfs-volume",
+    })
+}
+
+pub(crate) const fn format_left_unopened(format: UnopenedFormat) -> LeftUnscanned {
+    match format {
+        UnopenedFormat::SymbianInstaller => not_built("sis-file"),
+        UnopenedFormat::OneNote => not_built("onenote-document"),
+        UnopenedFormat::Lha => not_built("lha-archive"),
+        UnopenedFormat::AppleDiskImage => not_built("dmg-image"),
+        UnopenedFormat::EncryptedAppleDiskImage => LeftUnscanned {
+            what: "dmg-image",
+            cause: NotScannedCause::Encrypted,
+        },
+    }
+}
+
+pub(crate) const fn xml_document_left_unopened(document: XmlDocument) -> LeftUnscanned {
+    not_built(match document {
+        XmlDocument::Word2003 => "word-2003-xml-document",
+        XmlDocument::Excel2003 => "excel-2003-xml-document",
+        XmlDocument::Hangul => "hwp-xml-document",
     })
 }
 

@@ -1,12 +1,23 @@
 #![forbid(unsafe_code)]
-#![allow(clippy::unwrap_used, clippy::arithmetic_side_effects, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects,
+    clippy::panic
+)]
 
 #[path = "builders/arj_archive.rs"]
 #[allow(dead_code)]
 mod arj_archive;
+#[path = "builders/autoit_script.rs"]
+#[allow(dead_code)]
+mod autoit_script;
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/lha_archive.rs"]
+#[allow(dead_code)]
+mod lha_archive;
 #[path = "builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
@@ -537,6 +548,11 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     files
 }
 
+fn compiled_autoit_script(version: autoit_script::Version) -> Vec<u8> {
+    let script = autoit_script::Member::stored(autoit_script::PLAIN_SCRIPT, MARK);
+    autoit_script::autoit_archive(version, &[script]).bytes
+}
+
 fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
     let mail = [
         b"From: a@b.test\nSubject: s\nMIME-Version: 1.0\nContent-Type: application/x\n".as_slice(),
@@ -597,6 +613,12 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "szdd-file",
             "archive-szdd",
         ),
+        unopened(
+            lha_archive::lha_archive(&[lha_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x2fffffff",
+            "lha-archive",
+            "archive-lha",
+        ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];
     for variant in cpio_archive::Variant::ALL {
@@ -615,6 +637,14 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             ));
         }
     }
+    files.extend(autoit_script::Version::ALL.map(|version| {
+        unopened(
+            compiled_autoit_script(version),
+            "ARCHIVE:0x3fffdfff",
+            "autoit-script",
+            "archive-autoit",
+        )
+    }));
     files.extend(archives_found_alone_and_after_other_bytes());
     files
 }
@@ -665,6 +695,16 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
             );
         }
     }
+
+    let native = databases.native(
+        &databases.image("off-autoit", &[("own.cfg", "ARCHIVE:0x3fffdfff")]),
+        &after_other_bytes(&compiled_autoit_script(autoit_script::Version::Ea05)),
+    );
+    assert_eq!(
+        native["findings"],
+        json!([finding("autoit-script", "archive-autoit")]),
+        "{REQUIREMENT}: a compiled script after other bytes"
+    );
 
     let text_read_as_mail = [
         &b"plain lines ahead of the message\n".repeat(80)[..],

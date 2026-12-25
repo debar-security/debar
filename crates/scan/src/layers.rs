@@ -330,6 +330,10 @@ impl<'o> Layers<'o> {
         self.chain().object_kinds_up().skip(1).collect()
     }
 
+    pub(crate) fn kind_the_current_was_taken_from(&self) -> Option<ObjectKind> {
+        self.chain().object_kinds_up().nth(1)
+    }
+
     pub(crate) fn each_from_the_current_up(&mut self) -> impl Iterator<Item = &mut Layer<'o>> {
         let placed_at = self.chain().placed_at();
         let top_level = placed_at.is_none().then_some(&mut self.top_level);

@@ -7,7 +7,7 @@ use crate::pattern_program::{LONG_ANCHOR_LENGTH, SHORT_ANCHOR_LENGTH};
 
 const MOST_GROUPS: usize = 4;
 const SLOTS_PER_ANCHOR_LOG: u32 = 5;
-const SMALLEST_FILTER_BITS: u32 = 10;
+const SMALLEST_FILTER_BITS: u32 = 14;
 const LARGEST_FILTER_BITS: u32 = 30;
 const SHORT_FILTER_BYTES: usize = 1 << 13;
 const NO_GROUP: u32 = u32::MAX;
