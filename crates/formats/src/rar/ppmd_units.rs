@@ -11,6 +11,7 @@ const UNITS_OF_INDEX: [u8; INDEXES] = [
 const FREE_STAMP: u16 = 0;
 const GUARD_STAMP: u16 = 1;
 const GLUED_UNITS_BELOW: u32 = 0x1_0000;
+const STEPS_FOR_A_BLOCK_JOINED: u32 = 12;
 const GLUES_BEFORE_THE_NEXT: u32 = 255;
 const UNITS_FIELD: u32 = 2;
 const NEXT_FIELD: u32 = 4;
@@ -18,12 +19,13 @@ const TEXT_EIGHTHS_KEPT_FOR_UNITS: u32 = 7;
 const EIGHTHS: u32 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Broken;
+pub enum Stop {
+    Broken,
+    Refused,
+}
 
 pub trait Steps {
-    type Stop: From<Broken>;
-
-    fn take(&mut self, steps: u32) -> Result<(), Self::Stop>;
+    fn take(&mut self, steps: u32) -> Result<(), Stop>;
 }
 
 pub struct UnitArea {
@@ -95,7 +97,7 @@ impl UnitArea {
         taken
     }
 
-    pub fn text_written(&mut self, heap: &mut [u8], symbol: u8) -> Result<bool, Broken> {
+    pub fn text_written(&mut self, heap: &mut [u8], symbol: u8) -> Result<bool, Stop> {
         set_u8(heap, self.text, symbol)?;
         self.text = self.text.wrapping_add(1);
         Ok(self.text >= self.units_start)
@@ -105,27 +107,28 @@ impl UnitArea {
         self.text = self.text.wrapping_sub(1);
     }
 
-    pub fn index_for(&self, units: u32) -> Result<usize, Broken> {
-        let at = usize::try_from(units.checked_sub(1).ok_or(Broken)?).map_err(|_| Broken)?;
+    pub fn index_for(&self, units: u32) -> Result<usize, Stop> {
+        let at =
+            usize::try_from(units.checked_sub(1).ok_or(Stop::Broken)?).map_err(|_| Stop::Broken)?;
         self.index_of_units
             .get(at)
             .map(|index| usize::from(*index))
-            .ok_or(Broken)
+            .ok_or(Stop::Broken)
     }
 
     pub fn has_free(&self, index: usize) -> bool {
         self.free.get(index).is_some_and(|head| *head != 0)
     }
 
-    pub fn inserted(&mut self, heap: &mut [u8], node: u32, index: usize) -> Result<(), Broken> {
-        let first_free = self.free.get_mut(index).ok_or(Broken)?;
+    pub fn inserted(&mut self, heap: &mut [u8], node: u32, index: usize) -> Result<(), Stop> {
+        let first_free = self.free.get_mut(index).ok_or(Stop::Broken)?;
         set_u32(heap, node, *first_free)?;
         *first_free = node;
         Ok(())
     }
 
-    pub fn removed(&mut self, heap: &[u8], index: usize) -> Result<Option<u32>, Broken> {
-        let first_free = self.free.get_mut(index).ok_or(Broken)?;
+    pub fn removed(&mut self, heap: &[u8], index: usize) -> Result<Option<u32>, Stop> {
+        let first_free = self.free.get_mut(index).ok_or(Stop::Broken)?;
         let node = *first_free;
         if node == 0 {
             return Ok(None);
@@ -139,7 +142,7 @@ impl UnitArea {
         heap: &mut [u8],
         index: usize,
         steps: &mut S,
-    ) -> Result<Option<u32>, S::Stop> {
+    ) -> Result<Option<u32>, Stop> {
         if let Some(node) = self.removed(heap, index)? {
             return Ok(Some(node));
         }
@@ -156,7 +159,7 @@ impl UnitArea {
         &mut self,
         heap: &mut [u8],
         steps: &mut S,
-    ) -> Result<Option<u32>, S::Stop> {
+    ) -> Result<Option<u32>, Stop> {
         if self.high_unit != self.low_unit {
             return Ok(Some(self.top_unit()));
         }
@@ -172,7 +175,7 @@ impl UnitArea {
         block: u32,
         old_index: usize,
         new_index: usize,
-    ) -> Result<(), Broken> {
+    ) -> Result<(), Stop> {
         let kept = units_of(new_index)?;
         let left = units_of(old_index)?.wrapping_sub(kept);
         let rest = block.wrapping_add(kept.wrapping_mul(UNIT_BYTES));
@@ -184,7 +187,7 @@ impl UnitArea {
         heap: &mut [u8],
         index: usize,
         steps: &mut S,
-    ) -> Result<Option<u32>, S::Stop> {
+    ) -> Result<Option<u32>, Stop> {
         if self.glues_left == 0 {
             self.glued(heap, steps)?;
             if let Some(node) = self.removed(heap, index)? {
@@ -207,12 +210,12 @@ impl UnitArea {
                 break;
             }
         }
-        let block = self.removed(heap, larger)?.ok_or(Broken)?;
+        let block = self.removed(heap, larger)?.ok_or(Stop::Broken)?;
         self.split(heap, block, larger, index)?;
         Ok(Some(block))
     }
 
-    fn glued<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), S::Stop> {
+    fn glued<S: Steps>(&mut self, heap: &mut [u8], steps: &mut S) -> Result<(), Stop> {
         self.glues_left = GLUES_BEFORE_THE_NEXT;
         if self.low_unit != self.high_unit {
             set_u16(heap, self.low_unit, GUARD_STAMP)?;
@@ -220,9 +223,9 @@ impl UnitArea {
         let mut listed = 0u32;
         for index in 0..INDEXES {
             let units = units_of(index)?;
-            let mut next = std::mem::take(self.free.get_mut(index).ok_or(Broken)?);
+            let mut next = std::mem::take(self.free.get_mut(index).ok_or(Stop::Broken)?);
             while next != 0 {
-                steps.take(1)?;
+                steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
                 let node = next;
                 next = u32_at(heap, node)?;
                 set_u16(heap, node, FREE_STAMP)?;
@@ -240,10 +243,10 @@ impl UnitArea {
         heap: &mut [u8],
         listed: u32,
         steps: &mut S,
-    ) -> Result<(), S::Stop> {
+    ) -> Result<(), Stop> {
         let mut next = listed;
         while next != 0 {
-            steps.take(1)?;
+            steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
             let node = next;
             let units = units_at(heap, node)?;
             next = u32_at(heap, node.wrapping_add(NEXT_FIELD))?;
@@ -254,7 +257,7 @@ impl UnitArea {
         Ok(())
     }
 
-    fn inserted_as_blocks(&mut self, heap: &mut [u8], at: u32, units: u32) -> Result<(), Broken> {
+    fn inserted_as_blocks(&mut self, heap: &mut [u8], at: u32, units: u32) -> Result<(), Stop> {
         let mut node = at;
         let mut left = units;
         while left > LARGEST_BLOCK_UNITS {
@@ -264,10 +267,10 @@ impl UnitArea {
         }
         let mut index = self.index_for(left)?;
         if units_of(index)? != left {
-            index = index.checked_sub(1).ok_or(Broken)?;
+            index = index.checked_sub(1).ok_or(Stop::Broken)?;
             let kept = units_of(index)?;
-            let rest_index =
-                usize::try_from(left.wrapping_sub(kept).wrapping_sub(1)).map_err(|_| Broken)?;
+            let rest_index = usize::try_from(left.wrapping_sub(kept).wrapping_sub(1))
+                .map_err(|_| Stop::Broken)?;
             self.inserted(
                 heap,
                 node.wrapping_add(kept.wrapping_mul(UNIT_BYTES)),
@@ -278,12 +281,12 @@ impl UnitArea {
     }
 }
 
-fn joined<S: Steps>(heap: &mut [u8], listed: u32, steps: &mut S) -> Result<u32, S::Stop> {
+fn joined<S: Steps>(heap: &mut [u8], listed: u32, steps: &mut S) -> Result<u32, Stop> {
     let mut start = listed;
     let mut before: Option<u32> = None;
     let mut next = listed;
     while next != 0 {
-        steps.take(1)?;
+        steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
         let node = next;
         let mut units = units_at(heap, node)?;
         next = u32_at(heap, node.wrapping_add(NEXT_FIELD))?;
@@ -301,7 +304,7 @@ fn joined<S: Steps>(heap: &mut [u8], listed: u32, steps: &mut S) -> Result<u32, 
             if u16_at(heap, following)? != FREE_STAMP || units >= GLUED_UNITS_BELOW {
                 break;
             }
-            steps.take(1)?;
+            steps.take(STEPS_FOR_A_BLOCK_JOINED)?;
             set_units(heap, node, units)?;
             set_units(heap, following, 0)?;
         }
@@ -309,18 +312,18 @@ fn joined<S: Steps>(heap: &mut [u8], listed: u32, steps: &mut S) -> Result<u32, 
     Ok(start)
 }
 
-pub fn units_of(index: usize) -> Result<u32, Broken> {
+pub fn units_of(index: usize) -> Result<u32, Stop> {
     UNITS_OF_INDEX
         .get(index)
         .map(|units| u32::from(*units))
-        .ok_or(Broken)
+        .ok_or(Stop::Broken)
 }
 
-fn units_at(heap: &[u8], node: u32) -> Result<u32, Broken> {
+fn units_at(heap: &[u8], node: u32) -> Result<u32, Stop> {
     u16_at(heap, node.wrapping_add(UNITS_FIELD)).map(u32::from)
 }
 
-fn set_units(heap: &mut [u8], node: u32, units: u32) -> Result<(), Broken> {
+fn set_units(heap: &mut [u8], node: u32, units: u32) -> Result<(), Stop> {
     set_u16(heap, node.wrapping_add(UNITS_FIELD), low_16(units))
 }
 
@@ -332,58 +335,62 @@ pub fn low_8(value: u32) -> u8 {
     u8::try_from(value & u32::from(u8::MAX)).unwrap_or(0)
 }
 
-fn field<const N: usize>(heap: &[u8], at: u32) -> Result<[u8; N], Broken> {
-    let start = usize::try_from(at).map_err(|_| Broken)?;
-    let end = start.checked_add(N).ok_or(Broken)?;
+#[inline]
+pub fn record<const N: usize>(heap: &[u8], at: u32) -> Result<&[u8; N], Stop> {
+    let start = usize::try_from(at).map_err(|_| Stop::Broken)?;
+    let end = start.checked_add(N).ok_or(Stop::Broken)?;
     heap.get(start..end)
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or(Broken)
+        .and_then(|bytes| bytes.first_chunk())
+        .ok_or(Stop::Broken)
 }
 
-fn field_mut<const N: usize>(heap: &mut [u8], at: u32) -> Result<&mut [u8], Broken> {
-    let start = usize::try_from(at).map_err(|_| Broken)?;
-    let end = start.checked_add(N).ok_or(Broken)?;
-    heap.get_mut(start..end).ok_or(Broken)
+#[inline]
+pub fn record_mut<const N: usize>(heap: &mut [u8], at: u32) -> Result<&mut [u8; N], Stop> {
+    let start = usize::try_from(at).map_err(|_| Stop::Broken)?;
+    let end = start.checked_add(N).ok_or(Stop::Broken)?;
+    heap.get_mut(start..end)
+        .and_then(|bytes| bytes.first_chunk_mut())
+        .ok_or(Stop::Broken)
 }
 
-pub fn u8_at(heap: &[u8], at: u32) -> Result<u8, Broken> {
-    field::<1>(heap, at).map(u8::from_le_bytes)
+pub fn u8_at(heap: &[u8], at: u32) -> Result<u8, Stop> {
+    record(heap, at).copied().map(u8::from_le_bytes)
 }
 
-pub fn u16_at(heap: &[u8], at: u32) -> Result<u16, Broken> {
-    field::<2>(heap, at).map(u16::from_le_bytes)
+pub fn u16_at(heap: &[u8], at: u32) -> Result<u16, Stop> {
+    record(heap, at).copied().map(u16::from_le_bytes)
 }
 
-pub fn u32_at(heap: &[u8], at: u32) -> Result<u32, Broken> {
-    field::<4>(heap, at).map(u32::from_le_bytes)
+pub fn u32_at(heap: &[u8], at: u32) -> Result<u32, Stop> {
+    record(heap, at).copied().map(u32::from_le_bytes)
 }
 
-pub fn set_u8(heap: &mut [u8], at: u32, value: u8) -> Result<(), Broken> {
-    field_mut::<1>(heap, at)?.copy_from_slice(&value.to_le_bytes());
+pub fn set_u8(heap: &mut [u8], at: u32, value: u8) -> Result<(), Stop> {
+    *record_mut(heap, at)? = value.to_le_bytes();
     Ok(())
 }
 
-pub fn set_u16(heap: &mut [u8], at: u32, value: u16) -> Result<(), Broken> {
-    field_mut::<2>(heap, at)?.copy_from_slice(&value.to_le_bytes());
+pub fn set_u16(heap: &mut [u8], at: u32, value: u16) -> Result<(), Stop> {
+    *record_mut(heap, at)? = value.to_le_bytes();
     Ok(())
 }
 
-pub fn set_u32(heap: &mut [u8], at: u32, value: u32) -> Result<(), Broken> {
-    field_mut::<4>(heap, at)?.copy_from_slice(&value.to_le_bytes());
+pub fn set_u32(heap: &mut [u8], at: u32, value: u32) -> Result<(), Stop> {
+    *record_mut(heap, at)? = value.to_le_bytes();
     Ok(())
 }
 
-pub fn moved(heap: &mut [u8], from: u32, to: u32, bytes: u32) -> Result<(), Broken> {
-    let start = usize::try_from(from).map_err(|_| Broken)?;
-    let length = usize::try_from(bytes).map_err(|_| Broken)?;
-    let end = start.checked_add(length).ok_or(Broken)?;
-    let destination = usize::try_from(to).map_err(|_| Broken)?;
+pub fn moved(heap: &mut [u8], from: u32, to: u32, bytes: u32) -> Result<(), Stop> {
+    let start = usize::try_from(from).map_err(|_| Stop::Broken)?;
+    let length = usize::try_from(bytes).map_err(|_| Stop::Broken)?;
+    let end = start.checked_add(length).ok_or(Stop::Broken)?;
+    let destination = usize::try_from(to).map_err(|_| Stop::Broken)?;
     if end > heap.len()
         || destination
             .checked_add(length)
             .is_none_or(|last| last > heap.len())
     {
-        return Err(Broken);
+        return Err(Stop::Broken);
     }
     heap.copy_within(start..end, destination);
     Ok(())
@@ -401,14 +408,45 @@ mod tests {
         assert_eq!(units.index_for(6), Ok(4));
         assert_eq!(units.index_for(7), Ok(5));
         assert_eq!(units.index_for(128), Ok(LARGEST_INDEX));
-        assert_eq!(units.index_for(129), Err(Broken));
+        assert_eq!(units.index_for(129), Err(Stop::Broken));
     }
 
     #[test]
     fn a_field_outside_the_heap_is_broken_and_not_read() {
         let heap = [0u8; 12];
         assert_eq!(u32_at(&heap, 8), Ok(0));
-        assert_eq!(u32_at(&heap, 9), Err(Broken));
-        assert_eq!(u32_at(&heap, u32::MAX), Err(Broken));
+        assert_eq!(u32_at(&heap, 9), Err(Stop::Broken));
+        assert_eq!(u32_at(&heap, u32::MAX), Err(Stop::Broken));
+    }
+    struct Counted(u32);
+
+    impl Steps for Counted {
+        fn take(&mut self, steps: u32) -> Result<(), Stop> {
+            self.0 = self.0.wrapping_add(steps);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn free_blocks_are_joined_for_a_charge_for_each_block_on_each_walk_over_them() {
+        const FREE_BLOCKS: u32 = 1_000;
+        let mut units = UnitArea::new(1 << 20);
+        units.restart();
+        let mut heap = vec![0u8; 1 << 20];
+        let blocks: Vec<u32> = (0..FREE_BLOCKS)
+            .map(|_| {
+                let block = units.low_units(1);
+                units.low_units(1);
+                block
+            })
+            .collect();
+        for block in &blocks {
+            assert_eq!(set_u16(&mut heap, block + UNIT_BYTES, GUARD_STAMP), Ok(()));
+            assert_eq!(units.inserted(&mut heap, *block, 0), Ok(()));
+        }
+        let mut steps = Counted(0);
+        assert_eq!(units.glued(&mut heap, &mut steps), Ok(()));
+        assert_eq!(steps.0, FREE_BLOCKS * 36);
+        assert!(units.has_free(0));
     }
 }
