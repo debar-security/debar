@@ -621,6 +621,27 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/rar/bytes_in_use.rs",
+        name: "LONGEST_PATH",
+        basis: Basis::Format {
+            fact: "a path on Unix is at most 4,096 bytes with the zero byte that ends it",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/bytes_in_use.rs",
+        name: "LONGEST_NAME_IN_A_PATH",
+        basis: Basis::Format {
+            fact: "a name between two slashes of a Unix path is at most 255 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/rar/rar3_files.rs",
+        name: "LONGEST_TAIL_AN_ENCODER_LEAVES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-rar3-decoder.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/seven_zip/opening.rs",
         name: "LARGEST_ALLOCATION",
         basis: Basis::Observed {

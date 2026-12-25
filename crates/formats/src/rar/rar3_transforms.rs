@@ -212,7 +212,7 @@ fn delta_decoded(memory: &mut [u8], length: usize, channels: u32) -> bool {
     }
     let stride = usize::try_from(channels).unwrap_or(1);
     let mut from = 0usize;
-    for channel in 0..stride {
+    for channel in 0..stride.min(length) {
         let mut previous = 0u8;
         for at in (channel..length).step_by(stride) {
             previous = previous.wrapping_sub(memory.get(from).copied().unwrap_or(0));
@@ -295,7 +295,7 @@ fn audio_decoded(memory: &mut [u8], length: usize, channels: u32) -> bool {
     }
     let stride = usize::try_from(channels).unwrap_or(1);
     let mut from = 0usize;
-    for channel in 0..stride {
+    for channel in 0..stride.min(length) {
         let mut state = AudioChannel {
             previous: 0,
             previous_delta: 0,

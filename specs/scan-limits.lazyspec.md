@@ -87,7 +87,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## Every Stage That Works On Scanned Content Counts Against The Scan Time Limit
 
 - Reading scanned content, producing decoded content, digesting it and matching it each count against the scan time limit as they are done, every time they are done.
-- Content a decoder produces counts at least one unit for each 256 bytes, kept or not, and content a digest takes in one unit for each 256 bytes.
+- Content a decoder produces counts at least one unit for each 256 bytes, and content a digest takes in at least one unit for each 256 bytes, whether or not the bytes are kept or matched afterwards.
 - A PDF stream's filter counts one unit for each 256 bytes it reads, even when it produces nothing.
 - Each read of scanned content, and each block, member or chunk a decoder sets up, counts at least a fixed share of the limit however few bytes it moves, so a file of many tiny steps reaches the limit.
 - A gzip file whose decoding alone needs more than the scan time limit stops where the limit is reached and names `scan-time` among the limits reached; with the limit switched off, its decoded content is scanned to its end.
