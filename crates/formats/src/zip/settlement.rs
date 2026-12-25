@@ -655,9 +655,12 @@ impl Settling<'_, '_> {
                         Followed::ToItsEnd { .. }
                     )
             }
-            LeadsTo::Several(several) => several.iter().all(|directory| {
-                data.holds(directory.starts_at) && !directory.is_where_it_is_said_to_be()
-            }),
+            LeadsTo::Several(several) => {
+                !several.is_empty()
+                    && several.iter().all(|directory| {
+                        data.holds(directory.starts_at) && !directory.is_where_it_is_said_to_be()
+                    })
+            }
         };
         Ok(if stays_inside {
             AboutItsOwnMember::ReadWithIt

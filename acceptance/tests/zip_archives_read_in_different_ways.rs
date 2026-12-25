@@ -1060,6 +1060,44 @@ fn told_of_from_stored_data_elsewhere() -> Vec<u8> {
 }
 
 #[test]
+fn zip64_records_inside_a_member_may_only_tell_of_what_lies_there() {
+    let laid = laid_out(&[first(), AnyMember::stored("c.txt", &text("plain words "))]);
+    let of_its_own = |_: &Hiding, _: usize| {
+        let directory_at = laid.members.len();
+        let length = laid.directory.len();
+        let ends = zip64_ends(2, length, directory_at, directory_at + length);
+        [&laid.members[..], &laid.directory, &ends].concat()
+    };
+    let of_nothing = |_: &Hiding, _: usize| listing_nothing_in_zip64_records(b"");
+    let of_nothing_by_a_longer_record = |_: &Hiding, _: usize| {
+        let mut ends = zip64_ends(0, 0, 0, 600);
+        ends[4] += 8;
+        ends.splice(56..56, [0; 8]);
+        [&[b'p'; 600][..], &ends].concat()
+    };
+    check_each(
+        "zip-zip64-records-inside-members",
+        &[
+            case(
+                "of a whole archive stored",
+                telling_inside_a_member(HOST, false, of_its_own),
+                &[],
+            ),
+            case(
+                "of an archive that holds nothing, stored",
+                telling_inside_a_member(HOST, false, of_nothing),
+                &[],
+            ),
+            case(
+                "leading nowhere in the file that holds the member",
+                telling_inside_a_member(HOST, false, of_nothing_by_a_longer_record),
+                &[DAMAGED],
+            ),
+        ],
+    );
+}
+
+#[test]
 fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
     let whole = archive_of(&[first(), AnyMember::stored("c.txt", &text("plain words "))]);
     let its_own = |_: &Hiding, _: usize| whole.clone();
