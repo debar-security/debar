@@ -2544,6 +2544,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.current_mut().account = Some(account);
         match closed {
             Ok(None) => {}
+            Ok(Some(_)) if self.layers.current_lies_in_bytes_a_part_was_scanned_from() => {
+                self.layers.mark_each_from_the_current_up_not_to_be_cached();
+            }
             Ok(Some(left)) => self.record_left_unscanned(left),
             Err(InputError::WorkSpent) => self.record_left_unscanned(ACCOUNT_NOT_CHECKED),
             Err(failure) => return Err(failure.into()),
@@ -2583,10 +2586,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn embedding_of(&self, find: &EmbeddedFind) -> Embedding {
+    fn embedding_of(&mut self, find: &EmbeddedFind) -> Embedding {
+        if find.scanned_as != FOUND_AS_ONE_MEMBER {
+            return Embedding::ObjectOfItsOwn;
+        }
         let fragments = &self.current().fragments_of_what_its_parts_scanned;
-        if find.scanned_as == FOUND_AS_ONE_MEMBER && fragments.contains(&find.starts_at) {
+        if fragments.contains(&find.starts_at) {
             Embedding::FragmentOfAMemberAPartScanned
+        } else if self.a_part_was_searched_for(find.scanned_as, find.starts_at) {
+            Embedding::InBytesAPartWasScannedFrom
         } else {
             Embedding::ObjectOfItsOwn
         }

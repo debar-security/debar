@@ -22,6 +22,7 @@ use crate::sightings::{Sight, Sighting};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Embedding {
     FragmentOfAMemberAPartScanned,
+    InBytesAPartWasScannedFrom,
     MemberToldOfByItsListing(ToldByItsListing),
     ObjectOfItsOwn,
 }
@@ -348,6 +349,10 @@ impl<'o> Layers<'o> {
 
     pub(crate) fn current_is_a_fragment(&self) -> bool {
         self.current().arrival == Arrival::Embedded(Embedding::FragmentOfAMemberAPartScanned)
+    }
+
+    pub(crate) fn current_lies_in_bytes_a_part_was_scanned_from(&self) -> bool {
+        self.current().arrival == Arrival::Embedded(Embedding::InBytesAPartWasScannedFrom)
     }
 
     pub(crate) fn place_of_a_child(&self) -> PlaceInTheTree {
