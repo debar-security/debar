@@ -12,7 +12,8 @@
 use std::io::Write;
 
 use debar_clamav_signatures::{
-    Account, ContainerError, DatabaseError, DatabaseFile, LineOutcome, compile,
+    Account, ContainerError, DatabaseError, DatabaseFile, DetachedSignatureInvalid, LineOutcome,
+    compile,
 };
 use debar_image::{
     Category, DigestAlgorithm, HashPurpose, Image, ImageBuilder, Indicator, PartitionKey,
@@ -603,10 +604,21 @@ fn a_signed_container_whose_signatures_do_not_verify_is_refused() {
     );
     let mut with_detached = container("daily", &members, true);
     with_detached.truncate(with_detached.len());
-    let detached = b"#clamsign-1.0\n230::pkcs7-pem:MAA=\n";
+    for left_out in [
+        &b"#clamsign-2.0\n230::pkcs7-pem:MAA=\n"[..],
+        b"#clamsign-1.0\n230:233:pkcs7-pem:MAA=\n",
+        b"#clamsign-1.0\n230::another-form:MAA=\n",
+    ] {
+        assert_eq!(
+            refused_with_signature(&with_detached, left_out),
+            ContainerError::HeaderSignatureDoesNotVerify
+        );
+    }
     assert_eq!(
-        refused_with_signature(&with_detached, detached),
-        ContainerError::HeaderSignatureDoesNotVerify
+        refused_with_signature(&with_detached, b"#clamsign-1.0\n230::pkcs7-pem:MAA=\n"),
+        ContainerError::DetachedSignatureInvalid(
+            DetachedSignatureInvalid::SignatureOrCertificateDateUnreadable
+        )
     );
 }
 

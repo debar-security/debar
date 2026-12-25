@@ -1,0 +1,7 @@
+[[reason]]
+path = "crates/formats/src/ole2/stream_decoding.rs"
+never-of-its-format = "a Hangul stream that was never compressed"
+
+[[reason]]
+path = "crates/formats/src/ole2/stream_decoding.rs"
+never-of-its-format = "a dir stream that is no compressed container"

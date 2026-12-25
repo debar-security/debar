@@ -4,7 +4,7 @@ mod symbol_words;
 
 use std::sync::LazyLock;
 
-use debar_matching::{DecodingWork, SetupWork, WorkMeter};
+use debar_matching::{ByteWork, DecodingWork, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
 use crate::bzip2_stream::codes_by_place::CodesByPlace;
@@ -15,7 +15,7 @@ use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode};
 
-const STREAM_MAGIC: [u8; 3] = *b"BZh";
+pub const STREAM_MAGIC: [u8; 3] = *b"BZh";
 const SMALLEST_LEVEL: u8 = b'1';
 const LARGEST_LEVEL: u8 = b'9';
 const BLOCK_BYTES_PER_LEVEL: u32 = 100_000;
@@ -320,6 +320,22 @@ impl<'o> Bzip2<'o> {
 
     pub fn bytes_taken(&self) -> u64 {
         self.bits.bytes_taken()
+    }
+
+    pub fn starts_another_stream(&mut self) -> Result<bool, InputError> {
+        self.charge_what_was_taken()?;
+        let ended_at = self.bits.bytes_taken();
+        let another_starts = self.bits.more_than_zeros_follow_the_byte_begun()?;
+        self.bytes_charged = self.bits.bytes_taken();
+        let zeros = self.bytes_charged.saturating_sub(ended_at);
+        self.work
+            .charge_bytes_within_the_budget(ByteWork::Searched, zeros)?;
+        if !another_starts {
+            return Ok(false);
+        }
+        self.combined_crc = 0;
+        self.state = State::StreamHeader;
+        Ok(true)
     }
 
     fn charge_what_was_taken(&mut self) -> Result<(), InputError> {

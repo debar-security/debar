@@ -8,7 +8,7 @@ from unittest import mock
 import compute_snapshot as snapshot
 
 ROOT = Path(__file__).resolve().parent.parent
-DEFINITIONS = json.loads((ROOT / "goals" / "release-goals.json").read_text())
+DEFINITIONS = snapshot.read_definitions(ROOT)
 LONGEST_LABEL = 50
 
 
@@ -24,6 +24,56 @@ class GoalDefinitions(unittest.TestCase):
         for goal in DEFINITIONS["goals"]:
             for key in ("id", "name", "area", "release", "doneWhen", "have", "gaps"):
                 self.assertIn(key, goal, goal.get("id"))
+
+    def test_every_folder_of_what_is_in_place_and_missing_belongs_to_a_goal_that_lists_neither(self):
+        written = json.loads((ROOT / "goals" / "release-goals.json").read_text())["goals"]
+        folders = {path.name for path in (ROOT / "goals").iterdir() if path.is_dir() and path.name != "__pycache__"}
+        self.assertEqual(folders, {goal["id"] for goal in written if "have" not in goal})
+        for goal in written:
+            self.assertEqual("have" in goal, "gaps" in goal, goal["id"])
+        self.assertEqual([path.name for path in (ROOT / "goals").glob("*.json")], ["release-goals.json"])
+
+    def test_every_file_of_a_goal_says_what_is_in_place_or_missing_and_nothing_else(self):
+        written = json.loads((ROOT / "goals" / "release-goals.json").read_text())["goals"]
+        folders = [ROOT / "goals" / goal["id"] for goal in written if "have" not in goal]
+        for path in (path for folder in folders for path in folder.iterdir()):
+            self.assertEqual(path.suffix, ".json", path)
+            fields = json.loads(path.read_text(), object_pairs_hook=list)
+            self.assertEqual(sorted(name for name, _ in fields), ["gaps", "have"], path)
+            self.assertTrue(any(lines for _, lines in fields), path)
+            for _, lines in fields:
+                self.assertIsInstance(lines, list, path)
+                for line in lines:
+                    self.assertIsInstance(line, str, path)
+                    self.assertTrue(line.strip(), path)
+
+    def test_no_line_of_a_goal_stands_twice(self):
+        for goal in DEFINITIONS["goals"]:
+            lines = goal["have"] + goal["gaps"]
+            self.assertEqual(sorted(set(lines)), sorted(lines), goal["id"])
+
+    def test_a_goal_that_lists_neither_takes_both_from_its_folder_in_the_order_of_the_file_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            goals = Path(directory) / "goals"
+            (goals / "detect").mkdir(parents=True)
+            written = [{"id": "detect"}, {"id": "speed", "have": ["fast"], "gaps": []}]
+            (goals / "release-goals.json").write_text(json.dumps({"goals": written}))
+            (goals / "detect" / "zip.json").write_text(json.dumps({"have": ["ZIP"], "gaps": ["ZIP64"]}))
+            (goals / "detect" / "arj.json").write_text(json.dumps({"have": ["ARJ"], "gaps": []}))
+            read = snapshot.read_definitions(Path(directory))["goals"]
+        self.assertEqual(read[0], {"id": "detect", "have": ["ARJ", "ZIP"], "gaps": ["ZIP64"]})
+        self.assertEqual(read[1], written[1])
+
+    def test_a_goal_that_lists_neither_and_has_no_files_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            goals = Path(directory) / "goals"
+            goals.mkdir()
+            (goals / "release-goals.json").write_text(json.dumps({"goals": [{"id": "detect"}]}))
+            with self.assertRaisesRegex(ValueError, "detect"):
+                snapshot.read_definitions(Path(directory))
+            (goals / "detect").mkdir()
+            with self.assertRaisesRegex(ValueError, "detect"):
+                snapshot.read_definitions(Path(directory))
 
     def test_the_labels_the_comparison_mirror_applies_name_goals(self):
         workflow = (ROOT / ".github" / "workflows" / "comparison-issues.yml").read_text()
@@ -307,6 +357,16 @@ class MainChecksFreshness(unittest.TestCase):
         self.assertEqual(commit["sha"], "older")
         commit, conclusions = self.settle({"head": {"a": "failure"}, "older": {"a": "success"}})
         self.assertEqual((commit["sha"], conclusions), ("head", {"a": "failure"}))
+
+    def test_of_two_runs_on_one_commit_the_later_that_says_something_counts(self):
+        for later, counted in (("failure", "failure"), ("cancelled", "success"), ("skipped", "success"), (None, "success")):
+            runs = [
+                {"id": 2, "name": "a", "status": "completed" if later else "in_progress", "conclusion": later},
+                {"id": 1, "name": "a", "status": "completed", "conclusion": "success"},
+            ]
+            for order in (runs, runs[::-1]):
+                with mock.patch.object(snapshot, "github", return_value={"check_runs": order}):
+                    self.assertEqual(snapshot.check_run_conclusions("o/r", "head"), {"a": counted})
 
     def test_no_settled_commit_reports_none(self):
         self.assertEqual(self.settle({"head": {}, "older": {}}), (None, {}))

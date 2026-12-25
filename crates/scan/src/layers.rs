@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ReadAs, Regenerable, ReleasedLater,
-    ToldByItsListing,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ReadAs, Regenerable,
+    ReleasedLater, TablesRead, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -120,6 +120,9 @@ pub(crate) struct Layer<'o> {
     pub(crate) arrival: Arrival,
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) hooks_reached_as: Option<ObjectKind>,
+    pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
+    pub(crate) laid_out_as: Vec<ObjectKind>,
+    pub(crate) tables_read: TablesRead,
     pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
@@ -140,6 +143,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) members_scanned_where_they_start: Vec<u64>,
     pub(crate) fragments_of_what_its_parts_scanned: BTreeSet<u64>,
     pub(crate) account: Option<AccountOfAnObject>,
+    pub(crate) account_of_every_run: Option<Accounts>,
     pub(crate) naming: Naming,
     pub(crate) broken_unless_opened_as: Option<BrokenUnlessOpenedAs>,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
@@ -179,6 +183,7 @@ pub(crate) struct FoundChild<'o> {
     pub(crate) kind: Option<ObjectKind>,
     pub(crate) bytes: Object<'o>,
     pub(crate) held: Option<ChargedRoom>,
+    pub(crate) tables_read: TablesRead,
     pub(crate) reading_of_other_parts: Option<ReadingId>,
 }
 
@@ -193,6 +198,7 @@ impl<'o> FoundChild<'o> {
             kind: Some(kind),
             bytes: opened.into_bytes(),
             held: None,
+            tables_read: TablesRead::default(),
             reading_of_other_parts: None,
         }
     }
@@ -207,6 +213,9 @@ impl<'o> Layer<'o> {
             arrival,
             kind: None,
             hooks_reached_as: None,
+            opened_at_a_mark_as: Vec::new(),
+            laid_out_as: Vec::new(),
+            tables_read: TablesRead::default(),
             programs_waiting_at_its_hook_points: Vec::new(),
             bytes,
             evidence: Evidence::default(),
@@ -227,6 +236,7 @@ impl<'o> Layer<'o> {
             members_scanned_where_they_start: Vec::new(),
             fragments_of_what_its_parts_scanned: BTreeSet::new(),
             account: None,
+            account_of_every_run: None,
             naming: Naming::NothingYet,
             broken_unless_opened_as: None,
             reading_of_other_parts: parent.and_then(|parent| parent.reading_of_other_parts),

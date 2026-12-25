@@ -10,13 +10,17 @@ use debar_clamav_signatures::{
 };
 use debar_image::{
     BuildError, DetectsOnlyWith, Image, ImageBuilder, ImageError, LeftOutBecause,
-    ProgramProofBounds, SignaturesLeftOut, first_and_how_many_more,
+    SignaturesLeftOut, first_and_how_many_more,
 };
 use debar_platform::filesystem::{
     FilesystemError, FolderOfFilesError, PreparedFile, read_file, regular_files_in,
 };
 
 pub use account_report::account_report;
+pub use debar_clamav_signatures::{
+    CertificateDatesRule, DatabaseValidityMoment, ExpiredCertificates,
+};
+pub use debar_image::ProgramProofBounds;
 
 pub const CONFINEMENT_LINE_PREFIX: &str = "debar-compiler: confinement: ";
 pub const OUTPUTS_LEFT: &str = "its unfinished outputs are left for whoever ran it to remove: ";
@@ -159,6 +163,7 @@ pub enum UnsupportedSignatures {
 pub struct CompileRules {
     pub proof_bounds: ProgramProofBounds,
     pub unsupported: UnsupportedSignatures,
+    pub dates: CertificateDatesRule,
 }
 
 pub struct Compilation {
@@ -191,8 +196,8 @@ pub fn compile_directories(
         .map(|(name, contents)| DatabaseFile { name, contents })
         .collect();
     let mut builder = ImageBuilder::new();
-    let account =
-        compile_within(&files, &mut builder, rules.proof_bounds).map_err(CompileError::Database)?;
+    let account = compile_within(&files, &mut builder, rules.proof_bounds, rules.dates)
+        .map_err(CompileError::Database)?;
     if rules.unsupported == UnsupportedSignatures::Refuse {
         refuse_the_operators_unsupported_signatures(&account)?;
     }

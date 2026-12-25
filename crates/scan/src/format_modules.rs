@@ -1,12 +1,14 @@
 use debar_formats::{
-    AfterTheEntry, BUILT_IN_MODULES, ContainerEntry, ExtentFound, FormatModule, HeaderCheck,
-    ListedMember, MembersReadInside, ModuleError, Object, Settled, Stage,
+    AfterTheEntry, BUILT_IN_MODULES, BUILT_IN_MODULES_FOR_ANY_KIND, ContainerEntry, ExtentFound,
+    FormatModule, HeaderCheck, ListedMember, MembersReadInside, ModuleError, Object,
+    OpenedByAMarkAlone, Settled, Stage,
 };
 use debar_image::ObjectKind;
 
 #[derive(Clone, Copy)]
 pub struct FormatModules<'r> {
     modules: &'r [&'r dyn FormatModule],
+    for_any_kind: &'r [&'r dyn OpenedByAMarkAlone],
 }
 
 impl FormatModules<'static> {
@@ -14,6 +16,7 @@ impl FormatModules<'static> {
     pub const fn built_in() -> Self {
         Self {
             modules: BUILT_IN_MODULES,
+            for_any_kind: BUILT_IN_MODULES_FOR_ANY_KIND,
         }
     }
 }
@@ -21,7 +24,35 @@ impl FormatModules<'static> {
 impl<'r> FormatModules<'r> {
     #[must_use]
     pub const fn new(modules: &'r [&'r dyn FormatModule]) -> Self {
-        Self { modules }
+        Self {
+            modules,
+            for_any_kind: &[],
+        }
+    }
+
+    #[must_use]
+    pub const fn with_those_for_any_kind(
+        self,
+        for_any_kind: &'r [&'r dyn OpenedByAMarkAlone],
+    ) -> Self {
+        Self {
+            for_any_kind,
+            ..self
+        }
+    }
+
+    pub(crate) fn opened_by_a_mark_alone(self) -> impl Iterator<Item = &'r dyn OpenedByAMarkAlone> {
+        self.for_any_kind.iter().copied()
+    }
+
+    pub(crate) fn starting_with_the_first_for(self, kind: ObjectKind) -> Self {
+        let first = self.modules.iter().position(|module| module.claims(kind));
+        Self {
+            modules: first
+                .and_then(|first| self.modules.get(first..))
+                .unwrap_or_default(),
+            ..self
+        }
     }
 
     pub(crate) fn for_kind(
@@ -123,6 +154,6 @@ impl<'r> FormatModules<'r> {
         self.modules
             .iter()
             .copied()
-            .filter(move |module| module.kinds().contains(&kind))
+            .filter(move |module| module.claims(kind))
     }
 }

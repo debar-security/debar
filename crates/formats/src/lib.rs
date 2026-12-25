@@ -11,6 +11,7 @@ mod authenticode;
 mod autoit;
 mod auxiliary_content;
 mod beyond_the_reference;
+mod big_endian;
 mod binhex;
 mod branch_checkpoints;
 mod branch_conversion;
@@ -34,6 +35,7 @@ mod decoder_history;
 mod decoding;
 mod decoding_tally;
 mod deflate_decoder;
+mod disk_layouts;
 mod egg;
 mod encoded_scripts;
 mod encoded_text;
@@ -70,8 +72,8 @@ mod lzma_history;
 mod lzma_range_coder;
 mod lzx;
 mod mach_o_universal;
+mod made_again;
 mod mail;
-mod mbr_partition_table;
 mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
@@ -82,6 +84,7 @@ mod ole2;
 mod ole2_behind_its_size;
 mod onenote;
 mod packed_executables;
+mod partition_kind;
 mod partition_tables;
 mod pdf;
 mod pespin_packed_executables;
@@ -95,6 +98,7 @@ mod program_content;
 mod pulled;
 mod rar;
 mod raw_deflate_stream;
+mod repeated_byte;
 mod resource_fork;
 mod rtf;
 mod scan_room;
@@ -103,36 +107,43 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod stands_unopened;
+mod stated_twice;
+mod strided_bytes;
 mod symbian;
 mod szdd;
+mod tables_read;
 mod tar;
 mod tnef;
 mod udf;
 mod unix_path;
 mod unopened_format;
+mod unpacking;
 mod unread_bytes;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
 mod utf_16_pages;
 mod uuencoded_files;
-mod volume_behind_another_mark;
 mod walk_state;
+mod want_of_work;
 mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod windows_executables;
 mod wwpack_packed_executables;
 mod xar_archive;
+mod xml;
 mod xml_document;
 mod xml_documents;
 mod xz;
 mod yc_packed_executables;
 mod zip;
+mod zlib_stream;
 
 pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
-    Holds, Named, ReadFrom, Settlement, StatesBytesInUse, WhereItLies, everything_in,
+    Holds, JudgedWhole, Named, RawSectors, ReadFrom, Settlement, StatesBytesInUse, WhereItLies,
+    everything_in,
 };
 pub use alz::{ALZ_ARCHIVES, AlzArchives};
 pub use authenticode::HELD_CERTIFICATE_BYTES;
@@ -140,27 +151,30 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unf
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
+    SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
+    WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
+pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
 pub use facts::{
-    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, ScriptLanguage,
-    Unsupported,
+    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,
+    ScriptLanguage, Unsupported,
 };
-pub use file_system_volume::{FileSystemVolume, file_system_volume};
+pub use file_system_volume::FileSystemVolume;
 pub use held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
     bytes_held_by,
 };
+pub use iso_9660::{ISO_9660_IMAGES, Iso9660Images};
 pub use limits::{Limit, Reached, Room};
 pub use lzfse::Lzfse;
 pub use lzma_decoder::{
@@ -169,12 +183,11 @@ pub use lzma_decoder::{
 };
 pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
-pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
     IfItFails, LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError, ModuleOutput,
-    ObjectWindow, Part, PartBytes, PartRole, PartSource, ReadAs, Settled, Stage, ToldByItsListing,
-    TrustJudged, TrustJudgement, nothing_left_unopened,
+    ObjectWindow, OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, ReadAs, Settled,
+    Stage, ToldByItsListing, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
@@ -183,7 +196,7 @@ pub use picture_fingerprint::{
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
-pub use volume_behind_another_mark::{holds_a_btrfs_volume, holds_a_guid_partition_table};
+pub use udf::{UDF_IMAGES, UdfImages};
 
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};
@@ -199,6 +212,7 @@ pub use formats::{BUILT_IN_MODULES, FORMATS, Format};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
+pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
@@ -208,6 +222,10 @@ pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use ole2_behind_its_size::{OLE2_DOCUMENTS_BEHIND_THEIR_SIZE, Ole2DocumentsBehindTheirSize};
 pub use onenote::{ONENOTE_SECTIONS, OneNoteSections};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
+pub use partition_tables::{
+    APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, DisksWithPartitionTables, GUID_PARTITION_TABLES,
+    GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS, holds_an_mbr_partition_table,
+};
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,
 };
@@ -226,6 +244,7 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use szdd::{SZDD_FILES, SzddFiles};
+pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
@@ -234,6 +253,12 @@ pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecut
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xar_archive::{XAR_ARCHIVES, XarArchives};
 pub use xml_document::{XmlDocument, office_document_in_xml};
+pub use xml_documents::{
+    EXCEL_XML_DOCUMENTS, HANGUL_XML_DOCUMENTS, WORD_XML_DOCUMENTS, XML_DATA_PACKAGES, XmlDocuments,
+};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
+
+pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[&DISKS_OF_ANY_KIND];

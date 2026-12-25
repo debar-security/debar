@@ -71,7 +71,7 @@ fn program_cost_example() -> Outcome<PathBuf> {
     static BUILT: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     BUILT
         .get_or_init(|| {
-            run(Command::new(option_env!("CARGO").unwrap_or("cargo"))
+            run(crate::cargo()
                 .args([
                     "build",
                     "--release",

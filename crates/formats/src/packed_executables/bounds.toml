@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/packed_executables/rebuilt_executable.rs"
+name = "LARGEST_REBUILT_SECTIONS"
+observed = "knowledge/fsg.md"
+
+[[bound]]
+path = "crates/formats/src/packed_executables/rebuilt_executable.rs"
+name = "MOST_REBUILT_SECTIONS"
+observed = "knowledge/fsg.md"
