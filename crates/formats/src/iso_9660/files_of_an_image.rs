@@ -6,9 +6,8 @@ use crate::byte_store::{StoreError, released_unfinished};
 use crate::charged_list::ChargedList;
 use crate::context::{ModuleContext, PartOutcome};
 use crate::iso_9660::directory_records::StoredExtent;
-use crate::iso_9660::files_listed::FilesListed;
+use crate::iso_9660::files_listed::{FilesListed, an_earlier_run_handed_on};
 use crate::iso_9660::names::NamesStoredAs;
-use crate::iso_9660::placement::{Placement, placement_of};
 use crate::iso_9660::reference_reading::{
     FoundInTheTree, ImageTheReferenceReads, OpenedAs, TreeTheReferenceReads,
 };
@@ -16,18 +15,16 @@ use crate::iso_9660::structures_used::StructuresUsed;
 use crate::iso_9660::volume::Volume;
 use crate::iso_9660::volume_listing::{FileFound, LeftUnread, RunsOfAFile, VolumeListing};
 use crate::iso_9660::zisofs::{Packed, PackedAs, Unpacked, packed_as};
+use crate::iso_9660::{FoundAtTheMark, listing_in};
 use crate::limits::Limit;
 use crate::module::{
     ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
-use crate::strided_bytes::{ScatteredBytes, Strided, part_bytes_of};
-
-const UNITS_TO_HAND_A_FILE_ON: u64 = 1_500;
+use crate::strided_bytes::{RunsInOrder, ScatteredBytes, Strided, file_of_an_image};
 
 pub struct FilesOfAnImage<'o> {
     object: Object<'o>,
-    mark_at: u64,
     phase: Phase,
     joliet_root: Option<StoredExtent>,
     files: FilesListed,
@@ -51,10 +48,9 @@ enum Phase {
 }
 
 impl<'o> FilesOfAnImage<'o> {
-    pub fn new(object: Object<'o>, mark_at: u64, context: &ModuleContext) -> Self {
+    pub fn new(object: Object<'o>, context: &ModuleContext) -> Self {
         Self {
             object,
-            mark_at,
             phase: Phase::Opening,
             joliet_root: None,
             files: FilesListed::within(context.regenerated_reading()),
@@ -122,7 +118,7 @@ impl<'o> FilesOfAnImage<'o> {
         let Some(run) = self.being_scanned.take() else {
             return;
         };
-        let _ = self.files.list(&[run]);
+        let _ = self.files.list([run].as_slice());
         if matches!(context.last_part(), Some(PartOutcome::Refused(_))) {
             self.file_after_its_record = None;
             self.phase = Phase::WhatTheReferencePassedOver;
@@ -130,7 +126,10 @@ impl<'o> FilesOfAnImage<'o> {
     }
 
     fn opened(&mut self, context: &ModuleContext) -> Result<Phase, ModuleError> {
-        let Some(image) = ImageTheReferenceReads::at_the_mark(&self.object, self.mark_at)? else {
+        let Some(mark_at) = self.object.recognised_at() else {
+            return Ok(Phase::Finished);
+        };
+        let Some(image) = ImageTheReferenceReads::at_the_mark(&self.object, mark_at)? else {
             return Ok(Phase::WhatTheReferencePassedOver);
         };
         self.joliet_root = image.joliet_root;
@@ -154,7 +153,7 @@ impl<'o> FilesOfAnImage<'o> {
                     volume.address_of(u64::from(file.block)),
                     u64::from(file.length),
                 );
-                if file.length == 0 || self.files.holds(&[run]) {
+                if file.length == 0 || self.files.holds([run].as_slice()) {
                     continue;
                 }
                 let is_there = volume.the_reference_reads_all_of(file.block, file.length);
@@ -166,13 +165,14 @@ impl<'o> FilesOfAnImage<'o> {
                     return Ok(Walked::TreeEnded);
                 }
                 if context.admit(run.length).is_err() {
-                    let _ = self.files.list(&[run]);
+                    let _ = self.files.list([run].as_slice());
                     continue;
                 }
                 if !is_there {
                     return Ok(Walked::TreeEnded);
                 }
-                let Some(part) = self.part_of(&[run], FoundBy::TheReference, context)? else {
+                let Some(part) = self.part_of([run].as_slice(), FoundBy::TheReference, context)?
+                else {
                     context.reached_silently(Limit::RegeneratedReadingMemory);
                     continue;
                 };
@@ -300,26 +300,11 @@ impl<'o> FilesOfAnImage<'o> {
 
     fn part_of(
         &self,
-        runs: &[Strided],
+        runs: &(impl RunsInOrder + ?Sized),
         found_by: FoundBy,
         context: &ModuleContext,
     ) -> Result<Option<Part<'o>>, InputError> {
-        context
-            .work()
-            .charge_within_the_budget(UNITS_TO_HAND_A_FILE_ON)?;
-        let bytes = part_bytes_of(
-            &self.object,
-            runs,
-            context.regenerated_reading(),
-            context.accounts(),
-        );
-        Ok(bytes.map(|bytes| Part {
-            bytes,
-            role: PartRole::Child {
-                kind: None,
-                found_by,
-            },
-        }))
+        file_of_an_image(&self.object, runs, found_by, context)
     }
 
     fn listing_of_the_rest(&mut self, context: &mut ModuleContext) -> Result<Phase, ModuleError> {
@@ -331,11 +316,24 @@ impl<'o> FilesOfAnImage<'o> {
             &mut self.files,
             FilesListed::within(context.regenerated_reading()),
         );
-        let listing = listing_in(&object, self.mark_at, files, &mut beyond);
+        let found = listing_in(
+            &object,
+            files,
+            beyond.regenerated_reading(),
+            StructuresUsed::told_to(beyond.accounts()),
+        );
+        if matches!(found, Ok(FoundAtTheMark::OneWhoseRootIsNowhere(_))) {
+            beyond.reached_silently(Limit::DamagedStructure);
+        }
         context.name_what_was_left_out_of(beyond);
-        match listing {
-            Ok(Some(listing)) => Ok(Phase::Listing(Box::new(listing))),
-            Ok(None) => Ok(Phase::Finished),
+        match found {
+            Ok(
+                FoundAtTheMark::AVolume(listing)
+                | FoundAtTheMark::OneWhoseRootIsNowhere(Some(listing)),
+            ) => Ok(Phase::Listing(Box::new(listing))),
+            Ok(FoundAtTheMark::OneWhoseRootIsNowhere(None) | FoundAtTheMark::NothingToRead) => {
+                Ok(Phase::Finished)
+            }
             Err(error) => {
                 context.left_out_for_want_of_work(error.into())?;
                 Ok(Phase::Finished)
@@ -374,8 +372,22 @@ impl<'o> FilesOfAnImage<'o> {
         while let Some(file) = listing.next_file(object)? {
             match file {
                 FileFound::Listed(runs) => {
+                    if an_earlier_run_handed_on(runs.as_slice(), object)? {
+                        self.note_if_packed(runs, beyond)?;
+                        continue;
+                    }
                     let part = self.part_of(runs.as_slice(), FoundBy::DebarAlone, beyond)?;
                     self.note_if_packed(runs, beyond)?;
+                    if part.is_some() {
+                        return Ok(part);
+                    }
+                    beyond.reached_silently(Limit::RegeneratedReadingMemory);
+                }
+                FileFound::OfAUdfVolume { .. } => {
+                    if an_earlier_run_handed_on(&file, object)? {
+                        continue;
+                    }
+                    let part = self.part_of(&file, FoundBy::DebarAlone, beyond)?;
                     if part.is_some() {
                         return Ok(part);
                     }
@@ -430,26 +442,7 @@ fn tree_from(
     )))
 }
 
-fn listing_in(
-    object: &Object<'_>,
-    mark_at: u64,
-    files: FilesListed,
-    beyond: &mut ModuleContext,
-) -> Result<Option<VolumeListing>, InputError> {
-    match placement_of(object, mark_at)? {
-        Placement::At(placed) => {
-            let used = StructuresUsed::told_to(beyond.accounts());
-            VolumeListing::of(&placed, files, beyond.regenerated_reading(), used, object).map(Some)
-        }
-        Placement::NoPlaceHoldsItsRoot => {
-            beyond.reached_silently(Limit::DamagedStructure);
-            Ok(None)
-        }
-        Placement::ReadForAnEarlierMark | Placement::NoVolume => Ok(None),
-    }
-}
-
-fn name_what_was_left_unread(left: LeftUnread, beyond: &mut ModuleContext) {
+pub fn name_what_was_left_unread(left: LeftUnread, beyond: &mut ModuleContext) {
     for (was_left, limit) in [
         (left.something_was_damaged, Limit::DamagedStructure),
         (left.something_is_not_built, Limit::NotBuilt),

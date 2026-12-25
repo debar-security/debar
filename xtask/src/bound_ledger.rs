@@ -222,6 +222,27 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/udf/extended_attributes.rs",
+        name: "LONGEST_ATTRIBUTE_READ",
+        basis: Basis::Format {
+            fact: "the longest attribute the standard gives a fixed form holds the four times of a file in 64 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/udf/partition_maps.rs",
+        name: "MOST_TABLES",
+        basis: Basis::Format {
+            fact: "the map of a sparable partition has room for the places of four tables",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/udf/volume_descriptors.rs",
+        name: "LARGEST_BLOCK_BYTES",
+        basis: Basis::Format {
+            fact: "a block of a UDF volume is a sector of its medium, a power of two from 512 to 32,768 bytes",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/html/links.rs",
         name: "MOST_SHOWN_BYTES",
         basis: Basis::Observed {

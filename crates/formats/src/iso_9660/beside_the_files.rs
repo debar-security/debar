@@ -49,7 +49,7 @@ impl DescriptorsRead {
         Ok(left)
     }
 
-    fn system_area(&self, object: &Object<'_>) -> Result<Option<Strided>, InputError> {
+    pub fn system_area(&self, object: &Object<'_>) -> Result<Option<Strided>, InputError> {
         let first = self.from_sector.saturating_sub(SYSTEM_AREA_SECTORS);
         let mut filled: Option<(u64, u64)> = None;
         for sector in first..self.from_sector {

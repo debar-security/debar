@@ -8,20 +8,17 @@
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
-#[path = "modules/iso_9660_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod iso_9660_scans;
+mod optical_image_scans;
 
-use debar_formats::{
-    AccountsForItself, FormatModule, ISO_9660_IMAGES, ModuleContext, ModuleError, ModuleOutput,
-    Object, PartSource, Stage,
-};
-use debar_image::{FoundBy, ObjectKind};
+use debar_formats::ISO_9660_IMAGES;
+use debar_image::FoundBy;
 use iso_9660_image::{
     Contents, FIRST_DESCRIPTOR_AT, Fields, GOES_ON, Node, SECTOR_BYTES, in_raw_sectors,
     iso_9660_image,
 };
-use iso_9660_scans::{Scanned, scanned_by};
+use optical_image_scans::{Forgetting, Scanned, scanned_by};
 
 const BYTES_CHANGED_BESIDE_WHAT_IS_STORED: usize = 40;
 
@@ -57,7 +54,7 @@ fn two_trees() -> Contents {
             Node::file("one with a longer name.txt", &text("ONE.TXT;1", 100)),
             file("only here.txt", 700),
         ],
-        boot_image: None,
+        ..Contents::default()
     }
 }
 
@@ -265,6 +262,7 @@ fn damage_to_one_byte_loses_no_file_silently(change: fn(u8) -> u8) {
         ],
         joliet: vec![file("only here", 60)],
         boot_image: Some(text("boot", 60)),
+        ..Contents::default()
     });
     let whole = scanned(&disc);
     let planted: Vec<Vec<u8>> = [
@@ -335,67 +333,6 @@ fn a_byte_with_every_bit_set_loses_no_file_silently() {
     damage_to_one_byte_loses_no_file_silently(|_| 0xff);
 }
 
-struct Forgetting {
-    the_part: usize,
-}
-
-struct Forgotten<'o> {
-    parts: Box<dyn PartSource<'o> + 'o>,
-    left_until_the_part: Option<usize>,
-}
-
-impl FormatModule for Forgetting {
-    fn kinds(&self) -> &[ObjectKind] {
-        ISO_9660_IMAGES.kinds()
-    }
-
-    fn stage(&self) -> Stage {
-        ISO_9660_IMAGES.stage()
-    }
-
-    fn accounts_for_itself(&self) -> AccountsForItself<'_> {
-        ISO_9660_IMAGES.accounts_for_itself()
-    }
-
-    fn open<'o>(
-        &self,
-        object: Object<'o>,
-        context: &mut ModuleContext,
-    ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        Ok(Box::new(Forgotten {
-            parts: ISO_9660_IMAGES.open(object, context)?,
-            left_until_the_part: Some(self.the_part),
-        }))
-    }
-}
-
-impl<'o> PartSource<'o> for Forgotten<'o> {
-    fn next(
-        &mut self,
-        context: &mut ModuleContext,
-    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        loop {
-            let output = self.parts.next(context)?;
-            match output {
-                Some(ModuleOutput::Settling { owed, .. })
-                    if self.left_until_the_part == Some(0) =>
-                {
-                    self.left_until_the_part = None;
-                    owed.settled_by_the_scan();
-                }
-                output => {
-                    if output.as_ref().is_some_and(ModuleOutput::hands_a_part_on) {
-                        self.left_until_the_part = self
-                            .left_until_the_part
-                            .map(|parts| parts.saturating_sub(1));
-                    }
-                    return Ok(output);
-                }
-            }
-        }
-    }
-}
-
 #[test]
 fn a_file_a_module_forgets_is_named_whichever_it_is() {
     let disc = iso_9660_image(&Contents {
@@ -408,7 +345,13 @@ fn a_file_a_module_forgets_is_named_whichever_it_is() {
         assert_eq!(whole.left(), Vec::<String>::new());
 
         for the_part in 0..whole.handed_on.len() {
-            let found = scanned_by(&Forgetting { the_part }, &disc);
+            let found = scanned_by(
+                &Forgetting {
+                    module: &ISO_9660_IMAGES,
+                    the_part,
+                },
+                &disc,
+            );
             assert_eq!(found.handed_on.len(), 5, "{the_part}");
             assert_eq!(
                 found.left(),

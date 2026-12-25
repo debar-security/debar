@@ -59,6 +59,7 @@ pub struct Contents {
     pub primary: Vec<Node>,
     pub joliet: Vec<Node>,
     pub boot_image: Option<Vec<u8>>,
+    pub sectors_after_the_descriptors: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -305,7 +306,11 @@ pub fn iso_9660_image(contents: &Contents) -> Vec<u8> {
     let descriptors =
         2 + usize::from(contents.boot_image.is_some()) + usize::from(!contents.joliet.is_empty());
     let mut disc = Disc {
-        bytes: vec![0; (DESCRIPTOR_BLOCK + descriptors) * SECTOR_BYTES],
+        bytes: vec![
+            0;
+            (DESCRIPTOR_BLOCK + descriptors + contents.sectors_after_the_descriptors)
+                * SECTOR_BYTES
+        ],
         contents_placed: BTreeMap::new(),
     };
     let mut written = vec![tree(

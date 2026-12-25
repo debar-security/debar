@@ -17,10 +17,14 @@ use crate::iso_9660::rock_ridge::{BytesSkippedInEachRecord, SaidOfAFile};
 use crate::iso_9660::sector_records::{FoundWhere, NextRecord, RecordsInASector, SECTOR_BYTES};
 use crate::iso_9660::stretches_read::{NextToRead, StretchesRead};
 use crate::iso_9660::structures_used::StructuresUsed;
-use crate::iso_9660::volume::{SECTOR_DATA_BYTES, Volume};
+use crate::iso_9660::volume::{SECTOR_DATA_BYTES, SYSTEM_AREA_SECTORS, Volume};
 use crate::iso_9660::zisofs::{PackedAs, packed_as_it_states};
 use crate::object::Object;
-use crate::strided_bytes::{BetweenThePieces, Strided};
+use crate::strided_bytes::{BetweenThePieces, Run, RunsInOrder, Strided};
+use crate::udf::extents::{Extents, RunsOfExtents};
+use crate::udf::recognition::{MARK_BYTES, MarksOfTheStandard};
+use crate::udf::volume_descriptors::AnchorStanding;
+use crate::udf::volume_listing::UdfListing;
 
 const BOOT_RECORD: u8 = 0;
 const PRIMARY: u8 = 1;
@@ -52,6 +56,17 @@ pub struct VolumeListing {
     skipped: BytesSkippedInEachRecord,
     places_left: Vec<Placed>,
     left_before_a_place_with_no_root: Option<LeftUnread>,
+    udf: UdfBeside,
+    session_read_last: Option<u64>,
+}
+
+enum UdfBeside {
+    NotLookedFor {
+        session_starts_at_sector: u64,
+        its_marks_stand: bool,
+    },
+    NotThere,
+    BeingRead(Box<UdfListing>),
 }
 
 struct PathTablesRead {
@@ -82,14 +97,37 @@ pub struct LeftUnread {
     pub for_want_of_room: bool,
 }
 
+impl LeftUnread {
+    const fn and(self, other: Self) -> Self {
+        Self {
+            something_was_damaged: self.something_was_damaged || other.something_was_damaged,
+            something_is_not_built: self.something_is_not_built || other.something_is_not_built,
+            for_want_of_room: self.for_want_of_room || other.for_want_of_room,
+        }
+    }
+}
+
 pub enum FileFound {
     Listed(RunsOfAFile),
     ListedAndStatedToBePacked { run: Strided, packed_as: PackedAs },
+    OfAUdfVolume { extents: Extents, volume: Volume },
 }
 
 pub enum RunsOfAFile {
     One(Strided),
     Several(ChargedList<Strided>),
+}
+
+impl RunsInOrder for FileFound {
+    fn each_run(&self, each: &mut dyn FnMut(Run)) {
+        match self {
+            Self::Listed(runs) => runs.as_slice().each_run(each),
+            Self::ListedAndStatedToBePacked { run, .. } => each(Run::Stored(*run)),
+            Self::OfAUdfVolume { extents, volume } => {
+                RunsOfExtents { extents, volume }.each_run(each);
+            }
+        }
+    }
 }
 
 impl RunsOfAFile {
@@ -143,8 +181,69 @@ impl VolumeListing {
         used: StructuresUsed,
         object: &Object<'_>,
     ) -> Result<Self, InputError> {
-        let mut listing = Self {
-            volume: placed.volume,
+        let mut listing = Self::with_no_steps(placed.volume, files, memory, used);
+        listing.read_a_volume(placed, object)?;
+        Ok(listing)
+    }
+
+    fn read_a_volume(&mut self, placed: &Placed, object: &Object<'_>) -> Result<(), InputError> {
+        self.finish_the_udf_volume();
+        self.volume = placed.volume;
+        self.directories_read = StretchesRead::within(&self.memory);
+        self.path_tables_read = PathTablesRead::within(&self.memory);
+        self.skipped = BytesSkippedInEachRecord::default();
+        self.left.something_was_damaged |= placed.another_reading_may_be_meant;
+        match placed.first_session_before {
+            Some(first) if first.is_read_for_a_mark_of_its_own => {
+                let left_before = self.left;
+                self.add(StepLeft::Descriptors {
+                    from_sector: first.first_descriptor,
+                });
+                while self.next_file_of_the_volume(object)?.is_some() {}
+                self.finish_the_udf_volume();
+                self.name_only_what_was_left_before(left_before);
+            }
+            Some(first) => self.session_read_last = Some(first.first_descriptor),
+            None => {}
+        }
+        self.add(StepLeft::Descriptors {
+            from_sector: placed.first_descriptor,
+        });
+        self.places_left.extend(placed.other_places.iter().cloned());
+        Ok(())
+    }
+
+    pub fn of_what_stands_beside_a_lost_volume(
+        files: FilesListed,
+        memory: &BoundedMemory,
+        used: StructuresUsed,
+        object: &Object<'_>,
+    ) -> Result<Self, InputError> {
+        let volume = Volume {
+            starts_at: 0,
+            sector_bytes: SECTOR_DATA_BYTES,
+            block_bytes: 2048,
+            object_length: object.length(),
+        };
+        let marks = MarksOfTheStandard::in_the_first_structures_of(object)?;
+        let mut listing = Self::with_no_steps(volume, files, memory, used);
+        listing.udf = UdfBeside::NotLookedFor {
+            session_starts_at_sector: SYSTEM_AREA_SECTORS,
+            its_marks_stand: marks == MarksOfTheStandard::Stand,
+        };
+        listing.look_for_a_udf_volume(object)?;
+        listing.left.something_was_damaged = matches!(listing.udf, UdfBeside::BeingRead(_));
+        Ok(listing)
+    }
+
+    fn with_no_steps(
+        volume: Volume,
+        files: FilesListed,
+        memory: &BoundedMemory,
+        used: StructuresUsed,
+    ) -> Self {
+        Self {
+            volume,
             steps_left: ChargedList::within(memory),
             boot_catalogs: ChargedList::within(memory),
             descriptors_read: ChargedList::within(memory),
@@ -161,36 +260,16 @@ impl VolumeListing {
             skipped: BytesSkippedInEachRecord::default(),
             places_left: Vec::new(),
             left_before_a_place_with_no_root: None,
-        };
-        listing.read_a_volume(placed, object)?;
-        Ok(listing)
-    }
-
-    fn read_a_volume(&mut self, placed: &Placed, object: &Object<'_>) -> Result<(), InputError> {
-        self.volume = placed.volume;
-        self.directories_read = StretchesRead::within(&self.memory);
-        self.path_tables_read = PathTablesRead::within(&self.memory);
-        self.skipped = BytesSkippedInEachRecord::default();
-        self.left.something_was_damaged |= placed.another_reading_may_be_meant;
-        if let Some(first) = placed.first_session_before {
-            self.add(StepLeft::Descriptors {
-                from_sector: first.first_descriptor,
-            });
-            if first.is_read_for_a_mark_of_its_own {
-                let left_before = self.left;
-                while self.next_file_of_the_volume(object)?.is_some() {}
-                self.name_only_what_was_left_before(left_before);
-            }
+            udf: UdfBeside::NotThere,
+            session_read_last: None,
         }
-        self.add(StepLeft::Descriptors {
-            from_sector: placed.first_descriptor,
-        });
-        self.places_left.extend(placed.other_places.iter().cloned());
-        Ok(())
     }
 
-    pub const fn left_unread(&self) -> LeftUnread {
-        self.left
+    pub fn left_unread(&self) -> LeftUnread {
+        match &self.udf {
+            UdfBeside::NotLookedFor { .. } | UdfBeside::NotThere => self.left,
+            UdfBeside::BeingRead(udf) => self.left.and(udf.left_unread()),
+        }
     }
 
     fn name_only_what_was_left_before(&mut self, left_before: LeftUnread) {
@@ -206,6 +285,7 @@ impl VolumeListing {
                 return Ok(Some(found));
             }
             if let Some(left_before) = self.left_before_a_place_with_no_root.take() {
+                self.finish_the_udf_volume();
                 self.name_only_what_was_left_before(left_before);
             }
             if self.left.for_want_of_room {
@@ -253,6 +333,14 @@ impl VolumeListing {
                 None => {
                     if let Some(block) = self.boot_catalogs.pop() {
                         self.read_a_boot_catalog(block, object)?;
+                        continue;
+                    }
+                    if let Some(file) = self.next_file_of_the_udf_volume(object)? {
+                        return Ok(Some(file));
+                    }
+                    self.finish_the_udf_volume();
+                    if let Some(from_sector) = self.session_read_last.take() {
+                        self.add(StepLeft::Descriptors { from_sector });
                     } else if let Some(descriptors) = self.descriptors_read.pop() {
                         self.list_what_writers_leave_beside(&descriptors, object)?;
                     } else {
@@ -261,6 +349,55 @@ impl VolumeListing {
                 }
             }
         }
+    }
+
+    fn next_file_of_the_udf_volume(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<Option<FileFound>, InputError> {
+        self.look_for_a_udf_volume(object)?;
+        let UdfBeside::BeingRead(udf) = &mut self.udf else {
+            return Ok(None);
+        };
+        Ok(udf
+            .next_file(object)?
+            .map(|extents| FileFound::OfAUdfVolume {
+                extents,
+                volume: self.volume,
+            }))
+    }
+
+    fn finish_the_udf_volume(&mut self) {
+        if let UdfBeside::BeingRead(udf) = std::mem::replace(&mut self.udf, UdfBeside::NotThere) {
+            self.left = self.left.and(udf.left_unread());
+            self.files = udf.files_listed();
+        }
+    }
+
+    fn look_for_a_udf_volume(&mut self, object: &Object<'_>) -> Result<(), InputError> {
+        let UdfBeside::NotLookedFor {
+            session_starts_at_sector,
+            its_marks_stand,
+        } = self.udf
+        else {
+            return Ok(());
+        };
+        self.udf = UdfBeside::NotThere;
+        let files = std::mem::replace(&mut self.files, FilesListed::within(&self.memory));
+        let udf = UdfListing::of(
+            self.volume,
+            session_starts_at_sector,
+            files,
+            &self.memory,
+            self.used.clone(),
+            object,
+        )?;
+        if its_marks_stand || udf.anchor() == AnchorStanding::Sound {
+            self.udf = UdfBeside::BeingRead(Box::new(udf));
+        } else {
+            self.files = udf.files_listed();
+        }
+        Ok(())
     }
 
     fn add(&mut self, step: StepLeft) {
@@ -272,6 +409,12 @@ impl VolumeListing {
         from_sector: u64,
         object: &Object<'_>,
     ) -> Result<(), InputError> {
+        let udf_beside = |its_marks_stand| UdfBeside::NotLookedFor {
+            session_starts_at_sector: from_sector,
+            its_marks_stand,
+        };
+        self.finish_the_udf_volume();
+        self.udf = udf_beside(false);
         let mut ended = false;
         let mut ended_at = from_sector;
         for sector in from_sector.. {
@@ -282,7 +425,7 @@ impl VolumeListing {
             };
             if !descriptor.is_of_the_standard() {
                 if descriptor.belongs_to_a_udf_volume() {
-                    self.left.something_is_not_built = true;
+                    self.udf = udf_beside(true);
                 } else if !descriptor.belongs_to_another_standard()
                     && ((ended && !descriptor.is_blank())
                         || sector >= from_sector.saturating_add(SECTORS_THAT_MAY_HOLD_DESCRIPTORS))
@@ -291,7 +434,7 @@ impl VolumeListing {
                 }
                 if descriptor.belongs_to_a_udf_volume() {
                     self.used
-                        .used(&self.volume, address_of_sector(sector), SECTOR_DATA_BYTES);
+                        .used(&self.volume, address_of_sector(sector), MARK_BYTES);
                 }
                 continue;
             }
@@ -917,7 +1060,7 @@ impl VolumeListing {
     fn list(&mut self, run: Strided) {
         self.used
             .went_on_to_the_end_of_its_block(&self.volume, &run);
-        match self.files.list(&[run]) {
+        match self.files.list([run].as_slice()) {
             Listed::Now => self
                 .found
                 .push_back(FileFound::Listed(RunsOfAFile::One(run))),

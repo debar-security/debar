@@ -1539,7 +1539,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
-    ("CL_TYPE_UDF", "udf-image"),
     ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
@@ -1578,8 +1577,7 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 5] = [
-    ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 4] = [
     (
         "CL_TYPE_XML_WORD",
         "word-2003-xml-document",
@@ -2954,8 +2952,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
 }
 
 const DISK_IMAGE_LENGTH: usize = 160 * 512;
-const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
-const SECTOR: usize = 2_048;
+
 const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
 
 fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
@@ -2972,16 +2969,6 @@ fn marked(file: &[u8], marks: &[(usize, &[u8])]) -> Vec<u8> {
     image
 }
 
-fn udf_volume(descriptors: &[u8], from: usize) -> Vec<u8> {
-    let begins = [b"\0BEA01\x01".as_slice(), &[0; 8]].concat();
-    let describes = [b"\0".as_slice(), descriptors, b"\x01"].concat();
-    disk_image(&[
-        (from, &begins),
-        (from.wrapping_add(SECTOR), &describes),
-        (from.wrapping_add(2 * SECTOR), b"\0TEA01\x01"),
-    ])
-}
-
 fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-disk-images")?;
@@ -2996,16 +2983,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         disk_image(&[(0, b"\xeb\x76\x90"), (at, mark), (510, b"\x55\xaa")])
     };
     for (name, contents, named) in [
-        (
-            "udf-2",
-            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR),
-            Some("udf-image"),
-        ),
-        (
-            "udf-3",
-            udf_volume(b"NSR03", FIRST_VOLUME_DESCRIPTOR),
-            Some("udf-image"),
-        ),
         (
             "hfs-plus",
             hfs_plus(b"H+\0\x04\x80\0"),
@@ -3040,11 +3017,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         (
             "exfat-mark-without-a-boot-signature",
             disk_image(&[(3, b"EXFAT   ")]),
-            None,
-        ),
-        (
-            "udf-mark-past-its-place",
-            udf_volume(b"NSR02", FIRST_VOLUME_DESCRIPTOR + SECTOR),
             None,
         ),
     ] {

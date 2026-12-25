@@ -11,9 +11,9 @@ mod iso_9660_discs;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
-#[path = "modules/iso_9660_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod iso_9660_scans;
+mod optical_image_scans;
 
 use iso_9660_discs::{
     BOOT, CATALOG, DESCRIPTORS, Disc, FIRST, INNER, JOLIET, NAMED, PRIMARY, ROOT, SECOND, SECTOR,

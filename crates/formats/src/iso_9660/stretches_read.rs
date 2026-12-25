@@ -27,10 +27,16 @@ impl StretchesRead {
     }
 
     pub fn hold_all_of(&self, from: u64, end: u64) -> bool {
+        self.end_of_the_one_holding(from)
+            .is_some_and(|held_up_to| held_up_to >= end)
+    }
+
+    pub fn end_of_the_one_holding(&self, at: u64) -> Option<u64> {
         self.ends_by_start
-            .range(..=from)
+            .range(..=at)
             .next_back()
-            .is_some_and(|(_, held_up_to)| *held_up_to >= end)
+            .map(|(_, end)| *end)
+            .filter(|end| *end > at)
     }
 
     pub fn next_part_of_a_sector(&mut self, from: u64, end: u64) -> NextToRead {

@@ -11,9 +11,9 @@ mod iso_9660_discs;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
-#[path = "modules/iso_9660_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod iso_9660_scans;
+mod optical_image_scans;
 
 use std::io::Write;
 
@@ -28,7 +28,9 @@ use iso_9660_discs::{
     terminator, text, text_of,
 };
 use iso_9660_image::{Fields, GOES_ON, in_raw_sectors, stored_twice};
-use iso_9660_scans::{LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_by, scanned_within};
+use optical_image_scans::{
+    LARGEST_FILE_PASSED, scanned_alerting_on_limits, scanned_by, scanned_within,
+};
 
 const MOST_UNITS_FOR_A_RECORD_THAT_LEADS_WHERE_ONE_WAS_READ: u64 = 300;
 const LEAST_UNITS_FOR_A_SMALL_BLOCK_OF_ZISOFS: u64 = 160;
@@ -786,7 +788,7 @@ fn what_is_left_of_a_packed_file_is_named_and_one_only_debar_lists_is_unpacked()
         ..Limits::default()
     };
     let disc = in_an_inner_directory(&packed).cut_to((BOOT + 1) * SECTOR);
-    let found = scanned_within(&limits, &ISO_9660_IMAGES, &disc.0);
+    let found = scanned_within(&limits, &[&ISO_9660_IMAGES], &disc.0);
     assert!(
         found
             .found_by(FoundBy::DebarAlone)
@@ -849,14 +851,14 @@ fn every_byte_searched_and_every_block_unpacked_is_charged_for() {
             sectors * SECTOR,
             only_debar_opens(),
         )])
-        .with(INNER, &vec![0x21; 6 * SECTOR])
+        .with(INNER, &vec![0x21; (sectors + 1) * SECTOR])
         .with(INNER, &listing(INNER, &[]))
         .changed(INNER, 2 * 34, 0x21)
         .scanned()
         .report
         .work_spent
     };
-    let for_a_byte = (searched(5) - searched(1)) / u64::try_from(4 * SECTOR).unwrap();
+    let for_a_byte = (searched(4) - searched(1)) / u64::try_from(3 * SECTOR).unwrap();
     assert!(
         for_a_byte >= LEAST_UNITS_FOR_A_BYTE_SEARCHED,
         "{for_a_byte}"
@@ -1303,7 +1305,7 @@ fn a_udf_volumes_marks_behind_sectors_of_nothing_are_named() {
             DESCRIPTORS + 2 * blocks_of_a_large_sector - 1,
             &mark(b"NSR02"),
         );
-    assert_eq!(disc.scanned().left(), ["NotBuilt"]);
+    assert_eq!(disc.scanned().left(), [NAMED]);
 }
 
 #[test]

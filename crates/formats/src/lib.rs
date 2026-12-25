@@ -187,6 +187,7 @@ pub use picture_fingerprint::{
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
+pub use udf::{UDF_IMAGES, UdfImages};
 pub use volume_behind_another_mark::{holds_a_btrfs_volume, holds_a_guid_partition_table};
 
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};

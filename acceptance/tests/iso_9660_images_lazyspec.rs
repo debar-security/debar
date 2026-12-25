@@ -14,7 +14,7 @@ use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, native_scan,
-    native_verdict, scratch_directory, write_file,
+    scratch_directory, write_file,
 };
 use iso_9660_image::{
     Contents, FIRST_DESCRIPTOR_AT, Fields, GOES_ON, Node, SECTOR_BYTES, in_raw_sectors,
@@ -165,6 +165,7 @@ fn an_iso_9660_images_files_are_scanned_as_objects_of_their_own() {
             Node::file("only here.txt", &only_joliet),
         ],
         boot_image: None,
+        ..Contents::default()
     });
     let (directory, compiled) = databases("iso-9660-files", "");
     let behind = [vec![0; 4_321], disc.clone()].concat();
@@ -211,6 +212,7 @@ fn each_directory_record_of_an_iso_9660_image_is_tested_by_its_name_and_size() {
         )],
         joliet: vec![Node::file("zażółć evil.exe", &evil)],
         boot_image: None,
+        ..Contents::default()
     });
     let signatures = format!(
         "\
@@ -321,6 +323,7 @@ fn what_an_iso_9660_image_holds_beside_its_two_main_trees_is_scanned_as_extra_co
         primary: vec![beside],
         joliet: Vec::new(),
         boot_image: Some(boot[..SECTOR_BYTES].to_vec()),
+        ..Contents::default()
     });
     let (names, findings) = detected_natively(&directory, &compiled.image, &bootable);
     assert_eq!(names, ["Test.Boot.UNOFFICIAL"], "{REQUIREMENT}");
@@ -431,6 +434,7 @@ fn each_session_of_an_iso_9660_image_is_read_and_no_file_is_scanned_twice() {
         primary: vec![Node::file("FIRST.TXT;1", &first)],
         joliet: vec![Node::file("second.txt", &second)],
         boot_image: None,
+        ..Contents::default()
     });
     let mut two_primaries = several_marks.clone();
     let primary = several_marks[FIRST_DESCRIPTOR_AT..FIRST_DESCRIPTOR_AT + SECTOR_BYTES].to_vec();
@@ -502,29 +506,4 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
     let old_bytes = text_holding(b"nothing", "bytes around the image", 90);
     let inside = [&old_bytes[..], &disc, &old_bytes].concat();
     assert_eq!(found_in(&inside), nothing, "{REQUIREMENT}");
-}
-
-#[test]
-fn a_udf_volume_beside_an_iso_9660_one_is_named() {
-    const REQUIREMENT: &str = "A UDF Volume Beside An ISO 9660 One Is Named";
-    let first = text_holding(b"nothing", "a file of the image", 9);
-    let mut disc = iso_9660_image(&Contents {
-        primary: vec![Node::file("FIRST.TXT;1", &first)],
-        joliet: vec![Node::file("first.txt", &first)],
-        boot_image: Some(vec![b'b'; SECTOR_BYTES]),
-    });
-    let (directory, compiled) = databases("iso-9660-beside-udf", "");
-    for (place, identifier) in [(2, b"BEA01"), (3, b"NSR02")] {
-        let at = FIRST_DESCRIPTOR_AT + place * SECTOR_BYTES;
-        disc[at..at + SECTOR_BYTES].fill(0);
-        disc[at + 1..at + 6].copy_from_slice(identifier);
-    }
-
-    let found = objects(&directory, &compiled.image, &disc);
-
-    assert_eq!(hashes(&members(&found)), [sha256(&first)], "{REQUIREMENT}");
-    let input = directory.join("input");
-    write_file(&input, &disc).unwrap();
-    let native = native_verdict(&compiled.image, &input).unwrap();
-    assert_eq!(native.verdict, "incomplete", "{REQUIREMENT}");
 }

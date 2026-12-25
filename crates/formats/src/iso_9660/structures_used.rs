@@ -7,6 +7,7 @@ use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::strided_bytes::Strided;
 
+#[derive(Clone)]
 pub struct StructuresUsed(Option<Accounts>);
 
 impl StructuresUsed {
@@ -22,6 +23,16 @@ impl StructuresUsed {
             accounts.read_as_structure(window);
             true
         });
+    }
+
+    pub fn the_whole_object_is_judged(&self, object: &Object<'_>) {
+        if let Some(accounts) = &self.0 {
+            accounts.is_to_be_judged_whole(JudgedWhole {
+                from: 0,
+                end: object.length(),
+                sectors: Some(RawSectors::OF_AN_IMAGE_OF_DATA_ALONE),
+            });
+        }
     }
 
     pub fn went_on_to_the_end_of_its_block(&self, volume: &Volume, file: &Strided) {

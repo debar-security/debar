@@ -1,26 +1,32 @@
-mod beside_the_files;
+pub mod beside_the_files;
 mod boot_catalog;
 mod directory_records;
-mod files_listed;
-mod files_of_an_image;
+pub mod files_listed;
+pub mod files_of_an_image;
 mod names;
 mod path_tables;
 mod placement;
 mod reference_reading;
 mod rock_ridge;
 mod sector_records;
-mod stretches_read;
-mod structures_used;
-mod volume;
-mod volume_listing;
+pub mod stretches_read;
+pub mod structures_used;
+pub mod volume;
+pub mod volume_listing;
 mod zisofs;
 
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::formats::Format;
+use crate::held_bytes::BoundedMemory;
+use crate::iso_9660::files_listed::FilesListed;
 use crate::iso_9660::files_of_an_image::FilesOfAnImage;
+use crate::iso_9660::placement::{Placement, placement_of};
+use crate::iso_9660::structures_used::StructuresUsed;
+use crate::iso_9660::volume_listing::VolumeListing;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 
@@ -56,13 +62,40 @@ impl FormatModule for Iso9660Images {
         object: Object<'o>,
         context: &mut ModuleContext,
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
-        let mark_at = mark_this_run_is_for(&object);
-        Ok(Box::new(FilesOfAnImage::new(object, mark_at, context)))
+        Ok(Box::new(FilesOfAnImage::new(object, context)))
     }
 }
 
-fn mark_this_run_is_for(object: &Object<'_>) -> u64 {
-    object
-        .recognised_at()
-        .unwrap_or(FIRST_DESCRIPTOR_OF_AN_IMAGE_AT)
+pub enum FoundAtTheMark {
+    AVolume(VolumeListing),
+    OneWhoseRootIsNowhere(Option<VolumeListing>),
+    NothingToRead,
+}
+
+pub fn listing_in(
+    object: &Object<'_>,
+    files: FilesListed,
+    memory: &BoundedMemory,
+    used: StructuresUsed,
+) -> Result<FoundAtTheMark, InputError> {
+    let Some(mark_at) = object.recognised_at() else {
+        return Ok(FoundAtTheMark::NothingToRead);
+    };
+    let is_the_first_mark = mark_at == FIRST_DESCRIPTOR_OF_AN_IMAGE_AT;
+    Ok(match placement_of(object, mark_at)? {
+        Placement::At(placed) => {
+            FoundAtTheMark::AVolume(VolumeListing::of(&placed, files, memory, used, object)?)
+        }
+        Placement::NoPlaceHoldsItsRoot => FoundAtTheMark::OneWhoseRootIsNowhere(
+            is_the_first_mark
+                .then(|| {
+                    VolumeListing::of_what_stands_beside_a_lost_volume(files, memory, used, object)
+                })
+                .transpose()?,
+        ),
+        Placement::NoVolume if is_the_first_mark => FoundAtTheMark::AVolume(
+            VolumeListing::of_what_stands_beside_a_lost_volume(files, memory, used, object)?,
+        ),
+        Placement::ReadForAnEarlierMark | Placement::NoVolume => FoundAtTheMark::NothingToRead,
+    })
 }

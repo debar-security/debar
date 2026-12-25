@@ -57,8 +57,3 @@ What a scan finds inside an ISO 9660 disk image, with its Joliet names and its b
 - What writers leave beside the files names nothing, and is scanned as extra content: what stands before the descriptors of a session, the block that names the writer's version, a writer's checksums, and the second copy of a partition table.
 - What lies in a file's last block behind its end names nothing.
 - Of an image that starts inside other bytes, only what its own descriptor says it holds is looked at.
-
-## A UDF Volume Beside An ISO 9660 One Is Named
-
-- The files the ISO 9660 volume lists are scanned.
-- `not-built` is named, and the scan is not wholly scanned.

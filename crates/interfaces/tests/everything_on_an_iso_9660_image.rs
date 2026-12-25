@@ -11,9 +11,9 @@ mod iso_9660_discs;
 #[path = "../../../acceptance/tests/builders/iso_9660_image.rs"]
 #[allow(dead_code)]
 mod iso_9660_image;
-#[path = "modules/iso_9660_scans.rs"]
+#[path = "modules/optical_image_scans.rs"]
 #[allow(dead_code)]
-mod iso_9660_scans;
+mod optical_image_scans;
 
 use debar_formats::ISO_9660_IMAGES;
 use iso_9660_discs::{
@@ -22,7 +22,7 @@ use iso_9660_discs::{
     listing, listing_of_a_root, low, record, second, terminator, text, text_of,
 };
 use iso_9660_image::{Fields, in_raw_sectors, stored_twice};
-use iso_9660_scans::{Scanned, scanned_by};
+use optical_image_scans::{Scanned, scanned_by};
 
 const VOLUME_BLOCKS_AT: usize = 80;
 const PARTITION_SECTOR: usize = 512;

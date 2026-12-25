@@ -58,6 +58,8 @@ mod rar5_compression;
 mod rar_archive;
 #[path = "../tests/builders/tiffs.rs"]
 mod tiffs;
+#[path = "../tests/builders/udf_image.rs"]
+mod udf_image;
 #[path = "../tests/builders/upack_packed.rs"]
 mod upack_packed;
 #[path = "../tests/builders/upx_packed.rs"]
@@ -172,6 +174,7 @@ fn apple_disk_images() {
 
 fn disk_images() {
     use iso_9660_image::{Contents, Node, iso_9660_image};
+    use udf_image::{PartitionKind, UdfNode, Volume, udf_image};
     out(
         "disk_image",
         "iso9660_two_trees_and_a_boot_image.iso",
@@ -186,8 +189,31 @@ fn disk_images() {
                 Node::file("main.c", C_SOURCE),
             ],
             boot_image: Some(vec![0x90; 2048]),
+            ..Contents::default()
         }),
     );
+    for (partition, named) in [
+        (PartitionKind::Spared, "spared"),
+        (PartitionKind::Virtual, "virtual"),
+        (PartitionKind::Metadata, "metadata"),
+    ] {
+        out(
+            "disk_image",
+            &format!("udf_{named}_partition.udf"),
+            &udf_image(
+                Volume {
+                    sector_bytes: 512,
+                    partition,
+                    extended_entries: true,
+                    ..Volume::default()
+                },
+                &[
+                    UdfNode::file("Read me first.txt", TEXT),
+                    UdfNode::directory("data", vec![UdfNode::file("records.csv", CSV)]),
+                ],
+            ),
+        );
+    }
 }
 
 fn archives() {
