@@ -1,7 +1,7 @@
 use acceptance::binhex::{BinHexFile, notice_line};
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows,
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -15,7 +15,33 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::ReadOrNamed,
         unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
         read_only_at_the_end: None,
-        pairs: &[],
+        pairs: &[
+            Pair {
+                first: "cabinet",
+                second: "binhex",
+                unread: None,
+            },
+            Pair {
+                first: "help_file",
+                second: "binhex",
+                unread: None,
+            },
+            Pair {
+                first: "onenote",
+                second: "binhex",
+                unread: None,
+            },
+            Pair {
+                first: "tar",
+                second: "binhex",
+                unread: None,
+            },
+            Pair {
+                first: "xar_archive",
+                second: "binhex",
+                unread: None,
+            },
+        ],
     },
 };
 
