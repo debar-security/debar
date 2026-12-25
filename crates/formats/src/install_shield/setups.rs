@@ -88,6 +88,11 @@ fn where_records_lead(object: &Object<'_>, at: u64) -> Result<RecordsLead, Input
     }
 }
 
+fn a_record_starts_at(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
+    let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
+    Ok(records.next()?.is_some())
+}
+
 fn unmarked_files_count_at(
     object: &Object<'_>,
     at: u64,
@@ -98,7 +103,7 @@ fn unmarked_files_count_at(
         _ => None,
     };
     Ok(match known {
-        Some(RecordsLead::ToAMarkAt(mark)) if at < mark => true,
+        Some(RecordsLead::ToAMarkAt(mark)) if at < mark => a_record_starts_at(object, at)?,
         Some(RecordsLead::NowhereUpTo(end)) if at < end => starts_with_files(object, at)?,
         _ => {
             unmarked != UnmarkedFiles::CountWhereTheyLeadToAMark && starts_with_files(object, at)?

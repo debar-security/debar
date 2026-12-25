@@ -1200,6 +1200,29 @@ fn a_file_an_installshield_cabinet_hides_is_scanned_in_native_mode_too() {
         }
     }
     several_files_no_table_lists(&scanner, REQUIREMENT);
+    headers_that_state_the_length_of_all_tables(&scanner, REQUIREMENT);
+}
+
+fn headers_that_state_the_length_of_all_tables(scanner: &Scanner, requirement: &str) {
+    const LENGTH_OF_THE_TABLES_AT: usize = 16;
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    for edition in EDITIONS {
+        let files = two_files(&first, &second);
+        let mut set = CabinetSet::of(edition, &files, usize::MAX / 2);
+        let tables_at = u32::from_le_bytes(set.header[12..16].try_into().unwrap());
+        let all = u32::try_from(set.header.len()).unwrap() - tables_at;
+        let mut stating = |length: u32| {
+            set.header[LENGTH_OF_THE_TABLES_AT..][..4].copy_from_slice(&length.to_le_bytes());
+            behind_a_program_as_records(&set)
+        };
+        let case = format!("{requirement}: {edition:?}: a header that states the length of");
+        let whole = stating(all);
+        scanner.finds_the_member_and_names_nothing(&whole, &format!("{case} all its tables"));
+        let longer = stating(all + 10_000);
+        let native = scanner.names(&longer, "damaged-structure", &format!("{case} more"));
+        assert_eq!(native.detections, [MEMBER], "{case} more");
+    }
 }
 
 fn section(virtual_address: u32, raw_pointer: u32, raw_size: usize) -> WindowsSection {
@@ -1382,6 +1405,109 @@ fn the_files_of_an_installshield_setup_stream_are_scanned_in_native_mode() {
     places_within_records_already_read(&scanner, REQUIREMENT);
     files_without_a_mark(&scanner, REQUIREMENT);
     records_only_debar_looks_for(&scanner, REQUIREMENT);
+    setups_in_the_resources_of_a_program(&scanner, REQUIREMENT);
+    a_package_with_more_files_than_it_counts(&scanner, REQUIREMENT);
+}
+
+fn in_the_resources_of_a_program(carried: &[u8]) -> Vec<u8> {
+    let mut resource = [unlike_anything(4, 90).as_slice(), carried].concat();
+    resource.extend(unlike_anything(3, 700));
+    resource.resize(resource.len().next_multiple_of(0x200), 0);
+    let length = 0x400 + resource.len();
+    let mut whole = program_of(vec![section(0x1000, 0x400, resource.len())], length);
+    whole[0x400..].copy_from_slice(&resource);
+    whole
+}
+
+fn setups_in_the_resources_of_a_program(scanner: &Scanner, requirement: &str) {
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let third = unlike_anything(6, 2_500);
+    let volumes_at = 2_000;
+    let set = CabinetSet::of(
+        Edition::FilesInRecords,
+        &two_files(&first, &second),
+        volumes_at,
+    );
+    let stream = |contents: &[u8]| setup_stream(&[("c.exe", contents)]);
+    for (case, carried, files) in [
+        (
+            "a stream",
+            setup_stream(&[("a.exe", &first), ("b.exe", &second)]),
+            vec![&first, &second],
+        ),
+        (
+            "a package of stored files",
+            stored_package(&[("a.exe", &first), ("b.exe", &second)]),
+            vec![&first, &second],
+        ),
+        (
+            "a stream and a package",
+            [
+                stream(&first),
+                stored_package(&[("b.exe", &second), ("c.exe", &third)]),
+            ]
+            .concat(),
+            vec![&first, &second, &third],
+        ),
+        (
+            "a stream, a certificate and a set",
+            [stream(&third), certificate_of(37), records(&set.named())].concat(),
+            vec![&first, &second, &third],
+        ),
+        (
+            "a stream, a certificate, a record, a certificate and a set",
+            [
+                stream(&third),
+                certificate_of(37),
+                record("d.exe", &unlike_anything(7, 400)),
+                certificate_of(45),
+                records(&set.named()),
+            ]
+            .concat(),
+            vec![&first, &second, &third],
+        ),
+        (
+            "a stream and records with a certificate between them",
+            [
+                stream(&third),
+                certificate_of(37),
+                record("a.exe", &first),
+                certificate_of(45),
+                record("b.exe", &second),
+            ]
+            .concat(),
+            vec![&first, &second, &third],
+        ),
+    ] {
+        let whole = in_the_resources_of_a_program(&carried);
+        let case = format!("{requirement}: {case} in the resources of a program");
+        let files: Vec<&[u8]> = files.into_iter().map(Vec::as_slice).collect();
+        scanner.finds_the_member_and_names_nothing(&whole, &case);
+        scanner.scans_each_of(&whole, &files, &case);
+    }
+}
+
+fn a_package_with_more_files_than_it_counts(scanner: &Scanner, requirement: &str) {
+    const COUNT_AT: usize = 14;
+    let first = unlike_anything(1, 3_000);
+    let second = holding_the_member(2, 2_000);
+    let mut package = stored_package(&[("a.exe", &first), ("b.exe", &second)]);
+    package[COUNT_AT] = 1;
+    let whole = in_the_resources_of_a_program(&package);
+    let case = format!("{requirement}: a package with more files than it counts");
+    scanner.names(&whole, "damaged-structure", &case);
+    scanner.scans_each_of(&whole, &[&first, &second], &case);
+
+    let mut counting_one_more = setup_stream(&[("a.exe", &first)]);
+    counting_one_more[COUNT_AT] = 2;
+    let last = setup_stream(&[("b.exe", &second)]);
+    let between = unlike_anything(8, 100);
+    let whole = in_the_resources_of_a_program(&[counting_one_more, between, last].concat());
+    let case = format!("{requirement}: a stream behind one that counts a file it does not hold");
+    let native = scanner.names(&whole, "damaged-structure", &case);
+    assert_eq!(native.detections, [MEMBER], "{case}");
+    scanner.scans_each_of(&whole, &[&first, &second], &case);
 }
 
 fn program_of_64_bits() -> Vec<u8> {
