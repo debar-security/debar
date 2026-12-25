@@ -229,6 +229,7 @@ pub enum ValueNotTaken {
     TooLarge { largest: String },
     TooSmall { least: String },
     NotARegularExpression { reason: String },
+    Empty,
 }
 
 impl fmt::Display for ValueNotTaken {
@@ -247,6 +248,10 @@ impl fmt::Display for ValueNotTaken {
             Self::NotARegularExpression { reason } => {
                 write!(formatter, "it is not a regular expression: {reason}")
             }
+            Self::Empty => write!(
+                formatter,
+                "it is empty, and an empty expression matches every path: write {NONE} to leave out none"
+            ),
         }
     }
 }
@@ -473,6 +478,9 @@ impl Kind {
             Self::ExcludedPaths => {
                 if text == NONE {
                     return Ok(Value::Absent);
+                }
+                if text.is_empty() {
+                    return Err(ValueNotTaken::Empty);
                 }
                 walk::ExcludedPaths::new(text)
                     .map(|excluded| Value::ExcludedPaths(ExcludedPaths(excluded)))

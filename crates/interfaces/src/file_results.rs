@@ -10,7 +10,7 @@ use debar_platform::input::{InputError, ScannedFile};
 use debar_platform::spill::Shortage;
 use debar_platform::terminal::{self, acted_on_by_a_terminal};
 use debar_platform::threads::{self, ThreadCount, each_as_it_finishes};
-use debar_platform::walk::{ScansOwnDirectory, WalkFailure, WalkRules, Walked, walk};
+use debar_platform::walk::{ScansOwnDirectory, Walk, WalkFailure, WalkRules, Walked, walk};
 use debar_scan::{
     Completion, LayerId, Limit, OmittedContent, ScanFailure, ScanReport, ScanSettings, StopReason,
     StoreFault, SwitchedOff, Unobserved, Verdict, scan, scan_unless_stopped,
@@ -317,6 +317,13 @@ pub(crate) struct PathsWalk<'scanner> {
 pub enum PathsScanError {
     ThreadsFailed(ThreadsError),
     StoppedBeforeEveryFileWasScanned(LibraryStopReason),
+    WalkExcludeLeftNoFile,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PathsScanned {
+    pub walk_exclude_left_no_file_under: Vec<PathBuf>,
 }
 
 impl std::fmt::Display for PathsScanError {
@@ -327,6 +334,10 @@ impl std::fmt::Display for PathsScanError {
                 formatter,
                 "the scan was stopped ({}) before every file under the paths named was scanned",
                 reason.name()
+            ),
+            Self::WalkExcludeLeftNoFile => write!(
+                formatter,
+                "no file was scanned: walk.exclude left entries out and the walk reached no file, so nothing is known of the paths named; write one that matches less, or none to leave out nothing"
             ),
         }
     }
@@ -342,7 +353,7 @@ pub(crate) fn scan_paths<Finished: Send>(
     not_scanned: impl Fn(FileResult) -> Finished + Sync,
     mut finished: impl FnMut(Finished) -> Continue,
     mut finished_after_the_stop: impl FnMut(Finished),
-) -> Result<(), PathsScanError> {
+) -> Result<PathsScanned, PathsScanError> {
     let paths = Mutex::new(walk(
         paths,
         paths_walk.walk_rules.clone(),
@@ -430,8 +441,21 @@ pub(crate) fn scan_paths<Finished: Send>(
         {
             Err(PathsScanError::StoppedBeforeEveryFileWasScanned(reason))
         }
-        Some(_) | None => Ok(()),
+        Some(_) | None if walk_ended.load(Ordering::Acquire) => {
+            what_a_whole_walk_scanned(&paths.into_inner().unwrap_or_else(PoisonError::into_inner))
+        }
+        Some(_) | None => Ok(PathsScanned::default()),
     }
+}
+
+fn what_a_whole_walk_scanned(walk: &Walk) -> Result<PathsScanned, PathsScanError> {
+    let walk_exclude_left_no_file_under = walk.named_paths_exclusion_left_no_file_under();
+    if !walk.reached_a_file() && !walk_exclude_left_no_file_under.is_empty() {
+        return Err(PathsScanError::WalkExcludeLeftNoFile);
+    }
+    Ok(PathsScanned {
+        walk_exclude_left_no_file_under,
+    })
 }
 
 pub(crate) fn scan_one(
