@@ -5,7 +5,7 @@ use crate::html::script_scopes::{Declaration, GLOBAL, Scope, Scopes, index_of};
 use crate::html::script_tokens::{NameId, ScopeId};
 use crate::html::view_work::ViewWork;
 
-const MOST_CHANGES_FOR_A_DECLARATION: usize = 2;
+const PLACES_WHERE_A_DECLARATION_CHANGES_A_NUMBER: usize = 2;
 
 pub struct NumberedNames {
     functions: Vec<Function>,
@@ -45,8 +45,11 @@ impl NumberedNames {
         let (mut by_name, mut ends_by_name) =
             by_name_and_place(&declarations, &functions, distinct_names);
         drop(declarations);
-        let mut changes =
-            Vec::with_capacity(by_name.len().saturating_mul(MOST_CHANGES_FOR_A_DECLARATION));
+        let mut changes = Vec::with_capacity(
+            by_name
+                .len()
+                .saturating_mul(PLACES_WHERE_A_DECLARATION_CHANGES_A_NUMBER),
+        );
         let mut unread = by_name.as_mut_slice();
         let mut read = 0usize;
         for end_of_the_name in &mut ends_by_name {
@@ -87,7 +90,7 @@ impl NumberedNames {
         ]);
         let changing = sum(&[
             held_by::<Numbered>(declarations.len()),
-            held_by::<[Change; MOST_CHANGES_FOR_A_DECLARATION]>(declarations.len()),
+            held_by::<[Change; PLACES_WHERE_A_DECLARATION_CHANGES_A_NUMBER]>(declarations.len()),
         ]);
         sum(&[
             held_by::<Function>(scopes.len()),
@@ -99,7 +102,7 @@ impl NumberedNames {
     pub fn most_steps_to_find_a_number(scopes: usize, declarations: usize) -> usize {
         steps_among(
             declarations
-                .saturating_mul(MOST_CHANGES_FOR_A_DECLARATION)
+                .saturating_mul(PLACES_WHERE_A_DECLARATION_CHANGES_A_NUMBER)
                 .min(scopes),
         )
     }

@@ -381,7 +381,7 @@ fn what_a_zip_member_decodes_to_before_its_damage_is_scanned_in_native_mode() {
         assert_eq!(
             named_limits(&left_out),
             if proved {
-                &["damaged-structure", "extra-files"][..]
+                &["damaged-structure", "extra-content-objects"][..]
             } else {
                 &["damaged-structure"]
             },
