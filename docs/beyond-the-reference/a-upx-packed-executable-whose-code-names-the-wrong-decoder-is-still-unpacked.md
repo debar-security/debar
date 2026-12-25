@@ -1,0 +1,7 @@
+# A UPX-packed executable whose code names the wrong decoder is still unpacked
+
+- **Debar reports**: the unpacked image as an object one level below the executable, and any detection in it. This covers a 32-bit UPX-packed executable whose packed data is an NRV stream, where the code at its entry point names a different NRV decoder and loads the data from a place in its section other than its start or where UPX's own builds put it.
+- **The reference scanner reports**: the packed bytes alone, with no unpacked object.
+- **Settings that matter**: none.
+- **Proved by**: `specs/packed-executables.lazyspec.md`, "A UPX-Packed Windows Executable's Unpacked Image Is Scanned As One Object".
+- **Never a false positive because**: the image is the one the reference scanner itself unpacks from the same packed data when the entry point names the decoder that matches. Only the decoder's name in the entry code differs, and the image is rebuilt exactly as the reference rebuilds it. It does not take the place of an image the reference scans: the packers the reference tries after UPX are still tried, and the image one of them gives is scanned as the reference scans it. This image is scanned as well, as extra content after every object the reference scans, under `memory.extra-content`, `limits.extra-content-objects` and `limits.extra-content-work`, so it takes no room, time or place under a limit from them (`specs/nspack-packed-executables.lazyspec.md`, `specs/pespin-packed-executables.lazyspec.md`).

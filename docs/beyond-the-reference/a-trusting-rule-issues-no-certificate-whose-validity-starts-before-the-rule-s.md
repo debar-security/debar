@@ -1,0 +1,7 @@
+# A trusting rule issues no certificate whose validity starts before the rule's
+
+- **Debar reports**: the detections of a Windows executable whose Authenticode chain reaches a trusting certificate rule only through a certificate the rule signed, when that certificate's validity starts before the rule's own start date.
+- **The reference scanner reports**: `OK` for the same file when the rest of the signature verifies.
+- **Settings that matter**: trusting certificate rules (`.crb`) that give a start date.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "A Windows Executable Whose Signature Verifies Through A Trusting Rule Is Trusted And Not Scanned".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. A rule that leaves its start date empty is unaffected. The reference trusts such a file, and its one option that removes that trust (`--nocerts`, `DisableCertCheck`) turns every certificate check off with it, so the same-trust proof Constitution §1 asks for cannot come from the reference: this kind is admitted by the supervisor's decision on pull request #226, under the owner's secure-defaults rule, and the proof owed for each detection of it (the content shown in the file by an extraction independent of Debar, and the reference detecting that content with the same trust and context) is outstanding.
