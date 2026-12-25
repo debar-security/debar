@@ -3,6 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::where_whole_certificates_end;
 use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
+use crate::install_shield::encoded_files::LONGEST_NAME_BYTES;
 use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
@@ -11,6 +12,8 @@ use crate::module::{ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
 
 const MARKS_LOOKED_FOR_WITHIN: u64 = 8192;
+const HEADER_LOOKED_AT_BEHIND_A_MARK: u64 = 64;
+const FIRST_NAME_LENGTH_AT: usize = 32;
 const LOOKED_AT_FOR_A_UNIT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,18 +104,35 @@ pub fn a_mark_lies_in_the_start_of(
     object: &Object<'_>,
     window: ObjectWindow,
 ) -> Result<bool, InputError> {
-    let length = window.length.min(MARKS_LOOKED_FOR_WITHIN);
+    let length = window
+        .length
+        .min(MARKS_LOOKED_FOR_WITHIN.saturating_add(HEADER_LOOKED_AT_BEHIND_A_MARK));
     object
         .work()
         .charge_within_the_budget(length.div_ceil(LOOKED_AT_FOR_A_UNIT))?;
     let start = read_within(object, window.offset, length)?.unwrap_or_default();
     Ok((0..start.len()).any(|at| {
         let from_there = start.get(at..).unwrap_or_default();
-        from_there.starts_with(SETUP_STREAM_MARK)
+        starts_like_a_setup_stream(from_there)
             || (from_there.starts_with(CABINET_MARK)
                 && as_count(from_there.len()) >= COMMON_HEADER_BYTES
                 && common_header(from_there).is_some_and(|header| header.is_of_a_known_version))
     }))
+}
+
+fn starts_like_a_setup_stream(bytes: &[u8]) -> bool {
+    bytes.strip_prefix(SETUP_STREAM_MARK).is_some_and(|header| {
+        let counts_a_file = header
+            .first_chunk()
+            .is_some_and(|count| u16::from_le_bytes(*count) > 0);
+        counts_a_file
+            && header
+                .get(FIRST_NAME_LENGTH_AT..)
+                .and_then(|file| file.first_chunk())
+                .is_some_and(|length| {
+                    (1..=LONGEST_NAME_BYTES).contains(&u64::from(u32::from_le_bytes(*length)))
+                })
+    })
 }
 
 fn as_count(length: usize) -> u64 {
