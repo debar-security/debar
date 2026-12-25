@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T02:29:27Z",
+ "generatedAt": "2026-12-25T02:32:15Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -150,7 +150,7 @@
     "open": 11,
     "closed14d": 1,
     "active": 3,
-    "waiting": 2
+    "waiting": 3
    },
    "measurement": null,
    "issues": [
@@ -244,9 +244,20 @@
      "url": "https://github.com/debar-security/debar/issues/932",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Review",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 977,
+      "title": "Open ARJ, DMG, TNEF and Hangul files, and charge decoding for what it costs",
+      "url": "https://github.com/debar-security/debar/pull/977",
+      "draft": false,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "pass",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 937,
@@ -826,7 +837,7 @@
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -838,7 +849,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
