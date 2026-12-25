@@ -4,12 +4,13 @@ use std::rc::Rc;
 
 use debar_image::{
     AutomatonMalformed, Image, ImageError, RecordedUrlPattern, SectionKind, TopLevelDomains,
-    UrlList, UrlVerdict, automaton_in_place, compile_text,
+    UrlList, UrlVerdict, automaton_in_place, compile_text, compile_text_read_backwards,
 };
 use debar_platform::input::InputError;
-use regex_automata::Input;
 use regex_automata::dfa::Automaton;
+use regex_automata::hybrid::dfa::{Cache, DFA};
 use regex_automata::meta::Regex;
+use regex_automata::{Anchored, Input};
 use zerocopy::IntoBytes;
 
 use crate::link_addresses::{
@@ -22,6 +23,7 @@ use crate::work_meter::{SetupWork, WorkMeter};
 
 const SECURE_SCHEME: &[u8] = b"https:";
 const SHORTEST_ADDRESSES_LOOKED_UP: usize = 3;
+const COMPARED_BEFORE_AN_ADDRESS_MAY_END: usize = 32;
 const DIGEST_BYTES: usize = 32;
 const DIGEST_BLOCK_BYTES: u64 = 64;
 
@@ -85,6 +87,12 @@ struct AddressExpression<'m> {
     text: &'m str,
     automaton: Option<&'m [u8]>,
     compiled: OnceCell<Regex>,
+    ending: Option<AddressEnding<'m>>,
+}
+
+struct AddressEnding<'m> {
+    text: &'m str,
+    compiled: OnceCell<DFA>,
 }
 
 pub struct LinkRules<'i, 'm> {
@@ -151,11 +159,16 @@ impl<'i, 'm> LinkRules<'i, 'm> {
                 RecordedUrlPattern::Expression {
                     engine_text,
                     automaton,
+                    ending,
                     ..
                 } => list.expressions.push(AddressExpression {
                     text: engine_text,
                     automaton,
                     compiled: OnceCell::new(),
+                    ending: ending.map(|text| AddressEnding {
+                        text,
+                        compiled: OnceCell::new(),
+                    }),
                 }),
                 RecordedUrlPattern::Digest { digest, verdict } if digest.len() == DIGEST_BYTES => {
                     let kept = rules.digests.entry(digest).or_insert(verdict);
@@ -408,9 +421,14 @@ impl AddressList<'_> {
         work: &mut WorkOnALink,
     ) -> Result<bool, LinkCheckError> {
         for expression in &self.expressions {
-            work.expressions_tried = work.expressions_tried.saturating_add(1);
-            work.searched(looked_up.len());
-            if expression.matches(image, looked_up)? {
+            if !expression.matches(image, looked_up, work)? {
+                continue;
+            }
+            let ending_is_there = match &expression.ending {
+                None => true,
+                Some(ending) => ending.is_held_by(looked_up, work)?,
+            };
+            if ending_is_there {
                 return Ok(true);
             }
         }
@@ -419,7 +437,14 @@ impl AddressList<'_> {
 }
 
 impl AddressExpression<'_> {
-    fn matches(&self, image: &Image<'_>, looked_up: &[u8]) -> Result<bool, AutomatonMalformed> {
+    fn matches(
+        &self,
+        image: &Image<'_>,
+        looked_up: &[u8],
+        work: &mut WorkOnALink,
+    ) -> Result<bool, AutomatonMalformed> {
+        work.expressions_tried = work.expressions_tried.saturating_add(1);
+        work.searched(looked_up.len());
         let Some(bytes) = self.automaton else {
             let compiled = if let Some(compiled) = self.compiled.get() {
                 compiled
@@ -440,6 +465,56 @@ impl AddressExpression<'_> {
             .map(|found| found.is_some())
             .map_err(|_| AutomatonMalformed)
     }
+}
+
+impl AddressEnding<'_> {
+    fn is_held_by(
+        &self,
+        looked_up: &[u8],
+        work: &mut WorkOnALink,
+    ) -> Result<bool, AutomatonMalformed> {
+        let compiled = if let Some(compiled) = self.compiled.get() {
+            compiled
+        } else {
+            let compiled = compile_text_read_backwards(self.text)?;
+            self.compiled.get_or_init(|| compiled)
+        };
+        let mut cache = compiled.create_cache();
+        for end in (1..=looked_up.len()).rev() {
+            let up_to_here = looked_up.get(..end).unwrap_or_default();
+            if ends_with_the_text(compiled, &mut cache, up_to_here, work)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+fn ends_with_the_text(
+    text: &DFA,
+    cache: &mut Cache,
+    address: &[u8],
+    work: &mut WorkOnALink,
+) -> Result<bool, AutomatonMalformed> {
+    let mut state = text
+        .start_state_reverse(cache, &Input::new(address).anchored(Anchored::Yes))
+        .map_err(|_| AutomatonMalformed)?;
+    for (compared, byte) in address.iter().rev().enumerate() {
+        state = text
+            .next_state(cache, state, *byte)
+            .map_err(|_| AutomatonMalformed)?;
+        if state.is_match() || state.is_dead() {
+            work.searched(compared.saturating_add(1));
+            return Ok(state.is_match());
+        }
+    }
+    work.searched(address.len());
+    if address.len() >= COMPARED_BEFORE_AN_ADDRESS_MAY_END {
+        return Ok(true);
+    }
+    text.next_eoi_state(cache, state)
+        .map(|state| state.is_match())
+        .map_err(|_| AutomatonMalformed)
 }
 
 struct DisplayedText {

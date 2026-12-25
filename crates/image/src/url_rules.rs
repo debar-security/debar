@@ -1,6 +1,6 @@
 use regex_syntax::hir::Hir;
 
-use crate::expression_automata::{ExpressionNotCompiled, build_search};
+use crate::expression_automata::{ExpressionNotCompiled, build_search, build_text};
 use crate::record_codec::{FieldReader, RecordFields, RecordMalformed, RecordWriter, Records};
 
 const RECORDED_AUTOMATON_ALIGNMENT: u8 = 8;
@@ -35,6 +35,7 @@ pub enum UrlPattern {
     Expression {
         text: Vec<u8>,
         expression: Hir,
+        ending: Option<Hir>,
     },
     Digest {
         digest: Vec<u8>,
@@ -102,20 +103,29 @@ pub fn build(rules: &[UrlRule]) -> Result<Vec<u8>, UrlRulesNotBuilt> {
             UrlPattern::Host(host) => {
                 fields.byte(PATTERN_HOST).bytes(host).map_err(too_large)?;
             }
-            UrlPattern::Expression { text, expression } => {
+            UrlPattern::Expression {
+                text,
+                expression,
+                ending,
+            } => {
                 let built = build_search(expression).map_err(UrlRulesNotBuilt::Expression)?;
                 fields
                     .byte(PATTERN_EXPRESSION)
                     .bytes(text)
                     .and_then(|fields| fields.bytes(built.text.as_bytes()))
-                    .map_err(too_large)?;
-                fields
-                    .bytes_aligned_to(
-                        RECORDED_AUTOMATON_ALIGNMENT,
-                        writer.next_fields_start_at(),
-                        built.automaton.as_deref().unwrap_or_default(),
-                    )
-                    .map_err(too_large)?;
+                    .and_then(|fields| {
+                        fields.bytes_aligned_to(
+                            RECORDED_AUTOMATON_ALIGNMENT,
+                            writer.next_fields_start_at(),
+                            built.automaton.as_deref().unwrap_or_default(),
+                        )
+                    })
+                    .map_err(too_large)?
+                    .flag(ending.is_some());
+                if let Some(ending) = ending {
+                    let ending = build_text(ending).map_err(UrlRulesNotBuilt::Expression)?;
+                    fields.bytes(ending.as_bytes()).map_err(too_large)?;
+                }
             }
             UrlPattern::Digest { digest, verdict } => {
                 fields
@@ -144,6 +154,7 @@ pub enum RecordedUrlPattern<'m> {
         text: &'m [u8],
         engine_text: &'m str,
         automaton: Option<&'m [u8]>,
+        ending: Option<&'m str>,
     },
     Digest {
         digest: &'m [u8],
@@ -209,10 +220,12 @@ fn rule_of<'m>(fields: &mut FieldReader<'m>) -> Result<UrlRuleRecord<'m>, Record
             let text = fields.bytes()?;
             let engine_text = fields.text()?;
             let automaton = fields.aligned_bytes()?;
+            let has_an_ending = fields.flag()?;
             RecordedUrlPattern::Expression {
                 text,
                 engine_text,
                 automaton: (!automaton.is_empty()).then_some(automaton),
+                ending: has_an_ending.then(|| fields.text()).transpose()?,
             }
         }
         PATTERN_DIGEST => {

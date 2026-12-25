@@ -78,4 +78,4 @@ What a scan reports for a file whose content a logical signature describes.
 
 ## A Regular Expression Is Matched Where The Reference Scanner Passes A Match Over
 
-- An expression matches although it starts with a possessive group that holds `.*`, or holds a `{0}` group with a branch after its first that starts with `^`.
+- An expression matches although it starts with a possessive group that holds `.*`, or holds a `{0}` group with a branch after its first that starts with `^`, or holds an extended class and a lookbehind.

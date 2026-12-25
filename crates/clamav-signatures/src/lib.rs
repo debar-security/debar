@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod account;
+mod address_endings;
 mod body_pattern;
 mod byte_comparison_subsignatures;
 mod certificate_lines;

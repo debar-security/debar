@@ -504,6 +504,7 @@ fn a_call_of_a_group_is_not_read_as_a_backreference() {
 const EXPRESSIONS_PASSED_OVER: &str = "\
 Test.Possessive;Target:0;0&1;4d41524b;0/(.*?)++(e)/
 Test.Never.Taken;Target:0;0&1;4d41524b;0/(|(^)){0}d/
+Test.Class.Behind;Target:0;0&1;4d41524b;0/(?<=(?[ [a-d] - [c] ]))x/
 ";
 
 #[test]
@@ -517,6 +518,7 @@ fn a_regular_expression_is_matched_where_the_reference_scanner_passes_a_match_ov
     for (contents, name) in [
         (b"x MARK e".as_slice(), "Test.Possessive"),
         (b"MARK d", "Test.Never.Taken"),
+        (b"MARK dx", "Test.Class.Behind"),
     ] {
         assert!(
             scanned(&directory, &compiled.image, &[], contents)

@@ -58,6 +58,22 @@ pub fn translate_posix(text: &[u8]) -> Result<Hir, MalformedPosixExpression> {
     parser.alternation(0)
 }
 
+pub fn class_after_its_bracket(text: &[u8]) -> Option<(ByteClass, usize)> {
+    if WORD_EDGES_WRITTEN_AS_CLASSES
+        .iter()
+        .any(|(written, _)| text.starts_with(written))
+    {
+        return None;
+    }
+    let mut parser = Parser {
+        text,
+        at: 0,
+        caseless: false,
+    };
+    let class = parser.bracket().ok()?;
+    Some((class, parser.at))
+}
+
 struct Parser<'t> {
     text: &'t [u8],
     at: usize,
@@ -115,7 +131,7 @@ impl<'t> Parser<'t> {
                         return Ok(Hir::look(edge));
                     }
                 }
-                self.bracket()
+                self.bracket().map(|class| class_hir(&class))
             }
             b'.' => Ok(any_byte()),
             b'^' => Ok(Hir::look(Look::Start)),
@@ -222,7 +238,7 @@ impl<'t> Parser<'t> {
         Ok((min, max))
     }
 
-    fn bracket(&mut self) -> Result<Hir, MalformedPosixExpression> {
+    fn bracket(&mut self) -> Result<ByteClass, MalformedPosixExpression> {
         let negated = self.peek() == Some(b'^');
         if negated {
             self.at = self.at.saturating_add(1);
@@ -269,7 +285,7 @@ impl<'t> Parser<'t> {
         if negated {
             class = class.complement();
         }
-        Ok(class_hir(&class))
+        Ok(class)
     }
 
     fn range_edge(&mut self) -> Result<u8, MalformedPosixExpression> {

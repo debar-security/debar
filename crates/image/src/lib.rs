@@ -62,6 +62,7 @@ pub use engine_features::{EngineFeature, EngineFeatures, EngineFeaturesMalformed
 pub use expression_automata::{
     AutomatonMalformed, InPlaceAutomaton, LARGEST_AUTOMATON_IN_IMAGE, LazyExpression,
     automaton_in_place, compile_text, compile_text_for_one_search, compile_text_lazily,
+    compile_text_read_backwards,
 };
 pub use expression_tree::{
     Assertion, ExpressionTree, Greed, LookDirection, NeedsBacktracking, TreeRepetition,
