@@ -169,16 +169,10 @@ impl<C: RangeCoding> SymbolCoding for Decoding<'_, '_, C> {
             );
             return Ok(Choice::Escaped);
         }
-        let mut left = threshold;
-        for (index, (_, frequency)) in unmasked.each().enumerate() {
-            if left < frequency {
-                self.coder.narrowed(threshold.wrapping_sub(left), frequency);
-                self.normalised()?;
-                return Ok(Choice::Found(index));
-            }
-            left = left.wrapping_sub(frequency);
-        }
-        Err(Stop::Broken)
+        let found = unmasked.holding(threshold).ok_or(Stop::Broken)?;
+        self.coder.narrowed(found.below, found.frequency);
+        self.normalised()?;
+        Ok(Choice::Found(found.index))
     }
 
     #[inline]

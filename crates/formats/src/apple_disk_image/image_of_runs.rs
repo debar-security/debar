@@ -709,6 +709,62 @@ mod tests {
         assert!(work.spent() < 2 * decoded_once, "{} units", work.spent());
     }
 
+    fn recent(image: &ImageOfRuns<'_>) -> (u64, u64) {
+        let reading = image.reading.borrow();
+        let reading = reading.as_ref().unwrap();
+        (reading.recent_from(), reading.at)
+    }
+
+    #[test]
+    fn the_recent_bytes_of_a_run_never_outgrow_the_largest_run_kept() {
+        let sectors = 5 * SECTORS_KEPT;
+        let image = zlib_run(sectors, &WorkMeter::unlimited());
+        for at in (0..sectors * SECTOR_BYTES).step_by(300_000) {
+            image.read_at(at, &mut [0u8; 100]).unwrap();
+            let (from, to) = recent(&image);
+            assert!((1..=LARGEST_RUN_KEPT).contains(&(to - from)), "at {at}");
+        }
+    }
+
+    #[test]
+    fn a_read_from_just_before_the_recent_bytes_decodes_the_run_again() {
+        let sectors = 4 * SECTORS_KEPT;
+        let expected = contents(sectors);
+        for before in [0, 1, 2] {
+            let image = zlib_run(sectors, &WorkMeter::unlimited());
+            image
+                .read_at(3 * LARGEST_RUN_KEPT, &mut [0u8; 100])
+                .unwrap();
+            let (from, _) = recent(&image);
+            assert!(from > before);
+            let start = from - before;
+            let mut read = [0u8; 100];
+            image.read_at(start, &mut read).unwrap();
+            let start = usize::try_from(start).unwrap();
+            assert!(read == expected[start..start + 100], "{before} before");
+        }
+    }
+
+    #[test]
+    fn fewer_runs_are_kept_beside_one_that_is_being_read() {
+        let [small, large] = [4, SECTORS_KEPT + 1].map(|sectors| {
+            (
+                Holding::Zlib,
+                sectors * SECTOR_BYTES,
+                zlib(&contents(sectors)),
+            )
+        });
+        let lengths = [small.1, small.1, large.1, small.1];
+        let runs = vec![small.clone(), small.clone(), large, small];
+        let image = image_of(runs, &WorkMeter::unlimited());
+        let mut starts_at = 0;
+        for (length, kept) in lengths.into_iter().zip([1, 2, 1, 1]) {
+            image.read_at(starts_at, &mut [0u8; 100]).unwrap();
+            assert_eq!(image.kept.borrow().len(), kept, "after {starts_at}");
+            starts_at += length;
+        }
+    }
+
     #[test]
     fn the_runs_kept_are_the_last_two_and_none_once_released() {
         let runs = (0..5)

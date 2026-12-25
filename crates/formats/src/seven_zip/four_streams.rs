@@ -594,8 +594,7 @@ impl Conversion<'_> {
         piece.extend_from_slice(run);
         let run = run.length();
         self.previous = previous;
-        self.main.taken = self.main.taken.saturating_add(passed);
-        self.main.left = self.main.left.saturating_sub(run);
+        self.main.pass(passed);
         self.main_at = self.main_at.saturating_add(run);
         *out_at = out_at.saturating_add(run);
         self.joined.bytes_passed = self.joined.bytes_passed.saturating_add(run);
@@ -776,14 +775,18 @@ impl AfterTheConversion<'_> {
         let zeros = self.tail_start.saturating_sub(at).min(wanted);
         piece.resize(usize::try_from(zeros).unwrap_or(0), 0);
         while piece.as_slice().length() < wanted {
-            let Some(byte) = self.main.next_byte()? else {
+            let room = wanted.saturating_sub(piece.as_slice().length());
+            let held = self.main.held_after_a_pull(room)?;
+            if held.is_empty() {
                 if self.main.outgrown {
                     return Ok(Filled::MainOutgrown);
                 }
                 piece.resize(usize::try_from(wanted).unwrap_or(0), 0);
                 break;
-            };
-            piece.push(byte);
+            }
+            piece.extend_from_slice(held);
+            let copied = held.len();
+            self.main.pass(copied);
         }
         Ok(Filled::Going)
     }
@@ -807,16 +810,37 @@ impl<'o> SubStreamBytes<'o> {
         ahead.get(..most).unwrap_or(ahead)
     }
 
+    fn held_after_a_pull(&mut self, most: u64) -> Result<&[u8], InputError> {
+        self.pull_when_nothing_is_held()?;
+        Ok(self.held_ahead(most))
+    }
+
+    fn pass(&mut self, bytes: usize) {
+        self.taken = self.taken.saturating_add(bytes);
+        self.left = self
+            .left
+            .saturating_sub(u64::try_from(bytes).unwrap_or(u64::MAX));
+    }
+
     fn next_byte(&mut self) -> Result<Option<u8>, InputError> {
+        let byte = self.held_after_a_pull(1)?.first().copied();
+        if byte.is_some() {
+            self.pass(1);
+        }
+        Ok(byte)
+    }
+
+    #[inline]
+    fn pull_when_nothing_is_held(&mut self) -> Result<(), InputError> {
         if self.left == 0 {
-            return Ok(None);
+            return Ok(());
         }
         while self.taken >= self.held.len() {
             self.held.clear();
             self.taken = 0;
             let pulled = match &mut self.bytes {
                 SubStreamSource::Decoded(coder) if coder.ending() == Ending::Failed => {
-                    return Ok(None);
+                    return Ok(());
                 }
                 SubStreamSource::Decoded(coder) => {
                     let pulled = coder.pull(&mut self.held)?;
@@ -832,13 +856,10 @@ impl<'o> SubStreamBytes<'o> {
             };
             if !pulled {
                 self.outgrown = true;
-                return Ok(None);
+                return Ok(());
             }
         }
-        let byte = self.held.get(self.taken).copied();
-        self.taken = self.taken.saturating_add(1);
-        self.left = self.left.saturating_sub(1);
-        Ok(byte)
+        Ok(())
     }
 
     fn next_target(&mut self) -> Result<Option<[u8; TARGET_BYTES]>, InputError> {
@@ -856,10 +877,14 @@ impl<'o> SubStreamBytes<'o> {
     }
 
     fn skip(&mut self, count: u64) -> Result<(), InputError> {
-        for _ in 0..count {
-            if self.next_byte()?.is_none() {
+        let mut left = count;
+        while left > 0 {
+            let passed = self.held_after_a_pull(left)?.len();
+            if passed == 0 {
                 break;
             }
+            self.pass(passed);
+            left = left.saturating_sub(u64::try_from(passed).unwrap_or(u64::MAX));
         }
         Ok(())
     }
@@ -1007,6 +1032,47 @@ mod tests {
             let (left, _) = read_with_bytes_added_to_a_stream(&contents, RANGE_CODED);
             assert!(left[RANGE_CODED] >= 8, "{left:?}");
         }
+    }
+
+    #[test]
+    fn a_bcj2_folder_that_converts_more_calls_than_its_length_leaves_room_for_reads_its_targets_back()
+     {
+        const CONVERTED_BY_THE_FIRST_BIT: [u8; 5] = [0, 0xff, 0xff, 0xff, 0xf0];
+        const TARGET_IN_THE_STREAM: [u8; 4] = [0x11, 0x22, 0x33, 0x49];
+        const TARGET_AFTER_THE_CALL: [u8; 4] = [0x44, 0x33, 0x22, 0x11];
+        const LENGTH: usize = 200_001;
+        let mut main = vec![0x90; LENGTH];
+        main[0] = 0xe8;
+        let calls_at = LENGTH;
+        let range_at = calls_at + TARGET_IN_THE_STREAM.len();
+        let source = FourStreamSource {
+            jumps: stored(range_at, &[]),
+            calls: stored(calls_at, &TARGET_IN_THE_STREAM),
+            main: stored(0, &main),
+            range: PackedStream {
+                offset: u64::try_from(range_at).unwrap(),
+                length: u64::try_from(CONVERTED_BY_THE_FIRST_BIT.len()).unwrap(),
+            },
+            length: u64::try_from(LENGTH).unwrap(),
+        };
+        let archive = [
+            main.as_slice(),
+            &TARGET_IN_THE_STREAM,
+            &CONVERTED_BY_THE_FIRST_BIT,
+        ]
+        .concat();
+        let mut bytes = FourStreamBytes::new(
+            Object::held(archive, WorkMeter::unlimited()),
+            source,
+            Reading::First,
+            DecoderMemory::of_its_own(LARGEST_HISTORY),
+        );
+        let mut decoded = Vec::new();
+        while bytes.pull(&mut decoded).unwrap() {}
+
+        assert_eq!(bytes.ending(), Ending::Whole);
+        assert_eq!(decoded[0], 0xe8);
+        assert!(decoded[1..] == TARGET_AFTER_THE_CALL.repeat(LENGTH / 4));
     }
 
     #[test]

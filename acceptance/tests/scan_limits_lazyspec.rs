@@ -1875,11 +1875,12 @@ mod content_cost_by_size {
     use acceptance::{compile, instructions_to_measure_scan, scratch_directory, write_file};
 
     use super::costliest_inputs::FILE_TYPES;
-    use super::costs_by_size::{self, SIZES, Shape};
+    use super::costs_by_size::{self, Kind, SIZES, Shape};
     use super::work_units_to_scan;
 
     const MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 70;
     const MOST_INSTRUCTIONS_A_UNIT_OF_AN_ORDINARY_FILE_STANDS_FOR: u64 = 55;
+    const FEWEST_INSTRUCTIONS_A_UNIT_OF_ORDINARY_CONTENT_STANDS_FOR: u64 = 20;
     const MOST_INSTRUCTIONS_A_UNIT_GROWS_BY_AS_THE_SIZE_DOUBLES: u64 = 10;
     const FEWEST_INSTRUCTIONS_FOR_A_BYTE_DECODED: u64 = 1;
     const MEASURED_AT_ONCE: usize = 4;
@@ -1924,10 +1925,15 @@ mod content_cost_by_size {
     fn faults(shape: &Shape, costs: [Cost; SIZES.len()]) -> Vec<String> {
         let [smallest, before_the_largest, largest] = costs;
         let a_unit = costs.map(Cost::instructions_a_unit);
-        let most = if shape.ordinary {
-            MOST_INSTRUCTIONS_A_UNIT_OF_AN_ORDINARY_FILE_STANDS_FOR
-        } else {
-            MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR
+        let most = match shape.kind {
+            Kind::Ordinary | Kind::OrdinarySmallFiles => {
+                MOST_INSTRUCTIONS_A_UNIT_OF_AN_ORDINARY_FILE_STANDS_FOR
+            }
+            Kind::Hostile => MOST_INSTRUCTIONS_A_UNIT_STANDS_FOR,
+        };
+        let fewest = match shape.kind {
+            Kind::Ordinary => FEWEST_INSTRUCTIONS_A_UNIT_OF_ORDINARY_CONTENT_STANDS_FOR,
+            Kind::OrdinarySmallFiles | Kind::Hostile => 0,
         };
         let added = u64::try_from(SIZES[SIZES.len() - 1] - SIZES[0]).unwrap();
         let least_units =
@@ -1936,6 +1942,10 @@ mod content_cost_by_size {
             (
                 a_unit.iter().any(|instructions| *instructions > most),
                 "undercharged",
+            ),
+            (
+                a_unit.iter().any(|instructions| *instructions < fewest),
+                "overcharged",
             ),
             (
                 largest.instructions_a_unit()

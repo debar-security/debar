@@ -281,7 +281,11 @@ impl SymbolCoding for Encoding {
     }
 
     fn among_the_unmasked(&mut self, unmasked: &UnmaskedStates<'_>) -> Result<Choice, Stop> {
-        Ok(self.among(unmasked.each(), unmasked.total))
+        let choices = unmasked.states.iter().map(|state| {
+            let frequency = state[1] & unmasked.mask[usize::from(state[0])];
+            (state[0], u32::from(frequency))
+        });
+        Ok(self.among(choices, unmasked.total))
     }
 
     fn after_an_escape(&mut self) -> Result<(), Stop> {

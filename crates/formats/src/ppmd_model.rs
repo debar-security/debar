@@ -19,7 +19,7 @@ const INITIAL_BINARY_ESCAPES: [u16; 8] = [
     0x3CDD, 0x1F3F, 0x59BF, 0x48F3, 0x64A1, 0x5ABC, 0x6632, 0x6051,
 ];
 const STEPS_FOR_A_STATE_CODED: u32 = 2;
-const STEPS_FOR_A_STATE_CODED_AFTER_AN_ESCAPE: u32 = 4;
+const STEPS_FOR_A_STATE_CODED_AFTER_AN_ESCAPE: u32 = 2;
 const STEPS_FOR_AN_ESCAPE: u32 = 75;
 const STEPS_FOR_A_CONTEXT_VISITED: u32 = 10;
 const STEPS_FOR_A_CONTEXT_WIDENED: u32 = 30;
@@ -36,6 +36,8 @@ const STATE_SIZE: usize = 6;
 const WORD_BYTES: usize = 4;
 const UNIT_SIZE: usize = 12;
 const STATES_WALKED_TOGETHER: usize = 4;
+const STATES_IN_A_GROUP: usize = 8;
+const GROUPS_IN_A_CONTEXT: usize = 32;
 const EVERY_SYMBOL_UNMASKED: Mask = [u8::MAX; 256];
 
 pub type Mask = [u8; 256];
@@ -49,15 +51,62 @@ pub enum Choice {
 pub struct UnmaskedStates<'h> {
     pub states: &'h [StateRecord],
     pub mask: &'h Mask,
+    of_the_groups: [u32; GROUPS_IN_A_CONTEXT],
     pub frequencies: u32,
     pub total: u32,
 }
 
-impl UnmaskedStates<'_> {
-    pub fn each(&self) -> impl Iterator<Item = (u8, u32)> + '_ {
-        self.states
-            .iter()
-            .map(|state| (state[0], unmasked_frequency(*state, self.mask)))
+pub struct UnmaskedState {
+    pub index: usize,
+    pub below: u32,
+    pub frequency: u32,
+}
+
+impl<'h> UnmaskedStates<'h> {
+    #[inline]
+    fn of(states: &'h [StateRecord], mask: &'h Mask, escape: u32) -> Self {
+        let mut of_the_groups = [0u32; GROUPS_IN_A_CONTEXT];
+        let mut frequencies = 0u32;
+        let (groups, rest) = states.as_chunks::<STATES_IN_A_GROUP>();
+        for (group, slot) in groups.iter().zip(&mut of_the_groups) {
+            *slot = unmasked_frequencies(group, mask);
+            frequencies = frequencies.wrapping_add(*slot);
+        }
+        frequencies = frequencies.wrapping_add(unmasked_frequencies(rest, mask));
+        Self {
+            states,
+            mask,
+            of_the_groups,
+            frequencies,
+            total: frequencies.wrapping_add(escape),
+        }
+    }
+
+    #[inline]
+    pub fn holding(&self, threshold: u32) -> Option<UnmaskedState> {
+        let (groups, _) = self.states.as_chunks::<STATES_IN_A_GROUP>();
+        let mut left = threshold;
+        let mut index = 0usize;
+        for (_, frequencies) in groups.iter().zip(&self.of_the_groups) {
+            if left < *frequencies {
+                break;
+            }
+            left = left.wrapping_sub(*frequencies);
+            index = index.wrapping_add(STATES_IN_A_GROUP);
+        }
+        for state in self.states.get(index..)? {
+            let frequency = unmasked_frequency(*state, self.mask);
+            if left < frequency {
+                return Some(UnmaskedState {
+                    index,
+                    below: threshold.wrapping_sub(left),
+                    frequency,
+                });
+            }
+            left = left.wrapping_sub(frequency);
+            index = index.wrapping_add(1);
+        }
+        None
     }
 }
 
@@ -416,14 +465,9 @@ impl PpmdModel {
         )?;
         let (escape, see) = self.escape_frequency(heap, context, masked)?;
         let states = states_mut(heap, context.first_state, context.count)?;
-        let frequencies = unmasked_frequencies(states, mask);
-        let total = frequencies.wrapping_add(escape);
-        let choice = coding.among_the_unmasked(&UnmaskedStates {
-            states,
-            mask,
-            frequencies,
-            total,
-        })?;
+        let unmasked = UnmaskedStates::of(states, mask, escape);
+        let total = unmasked.total;
+        let choice = coding.among_the_unmasked(&unmasked)?;
         let see = see.and_then(|at| self.see.get_mut(at));
         let Choice::Found(index) = choice else {
             if let Some(see) = see {
@@ -925,12 +969,9 @@ fn unmasked_frequency(state: StateRecord, mask: &Mask) -> u32 {
 
 #[inline]
 fn unmasked_frequencies(states: &[StateRecord], mask: &Mask) -> u32 {
-    let (fours, rest) = states.as_chunks::<STATES_WALKED_TOGETHER>();
-    let sum = |sum: u32, state: &StateRecord| sum.wrapping_add(unmasked_frequency(*state, mask));
-    let of_the_fours = fours
-        .iter()
-        .fold(0u32, |total, four| four.iter().fold(total, sum));
-    rest.iter().fold(of_the_fours, sum)
+    states.iter().fold(0u32, |sum, state| {
+        sum.wrapping_add(unmasked_frequency(*state, mask))
+    })
 }
 
 fn masked_out(mask: &mut Mask, states: &[StateRecord]) {

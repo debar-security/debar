@@ -41,16 +41,23 @@ const HIGHEST_PPMD_ORDER: u8 = 64;
 const USUAL_PPMD_ORDER: u8 = 6;
 const SMALL_FILES: usize = 100;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Ordinary,
+    OrdinarySmallFiles,
+    Hostile,
+}
+
 pub struct Shape {
     pub named: &'static str,
-    pub ordinary: bool,
+    pub kind: Kind,
     pub build: fn(usize) -> Vec<u8>,
 }
 
 const fn hostile(named: &'static str, build: fn(usize) -> Vec<u8>) -> Shape {
     Shape {
         named,
-        ordinary: false,
+        kind: Kind::Hostile,
         build,
     }
 }
@@ -58,7 +65,7 @@ const fn hostile(named: &'static str, build: fn(usize) -> Vec<u8>) -> Shape {
 const fn ordinary(named: &'static str, build: fn(usize) -> Vec<u8>) -> Shape {
     Shape {
         named,
-        ordinary: true,
+        kind: Kind::Ordinary,
         build,
     }
 }
@@ -681,6 +688,18 @@ pub const SEVEN_ZIP: &[Shape] = &[
         let damaged = Branches::X86InFourStreamsWithADamagedRangeCodedStream(cut);
         seven_zip(Folder::with_branches(Method::Copy, damaged), &noise(8 * n))
     }),
+    hostile(
+        "7z LZMA of one letter in four streams that break off at their end",
+        |n| {
+            let cut = RangeCodedDamage::Cut { kept: 5 };
+            let damaged = Branches::X86InFourStreamsWithADamagedRangeCodedStream(cut);
+            let calls_at_the_end = [vec![0; 8 * n], vec![0xe8; 400]].concat();
+            seven_zip(
+                Folder::with_branches(Method::Lzma, damaged),
+                &calls_at_the_end,
+            )
+        },
+    ),
     hostile("7z LZMA of calls in four streams", |n| {
         seven_zip(
             Folder::with_branches(Method::Lzma, Branches::X86InFourStreams),
@@ -729,7 +748,11 @@ pub const PPMD: &[Shape] = &[
 pub const MSZIP: &[Shape] = &[
     ordinary("cabinet of MSZIP text", |n| mszip(&text(16 * n))),
     ordinary("cabinet of an MSZIP program", |n| mszip(&program(4 * n))),
-    ordinary("cabinet of small MSZIP files", |n| small_mszip_files(n / 4)),
+    Shape {
+        named: "cabinet of small MSZIP files",
+        kind: Kind::OrdinarySmallFiles,
+        build: |n| small_mszip_files(n / 4),
+    },
     hostile("cabinet of MSZIP noise", |n| mszip(&noise(4 * n))),
     hostile("cabinet of MSZIP literals of the shortest codes", |n| {
         costly_decoding::mszip_literals_of_the_shortest_codes(frames(n))
