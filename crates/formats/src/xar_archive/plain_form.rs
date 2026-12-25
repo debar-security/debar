@@ -2,6 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 use crate::xml::bytes::XmlBytes;
+use crate::xml::characters::MOST_BYTES_IN_A_CHARACTER;
 
 const DECLARATION: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 const DECLARES_THE_NAMESPACE_OF_KEYS: &[u8] =
@@ -14,7 +15,6 @@ const LONGEST_PLAIN_NAME: usize = 64;
 const MOST_PLAIN_ATTRIBUTES: usize = 8;
 const DEEPEST_PLAIN_ELEMENT: usize = 200;
 const MOST_DIGITS_OF_A_PLAIN_NUMBER: usize = 18;
-const MOST_BYTES_IN_A_CHARACTER: usize = 4;
 const UNITS_FOR_A_TAG: u64 = 3;
 const UNITS_FOR_A_STRETCH_OF_TEXT: u64 = 2;
 

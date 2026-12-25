@@ -1489,13 +1489,6 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/xar_archive/plain_form.rs",
-        name: "MOST_BYTES_IN_A_CHARACTER",
-        basis: Basis::Format {
-            fact: "UTF-8 writes a character in at most 4 bytes",
-        },
-    },
-    RecordedBound {
         path: "crates/formats/src/xar_archive/unpacked.rs",
         name: "LARGEST_LZMA_DICTIONARY",
         basis: Basis::Observed {

@@ -2,7 +2,7 @@ use crate::byte_store::Production;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
 use crate::xml::bytes::XmlBytes;
-use crate::xml::characters::{is_space, pass_spaces};
+use crate::xml::characters::{MOST_BYTES_IN_A_CHARACTER, is_space, pass_spaces};
 use crate::xml::strict::{NumbersOfReferences, Reference};
 
 const WRITTEN_AT_ONCE: usize = 8 * 1024;
@@ -19,7 +19,6 @@ const COMMENT_ENDS: &[u8] = b"-->";
 const CHARACTER_DATA_OPENS: &[u8] = b"<![CDATA[";
 const CHARACTER_DATA_ENDS: &[u8] = b"]]>";
 const INSTRUCTION_ENDS: &[u8] = b"?>";
-const MOST_BYTES_IN_A_CHARACTER: usize = 4;
 const DECLARES: &[u8] = b"xmlns";
 const NAMESPACES_NOT_DECLARED_ANEW: [&[u8]; 2] = [
     b"http://www.w3.org/XML/1998/namespace",
