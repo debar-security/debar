@@ -268,7 +268,7 @@ This is the one place these rules are written. A change that opens more objects 
 2. `mail/walk.rs` plans the parts the supported format's scanner finds, and they are handed on. What each gave, line by line, is noted.
 3. `mail/generous_reader.rs` reads the object once more, forward, as widely as mail readers do. It hands on, as extra content, whatever it finds that the notes do not show as given.
 
-**What the second reading opens in place, and what it hands on.** An attached message that is written as it is has its headers and parts read in place. One that is encoded is handed on as a message, and is opened by the same three steps. Past a separator it is handed on as it is written too, since many readers pass over an encoding a message states for one attached to it. Every other part is handed on as the file it holds and typed like any file.
+**What the second reading opens in place, and what it hands on.** An attached message that is written as it is has its headers and parts read in place. One that is encoded is handed on as a message, and is opened by the same three steps. Past a separator one in base64 or an unknown encoding is handed on as it is written too, since many readers pass over an encoding a message states for one attached to it. Every other part is handed on as the file it holds and typed like any file.
 
 **Where one message ends and another begins.** A dated `From ` line begins another message, after a blank line or outside headers. One without a date does so only when a content header follows it. Text ends at such a line too.
 

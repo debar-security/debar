@@ -1222,26 +1222,17 @@ impl<'o> GenerousReader<'o> {
         if separator >= to {
             return Ok(());
         }
-        if is_a_message {
-            self.account_for(
-                ContentLeft {
-                    from: part.from,
-                    to,
-                    decoded: Decoded::AsWritten,
-                    is_a_message,
-                    mail_in_it: MailInIt::IsOpened,
-                },
-                None,
-                context,
-            )?;
-        }
-        if !part.encodings.quoted_printable {
+        if !part.encodings.quoted_printable && !is_a_message {
             return Ok(());
         }
         let whole = ContentLeft {
             from: part.from,
             to,
-            decoded: Decoded::QuotedPrintable,
+            decoded: if part.encodings.quoted_printable {
+                Decoded::QuotedPrintable
+            } else {
+                Decoded::AsWritten
+            },
             is_a_message,
             mail_in_it: MailInIt::IsOpened,
         };
