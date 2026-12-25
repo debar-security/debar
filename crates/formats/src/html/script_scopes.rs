@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use crate::html::script_tokens::{NameId, ScopeId};
 
 pub const GLOBAL: ScopeId = ScopeId(0);
+const BYTES_HELD_IN_WALKING_A_SCOPE: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Declaring {
@@ -51,6 +52,12 @@ impl Scopes {
             scopes: vec![Scope::new(None, Declaring::Nothing)],
             declarations: 0,
         }
+    }
+
+    pub fn bytes_held(&self) -> usize {
+        self.scopes
+            .capacity()
+            .saturating_mul(size_of::<Scope>().saturating_add(BYTES_HELD_IN_WALKING_A_SCOPE))
     }
 
     pub fn open_function(&mut self, parent: ScopeId) -> ScopeId {

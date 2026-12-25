@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 
 use crate::html::script_tokeniser::{Keyword, Operator};
 
+const BYTES_HELD_FOR_EACH_NAME: usize = 128;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ScopeId(pub u32);
 
@@ -66,6 +68,14 @@ impl ScriptText {
             .ok()
             .and_then(|index| self.name_texts.get(index))
             .map_or(&[][..], |text| self.text(*text))
+    }
+
+    pub fn bytes_held(&self) -> usize {
+        self.bytes.capacity().saturating_mul(2).saturating_add(
+            self.name_texts
+                .len()
+                .saturating_mul(BYTES_HELD_FOR_EACH_NAME),
+        )
     }
 
     pub fn distinct_names(&self) -> usize {

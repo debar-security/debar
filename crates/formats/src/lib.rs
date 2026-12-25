@@ -49,6 +49,7 @@ mod lzma_decoder;
 mod lzma_history;
 mod lzma_range_coder;
 mod mach_o_universal;
+mod made_again;
 mod mail;
 mod mbr_partition_table;
 mod mew_packed_executables;

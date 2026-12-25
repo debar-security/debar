@@ -115,7 +115,7 @@ enum Step {
     Again,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct HighByteGroup(Vec<u8>);
 
 impl HighByteGroup {
@@ -136,16 +136,18 @@ pub fn makes_a_full_stop(after_its_lead: u8) -> bool {
     BYTES_MAKING_A_FULL_STOP_AFTER_ITS_LEAD.contains(&after_its_lead)
 }
 
+#[derive(Clone)]
 struct Argument {
     name: Vec<u8>,
     value: Vec<u8>,
     has_a_value: bool,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Tag {
     name: Vec<u8>,
     arguments: Vec<Argument>,
+    argument_bytes: usize,
     argument_name: Vec<u8>,
     argument_name_ended: bool,
     value: Vec<u8>,
@@ -162,6 +164,7 @@ impl Tag {
                 value: Vec::new(),
                 has_a_value: false,
             });
+            self.count_the_last_argument();
         }
         self.argument_name_ended = false;
     }
@@ -180,10 +183,34 @@ impl Tag {
             value,
             has_a_value: true,
         });
+        self.count_the_last_argument();
         self.argument_name_ended = false;
         self.quote = None;
         self.quoting_ended = false;
         self.skipping_whitespace_in_value = false;
+    }
+
+    fn count_the_last_argument(&mut self) {
+        if let Some(last) = self.arguments.last() {
+            self.argument_bytes = self
+                .argument_bytes
+                .saturating_add(last.name.capacity())
+                .saturating_add(last.value.capacity());
+        }
+    }
+
+    const fn bytes_held(&self) -> usize {
+        self.name
+            .capacity()
+            .saturating_add(
+                self.arguments
+                    .capacity()
+                    .saturating_mul(size_of::<Argument>())
+                    .saturating_mul(2),
+            )
+            .saturating_add(self.argument_bytes)
+            .saturating_add(self.argument_name.capacity())
+            .saturating_add(self.value.capacity())
     }
 
     fn argument(&self, name: &[u8]) -> Option<&Argument> {
@@ -255,6 +282,7 @@ impl Tag {
     }
 }
 
+#[derive(Clone)]
 pub struct PageNormaliser {
     references: CharacterReferences,
     state: State,
@@ -322,6 +350,28 @@ impl PageNormaliser {
         }
     }
 
+    pub const fn bytes_held(&self) -> usize {
+        self.text_group
+            .0
+            .capacity()
+            .saturating_add(self.value_group.0.capacity())
+            .saturating_add(self.tag.bytes_held())
+            .saturating_add(self.entity_name.capacity())
+            .saturating_add(self.without_comments.bytes_held())
+            .saturating_add(self.without_tags.bytes_held())
+            .saturating_add(self.media_type.capacity())
+            .saturating_add(self.data_uri_files.bytes_held())
+            .saturating_add(self.style.bytes_held())
+    }
+
+    pub const fn made_before(&self, view: View) -> Option<u64> {
+        match view {
+            View::WithoutComments => Some(self.without_comments.let_go()),
+            View::WithoutTags => Some(self.without_tags.let_go()),
+            View::Scripts => None,
+        }
+    }
+
     pub fn noting_its_links(mut self) -> Self {
         self.link_events = Some(Vec::new());
         self
@@ -341,6 +391,10 @@ impl PageNormaliser {
 
     pub const fn data_uri_files(&mut self) -> &mut DataUriFiles {
         &mut self.data_uri_files
+    }
+
+    pub const fn data_uris_opened(&self) -> u64 {
+        self.data_uri_files.opened()
     }
 
     pub fn style_spans(&self) -> &[Range<usize>] {
