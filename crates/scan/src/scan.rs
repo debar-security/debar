@@ -2584,7 +2584,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.detected_in_the_current() {
             return Ok(());
         }
-        self.scanned.unchanged_since_opened()?;
+        self.scanned.as_stated_when_opened()?;
         self.layers.trust_the_current_by_its_signature();
         Ok(())
     }
@@ -5908,7 +5908,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             levels_up = levels_up.saturating_add(1);
         }
         if let Some(highest) = trusted_from {
-            self.scanned.unchanged_since_opened()?;
+            self.scanned.as_stated_when_opened()?;
             self.remember_the_hash_trust_granted_at(levels_up);
             self.layers.trust_each_from_the_current_up_to(highest);
         }
@@ -5963,7 +5963,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     ) -> Result<Flow, ScanFailure> {
         let checked = self
             .the_hash_trust_granted_still_holds()
-            .and_then(|()| self.scanned.unchanged_since_opened());
+            .and_then(|()| self.scanned.as_stated_when_opened());
         match (ended, checked) {
             (ended, Ok(())) => ended,
             (Err(failure), Err(_))

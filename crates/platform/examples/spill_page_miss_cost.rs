@@ -9,6 +9,7 @@ use debar_platform::spill::{
     CHUNK_BYTES, ChunkPlace, PAGE_BYTES, PAGES_PER_CHUNK, PageInChunk, Seal, Slot, Spill,
     SpilledContent,
 };
+use debar_platform::standard_streams::standard_output;
 use debar_platform::stopwatch::Stopwatch;
 
 const MEBIBYTE: usize = 1 << 20;
@@ -75,7 +76,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         _ => return Err(USAGE.into()),
     } * NANOSECONDS_PER_SECOND;
     let per_read = nanoseconds / f64::from(u32::try_from(reads)?);
-    println!("{residence} {mebibytes} MiB, {reads} random page reads: {per_read:.0} ns a page");
+    standard_output().write(&format!(
+        "{residence} {mebibytes} MiB, {reads} random page reads: {per_read:.0} ns a page\n"
+    ))?;
     Ok(())
 }
 

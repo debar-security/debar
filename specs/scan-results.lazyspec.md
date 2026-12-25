@@ -85,6 +85,13 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - A scan that fails after a detection gets the `verdict` `detected`, its detections and its `error` in one record, unless its error is retryable.
 - The other paths are still scanned.
 
+## A File Holding More Than The Size It Stated Gets An Error Record, And Is Never Clean
+
+- A regular file that gives a byte past the size it stated when it was opened, as one under `/proc` that states 0 bytes does, gets an error record of kind `longer-than-stated`, not retryable, with no `verdict` when nothing was detected, and `debar scan` exits 3.
+- A regular file whose read at that size fails, as that of `/proc/self/mem` does, gets an error record of kind `unreadable` instead, with no `verdict`, and `debar scan` exits 3.
+- A file longer than it stated gets its record whether it is named, met inside a directory or handed to the library opened, and `debar comparison-report` writes no report of it and exits 1.
+- An empty file is `clean`.
+
 ## A File Whose Produced Bytes Cannot Be Spilled Gets An Error Record, And Is Never Clean
 
 - The decompressed content of a bzip2, gzip or xz file, a 7z, CAB or ZIP member, a mail part, normalised text or an OLE2 stream that a scan cannot hold within `memory.produced-bytes` is sealed into its spill in `spill.directory`, and the file is scanned whole unless a limit stops the scan: an xz file whose signature lies past its first MiB of content is detected at `0B`.

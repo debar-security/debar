@@ -50,7 +50,7 @@ impl ObjectBytes for ChangingFile<'_> {
         self.bytes.read_at(offset, into)
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
         if self.changed() {
             return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
                 PartOfTheFileState::ModificationTime,
@@ -303,7 +303,7 @@ impl ObjectBytes for FailingAndChangedAfter<'_> {
         self.bytes.read_at(offset, into)
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
         if self.reads.get() >= self.reads_before_both {
             return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
                 PartOfTheFileState::Size,
@@ -361,7 +361,7 @@ impl ObjectBytes for CutShortAfterItsFirstRead<'_> {
         self.bytes.read_at(offset, into)
     }
 
-    fn unchanged_since_opened(&self) -> Result<(), InputError> {
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
         if self.cut_short.get() {
             return Err(InputError::ChangedWhileScanned(FileChange::StateDiffers(
                 PartOfTheFileState::Size,
@@ -490,5 +490,94 @@ fn a_trusted_stream_regenerated_from_the_file_that_differs_when_read_again_fails
         !matches!(differing.verdict, Verdict::Trusted | Verdict::NothingFound),
         "{REQUIREMENT}: {:?}",
         differing.verdict
+    );
+}
+
+const LONGER_THAN_STATED: &str =
+    "A File That Gives A Byte Past The Size It Stated Fails The Scan, Never Trusted Or Clean";
+
+type FoundAtTheEnd = fn(u64) -> InputError;
+
+struct NotAsLongAsStated<'b> {
+    bytes: &'b [u8],
+    found_at_its_end: FoundAtTheEnd,
+}
+
+impl ObjectBytes for NotAsLongAsStated<'_> {
+    fn length(&self) -> u64 {
+        ObjectBytes::length(self.bytes)
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        self.bytes.read_at(offset, into)
+    }
+
+    fn as_stated_when_opened(&self) -> Result<(), InputError> {
+        Err((self.found_at_its_end)(self.length()))
+    }
+}
+
+fn gives_a_byte(stated: u64) -> InputError {
+    InputError::LongerThanStated { stated }
+}
+
+fn cannot_be_read(_: u64) -> InputError {
+    InputError::StateUnreadable {
+        reason: std::io::Error::other("the end cannot be read"),
+    }
+}
+
+#[test]
+fn a_file_that_gives_a_byte_past_the_size_it_stated_fails_the_scan_never_trusted_or_clean() {
+    let clean = clean_container();
+    let trusted = container_with_a_detected_part();
+    let signed = signed_container();
+    for bytes in [&clean, &trusted, &signed] {
+        let ends: [(FoundAtTheEnd, bool); 2] = [(gives_a_byte, true), (cannot_be_read, false)];
+        for (found_at_its_end, longer) in ends {
+            let report = scanned_trusting_its_hash_from(
+                bytes,
+                &NotAsLongAsStated {
+                    bytes,
+                    found_at_its_end,
+                },
+            );
+            assert!(
+                match &report.completion {
+                    Completion::Incomplete(ScanFailure::Input(InputError::LongerThanStated {
+                        stated,
+                    })) => longer && *stated == ObjectBytes::length(bytes.as_slice()),
+                    Completion::Incomplete(ScanFailure::Input(InputError::StateUnreadable {
+                        ..
+                    })) => !longer,
+                    _ => false,
+                },
+                "{LONGER_THAN_STATED}: {:?}",
+                report.completion
+            );
+            assert!(
+                !matches!(report.verdict, Verdict::Trusted | Verdict::NothingFound),
+                "{LONGER_THAN_STATED}: {:?}",
+                report.verdict
+            );
+        }
+    }
+
+    let detected = scanned_trusting_its_hash_from(
+        &trusted,
+        &NotAsLongAsStated {
+            bytes: &trusted,
+            found_at_its_end: gives_a_byte,
+        },
+    );
+    assert_eq!(
+        detected.verdict,
+        Verdict::StrongIndicator,
+        "{LONGER_THAN_STATED}"
+    );
+    assert_eq!(
+        reported_names(&detected),
+        vec![DETECTION],
+        "{LONGER_THAN_STATED}"
     );
 }
