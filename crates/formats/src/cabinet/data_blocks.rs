@@ -6,11 +6,25 @@ use crate::object::Object;
 const BLOCK_HEADER_BYTES: usize = 8;
 const COMPRESSED_SIZE_AT: usize = 4;
 const UNCOMPRESSED_SIZE_AT: usize = 6;
+const UNITS_FOR_A_BLOCK: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Piece {
     pub offset: u64,
     pub length: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Block {
+    pub packed: Piece,
+    pub decodes_to: u64,
+    pub is_whole: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Extent {
+    pub ends_at: u64,
+    pub lies_whole_in_the_cabinet: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,6 +108,36 @@ impl DataBlocks {
         self.taken(cabinet, wanted, |_, _, piece| {
             joined(pieces, piece);
             Ok(())
+        })
+    }
+
+    pub fn each_block_whatever_it_decodes_to(
+        cabinet: &Object<'_>,
+        layout: BlockLayout,
+        mut visit: impl FnMut(Block),
+    ) -> Result<Extent, InputError> {
+        let Some(mut blocks) = Self::opened(cabinet, layout, 0) else {
+            return Ok(Extent {
+                ends_at: 0,
+                lies_whole_in_the_cabinet: layout.blocks == 0,
+            });
+        };
+        for _ in 0..layout.blocks {
+            cabinet.work().charge_within_the_budget(UNITS_FOR_A_BLOCK)?;
+            let block = blocks.block_by_its_header(cabinet)?;
+            if let Some(block) = block {
+                visit(block);
+            }
+            if block.is_none_or(|block| !block.is_whole) {
+                return Ok(Extent {
+                    ends_at: cabinet.length(),
+                    lies_whole_in_the_cabinet: false,
+                });
+            }
+        }
+        Ok(Extent {
+            ends_at: blocks.position,
+            lies_whole_in_the_cabinet: true,
         })
     }
 
@@ -191,6 +235,25 @@ impl DataBlocks {
         if self.closed {
             return Ok(false);
         }
+        let Some(block) = self
+            .block_by_its_header(cabinet)?
+            .filter(|block| block.is_whole)
+        else {
+            return Ok(false);
+        };
+        self.unread = block.packed;
+        if block.decodes_to == 0 {
+            self.closed = true;
+            return Ok(false);
+        }
+        self.declared_decoded = self.declared_decoded.saturating_add(block.decodes_to);
+        if self.blocks_left == 0 {
+            self.every_block_read = true;
+        }
+        Ok(true)
+    }
+
+    fn block_by_its_header(&mut self, cabinet: &Object<'_>) -> Result<Option<Block>, InputError> {
         let mut header = [0u8; BLOCK_HEADER_BYTES];
         let header_at = self.position;
         let available = self
@@ -203,37 +266,28 @@ impl DataBlocks {
         self.bytes_at(cabinet, header_at, held)?;
         self.position = header_at.saturating_add(available);
         if held.len() < BLOCK_HEADER_BYTES {
-            return Ok(false);
+            return Ok(None);
         }
         let header = Fields::of(&header);
         let reserve = u64::from(self.reserve);
         if reserve != 0 {
             match self.position.checked_add(reserve) {
                 Some(after) if after <= self.cabinet_length => self.position = after,
-                _ => return Ok(false),
+                _ => return Ok(None),
             }
         }
         let compressed = u64::from(header.u16_at(COMPRESSED_SIZE_AT));
         let start = self.position;
         let available = self.cabinet_length.saturating_sub(start).min(compressed);
         self.position = start.saturating_add(available);
-        if available < compressed {
-            return Ok(false);
-        }
-        self.unread = Piece {
-            offset: start,
-            length: compressed,
-        };
-        let decoded = header.u16_at(UNCOMPRESSED_SIZE_AT);
-        if decoded == 0 {
-            self.closed = true;
-            return Ok(false);
-        }
-        self.declared_decoded = self.declared_decoded.saturating_add(u64::from(decoded));
-        if self.blocks_left == 0 {
-            self.every_block_read = true;
-        }
-        Ok(true)
+        Ok(Some(Block {
+            packed: Piece {
+                offset: start,
+                length: available,
+            },
+            decodes_to: u64::from(header.u16_at(UNCOMPRESSED_SIZE_AT)),
+            is_whole: available == compressed,
+        }))
     }
 }
 

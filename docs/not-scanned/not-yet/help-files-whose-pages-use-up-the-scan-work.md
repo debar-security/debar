@@ -1,0 +1,6 @@
+# Help files whose pages use up the scan work
+
+- **What**: The later pages of a Windows help file (CHM) made so that its pages are read in turn from several intervals of its compressed section, where the section translates the addresses of calls in programs, or where there are more such intervals than Debar keeps places for: some hundreds, within 1/128 of `memory.decoder`.
+- **What Debar does instead**: It goes on in each interval from the place where its decoder stopped. With calls translated, that can cost more than twenty times what decoding the section once costs. Where the size they are translated for is negative, or the interval's place was given up for another's, the interval is decoded from its start again. The pages reached within `limits.scan-work` are scanned. The scan of a file that uses it up is reported not wholly scanned, naming `scan-work`.
+- **Why**: Going on needs the content before a page as the decoder made it, with its calls translated forth again, and a translation for a negative size cannot be undone. Whichever places are given up first, some order of the pages needs them next. Decoding ahead instead loses pages of other files.
+- **Status**: Not yet. [#975](https://github.com/debar-security/debar/issues/975). The reference scanner reads all pages of some of these files within its own time limit.

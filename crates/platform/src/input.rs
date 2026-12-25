@@ -263,6 +263,10 @@ pub trait ObjectBytes {
         0
     }
 
+    fn bytes_held_to_join_it(&self) -> u64 {
+        0
+    }
+
     fn start_over(&self) {}
 
     fn bytes_in_memory(&self) -> Option<&[u8]> {
@@ -313,6 +317,10 @@ impl<T: ObjectBytes + ?Sized> ObjectBytes for &T {
 
     fn pieces_a_read_crosses(&self, offset: u64, length: u64) -> u64 {
         T::pieces_a_read_crosses(self, offset, length)
+    }
+
+    fn bytes_held_to_join_it(&self) -> u64 {
+        T::bytes_held_to_join_it(self)
     }
 
     fn start_over(&self) {
