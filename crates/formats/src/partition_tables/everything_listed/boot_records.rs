@@ -91,7 +91,7 @@ impl ReadWithSectorsOf {
         let window = self.window_of(entry, 0, listed);
         let reaches_the_end = window.end() >= listed.disk_length;
         if self.sector_size > SECTOR_BYTES && reaches_the_end && !entry.says_nothing() {
-            self.is_damaged |= window.end() > listed.disk_length;
+            self.is_damaged |= window.end() > listed.stated_length;
             listed.may_reach_into_a_guid_table.push(window);
             return Ok(());
         }

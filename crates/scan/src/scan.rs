@@ -5,12 +5,12 @@ use debar_formats::{
     ExtentFound, Fact, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember, LeftByASwitch,
     Limit, LinksInMail, LzwStreams, ModuleContext, ModuleError, ModuleOutput, NormalisedText,
     Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged, Regenerable,
-    RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanTimeCharge, ScannedFor, Settlement,
-    SignatureTrust, SolidBlocksKept, Stage, StoreError, TakenByTheScan, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production,
+    ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadingCharged,
+    Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanTimeCharge, ScannedFor,
+    Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TriggerFacts, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
     holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
     recognised_picture, released_unfinished, run_program_charged, starts_with_an_arj_main_header,
     unopened_format,
@@ -69,7 +69,6 @@ use crate::not_scanned::{
 use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
-use crate::reading_of_the_bytes::ReadingOfTheBytes;
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
@@ -656,7 +655,7 @@ struct WaitingObject<'o> {
     kind: Option<ObjectKind>,
     bytes: Object<'o>,
     room: Option<ChargedRoom>,
-    everything_in_it: ReadingOfTheBytes,
+    tables_read: TablesRead,
     place: Rc<PlaceInTheTree>,
 }
 
@@ -803,7 +802,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             arrival,
             kind,
             bytes,
-            everything_in_it,
+            tables_read,
             place,
             ..
         } = waiting;
@@ -821,7 +820,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
-        self.current_mut().everything_in_it = everything_in_it;
+        self.current_mut().tables_read = tables_read;
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -857,7 +856,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
-        everything_in_it: ReadingOfTheBytes,
+        tables_read: TablesRead,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
             return Ok(Child::Aborted);
@@ -868,7 +867,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(refused) = self.refused_at_the_push(bytes.length())? {
             return Ok(refused);
         }
-        self.scanned_once_admitted(arrival, given_kind, bytes, everything_in_it)
+        self.scanned_once_admitted(arrival, given_kind, bytes, tables_read)
     }
 
     fn nested_in_a_certificate_table(&mut self) -> bool {
@@ -898,7 +897,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Abort => Child::Aborted,
             });
         }
-        let of_the_same_bytes = self.current().everything_in_it.clone();
+        let of_the_same_bytes = self.current().tables_read.clone();
         self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes, of_the_same_bytes)
     }
 
@@ -907,10 +906,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
-        everything_in_it: ReadingOfTheBytes,
+        tables_read: TablesRead,
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
-        self.current_mut().everything_in_it = everything_in_it;
+        self.current_mut().tables_read = tables_read;
         let flow = self.object_steps(given_kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -1012,15 +1011,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
-                    everything_in_it,
+                    tables_read,
                 } = child;
-                self.left_waiting(
-                    arrival,
-                    kind,
-                    WaitingBytes::Found(bytes),
-                    held,
-                    everything_in_it,
-                )
+                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held, tables_read)
             }
         }
     }
@@ -1031,7 +1024,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
-        everything_in_it: ReadingOfTheBytes,
+        tables_read: TablesRead,
     ) -> Result<Child, ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
             return Ok(Child::Queued);
@@ -1074,7 +1067,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             room,
-            everything_in_it,
+            tables_read,
             place: Rc::new(self.layers.place_of_a_child()),
         });
         self.observer.extra_content_waiting(self.waiting.len());
@@ -1165,9 +1158,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             held,
-            everything_in_it,
+            tables_read,
         } = child;
-        let scanned = self.scan_child(arrival, kind, bytes, everything_in_it);
+        let scanned = self.scan_child(arrival, kind, bytes, tables_read);
         drop(held);
         scanned
     }
@@ -1196,6 +1189,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.current_mut().hooks_reached_as = Some(kind);
         self.note_a_kind_left_unopened(kind, first_bytes)?;
+        if self.content == Content::Extra
+            && self.run_the_modules_its_marks_alone_ask_for()? == Flow::Abort
+        {
+            return Ok(Flow::Abort);
+        }
         let modules = self.modules.starting_with_the_first_for(kind);
         if self.run_those_for(kind, modules.for_kind(kind, Stage::BeforeOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
@@ -1232,7 +1230,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.run_those_for(kind, modules.for_kind(kind, Stage::AfterOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        self.run_the_modules_its_marks_alone_ask_for()
+        match self.content {
+            Content::Required => self.run_the_modules_its_marks_alone_ask_for(),
+            Content::Extra => Ok(Flow::Continue),
+        }
     }
 
     fn raw_only_pass(&mut self) -> Result<Flow, ScanFailure> {
@@ -2042,7 +2043,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .typing_by(self.image.type_magic()?)
             .unpacking_with(self.unpackers_switched_on()?)
             .keeping_accounts(self.accounts_of_the_current())
-            .where_everything_in_the_object(self.current().everything_in_it.so_far())
+            .where_the_tables_read_are(self.current().tables_read.clone())
             .giving_its_hook_points(self.hook_points_given())
             .following(self.content_switches()?);
         if let Some(trust) = trust {
@@ -2137,9 +2138,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(fault) = self.store().take_fault() {
             return Err(ScanFailure::Store(fault));
         }
-        self.current()
-            .everything_in_it
-            .has_come_to(context.everything_in_the_object());
         let mut flow = Flow::Continue;
         for reached in context.into_refusals() {
             if !matches!(reached, Reached::DecliningTrust(_)) {
@@ -2354,21 +2352,19 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
-    fn read_for_a_part_of(&self, bytes: &PartBytes<'o>) -> ReadingOfTheBytes {
+    fn tables_read_of_a_part(&self, bytes: &PartBytes<'o>) -> TablesRead {
         let current = self.current();
         match bytes {
             PartBytes::Window { offset: 0, length } if *length < current.bytes.length() => {
-                current.everything_in_it.of_a_part_from_the_start()
+                current.tables_read.of_a_part_from_the_start()
             }
-            PartBytes::Window { offset: 0, .. } => {
-                current.everything_in_it.left_to_the_whole_handed_on()
-            }
-            _ => ReadingOfTheBytes::of_other_bytes(),
+            PartBytes::Window { offset: 0, .. } => current.tables_read.clone(),
+            _ => TablesRead::default(),
         }
     }
 
     fn part_scanned(&mut self, part: Part<'o>) -> Result<Child, ScanFailure> {
-        let everything_in_it = self.read_for_a_part_of(&part.bytes);
+        let tables_read = self.tables_read_of_a_part(&part.bytes);
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -2379,7 +2375,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            return self.left_waiting(Arrival::Part, kind, bytes, None, everything_in_it);
+            return self.left_waiting(Arrival::Part, kind, bytes, None, tables_read);
         }
         if let Some(refused) = self.refused_before_its_bytes(part.role, part.bytes.length())? {
             return Ok(refused);
@@ -2397,7 +2393,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
-                    everything_in_it,
+                    tables_read,
                 },
             ),
             PartRole::NormalisedChild => self.found_child(
@@ -2407,7 +2403,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind: None,
                     bytes,
                     held,
-                    everything_in_it,
+                    tables_read,
                 },
             ),
             PartRole::View { matched_as } => {
@@ -2794,6 +2790,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.feature_switched_off(EngineFeature::OtherLzw)? {
             switches.lzw_streams = LzwStreams::LeftEncoded;
         }
+        switches.partition_tables = PartitionTablesOpened {
+            boot_records: !self.feature_switched_off(EngineFeature::ArchiveMbr)?,
+            guid_tables: !self.feature_switched_off(EngineFeature::ArchiveGpt)?,
+            apple_maps: !self.feature_switched_off(EngineFeature::ArchiveApm)?,
+        };
         Ok(switches)
     }
 
@@ -3844,7 +3845,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind: Some(kind),
             bytes,
             held: None,
-            everything_in_it: ReadingOfTheBytes::of_other_bytes(),
+            tables_read: TablesRead::default(),
         };
         let outcome = self.found_child(found_by, child)?;
         if kind == FOUND_AS_ONE_MEMBER && outcome.is_scanned_or_answered_for_by_the_queue() {

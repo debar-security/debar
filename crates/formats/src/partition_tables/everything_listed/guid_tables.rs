@@ -50,7 +50,7 @@ pub fn guid_tables_read(
             header_read(disk, place, sector_size, listed, &mut found)?;
         }
     }
-    listed.is_damaged |= found.any && !found.one_is_whole;
+    listed.is_damaged |= found.any && !found.one_is_whole && !listed.leaves_runs_out;
     Ok(())
 }
 

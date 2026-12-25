@@ -72,6 +72,9 @@ pub enum LeftByASwitch {
     NormalisedText,
     WebPageScripts,
     LzwStreams,
+    BootRecord,
+    GuidPartitionTable,
+    ApplePartitionMap,
 }
 
 impl LeftByASwitch {
@@ -94,6 +97,9 @@ impl LeftByASwitch {
             Self::NormalisedText => EngineFeature::DocumentScript,
             Self::WebPageScripts => EngineFeature::DocumentJavaScriptNormalisation,
             Self::LzwStreams => EngineFeature::OtherLzw,
+            Self::BootRecord => EngineFeature::ArchiveMbr,
+            Self::GuidPartitionTable => EngineFeature::ArchiveGpt,
+            Self::ApplePartitionMap => EngineFeature::ArchiveApm,
         }
     }
 }

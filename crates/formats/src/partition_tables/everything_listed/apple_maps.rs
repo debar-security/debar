@@ -6,7 +6,7 @@ use crate::partition_tables::apple_map::{
     BLOCK_HOLDING_A_SECOND_MAP, BLOCKS_SHARED_BY_BOTH_MAPS, BlockSizeStated, MapEntry,
     SMALLEST_BLOCK,
 };
-use crate::partition_tables::everything_listed::EverythingListed;
+use crate::partition_tables::everything_listed::{EverythingListed, InTheDisk};
 use crate::partition_tables::walk::UNITS_FOR_AN_ENTRY;
 
 pub fn apple_maps_read(
@@ -102,14 +102,14 @@ impl Map {
         let mut one_is_in_the_disk = false;
         for reading in readings.iter().copied() {
             let window = read_with(reading);
-            if window.end() <= listed.disk_length {
+            if window.end() <= listed.object_length {
                 listed.partition(window)?;
                 one_is_in_the_disk = true;
             }
         }
         if !one_is_in_the_disk {
-            listed.is_damaged |= !self.starts_inside_another;
-            listed.partition(read_with((step, step)))?;
+            let found = listed.partition(read_with((step, step)))?;
+            listed.is_damaged |= found == InTheDisk::NotAllOfIt && !self.starts_inside_another;
         }
         Ok(())
     }

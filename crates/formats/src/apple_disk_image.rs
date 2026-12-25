@@ -12,7 +12,7 @@ mod order_of_equal_runs;
 mod partition_checksum;
 mod property_list;
 mod run_decoder;
-mod trailer;
+pub(crate) mod trailer;
 mod unpacked_by_the_reference;
 mod volumes_of_the_disk;
 

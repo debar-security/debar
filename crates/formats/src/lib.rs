@@ -83,6 +83,7 @@ mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod szdd;
+mod tables_read;
 mod tar;
 mod unopened_format;
 mod upack_packed_executables;
@@ -107,9 +108,9 @@ pub use arj_main_header::starts_with_an_arj_main_header;
 pub use authenticode::HELD_CERTIFICATE_BYTES;
 pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unfinished};
 pub use context::{
-    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject,
-    EverythingInTheObject, HookPoints, ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail,
-    LzwStreams, ModuleContext, NormalisedText, PageScripts, PartOutcome, Residence, ScannedFor,
+    CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
+    ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
+    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
     SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
     WorkBeyondTheReference,
 };
@@ -189,6 +190,7 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use szdd::{SZDD_FILES, SzddFiles};
+pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;

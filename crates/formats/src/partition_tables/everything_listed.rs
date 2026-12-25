@@ -4,8 +4,11 @@ mod guid_tables;
 
 use debar_platform::input::{InputError, ObjectBytes as _};
 
+use crate::apple_disk_image::trailer::Trailer;
 use crate::byte_store::StoreError;
 use crate::charged_list::ChargedList;
+use crate::context::PartitionTablesOpened;
+use crate::facts::LeftByASwitch;
 use crate::file_system_volume::{FileSystemVolume, file_system_volume_held_in};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
@@ -27,7 +30,10 @@ pub struct EverythingListed {
     pub is_damaged: bool,
     may_reach_into_a_guid_table: Vec<ObjectWindow>,
     guid_tables_start_at: Vec<u64>,
+    object_length: u64,
     disk_length: u64,
+    stated_length: u64,
+    leaves_runs_out: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,10 +45,35 @@ pub enum TablesToRead {
 pub fn holds_a_partition_table(
     disk: &Object<'_>,
     tables: TablesToRead,
+    opened: PartitionTablesOpened,
 ) -> Result<bool, InputError> {
     let are_at_its_start = tables == TablesToRead::OnTheWholeDisk
-        && (holds_a_boot_record_believed(disk)? || holds_an_apple_map(disk)?);
-    Ok(are_at_its_start || holds_a_guid_header(disk, tables)?)
+        && (opened.boot_records && holds_a_boot_record_believed(disk)?
+            || opened.apple_maps && holds_an_apple_map(disk)?);
+    Ok(are_at_its_start || opened.guid_tables && holds_a_guid_header(disk, tables)?)
+}
+
+pub fn tables_left_by_a_switch(
+    disk: &Object<'_>,
+    tables: TablesToRead,
+    opened: PartitionTablesOpened,
+) -> Result<Vec<LeftByASwitch>, InputError> {
+    let reads_its_start = tables == TablesToRead::OnTheWholeDisk;
+    let mut left = Vec::new();
+    if !opened.boot_records
+        && reads_its_start
+        && holds_a_boot_record_believed(disk)?
+        && BootRecord::at_sector(disk, 0)?.is_some_and(|record| !record.lists_a_guid_table_first())
+    {
+        left.push(LeftByASwitch::BootRecord);
+    }
+    if !opened.guid_tables && holds_a_guid_header(disk, tables)? {
+        left.push(LeftByASwitch::GuidPartitionTable);
+    }
+    if !opened.apple_maps && reads_its_start && holds_an_apple_map(disk)? {
+        left.push(LeftByASwitch::ApplePartitionMap);
+    }
+    Ok(left)
 }
 
 pub fn holds_a_boot_record_believed(disk: &Object<'_>) -> Result<bool, InputError> {
@@ -89,9 +120,12 @@ fn holds_an_apple_map(disk: &Object<'_>) -> Result<bool, InputError> {
 impl EverythingListed {
     pub fn on(
         disk: &Object<'_>,
-        tables: TablesToRead,
+        image_that_holds_the_disk: Option<&Trailer>,
+        (tables, opened): (TablesToRead, PartitionTablesOpened),
         memory: &BoundedMemory,
     ) -> Result<Self, ModuleError> {
+        let image_with_a_list =
+            image_that_holds_the_disk.filter(|image| image.property_list_within(disk).is_some());
         let mut listed = Self {
             partitions: ChargedList::within(memory),
             partitions_read_another_way: ChargedList::within(memory),
@@ -99,15 +133,22 @@ impl EverythingListed {
             is_damaged: false,
             may_reach_into_a_guid_table: Vec::new(),
             guid_tables_start_at: Vec::new(),
-            disk_length: disk.length(),
+            object_length: disk.length(),
+            disk_length: image_with_a_list.map_or(disk.length(), |image| image.starts_at),
+            stated_length: image_with_a_list
+                .map_or(0, Trailer::length_of_the_disk)
+                .max(disk.length()),
+            leaves_runs_out: image_with_a_list.is_some_and(Trailer::leaves_runs_out),
         };
         listed.table(first_sector())?;
         let reads_its_start = tables == TablesToRead::OnTheWholeDisk;
-        if reads_its_start && holds_a_boot_record_believed(disk)? {
+        if opened.boot_records && reads_its_start && holds_a_boot_record_believed(disk)? {
             boot_records_read(disk, &mut listed)?;
         }
-        guid_tables_read(disk, tables, &mut listed)?;
-        if reads_its_start {
+        if opened.guid_tables {
+            guid_tables_read(disk, tables, &mut listed)?;
+        }
+        if opened.apple_maps && reads_its_start {
             apple_maps_read(disk, &mut listed)?;
         }
         listed.ranges_that_may_reach_into_a_guid_table_cut_there()?;
@@ -144,19 +185,24 @@ impl EverythingListed {
         read_as: ReadAs,
         window: ObjectWindow,
     ) -> Result<InTheDisk, ModuleError> {
-        let left = self.disk_length.saturating_sub(window.offset);
+        let end = if window.end() <= self.object_length {
+            self.object_length
+        } else {
+            self.disk_length
+        };
+        let left = end.saturating_sub(window.offset);
         let within = ObjectWindow {
             offset: window.offset,
             length: window.length.min(left),
         };
-        if within.length > 0 && within.length < self.disk_length {
+        if within.length > 0 && within.length < self.object_length {
             let list = match read_as {
                 ReadAs::TheTableIsWritten => &mut self.partitions,
                 ReadAs::ItMayBeMeantToo => &mut self.partitions_read_another_way,
             };
             kept(list, within)?;
         }
-        Ok(if within == window {
+        Ok(if window.end() <= self.stated_length {
             InTheDisk::Whole
         } else {
             InTheDisk::NotAllOfIt

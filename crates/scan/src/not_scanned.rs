@@ -342,6 +342,9 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::NormalisedText => "normalised-text",
             LeftByASwitch::WebPageScripts => "web-page-scripts",
             LeftByASwitch::LzwStreams => "pdf-lzw-streams",
+            LeftByASwitch::BootRecord => "mbr-partition-table",
+            LeftByASwitch::GuidPartitionTable => "gpt-partition-table",
+            LeftByASwitch::ApplePartitionMap => "apple-partition-map",
         },
         cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }

@@ -1,11 +1,13 @@
 use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::ObjectBytes as _;
 
+use crate::apple_disk_image::trailer::Trailer;
 use crate::byte_store::StoreError;
 use crate::charged_list::{ChargedItems, ChargedList};
-use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome};
-use crate::facts::{Fact, Unsupported};
+use crate::context::{ContentBeingScanned, ModuleContext, PartOutcome, PartitionTablesOpened};
+use crate::facts::{Fact, LeftByASwitch, Unsupported};
 use crate::file_system_volume::{FileSystemVolume, is_a_disc};
+use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{
     ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
@@ -15,6 +17,7 @@ use crate::partition_kind::partition_kind;
 use crate::partition_tables::bytes_left_over::BytesLeftOver;
 use crate::partition_tables::everything_listed::{EverythingListed, TablesToRead};
 use crate::partition_tables::walk::{Listed, WalkAsTheReferenceReads};
+use crate::tables_read::TablesRead;
 use crate::want_of_work::left_out_for_want_of_work;
 
 const UNITS_FOR_A_WINDOW: u64 = 8;
@@ -22,14 +25,16 @@ const UNITS_FOR_A_WINDOW: u64 = 8;
 pub struct DiskOpened<'o> {
     disk: Object<'o>,
     walk: Option<WalkAsTheReferenceReads>,
-    volume_left_unopened: Option<FileSystemVolume>,
+    left_unopened: Vec<ModuleOutput<'o>>,
+    tables_read: TablesRead,
+    memory: BoundedMemory,
     last_handed_on: Option<ObjectWindow>,
     handed_on: ChargedList<ObjectWindow>,
     then: Then,
 }
 
 enum Then {
-    ReadEverything(TablesToRead),
+    ReadEverything(TablesToRead, PartitionTablesOpened),
     HandOnPartitions {
         partitions: ChargedItems<ObjectWindow>,
         left_over: BytesLeftOver,
@@ -41,27 +46,45 @@ enum Then {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reads {
     OnlyAsTheReferenceDoes,
-    Everything(TablesToRead),
+    Everything(TablesToRead, PartitionTablesOpened),
 }
 
 impl<'o> DiskOpened<'o> {
     pub fn read(
         disk: Object<'o>,
         walk: Option<WalkAsTheReferenceReads>,
-        volume_left_unopened: Option<FileSystemVolume>,
         reads: Reads,
         context: &ModuleContext,
     ) -> Self {
         Self {
             disk,
             walk,
-            volume_left_unopened,
+            left_unopened: Vec::new(),
+            tables_read: context.tables_read().clone(),
+            memory: context.regenerated_reading().clone(),
             last_handed_on: None,
             handed_on: ChargedList::within(context.regenerated_reading()),
             then: match reads {
                 Reads::OnlyAsTheReferenceDoes => Then::Finish,
-                Reads::Everything(tables) => Then::ReadEverything(tables),
+                Reads::Everything(tables, opened) => Then::ReadEverything(tables, opened),
             },
+        }
+    }
+
+    pub fn naming(
+        self,
+        volume: Option<FileSystemVolume>,
+        left_by_a_switch: Vec<LeftByASwitch>,
+    ) -> Self {
+        let volume =
+            volume.map(|volume| ModuleOutput::Fact(Fact::Unsupported(Unsupported::Volume(volume))));
+        Self {
+            left_unopened: left_by_a_switch
+                .into_iter()
+                .map(ModuleOutput::SwitchedOff)
+                .chain(volume)
+                .collect(),
+            ..self
         }
     }
 
@@ -72,26 +95,31 @@ impl<'o> DiskOpened<'o> {
         let before = self.last_handed_on.take();
         if matches!(context.last_part(), Some(PartOutcome::Refused(_))) && before.is_some() {
             self.walk = None;
-        } else if let Some(before) = before
-            && !self.handed_on.pushed(before)
-        {
-            context
-                .reached_beyond_the_reference(Limit::RegeneratedReadingMemory.of_extra_content());
+        } else if let Some(before) = before {
+            self.tables_read
+                .hands_on_as_the_reference_reads(before, &self.memory);
+            if !self.handed_on.pushed(before) {
+                context.reached_beyond_the_reference(
+                    Limit::RegeneratedReadingMemory.of_extra_content(),
+                );
+            }
         }
         while let Some(walk) = &mut self.walk {
             let Some(listed) = walk.next(&self.disk)? else {
                 self.walk = None;
                 break;
             };
-            let (window, kind) = match listed {
-                Listed::BootSector(window) => (window, None),
-                Listed::Partition(window) => (window, Some(self.kind_of(window, context)?)),
-            };
-            if window.length == self.disk.length()
-                && context.content_being_scanned() == ContentBeingScanned::Extra
+            let (Listed::BootSector(window) | Listed::Partition(window)) = listed;
+            if context.content_being_scanned() == ContentBeingScanned::Extra
+                && (window.length == self.disk.length()
+                    || self.is_handed_on_already(window, TablesRead::hands_on_already)?)
             {
                 continue;
             }
+            let kind = match listed {
+                Listed::BootSector(_) => None,
+                Listed::Partition(window) => Some(self.kind_of(window, context)?),
+            };
             self.last_handed_on = Some(window);
             return Ok(Some(handed_on(
                 window,
@@ -122,9 +150,9 @@ impl<'o> DiskOpened<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             match std::mem::replace(&mut self.then, Then::Finish) {
-                Then::ReadEverything(tables) => {
+                Then::ReadEverything(tables, opened) => {
                     self.disk = self.disk.clone().read_again_and_metered_by(beyond.work());
-                    self.then = self.everything_read(tables, context, beyond)?;
+                    self.then = self.everything_read((tables, opened), context, beyond)?;
                 }
                 Then::HandOnPartitions {
                     mut partitions,
@@ -138,7 +166,12 @@ impl<'o> DiskOpened<'o> {
                         partitions,
                         left_over,
                     };
-                    if self.was_handed_on(window)? {
+                    if self.was_handed_on(window)?
+                        || self.is_handed_on_already(
+                            window,
+                            TablesRead::hands_on_already_apart_from_everything_listed,
+                        )?
+                    {
                         continue;
                     }
                     let kind = Some(self.kind_of(window, context)?);
@@ -158,12 +191,14 @@ impl<'o> DiskOpened<'o> {
 
     fn everything_read(
         &mut self,
-        tables: TablesToRead,
+        (tables, opened): (TablesToRead, PartitionTablesOpened),
         context: &mut ModuleContext,
         beyond: &ModuleContext,
     ) -> Result<Then, ModuleError> {
         let memory = beyond.regenerated_reading();
-        let mut listed = EverythingListed::on(&self.disk, tables, memory)?;
+        let image = Trailer::of(&self.disk)?;
+        let mut listed =
+            EverythingListed::on(&self.disk, image.as_ref(), (tables, opened), memory)?;
         if listed.is_damaged {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
         }
@@ -208,6 +243,27 @@ impl<'o> DiskOpened<'o> {
                 return Err(no_room_for_the_list());
             }
         }
+        if let Some(image) = image {
+            let trailer = ObjectWindow {
+                offset: image.starts_at,
+                length: self.disk.length().saturating_sub(image.starts_at),
+            };
+            let has_room = [
+                image.data_fork_within(),
+                image.property_list_within(&self.disk),
+            ]
+            .into_iter()
+            .flatten()
+            .fold(scanned.pushed(trailer), |has_room, window| {
+                has_room && listed.tables.pushed(window)
+            });
+            if !has_room {
+                return Err(no_room_for_the_list());
+            }
+            if let Some(accounts) = context.accounts() {
+                accounts.scanned_window(trailer);
+            }
+        }
         for window in listed.partitions_read_another_way.into_items() {
             if !listed.partitions.pushed(window) {
                 return Err(no_room_for_the_list());
@@ -219,11 +275,24 @@ impl<'o> DiskOpened<'o> {
         listed
             .partitions
             .join_neighbours(|before, next| before == next);
+        self.tables_read
+            .hands_on_everything_listed(listed.partitions.as_slice(), memory);
         Ok(Then::HandOnPartitions {
             partitions: listed.partitions.into_items(),
             left_over: BytesLeftOver::outside(scanned, listed.tables, ChargedList::within(memory))
                 .ok_or_else(no_room_for_the_list)?,
         })
+    }
+
+    fn is_handed_on_already(
+        &self,
+        window: ObjectWindow,
+        of: impl Fn(&TablesRead, ObjectWindow) -> bool,
+    ) -> Result<bool, ModuleError> {
+        self.disk
+            .work()
+            .charge_within_the_budget(self.tables_read.looks_to_find_a_window())?;
+        Ok(of(&self.tables_read, window))
     }
 
     fn was_handed_on(&self, window: ObjectWindow) -> Result<bool, ModuleError> {
@@ -248,10 +317,8 @@ impl<'o> PartSource<'o> for DiskOpened<'o> {
         if let Some(output) = self.next_as_the_reference_reads(context)? {
             return Ok(Some(output));
         }
-        if let Some(volume) = self.volume_left_unopened.take() {
-            return Ok(Some(ModuleOutput::Fact(Fact::Unsupported(
-                Unsupported::Volume(volume),
-            ))));
+        if let Some(left_unopened) = self.left_unopened.pop() {
+            return Ok(Some(left_unopened));
         }
         if matches!(self.then, Then::Finish) {
             return Ok(None);

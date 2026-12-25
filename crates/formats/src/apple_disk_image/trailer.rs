@@ -12,6 +12,7 @@ const SEGMENT_COUNT_AT: usize = 60;
 const PROPERTY_LIST_AT: usize = 216;
 const CHECKSUM_OF_TABLES_AT: usize = 352;
 const SECTORS_OF_THE_DISK_AT: usize = 492;
+const BYTES_OF_A_SECTOR: u64 = 512;
 const CRC32: u32 = 2;
 const BITS_OF_A_CRC32: u32 = 32;
 const LONGEST_PROPERTY_LIST: u64 = 0x7fff_ffff;
@@ -45,6 +46,14 @@ impl Trailer {
             sectors_of_the_disk: big_endian_u64(&bytes, SECTORS_OF_THE_DISK_AT),
             checksum_of_tables: crc32_at(&bytes, CHECKSUM_OF_TABLES_AT),
         }))
+    }
+
+    pub const fn length_of_the_disk(&self) -> u64 {
+        self.sectors_of_the_disk.saturating_mul(BYTES_OF_A_SECTOR)
+    }
+
+    pub const fn leaves_runs_out(&self) -> bool {
+        self.length_of_the_disk() > self.data_fork.length
     }
 
     pub fn property_list_within(&self, image: &Object<'_>) -> Option<ObjectWindow> {
