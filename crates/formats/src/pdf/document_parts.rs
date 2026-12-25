@@ -133,8 +133,8 @@ fn open<'o>(
     };
     let mut table = ObjectTable::within(walk_memory);
     let mut signs = DocumentSigns::default();
-    let mut stated_encryption = StatedEncryption::at_the_end_of(&document);
     find_objects(&document, &mut table);
+    let mut stated_encryption = StatedEncryption::at_the_end_of(&document);
     let mut length_value_walk = LengthValueWalk::new(&document);
     for index in 0..table.len() {
         if let Some(hint_table) = read_object(&document, &mut table, index, &mut signs) {
