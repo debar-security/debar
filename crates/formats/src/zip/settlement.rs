@@ -1,18 +1,26 @@
+use std::ops::Range;
+
 use debar_platform::input::{InputError, ObjectBytes};
 
+use crate::charged_list::ChargedList;
+use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
     ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
 };
 use crate::object::Object;
+use crate::zip::copied_out::{CopiedOut, DataOfAMember};
 use crate::zip::directories::{
     CENTRAL_RECORD_LENGTH, CENTRAL_RECORD_MAGIC, END_RECORD_LENGTH, END_RECORD_MAGIC, EndRecord,
-    LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
+    LOCAL_HEADER_LENGTH, SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR,
     central_record_length, charge_a_structure, holds_the_magic, last_end_record,
 };
-use crate::zip::headers::{DeclaredSizes, alike_but_for_separators, holds_nothing_as_told};
+use crate::zip::headers::{
+    DeclaredSizes, LOCAL_HEADER_MAGIC, LONGEST_NAME_TESTED, alike_but_for_separators,
+    holds_nothing_as_told, reads_as_a_local_header,
+};
 use crate::zip::listed_sizes::told_by_a_central_record;
-use crate::zip::marks::MarksOf;
+use crate::zip::marks::{MarksOf, MarksOfEither};
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
 
@@ -40,7 +48,7 @@ pub trait MembersRead {
 
     fn is_the_archives_own_module(&self) -> bool;
 
-    fn scanned_apart(&self, at: u64) -> bool;
+    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>>;
 }
 
 impl MembersRead for MembersReadInside<'_> {
@@ -65,8 +73,8 @@ impl MembersRead for MembersReadInside<'_> {
         false
     }
 
-    fn scanned_apart(&self, at: u64) -> bool {
-        (self.scanned_apart)(at)
+    fn scanned_apart_around(&self, at: u64) -> Option<Range<u64>> {
+        (self.scanned_apart_around)(at)
     }
 }
 
@@ -74,6 +82,7 @@ impl MembersRead for MembersReadInside<'_> {
 pub struct Directory {
     pub starts_at: u64,
     said_to_start_at: u64,
+    is_told_by_its_length: bool,
 }
 
 impl Directory {
@@ -139,9 +148,13 @@ impl Statement {
         };
         let mut directories: Vec<Directory> = Vec::new();
         let mut found = |directory: Directory| -> Result<(), InputError> {
-            if !directories.contains(&directory)
-                && holds_the_magic(archive, directory.starts_at, CENTRAL_RECORD_MAGIC)?
-            {
+            let told_already = directories.iter_mut().find(|told| {
+                (told.starts_at, told.said_to_start_at)
+                    == (directory.starts_at, directory.said_to_start_at)
+            });
+            if let Some(told) = told_already {
+                told.is_told_by_its_length |= directory.is_told_by_its_length;
+            } else if holds_the_magic(archive, directory.starts_at, CENTRAL_RECORD_MAGIC)? {
                 directories.push(directory);
             }
             Ok(())
@@ -150,6 +163,7 @@ impl Statement {
             found(Directory {
                 starts_at: *start,
                 said_to_start_at: *start,
+                is_told_by_its_length: false,
             })?;
             for starts_at in lengths
                 .iter()
@@ -158,6 +172,7 @@ impl Statement {
                 found(Directory {
                     starts_at,
                     said_to_start_at: *start,
+                    is_told_by_its_length: true,
                 })?;
             }
         }
@@ -205,11 +220,18 @@ impl Statement {
             || u64::from(self.end_record.directory_length) <= self.end_record.at
     }
 
-    fn is_read_alike_from_either_end(&self, archive: &Object<'_>) -> bool {
-        matches!(
-            self.leads_to,
-            LeadsTo::OneDirectory { directory, .. } if directory.is_where_it_is_said_to_be()
-        ) && self.end_record.ends_at() == archive.length()
+    fn directories(&self) -> &[Directory] {
+        match &self.leads_to {
+            LeadsTo::NoDirectory => &[],
+            LeadsTo::OneDirectory { directory, .. } => std::slice::from_ref(directory),
+            LeadsTo::Several(several) => several,
+        }
+    }
+
+    fn lies_whole_in(&self, copy: &Range<u64>) -> bool {
+        self.zip64.are_sound
+            && copy.contains(&self.end_record.at)
+            && self.zip64.found.iter().all(|wide| copy.contains(&wide.at))
     }
 }
 
@@ -235,6 +257,7 @@ pub fn end_of_the_archive(archive: &Object<'_>) -> Result<Option<EndOfTheArchive
 pub fn settled(
     archive: &Object<'_>,
     read: &dyn MembersRead,
+    memory: &BoundedMemory,
     told_in_several_ways: ToldInSeveralWays,
     not_read: &mut dyn FnMut(ListedMember),
 ) -> Result<Settled, InputError> {
@@ -243,10 +266,17 @@ pub fn settled(
         read,
         told_in_several_ways,
         not_read,
-        end_records: MarksOf::of(archive, END_RECORD_MAGIC),
+        marks: MarksOfEither::of(archive, [END_RECORD_MAGIC, &LOCAL_HEADER_MAGIC]),
+        end_records_copied: CopiedOut::end_records(archive),
+        headers_copied: CopiedOut::local_headers(archive),
+        headers_not_read: ChargedList::within(memory),
+        members_handed_on: ChargedList::within(memory),
         records: ReadInPieces::of(archive),
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
+        marks_followed_to: 0,
+        not_kept_in_memory: None,
+        memory,
     }
     .settled()
 }
@@ -256,23 +286,22 @@ struct Settling<'a, 'o> {
     read: &'a dyn MembersRead,
     told_in_several_ways: ToldInSeveralWays,
     not_read: &'a mut dyn FnMut(ListedMember),
-    end_records: MarksOf<'a, 'o>,
+    marks: MarksOfEither<'a, 'o>,
+    end_records_copied: CopiedOut<'a, 'o>,
+    headers_copied: CopiedOut<'a, 'o>,
+    headers_not_read: ChargedList<u64>,
+    members_handed_on: ChargedList<MemberHandedOn>,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
+    marks_followed_to: u64,
+    not_kept_in_memory: Option<u64>,
+    memory: &'a BoundedMemory,
 }
 
-#[derive(Clone, Copy)]
-struct DataOfAMember {
-    starts_at: u64,
-    ends_at: u64,
-    is_stored: bool,
-}
-
-impl DataOfAMember {
-    const fn holds(&self, at: u64) -> bool {
-        self.starts_at <= at && at < self.ends_at
-    }
+struct MemberHandedOn {
+    header_at: u64,
+    data: DataOfAMember,
 }
 
 struct CentralRecord {
@@ -298,32 +327,20 @@ enum Standing {
 impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
         let mut last: Option<Statement> = None;
-        let mut told_in_compressed_data: Option<u64> = None;
         let mut lists_bytes_twice: Option<u64> = None;
-        let mut from = 0u64;
-        while let Some(end_record) = self.next_end_record(from)? {
+        let mut an_archive_ends_here = false;
+        while let Some(end_record) = self.next_end_record()? {
+            an_archive_ends_here = true;
             let at = end_record.at;
-            from = at.saturating_add(1);
-            if self.read.scanned_apart(at) {
-                continue;
-            }
             let statement = Statement::of(self.archive, end_record)?;
-            if let Some(data) = self.data_holding(at)? {
-                match self.about_its_own_member(&statement, data)? {
-                    AboutItsOwnMember::ReadWithIt => {}
-                    AboutItsOwnMember::ReadOnlyBesideIt => {
-                        told_in_compressed_data.get_or_insert(at);
-                    }
-                    AboutItsOwnMember::No => return self.contradicted(&statement),
-                }
+            if self.is_read_whole_in_a_copy(&statement)? {
                 continue;
             }
             match &statement.leads_to {
                 LeadsTo::NoDirectory => {}
                 LeadsTo::Several(_) => return self.contradicted(&statement),
                 LeadsTo::OneDirectory { directory, ends_at } => {
-                    let followed = self.followed(directory, *ends_at, None)?;
-                    match followed {
+                    match self.followed(directory, *ends_at)? {
                         Followed::ToItsEnd {
                             listed,
                             some_share_bytes,
@@ -341,50 +358,200 @@ impl Settling<'_, '_> {
             self.last_statement_at = at;
             last = Some(statement);
         }
-        let Some(last) = last else {
-            return Ok(told_in_compressed_data
-                .map_or(Settled::EveryListedMemberIsAccountedFor, |at| {
-                    Settled::Contradicted { at }
-                }));
-        };
-        if self.leaves_its_archive_untold(&last)? {
+        if let Some(last) = last
+            && self.leaves_its_archive_untold(&last)?
+        {
             return self.contradicted(&last);
         }
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
         }
-        Ok(match told_in_compressed_data {
-            Some(at) if !last.is_read_alike_from_either_end(self.archive) => {
-                Settled::Contradicted { at }
-            }
-            _ => Settled::EveryListedMemberIsAccountedFor,
-        })
+        if an_archive_ends_here && let Some(at) = self.header_left_out()? {
+            return Ok(Settled::AHeaderIsLeftOut { at });
+        }
+        Ok(Settled::EveryListedMemberIsAccountedFor)
     }
 
-    fn next_end_record(&mut self, from: u64) -> Result<Option<EndRecord>, InputError> {
-        let mut at = from;
-        while let Some(found) = self.end_records.next_from(at)? {
-            let fixed = read_within(self.archive, found, END_RECORD_LENGTH)?.unwrap_or_default();
-            if let Some(end_record) = EndRecord::at_the_start_of(&fixed, found) {
+    fn next_end_record(&mut self) -> Result<Option<EndRecord>, InputError> {
+        while let Some((at, mark)) = self.marks.next_from(self.marks_followed_to)? {
+            self.marks_followed_to = at.saturating_add(1);
+            if *mark == LOCAL_HEADER_MAGIC {
+                self.header_noted(at)?;
+                continue;
+            }
+            let fixed = read_within(self.archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
+            if let Some(end_record) = EndRecord::at_the_start_of(&fixed, at) {
                 return Ok(Some(end_record));
             }
-            at = found.saturating_add(1);
         }
         Ok(None)
     }
 
+    fn header_noted(&mut self, at: u64) -> Result<(), InputError> {
+        charge_a_structure(self.archive)?;
+        let is_read = self
+            .read
+            .first_from(at)
+            .is_some_and(|(read_at, _)| read_at == at);
+        if is_read
+            || self.a_whole_copy_around(at)?.is_some()
+            || !self.reads_as_a_header_of_something(at)?
+        {
+            return Ok(());
+        }
+        if !self.headers_not_read.pushed(at) {
+            self.not_kept_in_memory.get_or_insert(at);
+        }
+        Ok(())
+    }
+
+    fn reads_as_a_header_of_something(&self, at: u64) -> Result<bool, InputError> {
+        let left = self.archive.length().saturating_sub(at);
+        let length = LOCAL_HEADER_LENGTH
+            .saturating_add(LONGEST_NAME_TESTED)
+            .min(left);
+        let header = read_within(self.archive, at, length)?.unwrap_or_default();
+        if !reads_as_a_local_header(&header) {
+            return Ok(false);
+        }
+        let local = Fields::of(&header);
+        let sizes = DeclaredSizes {
+            compressed: u64::from(local.u32_at(18)),
+            real: u64::from(local.u32_at(22)),
+        };
+        let holds_nothing = holds_nothing_as_told(
+            self.archive,
+            data_of_a_header_at(at, &local),
+            sizes,
+            local.u16_at(8),
+            local.u16_at(6),
+        )?;
+        Ok(!holds_nothing)
+    }
+
+    fn header_left_out(&mut self) -> Result<Option<u64>, InputError> {
+        if self.not_kept_in_memory.is_some() {
+            return Ok(self.not_kept_in_memory);
+        }
+        self.members_handed_on.sort_by_key(|member| member.header_at);
+        let headers = std::mem::replace(
+            &mut self.headers_not_read,
+            ChargedList::within(self.memory),
+        );
+        for at in headers.as_slice().iter().copied() {
+            charge_a_structure(self.archive)?;
+            let members = self.members_handed_on.as_slice();
+            let handed_on = members
+                .partition_point(|member| member.header_at <= at)
+                .checked_sub(1)
+                .and_then(|index| members.get(index));
+            if handed_on.is_some_and(|member| member.header_at == at) {
+                continue;
+            }
+            let data = match handed_on.map(|member| member.data) {
+                Some(data) if data.holds(at) => Some(data),
+                _ => self.data_holding(at)?,
+            };
+            let is_carried = match data {
+                Some(data) if data.method == STORED => true,
+                Some(data) => self.headers_copied.hold_the_header_at(data, at)?,
+                None => false,
+            };
+            if !is_carried {
+                return Ok(Some(at));
+            }
+        }
+        Ok(None)
+    }
+
+    fn a_whole_copy_around(&mut self, at: u64) -> Result<Option<Range<u64>>, InputError> {
+        if let Some(part) = self.read.scanned_apart_around(at) {
+            return Ok(Some(part));
+        }
+        Ok(self
+            .data_holding(at)?
+            .filter(|data| data.method == STORED)
+            .map(|data| data.starts_at..data.ends_at))
+    }
+
+    fn is_read_whole_in_a_copy(&mut self, statement: &Statement) -> Result<bool, InputError> {
+        if statement.directories().is_empty() {
+            return Ok(false);
+        }
+        let at = statement.end_record.at;
+        if let Some(copy) = self.a_whole_copy_around(at)? {
+            return self.tells_only_of(&copy, statement);
+        }
+        let Some(data) = self.data_holding(at)? else {
+            return Ok(false);
+        };
+        while let Some(copy) = self
+            .end_records_copied
+            .next_copy_around_an_end_record(data, at)?
+        {
+            if self.tells_only_of(&copy, statement)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn tells_only_of(
+        &mut self,
+        copy: &Range<u64>,
+        statement: &Statement,
+    ) -> Result<bool, InputError> {
+        if !statement.lies_whole_in(copy) {
+            return Ok(false);
+        }
+        for directory in statement.directories() {
+            if !directory.is_told_by_its_length || !self.lists_only_what_lies_in(copy, directory)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn lists_only_what_lies_in(
+        &mut self,
+        copy: &Range<u64>,
+        directory: &Directory,
+    ) -> Result<bool, InputError> {
+        let mut at = directory.starts_at;
+        while let Some(record) = self.central_record_at(at)? {
+            let next = at.saturating_add(record.length);
+            if at < copy.start || next > copy.end {
+                return Ok(false);
+            }
+            at = next;
+            let Some(told_at) = record.local_header_at else {
+                return Ok(false);
+            };
+            let place = directory.place_of(told_at);
+            for outside in [Some(told_at), place]
+                .into_iter()
+                .flatten()
+                .filter(|place| !copy.contains(place))
+            {
+                if self.a_header_lies_unread_at(outside)? {
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(directory.starts_at >= copy.start)
+    }
+
+    fn a_header_lies_unread_at(&self, at: u64) -> Result<bool, InputError> {
+        let is_read = self
+            .read
+            .first_from(at)
+            .is_some_and(|(read_at, _)| read_at == at);
+        Ok(!is_read && holds_the_magic(self.archive, at, &LOCAL_HEADER_MAGIC)?)
+    }
+
     fn contradicted(&mut self, statement: &Statement) -> Result<Settled, InputError> {
         if self.told_in_several_ways == ToldInSeveralWays::HandedOn {
-            let one;
-            let directories = match &statement.leads_to {
-                LeadsTo::NoDirectory => &[],
-                LeadsTo::OneDirectory { directory, .. } => {
-                    one = [*directory];
-                    one.as_slice()
-                }
-                LeadsTo::Several(several) => several.as_slice(),
-            };
-            for directory in directories {
+            for directory in statement.directories() {
                 self.what_one_way_tells_of_handed_on(directory)?;
             }
         }
@@ -428,7 +595,6 @@ impl Settling<'_, '_> {
         &mut self,
         directory: &Directory,
         ends_at: u64,
-        only_within: Option<DataOfAMember>,
     ) -> Result<Followed, InputError> {
         let mut listed = 0u64;
         let mut at = directory.starts_at;
@@ -445,27 +611,35 @@ impl Settling<'_, '_> {
             let Some(told_at) = record.local_header_at else {
                 return Ok(Followed::Contradicted);
             };
-            let place = directory.place_of(told_at);
-            if let Some(data) = only_within {
-                if place.is_some_and(|place| data.holds(place)) {
-                    continue;
-                }
+            let place = directory.place_of(told_at).unwrap_or(u64::MAX);
+            if place != told_at && self.a_header_lies_unread_at(told_at)? {
                 return Ok(Followed::Contradicted);
             }
-            let place = place.unwrap_or(u64::MAX);
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
                 Standing::NotRead { data_at, length } => {
                     some_share_bytes |=
                         self.data_holding(place)?.is_some() || handed_on.contains(&place);
+                    let data = DataOfAMember {
+                        starts_at: data_at,
+                        ends_at: place.saturating_add(length),
+                        method: Fields::of(&record.fixed).u16_at(10),
+                    };
+                    let is_kept = self.members_handed_on.pushed(MemberHandedOn {
+                        header_at: place,
+                        data,
+                    });
+                    if !is_kept {
+                        self.not_kept_in_memory.get_or_insert(place);
+                    }
                     self.handed_on(&record, place, length);
-                    handed_on = data_at..place.saturating_add(length);
+                    handed_on = data_at..data.ends_at;
                     found_after = place.saturating_add(1);
                 }
                 Standing::ToldOtherwise { .. } => return Ok(Followed::Contradicted),
                 Standing::NothingLiesThere => {
                     let another_program_finds_one = !directory.is_where_it_is_said_to_be()
-                        && holds_the_magic(self.archive, told_at, LOCAL_HEADER_MAGIC)?;
+                        && holds_the_magic(self.archive, told_at, &LOCAL_HEADER_MAGIC)?;
                     if another_program_finds_one {
                         return Ok(Followed::Contradicted);
                     }
@@ -593,7 +767,7 @@ impl Settling<'_, '_> {
 
     fn local_header_at(&mut self, at: u64) -> Result<Option<[u8; 30]>, InputError> {
         let header = self.headers.read::<30>(at)?;
-        Ok(header.filter(|header| header.starts_with(LOCAL_HEADER_MAGIC)))
+        Ok(header.filter(|header| header.starts_with(&LOCAL_HEADER_MAGIC)))
     }
 
     fn names_agree(
@@ -630,43 +804,9 @@ impl Settling<'_, '_> {
         let data = DataOfAMember {
             starts_at: data_at,
             ends_at: data_at.saturating_add(packed),
-            is_stored: method == STORED,
+            method,
         };
         Ok(data.holds(at).then_some(data))
-    }
-
-    fn about_its_own_member(
-        &mut self,
-        statement: &Statement,
-        data: DataOfAMember,
-    ) -> Result<AboutItsOwnMember, InputError> {
-        if matches!(statement.leads_to, LeadsTo::NoDirectory) {
-            return Ok(AboutItsOwnMember::ReadWithIt);
-        }
-        if !data.is_stored {
-            return Ok(AboutItsOwnMember::ReadOnlyBesideIt);
-        }
-        let stays_inside = match &statement.leads_to {
-            LeadsTo::NoDirectory => true,
-            LeadsTo::OneDirectory { directory, ends_at } => {
-                data.holds(directory.starts_at)
-                    && matches!(
-                        self.followed(directory, *ends_at, Some(data))?,
-                        Followed::ToItsEnd { .. }
-                    )
-            }
-            LeadsTo::Several(several) => {
-                !several.is_empty()
-                    && several.iter().all(|directory| {
-                        data.holds(directory.starts_at) && !directory.is_where_it_is_said_to_be()
-                    })
-            }
-        };
-        Ok(if stays_inside {
-            AboutItsOwnMember::ReadWithIt
-        } else {
-            AboutItsOwnMember::No
-        })
     }
 
     fn leaves_its_archive_untold(&self, last: &Statement) -> Result<bool, InputError> {
@@ -713,13 +853,14 @@ impl Settling<'_, '_> {
                 let moved_as_the_directory_is = Directory {
                     starts_at: found,
                     said_to_start_at: from,
+                    is_told_by_its_length: false,
                 }
                 .place_of(listed_at);
                 for place in [Some(listed_at), moved_as_the_directory_is]
                     .into_iter()
                     .flatten()
                 {
-                    if holds_the_magic(self.archive, place, LOCAL_HEADER_MAGIC)? {
+                    if holds_the_magic(self.archive, place, &LOCAL_HEADER_MAGIC)? {
                         return Ok(true);
                     }
                 }
@@ -728,12 +869,6 @@ impl Settling<'_, '_> {
         }
         Ok(false)
     }
-}
-
-enum AboutItsOwnMember {
-    ReadWithIt,
-    ReadOnlyBesideIt,
-    No,
 }
 
 const NOTHING: DeclaredSizes = DeclaredSizes {

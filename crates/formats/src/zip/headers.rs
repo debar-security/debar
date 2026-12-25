@@ -12,7 +12,7 @@ const CENTRAL_HEADER_MAGIC: [u8; 4] = *b"PK\x01\x02";
 const DATA_DESCRIPTOR_MAGIC_LENGTH: u64 = 4;
 pub const LOCAL_HEADER_LENGTH: u64 = 30;
 pub const CENTRAL_HEADER_LENGTH: u64 = 46;
-const LONGEST_NAME_TESTED: u64 = 255;
+pub const LONGEST_NAME_TESTED: u64 = 255;
 const ENCRYPTED: u16 = 0x0001;
 const SIZES_IN_A_DATA_DESCRIPTOR: u16 = 0x0008;
 const MASKED_HEADER: u16 = 0x2000;
@@ -165,6 +165,10 @@ pub struct ItsStartHeld<'b> {
 }
 
 impl<'b> ItsStartHeld<'b> {
+    pub fn start(&self) -> &[u8] {
+        &self.start
+    }
+
     pub fn read_from(object: &'b dyn ObjectBytes) -> Result<Self, InputError> {
         let held = object
             .length()
@@ -288,8 +292,7 @@ impl Telling {
     }
 }
 
-pub fn reads_as_a_local_header(object: &ItsStartHeld<'_>) -> bool {
-    let bytes = object.start.as_slice();
+pub fn reads_as_a_local_header(bytes: &[u8]) -> bool {
     if bytes.len() < METHOD_ENDS_AT || !bytes.starts_with(&LOCAL_HEADER_MAGIC) {
         return false;
     }

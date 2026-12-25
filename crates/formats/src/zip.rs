@@ -1,5 +1,6 @@
 mod bytes_in_use;
 mod catalogue;
+mod copied_out;
 mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
@@ -135,6 +136,7 @@ impl FormatModule for ZipArchives {
         Ok(settlement::settled(
             object,
             read,
+            read.memory,
             told_in_several_ways,
             not_read,
         )?)
@@ -154,7 +156,7 @@ impl FormatModule for ZipArchives {
 }
 
 fn left_out_if_it_is_a_header(from: &ItsStartHeld<'_>, left_out: LeftOutOfAFind) -> HeaderCheck {
-    if reads_as_a_local_header(from) {
+    if reads_as_a_local_header(from.start()) {
         HeaderCheck::LeavesOut(left_out)
     } else {
         HeaderCheck::HoldsNothingOfItsFormat {

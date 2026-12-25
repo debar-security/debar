@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use debar_formats::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, DecodingEnd, Holds, Object,
     ObjectWindow, PartBytes, ReadFrom, StatesBytesInUse,
@@ -82,11 +84,10 @@ impl AccountOfAnObject {
         }
     }
 
-    pub(crate) fn a_part_scanned_the_byte_at(&self, offset: u64) -> bool {
-        let the_byte = ObjectWindow { offset, length: 1 };
+    pub(crate) fn what_its_parts_scanned_around(&self, offset: u64) -> Option<Range<u64>> {
         self.accounts
-            .each_gap_in(the_byte, &mut |_| AfterTheWindow::Stop)
-            .is_ok_and(|looked| looked == AfterTheWindow::GoOn)
+            .scanned_around(offset)
+            .map(|window| window.offset..window.end())
     }
 
     pub(crate) fn closed_with(

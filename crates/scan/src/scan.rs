@@ -33,6 +33,7 @@ use debar_matching::{
 
 use std::cell::{OnceCell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
+use std::ops::Range;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -1219,6 +1220,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .collect();
         left_out_by_name_at.sort_unstable();
         let apart = self.accounts.read_apart(&self.current().bytes);
+        let memory = self.accounts.memory().clone();
         let modules = self.modules;
         let most_files = usize::try_from(self.settings.limits.extra_content.most_files)
             .unwrap_or(usize::MAX)
@@ -1231,11 +1233,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             &MembersReadInside {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
-                scanned_apart: &|at| {
+                scanned_apart_around: &|at| {
                     let mut scan = scan.borrow_mut();
-                    scan.current().a_part_waiting_holds_the_byte_at(at)
-                        || scan.a_part_was_searched_for(FOUND_AS_ONE_MEMBER, at)
+                    scan.current()
+                        .the_part_waiting_around(at)
+                        .or_else(|| scan.the_part_searched_around(FOUND_AS_ONE_MEMBER, at))
                 },
+                memory: &memory,
             },
             told_in_several_ways,
             &mut |member| {
@@ -1248,7 +1252,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         );
         let is_settled = matches!(
             settled,
-            Ok(Settled::EveryListedMemberIsAccountedFor | Settled::BytesAreListedTwice { .. })
+            Ok(
+                Settled::EveryListedMemberIsAccountedFor
+                    | Settled::BytesAreListedTwice { .. }
+                    | Settled::AHeaderIsLeftOut { .. }
+            )
         );
         if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
             not_read.clear();
@@ -1256,7 +1264,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
-            Ok(Settled::Contradicted { .. } | Settled::BytesAreListedTwice { .. })
+            Ok(
+                Settled::Contradicted { .. }
+                | Settled::BytesAreListedTwice { .. }
+                | Settled::AHeaderIsLeftOut { .. },
+            )
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
                 self.damage_named_where_it_matters();
             }
@@ -3846,7 +3858,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn name_a_find_left_out(&mut self, find: &EmbeddedFind, left_out: LeftOutOfAFind) -> Flow {
         if !self.content_left_unscanned_matters()
             || self.embedding_of(find) == Embedding::FragmentOfAMemberAPartScanned
-            || self.a_part_was_searched_for(find.scanned_as, find.starts_at)
+            || self
+                .the_part_searched_around(find.scanned_as, find.starts_at)
+                .is_some()
         {
             return Flow::Continue;
         }
@@ -3871,22 +3885,25 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn a_part_was_searched_for(&mut self, kind: ObjectKind, at: u64) -> bool {
-        let account = self.current().account.as_ref();
-        if account.is_some_and(|account| account.a_part_scanned_the_byte_at(at)) {
-            return true;
-        }
+    fn the_part_searched_around(&mut self, kind: ObjectKind, at: u64) -> Option<Range<u64>> {
         let carrying = self
             .current_mut()
             .bytes_its_parts_carry
             .holding_whole(at, at.saturating_add(1));
-        carrying.is_some_and(|carrying| {
+        let was_searched = |carrying: &CarriedStretch| {
             carrying.part.archives == Some(ArchivesSought::AtEveryOffset)
                 || self
                     .modules
                     .claiming(kind)
                     .any(|module| module.kinds().contains(&carrying.part.searched_as))
-        })
+        };
+        carrying
+            .filter(was_searched)
+            .map(|carrying| carrying.start..carrying.end)
+            .or_else(|| {
+                let account = self.current().account.as_ref()?;
+                account.what_its_parts_scanned_around(at)
+            })
     }
 
     fn embedded_find_scanned(

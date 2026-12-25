@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
@@ -202,11 +203,12 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
-    pub(crate) fn a_part_waiting_holds_the_byte_at(&self, at: u64) -> bool {
+    pub(crate) fn the_part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
         self.windows_of_parts_waiting
             .range(..=at)
             .next_back()
-            .is_some_and(|(_, ends_at)| at < *ends_at)
+            .filter(|(_, ends_at)| at < **ends_at)
+            .map(|(starts_at, ends_at)| *starts_at..*ends_at)
     }
 
     fn trust(&mut self) {

@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
@@ -429,7 +430,12 @@ impl Catalogue {
         let most_files = context.most_files().unwrap_or(u64::MAX);
         let mut not_read = 0u64;
         let pending_before = self.pending.len();
-        let settled = settled(object, &read, told_in_several_ways, &mut |member| {
+        let settled = settled(
+            object,
+            &read,
+            &self.memory,
+            told_in_several_ways,
+            &mut |member| {
             if !member.holds_nothing() {
                 not_read = not_read.saturating_add(1);
                 if unread_is_scanned && not_read <= most_files {
@@ -449,13 +455,16 @@ impl Catalogue {
             context.reached_silently(Limit::DamagedStructure);
         }
         match settled {
-            Settled::Contradicted { .. } | Settled::BytesAreListedTwice { .. }
+            Settled::Contradicted { .. }
+            | Settled::BytesAreListedTwice { .. }
+            | Settled::AHeaderIsLeftOut { .. }
                 if context.records_wanted() =>
             {
                 context.reached_silently(Limit::DamagedStructure);
             }
             Settled::Contradicted { .. }
             | Settled::BytesAreListedTwice { .. }
+            | Settled::AHeaderIsLeftOut { .. }
             | Settled::EveryListedMemberIsAccountedFor => {}
         }
         Ok(())
@@ -521,8 +530,8 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
         true
     }
 
-    fn scanned_apart(&self, _at: u64) -> bool {
-        false
+    fn scanned_apart_around(&self, _at: u64) -> Option<Range<u64>> {
+        None
     }
 }
 
