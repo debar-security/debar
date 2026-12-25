@@ -60,6 +60,14 @@ What each setting that bounds a scan's work holds it to, at any value it is give
 - A likeness of icons found before `limits.scan-work` is reached still counts after it; only measuring or comparing anew is refused.
 - It takes no `unbounded` and no 0.
 
+## limits.executable-imports Bounds The Functions Read From A Windows Program's Import Table
+
+- The import table of a program that names more functions than this, over all its libraries, is not hashed, and `executable-imports` is named among the limits reached with no limit alert, so with nothing detected the program is not wholly scanned.
+- A program that names exactly this many is hashed.
+- The rest of the program is scanned as it is without the bound.
+- Reading and hashing the table is charged to `limits.scan-work`; a scan that reaches that limit while reading names `scan-work`.
+- It takes no `unbounded` and no 0.
+
 ## memory.produced-bytes Leaves Detections Unchanged In A Decompressed Gzip Or ZIP Member
 
 - A gzip member and a deflated ZIP member scanned at `0B` give the same detections and verdict as at the default.

@@ -9,6 +9,7 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | `.cvd`, `.cld`, `.cud` | containers holding the files below |
 | `.hdb`, `.hsb`, `.hdu`, `.hsu` | hashes of whole files |
 | `.mdb`, `.msb`, `.mdu`, `.msu` | hashes of the sections of executables |
+| `.imp` | hashes of what 32-bit Windows programs import: the MD5, SHA-1 or SHA-256 of the text of their import tables, its length or `*`, and a name |
 | `.ndb`, `.ndu` | extended signatures |
 | `.db` | basic signatures: a name, `=` and a body, looked for anywhere in anything |
 | `.sdb` | extended signatures, which also change how every web page is matched, below |
@@ -26,7 +27,6 @@ Debar reads the databases of the signature format `README.md` names. A folder of
 | Files or signatures | What they hold |
 | --- | --- |
 | `.yar`, `.yara` | YARA rules; a file holding only comments leaves nothing out |
-| `.imp` | hashes of import tables |
 | `.ioc` | indicators of compromise |
 | `.pwdb` | passwords to try on archives |
 | `.cat` | security catalogues |
@@ -68,7 +68,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 | `other-lzw` | decodes a PDF's streams up to their LZW filter | names `pdf-lzw-streams` |
 | `unpack-upx` and the other `unpack-` switches | does not unpack executables of that packer | names the packed image, such as `upx-packed-image` |
 | `other-image-fuzzy-hash`, `other-png`, `other-gif`, `other-jpeg`, `other-tiff` | makes no fingerprint of such a picture | names `picture-fingerprint`, when a signature could test it |
-| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
+| `regular-expression-support`, `executable-icons`, `executable-section-hashes`, `executable-import-hashes`, `phishing-engine`, `executable-certificates`, all of `BYTECODE` | the signatures that need it cannot detect | counts them in `signatures_left_out`, with `cause` `database-switch` |
 | `other-pdf-name-objects` | does not check a PDF's names | nothing: only the line at the compile |
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
@@ -79,7 +79,7 @@ Turning off something Debar does not do changes nothing, and [`not-scanned/`](no
 
 ## Lines that load but never detect
 
-The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits). The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A malformed line fails the compile, naming its file and line, as it does there.
+The scanner the format was written for loads some signatures it then never reports. Debar does the same, so a set that works there keeps working here: a signature with a name that is not UTF-8 text, for an unknown target, with an attribute Debar's functionality level does not know, or outside that level, a basic signature whose body starts with an equals sign, or an archive entry signature with a size above 2147483647 or an encryption flag above 2 (both read by their low 32 bits). The account counts each (`never_reports`, `target_not_loaded`, `not_loaded`, `outside_functionality_level`). A hash of the import table of a 64-bit program never detects either, since only 32-bit programs are hashed; nothing counts it, for a hash does not say which kind it is of. A malformed line fails the compile, naming its file and line, as it does there.
 
 ## What a folder may hold
 

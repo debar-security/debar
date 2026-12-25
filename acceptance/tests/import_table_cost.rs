@@ -1,0 +1,182 @@
+#![forbid(unsafe_code)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+
+use std::path::Path;
+use std::process::Command;
+
+use acceptance::windows_executable::program_with_imports;
+use acceptance::{
+    compile, instructions_to_measure_scan, release_binaries, run, scratch_directory, write_file,
+};
+use serde_json::Value;
+
+const FILE_TYPES: &str = "0:0:4d5a:DOS executable:CL_TYPE_ANY:CL_TYPE_MSEXE\n";
+const MD5: &str = "00112233445566778899aabbccddeeff:*:Test.Md5\n";
+const EVERY_DIGEST: &str = "\
+00112233445566778899aabbccddeeff:*:Test.Md5
+00112233445566778899aabbccddeeff00112233:*:Test.Sha1
+00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff:*:Test.Sha256
+";
+const MOST_INSTRUCTIONS_FOR_A_UNIT: u64 = 70;
+const FEWEST_INSTRUCTIONS_FOR_A_UNIT: u64 = 10;
+const SECTION_ADDRESS: u32 = 0x1000;
+const BY_ORDINAL: u32 = 0x8000_0000;
+const LIBRARY_BYTES: usize = 20;
+const FUNCTIONS: usize = 20_000;
+
+struct Table {
+    library: Vec<u8>,
+    libraries: usize,
+    functions: Vec<u32>,
+    names: Vec<u8>,
+}
+
+impl Table {
+    fn of(library: &[u8], functions: impl Fn(usize) -> u32, names: Vec<u8>) -> Self {
+        Self {
+            library: library.to_vec(),
+            libraries: 1,
+            functions: (0..FUNCTIONS).map(functions).collect(),
+            names,
+        }
+    }
+
+    fn program(&self) -> Vec<u8> {
+        let address = |offset: usize| SECTION_ADDRESS + u32::try_from(offset).unwrap();
+        let mut section = self.names.clone();
+        section.resize(names_at() + self.names.len(), 0);
+        section.rotate_right(names_at());
+        let library_at = address(section.len());
+        section.extend_from_slice(&self.library);
+        section.push(0);
+        let list_at = address(section.len());
+        for function in self.functions.iter().chain([&0]) {
+            section.extend_from_slice(&function.to_le_bytes());
+        }
+        section.resize(section.len() + 0x400, 0);
+        for index in 0..self.libraries {
+            let at = index * LIBRARY_BYTES;
+            section[at + 12..at + 16].copy_from_slice(&library_at.to_le_bytes());
+            section[at + 16..at + 20].copy_from_slice(&list_at.to_le_bytes());
+        }
+        program_with_imports(&section, names_at())
+    }
+}
+
+const fn names_at() -> usize {
+    1025 * LIBRARY_BYTES
+}
+
+fn name_address(offset: usize) -> u32 {
+    SECTION_ADDRESS + u32::try_from(names_at() + offset).unwrap()
+}
+
+fn shapes() -> Vec<(&'static str, Table)> {
+    let short_names = [0, 0, b'f', 0].repeat(FUNCTIONS);
+    let long_name = [&[0, 0][..], &[b'N'; 256]].concat();
+    let scattered = [&[0, 0][..], &[b'n'; 62]].concat().repeat(FUNCTIONS);
+    vec![
+        (
+            "numbered functions",
+            Table::of(b"a.dll", |_| BY_ORDINAL + 60_000, Vec::new()),
+        ),
+        (
+            "numbered functions with names",
+            Table::of(b"oleaut32.dll", |_| BY_ORDINAL + 411, Vec::new()),
+        ),
+        (
+            "short names in order",
+            Table::of(b"a.dll", |at| name_address(at * 4), short_names),
+        ),
+        (
+            "one name of 256 bytes",
+            Table::of(&[b'L'; 256], |_| name_address(0), long_name),
+        ),
+        (
+            "names scattered over the file",
+            Table::of(
+                b"a.dll",
+                |at| name_address(at.wrapping_mul(7919) % (FUNCTIONS - 8) * 64),
+                scattered,
+            ),
+        ),
+        (
+            "one list for every library",
+            Table {
+                libraries: 1024,
+                functions: vec![BY_ORDINAL + 7; 20],
+                ..Table::of(b"a.dll", |_| 0, Vec::new())
+            },
+        ),
+        (
+            "libraries without functions",
+            Table {
+                libraries: 1024,
+                functions: Vec::new(),
+                ..Table::of(b"a.dll", |_| 0, Vec::new())
+            },
+        ),
+    ]
+}
+
+fn units_to_scan(image: &Path, input: &Path) -> u64 {
+    let measured = run(Command::new(&release_binaries().unwrap().debar)
+        .arg("measure-scan")
+        .arg("--image")
+        .arg(image)
+        .arg(input))
+    .unwrap();
+    let measured: Value = serde_json::from_slice(&measured).unwrap();
+    measured["work_units"].as_u64().unwrap()
+}
+
+#[test]
+fn hashing_an_import_table_costs_about_what_it_is_charged_whatever_the_table_repeats() {
+    let mut out_of_step = Vec::new();
+    for (digests, lines) in [("md5", MD5), ("every-digest", EVERY_DIGEST)] {
+        let directory = scratch_directory(&format!("import-table-cost-{digests}")).unwrap();
+        let image_with = |test: &str, lines: Option<&str>| {
+            let databases = directory.join(test);
+            std::fs::create_dir(&databases).unwrap();
+            write_file(&databases.join("types.ftm"), FILE_TYPES.as_bytes()).unwrap();
+            write_file(
+                &databases.join("own.hdb"),
+                b"00112233445566778899aabbccddeeff:1:A\n",
+            )
+            .unwrap();
+            if let Some(lines) = lines {
+                write_file(&databases.join("own.imp"), lines.as_bytes()).unwrap();
+            }
+            compile(&databases, &directory, test).unwrap()
+        };
+        let (hashing, not_hashing) = (image_with("with", Some(lines)), image_with("without", None));
+        for (index, (named, table)) in shapes().into_iter().enumerate() {
+            let its_own = directory.join(index.to_string());
+            std::fs::create_dir(&its_own).unwrap();
+            let input = its_own.join("program");
+            write_file(&input, &table.program()).unwrap();
+            let added = |measured: &dyn Fn(&Path) -> u64| {
+                measured(&hashing.image).saturating_sub(measured(&not_hashing.image))
+            };
+            let spent = added(&|image| {
+                instructions_to_measure_scan(image, std::slice::from_ref(&input), &its_own).unwrap()
+            });
+            let charged = added(&|image| units_to_scan(image, &input)).max(1);
+            let line = format!(
+                "{digests}, {named}: {spent} instructions for {charged} units, {} each",
+                spent / charged
+            );
+            println!("{line}");
+            let costs =
+                charged * FEWEST_INSTRUCTIONS_FOR_A_UNIT..=charged * MOST_INSTRUCTIONS_FOR_A_UNIT;
+            if !costs.contains(&spent) {
+                out_of_step.push(line);
+            }
+        }
+    }
+    assert_eq!(out_of_step, Vec::<String>::new());
+}

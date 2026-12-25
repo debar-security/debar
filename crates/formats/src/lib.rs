@@ -163,7 +163,9 @@ pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
 pub use disk_layouts::{DiskLayouts, WhereAVolumeIsSought, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
-    ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
+    DEFAULT_MOST_EXECUTABLE_IMPORTS, ExecutableIcons, ExecutableImports, ImportsDigested,
+    ImportsWanted, executable_icons, executable_imports, executable_layout,
+    program_executable_facts,
 };
 pub use facts::{
     DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,

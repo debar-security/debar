@@ -189,6 +189,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::ExecutableImports
             | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
@@ -297,6 +298,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::ExecutableImports
             | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
@@ -457,6 +459,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::ExecutableImports
             | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices
@@ -1594,6 +1597,9 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
         (SettingId::IconGroupEntries, Value::Count(count)) => {
             limits.most_icon_group_entries = count;
         }
+        (SettingId::ExecutableImports, Value::Count(count)) => {
+            limits.most_executable_imports = count;
+        }
         (SettingId::RtfObjectDataDepth, Value::Count(count)) => {
             limits.deepest_rtf_object_data = count;
         }
@@ -1741,6 +1747,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::ReadsPerScannedByte
             | SettingId::SectionHashBytesPerObjectByte
             | SettingId::IconGroupEntries
+            | SettingId::ExecutableImports
             | SettingId::RtfObjectDataDepth
             | SettingId::RegularExpressionSteps
             | SettingId::RegularExpressionChoices

@@ -11,6 +11,7 @@ pub enum Seen {
     Matched,
     Hashed,
     SectionHashed,
+    ImportsHashed,
     Alert,
     ScriptFact,
     OtherFact,

@@ -3,19 +3,19 @@ use debar_formats::{
     ByteStore, CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned,
     ContentSwitches, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
     ExecutableFacts, ExtentFound, Fact, FileSystemVolume, FormatModule, HandedBack, HeaderCheck,
-    HookPoints, ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember,
-    LzwStreams, MembersReadInside, ModuleContext, ModuleError, ModuleOutput, NormalisedText,
-    Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production,
-    ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom,
-    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
-    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
-    StoreError, TablesRead, TakenByTheScan, TextsFoundToBePages, ToldInSeveralWays, TriggerFacts,
-    TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
-    WhereAVolumeIsSought, WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons,
-    fingerprint_picture, holds_an_mbr_partition_table, links_in, office_document_in_xml,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format,
+    HookPoints, ImportsDigested, ImportsWanted, ItsMember, LeftByASwitch, LeftOutOfAFind, Limit,
+    LinksInMail, ListedMember, LzwStreams, MembersReadInside, ModuleContext, ModuleError,
+    ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome,
+    PartRole, PartSource, PartitionTablesOpened, PictureFingerprint, PlacesHandedOn,
+    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TablesRead, TakenByTheScan,
+    TextsFoundToBePages, ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, Unpacker,
+    UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought, WhyNoFingerprint,
+    bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -29,7 +29,8 @@ use debar_matching::{
     LinkFinding, LinkRules, LogicalEvent, MatchedGroups, MeasuredIcon, ObjectContext,
     ObjectDigests, PatternDetection, PatternRequest, PatternSettings, ProgramTrigger, Recording,
     ScanStop, SetupWork, SignatureOutcome, StopReason, Trust, TrustingRules, TypeFindsHeld,
-    TypeFound, WorkMeter, executable_section_detections, executable_section_digest_need,
+    TypeFound, WorkMeter, executable_import_detections, executable_import_digest_need,
+    executable_section_detections, executable_section_digest_need,
     selection_tests_picture_fingerprints, whole_object_detections, whole_object_digest_needs,
     whole_object_trust, whole_object_trust_digest_need,
 };
@@ -569,6 +570,7 @@ const fn ends_the_scan(content: Content, limit: Limit) -> bool {
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
+        | Limit::ExecutableImports
         | Limit::RtfObjectDataDepth
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -1795,6 +1797,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(Some(ModuleOutput::ExecutableSections(sections))) => {
                 self.executable_sections(&sections)?
             }
+            Ok(Some(ModuleOutput::ExecutableImports(imports))) => {
+                self.executable_imports(&imports)?
+            }
             Ok(Some(ModuleOutput::TextWithLinks(text))) => self.links_checked(text)?,
             Ok(Some(ModuleOutput::EmbeddedCertificate(certificate))) => {
                 run.blocked.saw(self.blocking_rules()?, &certificate);
@@ -1865,6 +1870,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 .is_err(),
             ModuleOutput::SwitchedOff(_)
             | ModuleOutput::ExecutableSections(_)
+            | ModuleOutput::ExecutableImports(_)
             | ModuleOutput::EveryEmbeddedCertificateRead { .. }
             | ModuleOutput::EmbeddedCertificatesUnreadable { .. }
             | ModuleOutput::ListedMember(_)
@@ -1973,6 +1979,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     | ModuleOutput::Settling { .. }
                     | ModuleOutput::SwitchedOff(_)
                     | ModuleOutput::ExecutableSections(_)
+                    | ModuleOutput::ExecutableImports(_)
                     | ModuleOutput::HookPoint { .. }
                     | ModuleOutput::TextWithLinks(_)
                     | ModuleOutput::ListedMember(_)
@@ -2352,6 +2359,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .keeping_accounts(self.accounts_of_the_current())
             .where_the_tables_read_are(self.current().tables_read.clone())
             .giving_its_hook_points(self.hook_points_given())
+            .digesting_imports(self.imports_wanted()?)
             .following(self.content_switches()?);
         if let Some(trust) = trust {
             context.judging_trust_with(Rc::clone(trust));
@@ -3036,6 +3044,41 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
         }
         tested.ended?;
+        Ok(Flow::Continue)
+    }
+
+    fn imports_wanted(&self) -> Result<ImportsWanted, ScanFailure> {
+        if self.current().kind != Some(ObjectKind::WindowsExecutable)
+            || !self.feature_switched_on(EngineFeature::ExecutableImportHashes)?
+        {
+            return Ok(ImportsWanted::NONE);
+        }
+        Ok(ImportsWanted {
+            digests: executable_import_digest_need(self.image, self.settings.hashes()),
+            most_functions: self.settings.limits.most_executable_imports,
+        })
+    }
+
+    fn executable_imports(&mut self, imports: &ImportsDigested) -> Result<Flow, ScanFailure> {
+        if self.observer.records_sightings() {
+            self.sighted(Sight::ImportsHashed {
+                text_length: imports.text_length,
+                digests: imports.digests,
+            });
+        }
+        let detections = executable_import_detections(
+            self.image,
+            imports.text_length,
+            &imports.digests,
+            self.settings.hashes(),
+        )?;
+        for detection in detections {
+            if self.alert_once_until_the_next_pass(detection.name, detection.indicator)?
+                == Flow::Abort
+            {
+                return Ok(Flow::Abort);
+            }
+        }
         Ok(Flow::Continue)
     }
 
@@ -6114,6 +6157,7 @@ const fn exceeded(limit: Limit) -> Option<EngineAlert> {
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
+        | Limit::ExecutableImports
         | Limit::RtfObjectDataDepth
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -6159,6 +6203,7 @@ const fn leaves_the_scan_short(limit: Limit) -> bool {
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
+        | Limit::ExecutableImports
         | Limit::RtfObjectDataDepth
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes
@@ -6239,6 +6284,7 @@ const fn leaves_content_unread(limit: Limit) -> bool {
         | Limit::SectionHashBytesPerObjectByte
         | Limit::LargestHashedSection
         | Limit::IconGroupEntries
+        | Limit::ExecutableImports
         | Limit::RtfObjectDataDepth
         | Limit::EmailLineFolds
         | Limit::EmailHeaderBytes

@@ -6,11 +6,7 @@ use debar_image::{
     SignatureGroup,
 };
 
-const PURPOSES: [HashPurpose; 3] = [
-    HashPurpose::WholeObjectDetection,
-    HashPurpose::ExecutableSectionDetection,
-    HashPurpose::WholeObjectTrust,
-];
+const PURPOSES: [HashPurpose; 4] = HashPurpose::ALL;
 
 fn fuzzed(data: &[u8]) {
     let Ok(image) = Image::open(data) else {

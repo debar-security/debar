@@ -5118,6 +5118,153 @@ fn limits_icon_group_entries_bounds_the_icon_group_entries_whose_icons_are_compa
     }
 }
 
+fn program_importing_named_functions(functions: usize) -> Vec<u8> {
+    const SECTION_AT: usize = 0x200;
+    const LIBRARY_AT: usize = 0x40;
+    const FUNCTION_AT: usize = 0x50;
+    const LIST_AT: usize = 0x60;
+    let section = (LIST_AT + 4 * (functions + 1) + 0x200).next_multiple_of(0x200);
+    let address = |offset: usize| u32::try_from(0x1000 + offset).unwrap();
+    let mut program = vec![0u8; SECTION_AT + section];
+    let mut put = |at: usize, field: &[u8]| {
+        program[at..at + field.len()].copy_from_slice(field);
+    };
+    put(0, b"MZ\x90");
+    put(0x3c, &0x80u32.to_le_bytes());
+    put(0x80, b"PE\0\0");
+    put(0x86, &1u16.to_le_bytes());
+    put(0x94, &0xe0u16.to_le_bytes());
+    put(0x98, &0x10bu16.to_le_bytes());
+    let section_length = u32::try_from(section).unwrap();
+    for (at, field) in [
+        (0x98 + 16, address(0)),
+        (0x98 + 32, 0x1000),
+        (0x98 + 36, 0x200),
+        (0x98 + 60, 0x200),
+        (0x98 + 92, 16),
+        (0x98 + 104, address(0)),
+        (0x98 + 108, 40),
+        (0x178 + 8, section_length),
+        (0x178 + 12, address(0)),
+        (0x178 + 16, section_length),
+        (0x178 + 20, 0x200),
+        (SECTION_AT + 12, address(LIBRARY_AT)),
+        (SECTION_AT + 16, address(LIST_AT)),
+    ] {
+        put(at, &field.to_le_bytes());
+    }
+    put(SECTION_AT + LIBRARY_AT, b"a.dll");
+    put(SECTION_AT + FUNCTION_AT + 2, b"f");
+    for index in 0..functions {
+        put(
+            SECTION_AT + LIST_AT + 4 * index,
+            &address(FUNCTION_AT).to_le_bytes(),
+        );
+    }
+    program
+}
+
+#[test]
+fn limits_executable_imports_bounds_the_functions_read_from_a_windows_programs_import_table() {
+    const REQUIREMENT: &str =
+        "limits.executable-imports Bounds The Functions Read From A Windows Program's Import Table";
+    const NAME: &str = "Test.Imports";
+    let image_of = |functions: usize| {
+        let text = vec!["a.f"; functions].join(",");
+        let mut builder = builder_typing(b"MZ", ObjectKind::WindowsExecutable);
+        builder.describe_object_kind(
+            ObjectKind::WindowsExecutable,
+            KindDescription {
+                format_name: "WindowsExecutable".to_owned(),
+                groups: vec![RAW],
+                recognition: RecognitionRank::default(),
+                own_bytes: OwnBytes::Matched {
+                    as_kind: None,
+                    recognising_types: false,
+                },
+                matched_again_as: None,
+                found_in_full_scan_retypes: Vec::new(),
+                found_at_an_offset: None,
+                executable: true,
+            },
+        );
+        builder.set_engine_features(&[EngineFeature::ExecutableImportHashes]);
+        let need = DigestNeed {
+            md5: true,
+            ..DigestNeed::default()
+        };
+        builder
+            .add_hash_signature(&HashSignature {
+                purpose: HashPurpose::ExecutableImportDetection,
+                category: Category::Malware,
+                size: HashedSize::Exactly(u32::try_from(text.len()).unwrap()),
+                digest: Digest::Md5(ObjectDigests::of(text.as_bytes(), need).md5.unwrap()),
+                name: NAME,
+                indicator: Indicator::Strong,
+            })
+            .unwrap();
+        builder
+            .add_logical_signature(&LogicalSignature {
+                outcome: LogicalOutcome::Detection,
+                group: RAW,
+                category: Category::Malware,
+                name: "Test.Elsewhere",
+                indicator: Indicator::Strong,
+                expression: &leaf(0),
+                subsignatures: &[content(b"a.dll")],
+                conditions: &LogicalConditions::default(),
+            })
+            .unwrap();
+        builder.finish().unwrap()
+    };
+    let scanned = |functions: usize, given: &[(&str, String)]| {
+        let image = image_of(functions);
+        let program = program_importing_named_functions(functions);
+        let report = scan(
+            &Image::open(&image).unwrap(),
+            &Held(&program),
+            &settings(given),
+            &mut Unobserved,
+        );
+        let limits: Vec<Limit> = report.limits.iter().map(|reached| reached.limit).collect();
+        let found: Vec<String> = report
+            .reported
+            .into_iter()
+            .map(|found| found.name)
+            .collect();
+        (found, limits)
+    };
+    let most = |most: &str| ("limits.executable-imports", most.to_owned());
+    let both = || vec!["Test.Elsewhere".to_owned(), NAME.to_owned()];
+    let elsewhere = || vec!["Test.Elsewhere".to_owned()];
+
+    assert_eq!(scanned(3, &[most("3")]), (both(), vec![]), "{REQUIREMENT}");
+    assert_eq!(
+        scanned(3, &[most("2")]),
+        (elsewhere(), vec![Limit::ExecutableImports]),
+        "{REQUIREMENT}"
+    );
+    assert_eq!(
+        scanned(100_000, &[]),
+        (both(), vec![]),
+        "{REQUIREMENT}: at the default"
+    );
+    assert_eq!(
+        scanned(100_000, &[("limits.scan-work", "40ms".to_owned())]),
+        (elsewhere(), vec![Limit::ScanTime]),
+        "{REQUIREMENT}: past the scan work limit"
+    );
+
+    for refused in ["unbounded", "0"] {
+        let given = EffectiveSettings::from_given(&GivenSettings {
+            settings_file: None,
+            environment: Vec::new(),
+            command_line: vec![("limits.executable-imports".to_owned(), refused.to_owned())],
+        });
+        assert!(given.is_err(), "{REQUIREMENT}: {refused}");
+    }
+}
+
 const LANGUAGES_OF_ONE_ENTRY: u32 = 16;
 const ONE_COLOURS_MEASURING_UNITS: u64 = 632;
 

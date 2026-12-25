@@ -42,3 +42,13 @@ observed = "knowledge/pe-icons.md"
 path = "crates/formats/src/executable_layout/windows_executable_icons/icon_scaling.rs"
 name = "LARGEST_MEASURED_SIDE"
 observed = "knowledge/pe-icons.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/windows_executable_imports.rs"
+name = "MOST_LIBRARIES"
+observed = "knowledge/format-modules-executables.md"
+
+[[bound]]
+path = "crates/formats/src/executable_layout/windows_executable_imports.rs"
+name = "LONGEST_NAME"
+observed = "knowledge/format-modules-executables.md"

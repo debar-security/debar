@@ -385,6 +385,7 @@ fn as_sighted(line: &Value) -> Result<Sighted, String> {
         "matched" => Seen::Matched,
         "hashed" | "trust-tested" => Seen::Hashed,
         "section-hashed" => Seen::SectionHashed,
+        "imports-hashed" => Seen::ImportsHashed,
         "alert" => Seen::Alert,
         "entry" => Seen::Entry,
         "fact" if is_a_script_fact(line) => Seen::ScriptFact,

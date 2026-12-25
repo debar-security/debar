@@ -12,7 +12,8 @@ use debar_image::{FoundBy, ObjectKind, ProgramKind};
 use crate::accounts::AccountsForItself;
 use crate::context::{ModuleContext, PartOutcome, Unpacker, UnpackersSwitchedOn};
 use crate::executable_layout::{
-    PackingLayout, hook_point_facts, narrow_packing_layout, wide_packing_layout,
+    ExecutableImports, ImportsWanted, PackingLayout, executable_imports, hook_point_facts,
+    narrow_packing_layout, wide_packing_layout,
 };
 use crate::facts::LeftByASwitch;
 use crate::fsg_packed_executables::{FsgAttempt, fsg_attempt};
@@ -76,6 +77,7 @@ struct UnpackedChild<'o> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
     BeforeUnpacking,
+    BeforeItsImports,
     Unpacking,
     Unpacked,
 }
@@ -115,7 +117,7 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         context: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         if self.step == Step::BeforeUnpacking {
-            self.step = Step::Unpacking;
+            self.step = Step::BeforeItsImports;
             if context.gives_its_hook_points() {
                 self.executable = hook_point_facts(&self.object)?.map(Rc::new);
                 if let Some(reached) = self.hook_point(ProgramKind::EveryExecutable) {
@@ -123,11 +125,18 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
                 }
             }
         }
-        if self.step == Step::Unpacking {
-            self.step = Step::Unpacked;
+        if self.step == Step::BeforeItsImports {
             if context.last_part() == Some(PartOutcome::StoppedByAProgram) {
+                self.step = Step::Unpacked;
                 return Ok(None);
             }
+            self.step = Step::Unpacking;
+            if let Some(imports) = imports_digested(&self.object, context)? {
+                return Ok(Some(imports));
+            }
+        }
+        if self.step == Step::Unpacking {
+            self.step = Step::Unpacked;
             let unpacked = outputs_in_the_reference_order(&self.object, context)?;
             self.left = unpacked.outputs;
             if unpacked.walk_ends == WalkEnds::AtTheHookPointAfterUnpacking {
@@ -138,6 +147,24 @@ impl<'o> PartSource<'o> for UnpackedChild<'o> {
         }
         Ok(self.left.pop())
     }
+}
+
+fn imports_digested<'o>(
+    object: &Object<'o>,
+    context: &mut ModuleContext,
+) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+    let wanted: ImportsWanted = context.imports_wanted();
+    if wanted.digests.is_empty() {
+        return Ok(None);
+    }
+    Ok(match executable_imports(object, &object.work(), wanted)? {
+        ExecutableImports::Digested(imports) => Some(ModuleOutput::ExecutableImports(imports)),
+        ExecutableImports::MoreThanTheMost => {
+            context.reached_silently(Limit::ExecutableImports);
+            None
+        }
+        ExecutableImports::NoReadableTable => None,
+    })
 }
 
 fn outputs_in_the_reference_order<'o>(

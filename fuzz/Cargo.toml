@@ -421,6 +421,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "import_tables"
+path = "../crates/formats/fuzz_targets/import_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "executable_signatures"
 path = "../crates/formats/fuzz_targets/executable_signatures.rs"
 test = false
