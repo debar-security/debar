@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T21:55:40Z",
+ "generatedAt": "2026-12-25T22:17:15Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -2439,9 +2439,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "444f9d0997bc5b6aaa15b008234763b25ecc17ff",
-     "committedAt": "2026-12-25T17:40:24Z",
-     "commitsBehindMain": 0,
+     "sha": "80d8faa21e539aecfd7743c696ae5d939ad872d0",
+     "committedAt": "2026-12-25T16:50:49Z",
+     "commitsBehindMain": 1,
      "mainHead": "444f9d0997bc5b6aaa15b008234763b25ecc17ff"
     },
     "checks": {
@@ -2580,11 +2580,11 @@
    ],
    "gaps": [],
    "label": "goal: Updates and live swap",
-   "state": "not-started",
+   "state": "active",
    "counts": {
     "open": 1,
     "closed14d": 4,
-    "active": 0,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
@@ -2595,9 +2595,20 @@
      "url": "https://github.com/debar-security/debar/issues/911",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1086,
+      "title": "Refuse a detached signature file past 64 KiB wherever it is read, and bound the work of one within it",
+      "url": "https://github.com/debar-security/debar/pull/1086",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 381,
@@ -3270,7 +3281,7 @@
    "label": "goal: After the first release",
    "state": "active",
    "counts": {
-    "open": 137,
+    "open": 139,
     "closed14d": 0,
     "active": 1,
     "waiting": 0
@@ -4652,6 +4663,26 @@
      "number": 1083,
      "title": "Load signatures that use the rarest regular-expression features",
      "url": "https://github.com/debar-security/debar/issues/1083",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1087,
+     "title": "Old Linux kernels are named as a partition table and called incomplete",
+     "url": "https://github.com/debar-security/debar/issues/1087",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1088,
+     "title": "Debian packages, RPM packages and Zstandard files read as clean though their content is not opened",
+     "url": "https://github.com/debar-security/debar/issues/1088",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
