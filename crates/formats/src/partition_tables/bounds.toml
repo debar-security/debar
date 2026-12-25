@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/partition_tables/walk.rs"
+name = "MOST_PARTITIONS"
+observed = "knowledge/format-modules-partition-tables.md"

@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/file_system_volume.rs"
+name = "LARGEST_EXT_BLOCK_SIZE_EXPONENT"
+format = "an ext2, ext3 or ext4 volume's block size is 1,024 bytes shifted left by its superblock's field, at most 6, so 64 KiB"

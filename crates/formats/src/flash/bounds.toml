@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/flash/lzma_body.rs"
+name = "LARGEST_DICTIONARY"
+observed = "knowledge/format-modules-swf.md"

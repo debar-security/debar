@@ -6,116 +6,29 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 19] = [
-    ("alz/members.rs", "a file of no bytes"),
-    (
-        "apple_disk_image.rs",
-        "a block table the property list holds as well",
-    ),
-    (
-        "apple_disk_image.rs",
-        "a resource of an image that was handed on before",
-    ),
-    (
-        "apple_disk_image.rs",
-        "a block table whose runs hold no bytes",
-    ),
-    (
-        "apple_disk_image.rs",
-        "a resource of an image's property list that is empty",
-    ),
-    ("arj/members.rs", "a member of no bytes"),
-    ("cabinet/files.rs", "a file of no bytes"),
-    ("egg/files.rs", "a file of no bytes"),
-    (
-        "hfs_plus/beyond_the_reference.rs",
-        "a fork handed on as the reference scanner reads it",
-    ),
-    (
-        "hfs_plus/beyond_the_reference.rs",
-        "content handed on as the reference scanner unpacks it",
-    ),
-    (
-        "hfs_plus/beyond_the_reference.rs",
-        "a compressed file that is empty",
-    ),
-    ("lha/members.rs", "a member of no bytes"),
-    (
-        "ole2/stream_decoding.rs",
-        "a Hangul stream that was never compressed",
-    ),
-    (
-        "ole2/stream_decoding.rs",
-        "a dir stream that is no compressed container",
-    ),
-    ("rar/entries.rs", "a directory or a link"),
-    ("rar/entries.rs", "a file of no bytes"),
-    (
-        "xar_archive.rs",
-        "content of a XAR archive that the supported format does not hold",
-    ),
-    ("xml_documents.rs", "a text that holds no coded bytes"),
-    ("zip/members.rs", "a ZIP entry said to hold no data"),
-];
-const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 7] = [
-    (
-        "arj.rs",
-        "an ARJ mark with no main header after it that holds",
-    ),
-    (
-        "cabinet.rs",
-        "four letters with no cabinet header after them",
-    ),
-    (
-        "partition_tables.rs",
-        "the mark of an MBR whose partitions do not check out",
-    ),
-    (
-        "windows_executable_sections.rs",
-        "two letters with no Windows program header where they point",
-    ),
-    ("zip.rs", "a header whose entry ended the scan"),
-    ("zip.rs", "a ZIP entry that holds nothing"),
-    ("zip.rs", "a ZIP mark with no local header after it"),
-];
-const FREED_IN_A_DECODED_RUN: [(&str, &str); 2] = [
-    (
-        "help_file/members.rs",
-        "it is one byte repeated, or the reference's reading of it was handed on alike",
-    ),
-    (
-        "help_file/members.rs",
-        "it does not decode: past the section's end nothing need be there, and before it the damage is named",
-    ),
-];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 14] = [
-    ("bzip2.rs", "bzip2"),
-    ("flash.rs", "Flash"),
-    ("gzip.rs", "gzip"),
-    ("html.rs", "web page"),
-    ("mach_o_universal.rs", "Mach-O universal"),
-    ("mail.rs", "mail"),
-    ("packed_executables.rs", "packed executable"),
-    ("pdf.rs", "PDF"),
-    ("plain_text.rs", "plain text"),
-    ("plain_text.rs", "script"),
-    ("rtf.rs", "RTF"),
-    (
-        "windows_executable_sections.rs",
-        "Windows executable sections",
-    ),
-    (
-        "windows_executable_signatures.rs",
-        "Windows executable signatures",
-    ),
-    ("xz.rs", "xz"),
-];
 const WHERE_THE_ACCOUNTS_ARE_KEPT: &str = "accounts.rs";
 const NEVER_OF_THIS_FORMAT: &str = ".was_never_of_this_format(";
 const HOLDS_NOTHING_OF_ITS_FORMAT: &str = "HeaderCheck::HoldsNothingOfItsFormat {";
 const FREE_IN_A_RUN: &str = ".is_free(";
 const NOT_YET: &str = "AccountsForItself::NotYet {";
 const SETTLED_BY_THE_SCAN: &str = ".settled_by_the_scan(";
+const REASONS_FILE: &str = "reasons.toml";
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: &str = "never-of-its-format";
+const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: &str = "found-by-its-mark-and-holding-nothing";
+const FREED_IN_A_DECODED_RUN: &str = "freed-in-a-decoded-run";
+const NOT_YET_ON_THE_ACCOUNTS: &str = "not-yet-on-the-accounts";
+const KINDS_OF_REASON: [&str; 4] = [
+    SAID_NEVER_TO_BE_OF_ITS_FORMAT,
+    FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING,
+    FREED_IN_A_DECODED_RUN,
+    NOT_YET_ON_THE_ACCOUNTS,
+];
+
+struct ListedReason {
+    module: String,
+    kind: String,
+    reason: String,
+}
 
 fn sources_in(folder: &Path) -> Vec<PathBuf> {
     fs::read_dir(folder)
@@ -131,19 +44,75 @@ fn sources_in(folder: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-fn sources_of_the_format_modules() -> Vec<(String, String)> {
+fn files_of_the_format_modules(wanted: impl Fn(&str) -> bool) -> Vec<(String, String)> {
     let modules = workspace_root().join("crates/formats/src");
-    let mut sources: Vec<(String, String)> = sources_in(&modules)
+    let mut files: Vec<(String, String)> = sources_in(&modules)
         .iter()
-        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-        .map(|path| {
-            let name = path.strip_prefix(&modules).unwrap().to_str().unwrap();
-            (name.to_owned(), fs::read_to_string(path).unwrap())
-        })
-        .filter(|(name, _)| name != WHERE_THE_ACCOUNTS_ARE_KEPT)
+        .map(|path| (path.strip_prefix(&modules).unwrap().to_str().unwrap(), path))
+        .filter(|(name, _)| wanted(name))
+        .map(|(name, path)| (name.to_owned(), fs::read_to_string(path).unwrap()))
         .collect();
-    sources.sort_unstable();
-    sources
+    files.sort_unstable();
+    files
+}
+
+fn sources_of_the_format_modules() -> Vec<(String, String)> {
+    files_of_the_format_modules(|name| {
+        Path::new(name).extension().is_some_and(|it| it == "rs")
+            && name != WHERE_THE_ACCOUNTS_ARE_KEPT
+    })
+}
+
+fn module_of(name: &str) -> &str {
+    name.split('/').next().unwrap().trim_end_matches(".rs")
+}
+
+fn listed_reasons() -> Vec<ListedReason> {
+    files_of_the_format_modules(|name| Path::new(name).ends_with(REASONS_FILE))
+        .iter()
+        .flat_map(|(file, text)| {
+            let table: toml::Table = text.parse().unwrap();
+            assert_eq!(table.len(), 1, "{file}");
+            let entries = table.get("reason").unwrap().as_array().unwrap().clone();
+            assert!(!entries.is_empty(), "{file}");
+            entries.into_iter().map(move |entry| {
+                let entry = entry.as_table().unwrap();
+                assert_eq!(entry.len(), 2, "{file}: {entry:?}");
+                let path = entry.get("path").unwrap().as_str().unwrap();
+                let module = path.strip_prefix("crates/formats/src/").unwrap();
+                assert_eq!(
+                    *file,
+                    format!("{}/{REASONS_FILE}", module_of(module)),
+                    "{path} is listed in another module's file"
+                );
+                let kind = KINDS_OF_REASON
+                    .into_iter()
+                    .find(|kind| entry.contains_key(*kind))
+                    .unwrap();
+                ListedReason {
+                    module: module.to_owned(),
+                    kind: kind.to_owned(),
+                    reason: entry.get(kind).unwrap().as_str().unwrap().to_owned(),
+                }
+            })
+        })
+        .collect()
+}
+
+fn assert_each_is_listed(marked: &str, kind: &str) {
+    let sources = sources_of_the_format_modules();
+    let given = reasons_given_after(&sources, marked);
+    let mut listed = listed_reasons();
+    listed.sort_by(|one, other| one.module.cmp(&other.module));
+    let listed: Vec<(&str, &str)> = listed
+        .iter()
+        .filter(|listed| listed.kind == kind)
+        .map(|listed| (listed.module.as_str(), listed.reason.as_str()))
+        .collect();
+    assert_eq!(
+        given, listed,
+        "{kind}, in crates/formats/src/<module>/{REASONS_FILE}"
+    );
 }
 
 fn reasons_given_after<'s>(
@@ -163,43 +132,57 @@ fn reasons_given_after<'s>(
 
 #[test]
 fn each_place_that_says_content_was_never_of_its_format_is_listed_with_its_reason() {
-    let sources = sources_of_the_format_modules();
-    assert_eq!(
-        reasons_given_after(&sources, NEVER_OF_THIS_FORMAT),
-        SAID_NEVER_TO_BE_OF_ITS_FORMAT
-    );
+    assert_each_is_listed(NEVER_OF_THIS_FORMAT, SAID_NEVER_TO_BE_OF_ITS_FORMAT);
 }
 
 #[test]
 fn each_reason_to_say_nothing_of_a_find_refused_is_listed() {
-    let sources = sources_of_the_format_modules();
-    assert_eq!(
-        reasons_given_after(&sources, HOLDS_NOTHING_OF_ITS_FORMAT),
-        FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING
+    assert_each_is_listed(
+        HOLDS_NOTHING_OF_ITS_FORMAT,
+        FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING,
     );
 }
 
 #[test]
 fn each_place_that_frees_part_of_a_decoded_run_is_listed_with_its_reason() {
-    let sources = sources_of_the_format_modules();
-    assert_eq!(
-        reasons_given_after(&sources, FREE_IN_A_RUN),
-        FREED_IN_A_DECODED_RUN
-    );
+    assert_each_is_listed(FREE_IN_A_RUN, FREED_IN_A_DECODED_RUN);
 }
 
 #[test]
 fn each_module_not_yet_on_the_accounts_is_listed_by_name() {
-    let sources = sources_of_the_format_modules();
-    assert_eq!(
-        reasons_given_after(&sources, NOT_YET),
-        NOT_YET_ON_THE_ACCOUNTS
-    );
+    assert_each_is_listed(NOT_YET, NOT_YET_ON_THE_ACCOUNTS);
 }
 
 #[test]
 fn no_format_module_settles_what_it_owes_in_the_scans_place() {
     for (name, source) in sources_of_the_format_modules() {
         assert!(!source.contains(SETTLED_BY_THE_SCAN), "{name}");
+    }
+}
+
+#[test]
+fn no_file_beside_a_module_goes_unread() {
+    const BOUNDS_FILE: &str = "bounds.toml";
+    let crates = workspace_root().join("crates");
+    for (folder, read) in fs::read_dir(&crates).unwrap().map(|entry| {
+        let folder = entry.unwrap().path();
+        let read: &[&str] = match folder.file_name().unwrap().to_str().unwrap() {
+            "formats" => &[BOUNDS_FILE, REASONS_FILE],
+            "scan" => &[BOUNDS_FILE],
+            _ => &[],
+        };
+        (folder.join("src"), read)
+    }) {
+        if !folder.is_dir() {
+            continue;
+        }
+        for path in sources_in(&folder) {
+            let name = path.file_name().unwrap().to_str().unwrap();
+            assert!(
+                path.extension().is_none_or(|it| it != "toml") || read.contains(&name),
+                "nothing reads {}",
+                path.display()
+            );
+        }
     }
 }

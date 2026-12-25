@@ -233,7 +233,7 @@ A module that leaves something out and says nothing would make the file read as 
 | `ByItsPartsAndItsBytesInUse` | everything below. The format has tables that say which bytes are in use (`StatesBytesInUse`) |
 | `ByItsPartsAndAllThatLiesBesideThem` | everything below, with all of the object in use but the structures its module says it read (`Accounts::read_as_structure`). For a format that states one thing in many places, such as a disk image: see "What lies beside every part" |
 | `ByItsParts` | all but bytes in use: the format has no such tables |
-| `NotYet`, with its name | only content it says it owes, and only that costs anything. Such a module opens no decoded run: its parts are not checked, so the run would never be accounted for and the file would be named for content it was given. Each is listed in `acceptance/tests/what_format_modules_say_of_their_accounts.rs`, a list that ends empty |
+| `NotYet`, with its name | only content it says it owes, and only that costs anything. Such a module opens no decoded run: its parts are not checked, so the run would never be accounted for and the file would be named for content it was given. Each is listed in its own `crates/formats/src/<module>/reasons.toml`, which `acceptance/tests/what_format_modules_say_of_their_accounts.rs` reads; in the end none is left there |
 
 **What a module hands back**
 

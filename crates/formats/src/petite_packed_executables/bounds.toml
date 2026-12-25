@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/petite_packed_executables.rs"
+name = "LARGEST_IMAGE"
+observed = "knowledge/petite.md"
+
+[[bound]]
+path = "crates/formats/src/petite_packed_executables/table.rs"
+name = "MOST_SECTION_RECORDS"
+observed = "knowledge/petite.md"
