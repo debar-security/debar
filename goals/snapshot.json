@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T10:38:55Z",
+ "generatedAt": "2026-12-25T10:41:41Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -133,26 +133,13 @@
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 2,
-    "closed14d": 4,
-    "active": 2,
+    "open": 1,
+    "closed14d": 5,
+    "active": 1,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 797,
-     "title": "Files attached to Office documents are not taken out of their packages",
-     "url": "https://github.com/debar-security/debar/issues/797",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Progress",
-     "claim": {
-      "branch": "ole1-packages",
-      "stale": false
-     },
-     "pr": null
-    },
     {
      "number": 937,
      "title": "The files inside Word and Excel 2003 XML documents, XDP packages and HWPML documents are not scanned",
@@ -180,6 +167,16 @@
      "url": "https://github.com/debar-security/debar/issues/750",
      "state": "closed",
      "closedAt": "2026-12-22T03:41:31Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 797,
+     "title": "Files attached to Office documents are not taken out of their packages",
+     "url": "https://github.com/debar-security/debar/issues/797",
+     "state": "closed",
+     "closedAt": "2026-12-25T10:41:10Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -843,23 +840,13 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 3,
-    "closed14d": 10,
+    "open": 2,
+    "closed14d": 11,
     "active": 2,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 86,
-     "title": "Debar's own PDF and matcher bounds can lose detections the reference makes",
-     "url": "https://github.com/debar-security/debar/issues/86",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 848,
      "title": "A web page in big-endian UTF-16 or UTF-32 is not read, and is reported clean",
@@ -948,6 +935,16 @@
      "url": "https://github.com/debar-security/debar/issues/22",
      "state": "closed",
      "closedAt": "2026-12-25T06:48:52Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 86,
+     "title": "Debar's own PDF and matcher bounds can lose detections the reference makes",
+     "url": "https://github.com/debar-security/debar/issues/86",
+     "state": "closed",
+     "closedAt": "2026-12-25T10:41:05Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -1629,33 +1626,13 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 12,
+    "open": 10,
     "closed14d": 18,
     "active": 7,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 231,
-     "title": "One signature's repeated later part grows a scan's memory while its first part waits",
-     "url": "https://github.com/debar-security/debar/issues/231",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 318,
-     "title": "Count every decoder's history in the scan's memory and fit the worst case at the defaults",
-     "url": "https://github.com/debar-security/debar/issues/318",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 683,
      "title": "No work on scanned content goes uncharged against the scan time limit, and none costs more than twice its charge",
@@ -2290,7 +2267,7 @@
    "label": "goal: Serverless deployment",
    "state": "active",
    "counts": {
-    "open": 4,
+    "open": 3,
     "closed14d": 5,
     "active": 1,
     "waiting": 0
@@ -2301,16 +2278,6 @@
      "number": 694,
      "title": "One scan at the default settings needs about 4 GB of memory and 4 GB of temporary space, more than most serverless functions have",
      "url": "https://github.com/debar-security/debar/issues/694",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 708,
-     "title": "One scan's spill space at the default settings needs about 4 GB of temporary space",
-     "url": "https://github.com/debar-security/debar/issues/708",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -2415,23 +2382,13 @@
    "label": "goal: Updates and live swap",
    "state": "not-started",
    "counts": {
-    "open": 2,
+    "open": 1,
     "closed14d": 4,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 350,
-     "title": "An image of the old database-entry layout is refused at opening, and the trust requirement states the regenerated-content exception",
-     "url": "https://github.com/debar-security/debar/issues/350",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 911,
      "title": "A database's detached signature file is decoded without a size limit of its own before it is verified",
@@ -2499,23 +2456,13 @@
    "label": "goal: User documentation",
    "state": "active",
    "counts": {
-    "open": 5,
-    "closed14d": 0,
+    "open": 4,
+    "closed14d": 1,
     "active": 3,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 485,
-     "title": "ARCHITECTURE: say what owning the LZMA decoder lets the byte store do",
-     "url": "https://github.com/debar-security/debar/issues/485",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 734,
      "title": "A documentation site users enjoy, whose reference and examples cannot drift from the program",
@@ -2558,6 +2505,16 @@
       "branch": "t3/starlight-docs-site",
       "stale": false
      },
+     "pr": null
+    },
+    {
+     "number": 485,
+     "title": "ARCHITECTURE: say what owning the LZMA decoder lets the byte store do",
+     "url": "https://github.com/debar-security/debar/issues/485",
+     "state": "closed",
+     "closedAt": "2026-12-25T10:41:07Z",
+     "progress": "Done",
+     "claim": null,
      "pr": null
     }
    ],
@@ -2988,7 +2945,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 117,
+    "open": 121,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -3346,6 +3303,16 @@
      "pr": null
     },
     {
+     "number": 231,
+     "title": "One signature's repeated later part grows a scan's memory while its first part waits",
+     "url": "https://github.com/debar-security/debar/issues/231",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 232,
      "title": "The default certificate validity moment comes from any container's build time, signed or not",
      "url": "https://github.com/debar-security/debar/issues/232",
@@ -3566,6 +3533,16 @@
      "pr": null
     },
     {
+     "number": 318,
+     "title": "Count every decoder's history in the scan's memory and fit the worst case at the defaults",
+     "url": "https://github.com/debar-security/debar/issues/318",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 319,
      "title": "Report an empty deflate code-length code as corrupt, not cut short",
      "url": "https://github.com/debar-security/debar/issues/319",
@@ -3649,6 +3626,16 @@
      "number": 349,
      "title": "Updater follow-ups from the review of #303",
      "url": "https://github.com/debar-security/debar/issues/349",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 350,
+     "title": "An image of the old database-entry layout is refused at opening, and the trust requirement states the regenerated-content exception",
+     "url": "https://github.com/debar-security/debar/issues/350",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -3769,6 +3756,16 @@
      "number": 692,
      "title": "A serverless handler cannot stream an object into debar scan; it must write it to temporary space first",
      "url": "https://github.com/debar-security/debar/issues/692",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 708,
+     "title": "One scan's spill space at the default settings needs about 4 GB of temporary space",
+     "url": "https://github.com/debar-security/debar/issues/708",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
