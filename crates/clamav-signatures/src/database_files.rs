@@ -2,6 +2,10 @@ use std::fmt;
 
 use std::collections::BTreeMap;
 
+use debar_clamav_update_rules::{
+    CertificateDatesRule, DETACHED_SIGNATURE_SUFFIX, DatabaseAllowedOutOfDate,
+    detached_signature_beside,
+};
 use debar_image::{
     BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
     HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
@@ -52,7 +56,6 @@ const SCAN_WINDOW_LENGTH: u32 = 131_072;
 const LATEST_PART_ENDS_REMEMBERED: u32 = 8;
 const RANK_OF_PLAIN_BYTES: u8 = 0;
 const RANK_OF_OTHER_BODIES: u8 = 1;
-const DETACHED_SIGNATURE_SUFFIX: &str = ".cvd.sign";
 
 pub struct DatabaseFile<'a> {
     pub name: &'a str,
@@ -430,13 +433,19 @@ pub fn compile(
     files: &[DatabaseFile<'_>],
     image: &mut ImageBuilder,
 ) -> Result<Account, DatabaseError> {
-    compile_within(files, image, ProgramProofBounds::DEFAULT)
+    compile_within(
+        files,
+        image,
+        ProgramProofBounds::DEFAULT,
+        CertificateDatesRule::NO_CERTIFICATE_IS_VALID,
+    )
 }
 
 pub fn compile_within(
     files: &[DatabaseFile<'_>],
     image: &mut ImageBuilder,
     proof_bounds: ProgramProofBounds,
+    dates: CertificateDatesRule,
 ) -> Result<Account, DatabaseError> {
     for group in GROUPS_MATCHED_AGAINST_NORMALISED_TEXT {
         image.match_group_against_normalised_text(group);
@@ -474,6 +483,7 @@ pub fn compile_within(
         startup_program_loaded: false,
         proof_steps: BTreeMap::new(),
         proof_bounds,
+        dates,
     };
     for (file, kind) in databases {
         match kind {
@@ -562,6 +572,7 @@ struct Loader<'i> {
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
+    dates: CertificateDatesRule,
 }
 
 struct SwitchLine {
@@ -699,13 +710,20 @@ impl Loader<'_> {
             file: file.name.to_owned(),
             reason,
         };
-        let stem_length = file.name.find(['-', '.']).unwrap_or(file.name.len());
-        let stem = file.name.get(..stem_length).unwrap_or(file.name);
         let version = container::header_version(file.contents).map_err(failed)?;
         let detached = detached_signatures
-            .get(format!("{stem}-{version}{DETACHED_SIGNATURE_SUFFIX}").as_str())
+            .get(detached_signature_beside(file.name, version).as_str())
             .copied();
-        let container = container::open(file.contents, kind, detached).map_err(failed)?;
+        let container =
+            container::open(file.contents, kind, detached, self.dates).map_err(failed)?;
+        if let Some(certificate) = &container.allowed_out_of_date {
+            self.account
+                .allowed_out_of_date
+                .push(DatabaseAllowedOutOfDate {
+                    file: file.name.to_owned(),
+                    certificate: certificate.clone(),
+                });
+        }
         self.image
             .add_database(DatabaseRecord {
                 name: file

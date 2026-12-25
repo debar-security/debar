@@ -1,0 +1,11 @@
+[[reason]]
+path = "crates/formats/src/hfs_plus/beyond_the_reference.rs"
+never-of-its-format = "a fork handed on as the reference scanner reads it"
+
+[[reason]]
+path = "crates/formats/src/hfs_plus/beyond_the_reference.rs"
+never-of-its-format = "content handed on as the reference scanner unpacks it"
+
+[[reason]]
+path = "crates/formats/src/hfs_plus/beyond_the_reference.rs"
+never-of-its-format = "a compressed file that is empty"

@@ -101,7 +101,7 @@ pub fn decode(
     })
 }
 
-struct Stream<'o> {
+pub struct Stream<'o> {
     decoder: Decoder<'o>,
     produced: u64,
     most_produced: u64,
@@ -130,7 +130,7 @@ impl Decoder<'_> {
 }
 
 impl<'o> Stream<'o> {
-    fn new(method: Method, compressed: Object<'o>, most_produced: u64) -> Self {
+    pub fn new(method: Method, compressed: Object<'o>, most_produced: u64) -> Self {
         let work = compressed.work();
         let decoder = match method {
             Method::Deflate => Decoder::Deflate(Deflate::new(compressed)),
@@ -152,7 +152,7 @@ impl<'o> Stream<'o> {
         }
     }
 
-    fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
+    pub fn next_bytes(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
         let room = usize::try_from(self.most_produced.saturating_sub(self.produced))
             .unwrap_or(usize::MAX)
             .min(into.len());

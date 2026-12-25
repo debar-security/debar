@@ -2,17 +2,34 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use debar_updater::Source;
+use debar_platform::clock::seconds_since_the_epoch_now;
+use debar_updater::{DatabaseValidityMoment, Source};
 
 use crate::effective_settings::EffectiveSettings;
 use crate::image_check::check_image_as_a_scanner_would;
+use crate::setting_values::SecondsSinceTheEpoch;
 
 pub fn update_from_folder(
     settings: &EffectiveSettings,
     from: &Path,
     unaccounted: UnaccountedImage,
 ) -> Result<UpdateOutcome, UpdateError> {
-    update_from(settings, Source::Folder(from), unaccounted)
+    update_from_folder_at(
+        settings,
+        from,
+        unaccounted,
+        SecondsSinceTheEpoch(seconds_since_the_epoch_now()),
+    )
+}
+
+#[doc(hidden)]
+pub fn update_from_folder_at(
+    settings: &EffectiveSettings,
+    from: &Path,
+    unaccounted: UnaccountedImage,
+    validity_moment: SecondsSinceTheEpoch,
+) -> Result<UpdateOutcome, UpdateError> {
+    update_from(settings, Source::Folder(from), unaccounted, validity_moment)
 }
 
 pub fn update_from_mirrors(
@@ -23,6 +40,7 @@ pub fn update_from_mirrors(
         settings,
         Source::Mirrors(&settings.mirror_settings()),
         unaccounted,
+        SecondsSinceTheEpoch(seconds_since_the_epoch_now()),
     )
 }
 
@@ -30,6 +48,7 @@ fn update_from(
     settings: &EffectiveSettings,
     source: Source<'_>,
     unaccounted: UnaccountedImage,
+    validity_moment: SecondsSinceTheEpoch,
 ) -> Result<UpdateOutcome, UpdateError> {
     let command_settings = settings.command_settings();
     let mapping_rules = command_settings.mapping_rules();
@@ -39,6 +58,9 @@ fn update_from(
         unaccounted.for_the_updater(),
         &|image: &Path, test_object: &[u8]| {
             check_image_as_a_scanner_would(image, test_object, &mapping_rules)
+        },
+        DatabaseValidityMoment {
+            seconds_since_the_epoch: validity_moment.0,
         },
     )
     .map(UpdateOutcome::from_the_updater)
@@ -60,6 +82,7 @@ pub enum UpdateOutcome {
     },
     NothingNew {
         databases: Vec<DatabaseRecord>,
+        allowed_out_of_date: Vec<String>,
         warnings: Vec<UpdateWarning>,
     },
     Waiting {
@@ -77,6 +100,7 @@ pub struct Publication {
     pub replaced_unreadable_image: Option<String>,
     pub own_files_not_read: Vec<String>,
     pub switched_off: Vec<String>,
+    pub allowed_out_of_date: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,9 +163,11 @@ impl UpdateOutcome {
             },
             debar_updater::UpdateOutcome::NothingNew {
                 databases,
+                allowed_out_of_date,
                 warnings: given,
             } => Self::NothingNew {
                 databases: database_records(databases),
+                allowed_out_of_date,
                 warnings: warnings(given),
             },
             debar_updater::UpdateOutcome::Waiting {
@@ -177,6 +203,7 @@ impl Publication {
             replaced_unreadable_image: publication.replaced_unreadable_image,
             own_files_not_read: publication.own_files_not_read,
             switched_off: publication.switched_off,
+            allowed_out_of_date: publication.allowed_out_of_date,
         }
     }
 }

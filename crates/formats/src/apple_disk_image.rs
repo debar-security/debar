@@ -10,16 +10,16 @@ mod list_characters;
 mod listed_data;
 mod order_of_equal_runs;
 mod partition_checksum;
+mod partition_recognised;
 mod property_list;
 mod run_decoder;
-mod trailer;
+pub(crate) mod trailer;
 mod unpacked_by_the_reference;
 mod volumes_of_the_disk;
-mod zlib_run;
 
 use std::collections::VecDeque;
 
-use debar_image::{EngineFeature, FoundBy, MagicTable, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
@@ -36,11 +36,13 @@ use crate::apple_disk_image::fed_list::EndOfTheReading;
 use crate::apple_disk_image::image_of_runs::{ImageOfRuns, image_of_the_runs};
 use crate::apple_disk_image::listed_data::{DataInTheList, ListedData};
 use crate::apple_disk_image::partition_checksum::PartitionChecksum;
+use crate::apple_disk_image::partition_recognised::may_hold_a_volume_none_recognises;
 use crate::apple_disk_image::trailer::Trailer;
 use crate::apple_disk_image::unpacked_by_the_reference::{Unpacked, unpacked_by_the_reference};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
+use crate::facts::{Fact, Unsupported};
 use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
@@ -48,7 +50,9 @@ use crate::module::{
     PartRole, PartSource, Stage, nothing_left_unopened,
 };
 use crate::object::Object;
+use crate::partition_kind::partition_kind;
 use crate::resource_fork::{NextResource, ResourceFork};
+use crate::want_of_work::left_out_for_want_of_work;
 
 pub struct AppleDiskImages;
 
@@ -63,7 +67,6 @@ pub const FORMAT: Format = Format {
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
 const BLOCK_TABLES: [u8; 4] = *b"blkx";
-const BYTES_SHOWING_A_PARTITION: usize = 2048;
 const BYTES_DECODED_AT_ONCE: usize = 1024;
 const UNITS_FOR_A_RESOURCE: u64 = 56;
 
@@ -299,8 +302,9 @@ impl<'o> DiskImage<'o> {
             Ok(DiskSeen::ShownByItsTables) => Ok(()),
             Ok(DiskSeen::MoreThanItsTables(disk)) => {
                 let owed = context.content_owed();
-                let part =
-                    regenerated(disk.lying_where_its_tables_do(context.accounts()), context)?;
+                let disk = disk.lying_where_its_tables_do(context.accounts());
+                self.named_unless_recognised(&disk, &beyond)?;
+                let part = regenerated(disk, context)?;
                 self.pending.push_back(owed.handed_on_as(part));
                 Ok(())
             }
@@ -467,6 +471,9 @@ impl<'o> DiskImage<'o> {
                 self.the_walk_of_the_reference_ended = context
                     .largest_file()
                     .is_some_and(|largest| kept.length() > largest);
+                if context.content_the_reference_passes_over_is_scanned() {
+                    self.named_unless_recognised(kept.as_ref(), context)?;
+                }
                 let part = Part {
                     role: PartRole::Child {
                         kind: Some(partition_kind(kept.as_ref(), context)?),
@@ -714,8 +721,26 @@ impl<'o> DiskImage<'o> {
         )?;
         self.disk
             .a_table_was_decoded(&table, &measured.image, &image)?;
+        self.named_unless_recognised(&measured.image, beyond)?;
         let part = regenerated(measured.image, context)?;
         self.pending.push_back(owed.handed_on_as(part));
+        Ok(())
+    }
+
+    fn named_unless_recognised(
+        &mut self,
+        partition: &dyn ObjectBytes,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        let is_refused_by_its_size = context
+            .room_to_decode()
+            .is_some_and(|most| partition.length() > most);
+        if !is_refused_by_its_size && may_hold_a_volume_none_recognises(partition, &context.work())?
+        {
+            self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::PartitionNoneRecognises,
+            )));
+        }
         Ok(())
     }
 
@@ -771,7 +796,7 @@ fn regenerated<'o>(
     Ok(Part {
         bytes: PartBytes::Regenerable(Box::new(image)),
         role: PartRole::Child {
-            kind: (kind != ObjectKind::AnyPartition).then_some(kind),
+            kind: Some(kind),
             found_by: FoundBy::DebarAlone,
         },
     })
@@ -823,36 +848,4 @@ impl TableBytes for CodedText<'_> {
     fn fill(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
         CodedText::fill(self, into)
     }
-}
-
-pub fn partition_kind(
-    partition: &dyn ObjectBytes,
-    context: &ModuleContext,
-) -> Result<ObjectKind, ModuleError> {
-    let mut first = [0u8; BYTES_SHOWING_A_PARTITION];
-    let present = usize::try_from(partition.length())
-        .unwrap_or(usize::MAX)
-        .min(first.len());
-    let first = first.get_mut(..present).unwrap_or_default();
-    partition.read_at(0, first)?;
-    Ok(context
-        .type_magic()
-        .and_then(|magic| {
-            magic
-                .first_match(MagicTable::Partitions, first)
-                .ok()
-                .flatten()
-        })
-        .unwrap_or(ObjectKind::AnyPartition))
-}
-
-fn left_out_for_want_of_work(
-    error: ModuleError,
-    context: &mut ModuleContext,
-) -> Result<(), ModuleError> {
-    if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || context.scan_stopped() {
-        return Err(error);
-    }
-    context.reached_beyond_the_reference(Limit::AddedScanTime);
-    Ok(())
 }

@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/scan/src/not_scanned.rs"
+name = "LONGEST_START_TESTED"
+format = "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by"

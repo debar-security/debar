@@ -75,6 +75,13 @@ impl MostToWrite {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnpackingSoFar {
+    left: u64,
+    spent: u64,
+    stopped: bool,
+}
+
 #[must_use]
 pub struct ShareOfUnpackedText {
     still_with_the_text_it_replaces: u64,
@@ -106,6 +113,22 @@ impl ViewWork {
                 under_way: Cell::new(false),
                 stopped: Cell::new(bound.instructions == 0),
             }),
+        }
+    }
+
+    pub fn unpacking_on(meter: WorkMeter, bound: UnpackingBound, so_far: UnpackingSoFar) -> Self {
+        let work = Self::unpacking_within(meter, bound);
+        work.unpacking.left.set(so_far.left);
+        work.unpacking.spent.set(so_far.spent);
+        work.unpacking.stopped.set(so_far.stopped);
+        work
+    }
+
+    pub fn unpacking_so_far(&self) -> UnpackingSoFar {
+        UnpackingSoFar {
+            left: self.unpacking.left.get(),
+            spent: self.unpacking.spent.get(),
+            stopped: self.unpacking.stopped.get(),
         }
     }
 

@@ -1,0 +1,9 @@
+[[bound]]
+path = "crates/formats/src/unix_path.rs"
+name = "LONGEST_PATH"
+format = "a path on Unix is at most 4,096 bytes with the zero byte that ends it"
+
+[[bound]]
+path = "crates/formats/src/unix_path.rs"
+name = "LONGEST_NAME_IN_A_PATH"
+format = "a name between two slashes of a Unix path is at most 255 bytes"

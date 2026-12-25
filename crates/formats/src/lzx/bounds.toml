@@ -1,0 +1,14 @@
+[[bound]]
+path = "crates/formats/src/lzx.rs"
+name = "LONGEST_LENGTH_HEADER"
+format = "an LZX main-tree symbol carries a length header of 0 to 7, and 7 means a length-tree symbol follows"
+
+[[bound]]
+path = "crates/formats/src/lzx.rs"
+name = "LARGEST_EXTRA_BITS"
+format = "an LZX position slot carries at most 17 extra bits"
+
+[[bound]]
+path = "crates/formats/src/lzx/codes.rs"
+name = "LONGEST_CODE_BITS"
+format = "LZX code lengths run from 0 to 16 bits"

@@ -924,6 +924,46 @@ fn with_the_first_header(archive: &[u8], at: usize, value: &[u8]) -> Vec<u8> {
     changed
 }
 
+fn where_other_end_records_or_headers_lie(
+    archive: &[u8],
+    first: &Member,
+    second: &Member,
+) -> [(Vec<u8>, Option<&'static str>, &'static str); 4] {
+    let end_at = archive.len() - 22;
+    let last_listed_at = archive
+        .windows(4)
+        .rposition(|window| window == b"PK\x01\x02")
+        .unwrap();
+    let telling_of_one = end_record(
+        1,
+        &archive[last_listed_at..end_at],
+        u32::try_from(last_listed_at).unwrap(),
+    );
+    let mut commented = [archive, &telling_of_one].concat();
+    let comment_length = u16::try_from(telling_of_one.len()).unwrap();
+    commented[end_at + 20..end_at + 22].copy_from_slice(&comment_length.to_le_bytes());
+    let passed_over = zip_archive(&[Member::stored("\0a.txt", b"plain words"), second.clone()]);
+    let damaged = Some("damaged-structure");
+    [
+        (
+            zip_archive(&[Member::stored("inner.zip", archive), first.clone()]),
+            None,
+            "an archive carried in another",
+        ),
+        (commented, damaged, "another end record in the comment"),
+        (
+            [HOST, &passed_over].concat(),
+            damaged,
+            "a first name that goes on behind a zero byte, inside a file",
+        ),
+        (
+            passed_over,
+            damaged,
+            "a first name that goes on behind a zero byte",
+        ),
+    ]
+}
+
 #[test]
 fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming_it() {
     const REQUIREMENT: &str =
@@ -999,6 +1039,13 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
         clean,
         "{REQUIREMENT}: bytes behind the end record"
     );
+    for (file, what, says) in where_other_end_records_or_headers_lie(&archive, &first, &second) {
+        assert_eq!(
+            named(&file),
+            what.map_or_else(|| clean.clone(), incomplete),
+            "{REQUIREMENT}: {says}"
+        );
+    }
     let hiding = zip_archive(&[Member::coded(
         "a.txt",
         DEFLATED,

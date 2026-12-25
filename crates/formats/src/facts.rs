@@ -1,5 +1,7 @@
 use debar_image::{EngineFeature, ObjectKind};
 
+use crate::file_system_volume::FileSystemVolume;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Fact {
     Macros(MacroLanguage),
@@ -26,6 +28,8 @@ pub enum Fact {
         at: u64,
     },
     Unsupported(Unsupported),
+    UnopenedVolume(FileSystemVolume),
+    MarkedPartitionTable(PartitionTable),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -59,8 +63,13 @@ pub enum DocumentAction {
 pub enum LeftByASwitch {
     RtfDocument,
     OneNoteSection,
+    WordXmlDocument,
+    ExcelXmlDocument,
+    HangulXmlDocument,
+    XmlDataPackage,
     CompressedFlashFile,
     MachOUniversalBinary,
+    XarArchive,
     UpxPackedImage,
     UpackPackedImage,
     UpackPackedImageInTwoSections,
@@ -75,6 +84,9 @@ pub enum LeftByASwitch {
     NormalisedText,
     WebPageScripts,
     LzwStreams,
+    BootRecord,
+    GuidPartitionTable,
+    ApplePartitionMap,
 }
 
 impl LeftByASwitch {
@@ -83,8 +95,12 @@ impl LeftByASwitch {
         match self {
             Self::RtfDocument => EngineFeature::DocumentRtf,
             Self::OneNoteSection => EngineFeature::ArchiveSis,
+            Self::WordXmlDocument | Self::ExcelXmlDocument => EngineFeature::DocumentMsXml,
+            Self::HangulXmlDocument => EngineFeature::DocumentHwp,
+            Self::XmlDataPackage => EngineFeature::DocumentPdf,
             Self::CompressedFlashFile => EngineFeature::DocumentSwf,
             Self::MachOUniversalBinary => EngineFeature::MachOParsing,
+            Self::XarArchive => EngineFeature::ArchiveXar,
             Self::UpxPackedImage | Self::UpackPackedImageInTwoSections => EngineFeature::UnpackUpx,
             Self::UpackPackedImage => EngineFeature::UnpackUpack,
             Self::FsgPackedImage => EngineFeature::UnpackFsg,
@@ -98,7 +114,19 @@ impl LeftByASwitch {
             Self::NormalisedText => EngineFeature::DocumentScript,
             Self::WebPageScripts => EngineFeature::DocumentJavaScriptNormalisation,
             Self::LzwStreams => EngineFeature::OtherLzw,
+            Self::BootRecord => EngineFeature::ArchiveMbr,
+            Self::GuidPartitionTable => EngineFeature::ArchiveGpt,
+            Self::ApplePartitionMap => EngineFeature::ArchiveApm,
         }
+    }
+}
+
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum PartitionTable {
+        BootRecord,
+        Guid,
+        Apple,
     }
 }
 
@@ -117,5 +145,6 @@ debar_image::listed_enum! {
         VbaProjectCodePage,
         InnoSetupInstaller,
         InstallShieldInstaller,
+        PartitionNoneRecognises,
     }
 }
