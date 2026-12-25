@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T15:46:21Z",
+ "generatedAt": "2026-12-25T16:28:34Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -298,7 +298,7 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -447,7 +447,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -468,7 +468,7 @@
       "title": "Scan the forks a BinHex file carries",
       "url": "https://github.com/debar-security/debar/pull/964",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass-merges",
@@ -489,7 +489,7 @@
       "title": "Scan the files a Symbian installation package holds",
       "url": "https://github.com/debar-security/debar/pull/965",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -760,7 +760,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -892,7 +892,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1062,8 +1062,8 @@
    "counts": {
     "open": 16,
     "closed14d": 35,
-    "active": 6,
-    "waiting": 0
+    "active": 5,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1090,7 +1090,7 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1111,7 +1111,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1250,17 +1250,17 @@
      "url": "https://github.com/debar-security/debar/issues/1055",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 1061,
       "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
       "url": "https://github.com/debar-security/debar/pull/1061",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1632,9 +1632,9 @@
      "title": "Scan what any program extracts from a ZIP archive, whichever directory it reads",
      "url": "https://github.com/debar-security/debar/pull/1057",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
-      "ci": "pending",
+      "ci": "none",
       "review": "none",
       "harness": "pending"
      }
@@ -1659,8 +1659,8 @@
    "counts": {
     "open": 10,
     "closed14d": 18,
-    "active": 5,
-    "waiting": 0
+    "active": 4,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -1713,7 +1713,7 @@
       "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
       "url": "https://github.com/debar-security/debar/pull/999",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -1767,17 +1767,17 @@
      "url": "https://github.com/debar-security/debar/issues/1054",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 1061,
       "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
       "url": "https://github.com/debar-security/debar/pull/1061",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2122,7 +2122,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -2332,7 +2332,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -2587,7 +2587,7 @@
    "label": "goal: Release gates",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 10,
     "closed14d": 3,
     "active": 6,
     "waiting": 0
@@ -2630,9 +2630,20 @@
      "url": "https://github.com/debar-security/debar/issues/1025",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1047,
+      "title": "Refuse a settings file another user could change, and never call a run walk.exclude left empty clean",
+      "url": "https://github.com/debar-security/debar/pull/1047",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 1026,
@@ -2674,9 +2685,9 @@
      "progress": "In Progress",
      "claim": null,
      "pr": {
-      "number": 1047,
-      "title": "Refuse a settings file another user could change, and never call a run walk.exclude left empty clean",
-      "url": "https://github.com/debar-security/debar/pull/1047",
+      "number": 1048,
+      "title": "Refuse an update that would publish without one of the publisher's databases",
+      "url": "https://github.com/debar-security/debar/pull/1048",
       "draft": true,
       "conflicts": false,
       "gates": {
@@ -2740,18 +2751,6 @@
    ],
    "pullRequests": [
     {
-     "number": 1048,
-     "title": "Refuse an update that would publish without one of the publisher's databases",
-     "url": "https://github.com/debar-security/debar/pull/1048",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "none"
-     }
-    },
-    {
      "number": 1049,
      "title": "Record that ring 0.17.14 is accepted for the first release with its C and assembly unread",
      "url": "https://github.com/debar-security/debar/pull/1049",
@@ -2759,7 +2758,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "none",
+      "review": "pass",
       "harness": "none"
      }
     },
@@ -3079,7 +3078,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 130,
+    "open": 131,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4380,6 +4379,16 @@
      "number": 1064,
      "title": "The acceptance tests run an old build when CARGO_TARGET_DIR is set",
      "url": "https://github.com/debar-security/debar/issues/1064",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1066,
+     "title": "Do not name an InstallShield installer that was read whole",
+     "url": "https://github.com/debar-security/debar/issues/1066",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
