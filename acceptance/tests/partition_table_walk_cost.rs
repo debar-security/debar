@@ -232,7 +232,8 @@ fn guid_tables() -> Vec<Shape> {
             let start = first_usable(entries, ENTRY_BYTES);
             let each = (0..entries).map(|nth| (start + 2 * nth, start + 2 * nth));
             GuidTable::of(each.collect()).on_a_disk(2 * entries)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("one range in every entry", 2_000, |entries| {
             let start = first_usable(entries, ENTRY_BYTES);
             GuidTable::of(vec![(start, start + 3); entries]).on_a_disk(8)
@@ -274,10 +275,12 @@ fn apple_maps() -> Vec<Shape> {
     vec![
         Shape::new("a map of small blocks", 200, |entries| {
             apple_map(entries, 512, 512, number(entries))
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a map read in both sizes of block", 200, |entries| {
             apple_map(entries, 512, 2048, number(entries))
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a map of larger blocks", 200, |entries| {
             apple_map(entries, 1024, 1024, number(entries))
         }),
@@ -288,13 +291,16 @@ fn apple_maps() -> Vec<Shape> {
             "a map that counts more than the disk holds",
             200,
             |entries| apple_map(entries, 512, 512, u32::MAX),
-        ),
+        )
+        .mostly_small_objects(),
         Shape::new("a map that counts one entry", 200, |entries| {
             apple_map(entries, 512, 512, 1)
-        }),
+        })
+        .mostly_small_objects(),
         Shape::new("a map of a block size of its own", 200, |entries| {
             apple_map(entries, 512, u16::MAX, number(entries))
-        }),
+        })
+        .mostly_small_objects(),
     ]
 }
 
