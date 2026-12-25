@@ -163,23 +163,19 @@ starting=yes
 beside_others miri ./in-toolchain cargo xtask miri &
 miri="$!"
 started="$miri"
-beside_others fuzz-1 ./in-toolchain cargo xtask fuzz 30 --shard 1/2 &
-fuzz_1="$!"
-started="$miri $fuzz_1"
-beside_others fuzz-2 ./in-toolchain cargo xtask fuzz 30 --shard 2/2 &
-fuzz_2="$!"
-started="$miri $fuzz_1 $fuzz_2"
+beside_others fuzz ./in-toolchain cargo xtask fuzz 60 &
+fuzz="$!"
+started="$miri $fuzz"
 starting=
 wait "$miri" || failed="$failed miri"
-wait "$fuzz_1" || failed="$failed fuzz-1"
-wait "$fuzz_2" || failed="$failed fuzz-2"
+wait "$fuzz" || failed="$failed fuzz"
 started=
 
 for name in $failed; do
     echo "==> the end of $logs/$name.log"
     tail -n 40 "$logs/$name.log" || true
     case "$name" in
-        fuzz-*) echo "==> an input that failed a target is kept in $checkout/fuzz/artifacts" ;;
+        fuzz) echo "==> an input that failed a target is kept in $checkout/fuzz/artifacts" ;;
     esac
 done
 
