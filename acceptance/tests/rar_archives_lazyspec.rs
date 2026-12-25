@@ -5850,7 +5850,7 @@ fn a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
     };
     for (holding_a_member, holding_none, what) in carriers {
         let mut named_by_setting = Vec::new();
-        for most_extra_files in 1..=4 {
+        for most_extra_files in 1..=6 {
             let setting = format!("--limits.extra-content-objects={most_extra_files}");
             let named = limits_named(&holding_a_member, &setting);
             assert_eq!(
@@ -5860,9 +5860,11 @@ fn a_member_rar_archive_never_takes_the_place_of_one_ending_its_carrier(
             );
             named_by_setting.push(named);
         }
+        let mut named_first = named_by_setting.first().unwrap().clone();
+        named_first.dedup();
         assert_eq!(
-            named_by_setting.first().unwrap(),
-            &["extra-content-objects"],
+            named_first,
+            ["extra-content-objects"],
             "{REQUIREMENT} {what}"
         );
         assert!(

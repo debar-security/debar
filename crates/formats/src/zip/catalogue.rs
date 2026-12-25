@@ -8,7 +8,7 @@ use crate::context::{ModuleContext, UnprovedExtraContent};
 use crate::facts::Fact;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::module::{ContainerEntry, ListedMember, Settled, ToldInSeveralWays};
+use crate::module::{ContainerEntry, ListedMember, ObjectWindow, Settled, ToldInSeveralWays};
 use crate::object::Object;
 use crate::zip::directories::{END_RECORD_LENGTH, the_end_record_the_reference_reads};
 use crate::zip::headers::{
@@ -524,6 +524,10 @@ impl MembersRead for MembersOfTheCatalogue<'_> {
 
     fn scanned_apart(&self, _record: &Range<u64>) -> bool {
         false
+    }
+
+    fn part_waiting_with(&self, _at: u64) -> Option<ObjectWindow> {
+        None
     }
 }
 

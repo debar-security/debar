@@ -11,10 +11,13 @@ use debar_scan::{
 };
 
 use crate::assembling::{Assembly, FilePart};
+use crate::projection::Sought;
 use crate::recipe::{Recipe, TooLarge};
 
 pub const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
-const INSTRUCTIONS_IN_A_NANOSECOND: u64 = 12;
+const MOST_INSTRUCTIONS_IN_A_NANOSECOND: u64 = 12;
+const USUAL_INSTRUCTIONS_IN_A_NANOSECOND: u64 = 10;
+const TIMED_LONG_ENOUGH_TO_TIME_ONCE: u64 = 3_000_000;
 const SMALL_CLEAN_FILE: &[u8] = b"a small clean file to scan\n";
 const SCANS_BEFORE_THE_FIRST_MEASURED: usize = 20;
 const TIMED_SCANS_TO_TAKE_THE_LEAST_OF: usize = 3;
@@ -85,7 +88,13 @@ pub trait RecipeMeter {
 
 pub struct ScanMeter<'i> {
     image: Image<'i>,
-    work: ProcessorWork,
+    work: Work,
+}
+
+struct Work {
+    counter: ProcessorWork,
+    instructions_in_a_nanosecond: u64,
+    scans_timed: usize,
 }
 
 #[derive(Default)]
@@ -131,10 +140,17 @@ impl RecipeMeter for ScanMeter<'_> {
 }
 
 impl<'i> ScanMeter<'i> {
-    pub fn over(image: Image<'i>) -> Result<Self, CostNotMeasured> {
+    pub fn over(image: Image<'i>, sought: Sought) -> Result<Self, CostNotMeasured> {
         let mut meter = Self {
             image,
-            work: ProcessorWork::most_exact_here(),
+            work: Work {
+                counter: ProcessorWork::most_exact_here(),
+                instructions_in_a_nanosecond: match sought {
+                    Sought::Dear => MOST_INSTRUCTIONS_IN_A_NANOSECOND,
+                    Sought::Cheap => USUAL_INSTRUCTIONS_IN_A_NANOSECOND,
+                },
+                scans_timed: TIMED_SCANS_TO_TAKE_THE_LEAST_OF,
+            },
         };
         for _ in 0..SCANS_BEFORE_THE_FIRST_MEASURED {
             meter.of_file(SMALL_CLEAN_FILE)?;
@@ -146,8 +162,14 @@ impl<'i> ScanMeter<'i> {
     }
 
     #[must_use]
+    pub const fn scanning_each_file_once(mut self) -> Self {
+        self.work.scans_timed = 1;
+        self
+    }
+
+    #[must_use]
     pub const fn counted_in(&self) -> WorkCountedIn {
-        self.work.counted_in()
+        self.work.counter.counted_in()
     }
 
     pub fn of_file(&mut self, file: &[u8]) -> Result<Cost, CostNotMeasured> {
@@ -185,22 +207,21 @@ impl<'i> ScanMeter<'i> {
     }
 }
 
-fn measured(
-    work: &mut ProcessorWork,
-    image: &Image<'_>,
-    file: &[u8],
-) -> Result<Cost, CostNotMeasured> {
-    match work.counted_in() {
-        WorkCountedIn::Instructions => measured_once(work, image, file),
+fn measured(work: &mut Work, image: &Image<'_>, file: &[u8]) -> Result<Cost, CostNotMeasured> {
+    match work.counter.counted_in() {
+        WorkCountedIn::Instructions => measured_once(&mut work.counter, image, file),
         WorkCountedIn::ProcessorNanoseconds => {
-            let mut least = measured_once(work, image, file)?;
-            for _ in 1..TIMED_SCANS_TO_TAKE_THE_LEAST_OF {
-                let again = measured_once(work, image, file)?;
+            let mut least = measured_once(&mut work.counter, image, file)?;
+            for _ in 1..work.scans_timed {
+                if least.instructions > TIMED_LONG_ENOUGH_TO_TIME_ONCE {
+                    break;
+                }
+                let again = measured_once(&mut work.counter, image, file)?;
                 least.instructions = least.instructions.min(again.instructions);
             }
             least.instructions = least
                 .instructions
-                .saturating_mul(INSTRUCTIONS_IN_A_NANOSECOND);
+                .saturating_mul(work.instructions_in_a_nanosecond);
             Ok(least)
         }
     }

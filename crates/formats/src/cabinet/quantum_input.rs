@@ -44,6 +44,7 @@ pub struct QuantumInput<'o> {
     ended: bool,
     waiting: BitsWaiting,
     bits_waiting: u32,
+    bytes_of_the_file_read_ahead: u64,
 }
 
 impl<'o> QuantumInput<'o> {
@@ -63,11 +64,19 @@ impl<'o> QuantumInput<'o> {
                 not_in_the_file: 0,
             },
             bits_waiting: 0,
+            bytes_of_the_file_read_ahead: 0,
         }
     }
 
     pub const fn cabinet(&self) -> &Object<'o> {
         &self.cabinet
+    }
+
+    pub fn bytes_of_the_file_taken(&self) -> u64 {
+        let waiting = shifted_left(1, self.bits_waiting).wrapping_sub(1);
+        let of_the_file = !self.waiting.not_in_the_file & waiting;
+        self.bytes_of_the_file_read_ahead
+            .saturating_sub(u64::from(of_the_file.count_ones() / BYTE_BITS))
     }
 
     pub const fn read_up_to(&self) -> u64 {
@@ -165,6 +174,9 @@ impl<'o> QuantumInput<'o> {
                 .copied()
                 .unwrap_or(false);
             self.used = self.used.saturating_add(1);
+            self.bytes_of_the_file_read_ahead = self
+                .bytes_of_the_file_read_ahead
+                .saturating_add(u64::from(from_the_file));
             self.waiting.value = shifted_left(self.waiting.value, BYTE_BITS) | u32::from(byte);
             self.waiting.not_in_the_file = shifted_left(self.waiting.not_in_the_file, BYTE_BITS)
                 | if from_the_file { 0 } else { u32::from(u8::MAX) };

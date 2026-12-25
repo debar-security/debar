@@ -247,13 +247,6 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
-    pub(crate) fn a_part_waiting_holds_whole(&self, record: &Range<u64>) -> bool {
-        self.windows_of_parts_waiting
-            .range(..=record.start)
-            .next_back()
-            .is_some_and(|(_, ends_at)| record.end <= *ends_at)
-    }
-
     pub(crate) fn a_part_waits_in(&mut self, windows: &[ObjectWindow]) {
         let mut stretch: Option<Range<u64>> = None;
         for window in windows {
@@ -265,6 +258,14 @@ impl<'o> Layer<'o> {
             let ends_at = self.windows_of_parts_waiting.entry(starts_at).or_default();
             *ends_at = window_ends.max(*ends_at);
         }
+    }
+
+    pub(crate) fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow> {
+        let (starts_at, ends_at) = self.windows_of_parts_waiting.range(..=at).next_back()?;
+        (at < *ends_at).then(|| ObjectWindow {
+            offset: *starts_at,
+            length: ends_at.saturating_sub(*starts_at),
+        })
     }
 
     fn trust(&mut self) {
