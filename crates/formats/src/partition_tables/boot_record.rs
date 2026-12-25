@@ -86,7 +86,7 @@ impl Entry {
     }
 
     const fn lists_no_sector(&self) -> bool {
-        self.says_nothing() || self.sectors == 0
+        self.says_nothing() || self.sectors == 0 && !self.is_extended()
     }
 
     pub const fn says_something(&self) -> bool {
@@ -142,19 +142,25 @@ impl BootRecord {
     }
 
     pub fn is_code_of_a_linux_kernel_on(&self, disk: &Object<'_>) -> Result<bool, InputError> {
-        if self.entries.iter().all(Entry::has_a_known_status) {
-            self.is_the_header_of_a_linux_kernel_on(disk)
-        } else {
-            linux_kernel::is_marked_in(disk)
+        if !self.entries.iter().all(Entry::has_a_known_status) {
+            return linux_kernel::is_marked_in(disk);
         }
+        let [others @ .., last] = &self.entries;
+        if others.iter().all(Entry::says_nothing) {
+            return linux_kernel::states_its_header_where_the_last_entry_is(disk, last);
+        }
+        self.is_the_header_of_a_kernel_too_short_for_its_last_entry(disk)
     }
 
-    pub fn is_the_header_of_a_linux_kernel_on(
+    pub fn is_the_header_of_a_kernel_too_short_for_its_last_entry(
         &self,
         disk: &Object<'_>,
     ) -> Result<bool, InputError> {
         let [others @ .., last] = &self.entries;
-        if !others.iter().all(Entry::lists_no_sector) {
+        if !self.is_marked
+            || !others.iter().all(Entry::lists_no_sector)
+            || last.lies_on(disk.length(), SECTOR_BYTES)
+        {
             return Ok(false);
         }
         linux_kernel::states_its_header_where_the_last_entry_is(disk, last)

@@ -43,7 +43,9 @@ fn holds_a_boot_record_somebody_reads(
         return Ok(false);
     };
     let stands_for_the_guid_table = beside_a_guid_table && record.lists_a_guid_table_first();
-    if stands_for_the_guid_table || record.is_the_header_of_a_linux_kernel_on(disk)? {
+    if stands_for_the_guid_table
+        || record.is_the_header_of_a_kernel_too_short_for_its_last_entry(disk)?
+    {
         return Ok(false);
     }
     Ok(record.is_read_whatever_its_statuses_on(disk.length())
