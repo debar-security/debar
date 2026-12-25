@@ -398,7 +398,7 @@ fn what_a_help_file_holds_beside_its_listed_files_is_scanned_in_native_mode() {
     );
     for (setting, limit) in [
         ("--limits.extra-content-objects=0", "extra-content-objects"),
-        ("--memory.extra-content=1KiB", "extra-content"),
+        ("--memory.extra-content=0B", "extra-content"),
     ] {
         let left_out = scanned(&directory, &compiled.image, &harmless, &[setting]);
         assert_eq!(left_out.verdict, "incomplete", "{REQUIREMENT}: {setting}");

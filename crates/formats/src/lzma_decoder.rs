@@ -57,6 +57,11 @@ impl LzmaProperties {
     }
 
     #[must_use]
+    pub fn literal_coders(self) -> u64 {
+        u64::try_from(literal_states(self.literal_state_bits())).unwrap_or(u64::MAX)
+    }
+
+    #[must_use]
     pub fn probability_bytes(self) -> u64 {
         probability_bytes(self.literal_state_bits())
     }
@@ -299,6 +304,7 @@ pub struct LzmaDecoder {
     output_ends_at: Option<u64>,
     byte_after_an_earlier_copy: Option<EarlierByte>,
     literal_lacking_its_match_byte: Option<u64>,
+    symbols_decoded: u64,
 }
 
 impl LzmaDecoder {
@@ -387,6 +393,7 @@ impl LzmaDecoder {
             output_ends_at: None,
             byte_after_an_earlier_copy: None,
             literal_lacking_its_match_byte: None,
+            symbols_decoded: 0,
         }
     }
 
@@ -548,6 +555,7 @@ impl LzmaDecoder {
         if matches!(symbol, Symbol::EndMarker) && !coder.finished_cleanly() {
             return Some(self.stop(LzmaStop::EndMarkerUnfinished));
         }
+        self.symbols_decoded = self.symbols_decoded.wrapping_add(1);
         self.apply(symbol, output)
     }
 
@@ -579,6 +587,11 @@ impl LzmaDecoder {
     #[must_use]
     pub const fn produced(&self) -> u64 {
         self.produced
+    }
+
+    #[must_use]
+    pub const fn symbols_decoded(&self) -> u64 {
+        self.symbols_decoded
     }
 
     #[must_use]

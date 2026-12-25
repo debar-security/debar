@@ -32,14 +32,6 @@ impl Shard {
     }
 
     #[must_use]
-    pub fn takes_position(self, position: usize) -> bool {
-        position
-            .checked_rem(self.of)
-            .and_then(|remainder| remainder.checked_add(1))
-            == Some(self.number)
-    }
-
-    #[must_use]
     pub fn nextest_partition(self) -> String {
         format!("count:{}/{}", self.number, self.of)
     }
@@ -48,20 +40,6 @@ impl Shard {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn every_position_belongs_to_exactly_one_shard_of_a_count() {
-        let shards: Vec<Shard> = (1..=3)
-            .map(|number| Shard::parse(&format!("{number}/3")).unwrap())
-            .collect();
-        for position in 0..10 {
-            let owners = shards
-                .iter()
-                .filter(|shard| shard.takes_position(position))
-                .count();
-            assert_eq!(owners, 1);
-        }
-    }
 
     #[test]
     fn a_shard_is_handed_to_nextest_as_a_round_robin_partition() {

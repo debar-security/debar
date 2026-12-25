@@ -7,12 +7,14 @@ use std::process::ExitCode;
 
 use debar_clamav_signatures::LineOutcome;
 use debar_compiler::{
-    CONFINEMENT_LINE_PREFIX, CompileError, CompileRules, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
+    CONFINEMENT_LINE_PREFIX, CertificateDatesRule, CompileError, CompileRules,
+    DatabaseValidityMoment, ExpiredCertificates, MOST_FILES_NAMED, OUTPUTS_LEFT, Outputs,
     UnsupportedSignatures, WhenUnfinished, compile_to_files, files_not_read, unfinished_list,
 };
 use debar_image::{
     DEFAULT_PROGRAM_PROOF_DATABASE_STEPS, ProgramProofBounds, first_and_how_many_more,
 };
+use debar_platform::clock::seconds_since_the_epoch_now;
 use debar_platform::command_line::arguments;
 use debar_platform::process::{
     Confinement, FileSizeLimit, MemoryLimit, MissingFilter, confine_this_process,
@@ -24,7 +26,7 @@ use debar_platform::terminal::terminal_safe;
 const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DIRECTORY]... --image FILE --account FILE\n\
                      [--most-memory BYTES] [--most-file-bytes BYTES] [--confine [--confinement-required]]\n\
                      [--program-proof-database-steps COUNT]\n\
-                     [--skip-unsupported-signatures]\n\
+                     [--skip-unsupported-signatures] [--allow-expired-database-certificates]\n\
   Compiles every database in each DIRECTORY into the image FILE, and writes an account of every\n\
   database line (compiled, left out, or not yet compiled) to the account FILE as JSON.\n\
   Where no database lists a file magic, files are typed by the signature format's default types, and\n\
@@ -32,6 +34,8 @@ const USAGE: &str = "usage: debar-compiler --databases DIRECTORY [--databases DI
   A set of databases that holds no signature is refused, and so are signatures of the operator's own\n\
   that Debar does not support; --skip-unsupported-signatures compiles without them, and every scan\n\
   result names the files they were in.\n\
+  A database signed with a certificate that has expired, or is not valid yet, by this machine's clock\n\
+  is refused; --allow-expired-database-certificates compiles it all the same, and says so.\n\
   --most-memory limits this process's memory to BYTES before it reads a byte. --most-file-bytes\n\
   refuses an image or account larger than BYTES, and limits each file this process writes to it.\n\
   --confine makes the image and account files first, then limits it, before it reads a byte, to\n\
@@ -156,6 +160,9 @@ fn compile(request: &Request, outputs: Outputs, when_unfinished: WhenUnfinished)
                     "not read, since their names are no database's: {}",
                     first_and_how_many_more(&not_read, MOST_FILES_NAMED)
                 ));
+            }
+            for allowed in &compilation.account.allowed_out_of_date {
+                say(allowed);
             }
             for switched in &compilation.account.switched_off {
                 say(switched);
@@ -296,6 +303,7 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
     let mut proof_database_steps = None;
     let mut confinement = ConfinementAsked::None;
     let mut unsupported = UnsupportedSignatures::Refuse;
+    let mut expired = ExpiredCertificates::Refuse;
     let mut arguments = arguments.into_iter();
     while let Some(flag) = arguments.next() {
         match flag.to_str()? {
@@ -309,6 +317,10 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
             }
             "--skip-unsupported-signatures" if unsupported == UnsupportedSignatures::Refuse => {
                 unsupported = UnsupportedSignatures::Skip;
+                continue;
+            }
+            "--allow-expired-database-certificates" if expired == ExpiredCertificates::Refuse => {
+                expired = ExpiredCertificates::Allow;
                 continue;
             }
             _ => {}
@@ -345,6 +357,12 @@ fn request_from(arguments: Vec<OsString>) -> Option<Request> {
                     .unwrap_or(DEFAULT_PROGRAM_PROOF_DATABASE_STEPS),
             },
             unsupported,
+            dates: CertificateDatesRule {
+                moment: DatabaseValidityMoment {
+                    seconds_since_the_epoch: seconds_since_the_epoch_now(),
+                },
+                expired,
+            },
         },
         confinement,
     })

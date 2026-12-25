@@ -1,0 +1,64 @@
+[[bound]]
+path = "crates/formats/src/zip/deflate64.rs"
+name = "MOST_LITERAL_LENGTH_CODES"
+format = "Deflate64 defines 286 literal and length codes"
+
+[[bound]]
+path = "crates/formats/src/zip/deflate64.rs"
+name = "MOST_DISTANCE_CODES"
+format = "Deflate64 defines 32 distance codes"
+
+[[bound]]
+path = "crates/formats/src/zip/shannon_fano.rs"
+name = "LONGEST_CODE"
+format = "an imploded entry stores Shannon-Fano code lengths in four bits, so at most 16"
+
+[[bound]]
+path = "crates/formats/src/zip/imploded.rs"
+name = "LONGEST_LENGTH_SYMBOL"
+format = "the implode length tree has 64 symbols, 0 to 63"
+
+[[bound]]
+path = "crates/formats/src/zip/zip64_records.rs"
+name = "LOCATORS_ARE_LOOKED_FOR_WITHIN"
+security = "programs find a ZIP64 locator up to 28 bytes ahead of its place, so a setting below that would let an archive they read differently be reported clean"
+
+[[bound]]
+path = "crates/formats/src/zip/headers.rs"
+name = "LONGEST_NAME_TESTED"
+observed = "knowledge/format-modules-zip.md"
+
+[[bound]]
+path = "crates/formats/src/zip/office_open.rs"
+name = "MOST_STEPS"
+observed = "knowledge/format-modules-zip.md"
+
+[[bound]]
+path = "crates/formats/src/zip/catalogue.rs"
+name = "MOST_OVERLAPS_TOLERATED"
+observed = "knowledge/format-modules-zip.md"
+
+[[bound]]
+path = "crates/formats/src/zip/catalogue.rs"
+name = "LARGEST_RECORD_END"
+observed = "knowledge/format-modules-zip.md"
+
+[[bound]]
+path = "crates/formats/src/zip/bytes_in_use.rs"
+name = "LONGEST_DESCRIPTOR"
+format = "a ZIP data descriptor is at most its four-byte mark, a four-byte checksum and two eight-byte sizes, 24 bytes"
+
+[[bound]]
+path = "crates/formats/src/zip/copied_out.rs"
+name = "LONGEST_STORED_BLOCK"
+format = "Deflate states the length of a stored block in 16 bits, so at most 65,535 bytes"
+
+[[bound]]
+path = "crates/formats/src/zip/passed_over.rs"
+name = "LONGEST_BESIDE_A_DAMAGED_EXTRA_FIELD"
+security = "a member whose header is damaged by more than this is one no program lists, so a setting below it would let a member a program extracts be passed over and the archive be reported clean"
+
+[[bound]]
+path = "crates/formats/src/zip/settlement.rs"
+name = "MOST_TOLD_OUTRIGHT"
+security = "each end record a scanned archive carries can tell of another place, and all are held at once, so a setting would let the archive set how much memory they take; past it the end record is not passed over"

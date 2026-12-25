@@ -1,0 +1,144 @@
+[[bound]]
+path = "crates/formats/src/rar/rar3_files.rs"
+name = "LONGEST_TAIL_AN_ENCODER_LEAVES"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/comment_text.rs"
+name = "LONGEST_COMMENT_TEXT"
+observed = "knowledge/format-modules-rar.md"
+
+[[bound]]
+path = "crates/formats/src/rar/headers.rs"
+name = "LARGEST_COMMENT_READ"
+observed = "knowledge/format-modules-rar.md"
+
+[[bound]]
+path = "crates/formats/src/rar/names.rs"
+name = "LONGEST_NAME_FIELD"
+observed = "knowledge/format-modules-rar.md"
+
+[[bound]]
+path = "crates/formats/src/rar/names.rs"
+name = "LONGEST_NAME_PASSED"
+observed = "knowledge/format-modules-rar.md"
+
+[[bound]]
+path = "crates/formats/src/rar/names.rs"
+name = "LONGEST_WIDE_NAME"
+observed = "knowledge/format-modules-rar.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar5_headers.rs"
+name = "LARGEST_HEADER"
+observed = "knowledge/format-modules-rar.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar5_declared_fields.rs"
+name = "LONGEST_NUMBER"
+format = "a RAR 5 variable-length integer carries 7 bits per byte and holds at most 64 bits, so it is at most 10 bytes long"
+
+[[bound]]
+path = "crates/formats/src/rar/rar5_blocks.rs"
+name = "MOST_SIZE_BYTES"
+format = "a RAR 5 compressed block states its size in one to three bytes"
+
+[[bound]]
+path = "crates/formats/src/rar/ppmd_model.rs"
+name = "LARGEST_FREQUENCY"
+format = "PPMd variant H rescales a context once a symbol's frequency passes 124"
+
+[[bound]]
+path = "crates/formats/src/rar/ppmd_model.rs"
+name = "LONGEST_SUFFIX_CHAIN"
+format = "PPMd variant H models orders up to 64, so a context has at most 64 suffixes above the root"
+
+[[bound]]
+path = "crates/formats/src/rar/ppmd_units.rs"
+name = "LARGEST_BLOCK_UNITS"
+format = "PPMd variant H's memory allocator hands out blocks of 1 to 128 units of 12 bytes"
+
+[[bound]]
+path = "crates/formats/src/rar/ppmd_units.rs"
+name = "LARGEST_INDEX"
+format = "PPMd variant H's memory allocator keeps 38 sizes of free block"
+
+[[bound]]
+path = "crates/formats/src/rar/rar_codes.rs"
+name = "LONGEST_CODE_BITS"
+format = "RAR 5 code lengths are four-bit values, so at most 15 bits"
+
+[[bound]]
+path = "crates/formats/src/rar/rar5_decoder.rs"
+name = "LARGEST_FILTER_BLOCK"
+observed = "knowledge/format-modules-rar5-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar5_output.rs"
+name = "WRITTEN_AT_THE_LATEST_WITHIN"
+observed = "knowledge/format-modules-rar5-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar_window.rs"
+name = "LARGEST_WINDOW"
+observed = "knowledge/format-modules-rar5-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar_window.rs"
+name = "LARGEST_WRITE"
+observed = "knowledge/format-modules-rar5-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_filter_records.rs"
+name = "LARGEST_PROGRAM"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_filter_records.rs"
+name = "MOST_FILTERS_WAITING"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_filter_records.rs"
+name = "MOST_PROGRAMS"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_releases.rs"
+name = "RELEASED_WITHIN"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar15_decoder.rs"
+name = "LARGEST_WEIGHT"
+observed = "knowledge/format-modules-rar15-20-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar20_tables.rs"
+name = "MOST_CHANNELS"
+format = "a RAR 2.0 audio table header holds its channel count less one in 2 bits, so 1 to 4 channels"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_decoder.rs"
+name = "UNFILTERED_RELEASED_WITHIN"
+observed = "knowledge/format-modules-rar15-20-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_transforms.rs"
+name = "LARGEST_PREDICTED_BLOCK"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_transforms.rs"
+name = "MOST_AUDIO_CHANNELS"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar3_transforms.rs"
+name = "MOST_DELTA_CHANNELS"
+observed = "knowledge/format-modules-rar3-decoder.md"
+
+[[bound]]
+path = "crates/formats/src/rar/rar5_output.rs"
+name = "MOST_FILTERS_WAITING"
+observed = "knowledge/format-modules-rar5-decoder.md"

@@ -1,5 +1,6 @@
 use debar_platform::input::ObjectBytes;
 
+use crate::after_an_archives_end::start_of_the_disk_marked_at;
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::module::ObjectWindow;
@@ -173,7 +174,11 @@ impl Contents {
 
     fn hold_what_is_not_padding(&mut self, object: &Object<'_>, window: ObjectWindow) -> Read<()> {
         match first_byte_set(object, window.offset, window.end())? {
-            Some(start) => self.hold(after(window, start.saturating_sub(window.offset))),
+            Some(found) => {
+                let start =
+                    start_of_the_disk_marked_at(object, found, window.offset)?.unwrap_or(found);
+                self.hold(after(window, start.saturating_sub(window.offset)))
+            }
             None => Ok(()),
         }
     }

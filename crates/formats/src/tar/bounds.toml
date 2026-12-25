@@ -1,0 +1,19 @@
+[[bound]]
+path = "crates/formats/src/tar/extended_records.rs"
+name = "LONGEST_EXTENDED_RECORD"
+format = "an extended attribute is at most 64 KiB, which is 88 KiB in base64 with its name before it"
+
+[[bound]]
+path = "crates/formats/src/tar/extended_records.rs"
+name = "LONGEST_KEY"
+format = "the longest key looked for in the blocks of an extended header is SCHILY.realsize, 15 bytes"
+
+[[bound]]
+path = "crates/formats/src/tar/extended_records.rs"
+name = "LONGEST_START_OF_A_LINE"
+format = "a record's length, the key size and a 64-bit number take at most 47 bytes, and a record in which more digits or blanks come before is named"
+
+[[bound]]
+path = "crates/formats/src/tar/extended_records.rs"
+name = "LONGEST_RECORD_START"
+format = "the length that starts an extended record is a 64-bit number of at most 20 digits and a space"

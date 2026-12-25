@@ -18,7 +18,7 @@ What a scan finds inside a OneNote section (`.one`), as a user of the supported 
 
 ## What Else A OneNote Section Holds Is Scanned In Native Mode As Extra Content
 
-- In a section handed out by OneDrive or SharePoint that is every other file it holds: pictures, files attached to a paragraph below another, on an earlier version of a page or on none, and what follows the section's end or the properties of an object.
+- In a section handed out by OneDrive or SharePoint that is every other file it holds: pictures, files attached to a paragraph below another, on an earlier version of a page or on none, and what follows the section's end or the properties of an object. An ISO 9660 or UDF image or an HFS+ volume there begins at its own start, the zeros before its first mark included.
 - It is also each value of an object that is a run of bytes, unless it is shorter than 64 bytes or a text of two-byte characters: a value none of whose characters lies above U+20FF. Those are matched as bytes of the section only.
 - So it is each list of 64 bytes or more of the objects an object refers to, unless the last of the four bytes of every entry is zero.
 - An embedded file scanned above is not scanned again where the format gives it the same bytes, and zeros that fill up the file are nothing.

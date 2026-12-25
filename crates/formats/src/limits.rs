@@ -133,6 +133,7 @@ pub enum Reached {
     Silently(Limit),
     CuttingShort(Limit),
     BeyondTheReference(Limit),
+    ByTheReferenceAlone(Limit),
     DecliningTrust(Limit),
 }
 

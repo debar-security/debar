@@ -8,11 +8,11 @@
 #[path = "../../../acceptance/src/apple_disk_image.rs"]
 #[allow(dead_code)]
 mod apple_disk_image;
-#[path = "modules/disk_image_scans.rs"]
-mod disk_image_scans;
 #[path = "../../../acceptance/src/lzfse_stream.rs"]
 #[allow(dead_code)]
 mod lzfse_stream;
+#[path = "modules/one_format_scans.rs"]
+mod one_format_scans;
 #[path = "modules/written_disk_images.rs"]
 mod written_disk_images;
 #[path = "../../../acceptance/src/xz_files.rs"]
@@ -21,8 +21,10 @@ mod xz_files;
 
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR};
 use debar_scan::{NotScannedCause, Verdict};
-use disk_image_scans::{Scanned, scanned, scanned_forgetting};
-use written_disk_images::{holding, sum_of, text, whole, with_its_list, written, zlib};
+use one_format_scans::Scanned;
+use written_disk_images::{
+    holding, scanned, scanned_forgetting, sum_of, text, whole, with_its_list, written, zlib,
+};
 use xz_files::{Check, compressed_xz_file};
 
 const DAMAGED: &str = "DamagedStructure";
@@ -58,24 +60,19 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
     let file = written(&DiskImage::of(every));
 
     let nothing_forgotten = scanned(&file);
-    assert_eq!(nothing_forgotten.report.verdict, Verdict::NothingFound);
-    assert_eq!(nothing_forgotten.report.not_scanned, []);
+    assert!(nothing_forgotten.is_silent());
     for the_part in 0..parts {
-        let report = scanned_forgetting(&file, the_part).report;
-        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+        let seen = scanned_forgetting(&file, the_part);
+        assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+        assert!(!seen.is_silent(), "{the_part}");
         assert!(
-            report
-                .not_scanned
-                .iter()
+            seen.left_unscanned()
                 .all(|named| named.cause == NotScannedCause::NotAccountedFor),
             "{the_part}: {:?}",
-            report.not_scanned
+            seen.report.not_scanned
         );
     }
-    assert_eq!(
-        scanned_forgetting(&file, parts).report.verdict,
-        Verdict::NothingFound
-    );
+    assert!(scanned_forgetting(&file, parts).is_silent());
 }
 
 #[test]
@@ -311,12 +308,7 @@ fn names_bytes_not_accounted_for(seen: &Scanned) -> bool {
 fn bytes_in_no_run_are_left_over_when_every_checksum_of_the_image_holds() {
     let (image, left_over) = leaving_bytes_in_no_run();
     let seen = whole(&image);
-    assert_eq!(
-        seen.report.verdict,
-        Verdict::NothingFound,
-        "{:?}",
-        seen.named()
-    );
+    assert!(seen.is_silent(), "{:?}", seen.named());
     assert_eq!(seen.times_holding(&left_over), 1);
 }
 

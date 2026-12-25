@@ -1,5 +1,5 @@
 mod beyond_two_bytes;
-mod compositions;
+pub mod compositions;
 mod decoder;
 mod encodings;
 mod four_byte_runs;

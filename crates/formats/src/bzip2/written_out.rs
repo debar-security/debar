@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
-use crate::bzip2_stream::{Bzip2, Event};
+use crate::bzip2_stream::{Bzip2, Event, STREAM_MAGIC};
 use crate::decoded_child::DecodedStream;
 use crate::decoder_history::DecoderMemory;
 use crate::object::Object;
@@ -16,6 +16,8 @@ pub struct WrittenOut<'o> {
     decoder: Bzip2<'o>,
     compressed_length: u64,
     given: u64,
+    streams_read: StreamsRead,
+    ended_before: Option<u64>,
     phase: Phase,
     buffer: Vec<u8>,
     filled: usize,
@@ -24,6 +26,12 @@ pub struct WrittenOut<'o> {
     finished: bool,
     damaged_at: Option<u64>,
     work: WorkMeter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamsRead {
+    TheFirst,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +54,8 @@ impl<'o> ByteStream<'o> for WrittenOut<'o> {
             decoder: Bzip2::new(source.clone()),
             compressed_length: source.length(),
             given: 0,
+            streams_read: StreamsRead::TheFirst,
+            ended_before: None,
             phase: Phase::Decoding { taken: 0 },
             buffer: vec![0u8; OUTPUT_BUFFER_BYTES],
             filled: 0,
@@ -95,6 +105,23 @@ impl<'o> DecodedStream<'o> for WrittenOut<'o> {
         self.damaged_at
     }
 
+    fn ended_before(&self) -> Option<u64> {
+        self.ended_before
+    }
+
+    fn a_later_stream_starts_with() -> Option<&'static [u8]> {
+        Some(&STREAM_MAGIC)
+    }
+
+    fn reading_every_stream(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
+        let first = Self::from_the_start(source, decoder_memory);
+        Self {
+            streams_read: StreamsRead::All,
+            given: first.compressed_length,
+            ..first
+        }
+    }
+
     fn read_to(&self) -> u64 {
         self.taken()
     }
@@ -121,6 +148,9 @@ impl WrittenOut<'_> {
                 break;
             }
             if call == Call::StreamEnded {
+                if self.another_stream_starts()? {
+                    continue;
+                }
                 self.finished = true;
             }
             if call == Call::StreamEnded || self.filled == OUTPUT_BUFFER_BYTES {
@@ -128,7 +158,25 @@ impl WrittenOut<'_> {
                 return Ok(self.filled > 0);
             }
         }
-        Ok(false)
+        self.buffer_written = self.streams_read == StreamsRead::All && self.filled > 0;
+        Ok(self.buffer_written)
+    }
+
+    fn another_stream_starts(&mut self) -> Result<bool, InputError> {
+        let ended_at = self.taken();
+        match self.streams_read {
+            StreamsRead::TheFirst => {
+                self.ended_before = (ended_at < self.compressed_length).then_some(ended_at);
+                Ok(false)
+            }
+            StreamsRead::All => {
+                let starts = self.decoder.starts_another_stream()?;
+                if starts {
+                    self.phase = Phase::Decoding { taken: ended_at };
+                }
+                Ok(starts)
+            }
+        }
     }
 
     fn call(&mut self) -> Result<Call, InputError> {
@@ -189,5 +237,58 @@ impl WrittenOut<'_> {
             Phase::Decoding { taken } | Phase::Emitting { taken } => taken,
             Phase::Waiting { completed_at, .. } => completed_at.min(self.given),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::byte_store::ProducedInMemory;
+
+    const FIVE_BYTES: &[u8] = b"BZh91AY&SY\xb29\x0b\xdd\x00\x00\x00\x01\x80\x01 \x1c\x00 \x00!\x83A\x9a\x02\x5cqw$S\x85\x09\x0b#\x90\xbd\xd0";
+    const A_HUNDRED_THOUSAND_BYTES: &[u8] = b"BZh91AY&SYCQ\xd9\xf5\x00\x00\xc6\x11\x00\x84\x00 \x00\x00\x08 \x000\xcc\x05)\xa7\x18B\xd8\x10\xbc]\xc9\x14\xe1BA\x0dGg\xd4";
+
+    fn every_stream_of(contents: Vec<u8>) -> (usize, Option<u64>, u64) {
+        let work = WorkMeter::unlimited();
+        let source = Object::held(contents, work.clone());
+        let mut written_out =
+            WrittenOut::reading_every_stream(&source, DecoderMemory::of_its_own(u64::MAX));
+        let mut decoded = 0;
+        let mut window = [0u8; OUTPUT_BUFFER_BYTES];
+        loop {
+            let made = written_out
+                .next_bytes(&mut window, &ProducedInMemory::default())
+                .unwrap();
+            if made == 0 {
+                return (decoded, written_out.damaged_at(), work.spent());
+            }
+            decoded = decoded.saturating_add(made);
+        }
+    }
+
+    #[test]
+    fn a_damaged_later_stream_is_written_out_to_where_decoding_stopped() {
+        let cut_short = &A_HUNDRED_THOUSAND_BYTES[..A_HUNDRED_THOUSAND_BYTES.len() - 4];
+
+        let (decoded, damaged_at, _) = every_stream_of([FIVE_BYTES, cut_short].concat());
+
+        assert!(damaged_at.is_some());
+        assert_eq!(decoded, 100_005);
+    }
+
+    #[test]
+    fn zeros_between_streams_are_charged() {
+        const ZEROS: usize = 1 << 20;
+        const LEAST_UNITS_FOR_A_MEBIBYTE_OF_ZEROS: u64 = 2_048;
+        let apart = [FIVE_BYTES, &vec![0; ZEROS], FIVE_BYTES].concat();
+
+        let (decoded, _, spent_apart) = every_stream_of(apart);
+        let (_, _, spent_side_by_side) = every_stream_of([FIVE_BYTES, FIVE_BYTES].concat());
+
+        assert_eq!(decoded, 10);
+        let more = spent_apart.saturating_sub(spent_side_by_side);
+        assert!(more >= LEAST_UNITS_FOR_A_MEBIBYTE_OF_ZEROS, "{more}");
     }
 }

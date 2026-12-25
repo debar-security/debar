@@ -1,0 +1,4 @@
+[[bound]]
+path = "crates/formats/src/decoded_child.rs"
+name = "LARGEST_WRITE_PAST_A_LIMIT"
+observed = "knowledge/format-modules-archives.md"
