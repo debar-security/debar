@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T00:55:01Z",
+ "generatedAt": "2026-12-25T00:56:43Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -838,7 +838,7 @@
      "title": "Scan the forks a BinHex file carries",
      "url": "https://github.com/debar-security/debar/pull/964",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pending",
@@ -2118,7 +2118,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 47,
+    "open": 48,
     "closed14d": 12,
     "active": 10,
     "waiting": 3
@@ -2582,6 +2582,16 @@
      "number": 962,
      "title": "The lists of limits and facts in the scan core cost work that grows with the square of their length",
      "url": "https://github.com/debar-security/debar/issues/962",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 971,
+     "title": "A malformed baseline JPEG decoded as a whole picture costs up to 1.5 times the most its charge allows",
+     "url": "https://github.com/debar-security/debar/issues/971",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
