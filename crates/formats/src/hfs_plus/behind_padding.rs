@@ -2,9 +2,9 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::hfs_plus::fork_in_place::ForkInPlace;
 use crate::module::ObjectWindow;
-use crate::repeated_byte::{BYTES_READ_AT_ONCE, UNITS_FOR_A_PIECE, is_of_one_value};
-
-const FEWEST_BYTES_OF_PADDING: u64 = 16;
+use crate::repeated_byte::{
+    BYTES_READ_AT_ONCE, FEWEST_BYTES_OF_PADDING, UNITS_FOR_A_PIECE, is_of_one_value,
+};
 
 pub fn next_behind_padding(
     fork: &ForkInPlace<'_>,

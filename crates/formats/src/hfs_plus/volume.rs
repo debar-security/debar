@@ -7,6 +7,11 @@ use crate::object::Object;
 pub const HEADER_AT: u64 = 1024;
 pub const HEADER_BYTES: usize = 512;
 pub const EXTENTS_IN_A_RECORD: usize = 8;
+const START_OF_A_TREE_BYTES: usize = 40;
+const KIND_OF_A_NODE_AT: usize = 8;
+const HEADER_NODE: u8 = 1;
+const NODE_SIZE_AT: usize = 32;
+const SMALLEST_NODE: u16 = 512;
 const SPARE_HEADER_FROM_THE_END: u64 = 1024;
 const MARKS_AS_THE_REFERENCE_READS_THEM: [&[u8]; 2] = [b"H+\0\x04", b"HX\0\x05"];
 const MARKS: [&[u8]; 2] = [b"H+", b"HX"];
@@ -77,8 +82,11 @@ impl Volume {
             return Ok(Some((volume, ReadFrom::ItsHeader)));
         }
         let spare_at = object.length().saturating_sub(SPARE_HEADER_FROM_THE_END);
-        let spare = Self::at(object, spare_at)?.filter(|spare| spare.fills(object.length()));
-        Ok(spare.map(|spare| (spare, ReadFrom::ItsSpareHeader)))
+        let Some(spare) = Self::at(object, spare_at)? else {
+            return Ok(None);
+        };
+        let is_of_this_object = spare.fills(object.length()) || spare.has_its_catalog_in(object)?;
+        Ok(is_of_this_object.then_some((spare, ReadFrom::ItsSpareHeader)))
     }
 
     pub fn at(object: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {
@@ -87,14 +95,48 @@ impl Volume {
             return Ok(None);
         }
         object.read_at(at, &mut header)?;
-        Ok(Self::described_by(&header))
+        let Some(volume) = Self::of_any_version_in(&header) else {
+            return Ok(None);
+        };
+        let is_one = volume.is_one_macos_opens() || volume.is_laid_out_within(object.length());
+        Ok(is_one.then_some(volume))
     }
 
     pub fn described_by(header: &[u8]) -> Option<Self> {
+        Self::of_any_version_in(header).filter(Self::is_one_macos_opens)
+    }
+
+    fn is_one_macos_opens(&self) -> bool {
+        VERSIONS.contains(&big_endian_u16(&self.mark, VERSION_AT))
+            && self.block_size.is_power_of_two()
+    }
+
+    fn is_laid_out_within(&self, length: u64) -> bool {
+        let [first, ..] = self.catalog.extents;
+        self.length() <= length
+            && self.catalog.length > 0
+            && first.blocks > 0
+            && self.window_of(first).end() <= self.length()
+    }
+
+    fn has_its_catalog_in(&self, object: &Object<'_>) -> Result<bool, InputError> {
+        let [first, ..] = self.catalog.extents;
+        let mut start = [0u8; START_OF_A_TREE_BYTES];
+        let at = self.window_of(first).offset;
+        if first.blocks == 0 || at.saturating_add(start.length()) > object.length() {
+            return Ok(false);
+        }
+        object.read_at(at, &mut start)?;
+        let node_size = big_endian_u16(&start, NODE_SIZE_AT);
+        Ok(start.get(KIND_OF_A_NODE_AT) == Some(&HEADER_NODE)
+            && node_size.is_power_of_two()
+            && node_size >= SMALLEST_NODE)
+    }
+
+    fn of_any_version_in(header: &[u8]) -> Option<Self> {
         let block_size = big_endian_u32(header, BLOCK_SIZE_AT);
-        let is_marked = MARKS.iter().any(|mark| header.starts_with(mark))
-            && VERSIONS.contains(&big_endian_u16(header, VERSION_AT));
-        if !is_marked || !block_size.is_power_of_two() || block_size < SMALLEST_BLOCK {
+        let is_marked = MARKS.iter().any(|mark| header.starts_with(mark));
+        if !is_marked || block_size == 0 || !block_size.is_multiple_of(SMALLEST_BLOCK) {
             return None;
         }
         let has_a_journal =
@@ -114,6 +156,7 @@ impl Volume {
 
     pub fn is_marked_as_the_reference_reads(&self) -> bool {
         MARKS_AS_THE_REFERENCE_READS_THEM.contains(&self.mark.as_slice())
+            && self.block_size.is_power_of_two()
     }
 
     pub fn fills(&self, length: u64) -> bool {

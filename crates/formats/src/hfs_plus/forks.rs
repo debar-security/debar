@@ -113,11 +113,11 @@ impl<'o> Forks<'o> {
             self.every_further_extent_is_held = false;
             read = WasRead::NoRoom;
         }
-        self.every_further_extent_was_read();
+        let has_one_for_each_place = self.every_further_extent_was_read();
         Ok(if of_the_fork == WasRead::NoRoom {
             of_the_fork
         } else {
-            read
+            read.or(has_one_for_each_place)
         })
     }
 
@@ -140,8 +140,18 @@ impl<'o> Forks<'o> {
         is_held
     }
 
-    pub fn every_further_extent_was_read(&mut self) {
+    pub fn every_further_extent_was_read(&mut self) -> WasRead {
         self.further.sort_by_key(|further| further.key);
+        let is_told_once = self
+            .further
+            .as_slice()
+            .windows(2)
+            .all(|pair| !matches!(pair, [one, next] if one.key == next.key));
+        if is_told_once {
+            WasRead::ToTheEnd
+        } else {
+            WasRead::Damaged
+        }
     }
 
     pub fn fork(

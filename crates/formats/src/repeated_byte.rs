@@ -5,6 +5,7 @@ use crate::object::Object;
 
 pub const BYTES_READ_AT_ONCE: usize = 4096;
 pub const UNITS_FOR_A_PIECE: u64 = 64;
+pub const FEWEST_BYTES_OF_PADDING: u64 = 16;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FirstRun {

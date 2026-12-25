@@ -1,3 +1,5 @@
+use debar_image::EngineFeature;
+
 use crate::file_system_volume::FileSystemVolume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,15 +54,13 @@ pub enum DocumentAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Unsupported {
-    Volume(FileSystemVolume),
-    CompressionMethod,
-    HangulDocument,
-    MacroSheetInABookStream,
-    RtfContentOutsideObjectData,
+pub enum LeftByASwitch {
     RtfDocument,
+    CompressedFlashFile,
+    MachOUniversalBinary,
     UpxPackedImage,
     UpackPackedImage,
+    UpackPackedImageInTwoSections,
     FsgPackedImage,
     NspackPackedImage,
     MewPackedImage,
@@ -69,13 +69,48 @@ pub enum Unsupported {
     YcPackedImage,
     AspackPackedImage,
     WwpackPackedImage,
-    CompressedFlashFile,
-    MachOUniversalBinary,
+    NormalisedText,
+    WebPageScripts,
+    LzwStreams,
+}
+
+impl LeftByASwitch {
+    #[must_use]
+    pub const fn feature(self) -> EngineFeature {
+        match self {
+            Self::RtfDocument => EngineFeature::DocumentRtf,
+            Self::CompressedFlashFile => EngineFeature::DocumentSwf,
+            Self::MachOUniversalBinary => EngineFeature::MachOParsing,
+            Self::UpxPackedImage | Self::UpackPackedImageInTwoSections => EngineFeature::UnpackUpx,
+            Self::UpackPackedImage => EngineFeature::UnpackUpack,
+            Self::FsgPackedImage => EngineFeature::UnpackFsg,
+            Self::NspackPackedImage => EngineFeature::UnpackNspack,
+            Self::MewPackedImage => EngineFeature::UnpackMew,
+            Self::PespinPackedImage => EngineFeature::UnpackPespin,
+            Self::PetitePackedImage => EngineFeature::UnpackPetite,
+            Self::YcPackedImage => EngineFeature::UnpackYc,
+            Self::AspackPackedImage => EngineFeature::UnpackAspack,
+            Self::WwpackPackedImage => EngineFeature::UnpackWwpack,
+            Self::NormalisedText => EngineFeature::DocumentScript,
+            Self::WebPageScripts => EngineFeature::DocumentJavaScriptNormalisation,
+            Self::LzwStreams => EngineFeature::OtherLzw,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Unsupported {
+    Volume(FileSystemVolume),
+    CompressionMethod,
+    HangulDocument,
+    MacroSheetInABookStream,
+    RtfContentOutsideObjectData,
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,
     WebPageViewsAfterATrustedView,
     Zip64MemberSizes,
     VbaProjectWithoutUnicodeModuleNames,
+    VbaProjectCodePage,
     InnoSetupInstaller,
     InstallShieldInstaller,
 }

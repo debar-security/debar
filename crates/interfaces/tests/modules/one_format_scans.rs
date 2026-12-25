@@ -249,6 +249,8 @@ fn image_typing_marked_files(
         EngineFeature::ArchiveGpt,
         EngineFeature::ArchiveApm,
         EngineFeature::ArchiveHfsPlus,
+        EngineFeature::ArchiveDmg,
+        EngineFeature::DocumentScript,
     ]);
     builder.set_typing(TypingRules {
         prefix_length: 1024,

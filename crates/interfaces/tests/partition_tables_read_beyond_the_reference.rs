@@ -525,7 +525,13 @@ fn a_partition_cut_short_in_larger_sectors_is_no_whole_reading() {
 fn a_disk_with_no_partition_on_it_in_larger_sectors_is_read_in_small_ones_only() {
     let disk = record_on_a_disk(&[slot(0x83, 40, 4), slot(0, 50, 9)], &[]);
     let seen = BOOT_RECORDS.scanned(&disk);
-    assert_each_is_an_object(&seen, &disk, &[40..44], "in small sectors");
+    let in_small_sectors = 40..44;
+    assert_each_is_an_object(
+        &seen,
+        &disk,
+        std::slice::from_ref(&in_small_sectors),
+        "in small sectors",
+    );
     assert_eq!(seen.named(), NOBODY);
 }
 

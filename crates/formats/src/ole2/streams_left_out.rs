@@ -9,6 +9,7 @@ use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
 use crate::held_bytes::{BoundedMemory, GrowingRoom};
 use crate::limits::Limit;
 use crate::module::{ModuleError, ModuleOutput, PartBytes};
+use crate::ole2::codepages::Decoding;
 use crate::ole2::directory::{DirectoryEntry, EntryIndex, EntryType, raw_entry};
 use crate::ole2::directory_in_order::DirectoryInOrder;
 use crate::ole2::findings::{Findings, LISTED_WORKBOOK_NAME};
@@ -18,18 +19,17 @@ use crate::ole2::powerpoint_storages::StoragesLeftOut;
 use crate::ole2::presentation_directory::{
     CURRENT_USER_STREAM, current_edit, is_of_the_format_before_1997, places_listed,
 };
-use crate::ole2::projects_left_out::{ProjectsLeftOut, StreamsToLookIn};
+use crate::ole2::projects_left_out::{ProjectTexts, ProjectsLeftOut, StreamsToLookIn};
 use crate::ole2::sectors::Sectors;
 use crate::ole2::stream_bytes::{
     BITMAPS_OF_THE_UNITS_READ, ChainedStream, ReadAlone, StreamChain, UnitsRead,
 };
 use crate::ole2::stream_decoding::{
-    BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, carries_the_compressed_stream_mark, child,
-    file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
+    AsciiInTheText, BYTES_SHOWING_THE_COMPRESSED_STREAM_MARK, carries_the_compressed_stream_mark,
+    child, file_of_the_package, inflated_stream, listing_and_pictures_of, project_text_of,
 };
 use crate::ole2::visited::{Visited, VisitedCharge};
 use crate::ole2::walk::{Visit, Walk, WalkEnd};
-use crate::ole2::zlib_stream::HeldAtTheDamage;
 
 const FIRST_ENTRY: EntryIndex = EntryIndex(0);
 const BITMAPS_BESIDE_THE_UNITS_READ: u64 = 5;
@@ -53,6 +53,7 @@ pub struct ReadByTheReference {
     pub streams: StreamsHandedOver,
     pub storages: Option<StoragesHandedOver>,
     pub a_project_leaves_a_stream_out: bool,
+    pub a_projects_ascii_reads_otherwise: bool,
 }
 
 impl ReadByTheReference {
@@ -62,6 +63,7 @@ impl ReadByTheReference {
             streams,
             storages: None,
             a_project_leaves_a_stream_out: false,
+            a_projects_ascii_reads_otherwise: false,
         }
     }
 }
@@ -307,18 +309,27 @@ impl<'o> StreamsLeftOut<'o> {
             None => self.projects_left_out(context.regenerated_reading())?,
         };
         let projects = self.projects.insert(projects);
-        let Some((folder, directories)) = projects.next_folder() else {
+        let Some(folder) = projects.next_folder() else {
             return Ok(LeftOutStep::Ended);
         };
-        let mut beside_them = projects.modules_of(folder, &self.sectors);
-        project_text_of(
-            &self.sectors,
-            &directories,
-            &mut beside_them,
-            context,
-            pending,
-        )?;
-        self.lost_something |= beside_them.lack_a_stream();
+        let mut text_decoded = |decoding| {
+            let mut beside_them = projects.modules_of(folder.folder, decoding, &self.sectors);
+            let ascii = project_text_of(
+                &self.sectors,
+                &folder.directories,
+                &mut beside_them,
+                decoding,
+                context,
+                pending,
+            )?;
+            self.lost_something |= beside_them.lack_a_stream();
+            Ok::<_, ModuleError>(ascii)
+        };
+        if folder.texts == ProjectTexts::KeepingAscii
+            || text_decoded(Decoding::AsTheReference)? == AsciiInTheText::ReadOtherwise
+        {
+            text_decoded(Decoding::KeepingAscii)?;
+        }
         Ok(LeftOutStep::On)
     }
 
@@ -363,7 +374,10 @@ impl<'o> StreamsLeftOut<'o> {
     fn projects_left_out(&self, memory: &BoundedMemory) -> Result<ProjectsLeftOut, InputError> {
         let look_in = match self.projects_wanted {
             _ if !self.holds_a_project_directory => return Ok(ProjectsLeftOut::default()),
-            ProjectsWanted::None => return Ok(ProjectsLeftOut::default()),
+            ProjectsWanted::None if !self.by_the_reference.a_projects_ascii_reads_otherwise => {
+                return Ok(ProjectsLeftOut::default());
+            }
+            ProjectsWanted::None => StreamsToLookIn::NoFolder,
             ProjectsWanted::OfFoldersNotReadWhole => {
                 StreamsToLookIn::FoldersNotReadWhole(&self.read_whole_by_the_reference)
             }
@@ -373,6 +387,7 @@ impl<'o> StreamsLeftOut<'o> {
             &self.sectors,
             DirectoryInOrder::starting(&self.charge),
             &look_in,
+            self.by_the_reference.a_projects_ascii_reads_otherwise,
             bytes_that_may_be_read_again(&self.sectors, memory),
         )
     }
@@ -640,9 +655,7 @@ impl<'o> StreamsLeftOut<'o> {
             file_of_the_package(package, context, pending)?;
         }
         match compressed {
-            Some(compressed) => {
-                inflated_stream(compressed, HeldAtTheDamage::HandedOut, context, pending)
-            }
+            Some(compressed) => inflated_stream(compressed, context, pending),
             None => Ok(()),
         }
     }

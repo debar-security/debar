@@ -12,13 +12,15 @@ use crate::hfs_plus::catalog_record::{
     DigestOfWhatWasRead, FILE, FILE_RECORD_BYTES, FOLDER, FileRecord, HandedOn, PIECES_OF_A_FILE,
     PieceOfAFile, PlaceInTheCatalog, THREADS, digest_of_an_attribute,
 };
-use crate::hfs_plus::compressed_content::{ContentRead, compressed_content};
+use crate::hfs_plus::compressed_content::{ContentRead, MarkOfAStoredChunk, compressed_content};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::fork_in_place::ForkInPlace;
 use crate::hfs_plus::forks::{Forks, KindOfFork};
 use crate::hfs_plus::journal::waits_to_be_replayed;
 use crate::hfs_plus::own_files::{OWN_FILES, OwnFile, THE_CATALOG_FILE, THE_STARTUP_FILE};
-use crate::hfs_plus::set_aside::{BytesLookedAt, BytesSetAside, a_header_describes_another_volume};
+use crate::hfs_plus::set_aside::{
+    BytesKept, BytesLookedAt, BytesSetAside, a_header_describes_another_volume,
+};
 use crate::hfs_plus::tree::{Leaves, Tree, WasRead};
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::limits::Limit;
@@ -34,7 +36,7 @@ pub struct EverythingInTheVolume<'o> {
     forks: Forks<'o>,
     attributes: Attributes<'o>,
     handed_on: ChargedList<HandedOn>,
-    behind_a_fork: Option<ModuleOutput<'o>>,
+    waiting: Vec<ModuleOutput<'o>>,
     looked_at: BytesLookedAt,
     memory: BoundedMemory,
     phase: Phase<'o>,
@@ -142,7 +144,7 @@ impl<'o> EverythingInTheVolume<'o> {
             forks,
             attributes,
             handed_on,
-            behind_a_fork: None,
+            waiting: Vec::new(),
             looked_at: BytesLookedAt::none(),
             memory,
         })
@@ -155,14 +157,15 @@ impl<'o> EverythingInTheVolume<'o> {
         beyond: &mut ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
-            if let Some(behind_a_fork) = self.behind_a_fork.take() {
-                return Ok(Some(behind_a_fork));
+            if let Some(waiting) = self.waiting.pop() {
+                return Ok(Some(waiting));
             }
             let handed = match std::mem::replace(&mut self.phase, Phase::Finished) {
                 Phase::SetAside(mut set_aside) => {
-                    if let Some(window) = set_aside.next(&self.object)? {
+                    if let Some(kept) = set_aside.next(&self.object)? {
                         self.phase = Phase::SetAside(set_aside);
-                        Some(window_handed_on(window, context))
+                        self.wait_for(kept, context);
+                        self.waiting.pop()
                     } else {
                         self.phase = Phase::OwnFiles {
                             left: OWN_FILES.iter(),
@@ -312,13 +315,16 @@ impl<'o> EverythingInTheVolume<'o> {
         window: ObjectWindow,
         context: &ModuleContext,
     ) -> Result<(), InputError> {
-        if self
-            .looked_at
-            .hold_more_than_one_value(&self.object, window)?
-        {
-            self.behind_a_fork = Some(window_handed_on(window, context));
+        if let Some(kept) = self.looked_at.kept_in(&self.object, window)? {
+            self.wait_for(kept, context);
         }
         Ok(())
+    }
+
+    fn wait_for(&mut self, kept: BytesKept, context: &ModuleContext) {
+        for window in kept.behind_its_zeros.into_iter().chain([kept.whole]) {
+            self.waiting.push(window_handed_on(window, context));
+        }
     }
 
     fn catalog_opened(
@@ -447,13 +453,30 @@ impl<'o> EverythingInTheVolume<'o> {
             KindOfFork::Resource,
         )?;
         let resource_read = resource.read;
+        let resource = resource.bytes.into_an_object();
         let read = compressed_content(
             &header,
-            behind_the_header,
-            resource.bytes.into_an_object(),
+            behind_the_header.clone(),
+            resource.clone(),
+            MarkOfAStoredChunk::IsAMark,
             context.accounts(),
             beyond,
         )?;
+        if let ContentRead::Content { content, .. } = &read
+            && content.is_stored_behind_marks()
+            && let ContentRead::Content { content, .. } = compressed_content(
+                &header,
+                behind_the_header,
+                resource,
+                MarkOfAStoredChunk::IsContent,
+                context.accounts(),
+                beyond,
+            )?
+        {
+            let owed = context.content_owed();
+            self.waiting
+                .push(owed.handed_on_as(found_by_debar_alone(PartBytes::Regenerable(content))));
+        }
         Ok(match read {
             ContentRead::Content { content, read } => {
                 named_if_not_read(resource_read.or(read), context);

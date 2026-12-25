@@ -29,7 +29,7 @@ pub enum Method {
 }
 
 pub enum Decoded {
-    Failed,
+    Failed { length: u64 },
     CutShort { length: u64 },
     Whole { length: u64 },
 }
@@ -69,9 +69,6 @@ pub fn decode(
         past_what_is_kept_as_decoded.extend_from_slice(later);
         window.grow_if_filled(produced);
     }
-    if stream.failed {
-        return Ok((Decoded::Failed, Extent::Whole));
-    }
     let (length, extent) = match (largest_file, whole_buffers_allowed) {
         (Some(largest), Some(allowed)) if stream.produced > largest => (
             allowed,
@@ -84,7 +81,9 @@ pub fn decode(
             (stream.produced, Extent::Whole)
         }
     };
-    let decoded = if stream.cut_short {
+    let decoded = if stream.failed {
+        Decoded::Failed { length }
+    } else if stream.cut_short {
         Decoded::CutShort { length }
     } else {
         Decoded::Whole { length }

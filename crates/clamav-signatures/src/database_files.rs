@@ -3,11 +3,12 @@ use std::fmt;
 use std::collections::BTreeMap;
 
 use debar_image::{
-    BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, HashEntryId,
-    HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome, LogicalSignature,
-    MagicTable, MaskedByte, PartMemory, Pattern, PatternElement, PatternOutcome, PatternSignature,
-    Placement, ProgramKind, ProgramProofBounds, ReportWindows, SecondsSinceTheEpoch,
-    SignatureGroup, SignatureProgram, TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
+    BuildError, Category, CertificateRule, ContainerSignature, DatabaseRecord, EngineFeature,
+    HashEntryId, HashPurpose, HashSignature, IconGroups, ImageBuilder, LogicalOutcome,
+    LogicalSignature, MagicTable, PartMemory, Pattern, PatternElement, PatternOutcome,
+    PatternSignature, Placement, ProgramKind, ProgramProofBounds, ReportWindows,
+    SecondsSinceTheEpoch, SignatureGroup, SignatureProgram, Subsignature, SwitchedOffByALine,
+    TextNormalisation, TypeFinding, UnwantedCategory, UrlRule,
 };
 
 use crate::account::{Account, FileAccount, LineOutcome, ProgramAccount, ProgramReadiness};
@@ -20,6 +21,7 @@ use crate::default_file_types::default_file_types;
 use crate::engine_alert_names::name_engine_alerts;
 use crate::engine_switches::{
     CERTIFICATES, EngineSwitches, MalformedSwitchLine, PHISHING_ENGINE, ReadSwitchLine,
+    SwitchModule,
 };
 use crate::extended_lines::{self, MalformedExtendedLine, ReadExtendedLine};
 use crate::file_type_lines::{self, MagicTarget, MalformedFileTypeLine, ReadFileTypeLine};
@@ -28,7 +30,7 @@ use crate::hash_lines::{FieldOrder, HashFile, MalformedLine, ReadLine, read_line
 use crate::icon_lines::{self, MalformedIconLine, ReadIconLine};
 use crate::ignore_list::IgnoreList;
 use crate::line_text::{lines, without_line_ending};
-use crate::logical_lines::{self, MalformedLogicalLine, ReadLogicalLine};
+use crate::logical_lines::{self, LogicalLine, MalformedLogicalLine, ReadLogicalLine};
 use crate::program_inertness::{self, DatabaseProofSteps};
 use crate::program_lowering::{self, Lowering};
 use crate::program_text::{
@@ -263,6 +265,11 @@ enum FileKind {
     NotYetCompiled(&'static str),
 }
 
+const SECTION_HASHES: [&str; 2] = [
+    "executable section hashes",
+    "executable section hashes, potentially unwanted",
+];
+
 const fn hashes(purpose: HashPurpose, category: Category, field_order: FieldOrder) -> FileKind {
     FileKind::Hashes(HashFile {
         purpose,
@@ -380,11 +387,9 @@ fn kind_description(kind: FileKind) -> &'static str {
             (HashPurpose::WholeObjectDetection, Category::PotentiallyUnwanted) => {
                 "whole-file hashes, potentially unwanted"
             }
-            (HashPurpose::ExecutableSectionDetection, Category::Malware) => {
-                "executable section hashes"
-            }
+            (HashPurpose::ExecutableSectionDetection, Category::Malware) => SECTION_HASHES[0],
             (HashPurpose::ExecutableSectionDetection, Category::PotentiallyUnwanted) => {
-                "executable section hashes, potentially unwanted"
+                SECTION_HASHES[1]
             }
             (HashPurpose::WholeObjectTrust, _) => "false-positive hashes",
         },
@@ -459,6 +464,8 @@ pub fn compile_within(
         account,
         longest_parts: BTreeMap::new(),
         hash_lines: Vec::new(),
+        lines_needing_a_feature: Vec::new(),
+        switch_lines: BTreeMap::new(),
         magic: Vec::new(),
         switches: EngineSwitches::default(),
         certificate_rules: Vec::new(),
@@ -545,6 +552,8 @@ struct Loader<'i> {
     account: Account,
     longest_parts: BTreeMap<SignatureGroup, u32>,
     hash_lines: Vec<LinePlace>,
+    lines_needing_a_feature: Vec<(LinePlace, EngineFeature)>,
+    switch_lines: BTreeMap<SwitchModule, SwitchLine>,
     magic: Vec<file_type_lines::MagicLine>,
     switches: EngineSwitches,
     certificate_rules: Vec<CertificateRule>,
@@ -553,6 +562,12 @@ struct Loader<'i> {
     startup_program_loaded: bool,
     proof_steps: BTreeMap<String, DatabaseProofSteps>,
     proof_bounds: ProgramProofBounds,
+}
+
+struct SwitchLine {
+    file: String,
+    member: Option<String>,
+    line: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -619,6 +634,9 @@ impl Loader<'_> {
         });
         name_engine_alerts(self.image).map_err(DatabaseError::Image)?;
         self.image.set_engine_features(&enabled);
+        self.account_for_what_is_switched_off(&enabled);
+        self.image
+            .record_switched_off(self.account.switched_off.clone());
         for rule in self.certificate_rules.drain(..).rev() {
             self.image.add_certificate_rule(rule);
         }
@@ -954,6 +972,15 @@ impl Loader<'_> {
                             conditions: &signature.conditions,
                         })
                         .map_err(DatabaseError::Image)?;
+                    if let Some(needed) = feature_needed_by(&signature) {
+                        self.lines_needing_a_feature.push((
+                            LinePlace {
+                                file: self.account.files.len(),
+                                line: index,
+                            },
+                            needed,
+                        ));
+                    }
                     LineOutcome::Compiled
                 }
             });
@@ -1135,11 +1162,68 @@ impl Loader<'_> {
                 ReadSwitchLine::NotASwitch if line.first() == Some(&b'#') => LineOutcome::Comment,
                 ReadSwitchLine::NotASwitch => LineOutcome::NotASignature,
                 ReadSwitchLine::OutsideFunctionalityLevel => LineOutcome::OutsideFunctionalityLevel,
-                ReadSwitchLine::Applied => LineOutcome::Compiled,
+                ReadSwitchLine::Applied(module) => {
+                    self.set_by(source, index, module);
+                    LineOutcome::Compiled
+                }
+                ReadSwitchLine::AppliedButTurnsOnWhatDebarLacks(module) => {
+                    self.set_by(source, index, module);
+                    LineOutcome::NotYetCompiled
+                }
             });
         }
         self.record(source, Some(kind), outcomes);
         Ok(())
+    }
+
+    fn set_by(&mut self, source: &Source<'_>, index: usize, module: SwitchModule) {
+        self.switch_lines.insert(
+            module,
+            SwitchLine {
+                file: source.file_name(),
+                member: source.member_name(),
+                line: u64::try_from(index).unwrap_or(u64::MAX).saturating_add(1),
+            },
+        );
+    }
+
+    fn account_for_what_is_switched_off(&mut self, enabled: &[EngineFeature]) {
+        self.account.switched_off = self
+            .switches
+            .turned_off()
+            .filter_map(|(module, feature, debar)| {
+                let set_by = self.switch_lines.get(&module)?;
+                Some(SwitchedOffByALine {
+                    feature,
+                    debar,
+                    file: set_by.file.clone(),
+                    member: set_by.member.clone(),
+                    line: set_by.line,
+                })
+            })
+            .collect();
+        if !enabled.contains(&EngineFeature::ExecutableSectionHashes) {
+            for file in &mut self.account.files {
+                if SECTION_HASHES.contains(&file.kind) {
+                    for line in &mut file.lines {
+                        if *line == LineOutcome::Compiled {
+                            *line = LineOutcome::SwitchedOff;
+                        }
+                    }
+                }
+            }
+        }
+        for (place, needed) in &self.lines_needing_a_feature {
+            if !enabled.contains(needed)
+                && let Some(outcome) = self
+                    .account
+                    .files
+                    .get_mut(place.file)
+                    .and_then(|file| file.lines.get_mut(place.line))
+            {
+                *outcome = LineOutcome::SwitchedOff;
+            }
+        }
     }
 
     fn load_certificate_rules(
@@ -1149,7 +1233,7 @@ impl Loader<'_> {
         contents: &[u8],
     ) -> Result<(), DatabaseError> {
         if !self.switches.is_on(CERTIFICATES) {
-            self.record_every_line(source, kind, contents, LineOutcome::NotLoaded);
+            self.record_every_line(source, kind, contents, LineOutcome::SwitchedOff);
             return Ok(());
         }
         let mut file = CertificateFile::default();
@@ -1216,7 +1300,11 @@ impl Loader<'_> {
         contents: &[u8],
     ) -> Result<(), DatabaseError> {
         if !self.switches.is_on(PHISHING_ENGINE) {
-            self.record_every_line(source, kind, contents, LineOutcome::NotLoaded);
+            let outcome = match url_file {
+                UrlFile::Allowed => LineOutcome::NotLoaded,
+                UrlFile::Monitored => LineOutcome::SwitchedOff,
+            };
+            self.record_every_line(source, kind, contents, outcome);
             return Ok(());
         }
         let mut outcomes = Vec::new();
@@ -1254,7 +1342,7 @@ impl Loader<'_> {
         contents: &[u8],
     ) -> Result<(), DatabaseError> {
         if !self.switches.runs_programs() {
-            self.record_every_line(source, kind, contents, LineOutcome::NotLoaded);
+            self.record_every_line(source, kind, contents, LineOutcome::SwitchedOff);
             return Ok(());
         }
         let malformed = |reason| DatabaseError::MalformedProgram {
@@ -1419,32 +1507,26 @@ impl Loader<'_> {
     }
 
     fn recognise_kinds_beyond_the_reference(&mut self) -> Result<(), DatabaseError> {
-        let enabled = self.switches.enabled_features();
-        for found in KINDS_FOUND_BEYOND_THE_REFERENCE
-            .iter()
-            .filter(|found| enabled.contains(&found.gate))
-        {
-            let pattern = Pattern {
-                before: None,
-                elements: found
-                    .mark
-                    .iter()
-                    .map(|byte| PatternElement::Byte(MaskedByte::exactly(*byte)))
-                    .collect(),
-                after: None,
-            };
-            for group in [TYPE_RECOGNITION_GROUP, GENERIC_GROUP] {
-                self.add_pattern(
-                    group,
-                    Category::Malware,
-                    found.mark_at,
-                    &pattern,
-                    true,
-                    PatternOutcome::TypeFound(TypeFinding {
-                        found: found.kind,
-                        required: None,
-                    }),
-                )?;
+        for found in &KINDS_FOUND_BEYOND_THE_REFERENCE {
+            for mark in found.marks() {
+                let pattern = Pattern {
+                    before: None,
+                    elements: mark.into_iter().map(PatternElement::Byte).collect(),
+                    after: None,
+                };
+                for group in found.groups_searching_for_it() {
+                    self.add_pattern(
+                        *group,
+                        Category::Malware,
+                        found.mark_at,
+                        &pattern,
+                        true,
+                        PatternOutcome::TypeFound(TypeFinding {
+                            found: found.kind,
+                            required: None,
+                        }),
+                    )?;
+                }
             }
         }
         Ok(())
@@ -1474,6 +1556,20 @@ impl Loader<'_> {
             lines,
             signed: source.signed,
         });
+    }
+}
+
+fn feature_needed_by(signature: &LogicalLine<'_>) -> Option<EngineFeature> {
+    let tests_an_expression = signature
+        .subsignatures
+        .iter()
+        .any(|subsignature| matches!(subsignature, Subsignature::RegularExpression(_)));
+    if tests_an_expression {
+        Some(EngineFeature::RegularExpressionSupport)
+    } else if signature.conditions.icon_groups.names_any() {
+        Some(EngineFeature::ExecutableIcons)
+    } else {
+        None
     }
 }
 

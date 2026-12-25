@@ -1,16 +1,17 @@
 use std::fmt;
 use std::rc::Rc;
 
-use debar_image::{EngineFeature, FoundBy, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
 use debar_matching::{EmbeddedCertificate, ExecutableSection};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Settlement};
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
-use crate::facts::{Fact, Unsupported};
+use crate::facts::{Fact, LeftByASwitch};
 use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
+use crate::signature_program::ExecutableFacts;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
@@ -25,9 +26,9 @@ pub struct FeatureSwitch {
     pub left_unopened_when_off: LeftUnopenedWhenOff,
 }
 
-pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<Unsupported>, InputError>;
+pub type LeftUnopenedWhenOff = fn(&Object<'_>) -> Result<Option<LeftByASwitch>, InputError>;
 
-pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<Unsupported>, InputError> {
+pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitch>, InputError> {
     Ok(None)
 }
 
@@ -139,7 +140,7 @@ pub enum ModuleOutput<'o> {
         owed: ContentOwed,
         settlement: Settlement<'o>,
     },
-    SwitchedOff(Unsupported),
+    SwitchedOff(LeftByASwitch),
     ExecutableSections(Vec<ExecutableSection>),
     EmbeddedCertificate(EmbeddedCertificate),
     EveryEmbeddedCertificateRead {
@@ -150,6 +151,10 @@ pub enum ModuleOutput<'o> {
     },
     MemberHandedOnFrom {
         starts_at: u64,
+    },
+    HookPoint {
+        kind: ProgramKind,
+        executable: Rc<ExecutableFacts>,
     },
     TextWithLinks(Vec<u8>),
 }
@@ -180,6 +185,20 @@ pub enum TrustJudged<'o> {
 pub struct Part<'o> {
     pub bytes: PartBytes<'o>,
     pub role: PartRole,
+}
+
+impl Part<'_> {
+    #[must_use]
+    pub const fn is_read_as_any_other_reading_of_its_place(&self) -> bool {
+        matches!(self.role, PartRole::Child { kind: None, .. })
+            && !matches!(
+                self.bytes,
+                PartBytes::Decoded {
+                    ended: DecodingEnd::BeforeIt,
+                    ..
+                }
+            )
+    }
 }
 
 pub enum PartBytes<'o> {
@@ -248,7 +267,7 @@ impl PartBytes<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObjectWindow {
     pub offset: u64,
     pub length: u64,

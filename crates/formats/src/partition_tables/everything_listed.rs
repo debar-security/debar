@@ -6,7 +6,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::byte_store::StoreError;
 use crate::charged_list::ChargedList;
-use crate::file_system_volume::{FileSystemVolume, file_system_volume};
+use crate::file_system_volume::{FileSystemVolume, file_system_volume_held_in};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
@@ -51,11 +51,17 @@ pub fn holds_a_boot_record_believed(disk: &Object<'_>) -> Result<bool, InputErro
     if !is_believed {
         return Ok(false);
     }
-    Ok(match file_system_volume(disk)? {
+    Ok(match file_system_volume_held_in(disk)? {
         Some(FileSystemVolume::ExFat | FileSystemVolume::Ntfs | FileSystemVolume::Fat) => false,
-        Some(FileSystemVolume::HfsPlus | FileSystemVolume::Hfs | FileSystemVolume::Apfs) | None => {
-            true
-        }
+        Some(
+            FileSystemVolume::HfsPlus
+            | FileSystemVolume::Hfs
+            | FileSystemVolume::Apfs
+            | FileSystemVolume::Ext
+            | FileSystemVolume::Xfs
+            | FileSystemVolume::SquashFs,
+        )
+        | None => true,
     })
 }
 

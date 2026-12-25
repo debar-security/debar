@@ -5,7 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::apple_disk_image::block_table::SECTOR_BYTES;
 use crate::apple_disk_image::disk_of_tables::OnTheDisk;
 use crate::big_endian::big_endian_u32;
-use crate::file_system_volume::{file_system_volume, is_a_disc};
+use crate::file_system_volume::{file_system_volume_held_in, is_a_disc};
 use crate::little_endian::Fields;
 use crate::object::Object;
 
@@ -112,7 +112,7 @@ impl DiskInTables<'_, '_> {
     }
 
     fn is_one_volume(&self) -> Result<bool, InputError> {
-        Ok(is_a_disc(self.disk)? || file_system_volume(self.disk)?.is_some())
+        Ok(is_a_disc(self.disk)? || file_system_volume_held_in(self.disk)?.is_some())
     }
 
     fn volumes_of_the_boot_record(&self) -> Result<Volumes, InputError> {

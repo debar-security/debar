@@ -22,6 +22,9 @@ mod encrypted_pdf;
 mod fsg_packed;
 #[path = "../tests/builders/jpegs.rs"]
 mod jpegs;
+#[path = "../tests/builders/lha_archive.rs"]
+#[allow(dead_code)]
+mod lha_archive;
 #[path = "../tests/builders/lzma_symbols.rs"]
 mod lzma_symbols;
 #[path = "../tests/builders/mew_packed.rs"]
@@ -320,6 +323,30 @@ fn archives() {
             files(&[("notes.txt", TEXT), ("data.csv", CSV)]),
         )])
         .unwrap(),
+    );
+    use lha_archive::{Entry as LhaEntry, lha_archive};
+    out(
+        "lha",
+        "stored_and_every_packed_method.lzh",
+        &lha_archive(&[
+            LhaEntry::stored("notes.txt", TEXT),
+            LhaEntry::compressed("data1.csv", "-lh1-", CSV).at_level(1),
+            LhaEntry::compressed("data2.csv", "-lh2-", CSV),
+            LhaEntry::compressed("data3.csv", "-lh3-", CSV),
+            LhaEntry::compressed("data4.csv", "-lh4-", CSV).at_level(2),
+            LhaEntry::compressed("data5.csv", "-lh5-", CSV)
+                .at_level(2)
+                .extended_by(0x3f, b"kept as it is")
+                .with_a_checked_header(),
+            LhaEntry::compressed("data6.csv", "-lh6-", CSV).at_level(3),
+            LhaEntry::compressed("data7.csv", "-lh7-", CSV).at_level(3),
+            LhaEntry::compressed("datax.csv", "-lhx-", CSV),
+            LhaEntry::by_lhark("datak.csv", CSV),
+            LhaEntry::compressed("datas.csv", "-lzs-", CSV),
+            LhaEntry::compressed("data5.lz", "-lz5-", CSV),
+            LhaEntry::compressed("more1.txt", "-pm1-", TEXT),
+            LhaEntry::compressed("more2.txt", "-pm2-", TEXT),
+        ]),
     );
     use cpio_archive::{Entry as CpioEntry, Variant, cpio_archive};
     for (variant, name) in [

@@ -248,3 +248,8 @@ impl<'o> PartSource<'o> for NothingToRead {
         Ok(None)
     }
 }
+
+pub fn holds_an_mbr_partition_table(object: &Object<'_>) -> Result<bool, InputError> {
+    let first = first_sector_as_the_reference_checks_it(object)?;
+    Ok(matches!(first, FirstSector::ListsPartitions(_)))
+}

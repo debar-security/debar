@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 
 use debar_formats::{ChargedRoom, ExecutableFacts, Object, Regenerable, ReleasedLater};
-use debar_image::ObjectKind;
+use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
 use debar_platform::input::InputError;
 
@@ -10,6 +10,7 @@ use crate::account_of_an_object::AccountOfAnObject;
 use crate::carried_bytes::{BytesPartsCarry, EmbeddedObjectFound, OwnBytesSearch};
 use crate::evidence::Evidence;
 use crate::object_bytes::{ObjectBytes, digests_of};
+use crate::program_runs::BlocksRead;
 use crate::reading_of_the_bytes::ReadingOfTheBytes;
 use crate::report::{LayerId, Verdict};
 use crate::sightings::{Sight, Sighting};
@@ -71,6 +72,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) hooks_reached_as: Option<ObjectKind>,
     pub(crate) opened_at_a_mark_as: Vec<ObjectKind>,
     pub(crate) everything_in_it: ReadingOfTheBytes,
+    pub(crate) programs_waiting_at_its_hook_points: Vec<SignatureProgramId>,
     pub(crate) bytes: Object<'o>,
     pub(crate) evidence: Evidence,
     pub(crate) trusted: bool,
@@ -90,6 +92,7 @@ pub(crate) struct Layer<'o> {
     pub(crate) naming: Naming,
     place: Option<Rc<PlaceInTheTree>>,
     pub(crate) program_executable: ProgramExecutable,
+    pub(crate) blocks_programs_read: Option<Rc<BlocksRead>>,
 }
 
 pub(crate) struct PlaceInTheTree {
@@ -130,6 +133,7 @@ impl<'o> Layer<'o> {
             hooks_reached_as: None,
             opened_at_a_mark_as: Vec::new(),
             everything_in_it: ReadingOfTheBytes::of_other_bytes(),
+            programs_waiting_at_its_hook_points: Vec::new(),
             bytes,
             evidence: Evidence::default(),
             trusted: false,
@@ -149,6 +153,7 @@ impl<'o> Layer<'o> {
             naming: Naming::NothingYet,
             place: None,
             program_executable: ProgramExecutable::NotRead,
+            blocks_programs_read: None,
         }
     }
 
@@ -315,6 +320,10 @@ impl<'o> Layers<'o> {
         self.chain().object_kinds_up().skip(1).collect()
     }
 
+    pub(crate) fn kind_the_current_was_taken_from(&self) -> Option<ObjectKind> {
+        self.chain().object_kinds_up().nth(1)
+    }
+
     pub(crate) fn each_from_the_current_up(&mut self) -> impl Iterator<Item = &mut Layer<'o>> {
         let placed_at = self.chain().placed_at();
         let top_level = placed_at.is_none().then_some(&mut self.top_level);
@@ -330,6 +339,16 @@ impl<'o> Layers<'o> {
         Chain {
             top_level: &self.top_level,
             nested: &self.nested,
+        }
+    }
+
+    pub(crate) fn leave_waiting_at_a_hook_point(&mut self, program: SignatureProgramId) {
+        if let Some(owner) = self
+            .each_from_the_current_up()
+            .find(|layer| layer.arrival != Arrival::View)
+            && !owner.programs_waiting_at_its_hook_points.contains(&program)
+        {
+            owner.programs_waiting_at_its_hook_points.push(program);
         }
     }
 

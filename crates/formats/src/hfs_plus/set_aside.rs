@@ -3,7 +3,13 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::hfs_plus::volume::{HEADER_AT, HEADER_BYTES, Volume};
 use crate::module::ObjectWindow;
 use crate::object::Object;
-use crate::repeated_byte::holds_more_than_one_byte_value;
+use crate::repeated_byte::{FEWEST_BYTES_OF_PADDING, first_run_before_another_value};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BytesKept {
+    pub whole: ObjectWindow,
+    pub behind_its_zeros: Option<ObjectWindow>,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct BytesSetAside {
@@ -49,11 +55,12 @@ impl BytesSetAside {
         })
     }
 
-    pub fn next(&mut self, object: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
+    pub fn next(&mut self, object: &Object<'_>) -> Result<Option<BytesKept>, InputError> {
         while let Some(window) = self.left.get(self.next).copied() {
             self.next = self.next.saturating_add(1);
-            if holds_more_than_one_byte_value(object, window)? {
-                return Ok(Some(window));
+            let kept = bytes_kept_in(object, window)?;
+            if kept.is_some() {
+                return Ok(kept);
             }
         }
         Ok(None)
@@ -104,21 +111,39 @@ impl BytesLookedAt {
         Self { of_one_value: None }
     }
 
-    pub fn hold_more_than_one_value(
+    pub fn kept_in(
         &mut self,
         object: &Object<'_>,
         window: ObjectWindow,
-    ) -> Result<bool, InputError> {
+    ) -> Result<Option<BytesKept>, InputError> {
         let is_known = self
             .of_one_value
             .is_some_and(|known| known.offset <= window.offset && window.end() <= known.end());
         if is_known || window.length == 0 {
-            return Ok(false);
+            return Ok(None);
         }
-        let holds_more = holds_more_than_one_byte_value(object, window)?;
-        if !holds_more {
+        let kept = bytes_kept_in(object, window)?;
+        if kept.is_none() {
             self.of_one_value = Some(window);
         }
-        Ok(holds_more)
+        Ok(kept)
     }
+}
+
+fn bytes_kept_in(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<Option<BytesKept>, InputError> {
+    let Some(run) = first_run_before_another_value(object, window)? else {
+        return Ok(None);
+    };
+    let is_behind_zeros =
+        run.value == 0 && run.ends_at.saturating_sub(window.offset) >= FEWEST_BYTES_OF_PADDING;
+    Ok(Some(BytesKept {
+        whole: window,
+        behind_its_zeros: is_behind_zeros.then(|| ObjectWindow {
+            offset: run.ends_at,
+            length: window.end().saturating_sub(run.ends_at),
+        }),
+    }))
 }
