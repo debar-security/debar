@@ -66,6 +66,7 @@ mod kept_output;
 mod kept_window;
 mod lha;
 mod limits;
+mod lines_read;
 mod little_endian;
 mod lzfse;
 mod lzma2_decoder;
@@ -182,6 +183,7 @@ pub use held_bytes::{
 };
 pub use iso_9660::{ISO_9660_IMAGES, Iso9660Images};
 pub use limits::{Limit, Reached, Room};
+pub use lines_read::{AlreadyRead, Decoded, LinesRead, OpenedMessage, ReadBecause};
 pub use lzfse::Lzfse;
 pub use lzma_decoder::{
     EarlierOutput, EarlierRead, HistoryNotAllocated, LzmaBounds, LzmaDecoded, LzmaDecoder,
@@ -228,6 +230,10 @@ pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
 pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
+pub use mail::{
+    BytesBefore, MessagesOpened, PlacesOnceDecoded, base64_is_the_same_once_decoded_up_to,
+    without_blanks_at_the_end,
+};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use ole2_behind_its_size::{OLE2_DOCUMENTS_BEHIND_THEIR_SIZE, Ole2DocumentsBehindTheirSize};
 pub use onenote::{ONENOTE_SECTIONS, OneNoteSections};

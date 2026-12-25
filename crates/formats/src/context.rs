@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -11,10 +12,12 @@ use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
 use crate::held_bytes::{
-    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
+    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
+use crate::lines_read::{AlreadyRead, LinesRead, OpenedMessage};
+use crate::mail::MessagesOpened;
 use crate::module::{ModuleError, ToldByItsListing};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
@@ -44,6 +47,11 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    damaged_in_the_lines_at: Vec<u64>,
+    rooms_for_the_lines: Vec<Rc<RefCell<GrowingRoom>>>,
+    already_read: Vec<AlreadyRead>,
+    opening: Option<u64>,
+    lines_handed_on: Option<LinesRead>,
     held_without_a_live_room: u64,
     kept_beyond_without_a_live_room: u64,
     live_room: Option<&'s dyn ScanRoom>,
@@ -54,6 +62,7 @@ pub struct ModuleContext<'s> {
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
     most_held_for_a_script: Option<u64>,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
+    messages_opened: Option<&'s MessagesOpened>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
     work_beyond_the_reference: Option<&'s dyn WorkBeyondTheReference>,
@@ -353,6 +362,10 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
+            damaged_in_the_lines_at: Vec::new(),
+            already_read: Vec::new(),
+            opening: None,
+            lines_handed_on: None,
             held_without_a_live_room: 0,
             kept_beyond_without_a_live_room: 0,
             live_room: None,
@@ -363,6 +376,7 @@ impl<'s> ModuleContext<'s> {
             solid_blocks_kept: None,
             most_held_for_a_script: None,
             auxiliary_content_kept: None,
+            messages_opened: None,
             store: None,
             store_beyond_the_reference: None,
             work_beyond_the_reference: None,
@@ -375,6 +389,7 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            rooms_for_the_lines: Vec::new(),
             tables_read: TablesRead::default(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
@@ -402,6 +417,9 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
+        if let Some(accounts) = &accounts {
+            self.lines_have_room_in(accounts.memory());
+        }
         self.accounts = accounts;
         self
     }
@@ -574,6 +592,16 @@ impl<'s> ModuleContext<'s> {
         self
     }
 
+    #[must_use]
+    pub const fn noting_messages_opened_in(mut self, messages_opened: &'s MessagesOpened) -> Self {
+        self.messages_opened = Some(messages_opened);
+        self
+    }
+
+    pub(crate) const fn messages_opened(&self) -> Option<&'s MessagesOpened> {
+        self.messages_opened
+    }
+
     pub(crate) fn keep_auxiliary_content(&self) -> AuxiliaryKept {
         self.auxiliary_content_kept.map_or_else(
             || AuxiliaryContentKept::default().keep(),
@@ -595,6 +623,7 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn reading_beyond_the_reference_within(mut self, memory: BoundedMemory) -> Self {
+        self.lines_have_room_in(&memory);
         self.reading_beyond_the_reference = Some(memory);
         self
     }
@@ -624,6 +653,10 @@ impl<'s> ModuleContext<'s> {
             regenerated_reading: memory,
             store: self.store_beyond_the_reference,
             refusals: Vec::new(),
+            damaged_in_the_lines_at: Vec::new(),
+            already_read: Vec::new(),
+            opening: None,
+            lines_handed_on: None,
             ..self.clone()
         })
     }
@@ -633,6 +666,7 @@ impl<'s> ModuleContext<'s> {
             match reached {
                 Reached::Alerting(limit)
                 | Reached::Silently(limit)
+                | Reached::InTheLinesAt { limit, .. }
                 | Reached::CuttingShort(limit)
                 | Reached::BeyondTheReference(limit) => {
                     self.reached_beyond_the_reference(match limit {
@@ -729,7 +763,9 @@ impl<'s> ModuleContext<'s> {
                 (self.largest_text_normalised, Limit::LargestNormalisedText)
             }
         };
-        if largest.is_some_and(|largest| object_length > largest) {
+        if self.content_being_scanned == ContentBeingScanned::Required
+            && largest.is_some_and(|largest| object_length > largest)
+        {
             self.reached_silently(limit);
             return Err(limit);
         }
@@ -754,6 +790,78 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::Silently(limit));
     }
 
+    pub(crate) fn damaged_in_the_lines_at(&mut self, place: u64) {
+        if self.damaged_in_the_lines_at.last() == Some(&place) {
+            return;
+        }
+        if self.lines_have_room_for::<u64>() {
+            self.damaged_in_the_lines_at.push(place);
+        } else {
+            self.reached_silently(Limit::DamagedStructure);
+        }
+    }
+
+    pub(crate) fn lines_were_scanned_in_a_part(&mut self, lines: LinesRead) {
+        if self.lines_have_room_for::<AlreadyRead>() {
+            self.already_read
+                .push(AlreadyRead::LinesScannedInAPart(lines));
+        }
+    }
+
+    pub(crate) fn a_part_ends_at_its_delimiter(&mut self, from: u64, to: u64) {
+        if self.lines_have_room_for::<AlreadyRead>() {
+            self.already_read
+                .push(AlreadyRead::APartEndsAtItsDelimiter { from, to });
+        }
+    }
+
+    pub(crate) fn content_starts_at(&mut self, place: u64) {
+        self.already_read.push(AlreadyRead::ContentStartsAt(place));
+    }
+
+    pub(crate) fn is_the_same_message_as(&mut self, before: OpenedMessage) {
+        self.already_read
+            .push(AlreadyRead::TheSameMessage { before });
+    }
+
+    pub(crate) const fn hands_on_lines(&mut self, lines: Option<LinesRead>) {
+        self.lines_handed_on = lines;
+    }
+
+    pub const fn take_lines_handed_on(&mut self) -> Option<LinesRead> {
+        self.lines_handed_on.take()
+    }
+
+    fn lines_have_room_in(&mut self, memory: &BoundedMemory) {
+        self.rooms_for_the_lines
+            .push(Rc::new(RefCell::new(memory.growing_room())));
+    }
+
+    fn lines_have_room_for<Entry>(&self) -> bool {
+        let bytes = u64::try_from(size_of::<Entry>())
+            .unwrap_or(u64::MAX)
+            .saturating_mul(2);
+        self.rooms_for_the_lines.is_empty()
+            || self
+                .rooms_for_the_lines
+                .iter()
+                .any(|room| room.borrow_mut().grown_by(bytes))
+    }
+
+    pub fn take_already_read(&mut self) -> Vec<AlreadyRead> {
+        std::mem::take(&mut self.already_read)
+    }
+
+    #[must_use]
+    pub const fn opening_it_as(mut self, opening: Option<u64>) -> Self {
+        self.opening = opening;
+        self
+    }
+
+    pub(crate) const fn opening(&self) -> Option<u64> {
+        self.opening
+    }
+
     pub fn cut_short_by(&mut self, limit: Limit) {
         self.record(Reached::CuttingShort(limit));
     }
@@ -774,13 +882,19 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
-        self.refusals.iter().any(|reached| match reached {
-            Reached::Alerting(recorded)
-            | Reached::Silently(recorded)
-            | Reached::CuttingShort(recorded)
-            | Reached::BeyondTheReference(recorded) => *recorded == limit,
-            Reached::ByTheReferenceAlone(_) | Reached::DecliningTrust(_) => false,
-        })
+        let is_damage_in_the_lines =
+            limit == Limit::DamagedStructure && !self.damaged_in_the_lines_at.is_empty();
+        is_damage_in_the_lines
+            || self.refusals.iter().any(|reached| match reached {
+                Reached::Alerting(recorded)
+                | Reached::Silently(recorded)
+                | Reached::InTheLinesAt {
+                    limit: recorded, ..
+                }
+                | Reached::CuttingShort(recorded)
+                | Reached::BeyondTheReference(recorded) => *recorded == limit,
+                Reached::ByTheReferenceAlone(_) | Reached::DecliningTrust(_) => false,
+            })
     }
 
     fn record(&mut self, reached: Reached) {
@@ -1075,6 +1189,13 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn into_refusals(self) -> Vec<Reached> {
-        self.refusals
+        let damaged = self
+            .damaged_in_the_lines_at
+            .into_iter()
+            .map(|place| Reached::InTheLinesAt {
+                limit: Limit::DamagedStructure,
+                place,
+            });
+        damaged.chain(self.refusals).collect()
     }
 }

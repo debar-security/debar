@@ -1762,6 +1762,7 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
 ];
 
 const CONTAINER_TYPES: &str = "\
+0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL
 0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
 0:0:377abcaf271c:7Z:CL_TYPE_ANY:CL_TYPE_7Z
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
@@ -2113,6 +2114,42 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
     ])
 }
 
+fn mail_messages_left_unopened() -> [LeftUnopened; 4] {
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    [
+        left(
+            "binhex-file-in-a-mail-message",
+            mail(
+                "Content-Type: text/plain\n\nwords\n\
+(This file must be converted with BinHex 4.0)\n\n:#(0PF'0[FQP`Eh*TE#!:\n",
+            ),
+            "binhex-file",
+            "not-built",
+        ),
+        left(
+            "encrypted-part-of-a-mail-message",
+            mail(
+                "Content-Type: multipart/encrypted; boundary=b\n\n\
+--b\n\nwords\n--b\n\nwords\n--b--\n",
+            ),
+            "encrypted-mail-part",
+            "encrypted",
+        ),
+        left(
+            "s-mime-message",
+            mail("Content-Type: application/pkcs7-mime; name=smime.p7m\n\nwords\n"),
+            "s-mime-message",
+            "not-built",
+        ),
+        left(
+            "mail-message-fragment",
+            mail("Content-Type: message/partial; id=a; number=1; total=2\n\nwords\n"),
+            "mail-message-fragment",
+            "not-built",
+        ),
+    ]
+}
+
 fn ole2_documents_with_bytes_in_use_no_part_holds() -> Checked<Vec<LeftUnopened>> {
     let text = text_that_compresses_to_several_sectors();
     let in_no_directory_entry = {
@@ -2162,6 +2199,7 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
         };
         files.push(left(what, contents, what, "not-built"));
     }
+    files.extend(mail_messages_left_unopened());
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
         Member::stored("inner", &tagged_as("CL_TYPE_CRYPTFF")?),
@@ -5138,6 +5176,33 @@ fn damaged_and_whole_ole2_documents() -> Checked<Vec<DamagedAndWhole>> {
     Ok(documents)
 }
 
+fn damaged_and_whole_mail_messages() -> [DamagedAndWhole; 3] {
+    const UUENCODED: &str = "Content-Type: text/plain\n\nbegin 644 a.bin\n#86)C\n#86)C\n`\nend\n";
+    let mail = |entity: &str| format!("From: a@b.c\nMIME-Version: 1.0\n{entity}").into_bytes();
+    let multipart = |stated: &str| {
+        mail(&format!(
+            "Content-Type: multipart/mixed{stated}\n\n--b\n\nwords\n--b--\n"
+        ))
+    };
+    [
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-is-not-stated",
+            damaged: multipart(""),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-whose-boundary-never-appears",
+            damaged: multipart("; boundary=another"),
+            whole: multipart("; boundary=b"),
+        },
+        DamagedAndWhole {
+            name: "mail-message-with-a-damaged-uuencoded-block",
+            damaged: mail(&UUENCODED.replacen("#86)C", "zz", 1)),
+            whole: mail(UUENCODED),
+        },
+    ]
+}
+
 fn an_encrypted_pdf_names_its_encryption_and_no_damage(requirement: &str) -> Checked<()> {
     let official = acceptance::official_image()?;
     let files = scratch_directory("scan-results-encrypted-pdf")?;
@@ -5220,6 +5285,13 @@ fn damaged_and_whole_pdfs() -> Checked<Vec<DamagedAndWhole>> {
             )?)),
         },
     ])
+}
+
+fn damaged_and_whole_documents() -> Checked<Vec<DamagedAndWhole>> {
+    let mut documents = damaged_and_whole_pdfs()?;
+    documents.extend(damaged_and_whole_ole2_documents()?);
+    documents.extend(damaged_and_whole_mail_messages());
+    Ok(documents)
 }
 
 fn damaged_and_whole_files() -> Checked<Vec<DamagedAndWhole>> {
@@ -5365,10 +5437,9 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
     let mut whole = Vec::new();
     for file in damaged_and_whole_files()?
         .into_iter()
-        .chain(damaged_and_whole_pdfs()?)
+        .chain(damaged_and_whole_documents()?)
         .chain(damaged_and_whole_zip_archives())
         .chain(zip_members_whose_headers_give_less_than_the_directory()?)
-        .chain(damaged_and_whole_ole2_documents()?)
     {
         damaged.extend(alone_and_inside_a_zip(file.name, &file.damaged));
         whole.extend(alone_and_inside_a_zip(
