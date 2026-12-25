@@ -52,8 +52,8 @@ pub use effective_settings::{
 };
 pub use file_results::{
     Content, FileErrorKind, FileLeftOut, FileResult, FileVerdict, LeftOutBecause, NotScanned,
-    NotScannedCause, ObjectInTheScan, Outcome, PathsScanError, Provenance, SignaturesLeftOut,
-    WhatWasNotScanned, json_line, terminal_safe, text_line,
+    NotScannedCause, ObjectInTheScan, Outcome, PathsScanError, PathsScanned, Provenance,
+    SignaturesLeftOut, WhatWasNotScanned, json_line, terminal_safe, text_line,
 };
 pub use following::{Followed, Taken, TakenFromIt};
 pub use image_handle::{Image, ImageCheck, ImageError, NewerImageDelay};
