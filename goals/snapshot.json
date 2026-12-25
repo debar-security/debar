@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T09:27:47Z",
+ "generatedAt": "2026-12-25T09:48:38Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -248,7 +248,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -375,9 +375,9 @@
       "title": "Scan PDF streams the reference reads from the wrong place",
       "url": "https://github.com/debar-security/debar/pull/843",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -547,7 +547,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -568,7 +568,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -897,7 +897,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     },
@@ -1626,9 +1626,9 @@
       "title": "Scan every part of a mail message, or report it as not wholly scanned",
       "url": "https://github.com/debar-security/debar/pull/776",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "pending",
        "harness": "pending"
       }
@@ -1700,7 +1700,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -1741,7 +1741,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -1772,7 +1772,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -3909,9 +3909,9 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 18,
+    "open": 19,
     "closed14d": 10,
-    "active": 5,
+    "active": 6,
     "waiting": 1
    },
    "measurement": null,
@@ -4226,6 +4226,18 @@
      "number": 1018,
      "title": "Leave Miri and fuzzing out of a change to nothing they read",
      "url": "https://github.com/debar-security/debar/pull/1018",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1019,
+     "title": "Build what the tests measure once, before any test waits for it",
+     "url": "https://github.com/debar-security/debar/pull/1019",
      "draft": true,
      "conflicts": false,
      "gates": {
