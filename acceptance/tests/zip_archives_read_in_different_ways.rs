@@ -1352,6 +1352,19 @@ fn an_end_record_sound_where_it_is_carried_may_lead_elsewhere_in_the_file_around
         let end = end_of(1, listed.len(), at, b"");
         [&bytes[..], &listed, &end].concat()
     };
+    let counted_from_the_tar_file = {
+        const DATA_AT: usize = 512;
+        let hidden = second().central_record(DATA_AT + HIDDEN_AT);
+        let hidden_at = HIDDEN_AT + second().local_record().len();
+        let telling_of_it = end_of(1, hidden.len(), DATA_AT + hidden_at, b"");
+        let held = [&second().local_record()[..], &hidden].concat();
+        let hiding = first().whose(|member| {
+            member.local.extra = extra_field(0x4242, &held);
+            member.listed.extra = extra_field(0x4242, &telling_of_it);
+        });
+        let part = archive_of(&[hiding]);
+        tar_archive(&[Entry::file("inner.zip", &part)])
+    };
     check_each(
         "zip-end-records-sound-where-carried",
         &[
@@ -1376,6 +1389,11 @@ fn an_end_record_sound_where_it_is_carried_may_lead_elsewhere_in_the_file_around
                     true,
                     &Around::ItsEndRecord { comment: 0 },
                 ),
+                &[DAMAGED],
+            ),
+            case(
+                "to its own member, counted from the start of the tar file",
+                counted_from_the_tar_file,
                 &[DAMAGED],
             ),
             case(

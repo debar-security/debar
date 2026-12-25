@@ -994,6 +994,32 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
         clean,
         "{REQUIREMENT}: bytes behind the end record"
     );
+    let carried = [Member::stored("inner.zip", &archive), first.clone()];
+    assert_eq!(
+        named(&zip_archive(&carried)),
+        clean,
+        "{REQUIREMENT}: an archive carried in another"
+    );
+    let telling_of_one = {
+        let listed_at = u32::try_from(last_listed_at).unwrap();
+        end_record(1, &archive[last_listed_at..end_at], listed_at)
+    };
+    let mut commented = [&archive[..], &telling_of_one].concat();
+    let comment_length = u16::try_from(telling_of_one.len()).unwrap();
+    commented[end_at + 20..end_at + 22].copy_from_slice(&comment_length.to_le_bytes());
+    assert_eq!(
+        named(&commented),
+        incomplete("damaged-structure"),
+        "{REQUIREMENT}: another end record in the comment"
+    );
+    let passed_over = zip_archive(&[Member::stored("\0a.txt", b"plain words"), second.clone()]);
+    for file in [passed_over.clone(), [HOST, &passed_over].concat()] {
+        assert_eq!(
+            named(&file),
+            incomplete("damaged-structure"),
+            "{REQUIREMENT}: a first name that goes on behind a zero byte"
+        );
+    }
     let hiding = zip_archive(&[Member::coded(
         "a.txt",
         DEFLATED,
