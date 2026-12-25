@@ -49,9 +49,14 @@ struct Chunked {
     consumed: usize,
 }
 
+#[expect(clippy::unwrap_used)]
 fn chunks_decoded(dictionary: u32, stream: &[u8], feeding: Feeding) -> Option<Chunked> {
-    let mut decoder =
-        Lzma2Decoder::new(dictionary, DecoderMemory::of_its_own(LARGEST_HISTORY), WorkMeter::unlimited()).ok()?;
+    let mut decoder = Lzma2Decoder::new(
+        dictionary,
+        DecoderMemory::of_its_own(LARGEST_HISTORY),
+        WorkMeter::unlimited(),
+    )
+    .ok()?;
     let mut output = Vec::new();
     let mut consumed = 0usize;
     loop {
@@ -195,6 +200,7 @@ fn encoded_chunks_round_trip(encoding: Encoding, body: &[u8], feeding: Feeding) 
     );
 }
 
+#[expect(clippy::unwrap_used)]
 fn lzma_decoded(
     properties: LzmaProperties,
     stream: &[u8],

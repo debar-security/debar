@@ -20,6 +20,7 @@ struct Run {
     stop: LzmaStop,
 }
 
+#[expect(clippy::unwrap_used)]
 fn decoded(properties: LzmaProperties, stream: &[u8], piece: usize, room: usize) -> Option<Run> {
     let bounds = LzmaBounds {
         most_output: u64::try_from(LARGEST_OUTPUT).unwrap_or(u64::MAX),

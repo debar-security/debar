@@ -274,7 +274,6 @@ dependencies = [
  "memchr",
  "miniz_oxide 0.9.1",
  "num-bigint",
- "ppmd-rust",
  "rc4",
  "sha1",
  "sha2",
@@ -687,12 +686,6 @@ dependencies = [
  "universal-hash",
  "zeroize",
 ]
-
-[[package]]
-name = "ppmd-rust"
-version = "1.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cd4acc8d264ea385db64ccfdcdfd5909ee9eda0975666723d59f3bfec80b3611"
 
 [[package]]
 name = "proc-macro2"
