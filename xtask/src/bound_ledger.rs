@@ -705,6 +705,41 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/zip/copied_out.rs",
+        name: "LONGEST_STORED_BLOCK",
+        basis: Basis::Format {
+            fact: "a stored block of Deflate gives its length in 16 bits, so at most 65,535 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/passed_over.rs",
+        name: "LONGEST_BESIDE_A_DAMAGED_EXTRA_FIELD",
+        basis: Basis::Security {
+            risk: "programs pass over a local header whose name or damaged extra field is longer than 512 bytes, so a setting above that would let an archive whose first member they leave out be reported clean",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/every_reading.rs",
+        name: "AN_END_RECORD_IS_LOOKED_FOR_WITHIN",
+        basis: Basis::Security {
+            risk: "a program that finds no end record in the last 65,553 bytes reads the archive from its first header on, so a setting above that would let what it extracts there be reported clean",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/every_reading.rs",
+        name: "MOST_HELD_TO_TELL_REPEATS",
+        basis: Basis::Security {
+            risk: "a file chooses how many readings it tells of, so a setting above this would let it choose how much memory they hold; past it a reading met again is only made and charged again",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/marks.rs",
+        name: "MOST_PLACES_KEPT",
+        basis: Basis::Security {
+            risk: "a file chooses how many end records it holds, so a setting above this would let it choose how much memory their places take; past it the records are searched for and charged again",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/zip/headers.rs",
         name: "LONGEST_NAME_TESTED",
         basis: Basis::Observed {
