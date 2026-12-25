@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T08:04:05Z",
+ "generatedAt": "2026-12-25T08:15:30Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1220,22 +1220,12 @@
    "state": "active",
    "counts": {
     "open": 12,
-    "closed14d": 9,
+    "closed14d": 10,
     "active": 1,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 21,
-     "title": "Review the decisions the signature-container slice took without the owner",
-     "url": "https://github.com/debar-security/debar/issues/21",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
     {
      "number": 86,
      "title": "Debar's own PDF and matcher bounds can lose detections the reference makes",
@@ -1358,6 +1348,19 @@
      "pr": null
     },
     {
+     "number": 1006,
+     "title": "Refuse a database signed with an expired certificate, unless a setting allows it",
+     "url": "https://github.com/debar-security/debar/issues/1006",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": {
+      "branch": null,
+      "stale": true
+     },
+     "pr": null
+    },
+    {
      "number": 18,
      "title": "Debar may find a regular-expression match where the reference gives up",
      "url": "https://github.com/debar-security/debar/issues/18",
@@ -1383,6 +1386,16 @@
      "url": "https://github.com/debar-security/debar/issues/20",
      "state": "closed",
      "closedAt": "2026-12-25T06:48:48Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 21,
+     "title": "Review the decisions the signature-container slice took without the owner",
+     "url": "https://github.com/debar-security/debar/issues/21",
+     "state": "closed",
+     "closedAt": "2026-12-25T08:13:52Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -3745,7 +3758,7 @@
    "label": "goal: Release gates",
    "state": "not-started",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
@@ -3776,6 +3789,16 @@
      "number": 908,
      "title": "An operator's signature can count a regular expression's matches wrongly",
      "url": "https://github.com/debar-security/debar/issues/908",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1007,
+     "title": "Debar's own RSA check agrees with an established library and passes a security review",
+     "url": "https://github.com/debar-security/debar/issues/1007",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4106,5 +4129,7 @@
  ],
  "issuesWithoutGoal": [],
  "pullRequestsWithoutGoal": [],
- "problems": []
+ "problems": [
+  "#1006 is labelled claimed but no comment names its branch, so it reads as unclaimed"
+ ]
 }
