@@ -1,6 +1,7 @@
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::file_system_volume::{BOOT_SECTOR_BYTES, file_system_volume, marked_by_its_boot_sector};
+use crate::disk_layouts::{a_partition_lays_out_a_disk, holds_at};
+use crate::file_system_volume::{BOOT_SECTOR_BYTES, marked_by_its_boot_sector};
 
 const SECTOR_BYTES: u64 = 512;
 const SMALLEST_DISK_IN_SECTORS: u64 = 2;
@@ -13,7 +14,11 @@ const ACTIVE: u8 = 0x80;
 const FIRST_SECTOR_AT: usize = 8;
 const SECTOR_COUNT_AT: usize = 12;
 const LINUX_BOOT_MARK_AT: u64 = 514;
-const LINUX_BOOT_MARK: [u8; 4] = *b"HdrS";
+const LINUX_BOOT_MARK: &[u8] = b"HdrS";
+const SETUP_SECTORS_WHEN_NONE_ARE_STATED: u64 = 4;
+const BYTES_COUNTED_AS_ONE_OF_A_KERNEL: u64 = 16;
+const MOST_BYTES_BEHIND_A_KERNEL: u64 = 64 * 1024;
+const VIDEO_MODES_A_KERNEL_ASKS_FOR: std::ops::RangeInclusive<u64> = 0xfffd..=0xffff;
 
 pub fn holds_an_mbr_partition_table(object: &dyn ObjectBytes) -> Result<bool, InputError> {
     let is_a_whole_number_of_sectors = object.length().is_multiple_of(SECTOR_BYTES);
@@ -26,12 +31,22 @@ pub fn an_mbr_partition_table_lays_out_a_partition(
     let Some(entries) = table_of(object)? else {
         return Ok(false);
     };
-    let mut first_sectors = entries.iter().filter_map(first_sector_of_a_partition);
-    if !starts_as_a_linux_kernel(object)? {
-        return Ok(first_sectors.next().is_some());
+    let [first, second, third, last] = &entries;
+    if [first, second, third]
+        .into_iter()
+        .any(|entry| first_sector_of_a_partition(entry).is_some())
+    {
+        return Ok(true);
     }
-    first_sectors.try_fold(false, |is_laid_out, first| {
-        Ok(is_laid_out || a_volume_starts_at(object, first.saturating_mul(SECTOR_BYTES))?)
+    let Some(sector) = first_sector_of_a_partition(last) else {
+        return Ok(false);
+    };
+    if !holds_the_header_of_a_linux_kernel(last, object)? {
+        return Ok(true);
+    }
+    a_partition_lays_out_a_disk(&From {
+        object,
+        starts_at: sector.saturating_mul(SECTOR_BYTES),
     })
 }
 
@@ -60,26 +75,41 @@ fn first_sector_of_a_partition(entry: &[u8; ENTRY_BYTES]) -> Option<u64> {
     sectors_at(entry, FIRST_SECTOR_AT)
 }
 
-fn starts_as_a_linux_kernel(object: &dyn ObjectBytes) -> Result<bool, InputError> {
-    let mut mark = [0u8; LINUX_BOOT_MARK.len()];
-    if object.length() < LINUX_BOOT_MARK_AT.saturating_add(mark.length()) {
-        return Ok(false);
-    }
-    object.read_at(LINUX_BOOT_MARK_AT, &mut mark)?;
-    Ok(mark == LINUX_BOOT_MARK)
-}
-
-fn a_volume_starts_at(object: &dyn ObjectBytes, at: u64) -> Result<bool, InputError> {
-    let partition = From {
-        object,
-        starts_at: at,
+fn holds_the_header_of_a_linux_kernel(
+    last_entry: &[u8; ENTRY_BYTES],
+    object: &dyn ObjectBytes,
+) -> Result<bool, InputError> {
+    let [
+        _,
+        _,
+        _,
+        setup_sectors,
+        root_is_read_only,
+        _,
+        code_length @ ..,
+    ] = last_entry;
+    let code_length = code_length
+        .first_chunk()
+        .map_or(0, |bytes| u64::from(u32::from_le_bytes(*bytes)))
+        .saturating_mul(BYTES_COUNTED_AS_ONE_OF_A_KERNEL);
+    let setup_sectors = match setup_sectors {
+        0 => SETUP_SECTORS_WHEN_NONE_ARE_STATED,
+        stated => u64::from(*stated),
     };
-    if partition.length() < SECTOR_BYTES {
-        return Ok(false);
-    }
-    let mut start = [0u8; BOOT_SECTOR_BYTES];
-    partition.read_at(0, &mut start)?;
-    Ok(start.ends_with(&SIGNATURE) || file_system_volume(&start, &partition)?.is_some())
+    let kernel_ends_at = setup_sectors
+        .saturating_add(1)
+        .saturating_mul(SECTOR_BYTES)
+        .saturating_add(code_length);
+    let ends_with_the_file = object
+        .length()
+        .checked_sub(kernel_ends_at)
+        .is_some_and(|behind| behind <= MOST_BYTES_BEHIND_A_KERNEL);
+    let asks_for_a_video_mode = sectors_at(last_entry, SECTOR_COUNT_AT)
+        .is_some_and(|mode| VIDEO_MODES_A_KERNEL_ASKS_FOR.contains(&mode));
+    Ok(*root_is_read_only <= 1
+        && asks_for_a_video_mode
+        && ends_with_the_file
+        && holds_at(object, LINUX_BOOT_MARK_AT, LINUX_BOOT_MARK)?)
 }
 
 struct From<'o> {
@@ -166,25 +196,64 @@ mod tests {
         assert!(!holds_an_mbr_partition_table(&marked.as_slice()).unwrap());
     }
 
+    const KERNEL_BYTES: usize = 35 << 20;
+    const LAST_ENTRY_AT: usize = PARTITION_TABLE_AT + 3 * ENTRY_BYTES;
+    const SETUP_SECTORS: usize = 27;
+
+    fn kernel(parts: &[(usize, &[u8])]) -> Vec<u8> {
+        let code_length = u32::try_from((KERNEL_BYTES - (SETUP_SECTORS + 1) * 512) / 16).unwrap();
+        let mut last_entry = [0, 0xff, 0xff, 27, 1, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, 0, 0];
+        last_entry
+            .get_mut(6..10)
+            .unwrap()
+            .copy_from_slice(&code_length.to_le_bytes());
+        let mut all = vec![
+            (LAST_ENTRY_AT, last_entry.as_slice()),
+            (514, b"HdrS".as_slice()),
+        ];
+        all.extend_from_slice(parts);
+        disk(KERNEL_BYTES, &[0; ENTRY_BYTES], &all)
+    }
+
+    fn first_partition_a_kernel_seems_to_hold_at() -> usize {
+        let bytes = kernel(&[]);
+        let entry = bytes.get(LAST_ENTRY_AT..).unwrap().first_chunk().unwrap();
+        usize::try_from(first_sector_of_a_partition(entry).unwrap()).unwrap() * 512
+    }
+
     #[test]
-    fn what_reads_as_a_partition_in_a_linux_kernel_is_one_only_where_a_volume_starts() {
-        const FIRST_PARTITION_AT: usize = 512;
-        let kernel = (514, b"HdrS".as_slice());
-        let block_size = 4096u32.to_be_bytes();
-        for (parts, held) in [
-            (&[kernel][..], false),
-            (&[kernel, (FIRST_PARTITION_AT + 510, &SIGNATURE)], true),
-            (
-                &[
-                    kernel,
-                    (FIRST_PARTITION_AT + 1024, b"H+\0\x04"),
-                    (FIRST_PARTITION_AT + 1064, &block_size),
-                ],
-                true,
-            ),
+    fn a_linux_kernel_s_header_is_no_partition_table() {
+        let bytes = kernel(&[]);
+        assert!(table_of(&bytes.as_slice()).unwrap().is_some());
+        assert!(!lays_out(&bytes));
+    }
+
+    #[test]
+    fn a_kernel_s_header_lists_a_partition_where_a_disk_is_laid_out() {
+        let at = first_partition_a_kernel_seems_to_hold_at();
+        for (mark_at, mark) in [
+            (510, SIGNATURE.as_slice()),
+            (65_600, b"_BHRfS_M"),
+            (512, b"EFI PART"),
+            (32_768, b"\x01CD001"),
+            (32_768, b"\0NSR02"),
         ] {
-            let bytes = disk(9 * 512, EIGHT_SECTORS_FROM_THE_SECOND, parts);
-            assert_eq!(lays_out(&bytes), held, "{parts:?}");
+            assert!(lays_out(&kernel(&[(at + mark_at, mark)])), "{mark:?}");
+        }
+    }
+
+    #[test]
+    fn a_kernel_s_mark_hides_no_partition_its_header_would_not_state() {
+        let listed = EIGHT_SECTORS_FROM_THE_SECOND.as_slice();
+        let marked = (514, b"HdrS".as_slice());
+        for at in (0..ENTRIES).map(|entry| PARTITION_TABLE_AT + entry * ENTRY_BYTES) {
+            let bytes = disk(9 * 512, &[0; ENTRY_BYTES], &[marked, (at, listed)]);
+            assert!(lays_out(&bytes), "{at}");
+            assert!(lays_out(&kernel(&[(at, listed)])), "{at}");
+        }
+        for (field, other) in [(3, 200u8), (4, 0x83), (8, 1), (12, 0)] {
+            let bytes = kernel(&[(LAST_ENTRY_AT + field, &[other])]);
+            assert!(lays_out(&bytes), "{field}");
         }
     }
 }

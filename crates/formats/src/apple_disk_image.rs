@@ -21,7 +21,7 @@ mod zlib_run;
 use std::collections::VecDeque;
 
 use debar_image::{EngineFeature, FoundBy, MagicTable, ObjectKind};
-use debar_matching::{ByteWork, WorkMeter};
+use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
 
@@ -295,7 +295,7 @@ impl<'o> DiskImage<'o> {
             Ok(DiskSeen::MoreThanItsTables(disk)) => {
                 let owed = context.content_owed();
                 let disk = disk.lying_where_its_tables_do(context.accounts());
-                self.named_unless_recognised(&disk, &beyond.work())?;
+                self.named_unless_recognised(&disk, &beyond)?;
                 let part = regenerated(disk, context)?;
                 self.pending.push_back(owed.handed_on_as(part));
                 Ok(())
@@ -464,7 +464,7 @@ impl<'o> DiskImage<'o> {
                     .largest_file()
                     .is_some_and(|largest| kept.length() > largest);
                 if context.content_the_reference_passes_over_is_scanned() {
-                    self.named_unless_recognised(kept.as_ref(), &self.image.work())?;
+                    self.named_unless_recognised(kept.as_ref(), context)?;
                 }
                 let part = Part {
                     role: PartRole::Child {
@@ -713,7 +713,7 @@ impl<'o> DiskImage<'o> {
         )?;
         self.disk
             .a_table_was_decoded(&table, &measured.image, &image)?;
-        self.named_unless_recognised(&measured.image, &beyond.work())?;
+        self.named_unless_recognised(&measured.image, beyond)?;
         let part = regenerated(measured.image, context)?;
         self.pending.push_back(owed.handed_on_as(part));
         Ok(())
@@ -722,9 +722,13 @@ impl<'o> DiskImage<'o> {
     fn named_unless_recognised(
         &mut self,
         partition: &dyn ObjectBytes,
-        work: &WorkMeter,
+        context: &ModuleContext,
     ) -> Result<(), InputError> {
-        if may_hold_a_volume_none_recognises(partition, work)? {
+        let is_refused_by_its_size = context
+            .room_to_decode()
+            .is_some_and(|most| partition.length() > most);
+        if !is_refused_by_its_size && may_hold_a_volume_none_recognises(partition, &context.work())?
+        {
             self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
                 Unsupported::PartitionNoneRecognises,
             )));

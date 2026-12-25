@@ -139,7 +139,7 @@ impl DiskInTables<'_, '_> {
             let first = u64::from(Fields::of(entry).u32_at(8));
             let count = u64::from(Fields::of(entry).u32_at(12));
             volumes = volumes.with(match kind {
-                0 => Volumes::NoneFound,
+                0 if count == 0 => Volumes::NoneFound,
                 KIND_THAT_POINTS_TO_A_GUID_TABLE if self.holds_a_guid_header()? => {
                     Volumes::NoneFound
                 }

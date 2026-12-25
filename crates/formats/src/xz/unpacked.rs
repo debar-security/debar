@@ -782,7 +782,7 @@ fn delta(flags: &FilterFlags) -> Option<FilterConfig> {
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used)]
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
     use super::*;
 
@@ -824,5 +824,60 @@ mod tests {
 
         assert_eq!(filled.decoding, Decoding::Ended);
         assert_eq!(unpacked.bytes_taken(), length);
+    }
+    const HEADERS_OF_A_BLOCK_FILTERED_FOR_X86: &[u8] =
+        b"\xfd7zXZ\x00\x00\x00\xff\x12\xd9A\x02\x01\x04\x00!\x01\x16\x00\x0d\x865\x1f";
+    const CALLS: &[u8] =
+        b"some words and a call \xe8+ 0\x00 and more words, then the start of one \xe8\x01\x02";
+    const CALLS_CONVERTED: &[u8] =
+        b"some words and a call \xe8\x10 0\x00 and more words, then the start of one \xe8\x01\x02";
+    const MOST_BYTES_A_FILTER_KEEPS_BACK: usize = 4;
+
+    fn stored(contents: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(contents.len() - 1).unwrap();
+        [&[1], length.to_be_bytes().as_slice(), contents].concat()
+    }
+
+    fn decoded_by(mut unpacked: Unpacked<'_>) -> Vec<u8> {
+        let mut decoded = Vec::new();
+        let mut window = [0; 4096];
+        loop {
+            let written = unpacked.fill(&mut window).unwrap().written;
+            if written == 0 {
+                return decoded;
+            }
+            decoded.extend_from_slice(window.get(..written).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_filtered_block_cut_short_gives_what_its_filter_had_converted() {
+        let whole = [HEADERS_OF_A_BLOCK_FILTERED_FOR_X86, &stored(CALLS)].concat();
+        let damaged = [whole.as_slice(), &[0x7f; 8]].concat();
+        for bytes in [whole, damaged] {
+            let object = Object::held(bytes, WorkMeter::unlimited());
+            let memory = DecoderMemory::of_its_own(u64::MAX);
+            let every = decoded_by(Unpacked::reading_every_stream(&object, memory));
+            assert!(CALLS_CONVERTED.starts_with(&every), "{every:?}");
+            let kept_back = CALLS_CONVERTED.len() - every.len();
+            assert!(
+                (1..=MOST_BYTES_A_FILTER_KEEPS_BACK).contains(&kept_back),
+                "{kept_back}"
+            );
+        }
+    }
+    const A_CHUNK_DAMAGED_WITHIN: &[u8] = b"\xfd7zXZ\x00\x00\x00\xff\x12\xd9A\x02\x00!\x01\x16\x00\x00\x00t/\xe5\xa3\xe0\x02\x9d\x00X]\x006\x1aJ\x1f\x08\xa0&\x03M\x06\x9d\xfa\x02\xe1\x80\x00SM\xa5\xb7{\xb8\xde4\xbe*/1\x07\x9a;Y\xc5\xb1~\xfat=DR\xb5QH\xde`\xef\xe1\x94j/oJ:SN\x14\xc7\xdd=)\x04\x9e\x97U\xd1:\x96\xbe's\xa0\xd1\x15,\xf9\xf8\xd5\xc97\x98`1\xbd\xfcl\xcf\xd9T\x00\x00\x01l\x9e\x05\x00\x00\x00\xbfr\x8b\xe5\xa8\x00\x0a\xfc\x02\x00\x00\x00\x00\x00YZ";
+
+    #[test]
+    fn a_chunk_damaged_within_gives_nothing_of_itself_where_the_reference_reads() {
+        let object = Object::held(A_CHUNK_DAMAGED_WITHIN.to_vec(), WorkMeter::unlimited());
+        let memory = || DecoderMemory::of_its_own(u64::MAX);
+        let as_the_reference = decoded_by(Unpacked::from_the_start(&object, memory()));
+        let every = decoded_by(Unpacked::reading_every_stream(&object, memory()));
+        assert_eq!(as_the_reference, b"");
+        assert!(
+            every.starts_with(b"line 0 of words\nline 1 of words\n"),
+            "{every:?}"
+        );
     }
 }

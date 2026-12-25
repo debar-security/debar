@@ -633,7 +633,17 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
     volume_across.truncate(8 * SECTOR);
     volume_across[2 * SECTOR + 40..2 * SECTOR + 44].copy_from_slice(&4096u32.to_be_bytes());
     volume_across[2 * SECTOR..2 * SECTOR + 4].copy_from_slice(b"H+\0\x04");
+    let far_apart = {
+        let zeros = [0; 4 * SECTOR];
+        let mut sum = flate2::Crc::new();
+        sum.update(&zeros);
+        let near = one_run("near", Holding::Stored, &zeros).summing_to(sum.sum());
+        let mut far = near.clone().followed_by(Holding::Comment, 0, gzip.clone());
+        far.first_sector = Some(1 << 31);
+        DiskImage::of(vec![near, far])
+    };
     for (case, image) in [
+        ("beside partitions a tebibyte apart", far_apart),
         (
             "LZFSE",
             DiskImage::of(vec![one_run("first", Holding::Lzfse, &first)]),

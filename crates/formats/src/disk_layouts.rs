@@ -6,6 +6,8 @@ use crate::mbr_partition_table::an_mbr_partition_table_lays_out_a_partition;
 
 const GUID_PARTITION_TABLE_MARK: &[u8] = b"EFI PART";
 const SECOND_SECTOR_BY_SECTOR_SIZE: [u64; 2] = [512, 4096];
+const BOOT_SIGNATURE_AT: u64 = 510;
+const BOOT_SIGNATURE: &[u8] = &[0x55, 0xaa];
 const APPLE_DRIVER_MARK: &[u8] = b"ER";
 const APPLE_BLOCK_SIZES: [u64; 4] = [512, 1024, 2048, 4096];
 const APPLE_PARTITION_MARK: &[u8] = b"PM\0\0";
@@ -33,6 +35,22 @@ const TABLES_MARKED_NEAR_THE_START: [(ObjectKind, HeldBy); 3] = [
 ];
 
 pub fn disk_layouts_of(object: &dyn ObjectBytes) -> Result<DiskLayouts, InputError> {
+    layouts_marked_in(object, &TABLES_MARKED_NEAR_THE_START)
+}
+
+pub fn a_partition_lays_out_a_disk(partition: &dyn ObjectBytes) -> Result<bool, InputError> {
+    if holds_at(partition, BOOT_SIGNATURE_AT, BOOT_SIGNATURE)? {
+        return Ok(true);
+    }
+    let [_, without_a_boot_record @ ..] = &TABLES_MARKED_NEAR_THE_START;
+    let layouts = layouts_marked_in(partition, without_a_boot_record)?;
+    Ok(layouts.volume.is_some() || !layouts.kinds.is_empty())
+}
+
+fn layouts_marked_in(
+    object: &dyn ObjectBytes,
+    tables: &[(ObjectKind, HeldBy)],
+) -> Result<DiskLayouts, InputError> {
     let mut layouts = DiskLayouts {
         volume: None,
         kinds: Vec::new(),
@@ -42,9 +60,9 @@ pub fn disk_layouts_of(object: &dyn ObjectBytes) -> Result<DiskLayouts, InputErr
     }
     let object = &StartHeld::of(object)?;
     layouts.volume = file_system_volume(&object.start, object)?;
-    for (kind, is_held_by) in TABLES_MARKED_NEAR_THE_START {
+    for (kind, is_held_by) in tables {
         if is_held_by(object)? {
-            layouts.kinds.push(kind);
+            layouts.kinds.push(*kind);
         }
     }
     let disc = disc_described_in(object)?;

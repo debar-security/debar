@@ -6,7 +6,8 @@ use crate::little_endian::Fields;
 
 const SECTOR: usize = 512;
 const BYTES_BEFORE_A_VOLUME_HEADER_AND_ITS_COPY: u64 = 1536;
-const BYTES_A_MAP_LIES_WITHIN: u64 = 64 * 1024;
+const BYTES_A_MAP_LIES_WITHIN: usize = 64 * 1024;
+const BYTES_READ_AT_ONCE: usize = 64 * 1024;
 const APPLE_DRIVER_MARK: &[u8] = b"ER";
 const APPLE_PARTITION_MARK: &[u8] = b"PM\0\0";
 const GUID_HEADER_MARK: &[u8] = b"EFI PART";
@@ -37,48 +38,81 @@ pub fn may_hold_a_volume_none_recognises(
     if layouts.volume.is_some() || !layouts.kinds.is_empty() {
         return Ok(false);
     }
-    let mut first = [0u8; 1];
-    partition.read_at(0, &mut first)?;
-    let mut could_be = vec![WithoutAVolume::OneByteRepeated(u8::from_le_bytes(first))];
-    if partition.length() <= BYTES_A_MAP_LIES_WITHIN {
-        could_be.extend([
-            WithoutAVolume::AppleMap,
-            WithoutAVolume::GuidHeader,
-            WithoutAVolume::GuidEntries,
-        ]);
-    }
-    let mut sector = [0u8; SECTOR];
-    let mut at = 0u64;
-    while at < partition.length() && !could_be.is_empty() {
-        let present = usize::try_from(partition.length().saturating_sub(at))
-            .unwrap_or(usize::MAX)
-            .min(SECTOR);
-        let read = sector.get_mut(..present).unwrap_or_default();
-        partition.read_at(at, read)?;
-        work.charge_bytes_within_the_budget(ByteWork::Searched, read.length())?;
-        could_be.retain(|content| content.may_hold(read, at));
-        at = at.saturating_add(read.length());
-    }
-    Ok(could_be.is_empty())
+    Ok(!holds_a_piece_of_a_map(partition, work)? && !repeats_one_byte(partition, work)?)
 }
 
+fn repeats_one_byte(partition: &dyn ObjectBytes, work: &WorkMeter) -> Result<bool, InputError> {
+    let mut repeated = None;
+    let mut window = vec![0u8; BYTES_READ_AT_ONCE];
+    let mut at = 0u64;
+    while at < partition.length() {
+        let read = next_read(partition, at, &mut window, work)?;
+        let Some((first, others)) = read.split_first() else {
+            break;
+        };
+        let is_repeated = read.get(..others.len()) == Some(others);
+        if !is_repeated || repeated.is_some_and(|repeated| repeated != *first) {
+            return Ok(false);
+        }
+        repeated = Some(*first);
+        at = at.saturating_add(read.length());
+    }
+    Ok(true)
+}
+
+fn holds_a_piece_of_a_map(
+    partition: &dyn ObjectBytes,
+    work: &WorkMeter,
+) -> Result<bool, InputError> {
+    if partition.length() > u64::try_from(BYTES_A_MAP_LIES_WITHIN).unwrap_or(u64::MAX) {
+        return Ok(false);
+    }
+    let mut whole = vec![0u8; BYTES_A_MAP_LIES_WITHIN];
+    let whole = next_read(partition, 0, &mut whole, work)?;
+    Ok(PIECES_OF_A_MAP.iter().any(|piece| {
+        whole
+            .chunks(SECTOR)
+            .enumerate()
+            .all(|(number, sector)| piece.may_hold(sector, number == 0))
+    }))
+}
+
+fn next_read<'w>(
+    partition: &dyn ObjectBytes,
+    at: u64,
+    window: &'w mut [u8],
+    work: &WorkMeter,
+) -> Result<&'w [u8], InputError> {
+    let present = usize::try_from(partition.length().saturating_sub(at))
+        .unwrap_or(usize::MAX)
+        .min(window.len());
+    let read = window.get_mut(..present).unwrap_or_default();
+    work.charge_bytes_within_the_budget(ByteWork::Searched, read.length())?;
+    partition.read_at(at, read)?;
+    Ok(read)
+}
+
+const PIECES_OF_A_MAP: [PieceOfAMap; 3] = [
+    PieceOfAMap::AppleMap,
+    PieceOfAMap::GuidHeader,
+    PieceOfAMap::GuidEntries,
+];
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum WithoutAVolume {
-    OneByteRepeated(u8),
+enum PieceOfAMap {
     AppleMap,
     GuidHeader,
     GuidEntries,
 }
 
-impl WithoutAVolume {
-    fn may_hold(self, sector: &[u8], at: u64) -> bool {
+impl PieceOfAMap {
+    fn may_hold(self, sector: &[u8], is_the_first: bool) -> bool {
         match self {
-            Self::OneByteRepeated(repeated) => sector.iter().all(|byte| *byte == repeated),
-            Self::AppleMap if at == 0 => {
+            Self::AppleMap if is_the_first => {
                 sector.starts_with(APPLE_PARTITION_MARK) || sector.starts_with(APPLE_DRIVER_MARK)
             }
             Self::AppleMap => sector.starts_with(APPLE_PARTITION_MARK) || holds_zeros(sector),
-            Self::GuidHeader if at == 0 => sector.starts_with(GUID_HEADER_MARK),
+            Self::GuidHeader if is_the_first => sector.starts_with(GUID_HEADER_MARK),
             Self::GuidHeader => holds_zeros(sector),
             Self::GuidEntries => sector
                 .chunks(GUID_ENTRY_BYTES)
@@ -174,6 +208,25 @@ mod tests {
         map.push(0);
         assert!(none_recognises(&map));
         assert!(!none_recognises(&vec![0; 64 * 1024 + 1]));
+    }
+
+    #[test]
+    fn a_partition_of_one_byte_repeated_is_charged_as_it_is_read() {
+        let free = vec![0u8; 1 << 20];
+        let work = WorkMeter::unlimited();
+        assert!(!may_hold_a_volume_none_recognises(&free.as_slice(), &work).unwrap());
+        assert!(work.spent() >= 1 << 12, "{} units", work.spent());
+    }
+
+    #[test]
+    fn another_byte_anywhere_ends_free_space() {
+        for at in [0, 1, 65_535, 65_536, 65_537, 131_071] {
+            let mut free = vec![0u8; 128 * 1024];
+            free[at] = 1;
+            assert!(none_recognises(&free), "{at}");
+        }
+        let two_halves = [vec![1u8; 64 * 1024], vec![2u8; 64 * 1024]].concat();
+        assert!(none_recognises(&two_halves));
     }
 
     #[test]
