@@ -27,7 +27,8 @@ What a scan finds in a BinHex 4.0 file, as a user of the supported signature for
 ## Damage In A BinHex File Is Named
 
 - `damaged-structure` is named where a check fails, a stream is cut short, a header does not hold or other bytes than zeros follow the forks.
-- It is named where the file holds any text outside a whole stream that is neither the notice nor blank, such as a line of prose or a checksum beside the streams, or a stream whose first colon is lost. The streams beside it are scanned all the same.
+- It is named where the file holds any text outside a whole stream that is neither the notice nor blank, such as a line of prose or a checksum beside the streams, or a stream that lost its first colon and cannot be read whole. The streams beside it are scanned all the same.
+- One changed character in place of a colon is not named where every fork of the stream is still read whole.
 - A file with one byte changed or cut anywhere is never reported clean unless both forks were scanned.
 
 ## A BinHex Fork Declared Longer Than The Largest File Names That Limit

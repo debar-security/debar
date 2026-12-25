@@ -625,6 +625,38 @@ fn other_text_beside_the_streams_is_named(scanner: &Scanner, requirement: &str) 
     }
 }
 
+fn text_and_streams_beside_other_text_are_scanned(scanner: &Scanner, requirement: &str) {
+    let marked = both_marked(20, 20);
+    let stream = marked.stream();
+    let notice = notice_line(LineEnd::LineFeed);
+    let another_in_place_of_the_colon = [&notice, b"~".as_slice(), &stream[1..]].concat();
+    assert_eq!(
+        scanner
+            .native(&another_in_place_of_the_colon, &[])
+            .detections,
+        [DATA, RESOURCE],
+        "{requirement}: another character in place of the first colon"
+    );
+
+    let first = BinHexFile::holding(b"clean data fork", b"");
+    let mut text = b"a line that somebody wrote\n".repeat(20);
+    text.extend(DATA_MARK);
+    let beside = [first.bytes(), text].concat();
+    let native = scanner.native(&beside, &[]);
+    assert_eq!(native.detections, [DATA], "{requirement}: text: {native:?}");
+    assert!(native.named.iter().any(|named| named == DAMAGED));
+
+    let blank = b" \n".repeat(3_000);
+    let beside_blanks = [first.bytes(), blank].concat();
+    let mut below = scanner.hashes_below(&beside_blanks, &[UNPROVED]);
+    below.retain(|hash| *hash != sha256(&beside_blanks));
+    assert_eq!(
+        below,
+        [sha256(b"clean data fork")],
+        "{requirement}: what is blank is not scanned a second time"
+    );
+}
+
 fn headers_that_say_little_are_named(scanner: &Scanner, file: &BinHexFile, requirement: &str) {
     let clean = BinHexFile::holding(b"clean data fork", b"").bytes();
     let mut nameless_of_nothing = BinHexFile::holding(b"", b"");
@@ -728,6 +760,7 @@ fn damage_in_a_binhex_file_is_named() {
     a_colon_two_streams_share_is_not_missed(&library, &file, REQUIREMENT);
     headers_that_say_little_are_named(&scanner, &file, REQUIREMENT);
     other_text_beside_the_streams_is_named(&scanner, REQUIREMENT);
+    text_and_streams_beside_other_text_are_scanned(&scanner, REQUIREMENT);
     assert!(!is_lost_silently(&library, &bytes), "{REQUIREMENT}");
     let changed_silently: Vec<(usize, u8)> = (stream_starts_at..bytes.len())
         .flat_map(|at| {
