@@ -1541,6 +1541,74 @@ fn a_block_in_a_decoded_part_is_found_in_a_file_the_databases_do_not_type_as_mai
 }
 
 #[test]
+fn a_decoded_part_is_scanned_again_as_mail_only_when_nothing_else_opens_it() {
+    let block = in_lines(uuencoded(b"harmless words in a block"));
+    let objects_under = |first_field: &str, encoding: &str, decoded: &str| {
+        let content = if encoding == "base64" {
+            base64(decoded.as_bytes())
+        } else {
+            decoded.replace('=', "=3D").into_bytes()
+        };
+        objects_scanned_in(&format!(
+            "{first_field}\nContent-Transfer-Encoding: {encoding}\n\n{}",
+            String::from_utf8(content).unwrap()
+        ))
+    };
+    let objects_with = |encoding: &str, decoded: &str| objects_under("X-Odd: 1", encoding, decoded);
+    let the_file_and_the_part = objects_with("base64", "words\n");
+    let and_the_block = the_file_and_the_part + 1;
+    for opened_by in [
+        "From: a@b.c\n",
+        "X-Id: 1\nContent-Type: multipart/mixed; boundary=b\n",
+    ] {
+        assert_eq!(
+            objects_with("base64", &format!("{opened_by}\n{block}")),
+            and_the_block,
+            "{opened_by}"
+        );
+    }
+    assert_eq!(
+        objects_with("quoted-printable", &format!("words=\n\n{block}")),
+        and_the_block
+    );
+    let read_again_as_mail = 1;
+    for first_field in ["X-Odd: 1", "From: a@b.c"] {
+        assert_eq!(
+            objects_under(first_field, "base64", &format!("words\n\n{block}")),
+            and_the_block + read_again_as_mail,
+            "{first_field}"
+        );
+    }
+}
+
+#[test]
+fn a_message_known_only_by_its_header_never_stands_for_the_same_one_typed_as_mail() {
+    let image = image_with_a_signature_for(MAIL_MARKER);
+    let image = Image::open(&image).unwrap();
+    let content = "Content-Type: multipart/mixed; boundary=never\n\n--b\n\nwords\n--b--\n";
+    let part = |first_field: &str| {
+        let message = format!("{first_field}\n{content}");
+        format!(
+            "--abcd\nContent-Transfer-Encoding: base64\n\n{}\n",
+            String::from_utf8(base64(message.as_bytes())).unwrap()
+        )
+    };
+    let found_with = |parts: &str| {
+        let file =
+            format!("X-Odd: 1\nContent-Type: multipart/mixed; boundary=abcd\n\n{parts}--abcd--\n");
+        found_in(&image, file.as_bytes())
+    };
+    let known_by_its_header = part("X-Id: 1");
+    let typed_as_mail = part("From: a@b.c");
+    assert_eq!(found_with(&known_by_its_header), Found::Clean);
+    assert_eq!(found_with(&typed_as_mail), Found::Named);
+    assert_eq!(
+        found_with(&format!("{known_by_its_header}{typed_as_mail}")),
+        Found::Named
+    );
+}
+
+#[test]
 fn a_section_that_states_no_subtype_is_read_as_a_section() {
     let image = image_with_a_signature_for(MAIL_MARKER);
     let image = Image::open(&image).unwrap();
