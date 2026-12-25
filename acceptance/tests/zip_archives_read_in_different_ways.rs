@@ -1334,46 +1334,144 @@ fn sound_where_it_is_carried(
     [bytes, listed, end].concat()
 }
 
-fn listing_the_hidden_beside(carried: &[u8], is_in_the_comment: bool) -> Vec<u8> {
+struct Beside {
+    holders: Vec<AnyMember>,
+    comment: Vec<u8>,
+}
+
+fn listing_the_hidden_beside(beside: &Beside) -> Vec<u8> {
     let hiding = Hiding::in_an_extra_field(HOST, &second());
-    let holder = holding(carried, false);
-    let at = hiding.bytes.len();
-    if is_in_the_comment {
-        let both = hiding.of_both();
-        let end = end_of(2, both.len(), at, &holder.local_record());
-        return hiding.ended_by(&both, &end);
-    }
-    let bytes = [&hiding.bytes[..], &holder.local_record()].concat();
-    let listed = [hiding.of_both(), holder.central_record(at)].concat();
-    let end = end_of(3, listed.len(), bytes.len(), b"");
+    let (bytes, listed) = beside.holders.iter().fold(
+        (hiding.bytes.clone(), hiding.of_both()),
+        |(bytes, listed), holder| {
+            let record = holder.central_record(bytes.len());
+            (
+                [bytes, holder.local_record()].concat(),
+                [listed, record].concat(),
+            )
+        },
+    );
+    let entries = u16::try_from(beside.holders.len() + 2).unwrap();
+    let end = end_of(entries, listed.len(), bytes.len(), &beside.comment);
     [bytes, listed, end].concat()
 }
 
 #[test]
 fn an_end_record_in_carried_data_takes_no_member_from_the_archives_own_directory() {
-    let contradicting = {
-        let listed = first().central_record(3);
-        [&listed[..], &end_of(2, listed.len(), 0, b"")].concat()
+    let hiding = Hiding::in_an_extra_field(HOST, &second());
+    let before = |is_compressed| {
+        hiding.bytes.len() + 30 + "inner.zip".len() + if is_compressed { 5 } else { 0 }
     };
-    let leading_nowhere = end_of(1, 0, 5, b"");
+    let miscounting = |is_compressed| {
+        let listed = &hiding.of_the_hidden;
+        [
+            &listed[..],
+            &end_of(2, listed.len(), before(is_compressed), b""),
+        ]
+        .concat()
+    };
+    let in_two_ways = |is_compressed| {
+        let [one, other] = [&hiding.of_the_hidden, &hiding.of_the_first];
+        let end = end_of(1, other.len(), before(is_compressed), b"");
+        [&one[..], other, &end].concat()
+    };
+    let elsewhere = |is_compressed| {
+        let listed = &hiding.of_the_hidden;
+        let mut wrong = listed.clone();
+        wrong[10] = 0;
+        let end = end_of(1, listed.len(), before(is_compressed), b"");
+        [&wrong[..], &end].concat()
+    };
+    let beside = |holders: Vec<AnyMember>| {
+        listing_the_hidden_beside(&Beside {
+            holders,
+            comment: Vec::new(),
+        })
+    };
+    let leading_nowhere = holding(&end_of(1, 0, 5, b""), false).local_record();
+    let mut cases = vec![
+        case(
+            "nothing carried",
+            beside(vec![holding(b"plain words", false)]),
+            &[SECOND_SCANNED],
+        ),
+        case(
+            "one that leads nowhere, at the end of the comment",
+            listing_the_hidden_beside(&Beside {
+                holders: Vec::new(),
+                comment: leading_nowhere,
+            }),
+            &[DAMAGED, SECOND_SCANNED],
+        ),
+    ];
+    for is_compressed in [false, true] {
+        for (shape, carried) in [
+            ("one that counts wrongly", miscounting(is_compressed)),
+            (
+                "one that tells of two directories",
+                in_two_ways(is_compressed),
+            ),
+            ("one that lists it otherwise", elsewhere(is_compressed)),
+        ] {
+            let holder = holding(&carried, is_compressed);
+            for holders in [1, 40] {
+                cases.push(case(
+                    shape,
+                    beside(vec![holder.clone(); holders]),
+                    &[DAMAGED, SECOND_SCANNED],
+                ));
+            }
+        }
+    }
+    check_each("zip-members-listed-beside-carried-end-records", &cases);
+}
+
+#[test]
+fn many_carried_end_records_of_one_directory_leave_the_archives_own_members_scanned() {
+    const RECORDS: usize = 8000;
+    const END_RECORDS: u32 = 16_000;
+    let record = first().central_record(0);
+    let length = record.len() * RECORDS;
+    let mut carried = record.repeat(RECORDS);
+    for said_to_start_at in 0..END_RECORDS {
+        let reaching_back = u32::try_from(carried.len()).unwrap();
+        let mut end = end_of(u16::try_from(RECORDS).unwrap(), length, 0, b"");
+        end[12..16].copy_from_slice(&reaching_back.to_le_bytes());
+        end[16..20].copy_from_slice(&said_to_start_at.to_le_bytes());
+        carried.extend(end);
+    }
+    let file = listing_the_hidden_beside(&Beside {
+        holders: vec![holding(&carried, false)],
+        comment: Vec::new(),
+    });
     check_each(
-        "zip-members-listed-beside-carried-end-records",
+        "zip-many-carried-end-records",
+        &[case("many", file, &[DAMAGED, SECOND_SCANNED])],
+    );
+}
+
+#[test]
+fn a_place_told_in_a_carried_archive_that_meets_a_member_of_another_names_nothing() {
+    let content = AnyMember::stored("c.txt", &text("plain words "));
+    let met_at = 30 + "one.jar".len();
+    let padded = |length: usize| AnyMember::stored("p", &vec![b'p'; length - 31]);
+    let one = archive_of(&[first(), content.clone()]);
+    let in_a_zip = {
+        let other = archive_of(&[padded(met_at), content.clone()]);
+        archive_of(&[
+            AnyMember::stored("one.jar", &one),
+            AnyMember::stored("two.jar", &other),
+        ])
+    };
+    let in_a_tar = {
+        let other = archive_of(&[padded(512), content]);
+        tar_archive(&[Entry::file("one", &one), Entry::file("two", &other)])
+    };
+    check_each(
+        "zip-places-that-meet-by-chance",
         &[
-            case(
-                "nothing carried",
-                listing_the_hidden_beside(b"plain words", false),
-                &[SECOND_SCANNED],
-            ),
-            case(
-                "one that contradicts itself",
-                listing_the_hidden_beside(&contradicting, false),
-                &[DAMAGED, SECOND_SCANNED],
-            ),
-            case(
-                "one that leads nowhere, at the end of the comment",
-                listing_the_hidden_beside(&leading_nowhere, true),
-                &[DAMAGED, SECOND_SCANNED],
-            ),
+            case("stored in an archive", in_a_zip, &[]),
+            case("in a tar file, the last of it", in_a_tar, &[]),
         ],
     );
 }
@@ -1424,7 +1522,7 @@ fn an_end_record_sound_where_it_is_carried_may_lead_elsewhere_in_the_file_around
                     false,
                     &Around::ItsEndRecord { comment: 65_000 },
                 ),
-                &[DAMAGED],
+                &[],
             ),
             case(
                 "to another member, in a stored block",
@@ -1433,7 +1531,7 @@ fn an_end_record_sound_where_it_is_carried_may_lead_elsewhere_in_the_file_around
                     true,
                     &Around::ItsEndRecord { comment: 0 },
                 ),
-                &[DAMAGED],
+                &[],
             ),
             case(
                 "to its own member, counted from the start of the tar file",
