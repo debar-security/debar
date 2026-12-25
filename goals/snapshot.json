@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T14:56:23Z",
+ "generatedAt": "2026-12-25T15:03:09Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -165,8 +165,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -439,8 +439,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -460,8 +460,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -574,8 +574,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -595,8 +595,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1040,8 +1040,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1377,8 +1377,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1398,8 +1398,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1419,8 +1419,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -1460,8 +1460,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -3094,8 +3094,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
@@ -3115,8 +3115,8 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "pass",
+       "ci": "pending",
+       "review": "stale",
        "harness": "pending"
       }
      }
