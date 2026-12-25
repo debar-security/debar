@@ -648,6 +648,23 @@ fn images_documents_and_mail_parts() -> [Unopened; 3] {
     ]
 }
 
+fn binhex_files_and_symbian_packages() -> Vec<Unopened> {
+    vec![
+        unopened(
+            BinHexFile::holding(MARK, b"").bytes(),
+            "ARCHIVE:0x3ffffdff",
+            "binhex-file",
+            "archive-binhex",
+        ),
+        unopened(
+            OldSymbianPackage::holding(&[MARK]).bytes(),
+            "ARCHIVE:0x3ffffbff",
+            "sis-file",
+            "archive-sis",
+        ),
+    ]
+}
+
 fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
     let mail = [
         b"From: a@b.test\nSubject: s\nMIME-Version: 1.0\nContent-Type: application/x\n".as_slice(),
@@ -708,18 +725,6 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "szdd-file",
             "archive-szdd",
         ),
-        unopened(
-            BinHexFile::holding(MARK, b"").bytes(),
-            "ARCHIVE:0x3ffffdff",
-            "binhex-file",
-            "archive-binhex",
-        ),
-        unopened(
-            OldSymbianPackage::holding(&[MARK]).bytes(),
-            "ARCHIVE:0x3ffffbff",
-            "sis-file",
-            "archive-sis",
-        ),
         unopened(mail, "MAIL:0x2", "mail-message", "mail-mbox"),
     ];
     for variant in cpio_archive::Variant::ALL {
@@ -738,6 +743,7 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             ));
         }
     }
+    files.extend(binhex_files_and_symbian_packages());
     files.extend(archives_found_alone());
     files.extend(autoit_script::Version::ALL.map(|version| {
         unopened(
