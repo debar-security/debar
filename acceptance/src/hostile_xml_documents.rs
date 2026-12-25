@@ -173,6 +173,23 @@ fn tags(bytes: usize) -> Vec<(&'static str, String)> {
             "short names of wide letters",
             repeated("<\u{e9}\u{e9}/>", bytes),
         ),
+        (
+            "names that change between narrow and wide letters",
+            repeated(&format!("<{}/>", "e\u{e9}".repeat(2_000)), bytes),
+        ),
+        ("names of many parts", repeated("<a:b:c:d:e:f:g:h/>", bytes)),
+        (
+            "prefixes given the address of declarations",
+            repeated("<a xmlns:b='http://www.w3.org/2000/xmlns/'/>", bytes),
+        ),
+        (
+            "prefixes given addresses of 510 letters",
+            repeated(&format!("<a xmlns:b='{}'/>", "u".repeat(510)), bytes),
+        ),
+        (
+            "prefixes given addresses of references",
+            repeated(&format!("<a xmlns:b='{}'/>", "&#65;".repeat(102)), bytes),
+        ),
     ]
 }
 

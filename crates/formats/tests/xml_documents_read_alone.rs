@@ -1231,6 +1231,127 @@ fn a_text_that_only_speaks_of_such_a_document_names_nothing() {
 }
 
 #[test]
+fn a_name_and_its_prefix_are_read_as_the_reference_reads_them() {
+    const DECLARATIONS: &str = "http://www.w3.org/2000/xmlns/";
+    const XML: &str = "http://www.w3.org/XML/1998/namespace";
+    let coded = |prefix: &str, declares: &str| {
+        let lines = base64_lines(FIRST);
+        let picture = |name: &str| format!("<{name} Encoding='Base64'>\n{lines}</{name}>");
+        hangul(
+            "an element",
+            &format!("<A {declares}>{}</A>", picture(&format!("{prefix}BINDATA"))),
+            "",
+        )
+        .2
+    };
+    let said = |attributes: &str| hangul("", &binary(attributes, FIRST), "").2;
+    let after = |markup: &str| {
+        let far = format!("<!--{}-->", "c".repeat(1_100));
+        hangul(
+            "",
+            &format!(
+                "{}{far}{markup}{far}{}",
+                binary("Encoding='Base64'", FIRST),
+                binary("Encoding='Base64'", SECOND)
+            ),
+            "",
+        )
+        .2
+    };
+    let read_whole = "firstone second";
+    let expected = |found: &str| found.to_owned();
+    for (named, document, found) in [
+        ("a declared prefix", coded("p:", "xmlns:p='u'"), "firstone"),
+        (
+            "a prefix past ASCII",
+            coded("\u{4e00}:", "xmlns:\u{4e00}='u'"),
+            "firstone",
+        ),
+        ("a prefix not declared", coded("p:", ""), "+firstone"),
+        (
+            "the prefix of declarations",
+            coded("xmlns:", ""),
+            "+firstone",
+        ),
+        ("the prefix of XML", coded("xml:", ""), "firstone"),
+        (
+            "a prefix given the address of declarations",
+            coded("p:", &format!("xmlns:p='{DECLARATIONS}'")),
+            "+firstone",
+        ),
+        (
+            "a prefix given the address of XML by a reference",
+            coded(
+                "p:",
+                &format!("xmlns:p='&#104;{}'", XML.trim_start_matches('h')),
+            ),
+            "+firstone",
+        ),
+        (
+            "a prefix given an address that only starts so",
+            coded("p:", &format!("xmlns:p='{XML}/'")),
+            "firstone",
+        ),
+        (
+            "a prefix given an address too long to compare",
+            coded("p:", &format!("xmlns:p='{}'", "u".repeat(600))),
+            "firstone DamagedStructure",
+        ),
+        ("a colon and no prefix", coded(":", "xmlns:='u'"), ""),
+        (
+            "an encoding under a dropped prefix",
+            said(&format!("xmlns:p='{DECLARATIONS}' p:Encoding='Base64'")),
+            "13-bytes +firstone DamagedStructure",
+        ),
+        (
+            "an encoding under the prefix of declarations",
+            said("xmlns:Encoding='Base64'"),
+            "firstone",
+        ),
+        ("a name", after("<a\u{e9}/>"), read_whole),
+        (
+            "a name that goes on past ASCII",
+            after("<a\u{b7}\u{301}/>"),
+            read_whole,
+        ),
+    ] {
+        assert_eq!(read(Language::Hangul, document), expected(found), "{named}");
+    }
+    for character in [
+        '\u{d7}',
+        '\u{f7}',
+        '\u{37e}',
+        '\u{2190}',
+        '\u{3000}',
+        '\u{e000}',
+        '\u{fdd0}',
+        '\u{f0000}',
+    ] {
+        for markup in [
+            format!("<a{character}/>"),
+            format!("<{character}/>"),
+            format!("<a b{character}='1'/>"),
+            format!("<?a{character} ?>"),
+        ] {
+            assert_eq!(
+                read(Language::Hangul, after(&markup)),
+                "firstone +second DamagedStructure",
+                "{}",
+                markup.escape_unicode()
+            );
+        }
+    }
+    for starts in ['\u{b7}', '\u{301}', '\u{203f}'] {
+        assert_eq!(
+            read(Language::Hangul, after(&format!("<{starts}a/>"))),
+            "firstone +second DamagedStructure",
+            "{}",
+            starts.escape_unicode()
+        );
+    }
+}
+
+#[test]
 fn the_contents_of_hangul_documents_are_read_as_the_reference_reads_them() {
     const BASE64: &str = "Encoding='Base64'";
     let packed = stored_deflate(SECOND);
