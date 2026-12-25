@@ -47,6 +47,7 @@ pub struct UpdateSettings {
     pub directory: PathBuf,
     pub own_databases: Option<PathBuf>,
     pub minimum_versions: Vec<(String, u32)>,
+    pub optional_databases: Vec<String>,
     pub max_age: Option<Duration>,
     pub compile_memory: u64,
     pub compile_time: Duration,

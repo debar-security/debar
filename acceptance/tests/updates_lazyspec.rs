@@ -40,6 +40,7 @@ const EVERY_PINNED_FILE: [&str; 6] = [
     "main-63.cvd.sign",
 ];
 const SMALLEST_SIGNED_SET: [&str; 2] = ["bytecode.cvd", "bytecode-339.cvd.sign"];
+const EVERY_DATABASE_IS_OPTIONAL: &str = "--update.optional-databases=bytecode,daily,main";
 const REFUSED: i32 = 1;
 const BASE64_DIGITS: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -58,6 +59,7 @@ struct Deployment {
     image_path: PathBuf,
     directory: PathBuf,
     debar: PathBuf,
+    given_part_of_the_set: bool,
 }
 
 impl Deployment {
@@ -118,6 +120,7 @@ impl Deployment {
             image_path: published.join("image"),
             directory,
             debar: release_binaries().unwrap().debar.clone(),
+            given_part_of_the_set: !EVERY_PINNED_FILE.iter().all(|file| files.contains(file)),
         }
     }
 
@@ -133,8 +136,12 @@ impl Deployment {
             .arg(&self.source)
             .arg(format!("--image.path={}", self.image_path.display()))
             .arg(format!("--update.directory={}", self.directory.display()))
-            .arg("--update.max-age=unbounded");
-        command.args(settings);
+            .arg("--update.max-age=unbounded")
+            .args(
+                self.given_part_of_the_set
+                    .then_some(EVERY_DATABASE_IS_OPTIONAL),
+            )
+            .args(settings);
         command
     }
 
@@ -706,6 +713,95 @@ fn an_update_refuses_a_database_below_its_floor() {
     assert!(
         text(&output.stderr).contains("bytecode version 339 is below its floor 340"),
         "{REQUIREMENT}: {output:?}"
+    );
+}
+
+#[test]
+fn an_update_refuses_a_set_without_one_of_the_publisher_s_databases_unless_the_setting_names_it() {
+    const REQUIREMENT: &str = "An Update Refuses A Set Without One Of The Publisher's Databases Unless update.optional-databases Names It";
+    let deployment = Deployment::new("part-of-the-set", &EVERY_PINNED_FILE);
+    for file in [
+        "daily.cvd",
+        "daily-28165.cvd.sign",
+        "main.cvd",
+        "main-63.cvd.sign",
+    ] {
+        fs::remove_file(deployment.source.join(file)).unwrap();
+    }
+    let served = || {
+        SMALLEST_SIGNED_SET
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect::<Vec<_>>()
+    };
+    let part = mirror_serving(served());
+    let refused_naming = |output: &Output, before, missing: &str| {
+        assert_refused_and_unchanged(&deployment, output, before, REQUIREMENT);
+        let said = text(&output.stderr);
+        assert!(
+            said.contains(&format!("without {missing}, "))
+                && said.contains("update.optional-databases"),
+            "{REQUIREMENT}: {output:?}"
+        );
+    };
+    let from_the_mirror = deployment.update_from_mirrors(&[&part.address], &[]);
+    refused_naming(&from_the_mirror, None, "daily, main");
+    assert!(
+        text(&from_the_mirror.stderr).contains(&part.address),
+        "{REQUIREMENT}: {from_the_mirror:?}"
+    );
+    refused_naming(&deployment.update(&[]), None, "daily, main");
+    refused_naming(
+        &deployment.update(&["--update.optional-databases=daily"]),
+        None,
+        "main",
+    );
+
+    let doing_without = EVERY_DATABASE_IS_OPTIONAL;
+    let published = deployment.update(&[doing_without]);
+    assert!(
+        published.status.success() && text(&published.stdout).contains("bytecode 339"),
+        "{REQUIREMENT}: a database the setting names is taken where it is offered: {published:?}"
+    );
+    let held = deployment.published();
+    refused_naming(&deployment.update(&[]), held, "daily, main");
+    refused_naming(
+        &deployment.update_from_mirrors(&[&part.address], &[]),
+        held,
+        "daily, main",
+    );
+    let nothing_new = deployment.update_from_mirrors(&[&part.address], &[doing_without]);
+    assert!(
+        nothing_new.status.success() && text(&nothing_new.stdout).contains("nothing new"),
+        "{REQUIREMENT}: {nothing_new:?}"
+    );
+
+    let whole = mirror_serving(
+        EVERY_PINNED_FILE
+            .iter()
+            .map(|file| (*file, Served::File(pinned(file))))
+            .collect(),
+    );
+    let passed_over = deployment.update_from_mirrors(&[&part.address, &whole.address], &[]);
+    assert_eq!(
+        passed_over.status.code(),
+        Some(FINISHED_WITH_WARNINGS),
+        "{REQUIREMENT}: {passed_over:?}"
+    );
+    assert!(
+        text(&passed_over.stderr).lines().any(|line| {
+            line.starts_with("debar: warning:")
+                && line.contains(&part.address)
+                && line.contains("without daily, main, ")
+        }),
+        "{REQUIREMENT}: {passed_over:?}"
+    );
+    let every_database_held = deployment.update(&[]);
+    assert!(
+        every_database_held.status.success()
+            && text(&every_database_held.stdout).contains("nothing new")
+            && text(&every_database_held.stdout).contains("main 63"),
+        "{REQUIREMENT}: a database the current generation holds is not missing: {every_database_held:?}"
     );
 }
 
@@ -2085,8 +2181,12 @@ impl Deployment {
             .arg(format!("--image.path={}", self.image_path.display()))
             .arg(format!("--update.directory={}", self.directory.display()))
             .arg("--update.max-age=unbounded")
-            .arg(format!("--update.mirrors={}", mirrors.join(",")));
-        command.args(settings);
+            .arg(format!("--update.mirrors={}", mirrors.join(",")))
+            .args(
+                self.given_part_of_the_set
+                    .then_some(EVERY_DATABASE_IS_OPTIONAL),
+            )
+            .args(settings);
         command
     }
 }

@@ -67,6 +67,7 @@ pub enum Kind {
     File { default: &'static str },
     OptionalDirectory,
     Versions,
+    DatabaseNames,
     Moment,
     WebAddresses,
     OptionalWebAddress,
@@ -167,6 +168,7 @@ pub enum Value {
     Path(PathBuf),
     Absent,
     Versions(Vec<(String, u32)>),
+    DatabaseNames(Vec<String>),
     Moment(ValidityMoment),
     WebAddresses(Vec<WebAddress>),
     WebAddress(WebAddress),
@@ -286,6 +288,7 @@ impl Kind {
             }
             Self::SpillSpace => Value::SpillSpace(SpillSpace::OneScansWorstCase),
             Self::Versions => Value::Versions(Vec::new()),
+            Self::DatabaseNames => Value::DatabaseNames(Vec::new()),
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
             Self::WebAddresses => Value::WebAddresses(Vec::new()),
             Self::MemoryBudget => Value::MemoryBudget(MemoryBudget::FromTheEnvironment),
@@ -316,6 +319,7 @@ impl Kind {
             Self::Directory { .. } | Self::OptionalDirectory => "directory",
             Self::File { .. } => "file",
             Self::Versions => "versions",
+            Self::DatabaseNames => "database names",
             Self::Moment => "moment",
             Self::WebAddresses | Self::OptionalWebAddress => "web address",
             Self::ExcludedPaths => "regular expression",
@@ -350,6 +354,7 @@ impl Kind {
             Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
             Self::OptionalDirectory => "none, an absolute path or none",
             Self::Versions => "none, database:version pairs separated by commas, or none",
+            Self::DatabaseNames => "none, database names separated by commas, or none",
             Self::Moment => {
                 "scan-time for the moment each scan runs, databases for the newest build time the loaded signed databases record, or a moment in RFC 3339, such as 2026-12-06T00:00:00Z, or seconds since 1970-01-01T00:00:00Z"
             }
@@ -491,6 +496,9 @@ impl Kind {
             Self::Versions => versions(text)
                 .map(Value::Versions)
                 .ok_or_else(not_of_its_kind),
+            Self::DatabaseNames => database_names(text)
+                .map(Value::DatabaseNames)
+                .ok_or_else(not_of_its_kind),
             Self::Threads => self.threads_from(text),
             Self::Moment => validity_moment(text)
                 .map(Value::Moment)
@@ -615,6 +623,7 @@ impl Kind {
             | Self::File { .. }
             | Self::OptionalDirectory
             | Self::Versions
+            | Self::DatabaseNames
             | Self::Moment
             | Self::WebAddresses
             | Self::OptionalWebAddress
@@ -683,6 +692,9 @@ impl Kind {
             Self::Versions => format!(
                 "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
             ),
+            Self::DatabaseNames => {
+                format!("database names separated by commas, such as bytecode,main, or {NONE}")
+            }
             Self::Moment => format!(
                 "{SCAN_TIME}, {DATABASES}, a moment in RFC 3339, or a whole number of seconds since 1970-01-01T00:00:00Z"
             ),
@@ -738,6 +750,13 @@ impl Kind {
                         .join(",")
                 });
             }
+            Value::DatabaseNames(names) => {
+                return WrittenValue::Text(if names.is_empty() {
+                    NONE.to_owned()
+                } else {
+                    names.join(",")
+                });
+            }
             Value::Moment(ValidityMoment::ScanTime) => {
                 return WrittenValue::Text(SCAN_TIME.to_owned());
             }
@@ -773,6 +792,7 @@ impl Kind {
             | Self::File { .. }
             | Self::OptionalDirectory
             | Self::Versions
+            | Self::DatabaseNames
             | Self::Moment
             | Self::WebAddresses
             | Self::OptionalWebAddress
@@ -979,13 +999,9 @@ fn versions(text: &str) -> Option<Vec<(String, u32)>> {
     text.split(',')
         .map(|pair| {
             let (name, version) = pair.split_once(':')?;
-            let name_is_plain = !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
             let version_is_digits =
                 !version.is_empty() && version.bytes().all(|byte| byte.is_ascii_digit());
-            (name_is_plain && version_is_digits)
+            (is_a_plain_name(name) && version_is_digits)
                 .then(|| {
                     version
                         .parse()
@@ -995,6 +1011,22 @@ fn versions(text: &str) -> Option<Vec<(String, u32)>> {
                 .flatten()
         })
         .collect()
+}
+
+fn database_names(text: &str) -> Option<Vec<String>> {
+    if text == NONE {
+        return Some(Vec::new());
+    }
+    text.split(',')
+        .map(|name| is_a_plain_name(name).then(|| name.to_owned()))
+        .collect()
+}
+
+fn is_a_plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
 }
 
 #[cfg(test)]
@@ -1015,6 +1047,26 @@ mod tests {
         default: Amount::Bounded(0),
     };
     const MOMENT: Kind = Kind::Moment;
+
+    #[test]
+    fn database_names_are_read_and_written_back_and_anything_else_is_refused() {
+        let kind = Kind::DatabaseNames;
+        for (text, names) in [
+            ("none", vec![]),
+            ("main", vec!["main"]),
+            ("bytecode,main", vec!["bytecode", "main"]),
+        ] {
+            let value = kind.parse(text).unwrap();
+            assert_eq!(
+                value,
+                Value::DatabaseNames(names.into_iter().map(str::to_owned).collect())
+            );
+            assert_eq!(kind.written(value).bare(), text);
+        }
+        for refused in ["", "main,", "main, daily", "main.cvd", "main:63"] {
+            assert!(kind.parse(refused).is_err(), "{refused:?}");
+        }
+    }
 
     fn too_large(largest: &str) -> Result<Value, ValueNotTaken> {
         Err(ValueNotTaken::TooLarge {

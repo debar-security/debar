@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS};
+use debar_clamav_update_rules::{DATABASES_EXPECTED_TO_MOVE, RELEASE_FLOORS, mirrored_databases};
 
 use crate::UpdateSettings;
 use crate::generations::Generation;
@@ -121,7 +121,22 @@ impl DatabaseSet {
         if kept.is_empty() && taken.is_empty() {
             return Err(UpdateError::NoDatabases);
         }
-        Ok(Self { kept, taken })
+        let set = Self { kept, taken };
+        set.refuse_without_a_required_database(&settings.optional_databases)?;
+        Ok(set)
+    }
+
+    fn refuse_without_a_required_database(&self, optional: &[String]) -> Result<(), UpdateError> {
+        let records = self.records();
+        let missing: Vec<&'static str> = mirrored_databases()
+            .filter(|database| !records.iter().any(|record| record.name == *database))
+            .filter(|database| !optional.iter().any(|name| name == database))
+            .collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(UpdateError::MissingDatabases { missing })
+        }
     }
 
     pub(crate) fn takes_anything(&self) -> bool {
@@ -243,6 +258,7 @@ mod tests {
             directory: "/nowhere".into(),
             own_databases: None,
             minimum_versions: Vec::new(),
+            optional_databases: vec!["bytecode".to_owned()],
             max_age: None,
             compile_memory: 0,
             compile_time: std::time::Duration::ZERO,

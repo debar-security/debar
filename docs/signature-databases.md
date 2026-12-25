@@ -70,6 +70,21 @@ Give a folder that holds the database files themselves, and nothing else but oth
 
 A database is read by the extension its name ends with. A name that holds one of those extensions elsewhere, such as `own.ndb.txt`, `own.ndb.gz`, `own.ndb.bak` or `own.ndb` followed by a space, is refused by name: it is almost surely a database that would go unread, and its signatures would never detect. To put a database out of use, move it out of the folder. Any other file, such as a `README.txt` or one with no extension, is left unread, and both `debar-compiler` and the `debar update` that publishes name it.
 
+## A source that lacks one of the publisher's databases
+
+`debar update` publishes an image only from every database the publisher makes: `main`, `daily` and `bytecode`. When the folder `--from` names, or the mirror, does not hold one and the generation in use does not either, the update is refused, naming each missing database, and exits 1; the image in use, if there is one, stays. The files only that database detects would otherwise scan clean. Look first at whether the publisher's mirroring tool finished filling the folder. Among several mirrors, one that lacks a database is passed over for the next, with a warning.
+
+To do without a database on purpose, leave it out of the folder or mirror and name it:
+
+```toml
+[update]
+optional-databases = "bytecode"
+```
+
+Several names are separated by commas. A database named there is still taken from a source that offers it, and one the generation in use holds is kept; to be rid of that one, start from an empty `update.directory`.
+
+`debar update` always takes at least one of the publisher's databases. For signatures of your own alone, use `debar-compiler --databases`, which asks for none.
+
 ## A folder with no signature
 
 A folder that is empty, or in which nothing detects, is refused, naming the folder and what it holds: every file would otherwise scan clean, and a wrong path or a failed copy would look like a healthy scanner. An image that holds no signature is refused in the same way when a scan opens it.

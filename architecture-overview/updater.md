@@ -92,6 +92,7 @@ A **generation** is one image together with every input it was built from: the v
      The header's values before verification, the detached signature's file name, and a mirror's version answer are hints for what to take, never trusted. So an old database relabelled with a newer version or time is refused.
    - **Listed by the format.** Only a database the format part lists is taken; any other name is refused, however new or recently signed, so every database taken has a floor of this release's own.
    - **Forward only.** A database's version must be at least its floor: the version the current generation holds, the version this Debar release was built and tested with, and any minimum the operator sets in `update.minimum-versions`. A version below its floor is refused, whether the folder offers the database or the current generation holds it, and one equal to the current generation's is nothing new. A mirror cannot take a deployment back to signatures it has moved past, even when no generation exists yet.
+   - **None missing.** The set to be published, what was just taken together with what the current generation holds, must have every database the format part lists. One that lacks any is refused before anything is compiled, naming each, so a source that leaves a database out cannot give a first update, or a pipeline that builds from an empty folder each time, an image that detects less without a word. `update.optional-databases` names those an operator does without. A mirror whose set is refused so is passed over for the next.
    - **Fresh enough.** A database carries the time the publisher signed it. A set whose newest signed time is older than `update.max-age` is refused, so a source frozen in the past cannot pass itself off as current to a pipeline that builds from an empty folder each time. Each database the format part declares its publisher moves often (for the first format, `daily`) must itself be no older than `update.max-age`, or the set is refused, so a mirror cannot withhold it at an old version beside one fresh database; a database its publisher rightly leaves unchanged for months, such as `main`, is held only by its floor.
 
    Any failure discards the staging folder, leaves the current generation as it is, and fails the update loud.
@@ -223,6 +224,7 @@ By design, an attacker on the network or in control of a mirror can still withho
 | `update.mirrors` | the mirrors, in order, that the updater fetches from when not run with `--from` | none; `debar update` without `--from` refuses to run without one, naming the setting and the folder recipe |
 | `update.proxy` | the HTTP proxy; its user and password are read only from `proxy-credentials` in `update.directory`, a file no other user may read or write, never from a path a setting names, so no settings source can send another of this user's files to a proxy it chooses | none |
 | `update.minimum-versions` | a floor per database, beside the current generation's and the release's | none |
+| `update.optional-databases` | the publisher's databases an image may be published without; a set lacking any other is refused | none |
 | `update.max-age` | the oldest newest-signed-time a set may have to be taken; `unbounded` lets an operator run a frozen set on purpose, still reported stale | 3 days, below `image.stale-after`, so a set taken at the limit has days before it is stale |
 | `update.interval` | the time between updates under `--every` | 2 h |
 | `update.attempts` | tries per mirror before the next | 3 |
@@ -242,7 +244,7 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
    - **Builds:**
      - `debar update --from FOLDER`;
      - the locks, and the refusal of a folder others could write;
-     - verification: whole and signed, the floor (including the release's own), `update.max-age`;
+     - verification: whole and signed, the floor (including the release's own), none missing, `update.max-age`;
      - generations;
      - the process gate, with the compiler as a child within its memory and time ("Child processes and resource limits");
      - the new image checked as a scanner opens it and by the test object;
@@ -251,7 +253,7 @@ Build step 1 is built, but for three of its parts: the free-space check has no t
      - the image's identity and its signatures' age read from it;
      - the filesystem allow-list, and the private copy of an image from any other filesystem.
    - **Records** the compile's peak memory on the pinned databases, on both architectures, beside the requirement that bounds it, and sets `update.compile-memory`'s default from it.
-    - **Settings:** `image.path`, `image.copy-directory`, `image.largest-copied`, `image.map-overlay-in-place`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.image-size`, `update.keep-previous`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
+    - **Settings:** `image.path`, `image.copy-directory`, `image.largest-copied`, `image.map-overlay-in-place`, `update.directory`, `update.own-databases`, `update.minimum-versions`, `update.optional-databases`, `update.max-age`, `update.compile-memory`, `update.compile-time`, `update.image-size`, `update.keep-previous`, `update.download-size`, `update.download-time` (which bounds a folder read's time).
    - **Checked by:**
      - a folder holding an older, a tampered, an unsigned, a locally patched and a too-old database, and an old database under a relabelled header (with its detached signature, renamed to match, and without it), each refused with the current generation unchanged, including when no generation exists;
      - a database signed only by the older form in its header, accepted with its version and time from the signed contents, and one whose signed contents carry no time copy, accepted with its age unknown;

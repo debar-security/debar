@@ -54,6 +54,14 @@ What `debar update` does with a folder the publisher's mirroring tool fills (`--
 - A database below `update.minimum-versions` is refused, naming the floor.
 - A database the current generation holds is refused when a raised `update.minimum-versions` puts it below its floor.
 
+## An Update Refuses A Set Without One Of The Publisher's Databases Unless update.optional-databases Names It
+
+- The publisher's databases are those the format lists, and by default an update needs every one, from the folder or mirror it takes from or held by the current generation.
+- The refusal names each missing database and the setting, from a folder and from a mirror alike, and leaves `image.path` as it was: the same file, or none.
+- An update with nothing new to take is refused in the same way when the set the current generation holds lacks one.
+- A mirror that lacks one is passed over for the next, and the update that publishes warns, naming the mirror and each missing database.
+- With `update.optional-databases` naming each missing database, the update publishes; a database it names is still taken from a source that offers it.
+
 ## An Update Refuses A Set Whose Newest Signature Is Older Than update.max-age
 
 - The age is counted from the newest time a publisher signed a database in the set.

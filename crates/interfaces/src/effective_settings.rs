@@ -165,6 +165,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
+            | Value::DatabaseNames(_)
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
@@ -225,6 +226,7 @@ fn apply_to_command(id: SettingId, value: Value, command: &mut CommandSettings) 
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -341,6 +343,7 @@ fn apply_to_mirrors(id: SettingId, value: Value, mirrors: &mut MirrorSettings) {
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -383,6 +386,9 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
         (SettingId::MinimumVersions, Value::Versions(versions)) => {
             update.minimum_versions = versions;
         }
+        (SettingId::OptionalDatabases, Value::DatabaseNames(names)) => {
+            update.optional_databases = names;
+        }
         (SettingId::MaxAge, Value::Amount(amount)) => update.max_age = as_duration(amount),
         (SettingId::CompileMemory, Value::Amount(amount)) => {
             update.compile_memory = amount.limit().unwrap_or(LARGEST_COMPILE_MEMORY);
@@ -420,6 +426,7 @@ fn apply_to_update(id: SettingId, value: Value, update: &mut UpdateSettings) {
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -1427,6 +1434,7 @@ impl EffectiveSettings {
             directory: PathBuf::from(DEFAULT_UPDATE_DIRECTORY),
             own_databases: None,
             minimum_versions: Vec::new(),
+            optional_databases: Vec::new(),
             max_age: Some(Duration::from_millis(DEFAULT_MAX_AGE_MILLISECONDS)),
             compile_memory: DEFAULT_COMPILE_MEMORY,
             compile_time: Duration::from_millis(DEFAULT_COMPILE_TIME_MILLISECONDS),
@@ -1493,6 +1501,7 @@ fn amount_bounded(value: &Value) -> Option<Amount> {
         | Value::Path(_)
         | Value::Absent
         | Value::Versions(_)
+        | Value::DatabaseNames(_)
         | Value::Moment(_)
         | Value::ExcludedPaths(_) => None,
     }
@@ -1773,6 +1782,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | Value::Path(_)
             | Value::Absent
             | Value::Versions(_)
+            | Value::DatabaseNames(_)
             | Value::Moment(_)
             | Value::WebAddresses(_)
             | Value::WebAddress(_)
@@ -1797,6 +1807,7 @@ fn apply_to_scan(id: SettingId, value: Value, scan: &mut ScanSettings<'static>) 
             | SettingId::UpdateDirectory
             | SettingId::OwnDatabases
             | SettingId::MinimumVersions
+            | SettingId::OptionalDatabases
             | SettingId::MaxAge
             | SettingId::CompileMemory
             | SettingId::CompileTime
@@ -1900,6 +1911,7 @@ mod tests {
                 | Value::Absent
                 | Value::OfAnotherSetting
                 | Value::Versions(_)
+                | Value::DatabaseNames(_)
                 | Value::WebAddresses(_)
                 | Value::WebAddress(_)
                 | Value::ExcludedPaths(_) => continue,
