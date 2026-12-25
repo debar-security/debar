@@ -25,6 +25,7 @@ use crate::byte_store::StoreError;
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::file_system_volume::holds_a_volume_of_another_kind;
+use crate::formats::Format;
 use crate::hfs_plus::as_the_reference_reads::ReferenceWalk;
 use crate::hfs_plus::beyond_the_reference::{EverythingInTheVolume, window_handed_on};
 use crate::hfs_plus::bytes_in_use::blocks_allocated;
@@ -42,6 +43,13 @@ use crate::want_of_work::left_out_for_want_of_work;
 pub struct HfsPlusVolumes;
 
 pub static HFS_PLUS_VOLUMES: HfsPlusVolumes = HfsPlusVolumes;
+
+pub const FORMAT: Format = Format {
+    name: "hfs_plus",
+    kinds: &[ObjectKind::HfsPlusPartition],
+    found_inside: &[],
+    opened_by: &[&HFS_PLUS_VOLUMES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::HfsPlusPartition];
 

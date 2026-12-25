@@ -13,6 +13,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::context::{LARGEST_OBJECT_LEFT_UNSCANNED, ModuleContext};
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 use crate::tnef::compressed_rich_text::{RichText, rich_text_in};
@@ -24,6 +25,13 @@ use crate::tnef::files_the_reference_reads::FilesTheReferenceReads;
 pub struct TnefFiles;
 
 pub static TNEF_FILES: TnefFiles = TnefFiles;
+
+pub const FORMAT: Format = Format {
+    name: "tnef",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&TNEF_FILES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Tnef];
 const UNITS_TO_BEGIN_A_PART: u64 = 2_000;

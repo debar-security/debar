@@ -51,17 +51,19 @@ const SQUASHFS_MARKS: [(&[u8; 4], ReadsAVersion); 7] = [
 const SQUASHFS_VERSION_AT: usize = 28;
 const SQUASHFS_VERSIONS: std::ops::RangeInclusive<u16> = 1..=4;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FileSystemVolume {
-    HfsPlus,
-    Hfs,
-    Apfs,
-    ExFat,
-    Ntfs,
-    Fat,
-    Ext,
-    Xfs,
-    SquashFs,
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum FileSystemVolume {
+        HfsPlus,
+        Hfs,
+        Apfs,
+        ExFat,
+        Ntfs,
+        Fat,
+        Ext,
+        Xfs,
+        SquashFs,
+    }
 }
 
 const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [

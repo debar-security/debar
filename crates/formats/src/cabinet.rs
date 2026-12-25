@@ -22,6 +22,7 @@ use crate::accounts::AccountsForItself;
 use crate::cabinet::catalogue::{Damage, catalogue, starts_as_a_cabinet};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, LeftOutOfAFind, ModuleError,
     PartSource, Stage,
@@ -31,6 +32,13 @@ use crate::object::Object;
 pub struct CabinetArchives;
 
 pub static CABINET_ARCHIVES: CabinetArchives = CabinetArchives;
+
+pub const FORMAT: Format = Format {
+    name: "cabinet",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::CabinetSelfExtracting],
+    opened_by: &[&CABINET_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::MicrosoftCabinet];
 
