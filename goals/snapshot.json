@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T15:27:40Z",
+ "generatedAt": "2026-12-25T15:44:26Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -165,7 +165,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -439,7 +439,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -460,7 +460,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -574,7 +574,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -595,7 +595,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1040,7 +1040,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1377,7 +1377,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1398,7 +1398,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1419,7 +1419,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -1460,7 +1460,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -3130,7 +3130,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
@@ -3151,7 +3151,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "pending"
       }
