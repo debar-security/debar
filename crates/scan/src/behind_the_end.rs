@@ -1,7 +1,9 @@
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use debar_formats::{
-    BoundedMemory, Object, ObjectWindow, WhereAVolumeIsSought, behind_the_blanks, disk_layouts_of,
+    BehindTheBlanks, BoundedMemory, EndsInARow, Object, ObjectWindow, WhereAVolumeIsSought,
+    behind_the_blanks, disk_layouts_of, ends_in_a_row_told_by_the_format_of,
     ends_told_by_the_format_of, formats_marked_away_from_the_first_byte,
     starts_a_compiled_autoit_script, what_stands_behind,
 };
@@ -17,22 +19,33 @@ use crate::scan::left_unopened_by_its_own_marks;
 use crate::typing::{TypingError, kind_from_first_bytes_and_structure};
 
 const NO_BLOCKS: u64 = 1;
+const MOST_BLANKS_A_FILE_STARTS_WITH: u64 = 100;
 
 pub(crate) struct Recognised<'a, 'i, 'm, 'r> {
     pub(crate) image: &'i Image<'m>,
     pub(crate) modules: FormatModules<'r>,
     pub(crate) matching: &'a MatchingBounds,
     pub(crate) memory: &'a BoundedMemory,
+    pub(crate) most_held: u64,
     pub(crate) work: &'a WorkMeter,
 }
 
-fn places_behind(object: &Object<'_>, end: u64) -> Result<Vec<ObjectWindow>, ScanFailure> {
-    if end == 0 {
-        return Ok(Vec::new());
-    }
-    let Some(blanks) = behind_the_blanks(object, end)? else {
-        return Ok(Vec::new());
-    };
+struct Row {
+    from: u64,
+    ends: EndsInARow,
+}
+
+#[derive(Default)]
+struct Asked {
+    kinds: BTreeSet<ObjectKind>,
+    rows: BTreeMap<ObjectKind, Row>,
+}
+
+fn places_behind(
+    object: &Object<'_>,
+    end: u64,
+    blanks: BehindTheBlanks,
+) -> Result<Vec<ObjectWindow>, ScanFailure> {
     let behind_every_blank = ObjectWindow {
         offset: blanks.first_other_byte_at,
         length: object.length().saturating_sub(blanks.first_other_byte_at),
@@ -57,6 +70,47 @@ fn places_behind(object: &Object<'_>, end: u64) -> Result<Vec<ObjectWindow>, Sca
     Ok(places)
 }
 
+fn kinds_marked_in(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<BTreeSet<ObjectKind>, ScanFailure> {
+    let Some(rest) = object.window(window.offset, window.length) else {
+        return Ok(BTreeSet::new());
+    };
+    let mut marked = BTreeSet::new();
+    for (_, kind_shown_in) in formats_marked_away_from_the_first_byte() {
+        marked.extend(kind_shown_in(&rest)?);
+    }
+    Ok(marked)
+}
+
+fn starts_among_the_blanks(
+    object: &Object<'_>,
+    end: u64,
+    blanks: BehindTheBlanks,
+) -> Result<Vec<ObjectWindow>, ScanFailure> {
+    let first_other = blanks.first_other_byte_at;
+    let from = |offset| ObjectWindow {
+        offset,
+        length: object.length().saturating_sub(offset),
+    };
+    let first = first_other
+        .saturating_sub(MOST_BLANKS_A_FILE_STARTS_WITH)
+        .max(end);
+    if blanks.last_white_space_ends_at.is_none() {
+        return Ok(Vec::new());
+    }
+    let marked_wherever_it_starts = kinds_marked_in(object, from(first_other))?;
+    let mut starts = Vec::new();
+    for offset in first..first_other {
+        let window = from(offset);
+        if !kinds_marked_in(object, window)?.is_subset(&marked_wherever_it_starts) {
+            starts.push(window);
+        }
+    }
+    Ok(starts)
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Shown {
     AsAKind(ObjectKind),
@@ -71,41 +125,116 @@ impl Recognised<'_, '_, '_, '_> {
         opened: &OpenedStretches,
     ) -> Result<Vec<ObjectWindow>, ScanFailure> {
         let mut ends = self.ends_told(kind, object, 0)?;
-        let mut kinds_asked = BTreeSet::from([kind]);
+        let mut asked = Asked {
+            kinds: BTreeSet::from([kind]),
+            rows: BTreeMap::new(),
+        };
         let mut known = BTreeMap::new();
+        let mut blanks_passed_up_to = 0;
         while let Some(end) = ends.pop_first() {
-            let places = places_behind(object, end)?;
+            if end <= blanks_passed_up_to {
+                continue;
+            }
+            let Some(blanks) = behind_the_blanks(object, end)? else {
+                break;
+            };
+            blanks_passed_up_to = blanks.first_other_byte_at;
+            for window in starts_among_the_blanks(object, end, blanks)? {
+                match opened.end_of_the_one_opened_at(window.offset) {
+                    Some(opened_until) => {
+                        ends.append(&mut self.ends_of_one_opened(
+                            object,
+                            window,
+                            opened_until,
+                            &mut asked,
+                        )?);
+                    }
+                    None => {
+                        known.insert(window.offset, window);
+                    }
+                }
+            }
+            let places = places_behind(object, end, blanks)?;
             let opened_there = places.iter().find_map(|place| {
                 let opened_until = opened.end_of_the_one_opened_at(place.offset)?;
                 Some((*place, opened_until))
             });
-            let Some((place, opened_until)) = opened_there else {
-                for (window, shown) in self.known_among(object, &places)? {
-                    let mut told =
-                        self.ends_of_one_opened_in_parts(shown, object, window, opened)?;
-                    if told.is_empty() {
-                        known.insert(window.offset, window);
-                    }
-                    ends.append(&mut told);
-                }
+            if let Some((place, opened_until)) = opened_there {
+                ends.append(&mut self.ends_of_one_opened(
+                    object,
+                    place,
+                    opened_until,
+                    &mut asked,
+                )?);
                 continue;
-            };
-            let Some(rest) = object.window(place.offset, place.length) else {
-                continue;
-            };
-            let kind = self.kind_of(&rest)?.0;
-            let mut told = if kinds_asked.insert(kind) {
-                self.ends_told(kind, &rest, place.offset)?
-            } else {
-                BTreeSet::new()
-            };
-            told.retain(|end| *end > place.offset);
-            if told.is_empty() && opened_until > place.offset {
-                told.insert(opened_until);
             }
-            ends.append(&mut told);
+            for (window, shown) in self.known_among(object, &places)? {
+                let mut told =
+                    self.ends_of_one_opened_in_parts(shown, object, window, opened, &mut asked)?;
+                if told.is_empty() {
+                    known.insert(window.offset, window);
+                }
+                ends.append(&mut told);
+            }
         }
         Ok(known.into_values().collect())
+    }
+
+    fn ends_of_one_opened(
+        &self,
+        object: &Object<'_>,
+        place: ObjectWindow,
+        opened_until: u64,
+        asked: &mut Asked,
+    ) -> Result<BTreeSet<u64>, ScanFailure> {
+        let Some(rest) = object.window(place.offset, place.length) else {
+            return Ok(BTreeSet::new());
+        };
+        let kind = self.kind_of(&rest)?.0;
+        let mut told = match self.ends_told_in_a_row(kind, &rest, place.offset, asked)? {
+            Some(told) => told,
+            None if asked.kinds.insert(kind) => self.ends_told(kind, &rest, place.offset)?,
+            None => BTreeSet::new(),
+        };
+        told.retain(|end| *end > place.offset);
+        if told.is_empty() && opened_until > place.offset {
+            told.insert(opened_until);
+        }
+        Ok(told)
+    }
+
+    fn ends_told_in_a_row(
+        &self,
+        kind: ObjectKind,
+        rest: &Object<'_>,
+        starts_at: u64,
+        asked: &mut Asked,
+    ) -> Result<Option<BTreeSet<u64>>, ScanFailure> {
+        let Some(ends_of) = ends_in_a_row_told_by_the_format_of(kind) else {
+            return Ok(None);
+        };
+        let row = match asked.rows.entry(kind) {
+            Entry::Occupied(asked_before) => asked_before.into_mut(),
+            Entry::Vacant(not_asked) => {
+                let Some(ends) = ends_of(rest, self.memory)? else {
+                    return Err(ScanFailure::ProducedBeyondRoom {
+                        held: rest.length(),
+                        room: self.most_held,
+                    });
+                };
+                not_asked.insert(Row {
+                    from: starts_at,
+                    ends,
+                })
+            }
+        };
+        let start = starts_at.saturating_sub(row.from);
+        Ok(Some(
+            row.ends
+                .of_the_one_starting_at(start)
+                .map(|end| row.from.saturating_add(end))
+                .collect(),
+        ))
     }
 
     fn ends_told(
@@ -148,6 +277,7 @@ impl Recognised<'_, '_, '_, '_> {
         object: &Object<'_>,
         at: ObjectWindow,
         opened: &OpenedStretches,
+        asked: &mut Asked,
     ) -> Result<BTreeSet<u64>, ScanFailure> {
         let Shown::AsAKind(kind) = shown else {
             return Ok(BTreeSet::new());
@@ -158,7 +288,10 @@ impl Recognised<'_, '_, '_, '_> {
         let Some(rest) = object.window(at.offset, at.length) else {
             return Ok(BTreeSet::new());
         };
-        let ends = self.ends_told(kind, &rest, at.offset)?;
+        let ends = match self.ends_told_in_a_row(kind, &rest, at.offset, asked)? {
+            Some(told) => told,
+            None => self.ends_told(kind, &rest, at.offset)?,
+        };
         if ends.first().is_none_or(|end| first_opened_at >= *end) {
             return Ok(BTreeSet::new());
         }

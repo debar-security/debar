@@ -1849,6 +1849,16 @@ fn what_lies_between_the_members_is_named_unless_the_format_puts_it_there() {
             ),
             case("a signing block", signed_in_a_block(0, b""), &[]),
             case(
+                "a signing block, behind other bytes",
+                in_a_file(&signed_in_a_block(0, b"")),
+                &[],
+            ),
+            case(
+                "content before a signing block, behind other bytes",
+                in_a_file(&signed_in_a_block(0, &hidden())),
+                &[IN_USE],
+            ),
+            case(
                 "a signing block after padding",
                 signed_in_a_block(0, &[0; 4096]),
                 &[],

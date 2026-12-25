@@ -169,6 +169,8 @@ fn what_stands_directly_behind_the_end_of_an_archive_or_a_document_is_scanned() 
     a_disc_behind_white_space_and_zeros_is_never_clean(&bench, requirement);
     each_format_behind_an_end_is_opened_as_a_whole_file(&bench, requirement);
     an_archive_taken_for_a_part_of_the_one_before_is_named(&bench, requirement);
+    each_zip_archive_in_a_row_ends_where_its_own_end_record_says(&bench, requirement);
+    an_archive_that_itself_starts_with_white_space_is_found(&bench, requirement);
     a_chain_is_followed_to_the_depth_allowed(&bench, requirement);
     a_file_that_only_ends_spends_no_work_beyond_its_own(&bench, requirement);
 }
@@ -321,6 +323,87 @@ fn an_archive_taken_for_a_part_of_the_one_before_is_named(bench: &Bench, require
             ("incomplete", vec!["damaged-structure".to_owned()]),
             "{requirement}: {behind} behind {before}"
         );
+    }
+}
+
+fn with_a_comment(mut archive: Vec<u8>, comment: &[u8]) -> Vec<u8> {
+    let length_at = archive.len() - 2;
+    archive[length_at..].copy_from_slice(&u16::try_from(comment.len()).unwrap().to_le_bytes());
+    [&archive, comment].concat()
+}
+
+fn each_zip_archive_in_a_row_ends_where_its_own_end_record_says(bench: &Bench, requirement: &str) {
+    let quiet = zip_archive(&[Member::deflated("one", b"plain words")]);
+    let holding_another = zip_archive(&[Member::stored("inner.zip", &quiet)]);
+    let first_is_empty = zip_archive(&[
+        Member::stored("folder/", b""),
+        Member::deflated("one", b"plain words"),
+    ]);
+    let commented = with_a_comment(quiet.clone(), b"words PK\x05\x06 words");
+    let hidden = hidden();
+    for (name, first) in files_that_tell_their_end()
+        .into_iter()
+        .filter(|(name, _)| !name.starts_with("zip"))
+    {
+        for (what, archive) in [
+            ("one member", &quiet),
+            ("a stored archive", &holding_another),
+            ("an empty first member", &first_is_empty),
+            ("an end record's mark in its comment", &commented),
+        ] {
+            let is_tried_in_full = name == "rtf";
+            for rows in if is_tried_in_full { 1..=3 } else { 2..=2 } {
+                let row = archive.repeat(rows);
+                for last in [&quiet[..], b"", b"PK\x05\x06"]
+                    .into_iter()
+                    .take(if is_tried_in_full { 3 } else { 1 })
+                {
+                    let found = bench.scan(&[&first, &row[..], &hidden, last].concat(), &[]);
+                    assert_eq!(
+                        found.detections,
+                        [DETECTED],
+                        "{requirement}: behind {rows} archives of {what} behind {name}, before {last:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn an_archive_that_itself_starts_with_white_space_is_found(bench: &Bench, requirement: &str) {
+    let hidden = hidden();
+    let of_a_header_as_long_as_a_space_says =
+        samples::lha::stored_archive(&[("setup.exe", &hidden)]);
+    assert_eq!(
+        of_a_header_as_long_as_a_space_says[0], b' ',
+        "{requirement}"
+    );
+    let named = |name: &str| tar_archive(&[Entry::file(name, &hidden)]);
+    for archive in [
+        of_a_header_as_long_as_a_space_says,
+        named(" tool"),
+        named("\ttool"),
+        named(&format!("{}tool", " ".repeat(90))),
+    ] {
+        for between in [
+            &b""[..],
+            b"\n",
+            b"\r\n",
+            b" ",
+            b"\n\0\0",
+            b"\0\0",
+            &[b' '; 300],
+        ] {
+            for first in [RTF, PDF] {
+                let found = bench.scan(&[first, between, &archive].concat(), &[]);
+                assert_eq!(
+                    found.detections,
+                    [DETECTED],
+                    "{requirement}: {:?} behind {between:?}",
+                    &archive[..12]
+                );
+            }
+        }
     }
 }
 

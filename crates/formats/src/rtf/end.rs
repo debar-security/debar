@@ -6,7 +6,7 @@ use crate::object::Object;
 
 const SEARCHED_AT_ONCE: u64 = 16 * 1024;
 const INSTRUCTIONS_FOR_A_PIECE: u64 = 600;
-const INSTRUCTIONS_FOR_A_MARK: u64 = 130;
+const INSTRUCTIONS_FOR_A_MARK: u64 = 230;
 const BINARY_DATA: &[u8] = b"bin";
 const MOST_DIGITS_OF_A_LENGTH: usize = 10;
 

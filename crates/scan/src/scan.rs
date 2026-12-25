@@ -1442,6 +1442,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             modules: self.modules,
             matching: &self.settings.limits.matching,
             memory: &memory,
+            most_held: self.settings.limits.extra_content.most_bytes_held,
             work: &work,
         };
         let windows = match recognised.behind_the_ends_of(kind, &bytes, opened) {

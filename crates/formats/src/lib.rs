@@ -254,7 +254,10 @@ pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
-pub use where_it_ends::{EndsOfAnObject, WhereItEnds, ends_told_by_the_format_of};
+pub use where_it_ends::{
+    EndOfOneInARow, EndsInARow, EndsOfARow, EndsOfAnObject, WhereItEnds,
+    ends_in_a_row_told_by_the_format_of, ends_told_by_the_format_of,
+};
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,

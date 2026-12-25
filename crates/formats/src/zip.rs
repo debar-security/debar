@@ -5,6 +5,7 @@ mod decoded;
 mod decoded_before_the_damage;
 mod deflate64;
 mod directories;
+mod ends_in_a_row;
 mod headers;
 mod imploded;
 mod listed_sizes;
@@ -48,7 +49,10 @@ pub const FORMAT: Format = Format {
     kinds: &CLAIMED_KINDS,
     found_inside: &[ObjectKind::ZipSelfExtracting],
     opened_by: &[&ZIP_ARCHIVES],
-    ends: WhereItEnds::WhereItsStructureEnds(settlement::end_of_an_archive),
+    ends: WhereItEnds::WhereItsStructureEndsAndTellsItsStart {
+        of_a_whole_object: settlement::end_of_an_archive,
+        of_a_row: ends_in_a_row::ends_of_archives_in_a_row,
+    },
     marked_away_from_its_first_byte: None,
 };
 
