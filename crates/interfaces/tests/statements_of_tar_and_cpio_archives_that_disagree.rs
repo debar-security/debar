@@ -451,36 +451,75 @@ fn a_header_whose_checksum_only_some_readers_find_is_read() {
     assert!(within.objects.contains(&contents));
 }
 
-#[test]
-fn a_header_with_a_blank_checksum_is_read_where_its_signed_bytes_come_to_nothing() {
+fn with_signed_bytes_that_come_to_nothing(mut header: Vec<u8>) -> Vec<u8> {
     let signed_sum = |header: &[u8]| -> i32 {
         header
             .iter()
             .map(|byte| i32::from(byte.cast_signed()))
             .sum()
     };
-    let contents = text("hidden", 700);
-    let mut header = Entry::file("hidden", &contents).without_magic().record();
     header[148..156].fill(b' ');
     for at in 157..257 {
         let left = signed_sum(&header[..BLOCK]);
         header[at] = u8::try_from(256 - left.min(128)).unwrap_or(0);
     }
     assert_eq!(signed_sum(&header[..BLOCK]), 0);
+    header
+}
+
+#[test]
+fn a_block_of_a_program_whose_signed_bytes_come_to_nothing_is_no_header() {
     let first = Entry::file("first", &text("first", 90)).record();
-    for blank in [
+    let numbers = [
+        [0; 12],
+        *b"\x01\0\0\0\x07\0\0\0\x20\0\0\0",
+        *b"\0\x01\x02\x03\0\0\0\x04\0\0\0\x05",
+        *b"1\x40\x48\x59\x65\0\0\0\0\0\0\0",
+    ];
+    for size in numbers {
+        let mut block = vec![0; BLOCK];
+        block[..100].copy_from_slice(&text("program", 100));
+        block[124..136].copy_from_slice(&size);
+        let mut block = with_signed_bytes_that_come_to_nothing(block);
+        block[148..156].fill(0);
+        let zeros = vec![0; 2 * BLOCK];
+        let archive = [first.as_slice(), &zeros, &block].concat();
+        assert!(!scanned(&TAR_ARCHIVES, &archive).is_named, "{size:?}");
+    }
+}
+
+#[test]
+fn a_header_with_a_blank_checksum_is_read_where_its_signed_bytes_come_to_nothing() {
+    let contents = text("hidden", 700);
+    let first = Entry::file("first", &text("first", 90)).record();
+    let sizes = [
+        *b"00000001274\0",
+        *b"\x001274      \0",
+        *b"  1274 \0\0\0\0\0",
+        *b"\x80\0\0\0\0\0\0\0\0\0\x02\xbc",
+    ];
+    let blanks = [
         [0; 8],
         *b"        ",
         *b"\x1c \0     ",
         *b"  \0     ",
         *b"\t\0\0\0\0\0\0 ",
-    ] {
-        let mut header = header.clone();
-        header[148..156].copy_from_slice(&blank);
+    ];
+    for (size, blank) in sizes
+        .iter()
+        .flat_map(|size| blanks.iter().map(move |blank| (size, blank)))
+    {
+        let mut header = Entry::file("hidden", &contents).without_magic().record();
+        header[124..136].copy_from_slice(size);
+        let mut header = with_signed_bytes_that_come_to_nothing(header);
+        header[148..156].copy_from_slice(blank);
         for end in [0, 1, 2] {
             let zeros = vec![0; end * BLOCK];
             let archive = [first.as_slice(), &zeros, &header].concat();
-            assert!(scanned(&TAR_ARCHIVES, &archive).is_named, "{blank:?} {end}");
+            assert!(
+                scanned(&TAR_ARCHIVES, &archive).is_named,
+                "{size:?} {blank:?} {end}"
+            );
         }
     }
 }
