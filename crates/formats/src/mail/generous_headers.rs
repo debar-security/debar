@@ -34,7 +34,8 @@ const HEADERS_OF_MAIL: [&[u8]; 8] = [
     b"subject",
     b"to",
 ];
-const KNOWN_PLAIN_ENCODINGS: [&[u8]; 3] = [b"7bit", b"8bit", b"binary"];
+const BINHEX: &[u8] = b"binhex";
+const KNOWN_PLAIN_ENCODINGS: [&[u8]; 6] = [b"7bit", b"8bit", b"binary", b"uu", b"yenc", BINHEX];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Encodings {
@@ -77,6 +78,7 @@ pub struct HeadersRead {
     stated: Stated,
     pending: Vec<u8>,
     pending_cut: bool,
+    pending_leaves_bytes_out: bool,
     content_headers: usize,
     headers: usize,
     any_header_of_mail: bool,
@@ -94,6 +96,7 @@ impl HeadersRead {
             },
             pending: Vec::new(),
             pending_cut: false,
+            pending_leaves_bytes_out: false,
             content_headers: 0,
             headers: 0,
             any_header_of_mail: false,
@@ -120,6 +123,10 @@ impl HeadersRead {
         if !self.pending_cut {
             self.pending.extend_from_slice(line);
         }
+    }
+
+    pub const fn leaves_out_bytes_of_its_last_line(&mut self) {
+        self.pending_leaves_bytes_out = true;
     }
 
     pub const fn boundaries(&self) -> &Boundaries {
@@ -151,6 +158,7 @@ impl HeadersRead {
     pub fn finish_the_header(&mut self) {
         let header = std::mem::take(&mut self.pending);
         let cut = std::mem::take(&mut self.pending_cut);
+        let leaves_bytes_out = std::mem::take(&mut self.pending_leaves_bytes_out);
         let Some((name, value)) = name_and_value(&header) else {
             return;
         };
@@ -189,6 +197,20 @@ impl HeadersRead {
         } else {
             self.stated.read_encoding(&cleaned);
         }
+        if leaves_bytes_out && decides_how_what_follows_is_read(of_type, &cleaned) {
+            self.reached(Limit::DamagedStructure);
+        }
+    }
+}
+
+fn decides_how_what_follows_is_read(of_type: bool, cleaned: &[u8]) -> bool {
+    if of_type {
+        let media = without_controls_before_it(cleaned).trim_matches_quotes();
+        [b"multi".as_slice(), b"message"]
+            .into_iter()
+            .any(|holding_others| media.starts_with(holding_others))
+    } else {
+        encodings_named_in(cleaned).is_encoded()
     }
 }
 
@@ -235,19 +257,14 @@ impl Stated {
     }
 
     fn read_encoding(&mut self, cleaned: &[u8]) {
-        let holds = |name: &[u8]| cleaned.windows(name.len()).any(|window| window == name);
-        let base64 = holds(b"base64");
-        let quoted_printable = holds(b"quoted");
-        let plain = KNOWN_PLAIN_ENCODINGS.into_iter().any(holds) || holds(b"uu") || holds(b"yenc");
-        let binhex = holds(b"binhex");
-        if binhex {
+        if names(cleaned, BINHEX) {
             self.facts.push(BINHEX_FILE);
         }
-        let unknown = !(base64 || quoted_printable || plain || binhex);
+        let named = encodings_named_in(cleaned);
         let encodings = self.encodings.get_or_insert_default();
-        encodings.base64 |= base64 || unknown;
-        encodings.quoted_printable |= quoted_printable;
-        encodings.as_written |= plain || binhex || unknown;
+        encodings.base64 |= named.base64;
+        encodings.quoted_printable |= named.quoted_printable;
+        encodings.as_written |= named.as_written;
     }
 
     fn is(&mut self, stated: StatedType) {
@@ -300,6 +317,24 @@ impl Stated {
             base64: false,
             quoted_printable: false,
         })
+    }
+}
+
+fn names(cleaned: &[u8], name: &[u8]) -> bool {
+    cleaned.windows(name.len()).any(|window| window == name)
+}
+
+fn encodings_named_in(cleaned: &[u8]) -> Encodings {
+    let base64 = names(cleaned, b"base64");
+    let quoted_printable = names(cleaned, b"quoted");
+    let plain = KNOWN_PLAIN_ENCODINGS
+        .into_iter()
+        .any(|name| names(cleaned, name));
+    let unknown = !(base64 || quoted_printable || plain);
+    Encodings {
+        as_written: plain || unknown,
+        base64: base64 || unknown,
+        quoted_printable,
     }
 }
 
@@ -589,6 +624,27 @@ mod tests {
         let read = stated(&["Content-Type:\x0b message/rfc822"]);
         assert!(read.says_it_is(StatedType::Message));
         assert_eq!(read.limits, [crate::limits::Limit::DamagedStructure]);
+    }
+
+    #[test]
+    fn bytes_left_out_of_a_header_are_damage_only_where_what_follows_is_read_by_it() {
+        for (line, damaged) in [
+            ("Project-Id-Version: x", false),
+            ("Content-Type: text/plain", false),
+            ("Content-Transfer-Encoding: 8bit", false),
+            ("Content-Type: multipart/mixed; boundary=q", true),
+            ("Content-Type: messagex/rfc822", true),
+            ("Content-Transfer-Encoding: base64", true),
+            ("Content-Transfer-Encoding: quoted-printable", true),
+            ("Content-Transfer-Encoding: x", true),
+        ] {
+            let mut read = HeadersRead::within(&BoundedMemory::bounded_by(None));
+            read.starts(line.as_bytes());
+            read.leaves_out_bytes_of_its_last_line();
+            read.starts(b"Content-Transfer-Encoding: 7bit");
+            let named = read.finished().limits == [crate::limits::Limit::DamagedStructure];
+            assert_eq!(named, damaged, "{line}");
+        }
     }
 
     #[test]

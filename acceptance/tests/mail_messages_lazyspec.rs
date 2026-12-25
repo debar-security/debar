@@ -1493,6 +1493,13 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
         ]
     })
     .collect();
+    messages.push((
+        "a catalogue of translations, whose texts are set apart by zeros".to_owned(),
+        b"\xde\x12\x04\x95\0\0\0\0\x01\0\0\0not found\0Project-Id-Version: x 1.0\n\
+Language: de\nMIME-Version: 1.0\nContent-Type: text/plain; charset=UTF-8\n\
+Content-Transfer-Encoding: 8bit\n\0nicht gefunden\0ja\0"
+            .to_vec(),
+    ));
     messages.extend(ordinary_text_that_holds_a_line_like_a_separator());
     messages.extend(ordinary_mail_longer_than_the_extra_content_held());
     messages.extend(ordinary_mail_with_an_uuencoded_file());

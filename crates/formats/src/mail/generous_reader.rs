@@ -391,7 +391,12 @@ impl<'o> GenerousReader<'o> {
     fn goes_on(&mut self, line: &RawLine) {
         self.blocks.goes_on(line);
         match &mut self.at {
-            At::Headers(headers) => headers.read.goes_on(&line.text),
+            At::Headers(headers) => {
+                headers.read.goes_on(&line.text);
+                if line.leaves_bytes_out() {
+                    headers.read.leaves_out_bytes_of_its_last_line();
+                }
+            }
             At::Content(content)
             | At::OutsideEveryPart {
                 encoded: Some(content),
@@ -716,14 +721,14 @@ impl<'o> GenerousReader<'o> {
             }
             return Ok(());
         }
-        if line.leaves_bytes_out() {
-            context.reached_silently(Limit::DamagedStructure);
-        }
         let continues = matches!(text.first(), Some(b' ' | b'\t'));
         let ended_at = headers.ended_by_blanks_at.take();
         let may_be_a_delimiter =
             continues && headers.read.any_line() && text.trim_ascii_start().starts_with(b"--");
         if may_be_a_delimiter {
+            if line.leaves_bytes_out() {
+                context.reached_silently(Limit::DamagedStructure);
+            }
             headers.read.finish_the_header();
         }
         let goes_on = continues
@@ -755,6 +760,9 @@ impl<'o> GenerousReader<'o> {
                 self.headers_broken_off = BrokenOff::AtTheLineBefore;
             }
             return Ok(());
+        }
+        if line.leaves_bytes_out() {
+            headers.read.leaves_out_bytes_of_its_last_line();
         }
         self.at = At::Headers(headers);
         Ok(())
