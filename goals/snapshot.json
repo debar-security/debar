@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T07:37:15Z",
+ "generatedAt": "2026-12-25T07:43:58Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -646,9 +646,9 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -1457,9 +1457,9 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 37,
+    "open": 38,
     "closed14d": 27,
-    "active": 7,
+    "active": 8,
     "waiting": 4
    },
    "measurement": null,
@@ -1891,6 +1891,27 @@
      "progress": "Open",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1003,
+     "title": "No test puts one format beside another",
+     "url": "https://github.com/debar-security/debar/issues/1003",
+     "state": "open",
+     "closedAt": null,
+     "progress": "In Progress",
+     "claim": null,
+     "pr": {
+      "number": 1004,
+      "title": "Every format is tested beside every other",
+      "url": "https://github.com/debar-security/debar/pull/1004",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "none"
+      }
+     }
     },
     {
      "number": 92,
@@ -2520,7 +2541,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "pass",
        "harness": "pending"
       }
@@ -3918,7 +3939,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pass",
        "harness": "none"
       }
