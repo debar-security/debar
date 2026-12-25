@@ -1665,10 +1665,24 @@ fn records_that_are_not_well_formed(scanner: &Scanner, requirement: &str) {
         let set = CabinetSet::of(edition, &two_files(&first, &second), usize::MAX / 2);
         let cabinet_first = record("data1.cab", &set.volumes[0]);
         let cut_short = &cabinet_first[..cabinet_first.len() - 100];
-        let case = format!("{requirement}: {edition:?}: a cabinet longer than the file");
-        for program in [program_with_resources(&[]), program_of_64_bits()] {
-            let installer = [program.as_slice(), cut_short].concat();
-            scanner.names(&installer, "damaged-structure", &case);
+        let mut damaged = records(&set.named());
+        damaged["data1.hdr".len()] = b'x';
+        let hidden = [
+            record_at("a", "", &[7; 60]),
+            vec![1, 2, 3, 4],
+            setup_stream(&[("a.msi", &second)]),
+        ]
+        .concat();
+        for (case, carried) in [
+            ("a cabinet longer than the file", cut_short),
+            ("a damaged first record", &damaged),
+            ("bytes before a setup stream", &hidden),
+        ] {
+            for program in [program_with_resources(&[]), program_of_64_bits()] {
+                let installer = [program.as_slice(), carried].concat();
+                let case = format!("{requirement}: {edition:?}: {case}");
+                scanner.names(&installer, "damaged-structure", &case);
+            }
         }
     }
 }

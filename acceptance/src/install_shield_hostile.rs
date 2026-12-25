@@ -1,7 +1,8 @@
 #![allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use crate::install_shield::{
-    EncodedFile, encoded_package, encoded_package_declaring, record, records, setup_stream,
+    EncodedFile, encoded_package, encoded_package_declaring, record, record_at, records,
+    setup_stream,
 };
 use crate::install_shield_cabinets::{CabinetFile, CabinetSet, Edition, Packed, raw_stream};
 use crate::windows_executable::program_with_resources;
@@ -10,6 +11,7 @@ const BYTES_FOR_ONE: usize = 256;
 const COUNT_IN_THE_TABLES_AT: usize = 512 + 0x28;
 const LONGEST_STRING: usize = 2000;
 const ONE_OF_ITS_CHUNKS: usize = 16;
+const SMALLEST_CERTIFICATE: [u8; 16] = [10, 0, 0, 0, 0, 2, 2, 0, 0x30, 0, 0, 0, 0, 0, 0, 0];
 
 pub struct HostileFile {
     pub shape: &'static str,
@@ -203,6 +205,65 @@ fn cabinets(edition: Edition, count: usize) -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn whose_tables_are_claimed(edition: Edition, count: usize) -> Vec<(&'static str, Vec<u8>)> {
+    const DATA_LENGTH: usize = 100;
+    const CLAIMED_FOR_ONE: usize = 1 << 16;
+    let noise = unlike_anything(DATA_LENGTH);
+    let files: Vec<CabinetFile> = named(CLAIMED_FOR_ONE / BYTES_FOR_ONE)
+        .iter()
+        .map(|name| CabinetFile::holding(name, &noise, Packed::InChunks))
+        .collect();
+    let set = CabinetSet::of(edition, &files, usize::MAX / 2);
+    let with_volumes = |claimed: &[u8]| -> Vec<u8> {
+        let mut holder = records(&set.named());
+        for number in 0..count / 32 {
+            holder.extend(record(&format!("data{}.cab", number + 2), claimed));
+        }
+        holder
+    };
+    let mut nearly = set.header.clone();
+    if let Some(last) = nearly.last_mut() {
+        *last ^= 1;
+    }
+    vec![
+        ("copies of the tables", with_volumes(&set.header)),
+        ("tables all but copied", with_volumes(&nearly)),
+    ]
+}
+
+fn setups_far_behind(count: usize) -> Vec<(&'static str, Vec<u8>)> {
+    let empty = [
+        record_at("", "", b"").repeat(8),
+        SMALLEST_CERTIFICATE.to_vec(),
+    ]
+    .concat();
+    let cut_short = record("data1.cab", b"ISc(\0\0\0\x01\0\0\0\0\0\0\0\0\0\0\0\0\0");
+    let end = setup_stream(&[("a.exe", b"tiny file")]);
+    vec![
+        (
+            "certificates between empty records",
+            [empty.repeat(count), end.clone()].concat(),
+        ),
+        (
+            "certificates between files without a path",
+            [
+                [
+                    record_at("a.exe", "", b"file"),
+                    SMALLEST_CERTIFICATE.to_vec(),
+                ]
+                .concat()
+                .repeat(count),
+                end,
+            ]
+            .concat(),
+        ),
+        (
+            "cabinets cut short",
+            cut_short[..cut_short.len() - 1].repeat(count),
+        ),
+    ]
+}
+
 fn cabinet_sets(edition: Edition, count: usize) -> Vec<(&'static str, Vec<u8>)> {
     let noise = unlike_anything(count * BYTES_FOR_ONE);
     let one = [CabinetFile::holding("a.exe", &noise, Packed::InChunks)];
@@ -227,6 +288,7 @@ pub fn hostile_files(count: usize) -> Vec<HostileFile> {
     let program = program_with_resources(&[]);
     let read_as_a_setup = setup_streams(count)
         .into_iter()
+        .chain(whose_tables_are_claimed(Edition::FilesInRecords, count))
         .chain(records_after_a_program(count));
     let alone = packages(count).into_iter().chain(read_as_a_setup).chain(
         [Edition::FilesPointedAt, Edition::FilesInRecords]
@@ -238,6 +300,9 @@ pub fn hostile_files(count: usize) -> Vec<HostileFile> {
         .chain(records_after_a_program(count))
         .chain(cabinet_sets(Edition::FilesPointedAt, count))
         .chain(cabinet_sets(Edition::FilesInRecords, count))
+        .chain(whose_tables_are_claimed(Edition::FilesPointedAt, count))
+        .chain(whose_tables_are_claimed(Edition::FilesInRecords, count))
+        .chain(setups_far_behind(count))
         .map(|(shape, bytes)| (shape, [program.as_slice(), &bytes].concat()));
     alone
         .chain(after_a_program)

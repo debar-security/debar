@@ -19,8 +19,8 @@ use crate::install_shield::kept_cabinets::{Kept, KeptCabinet, KeptCabinets, Seco
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Record, Records};
 use crate::install_shield::set_as_the_reference_reads::{Item, Items};
 use crate::install_shield::setups::{
-    FollowedBy, SetupForm, UnmarkedFiles, form_marked_at, records_lead_to_the_end,
-    setup_read_by_the_format, setup_starting_at, starts_with_a_cabinet_cut_short,
+    FollowedBy, SetupForm, UnmarkedFiles, a_mark_lies_in_the_start_of, form_marked_at,
+    records_lead_to_the_end, setup_read_by_the_format, setup_starting_at,
     what_a_setup_is_followed_by,
 };
 use crate::limits::Limit;
@@ -68,6 +68,7 @@ impl FormatModule for InstallShieldPrograms {
         Ok(Box::new(Carried {
             object,
             records_start_at,
+            records_end_at: None,
             certificates_at,
             header: None,
             cabinets: KeptCabinets::none_yet(
@@ -135,6 +136,7 @@ enum StringsHold {
 struct Carried<'o> {
     object: Object<'o>,
     records_start_at: Option<u64>,
+    records_end_at: Option<u64>,
     certificates_at: Option<u64>,
     header: Option<ObjectWindow>,
     cabinets: KeptCabinets,
@@ -215,6 +217,7 @@ impl<'o> PartSource<'o> for Carried<'o> {
                     self.step = if setup.is_some() {
                         Step::SetupsOnlyDebarFinds { places }
                     } else {
+                        self.marks_nothing_leads_to_named(context)?;
                         Step::Finished
                     };
                     setup
@@ -285,13 +288,11 @@ impl<'o> Carried<'o> {
                 Some(at) => records_lead_to_the_end(&self.object, at, &mut self.evidence)?,
                 None => false,
             };
-            if let Some(at) = self.records_start_at {
-                self.a_cabinet_cut_short_named(at, context)?;
-            }
             return Ok(());
         }
         if let Step::Records(records) = &self.step {
             let end = records.next_at();
+            self.records_end_at = Some(end);
             let after_them = what_follows(end, self.end_of_what_starts_at(end)?);
             let unmarked = self.unmarked_files();
             let goes_on = match what_a_setup_is_followed_by(&self.object, after_them, unmarked)? {
@@ -543,15 +544,22 @@ impl<'o> Carried<'o> {
         }
     }
 
-    fn a_cabinet_cut_short_named(
-        &self,
-        at: u64,
-        context: &mut ModuleContext,
-    ) -> Result<(), InputError> {
-        if context.content_the_reference_passes_over_is_scanned()
-            && starts_with_a_cabinet_cut_short(&self.object, at)?
-        {
-            context.reached_beyond_the_reference(Limit::DamagedStructure);
+    fn marks_nothing_leads_to_named(&self, context: &mut ModuleContext) -> Result<(), InputError> {
+        if self.evidence.is_enough() || self.lies_in == LiesIn::AnotherFile {
+            return Ok(());
+        }
+        let mut places: BTreeSet<u64> = places_an_install_shield_setup_is_looked_for(&self.object)?
+            .into_iter()
+            .collect();
+        places.extend(self.records_start_at);
+        places.extend(self.records_end_at);
+        places.retain(|at| *at > 0);
+        for at in places {
+            let what_is_there = what_follows(at, self.object.length());
+            if a_mark_lies_in_the_start_of(&self.object, what_is_there)? {
+                context.reached_beyond_the_reference(Limit::DamagedStructure);
+                return Ok(());
+            }
         }
         Ok(())
     }
@@ -608,7 +616,7 @@ impl<'o> Carried<'o> {
     fn found_only_by_debar(
         &mut self,
         places: &mut BTreeSet<u64>,
-        context: &mut ModuleContext,
+        context: &ModuleContext,
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         while let Some(at) = places.pop_first() {
             let form = setup_starting_at(&self.object, at, self.unmarked_files())?;
@@ -622,12 +630,7 @@ impl<'o> Carried<'o> {
                     self.are_read_with_the_records_at(at, LastRecord::MayEndTheObject, places)?;
                     true
                 }
-                None => {
-                    if self.records_start_at != Some(at) {
-                        self.a_cabinet_cut_short_named(at, context)?;
-                    }
-                    false
-                }
+                None => false,
             };
             if is_read_by_the_format {
                 return Ok(self.read_by_the_format_from(at, context)?);

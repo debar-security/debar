@@ -120,7 +120,6 @@ fn is_evidently_a_file(name: &[u8], path: &[u8], version: &[u8]) -> bool {
     has_an_extension
         && is_plain(name)
         && is_plain(path)
-        && !path.is_empty()
         && version
             .iter()
             .all(|byte| byte.is_ascii_digit() || matches!(byte, b'.' | b',' | b' '))
@@ -190,7 +189,6 @@ pub struct Records<'o> {
     ahead: ReadAhead<'o>,
     next_at: u64,
     last_record: LastRecord,
-    cabinet_cut_short: Option<ObjectWindow>,
 }
 
 struct Strings {
@@ -203,19 +201,11 @@ impl<'o> Records<'o> {
             ahead: ReadAhead::of(object, READ_AT_ONCE),
             next_at,
             last_record,
-            cabinet_cut_short: None,
         }
     }
 
     pub const fn next_at(&self) -> u64 {
         self.next_at
-    }
-
-    pub fn ended_at_a_cabinet_cut_short(&self, object: &Object<'_>) -> Result<bool, InputError> {
-        match self.cabinet_cut_short {
-            Some(what_is_left) => starts_like_a_cabinet(object, what_is_left),
-            None => Ok(false),
-        }
     }
 
     fn charge_looking_at(&self, bytes: usize) -> Result<(), InputError> {
@@ -261,11 +251,6 @@ impl<'o> Records<'o> {
         };
         let name = held.get(..name_ends).unwrap_or_default().to_vec();
         if !fits {
-            self.cabinet_cut_short =
-                (named_as(&name) != NamedAs::AnyOtherFile).then_some(ObjectWindow {
-                    offset: at.saturating_add(strings_length),
-                    length: left.saturating_sub(strings_length),
-                });
             return Ok(None);
         }
         let text =

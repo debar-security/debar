@@ -2,12 +2,16 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::executable_layout::where_whole_certificates_end;
+use crate::install_shield::cabinet_tables::{CABINET_MARK, COMMON_HEADER_BYTES, common_header};
 use crate::install_shield::gaps::{holds_more_than_padding, what_follows};
 use crate::install_shield::packages::{PACKAGE_MARK, SETUP_STREAM_MARK};
 use crate::install_shield::records::{EvidenceOfAnInstaller, LastRecord, NamedAs, Records};
 use crate::little_endian::read_within;
 use crate::module::{ModuleOutput, ObjectWindow, Part, PartBytes, PartRole};
 use crate::object::Object;
+
+const MARKS_LOOKED_FOR_WITHIN: u64 = 8192;
+const LOOKED_AT_FOR_A_UNIT: u64 = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SetupForm {
@@ -93,9 +97,26 @@ pub fn setup_starting_at(
     Ok(None)
 }
 
-pub fn starts_with_a_cabinet_cut_short(object: &Object<'_>, at: u64) -> Result<bool, InputError> {
-    let mut records = Records::starting_at(object.clone(), at, LastRecord::MayEndTheObject);
-    Ok(records.next()?.is_none() && records.ended_at_a_cabinet_cut_short(object)?)
+pub fn a_mark_lies_in_the_start_of(
+    object: &Object<'_>,
+    window: ObjectWindow,
+) -> Result<bool, InputError> {
+    let length = window.length.min(MARKS_LOOKED_FOR_WITHIN);
+    object
+        .work()
+        .charge_within_the_budget(length.div_ceil(LOOKED_AT_FOR_A_UNIT))?;
+    let start = read_within(object, window.offset, length)?.unwrap_or_default();
+    Ok((0..start.len()).any(|at| {
+        let from_there = start.get(at..).unwrap_or_default();
+        from_there.starts_with(SETUP_STREAM_MARK)
+            || (from_there.starts_with(CABINET_MARK)
+                && as_count(from_there.len()) >= COMMON_HEADER_BYTES
+                && common_header(from_there).is_some_and(|header| header.is_of_a_known_version))
+    }))
+}
+
+fn as_count(length: usize) -> u64 {
+    u64::try_from(length).unwrap_or(u64::MAX)
 }
 
 pub fn records_lead_to_the_end(
