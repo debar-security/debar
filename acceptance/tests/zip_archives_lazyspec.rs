@@ -8,12 +8,16 @@
 #[path = "builders/cpio_archive.rs"]
 #[allow(dead_code)]
 mod cpio_archive;
+#[path = "builders/zip_of_any_fields.rs"]
+#[allow(dead_code)]
+mod zip_of_any_fields;
 
 use std::io::Write as _;
 use std::path::Path;
 use std::process::Command;
 
 use crate::cpio_archive::{Entry, Variant, cpio_archive};
+use crate::zip_of_any_fields::{AnyMember, archive_of, end_of, zip64_ends};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::coded_streams::{
     ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
@@ -1216,7 +1220,7 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
     assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(named(&found), ["extra-content-objects"], "{REQUIREMENT}");
     let found = scan(&unsettled, &[]);
-    assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
+    assert_eq!(found["verdict"], "detected", "{REQUIREMENT}");
     assert_eq!(named(&found), ["damaged-structure"], "{REQUIREMENT}");
 
     let in_a_report = |file: &[u8], options: &[&str]| {
@@ -1231,6 +1235,214 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
             "{REQUIREMENT}"
         );
     }
+}
+
+struct ListedApart {
+    before: usize,
+    bytes: Vec<u8>,
+    shown: Vec<u8>,
+    held: Vec<u8>,
+}
+
+impl ListedApart {
+    fn holding(member: &AnyMember, before: &[u8]) -> Self {
+        let record = member.local_record();
+        let length = u16::try_from(record.len()).unwrap();
+        let shown = AnyMember::deflated("shown.txt", &text_holding(b"nothing", "what all extract"))
+            .whose(|shown| {
+                shown.local.extra = [&b"BB"[..], &length.to_le_bytes(), &record].concat();
+            });
+        let held_at = 30 + shown.local.name.len() + 4;
+        Self {
+            before: before.len(),
+            bytes: [before, &shown.local_record()].concat(),
+            shown: shown.central_record(0),
+            held: member.central_record(held_at),
+        }
+    }
+
+    fn told_by_an_end_record_before_the_last(&self) -> Vec<u8> {
+        let end = end_of(1, self.held.len(), self.bytes.len() - self.before, b"");
+        let bytes = [&self.bytes[..], &self.held, &end].concat();
+        let last = end_of(1, self.shown.len(), bytes.len() - self.before, b"");
+        [&bytes[..], &self.shown, &last].concat()
+    }
+
+    fn told_where_it_is_said_to_start(&self) -> Vec<u8> {
+        let said = self.bytes.len() - self.before;
+        let end = end_of(1, self.shown.len(), said, b"");
+        [&self.bytes[..], &self.held, &self.shown, &end].concat()
+    }
+
+    fn told_by_the_next_record_there_is(&self) -> Vec<u8> {
+        const EARLIER: usize = 7;
+        let place_at = 42;
+        let mut held = self.held.clone();
+        held[place_at] -= u8::try_from(EARLIER).unwrap();
+        let said = self.bytes.len() - self.before - EARLIER;
+        let end = end_of(1, held.len() + EARLIER, said, b"");
+        [&self.bytes[..], &held, &end].concat()
+    }
+
+    fn told_by_a_zip64_record(&self) -> Vec<u8> {
+        let starts_at = self.bytes.len();
+        let ends = zip64_ends(1, self.held.len(), starts_at, starts_at + self.held.len());
+        let bytes = [&self.bytes[..], &self.held, &ends].concat();
+        let last = end_of(1, self.shown.len(), bytes.len(), b"");
+        [&bytes[..], &self.shown, &last].concat()
+    }
+}
+
+#[test]
+fn what_any_reading_of_a_zip_extracts_is_scanned_in_native_mode() {
+    const REQUIREMENT: &str = "What Any Reading Of A ZIP Extracts Is Scanned In Native Mode";
+    let (directory, compiled) = databases("zip-read-as-each-program-does", "");
+    let contents = text_holding(MEMBER_BODY, "what some extract").repeat(4);
+    let member = AnyMember::deflated("held.txt", &contents);
+    let scan = |file: &[u8], options: &[&str]| {
+        let input = directory.join("input");
+        write_file(&input, file).unwrap();
+        native_scan(&compiled.image, &input, options)
+    };
+    let named = |result: &Value| -> Vec<String> {
+        let mut named: Vec<String> = result["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|finding| finding["what"].as_str().or(finding["limit"].as_str()))
+            .map(str::to_owned)
+            .collect();
+        named.dedup();
+        named
+    };
+    let is_in_a_report = |file: &[u8], options: &[&str]| {
+        objects(&directory, &compiled.image, file, options)
+            .iter()
+            .any(|object| object["sha256"] == sha256(&contents))
+    };
+
+    let at_the_start = ListedApart::holding(&member, b"");
+    let behind_bytes = ListedApart::holding(&member, b"#!/bin/sh\nexit 0\n");
+    for (told, file) in [
+        (
+            "before the last",
+            at_the_start.told_by_an_end_record_before_the_last(),
+        ),
+        (
+            "before the last, behind bytes",
+            behind_bytes.told_by_an_end_record_before_the_last(),
+        ),
+        (
+            "where it is said to start",
+            at_the_start.told_where_it_is_said_to_start(),
+        ),
+        (
+            "counted from the first local header",
+            behind_bytes.told_where_it_is_said_to_start(),
+        ),
+        (
+            "by the next record",
+            at_the_start.told_by_the_next_record_there_is(),
+        ),
+        ("by a ZIP64 record", at_the_start.told_by_a_zip64_record()),
+    ] {
+        let found = scan(&file, &[]);
+        assert_eq!(native_detections(&found).len(), 1, "{REQUIREMENT} {told}");
+        assert!(!is_in_a_report(&file, &[]), "{REQUIREMENT} {told}");
+        assert!(
+            is_in_a_report(&file, &["--unproved-extra-content"]),
+            "{REQUIREMENT} {told}"
+        );
+        let found = scan(&file, &["--limits.extra-content-objects=0"]);
+        assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT} {told}");
+    }
+
+    let carried = archive_of(&[AnyMember::deflated(
+        "inside.txt",
+        &text_holding(b"nothing", "a carried archive"),
+    )]);
+    let carrying = archive_of(&[
+        AnyMember::stored("one.zip", &carried),
+        AnyMember::stored("two.zip", &carried),
+    ]);
+    let found = scan(&carrying, &["--limits.extra-content-objects=0"]);
+    assert_eq!(found["verdict"], "clean", "{REQUIREMENT}");
+
+    let damaged = |told: fn(&ListedApart) -> Vec<u8>| {
+        let member = AnyMember::deflated("held.txt", &contents).whose(|member| {
+            member.data = [
+                &in_a_stored_block(&contents)[..],
+                &[0b0000_0111],
+                &member.data,
+            ]
+            .concat();
+            let packed = u32::try_from(member.data.len()).unwrap();
+            for header in [&mut member.local, &mut member.listed] {
+                header.compressed = packed;
+            }
+        });
+        scan(&told(&ListedApart::holding(&member, b"")), &[])
+    };
+    let found = damaged(ListedApart::told_where_it_is_said_to_start);
+    assert_eq!(native_detections(&found).len(), 1, "{REQUIREMENT}");
+
+    let past_the_end = {
+        let member = AnyMember::deflated("held.txt", &contents);
+        let end = end_of(1, member.central_record(0).len(), 0, b"");
+        [&member.central_record(1_000_000)[..], &end].concat()
+    };
+    let file = [&member.local_record()[..], &past_the_end].concat();
+    let found = scan(&file, &[]);
+    assert!(
+        named(&found).contains(&"damaged-structure".to_owned()),
+        "{REQUIREMENT} {found}"
+    );
+
+    let encrypted = AnyMember::deflated("held.txt", &contents).whose(|member| {
+        for header in [&mut member.local, &mut member.listed] {
+            header.flags = 1;
+        }
+    });
+    let found = scan(
+        &ListedApart::holding(&encrypted, b"").told_where_it_is_said_to_start(),
+        &[],
+    );
+    assert!(
+        named(&found).contains(&"encrypted-archive-member".to_owned()),
+        "{REQUIREMENT} {found}"
+    );
+
+    let more_than_is_read = {
+        let plain = AnyMember::stored("plain.txt", &vec![b'p'; 40_000]);
+        let bytes = plain.local_record();
+        let listed: Vec<u8> = (0..40)
+            .flat_map(|index| {
+                plain
+                    .clone()
+                    .whose(|member| {
+                        member.listed.compressed = 39_000 - index;
+                        member.listed.real = 39_000 - index;
+                    })
+                    .central_record(0)
+            })
+            .collect();
+        let end = end_of(40, listed.len(), bytes.len(), b"");
+        [bytes, listed, end].concat()
+    };
+    let found = scan(&more_than_is_read, &[]);
+    assert_eq!(found["verdict"], "incomplete", "{REQUIREMENT}");
+    assert_eq!(named(&found), ["damaged-structure"], "{REQUIREMENT}");
+}
+
+fn in_a_stored_block(bytes: &[u8]) -> Vec<u8> {
+    let length = u16::try_from(bytes.len()).unwrap();
+    [
+        &[0][..],
+        &length.to_le_bytes(),
+        &(!length).to_le_bytes(),
+        bytes,
+    ]
+    .concat()
 }
 
 #[test]

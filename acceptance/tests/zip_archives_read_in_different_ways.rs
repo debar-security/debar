@@ -260,7 +260,7 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
             case(
                 "two directories, a masked header",
                 listed_by_a_directory_inside_a_comment(&masked),
-                &[DAMAGED],
+                &[DAMAGED, SECOND_SCANNED],
             ),
             case(
                 "two directories, a header cut short",
@@ -1111,7 +1111,7 @@ fn zip64_records_inside_a_member_may_only_tell_of_what_lies_there() {
             case(
                 "leading nowhere in the file that holds the member",
                 telling_inside_a_member(HOST, false, of_nothing_by_a_longer_record),
-                &[DAMAGED],
+                &[],
             ),
         ],
     );
@@ -1165,7 +1165,7 @@ fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
             case(
                 "a member outside, told of by the start alone in stored data",
                 telling_inside_a_member(&[b'h'; 400], false, of_the_hidden_by_its_start),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "a whole archive in a stored block, more bytes behind",
@@ -1179,7 +1179,7 @@ fn an_end_record_inside_a_member_may_only_tell_of_what_lies_there() {
             case(
                 "a directory outside, told of in stored data",
                 told_of_from_stored_data_elsewhere(),
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "a member outside, told of in a stored block, more bytes behind",
@@ -1298,7 +1298,7 @@ fn an_end_record_a_block_boundary_cuts_names_nothing_where_the_archive_ends_soun
         &[case(
             "cut, more bytes behind",
             [&in_its_offset[..], b"more bytes"].concat(),
-            &[DAMAGED],
+            &[],
         )],
     );
 }
@@ -1451,7 +1451,8 @@ fn many_carried_end_records_of_one_directory_leave_the_archives_own_members_scan
 }
 
 #[test]
-fn a_place_told_in_a_carried_archive_that_meets_a_member_of_another_names_nothing() {
+fn a_place_told_in_a_carried_archive_that_meets_a_member_of_another_is_named_only_where_a_program_reads_it()
+ {
     let content = AnyMember::stored("c.txt", &text("plain words "));
     let met_at = 30 + "one.jar".len();
     let padded = |length: usize| AnyMember::stored("p", &vec![b'p'; length - 31]);
@@ -1471,7 +1472,11 @@ fn a_place_told_in_a_carried_archive_that_meets_a_member_of_another_names_nothin
         "zip-places-that-meet-by-chance",
         &[
             case("stored in an archive", in_a_zip, &[]),
-            case("in a tar file, the last of it", in_a_tar, &[]),
+            case(
+                "in a tar file, the last of it, where a program extracts a cut piece",
+                in_a_tar,
+                &[DAMAGED],
+            ),
         ],
     );
 }
@@ -1536,7 +1541,7 @@ fn an_end_record_sound_where_it_is_carried_may_lead_elsewhere_in_the_file_around
             case(
                 "to its own member, counted from the start of the tar file",
                 counted_from_the_tar_file,
-                &[DAMAGED],
+                &[SECOND_SCANNED],
             ),
             case(
                 "to another directory",
