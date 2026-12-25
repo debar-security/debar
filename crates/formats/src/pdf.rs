@@ -33,6 +33,7 @@ use debar_image::ObjectKind;
 
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, PartSource, Stage};
 use crate::object::Object;
 use crate::pdf::document_parts::DocumentParts;
@@ -40,6 +41,13 @@ use crate::pdf::document_parts::DocumentParts;
 pub struct PdfDocuments;
 
 pub static PDF_DOCUMENTS: PdfDocuments = PdfDocuments;
+
+pub const FORMAT: Format = Format {
+    name: "pdf",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&PDF_DOCUMENTS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Pdf];
 

@@ -11,6 +11,7 @@ debar-image.workspace = true
 debar-platform.workspace = true
 md-5.workspace = true
 memchr.workspace = true
+aho-corasick.workspace = true
 regex-automata.workspace = true
 sha1.workspace = true
 sha2.workspace = true

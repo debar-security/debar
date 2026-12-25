@@ -14,12 +14,20 @@ use debar_platform::input::InputError;
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
 use crate::autoit::entries::Entries;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{FormatModule, ModuleError, ObjectWindow, PartSource, Stage};
 use crate::object::Object;
 
 pub struct AutoItScripts;
 
 pub static AUTOIT_SCRIPTS: AutoItScripts = AutoItScripts;
+
+pub const FORMAT: Format = Format {
+    name: "autoit",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&AUTOIT_SCRIPTS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AutoIt];
 

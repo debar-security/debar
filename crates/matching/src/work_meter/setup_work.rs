@@ -26,8 +26,6 @@ const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP: u64 = 280_000;
 const INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP: u64 = 70_000;
 const INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED: u64 = 8_000;
-const INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED: u64 = 1_000;
-const INSTRUCTIONS_FOR_A_COMPILED_BYTE: u64 = 14;
 const INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED: u64 = 50;
 const INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH: u64 = 600;
@@ -100,10 +98,6 @@ pub enum SetupWork {
     ObjectTakenUp,
     ViewTakenUp,
     EmbeddedFindChecked,
-    ExpressionCompiled {
-        text: usize,
-        compiled_bytes: usize,
-    },
     DocumentWalk {
         objects_read: u64,
         bytes_examined: u64,
@@ -212,11 +206,6 @@ impl SetupWork {
             Self::ObjectTakenUp => INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP,
             Self::ViewTakenUp => INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP,
             Self::EmbeddedFindChecked => INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED,
-            Self::ExpressionCompiled {
-                text,
-                compiled_bytes,
-            } => each(text, INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
-                .saturating_add(each(compiled_bytes, INSTRUCTIONS_FOR_A_COMPILED_BYTE)),
             Self::DocumentWalk {
                 objects_read,
                 bytes_examined,

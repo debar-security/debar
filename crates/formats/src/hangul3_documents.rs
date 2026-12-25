@@ -15,6 +15,7 @@ use crate::accounts::{
 use crate::byte_store::released_unfinished;
 use crate::context::ModuleContext;
 use crate::facts::{EncryptedContent, Fact};
+use crate::formats::Format;
 use crate::hangul3_documents::information_blocks::{
     Block, BlocksBehindTheText, InformationBlocks, Links,
 };
@@ -32,6 +33,13 @@ use crate::raw_deflate_stream::{self, AfterTheStep, StopsAt};
 pub struct Hangul3Documents;
 
 pub static HANGUL_3_DOCUMENTS: Hangul3Documents = Hangul3Documents;
+
+pub const FORMAT: Format = Format {
+    name: "hangul3_documents",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&HANGUL_3_DOCUMENTS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Hangul3];
 const IDENTITY_BYTES: u64 = 30;

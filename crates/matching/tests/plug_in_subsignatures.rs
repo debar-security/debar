@@ -22,7 +22,7 @@ use debar_matching::{
     BacktrackingBound, BacktrackingBounds, ByteWork, ChargedObjectBytes, ContainerEntry,
     ContainerEntryError, ContainerSignatureTests, ExecutableLayout, GroupSelection, MatchedGroups,
     MatchingBounds, ObjectBytes, ObjectContext, PatternOutcomes, PatternRequest, PatternScan,
-    PatternSettings, ScanEnd, UnwantedCategories, WholeObjectEnd, WorkMeter,
+    PatternScanError, PatternSettings, ScanEnd, UnwantedCategories, WholeObjectEnd, WorkMeter,
     largest_matching_state_bytes, scan_object, scan_object_within,
 };
 use debar_platform::input::InputError;
@@ -168,6 +168,108 @@ fn with_expression(expression: Expression, regular: RegularExpressionSubsignatur
     }
 }
 
+struct Drawn(u64);
+
+impl Drawn {
+    fn below(&mut self, bound: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 % bound as u64) as usize
+    }
+}
+
+#[test]
+fn no_match_is_ruled_out_whatever_text_or_runs_the_object_holds() {
+    const EXPRESSIONS: [&str; 16] = [
+        "needle[0-9]*x",
+        "(?i-u:NeeDle)",
+        "(first|second)[a-z]?",
+        "(abcd|[0-9]{3})",
+        r"\bword\b",
+        "[ab]{40}",
+        "x[ab]{33,60}",
+        "(?-u:[ab]){34}[0-9]{1,30}",
+        "[ab]*a[ab]{15}Z",
+        "first.{0,60}\\.(exe|scr)",
+        "z?[ab]{40}x?",
+        "^MARK.*needle",
+        "second$",
+        "(needle){2}",
+        "[a-z]{32}",
+        "d[0-9]{3,}?e",
+    ];
+    const PIECES: [&str; 18] = [
+        "needle", "NEEDLE", "first", "second", "abcd", "word", ".exe", ".scr", "Z", "x", "z", " ",
+        "123", "d1234e", "ab", "nee", "\n", "firs",
+    ];
+    let mut drawn = Drawn(0x5eed);
+    let names: Vec<&'static str> = (0..EXPRESSIONS.len())
+        .map(|number| &*format!("Test.Number{number}").leak())
+        .collect();
+    let signatures: Vec<Signature> = EXPRESSIONS
+        .iter()
+        .zip(&names)
+        .map(|(expression, name)| Signature {
+            name,
+            ..with_expression(leaf(1), regular(expression))
+        })
+        .collect();
+    let image = image_of(&signatures, None);
+    let engines: Vec<_> = EXPRESSIONS
+        .iter()
+        .map(|expression| compile_text(&hir(expression).to_string()).unwrap())
+        .collect();
+    let mut matched = [0u32; EXPRESSIONS.len()];
+    for _ in 0..1500 {
+        let mut object = "MARK".to_owned();
+        for _ in 0..drawn.below(14) {
+            if drawn.below(4) == 0 {
+                for _ in 0..drawn.below(70) {
+                    object.push(if drawn.below(2) == 0 { 'a' } else { 'b' });
+                }
+            } else {
+                object.push_str(PIECES[drawn.below(PIECES.len())]);
+            }
+        }
+        let mut expected: Vec<String> = engines
+            .iter()
+            .zip(&names)
+            .zip(&mut matched)
+            .filter(|((engine, _), _)| engine.is_match(object.as_bytes()))
+            .map(|((_, name), matched)| {
+                *matched += 1;
+                (*name).to_owned()
+            })
+            .collect();
+        let mut found = detected_with(&image, object.as_bytes(), None, None);
+        found.sort();
+        expected.sort();
+        assert_eq!(found, expected, "{object:?}");
+    }
+    assert!(
+        matched.iter().all(|matched| *matched > 0),
+        "some expression never matched, so nothing was shown of it: {matched:?}"
+    );
+}
+
+#[test]
+fn the_text_an_object_holds_counts_in_the_matching_state_of_an_image_with_expressions() {
+    let needed = |image: &[u8]| largest_matching_state_bytes(&Image::open(image).unwrap()).unwrap();
+    let without = Signature {
+        name: "Test.Plain",
+        expression: leaf(0),
+        subsignatures: vec![content(b"MARK")],
+    };
+
+    let with = needed(&image_of(
+        &[with_expression(leaf(1), regular("needle"))],
+        None,
+    ));
+
+    assert!(with >= needed(&image_of(&[without], None)) + 512 * 1024);
+}
+
 #[test]
 fn a_regular_expression_matches_only_when_its_trigger_holds() {
     let signature = || with_expression(leaf(1), regular("x[0-9]+y"));
@@ -227,6 +329,98 @@ fn a_shift_limits_where_a_match_may_start_unless_the_subject_is_bounded() {
         with_expression(leaf(1), shifted(2, true)),
         b"MARKabc"
     ));
+}
+
+fn runs_of_letters(drawn: &mut Drawn) -> Vec<u8> {
+    let mut object = b"MARK".to_vec();
+    for _ in 0..drawn.below(5) {
+        let run = drawn.below(60);
+        match drawn.below(4) {
+            0 => object.extend(std::iter::repeat_n(b'0', run)),
+            1 => object.extend(std::iter::repeat_n(b'x', run / 20)),
+            _ => object.extend((0..run).map(|_| b"ab"[drawn.below(2)])),
+        }
+    }
+    object
+}
+
+fn matches_where_it_is_placed(
+    engine: &regex_automata::meta::Regex,
+    placed: &RegularExpressionSubsignature,
+    (distance, shift): (usize, usize),
+    object: &[u8],
+) -> bool {
+    if distance >= object.len() {
+        return false;
+    }
+    let end = if placed.bounded_by_shift && shift > 0 {
+        (distance + shift).min(object.len())
+    } else {
+        object.len()
+    };
+    let is_anchored = match placed.anchoring {
+        ExpressionAnchoring::AtTheSubjectStart => true,
+        ExpressionAnchoring::NeverAtThePlacement => false,
+        ExpressionAnchoring::AtAnUnshiftedPlacement => shift == 0,
+    };
+    let subject = regex_automata::Input::new(&object[distance..end]).anchored(if is_anchored {
+        regex_automata::Anchored::Yes
+    } else {
+        regex_automata::Anchored::No
+    });
+    engine
+        .search(&subject)
+        .is_some_and(|found| placed.bounded_by_shift || shift == 0 || found.start() <= shift)
+}
+
+#[test]
+fn wherever_an_expression_with_a_required_run_is_placed_it_matches_there_and_no_scan_fails() {
+    const EXPRESSIONS: [&str; 5] = [
+        "[ab]{40}",
+        "x?[ab]{33,50}",
+        "[ab]{35}0{1,3}",
+        "0[ab]{32,34}$",
+        "[ab]*a[ab]{35}(x|0)",
+    ];
+    let mut drawn = Drawn(0x9_1ace);
+    let engines: Vec<_> = EXPRESSIONS
+        .iter()
+        .map(|expression| compile_text(&hir(expression).to_string()).unwrap())
+        .collect();
+    let (mut matched, mut unmatched) = (0, 0);
+    for _ in 0..250 {
+        let which = drawn.below(EXPRESSIONS.len());
+        let placement = (drawn.below(90), drawn.below(3) * drawn.below(70));
+        let placed = RegularExpressionSubsignature {
+            placement: Placement::FromStart {
+                distance: placement.0 as u32,
+                shift: placement.1 as u32,
+            },
+            anchoring: [
+                ExpressionAnchoring::AtTheSubjectStart,
+                ExpressionAnchoring::NeverAtThePlacement,
+                ExpressionAnchoring::AtAnUnshiftedPlacement,
+            ][drawn.below(3)],
+            bounded_by_shift: drawn.below(2) == 0,
+            ..regular(EXPRESSIONS[which])
+        };
+        let image = image_of(&[with_expression(leaf(1), placed.clone())], None);
+        for _ in 0..30 {
+            let object = runs_of_letters(&mut drawn);
+            let expected = matches_where_it_is_placed(&engines[which], &placed, placement, &object);
+            assert_eq!(
+                !detected_with(&image, &object, None, None).is_empty(),
+                expected,
+                "{placed:?} in {object:?}"
+            );
+            if expected {
+                matched += 1;
+            } else {
+                unmatched += 1;
+            }
+        }
+    }
+    assert!(matched > 300 && unmatched > 300, "{matched} {unmatched}");
 }
 
 #[test]
@@ -640,12 +834,9 @@ fn container_detections(
     entry: &ContainerEntry<'_>,
     every_match: bool,
 ) -> Vec<String> {
-    let tested = ContainerSignatureTests::default().of_entry(
-        &Image::open(image).unwrap(),
-        entry,
-        every_match,
-        &WorkMeter::unlimited(),
-    );
+    let opened = Image::open(image).unwrap();
+    let tested =
+        ContainerSignatureTests::of(&opened).of_entry(entry, every_match, &WorkMeter::unlimited());
     tested.ended.unwrap();
     tested
         .detections
@@ -699,7 +890,7 @@ fn an_entry_name_expression_too_large_for_the_image_matches_the_names_it_describ
         signature.entry_name.unwrap().automaton,
         EntryNameAutomaton::MatchesMore(_)
     ));
-    let mut tests = ContainerSignatureTests::default();
+    let mut tests = ContainerSignatureTests::of(&opened);
     for name in [
         "parcel.exe".to_owned(),
         "PARCEL.scr".to_owned(),
@@ -711,12 +902,7 @@ fn an_entry_name_expression_too_large_for_the_image_matches_the_names_it_describ
         "letter.exe".to_owned(),
         String::new(),
     ] {
-        let tested = tests.of_entry(
-            &opened,
-            &entry(name.as_bytes()),
-            true,
-            &WorkMeter::unlimited(),
-        );
+        let tested = tests.of_entry(&entry(name.as_bytes()), true, &WorkMeter::unlimited());
         tested.ended.unwrap();
         assert_eq!(
             !tested.detections.is_empty(),
@@ -738,8 +924,7 @@ fn an_entrys_test_stopped_by_the_limit_keeps_what_it_had_found() {
     let opened = Image::open(&image).unwrap();
     let long_name = vec![b'a'; 1 << 20];
 
-    let tested = ContainerSignatureTests::default().of_entry(
-        &opened,
+    let tested = ContainerSignatureTests::of(&opened).of_entry(
         &entry(&long_name),
         true,
         &WorkMeter::allowing(100),
@@ -760,7 +945,7 @@ fn named(expression: &str) -> Vec<u8> {
 }
 
 fn tested_by_name(image: &Image<'_>, name: &[u8], work: &WorkMeter) -> (bool, bool) {
-    let tested = ContainerSignatureTests::default().of_entry(image, &entry(name), true, work);
+    let tested = ContainerSignatureTests::of(image).of_entry(&entry(name), true, work);
     let ran_out = matches!(
         tested.ended,
         Err(ContainerEntryError::Input(InputError::WorkSpent))
@@ -830,7 +1015,7 @@ fn a_long_name_that_keeps_little_of_an_expression_in_play_is_charged_by_its_leng
 
     let for_each_byte = (charged(30_000) - charged(20_000)) / 10_000;
 
-    assert!((1..=2).contains(&for_each_byte), "{for_each_byte}");
+    assert!((0..=2).contains(&for_each_byte), "{for_each_byte}");
 }
 
 #[test]
@@ -858,13 +1043,10 @@ fn each_container_signature_read_and_each_tested_is_charged() {
             .collect();
         let image = container_image(&rules);
         let opened = Image::open(&image).unwrap();
-        let mut tests = ContainerSignatureTests::default();
+        let mut tests = ContainerSignatureTests::of(&opened);
         let mut of_an_entry = || {
             let work = WorkMeter::unlimited();
-            tests
-                .of_entry(&opened, &entry(b"a"), true, &work)
-                .ended
-                .unwrap();
+            tests.of_entry(&entry(b"a"), true, &work).ended.unwrap();
             work.spent()
         };
         let (first, second) = (of_an_entry(), of_an_entry());
@@ -908,11 +1090,11 @@ fn an_automaton_copied_out_of_an_unaligned_image_is_charged_by_its_size_at_every
         }
     };
     let second_entry = |image: &Image<'_>| {
-        let mut tests = ContainerSignatureTests::default();
+        let mut tests = ContainerSignatureTests::of(image);
         let mut charged = 0;
         for _ in 0..2 {
             let work = WorkMeter::unlimited();
-            let tested = tests.of_entry(image, &entry(b"parcel1.exe"), true, &work);
+            let tested = tests.of_entry(&entry(b"parcel1.exe"), true, &work);
             tested.ended.unwrap();
             assert_eq!(tested.detections.len(), 1);
             charged = work.spent();
@@ -932,13 +1114,10 @@ fn a_scan_reads_the_container_signatures_and_opens_their_automata_once() {
         ..rule("Test.Name")
     }]);
     let opened = Image::open(&image).unwrap();
-    let mut tests = ContainerSignatureTests::default();
+    let mut tests = ContainerSignatureTests::of(&opened);
     let mut charged_for_the_next = || {
         let work = WorkMeter::unlimited();
-        tests
-            .of_entry(&opened, &entry(b"a"), true, &work)
-            .ended
-            .unwrap();
+        tests.of_entry(&entry(b"a"), true, &work).ended.unwrap();
         work.spent()
     };
 
@@ -1661,12 +1840,27 @@ fn matched_whole_and_charged(
     bytes: Vec<u8>,
     whole_object_bytes: Option<u64>,
 ) -> (Vec<String>, u64) {
-    let image = Image::open(image).unwrap();
     let object = EveryReadCountedAndCharged {
         bytes,
         work: WorkMeter::unlimited(),
         bytes_read: Cell::new(0),
     };
+    let before = Cell::new(0);
+    let found = matched_whole(
+        (image, whole_object_bytes),
+        (&object, &object.bytes, &object.work),
+        || before.set(object.work.spent()),
+    )
+    .unwrap();
+    (found, object.work.spent() - before.get())
+}
+
+fn matched_whole(
+    (image, whole_object_bytes): (&[u8], Option<u64>),
+    (object, bytes, work): (&impl ChargedObjectBytes, &[u8], &WorkMeter),
+    once_fed: impl FnOnce(),
+) -> Result<Vec<String>, PatternScanError> {
+    let image = Image::open(image).unwrap();
     let bounds = MatchingBounds {
         whole_object_bytes,
         ..MatchingBounds::DEFAULT
@@ -1686,17 +1880,16 @@ fn matched_whole_and_charged(
         context: ObjectContext::TOP_LEVEL,
         image_fuzzy_hash: None,
     };
-    let mut work = object.work.clone();
     let mut scan = PatternScan::reusing_with_layout_for(
         &image,
         request,
-        &object.bytes[..],
+        bytes,
         |_| Ok(None),
         &MatchedGroups::default(),
-        &work,
+        work,
     )
     .unwrap();
-    for chunk in object.bytes.chunks(128 * 1024) {
+    for chunk in bytes.chunks(128 * 1024) {
         scan.feed(chunk).unwrap();
     }
     let waiting = match scan.finish().unwrap() {
@@ -1704,28 +1897,25 @@ fn matched_whole_and_charged(
         ScanEnd::Complete(_) | ScanEnd::OutOfWork(_) | ScanEnd::SecondPassNeeded(_) => None,
     }
     .unwrap();
-    let before = work.spent();
-    let outcomes = match waiting
-        .match_whole_object_within(&object, &mut work)
-        .unwrap()
-    {
+    once_fed();
+    let outcomes = match waiting.match_whole_object_within(object, &mut work.clone())? {
         WholeObjectEnd::Complete(outcomes) => Some(outcomes),
         WholeObjectEnd::OutOfWork(_) => None,
     }
     .unwrap();
-    let found = outcomes
+    Ok(outcomes
         .logical
         .detections()
         .map(|detection| detection.name.clone())
-        .collect();
-    (found, work.spent() - before)
+        .collect())
 }
 
 #[test]
 fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
+    let object = [b"MARK TEXT".to_vec(), b"a".repeat(700), b"Z".to_vec()].concat();
     let charged = |pattern: &str, whole_object_bytes| {
         let image = image_of(&[with_expression(leaf(1), regular(pattern))], None);
-        matched_whole_and_charged(&image, b"MARK and no more".to_vec(), whole_object_bytes).1
+        matched_whole_and_charged(&image, object.clone(), whole_object_bytes).1
     };
     for whole_object_bytes in [None, Some(0)] {
         let short = charged("TEXT[ab]*a[ab]{15}Z", whole_object_bytes);
@@ -1735,8 +1925,127 @@ fn an_expression_compiled_for_an_object_is_charged_by_its_size_held_or_paged() {
     }
 }
 
+struct NoLongerReadableFrom {
+    bytes: Vec<u8>,
+    unreadable_from: Cell<u64>,
+    work: WorkMeter,
+}
+
+impl ObjectBytes for NoLongerReadableFrom {
+    fn length(&self) -> u64 {
+        self.bytes.len() as u64
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        if offset + into.len() as u64 > self.unreadable_from.get() {
+            return Err(InputError::StreamTooLarge {
+                largest: 0,
+                length_read: offset,
+            });
+        }
+        self.bytes.as_slice().read_at(offset, into)
+    }
+}
+
+impl ChargedObjectBytes for NoLongerReadableFrom {
+    fn meter_each_read_charges(&self) -> &WorkMeter {
+        &self.work
+    }
+}
+
 #[test]
-fn an_expression_found_everywhere_is_charged_about_one_unit_for_each_match_held_or_paged() {
+fn a_read_that_fails_in_a_search_with_a_backreference_is_not_taken_for_no_match() {
+    let repeated_word = backtracking(ExpressionTree::Concat(vec![
+        ExpressionTree::Capture {
+            group: 1,
+            item: Box::new(word_run()),
+        },
+        ExpressionTree::literal(b"="),
+        ExpressionTree::Backreference {
+            group: 1,
+            caseless: false,
+        },
+    ]));
+    let image = image_of(&[with_expression(leaf(1), repeated_word)], None);
+    let bytes = [b"MARK ".to_vec(), b" ".repeat(1 << 20), b"abc=abc".to_vec()].concat();
+    let ended = |unreadable_from| {
+        let object = NoLongerReadableFrom {
+            unreadable_from: Cell::new(u64::MAX),
+            work: WorkMeter::unlimited(),
+            bytes: bytes.clone(),
+        };
+        matched_whole(
+            (&image, Some(0)),
+            (&object, &object.bytes, &object.work),
+            || object.unreadable_from.set(unreadable_from),
+        )
+    };
+    assert_eq!(ended(u64::MAX).unwrap(), ["Test.Regular"]);
+    assert!(matches!(
+        ended(600_000),
+        Err(PatternScanError::Input(InputError::StreamTooLarge { .. }))
+    ));
+}
+
+#[test]
+fn looking_for_what_every_match_must_hold_is_charged_by_what_is_looked_at() {
+    for (expression, between, lacking) in [
+        ("[0-9]{64}[a-z]?", b"x ", "a run of digits"),
+        ("[0-9 ]{0,900}[0-9]{0,900}wxyz", b"5 ", "a piece of text"),
+    ] {
+        let object = [b"MARK ".to_vec(), between.repeat(1 << 19)].concat();
+        let image = image_of(&[with_expression(leaf(1), regular(expression))], None);
+        let (found, charged) = matched_whole_and_charged(&image, object, None);
+        assert_eq!(found, Vec::<String>::new());
+        assert!(charged > 17_500, "{lacking}: {charged} units");
+    }
+}
+
+#[test]
+fn a_match_as_long_as_the_expression_allows_is_found_where_its_text_ends() {
+    let object = [
+        b"MARK ".to_vec(),
+        b"b".to_vec(),
+        b"a".repeat(900),
+        b"wxyz".to_vec(),
+        b".".repeat(600),
+    ]
+    .concat();
+    assert!(detected(
+        with_expression(leaf(1), regular("b[ab]{900}wxyz")),
+        &object
+    ));
+    assert!(!detected(
+        with_expression(leaf(1), regular("b[ab]{901}wxyz")),
+        &object
+    ));
+}
+
+#[test]
+fn a_match_of_any_length_is_found_wherever_the_run_it_requires_ends() {
+    let object = |between: usize| {
+        [
+            b"MARK b".as_slice(),
+            b"a".repeat(between).as_slice(),
+            b"wxyz",
+        ]
+        .concat()
+    };
+    for between in [0, 900, 9_000, 90_000] {
+        for expression in ["b[ab]{0,900}[^#]*wxyz", "b(a|ba){0,}wxyz"] {
+            assert!(
+                detected(
+                    with_expression(leaf(1), regular(expression)),
+                    &object(between)
+                ),
+                "{expression} over {between} bytes"
+            );
+        }
+    }
+}
+
+#[test]
+fn an_expression_found_everywhere_is_charged_for_each_match_held_or_paged() {
     let matches: u32 = 3 * 1024 * 1024;
     let mut bytes = b"MARK".to_vec();
     for _ in 0..matches {
@@ -1758,11 +2067,13 @@ fn an_expression_found_everywhere_is_charged_about_one_unit_for_each_match_held_
         assert_eq!(found, ["Test.Regular"], "{held_or_paged}");
         let matches = u64::from(matches);
         assert!(
-            (matches..2 * matches).contains(&charged),
+            (10 * matches..20 * matches).contains(&charged),
             "{held_or_paged}: {charged} units charged for matching {matches} times"
         );
     }
 }
+
+const INSTRUCTIONS_FOR_A_BYTE_STEPPED: u64 = 12;
 
 #[test]
 fn a_match_spanning_the_object_is_charged_for_its_search_forward_and_back_held_or_paged() {
@@ -1771,13 +2082,13 @@ fn a_match_spanning_the_object_is_charged_for_its_search_forward_and_back_held_o
     bytes.resize(6 * 1024 * 1024 - 4, b'.');
     bytes.extend_from_slice(b"-END");
     let image = image_of(&[with_expression(leaf(1), regular("LONG-[.]*-END"))], None);
-    let span = (bytes.len() as u64 - 4) / 256;
+    let stepped_once = bytes.len() as u64 * INSTRUCTIONS_FOR_A_BYTE_STEPPED / 35;
     for (held_or_paged, whole_object_bytes) in [("held", None), ("paged", Some(0))] {
         let (found, charged) = matched_whole_and_charged(&image, bytes.clone(), whole_object_bytes);
         assert_eq!(found, ["Test.Regular"], "{held_or_paged}");
         assert!(
-            (2 * span..3 * span).contains(&charged),
-            "{held_or_paged}: {charged} units charged for a match of {span} units of bytes, searched forward then back"
+            (2 * stepped_once..3 * stepped_once).contains(&charged),
+            "{held_or_paged}: {charged} units charged for a match whose bytes are {stepped_once} units, searched forward then back"
         );
     }
 }

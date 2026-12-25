@@ -10,11 +10,13 @@ const WORD_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/office/word/2003/wo
 const PACKAGE_NAMESPACE: &[u8] = b"http://schemas.microsoft.com/office/2006/xmlPackage";
 const WORD_PROGRAM: &[u8] = b"Word.Document";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum XmlDocument {
-    Word2003,
-    Excel2003,
-    Hangul,
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum XmlDocument {
+        Word2003,
+        Excel2003,
+        Hangul,
+    }
 }
 
 pub fn office_document_in_xml(
