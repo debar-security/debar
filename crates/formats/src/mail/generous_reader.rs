@@ -635,7 +635,8 @@ impl<'o> GenerousReader<'o> {
         self.sections.any_part_may_follow()
             || matches!(self.at, At::Headers(_))
             || matches!(&self.at, At::Content(body)
-                if body.encodings.quoted_printable
+                if body.holds == Holds::AMessage
+                    || body.encodings.quoted_printable
                     || (body.encodings.base64 && body.base64.ended_at.is_none()))
     }
 
@@ -1218,7 +1219,23 @@ impl<'o> GenerousReader<'o> {
                 context,
             )?;
         }
-        if !part.encodings.quoted_printable || separator >= to {
+        if separator >= to {
+            return Ok(());
+        }
+        if is_a_message {
+            self.account_for(
+                ContentLeft {
+                    from: part.from,
+                    to,
+                    decoded: Decoded::AsWritten,
+                    is_a_message,
+                    mail_in_it: MailInIt::IsOpened,
+                },
+                None,
+                context,
+            )?;
+        }
+        if !part.encodings.quoted_printable {
             return Ok(());
         }
         let whole = ContentLeft {

@@ -1,4 +1,4 @@
-use memchr::memchr2;
+use memchr::{memchr, memchr2};
 
 use crate::mail::encoded_blocks::{BlockEnded, BlockSearch, may_announce_a_block};
 use crate::mail::generous_headers::AS_WRITTEN;
@@ -139,8 +139,8 @@ impl BlocksGiven {
         if may_announce_a_block(&line.text) {
             self.given.announces(&line.text);
         }
-        if starts_a_content_header(&line.text) {
-            self.given.states(&line.text);
+        if let Some(name) = name_of_a_content_header(&line.text) {
+            self.given.states(name);
         }
         self.search
             .next(&line, line.after(), AS_WRITTEN, names_binhex(&line.text));
@@ -162,9 +162,12 @@ impl Given {
         }
     }
 
-    fn states(&mut self, header: &[u8]) {
+    fn states(&mut self, name: Vec<u8>) {
+        if self.content_headers.contains(&name) {
+            return;
+        }
         if self.content_headers.len() < HEADERS_COMPARED_AT_ONCE {
-            self.content_headers.push(header.to_vec());
+            self.content_headers.push(name);
         } else {
             self.more_headers_than_are_compared = true;
         }
@@ -185,9 +188,10 @@ impl Given {
     }
 }
 
-fn starts_a_content_header(line: &[u8]) -> bool {
-    line.get(..CONTENT_HEADER.len())
-        .is_some_and(|start| start.eq_ignore_ascii_case(CONTENT_HEADER))
+fn name_of_a_content_header(line: &[u8]) -> Option<Vec<u8>> {
+    let end = memchr(b':', line)?;
+    let name = line.get(..end)?.to_ascii_lowercase();
+    name.starts_with(CONTENT_HEADER).then_some(name)
 }
 
 const fn is_one_line_end(ends: [u8; 2]) -> bool {
@@ -226,7 +230,7 @@ mod tests {
                 ..Given::default()
             },
             || Given {
-                content_headers: vec![b"Content-Type: a/b".to_vec()],
+                content_headers: vec![b"content-type".to_vec()],
                 ..Given::default()
             },
             || Given {
@@ -246,6 +250,29 @@ mod tests {
                 let same = giving(given()).beyond(&mut giving(given()));
                 assert_eq!(same, OnlyDecodingShows::default(), "{nth}");
             }
+        }
+    }
+    #[test]
+    fn a_header_is_shown_by_decoding_alone_when_its_name_is_not_written_whatever_its_value() {
+        for (decoded, written, shown) in [
+            (
+                b"Content-Type: a/b; boundary\x16\n".as_slice(),
+                b"Content-Type: a/b; boundary=16\n".as_slice(),
+                false,
+            ),
+            (b"Content-Type: a/b\n", b"=43ontent-Type: a/b\n", true),
+            (b"CONTENT-type: a/b\n", b"content-Type: a/b\n", false),
+            (b"Content- words\n", b"=43ontent- words\n", false),
+        ] {
+            let mut decoded_gives = BlocksGiven::default();
+            let mut written_gives = BlocksGiven::default();
+            decoded_gives.take(decoded);
+            written_gives.take(written);
+            assert_eq!(
+                decoded_gives.beyond(&mut written_gives).content_headers,
+                shown,
+                "{decoded:?}"
+            );
         }
     }
 }

@@ -268,7 +268,7 @@ This is the one place these rules are written. A change that opens more objects 
 2. `mail/walk.rs` plans the parts the supported format's scanner finds, and they are handed on. What each gave, line by line, is noted.
 3. `mail/generous_reader.rs` reads the object once more, forward, as widely as mail readers do. It hands on, as extra content, whatever it finds that the notes do not show as given.
 
-**What the second reading opens in place, and what it hands on.** An attached message that is written as it is has its headers and parts read in place. One that is encoded is handed on as a message, and is opened by the same three steps. Every other part is handed on as the file it holds and typed like any file.
+**What the second reading opens in place, and what it hands on.** An attached message that is written as it is has its headers and parts read in place. One that is encoded is handed on as a message, and is opened by the same three steps. Past a separator it is handed on as it is written too, since many readers pass over an encoding a message states for one attached to it. Every other part is handed on as the file it holds and typed like any file.
 
 **Where one message ends and another begins.** A dated `From ` line begins another message, after a blank line or outside headers. One without a date does so only when a content header follows it. Text ends at such a line too.
 
@@ -278,7 +278,7 @@ This is the one place these rules are written. A change that opens more objects 
 
 The rest of a large mailbox can so be one page or one text of many megabytes. Its type, its own bytes and its normalised forms are matched whole: a form that does not fit `memory.extra-content` is made again when it is read, as "Sources and residences" says. Nothing is cut.
 
-**What the lines as written gave.** In the reading as one message, a mail is opened a second time only when decoding shows an encoded block, data of one, or a line that starts a content header, that the lines as they are written did not give. Both are put to the search and the decoders that open blocks everywhere else, line by line, and what comes out is compared; no other rule says what such a line looks like. A block that decoding damages is named only when the line that starts it is seen by decoding alone: any other was read, or named, where it is written, and data that happens to look like an escape is no damage.
+**What the lines as written gave.** In the reading as one message, a mail is opened a second time only when decoding shows an encoded block, data of one, or a content header, by its name, that the lines as they are written did not give. Both are put to the search and the decoders that open blocks everywhere else, line by line, and what comes out is compared; no other rule says what such a line looks like. A block that decoding damages is named only when the line that starts it is seen by decoding alone: any other was read, or named, where it is written, and data that happens to look like an escape is no damage.
 
 The reading as one message does not name an undeclared delimiter that ends base64 data past a separator, since an ordinary mailbox whose first message is base64 without padding holds such lines. What a reader would decode behind it is not looked at.
 

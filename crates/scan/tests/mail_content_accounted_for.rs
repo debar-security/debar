@@ -710,6 +710,24 @@ fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Fo
             Detected,
         ),
         (
+            "an attached message sent as it is although it states base64",
+            format!(
+                "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: base64\n\n\
+{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            Detected,
+        ),
+        (
+            "an attached message that states an encoding nobody knows",
+            format!(
+                "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: words\n\n\
+{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            Detected,
+        ),
+        (
             "an undeclared delimiter in the second message",
             format!(
                 "{DATED}{HEAD}\nwords\n{another}Content-Transfer-Encoding: base64\n\nQQ==\n\
