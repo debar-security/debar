@@ -696,19 +696,10 @@ fn a_block_every_line_of_which_is_read_as_written_is_clean_whatever_decoding_mak
     assert_eq!(found_in(&image, padded.as_bytes()), Found::Clean);
 }
 
-fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Found)> {
-    use Found::{Detected, DetectedAndNamed};
-    let marker = base64_marker_at_every_place_in_a_group();
+fn mailboxes_of_attached_messages_sent_as_they_are() -> Vec<(&'static str, String, Found)> {
+    use Found::Detected;
     let another = format!("\n{DATED}{HEAD}");
     vec![
-        (
-            "base64 that ends before the second separator",
-            format!(
-                "{DATED}{HEAD}Content-Transfer-Encoding: base64\n\nQUJD\n{another}\n\
-{marker}QQ==\nQQ==\n{another}\nwords\n"
-            ),
-            Detected,
-        ),
         (
             "an attached message sent as it is although it states base64",
             format!(
@@ -728,21 +719,37 @@ Content-Type: text/plain\n\n{MARKER_IN_QUOTED_PRINTABLE}\n"
             Detected,
         ),
         (
+            "an attached message that states an encoding nobody knows",
+            format!(
+                "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: words\n\n\
+{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
+{MARKER_IN_QUOTED_PRINTABLE}\n"
+            ),
+            Detected,
+        ),
+    ]
+}
+
+fn mailboxes_whose_later_messages_are_encoded() -> Vec<(&'static str, String, Found)> {
+    use Found::{Detected, DetectedAndNamed};
+    let marker = base64_marker_at_every_place_in_a_group();
+    let another = format!("\n{DATED}{HEAD}");
+    vec![
+        (
+            "base64 that ends before the second separator",
+            format!(
+                "{DATED}{HEAD}Content-Transfer-Encoding: base64\n\nQUJD\n{another}\n\
+{marker}QQ==\nQQ==\n{another}\nwords\n"
+            ),
+            Detected,
+        ),
+        (
             "base64 that begins past one separator and ends before the next",
             format!(
                 "{DATED}Content-Type: multipart/digest; boundary=\"abcd\"\n{another}\
 Content-Type: multipart/mixed; boundary=\"b\"\n\n--b \n\n{FIRST_LINE_IN_BASE64}\n\
 {DATED}{HEAD}\n--abcd\nContent-Transfer-Encoding: base64\n\n{MARKER_IN_BASE64}\n\
 {DATED}Content-Transfer-Encoding: base64\n"
-            ),
-            Detected,
-        ),
-        (
-            "an attached message that states an encoding nobody knows",
-            format!(
-                "{DATED}{HEAD}Content-Type: message/rfc822\nContent-Transfer-Encoding: words\n\n\
-{HEAD}Content-Transfer-Encoding: quoted-printable\n\nwords\n{another}\n\
-{MARKER_IN_QUOTED_PRINTABLE}\n"
             ),
             Detected,
         ),
@@ -1898,6 +1905,7 @@ fn a_message_readers_read_differently_is_read_both_ways_or_named() {
         mailboxes_whose_section_never_closes(),
         mailboxes_whose_parts_begin_behind_a_separator(),
         mailboxes_of_base64_with_lone_signs_of_padding(),
+        mailboxes_of_attached_messages_sent_as_they_are(),
         mailboxes_whose_later_messages_are_encoded(),
         encoded_content_readers_disagree_on(),
         uuencoded_content_readers_disagree_on(),
