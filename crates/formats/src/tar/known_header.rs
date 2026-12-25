@@ -4,10 +4,10 @@ use crate::tar::header::{Block, Recognised, recognised_header};
 
 const AFTER_THE_DEVICES_BYTES: usize = 167;
 const AFTER_THE_LINK_BYTES: usize = 255;
+const DIGEST_IN_THE_LINK_OF_APK_TOOLS: &[u8; 11] = b"\0\0\0APK2@\0\x14\0";
 const SPACE: u8 = b' ';
 const START_OF_A_NUMBER_IN_BASE_256: u8 = 0x80;
 const START_OF_A_NEGATIVE_NUMBER: u8 = 0xff;
-const NAMES_OF_LONG_NAMES: [&[u8]; 2] = [b"././@LongLink", b"././@LongName"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KnownHeader {
@@ -21,12 +21,12 @@ pub enum KnownEntry {
         size: u64,
         is_named_as_a_folder: bool,
     },
-    ListOfAFolder,
-    SparseFile,
-    WithoutData,
-    WithoutDataForItsSize {
+    ListOfAFolder {
         size: u64,
     },
+    SparseFile,
+    WithoutData,
+    WithoutDataForItsSize,
     LongName {
         size: u64,
     },
@@ -59,13 +59,10 @@ impl KnownHeader {
         Number::known(fields.next::<12>()?)?;
         Octal::known(fields.next::<8>()?)?.value?;
         let [type_flag] = *fields.next::<1>()?;
-        let link = Text::known(fields.next::<100>()?)?;
+        Link::known(fields.next::<100>()?)?.is_of(type_flag)?;
         let after_the_link = fields.next::<AFTER_THE_LINK_BYTES>()?;
         fields.are_all_taken()?;
         let (writer, prefix) = Writer::and_prefix_known(after_the_link, type_flag)?;
-        if !link.0.is_empty() && !matches!(type_flag, b'1' | b'2' | b'x' | b'K' | b'L') {
-            return None;
-        }
         let entry = KnownEntry::known(type_flag, writer, name, prefix, size)?;
         Some(Self { entry, opened_as })
     }
@@ -76,6 +73,41 @@ impl KnownHeader {
 
     pub const fn opened_as(self) -> ObjectKind {
         self.opened_as
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Link {
+    Empty,
+    Name,
+    DigestOfApkTools,
+}
+
+impl Link {
+    fn known(field: &[u8; 100]) -> Option<Self> {
+        let mut fields = Fields(field);
+        if fields.next::<11>()? == DIGEST_IN_THE_LINK_OF_APK_TOOLS {
+            fields.next::<20>()?;
+            Zeros::known(fields.next::<69>()?)?;
+            fields.are_all_taken()?;
+            return Some(Self::DigestOfApkTools);
+        }
+        Text::known(field).map(|text| {
+            if text.0.is_empty() {
+                Self::Empty
+            } else {
+                Self::Name
+            }
+        })
+    }
+
+    fn is_of(self, type_flag: u8) -> Option<()> {
+        match self {
+            Self::Empty => true,
+            Self::Name => matches!(type_flag, b'1' | b'2' | b'x' | b'K' | b'L'),
+            Self::DigestOfApkTools => type_flag == b'0',
+        }
+        .then_some(())
     }
 }
 
@@ -93,7 +125,6 @@ impl KnownEntry {
         }
         let without_data = || (size.value == Some(0)).then_some(Self::WithoutData);
         let of_metadata = || size.value.filter(|size| *size > 0);
-        let of_a_long_name = || of_metadata().filter(|_| NAMES_OF_LONG_NAMES.contains(&name.0));
         match (type_flag, writer) {
             (0, Writer::Old | Writer::Gnu | Writer::Posix) | (b'0', _) | (b'7', Writer::Posix) => {
                 Some(Self::File {
@@ -104,19 +135,17 @@ impl KnownEntry {
             (b'1', Writer::Old | Writer::Posix) | (b'5', Writer::Posix) => {
                 Some(match size.value? {
                     0 => Self::WithoutData,
-                    size => Self::WithoutDataForItsSize { size },
+                    _ => Self::WithoutDataForItsSize,
                 })
             }
             (b'1' | b'2' | b'5', _)
             | (b'3' | b'4' | b'6', Writer::Gnu | Writer::Posix | Writer::Star) => without_data(),
             (b'V', Writer::Old) => (size.value.unwrap_or(0) == 0).then_some(Self::WithoutData),
-            (b'D', Writer::Gnu) => size.value.map(|_| Self::ListOfAFolder),
+            (b'D', Writer::Gnu) => size.value.map(|size| Self::ListOfAFolder { size }),
             (b'S', Writer::Gnu) => size.value.map(|_| Self::SparseFile),
-            (b'L', Writer::Gnu | Writer::Posix | Writer::PosixWithoutVersion | Writer::Star) => {
-                of_a_long_name().map(|size| Self::LongName { size })
-            }
+            (b'L', _) => of_metadata().map(|size| Self::LongName { size }),
             (b'K', Writer::Gnu | Writer::Posix | Writer::Star) => {
-                of_a_long_name().map(|size| Self::LongLink { size })
+                of_metadata().map(|size| Self::LongLink { size })
             }
             (b'x', Writer::Posix) => of_metadata().map(|size| Self::Records { size }),
             (b'X', Writer::Posix) => {
@@ -156,7 +185,7 @@ impl Writer {
             [0, 0, 0, 0, 0, 0, 0, 0] => Some(Self::Old),
             b"ustar  \0" => Some(Self::Gnu),
             b"ustar\x0000" => Some(Self::Posix),
-            b"ustar\0\0\0" => Some(Self::PosixWithoutVersion),
+            b"ustar\0\0\0" | b"ustar \0\0" => Some(Self::PosixWithoutVersion),
             _ => None,
         }
     }
@@ -172,8 +201,8 @@ impl Writer {
                 prefix_alone(fields.next::<AFTER_THE_DEVICES_BYTES>()?)
             }
             Self::Gnu => {
-                Octal::known(fields.next::<12>()?)?;
-                Octal::known(fields.next::<12>()?)?;
+                Number::known(fields.next::<12>()?)?;
+                Number::known(fields.next::<12>()?)?;
                 let of_a_sparse_file = fields.next::<143>()?;
                 if type_flag != b'S' {
                     Zeros::known(of_a_sparse_file)?;
@@ -182,8 +211,7 @@ impl Writer {
             }
             Self::Posix => known_prefix(fields.next::<AFTER_THE_DEVICES_BYTES>()?),
             Self::PosixWithoutVersion | Self::Star => {
-                Zeros::known(fields.next::<AFTER_THE_DEVICES_BYTES>()?)?;
-                Some(Text(&[]))
+                prefix_alone(fields.next::<AFTER_THE_DEVICES_BYTES>()?)
             }
         }
     }

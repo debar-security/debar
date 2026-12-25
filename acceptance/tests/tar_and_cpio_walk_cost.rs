@@ -146,6 +146,16 @@ fn walks() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+#[allow(clippy::indexing_slicing)]
+fn folder_with_the_list(list: &[u8]) -> Vec<u8> {
+    let mut record = Entry::of_type("f/", b'D', list).record();
+    record[257..265].copy_from_slice(b"ustar  \0");
+    record[148..156].fill(b' ');
+    let sum: u32 = record[..512].iter().map(|byte| u32::from(*byte)).sum();
+    record[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    record
+}
+
 fn walks_of_known_headers() -> Vec<(&'static str, Vec<u8>)> {
     let file = Entry::file("f", b"abcdefgh");
     vec![
@@ -175,6 +185,24 @@ fn walks_of_known_headers() -> Vec<(&'static str, Vec<u8>)> {
                 ]
                 .concat(),
             )),
+        ),
+        (
+            "extended headers full of records of a maker no reader knows",
+            ended(repeated(
+                &[
+                    Entry::of_type("PaxHeader", b'x', &b"7 A.b=\n".repeat(96 * 1024 / 7)).record(),
+                    Entry::file("f", b"").header(),
+                ]
+                .concat(),
+            )),
+        ),
+        (
+            "a long list of a folder",
+            ended(folder_with_the_list(&b"Ya\0".repeat(ARCHIVE_BYTES / 3))),
+        ),
+        (
+            "short lists of folders",
+            ended(repeated(&folder_with_the_list(b"Ya\0\0"))),
         ),
         (
             "long names before files",

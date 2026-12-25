@@ -62,15 +62,16 @@ What a scan finds inside a TAR archive, and how each entry is tested, as a user 
 
 - Programs do not read every header alike, so an archive can give one of them a file another does not see. A header is known only when every byte of it is in a form that ordinary archives have, as measured in those of GNU tar, bsdtar, star, pax, busybox, 7-Zip, and of Python, Go, Java, Perl, Ruby, JavaScript, Haskell and Erlang, old and new. An archive with any other header names `damaged-structure`, whether or not anything is found in it.
 - The known forms of the fields:
-  - a name, a link's name, an owner's name and a prefix are text, then zero bytes. A link's name stands only in a link, a long name or an extended header. Only a folder has no name, and then it has a prefix. A name says nothing of damage by the characters in it.
+  - a name, a link's name, an owner's name and a prefix are text, then zero bytes. A link's name stands only in a link, a long name or an extended header; a file may hold there the digest that Alpine's packager writes. Only a folder has no name, and then it has a prefix. A name says nothing of damage by the characters in it.
   - the checksum, the size, the mode and a device's numbers are octal digits after any spaces, with nothing but spaces and zero bytes after them. The checksum is the sum of the bytes taken as unsigned. The size is given; it is left empty only in a volume's label. An owner's number and the time may also be in base 256.
-  - the mark is none, GNU's, that of POSIX with version `00` or with zeros, or that of old star at the header's end. What follows it is as the writers of that mark leave it, and zeros elsewhere.
+  - the mark is none, GNU's, that of POSIX with version `00` or with zeros after it or after a space, or that of old star at the header's end. What follows it is as the writers of that mark leave it, and zeros elsewhere.
 - The known types, each under the marks it was measured with: a file (`0`, a zero byte, `7`), a link (`1`, `2`), a device, a folder, a pipe (`3` to `6`), GNU's folder list, sparse file, volume label, long name and long link (`D`, `S`, `V`, `L`, `K`), and extended headers (`x`, `X`, `g`).
 - What an entry holds is known too:
-  - a file with data is not named as a folder, by its header, its long name or its extended path;
-  - an entry of another type has no data. A hard link and a folder of old writers may still declare a size, where zeros or a known header follow;
+  - a file with data is not named as a folder by its long name or its extended path, nor by its header where no long name stands in for that;
+  - a folder's list is names, each after the letter GNU tar gives it and before a zero byte, and zeros after the last;
+  - an entry of another type has no data. A hard link and a folder of old writers may still declare a size, where zeros or a header follow;
   - a long name is a path of at most 4,095 bytes with no name in it longer than 255 and no control character, with at most one zero byte after it;
-  - extended headers are whole records of at most 96 KiB each, with keys writers use, a path that is not empty and holds no end of line, and a size that is the header's own. One for every file holds only comments and labels;
+  - extended headers are whole records of at most 96 KiB each, with keys that readers know, or in capitals a maker's name whose keys none of them knows, as POSIX leaves to makers, a path that is not empty and holds no end of line, and a size that is the header's own. One for every file gives no path and no size;
   - before a file stand at most one long name, one long link and one extended header after them, and any for every file before all of those. A file follows them.
 - From the first header that is not known, every block that is a header is read, wherever it lies and past the archive's end too. The data after each header the reference scanner passes over is scanned as extra content (`extra-content`), by the header's own size and by each size stated for it.
 - From a hard link or folder that declares a size, headers are read the same way, and one of them that is not known names the archive.

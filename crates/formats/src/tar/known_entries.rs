@@ -10,7 +10,9 @@ use crate::tar::header::{
     holds_a_sparse_file, holds_extended_records, size_of_the_data_after,
 };
 use crate::tar::known_header::{KnownEntry, KnownHeader};
-use crate::tar::known_records::{KnownRecords, known_long_name_is_a_folders};
+use crate::tar::known_records::{
+    KnownRecords, is_a_list_of_a_folder, known_long_name_is_a_folders,
+};
 
 const UNITS_FOR_A_HEADER: u64 = 64;
 
@@ -142,25 +144,31 @@ impl Waiting {
                 size,
                 is_named_as_a_folder,
             } => {
-                let is_named_before_as_a_folder = self
-                    .records
-                    .and_then(KnownRecords::names_a_folder)
-                    .or(self.long_name_is_a_folders)
-                    .unwrap_or(is_named_as_a_folder);
-                let is_a_folder_to_a_reader = is_named_before_as_a_folder
-                    || (self.has_a_reader_without_the_records && is_named_as_a_folder);
+                let by_the_records = self.records.and_then(KnownRecords::names_a_folder);
+                let without_the_records = self.long_name_is_a_folders;
+                let by_the_header = is_named_as_a_folder
+                    && without_the_records.is_none()
+                    && (by_the_records.is_none() || self.has_a_reader_without_the_records);
+                let is_a_folder_to_a_reader = by_the_records == Some(true)
+                    || without_the_records == Some(true)
+                    || by_the_header;
                 is_entry(
                     size_stated.is_none_or(|stated| stated == size)
                         && (size == 0 || !is_a_folder_to_a_reader),
                 )
             }
             KnownEntry::WithoutData => is_entry(size_stated.is_none_or(|stated| stated == 0)),
-            KnownEntry::ListOfAFolder | KnownEntry::SparseFile => is_entry(size_stated.is_none()),
-            KnownEntry::WithoutDataForItsSize { size } => {
-                let is_known = self.records.is_none()
-                    && is_followed_as_an_entry_without_data(archive, data_at, size)?;
-                is_known.then_some(Followed::EntryWithoutDataForItsSize)
+            KnownEntry::ListOfAFolder { size } => {
+                let Some(data) = data(size).filter(|_| size_stated.is_none()) else {
+                    return Ok(None);
+                };
+                is_entry(is_a_list_of_a_folder(archive, data)?)
             }
+            KnownEntry::SparseFile => is_entry(size_stated.is_none()),
+            KnownEntry::WithoutDataForItsSize => self
+                .records
+                .is_none()
+                .then_some(Followed::EntryWithoutDataForItsSize),
             KnownEntry::LongName { size } => {
                 let is_first = self.long_name_is_a_folders.is_none() && self.records.is_none();
                 let Some(data) = data(size).filter(|_| is_first) else {
@@ -213,18 +221,6 @@ impl Waiting {
     }
 }
 
-fn is_followed_as_an_entry_without_data(
-    archive: &Object<'_>,
-    at: u64,
-    size: u64,
-) -> Result<bool, InputError> {
-    Ok(match what_follows_a_link(archive, at, size)? {
-        WhatFollowsALink::Header(next) => KnownHeader::of(&next).is_some(),
-        WhatFollowsALink::Zeros | WhatFollowsALink::DataBehindZeros => true,
-        WhatFollowsALink::Data => false,
-    })
-}
-
 fn may_be_of_a_sparse_file(
     archive: &Object<'_>,
     at: u64,
@@ -244,7 +240,7 @@ fn may_be_of_a_sparse_file(
 }
 
 pub enum WhatFollowsALink {
-    Header(Box<Block>),
+    Header,
     Zeros,
     DataBehindZeros,
     Data,
@@ -268,7 +264,7 @@ pub fn what_follows_a_link(
     let mut block: Block = [0; BLOCK_BYTES];
     archive.read_at(at, &mut block)?;
     if checksum_holds(&block) {
-        return Ok(WhatFollowsALink::Header(Box::new(block)));
+        return Ok(WhatFollowsALink::Header);
     }
     if block.iter().any(|byte| *byte != 0) {
         return Ok(WhatFollowsALink::Data);

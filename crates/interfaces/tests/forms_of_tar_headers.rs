@@ -183,7 +183,7 @@ fn is_named_beside_two_files(what: &[u8]) -> bool {
 fn a_type_is_known_only_under_the_marks_ordinary_archives_have_it_under() {
     for mark in MARKS {
         let known: &[u8] = match mark {
-            Mark::None => b"\x00125V0",
+            Mark::None => b"\x00125V0L",
             Mark::Gnu => b"\x000123456DLK",
             Mark::Posix => b"\x0001234567LKxXg",
             Mark::PosixWithoutVersion => b"0125L",
@@ -222,7 +222,11 @@ fn a_byte_that_belongs_to_no_known_form_is_named_wherever_it_stands() {
                 of_a_text(PREFIX_AT, 0),
             ]),
             Mark::PosixWithoutVersion => {
-                texts.extend([of_a_text(USER_NAME_AT, 0), of_a_text(GROUP_NAME_AT, 0)]);
+                texts.extend([
+                    of_a_text(USER_NAME_AT, 0),
+                    of_a_text(GROUP_NAME_AT, 0),
+                    of_a_text(PREFIX_AT, 0),
+                ]);
             }
             Mark::Star => texts.extend([
                 of_a_text(UNSET_BYTE_OF_STAR_AT, 0),
@@ -339,7 +343,12 @@ fn numbers_no_reader_is_led_by_are_known_in_base_256() {
 fn what_an_entry_says_is_known_only_where_its_type_says_it() {
     let nameless = |mark: Mark, type_flag: u8| Header::new(mark, type_flag).named(b"");
     let times = b"15313344406 15313344406 ";
-    let sized = |mark: Mark, type_flag: u8| Header::new(mark, type_flag).sized(4096);
+    let digest = |type_flag: u8, after_it: u8| {
+        Header::new(Mark::Posix, type_flag)
+            .with(LINK_AT, b"\0\0\0APK2@\0\x14\0")
+            .with(LINK_AT + 11, &[0x8b; 20])
+            .with(LINK_AT + 31, &[after_it])
+    };
     for (what, header, is_known) in [
         (
             "a nameless folder with a prefix",
@@ -404,11 +413,36 @@ fn what_an_entry_says_is_known_only_where_its_type_says_it() {
             Header::new(Mark::Gnu, b'0').with(LINK_AT, b"first"),
             false,
         ),
+        ("a digest of apk-tools", digest(b'0', b'\0'), true),
+        (
+            "a digest of apk-tools in a link",
+            digest(b'2', b'\0'),
+            false,
+        ),
+        ("a digest of apk-tools and more", digest(b'0', b'x'), false),
+        (
+            "a digest of another form",
+            Header::new(Mark::Posix, b'0').with(LINK_AT, b"\0\0\0APK2A\0\x14\0"),
+            false,
+        ),
         (
             "a file named as a folder",
             Header::new(Mark::Posix, b'0').named(b"folder/"),
             true,
         ),
+    ] {
+        assert_eq!(
+            is_named_beside_two_files(&header.before(b"")),
+            !is_known,
+            "{what}"
+        );
+    }
+}
+
+#[test]
+fn an_entry_without_data_is_known_with_a_size_only_as_old_writers_give_it() {
+    let sized = |mark: Mark, type_flag: u8| Header::new(mark, type_flag).sized(4096);
+    for (what, header, is_known) in [
         ("a sized folder", sized(Mark::Posix, b'5'), true),
         ("a sized folder of GNU", sized(Mark::Gnu, b'5'), false),
         ("a sized hard link", sized(Mark::Posix, b'1'), true),
@@ -419,11 +453,8 @@ fn what_an_entry_says_is_known_only_where_its_type_says_it() {
         ("a sized pipe", sized(Mark::Posix, b'6'), false),
         ("a sized label", sized(Mark::None, b'V'), false),
     ] {
-        assert_eq!(
-            is_named_beside_two_files(&header.before(b"")),
-            !is_known,
-            "{what}"
-        );
+        let entry = header.before(b"");
+        assert_eq!(is_named_beside_two_files(&entry), !is_known, "{what}");
     }
     let link_with_data = Header::new(Mark::Posix, b'1').holding(&text("data", BLOCK));
     assert!(is_named_beside_two_files(&link_with_data));
@@ -491,6 +522,21 @@ fn what_stands_before_a_file_is_known_in_the_orders_writers_use() {
         ("a path", path(), true),
         ("records of Sun", of_sun(), false),
         (
+            "a long name of a folder and a path of a file",
+            [long(b'L', b"a folder/\0"), path()].concat(),
+            false,
+        ),
+        (
+            "a long name of a file and a path of a folder",
+            [name(), records(b'x', &[record("path", b"a folder/")])].concat(),
+            false,
+        ),
+        (
+            "a long name and a path only some readers take",
+            [name(), records(b'X', &[record("path", b"a file")])].concat(),
+            true,
+        ),
+        (
             "a path only some readers take",
             records(b'X', &[record("path", b"a file")]),
             false,
@@ -517,6 +563,8 @@ fn a_long_name_is_known_as_text_and_at_most_one_zero() {
         (b"a\nname\0", false),
         (b"\0", false),
         (&[&b"folder/".repeat(585)[..4094], b"\0"].concat(), true),
+        (&[&b"names/of".repeat(512)[..4095], b"\0"].concat(), true),
+        (&[&b"names/of".repeat(513)[..4097], b"\0"].concat(), false),
         (&[&b"folder/".repeat(586)[..4097], b"\0"].concat(), false),
     ] {
         for type_flag in *b"LK" {
@@ -529,6 +577,9 @@ fn a_long_name_is_known_as_text_and_at_most_one_zero() {
     assert!(is_named_beside_two_files(&[padded, file(700)].concat()));
     let under_another_name = Header::new(Mark::Gnu, b'L').holding(b"a name\0");
     let entry = [under_another_name, file(700)].concat();
+    assert!(!is_named_beside_two_files(&entry));
+    let under_no_name = Header::new(Mark::Gnu, b'L').named(b"").holding(b"a name\0");
+    let entry = [under_no_name, file(700)].concat();
     assert!(is_named_beside_two_files(&entry));
 }
 
@@ -550,6 +601,8 @@ fn records_are_known_by_their_length_key_and_value() {
         (one("path", b"two\nlines"), false),
         (one("path", b"a\0name"), false),
         ([one("path", b"a"), one("path", b"b")].concat(), false),
+        (b"11 path=ab\n".to_vec(), true),
+        (b"011 path=a\n".to_vec(), false),
         (one("size", b"100"), false),
         (one("size", b"+700"), false),
         (one("size", b" 700"), false),
@@ -558,7 +611,24 @@ fn records_are_known_by_their_length_key_and_value() {
         (one("size", b""), false),
         ([one("size", b"700"), one("size", b"700")].concat(), false),
         (one("mtime", b"1\n2"), false),
+        (one("comment", b"two\nlines"), true),
+        (one("RHT.security.selinux", b"a:b:c\0"), true),
+        (one("MSWINDOWS.xattr.KERNEL.A", b"\0\n"), true),
+        (one("APK-TOOLS.checksum.SHA1", b"0123"), true),
+        (one("ANY_VENDOR2.key", b"a value\0\n"), true),
+        (one("VENDOR.", b"value"), false),
+        (one("VENDOR", b"value"), false),
+        (one("Vendor.key", b"value"), false),
+        (one("2VENDOR.key", b"value"), false),
+        (one("GNU.unheard.of", b"value"), false),
+        (one("SCHILY.unheard.of", b"value"), false),
+        (one("LIBARCHIVE.unheard.of", b"value"), false),
+        (one("GOLANG.unheard.of", b"value"), false),
+        (one("MSWINDOWS.unheard.of", b"value"), false),
+        (one("RHT.unheard.of", b"value"), false),
+        (one("SUN.unheard.of", b"value"), false),
         (one("unheard.of", b"value"), false),
+        (vec![], false),
         (one("Path", b"a name"), false),
         (b"013 path=name\n".to_vec(), false),
         (b" 13 path=name\n".to_vec(), false),
@@ -573,7 +643,8 @@ fn records_are_known_by_their_length_key_and_value() {
         assert_eq!(beside(b'x', &bytes), !is_known, "{what:?}");
     }
     assert!(!beside(b'g', &one("comment", b"words")));
-    for key in ["path", "size", "mtime"] {
+    assert!(!beside(b'g', &one("mtime", b"5")));
+    for key in ["path", "linkpath", "size", "GNU.sparse.size", "unheard.of"] {
         assert!(beside(b'g', &one(key, b"700")), "{key}");
     }
     let mut padded = records(b'x', &[one("mtime", b"5")]);
@@ -602,6 +673,53 @@ fn an_unknown_header_within_what_a_sized_link_may_hold_is_named() {
 }
 
 #[test]
+fn what_follows_a_link_with_a_size_is_named_unless_it_is_a_header_or_nothing() {
+    let link = || Header::new(Mark::Posix, b'1').sized(2 * BLOCK).before(b"");
+    let nameless_folder = Header::new(Mark::Posix, b'5')
+        .named(b"")
+        .with(PREFIX_AT, b"folder/")
+        .before(b"");
+    assert!(!is_named_beside_two_files(&link()));
+    assert!(!is_named_beside_two_files(
+        &[link(), nameless_folder].concat()
+    ));
+    assert!(is_named_beside_two_files(
+        &[link(), text("words", 2 * BLOCK)].concat()
+    ));
+}
+
+#[test]
+fn a_long_name_or_records_that_nothing_follows_are_named() {
+    for before in [
+        long(b'L', b"a long name\0"),
+        records(b'x', &[record("path", b"a file")]),
+    ] {
+        for end in [0, 2 * BLOCK] {
+            let archive = [file(700), before.clone(), vec![0; end]].concat();
+            assert!(is_named(&archive));
+        }
+    }
+}
+
+#[test]
+fn an_archive_after_the_end_is_named_when_its_first_header_is_unknown() {
+    let end = vec![0; 2 * BLOCK];
+    let joined = |first: Header| [file(700), end.clone(), first.before(b""), end.clone()].concat();
+    for mark in [Mark::None, Mark::Gnu, Mark::Posix] {
+        assert!(!is_named(&joined(Header::new(mark, b'0'))));
+        assert!(is_named(&joined(
+            Header::new(mark, b'0').with(LINK_AT, b"first")
+        )));
+    }
+    let summed_as_signed = Header::new(Mark::Posix, b'0')
+        .named(b"\xc3\xa9")
+        .summed(|sum| format!("{:06o}\0 ", sum - 2 * 256));
+    assert!(is_named(
+        &[file(700), end.clone(), summed_as_signed, end].concat()
+    ));
+}
+
+#[test]
 fn archives_joined_after_the_end_name_nothing_whatever_their_first_name_begins_with() {
     let end = vec![0; 2 * BLOCK];
     for name in ["$RECYCLE", "[id].js", "#notes", "{a}", "MZ", "070701", "PK"] {
@@ -610,5 +728,35 @@ fn archives_joined_after_the_end_name_nothing_whatever_their_first_name_begins_w
             let archive = [file(700), end.clone(), second.holding(b"data"), end.clone()].concat();
             assert!(!is_named(&archive), "{name} {mark:?}");
         }
+    }
+}
+
+#[test]
+fn a_list_of_a_folder_is_known_by_its_items() {
+    let long_item = [b"Y".as_slice(), &b"n".repeat(300_000), b"\0\0"].concat();
+    for (what, list, is_known) in [
+        ("nothing", vec![], true),
+        ("no item", b"\0".to_vec(), true),
+        ("each item", b"Ya\0Nb\0Dc\0Rd\0Te\0Xf\0\0".to_vec(), true),
+        ("an item without a name", b"T\0\0".to_vec(), true),
+        ("no zero at its end", b"Ya\0".to_vec(), true),
+        ("a long item", long_item, true),
+        ("an item cut short", b"Ya\0Nb".to_vec(), false),
+        ("an item of another letter", b"Ya\0Zb\0\0".to_vec(), false),
+        ("bytes after its end", b"Ya\0\0Nb\0\0".to_vec(), false),
+        ("a file", Entry::file("Yes", b"").header(), false),
+    ] {
+        let entry = Header::new(Mark::Gnu, b'D')
+            .named(b"folder/")
+            .holding(&list);
+        assert_eq!(is_named_beside_two_files(&entry), !is_known, "{what}");
+    }
+    let mut padded = Header::new(Mark::Gnu, b'D').holding(b"Ya\0\0");
+    padded[BLOCK + 100] = b'x';
+    assert!(is_named_beside_two_files(&padded));
+    for of_type in *b"DS" {
+        let entry = Header::new(Mark::Gnu, of_type).holding(b"Ya\0\0");
+        let sized = records(b'x', &[record("size", b"4")]);
+        assert!(is_named_beside_two_files(&[sized, entry].concat()));
     }
 }

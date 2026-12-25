@@ -210,7 +210,7 @@ impl HeadersPassedOver {
             if entry_type == EntryType::NotFollowed
                 && matches!(
                     what_follows_a_link(archive, data_at, size)?,
-                    WhatFollowsALink::Header(_) | WhatFollowsALink::Zeros
+                    WhatFollowsALink::Header | WhatFollowsALink::Zeros
                 )
             {
                 continue;

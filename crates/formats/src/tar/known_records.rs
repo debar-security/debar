@@ -20,13 +20,21 @@ const KEYS: &[(&[u8], Value)] = &[
     (b"gid", Value::Line),
     (b"uname", Value::Line),
     (b"gname", Value::Line),
-    (b"comment", Value::Line),
+    (b"comment", Value::Bytes),
     (b"hdrcharset", Value::Line),
     (b"GNU.dumpdir", Value::Bytes),
     (b"LIBARCHIVE.creationtime", Value::Line),
     (b"MSWINDOWS.fileattr", Value::Line),
     (b"MSWINDOWS.rawsd", Value::Line),
+    (b"GNU.crc32", Value::Line),
+    (b"LIBARCHIVE.symlinktype", Value::Line),
+    (b"MSWINDOWS.mountpoint", Value::Line),
+    (b"MSWINDOWS.sd", Value::Line),
+    (b"RHT.security.selinux", Value::Bytes),
+    (b"SCHILY.acl.ace", Value::Bytes),
     (b"SCHILY.dev", Value::Line),
+    (b"SCHILY.devmajor", Value::Line),
+    (b"SCHILY.devminor", Value::Line),
     (b"SCHILY.ino", Value::Line),
     (b"SCHILY.nlink", Value::Line),
     (b"SCHILY.fflags", Value::Line),
@@ -36,10 +44,18 @@ const KEYS: &[(&[u8], Value)] = &[
 const STARTS_OF_KEYS: &[(&[u8], Value)] = &[
     (b"SCHILY.xattr.", Value::Bytes),
     (b"LIBARCHIVE.xattr.", Value::Bytes),
-    (b"NODETAR.", Value::Line),
+    (b"MSWINDOWS.xattr.", Value::Bytes),
+];
+const VENDORS_WHOSE_KEYS_READERS_KNOW: [&[u8]; 7] = [
+    b"GNU",
+    b"GOLANG",
+    b"LIBARCHIVE",
+    b"MSWINDOWS",
+    b"RHT",
+    b"SCHILY",
+    b"SUN",
 ];
 const KEYS_FOR_EVERY_FILE: &[&[u8]] = &[
-    b"comment",
     b"GNU.volume.label",
     b"SCHILY.archtype",
     b"SCHILY.release",
@@ -47,6 +63,15 @@ const KEYS_FOR_EVERY_FILE: &[&[u8]] = &[
     b"SCHILY.volhdr.dumpdate",
     b"SCHILY.volhdr.volno",
 ];
+
+const LETTERS_OF_ITEMS: &[u8] = b"YNDRTX";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InAList {
+    AnItem,
+    AName,
+    Zeros,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Value {
@@ -71,7 +96,16 @@ impl KnownRecords {
 
     pub fn for_every_file(archive: &Object<'_>, data: ObjectWindow) -> Result<bool, InputError> {
         let known = Self::when_every_record_is(archive, data, |known, key, value| {
-            (KEYS_FOR_EVERY_FILE.contains(&key) && is_a_line(value)).then_some(known)
+            let is_known = if KEYS_FOR_EVERY_FILE.contains(&key) {
+                is_a_line(value)
+            } else {
+                match value_of(key)? {
+                    Value::Path | Value::Size => false,
+                    Value::Line => is_a_line(value),
+                    Value::Bytes => true,
+                }
+            };
+            is_known.then_some(known)
         })?;
         Ok(known.is_some())
     }
@@ -169,6 +203,31 @@ pub fn known_long_name_is_a_folders(
     Ok(is_known.then(|| path.ends_with(b"/")))
 }
 
+pub fn is_a_list_of_a_folder(archive: &Object<'_>, data: ObjectWindow) -> Result<bool, InputError> {
+    let mut at = data.offset;
+    let mut piece = Vec::new();
+    let mut next = InAList::AnItem;
+    while at < data.end() {
+        let read = data.end().saturating_sub(at).min(RECORDS_READ_AT_ONCE);
+        archive
+            .work()
+            .charge_bytes_within_the_budget(ByteWork::Digested, read)?;
+        piece.resize(usize::try_from(read).unwrap_or(0), 0);
+        archive.read_at(at, &mut piece)?;
+        for byte in &piece {
+            next = match (next, *byte) {
+                (InAList::AnItem | InAList::Zeros, 0) => InAList::Zeros,
+                (InAList::AnItem, letter) if LETTERS_OF_ITEMS.contains(&letter) => InAList::AName,
+                (InAList::AName, 0) => InAList::AnItem,
+                (InAList::AName, _) => InAList::AName,
+                (InAList::AnItem | InAList::Zeros, _) => return Ok(false),
+            };
+        }
+        at = at.saturating_add(read);
+    }
+    Ok(next != InAList::AName && is_filled_with_zeros(archive, data)?)
+}
+
 fn is_filled_with_zeros(archive: &Object<'_>, data: ObjectWindow) -> Result<bool, InputError> {
     let filled = data
         .offset
@@ -204,6 +263,17 @@ fn value_of(key: &[u8]) -> Option<Value> {
                 .find(|(start, _)| key.starts_with(start))
         })
         .map(|(_, value)| *value)
+        .or_else(|| is_of_a_vendor_no_reader_knows(key).then_some(Value::Bytes))
+}
+
+fn is_of_a_vendor_no_reader_knows(key: &[u8]) -> bool {
+    let vendor = key.split(|byte| *byte == b'.').next().unwrap_or_default();
+    vendor.first().is_some_and(u8::is_ascii_uppercase)
+        && vendor.iter().all(|byte| {
+            byte.is_ascii_uppercase() || byte.is_ascii_digit() || matches!(*byte, b'-' | b'_')
+        })
+        && key.len() > vendor.len().saturating_add(1)
+        && !VENDORS_WHOSE_KEYS_READERS_KNOW.contains(&vendor)
 }
 
 fn as_writers_state_it(value: &[u8]) -> Option<u64> {
