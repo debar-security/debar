@@ -21,7 +21,7 @@ const UNITS_FOR_A_VOLUME: u64 = 16;
 const READ_FOR_A_UNIT: u64 = 32;
 const COMPARED_AT_ONCE: u64 = 8192;
 const LOOKED_AT_FOR_A_UNIT: u64 = 8;
-const COMPARED_FOR_A_UNIT: u64 = 256;
+const COMPARED_FOR_A_UNIT: u64 = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Segment {
