@@ -7,6 +7,7 @@ use crate::accounts::AccountsForItself;
 use crate::byte_store::released_unfinished;
 use crate::context::{ModuleContext, NormalisedText, ViewSizeBound};
 use crate::facts::LeftByASwitch;
+use crate::formats::Format;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource, Stage,
 };
@@ -20,6 +21,19 @@ pub static PLAIN_TEXT: PlainText = PlainText;
 pub struct ScriptText;
 
 pub static SCRIPT_TEXT: ScriptText = ScriptText;
+
+pub const FORMAT: Format = Format {
+    name: "plain_text",
+    kinds: &[
+        ObjectKind::Text,
+        ObjectKind::TextUtf8,
+        ObjectKind::TextUtf16LittleEndian,
+        ObjectKind::TextUtf16BigEndian,
+        ObjectKind::Script,
+    ],
+    found_inside: &[],
+    opened_by: &[&PLAIN_TEXT, &SCRIPT_TEXT],
+};
 
 const TEXT_KINDS: [ObjectKind; 4] = [
     ObjectKind::Text,

@@ -34,6 +34,7 @@ use debar_image::{FoundBy, ObjectKind};
 use debar_platform::input::InputError;
 
 use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
@@ -55,6 +56,13 @@ const LARGEST_TEXT_CHECKED_FOR_LINKS: usize = 100 * 1024;
 pub struct MailMessages;
 
 pub static MAIL_MESSAGES: MailMessages = MailMessages;
+
+pub const FORMAT: Format = Format {
+    name: "mail",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&MAIL_MESSAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [ObjectKind::Mail, ObjectKind::Mhtml];
 

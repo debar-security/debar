@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod accounts;
+mod alz;
 mod any_partition;
 mod apple_disk_image;
 mod arj;
@@ -9,8 +10,10 @@ mod authenticode;
 mod autoit;
 mod auxiliary_content;
 mod beyond_the_reference;
+mod binhex;
 mod branch_checkpoints;
 mod branch_conversion;
+mod btrfs;
 mod byte_store;
 mod byte_stream;
 mod bzip2;
@@ -21,12 +24,15 @@ pub use charged_list::ChargedItems;
 mod compressed_bits;
 mod context;
 mod cpio;
+mod cryptff;
 mod decoded_child;
 mod decoded_window;
 mod decoder_history;
 mod decoding;
 mod decoding_tally;
 mod deflate_decoder;
+mod egg;
+mod encoded_scripts;
 mod encoded_text;
 mod executable_layout;
 mod facts;
@@ -35,15 +41,20 @@ mod filter_chain;
 mod filtered_history;
 mod flash;
 mod folder_kept;
+mod formats;
 mod fsg_packed_executables;
 mod gzip;
 mod hangul3_documents;
 mod held_bytes;
+mod help_file;
+mod hfs_plus;
 mod html;
 mod in_place_sort;
 mod inflater;
+mod install_shield;
 mod installer_payloads;
 mod instruction_decoding;
+mod iso_9660;
 mod kept_window;
 mod lha;
 mod limits;
@@ -60,11 +71,14 @@ mod mbr_partition_table;
 mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
+mod nullsoft_installer;
 mod object;
 mod ole1_package;
 mod ole2;
 mod ole2_behind_its_size;
+mod onenote;
 mod packed_executables;
+mod partition_tables;
 mod pdf;
 mod pespin_packed_executables;
 mod petite_packed_executables;
@@ -80,23 +94,31 @@ mod raw_deflate_stream;
 mod resource_fork;
 mod rtf;
 mod scan_room;
+mod self_extracting;
 mod seven_zip;
 mod signature_program;
 mod solid_blocks;
 mod stands_unopened;
+mod symbian;
 mod szdd;
 mod tar;
 mod tnef;
+mod udf;
 mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
+mod utf_16_pages;
+mod uuencoded_files;
 mod volume_behind_another_mark;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
+mod windows_executables;
 mod wwpack_packed_executables;
+mod xar_archive;
 mod xml_document;
+mod xml_documents;
 mod xz;
 mod yc_packed_executables;
 mod zip;
@@ -164,6 +186,7 @@ pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
 pub use cpio::{CPIO_ARCHIVES, CpioArchives};
 pub use flash::{FLASH_FILES, FlashFiles};
+pub use formats::{BUILT_IN_MODULES, FORMATS, Format};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
@@ -204,37 +227,3 @@ pub use windows_executable_signatures::{
 pub use xml_document::{XmlDocument, office_document_in_xml};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
-
-pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
-    &ZIP_ARCHIVES,
-    &GZIP_FILES,
-    &BZIP2_FILES,
-    &XZ_FILES,
-    &SZDD_FILES,
-    &SEVEN_ZIP_ARCHIVES,
-    &CABINET_ARCHIVES,
-    &RAR_ARCHIVES,
-    &TAR_ARCHIVES,
-    &CPIO_ARCHIVES,
-    &ARJ_ARCHIVES,
-    &AUTOIT_SCRIPTS,
-    &LHA_ARCHIVES,
-    &APPLE_DISK_IMAGES,
-    &PARTITIONS_OF_ANY_KIND,
-    &TNEF_FILES,
-    &MACH_O_UNIVERSAL_BINARIES,
-    &OLE2_DOCUMENTS,
-    &OLE2_DOCUMENTS_BEHIND_THEIR_SIZE,
-    &HANGUL_3_DOCUMENTS,
-    &PDF_DOCUMENTS,
-    &FLASH_FILES,
-    &RTF_DOCUMENTS,
-    &HTML_PAGES,
-    &MAIL_MESSAGES,
-    &PLAIN_TEXT,
-    &SCRIPT_TEXT,
-    &WINDOWS_EXECUTABLE_SECTIONS,
-    &WINDOWS_EXECUTABLE_SIGNATURES,
-    &PACKED_EXECUTABLES,
-    &INSTALLER_PAYLOADS,
-];

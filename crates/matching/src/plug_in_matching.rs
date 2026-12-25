@@ -1,32 +1,32 @@
+use std::cell::OnceCell;
+
 use debar_image::{
     AutomatonMalformed, BacktrackingProgram, ComparisonRecord, ExecutableAnchor,
     ExpressionAnchoring, ExpressionMatches, ExpressionRecord, ExpressionTrigger, Image, ImageError,
-    InPlaceAutomaton, LazyExpression, MatchingPass, Placement, PlugInSubsignatures,
-    PlugInsMalformed, RecordedForm, ReportWindows, SignatureGroup, automaton_in_place,
-    compile_text, compile_text_lazily,
+    InPlaceAutomaton, MatchingPass, Placement, PlugInSubsignatures, PlugInsMalformed, RecordedForm,
+    ReportWindows, SignatureGroup, automaton_in_place, compile_text_lazily, texts_of,
 };
 use debar_platform::input::InputError;
-use regex_automata::dfa::Automaton as _;
-use regex_automata::{Anchored, HalfMatch, Input};
+use regex_automata::Anchored;
 
-use crate::backtracking_search::{
-    BacktrackingBound, BacktrackingSearch, SubjectBytes, search_subject,
-};
+use crate::backtracking_search::{BacktrackingBound, BacktrackingSearch, Machine, SubjectBytes};
 use zerocopy::IntoBytes;
 
 use crate::byte_values::comparisons_hold;
+use crate::compiled_text_search::CompiledTextSearch;
 use crate::executable_layout::{LayoutState, placed_starts};
 use crate::expression_search::{
-    ExpressionSearchFailure, FirstMatchEnd, LazyExpressionCache, SharedSearch,
-    first_match_ends_sharing_one_read, search_in_place, search_in_place_from_its_end,
-    search_lazily,
+    ExpressionSearchFailure, FirstMatchEnd, HeldSubject, SearchedBytes, SharedSearch,
+    first_end_in_place, first_match_ends_sharing_one_read, matches_in_place,
+    start_of_the_match_ending_at, starts_where_it_is_searched_from,
 };
 use crate::logical_state::ObjectContext;
 use crate::logical_state::{CountedMatches, LogicalState};
 use crate::pattern_scan::{PatternScanError, PatternSettings};
-use crate::searched_work::{SearchedWork, searched_whole_within_one_step, units_searching};
+use crate::searched_work::{SearchedWork, units_searching};
+use crate::text_present::{TextPresent, first_piece_of_one_of};
 use crate::whole_object::{ObjectPages, PagedSubject, WholeObject};
-use crate::work_meter::{SetupWork, WorkMeter};
+use crate::work_meter::{ExpressionWork, WorkMeter};
 
 const START_WRAPPED_TO_ANYWHERE: u32 = u32::MAX;
 const START_WRAPPED_TO_NOWHERE: u32 = u32::MAX - 1;
@@ -136,6 +136,7 @@ fn search_expressions<'m>(
         }
         WholeObject::Held(_) => Vec::new(),
     };
+    let mut ruling_out = RulingOut::default();
     let mut next_index = 0;
     while let Some((index, trigger)) = next_armed_trigger(plug_ins, state, next_index) {
         next_index = index.saturating_add(1);
@@ -154,15 +155,31 @@ fn search_expressions<'m>(
         else {
             continue;
         };
+        work.charge_expression_within_the_budget(ExpressionWork::Considered {
+            alternatives: record.required_text.len(),
+        })
+        .map_err(PatternScanError::Input)?;
+        let MayMatch::From(first_start) = ruling_out.where_it_may_match(&record, object, work)?
+        else {
+            continue;
+        };
+        let spent_before = work.spent();
         let known_first_end = known_first_ends
             .get(index)
             .copied()
             .unwrap_or(FirstMatchEnd::Unknown);
-        let (starts, gave_up) = expression_starts(&record, request, object, known_first_end, work)
-            .map_err(|failure| match failure {
-                ExpressionFailure::Malformed => malformed(group, PlugInsMalformed::Expression),
-                ExpressionFailure::Input(error) => PatternScanError::Input(error),
-            })?;
+        let (starts, gave_up) = expression_starts(
+            (&record, first_start),
+            request,
+            object,
+            known_first_end,
+            work,
+        )
+        .map_err(|failure| match failure {
+            ExpressionFailure::Malformed => malformed(group, PlugInsMalformed::Expression),
+            ExpressionFailure::Input(error) => PatternScanError::Input(error),
+        })?;
+        ruling_out.searched_alone(&record, work.spent().saturating_sub(spent_before));
         if let Some(bound) = gave_up {
             searched.bound_reached(bound);
         }
@@ -176,6 +193,86 @@ fn search_expressions<'m>(
         }
     }
     Ok(())
+}
+
+enum MayMatch {
+    Nowhere,
+    From(usize),
+}
+
+#[derive(Default)]
+struct RulingOut {
+    units_searching_alone: u64,
+    present: Option<TextPresent>,
+}
+
+impl RulingOut {
+    fn searched_alone(&mut self, record: &ExpressionRecord<'_>, units: u64) {
+        if !record.required_text.is_empty() {
+            self.units_searching_alone = self.units_searching_alone.saturating_add(units);
+        }
+    }
+
+    fn where_it_may_match(
+        &mut self,
+        record: &ExpressionRecord<'_>,
+        object: &WholeObject<'_>,
+        work: &WorkMeter,
+    ) -> Result<MayMatch, PatternScanError> {
+        if object.length() < u64::from(record.shortest_match) {
+            return Ok(MayMatch::Nowhere);
+        }
+        let WholeObject::Held(held) = object else {
+            return Ok(MayMatch::From(0));
+        };
+        let longest_match = usize::try_from(record.longest_match).unwrap_or(usize::MAX);
+        let mut first_start = 0;
+        if record.required_run.is_required() {
+            let looked_for = record.required_run.looked_for_in(held);
+            work.charge_expression_within_the_budget(ExpressionWork::RunLookedFor {
+                examined: looked_for.examined,
+                places_tried: looked_for.places_tried,
+            })
+            .map_err(PatternScanError::Input)?;
+            let Some(ends_at) = looked_for.first_ends_at else {
+                return Ok(MayMatch::Nowhere);
+            };
+            first_start = ends_at.saturating_sub(longest_match);
+        }
+        if record.required_text.is_empty() {
+            return Ok(MayMatch::From(first_start));
+        }
+        if self.is_worth_noting_what(held) {
+            let present = match &self.present {
+                Some(present) => present,
+                None => self
+                    .present
+                    .insert(TextPresent::in_object(held, work).map_err(PatternScanError::Input)?),
+            };
+            if !present.may_hold_one_of(record.required_text) {
+                return Ok(MayMatch::Nowhere);
+            }
+        }
+        if !matches!(record.form, RecordedForm::Text { .. }) || longest_match >= held.len() {
+            return Ok(MayMatch::From(first_start));
+        }
+        let looked_for = first_piece_of_one_of(record.required_text, held);
+        work.charge_expression_within_the_budget(ExpressionWork::PieceLookedFor {
+            bytes: looked_for.bytes,
+            alternatives: record.required_text.len(),
+        })
+        .map_err(PatternScanError::Input)?;
+        Ok(looked_for
+            .first_ends_at
+            .map_or(MayMatch::Nowhere, |ends_at| {
+                MayMatch::From(first_start.max(ends_at.saturating_sub(longest_match)))
+            }))
+    }
+
+    fn is_worth_noting_what(&self, held: &[u8]) -> bool {
+        self.present.is_some()
+            || self.units_searching_alone >= TextPresent::units_to_note(held.len())
+    }
 }
 
 fn any_would_be_searched<'m>(
@@ -429,6 +526,7 @@ struct Subject {
     end: usize,
     shift: usize,
     anchored: bool,
+    searched_from: usize,
 }
 
 fn subject_of(
@@ -480,6 +578,7 @@ fn subject_of(
         start,
         end,
         shift,
+        searched_from: 0,
         anchored: match record.anchoring {
             ExpressionAnchoring::AtTheSubjectStart => true,
             ExpressionAnchoring::NeverAtThePlacement => false,
@@ -517,16 +616,22 @@ impl From<ExpressionSearchFailure> for ExpressionFailure {
 }
 
 fn expression_starts<'m>(
-    record: &ExpressionRecord<'m>,
+    (record, first_start): (&ExpressionRecord<'m>, usize),
     request: &PlugInRequest<'_, 'm>,
     object: &mut WholeObject<'_>,
     known_first_end: FirstMatchEnd,
     work: &mut WorkMeter,
 ) -> Result<(Vec<u64>, Option<BacktrackingBound>), ExpressionFailure> {
     let object_length = usize::try_from(object.length()).unwrap_or(usize::MAX);
-    let Some(subject) = subject_of(record, request, object_length) else {
+    let Some(mut subject) = subject_of(record, request, object_length) else {
         return Ok((Vec::new(), None));
     };
+    if first_start > subject.end {
+        return Ok((Vec::new(), None));
+    }
+    if !subject.anchored {
+        subject.searched_from = first_start.saturating_sub(subject.start);
+    }
     let anchored = if subject.anchored {
         Anchored::Yes
     } else {
@@ -585,165 +690,19 @@ fn found_unless_given_up(
 fn in_place<'a, 'm: 'a>(
     image: &Image<'m>,
     bytes: &'m [u8],
-    copy: &'a mut Vec<u32>,
-) -> Result<InPlaceAutomaton<'a>, AutomatonMalformed> {
+    copy: &'a OnceCell<Vec<u32>>,
+    work: &WorkMeter,
+) -> Result<InPlaceAutomaton<'a>, ExpressionFailure> {
     if let Ok(automaton) = image.validated_automaton(bytes) {
         return Ok(automaton);
     }
-    *copy = aligned_copy(bytes);
-    automaton_in_place(copy.as_bytes())
-}
-
-fn compiled_whole(
-    record: &ExpressionRecord<'_>,
-    work: &WorkMeter,
-) -> Result<regex_automata::meta::Regex, AutomatonMalformed> {
-    let text = record.text().map_err(|_| AutomatonMalformed)?;
-    let regex = compile_text(text)?;
-    work.charge_setup(SetupWork::ExpressionCompiled {
-        text: text.len(),
-        compiled_bytes: regex.memory_usage(),
-    });
-    Ok(regex)
-}
-
-fn compiled_lazily(
-    record: &ExpressionRecord<'_>,
-    work: &WorkMeter,
-) -> Result<LazyExpression, AutomatonMalformed> {
-    let text = record.text().map_err(|_| AutomatonMalformed)?;
-    let expression = compile_text_lazily(text)?;
-    work.charge_setup(SetupWork::ExpressionCompiled {
-        text: text.len(),
-        compiled_bytes: [expression.forward(), expression.reverse()]
-            .map(|direction| direction.get_nfa().memory_usage())
-            .into_iter()
-            .fold(0, usize::saturating_add),
-    });
-    Ok(expression)
-}
-
-fn held_match_end(
-    forward: &InPlaceAutomaton<'_>,
-    haystack: &[u8],
-    from: usize,
-    anchored: Anchored,
-    searched: &mut SearchedWork<'_>,
-) -> Result<Option<HalfMatch>, ExpressionFailure> {
-    let end = forward
-        .try_search_fwd(&Input::new(haystack).range(from..).anchored(anchored))
-        .map_err(|_| ExpressionFailure::Malformed)?;
-    let searched_to = end.map_or(haystack.len(), |end| end.offset());
-    searched
-        .searched(searched_to.saturating_sub(from))
-        .map_err(ExpressionFailure::Input)?;
-    Ok(end)
-}
-
-fn held_match_from_its_end(
-    forward: &InPlaceAutomaton<'_>,
-    reverse: &InPlaceAutomaton<'_>,
-    haystack: &[u8],
-    from: usize,
-    anchored: Anchored,
-    end: HalfMatch,
-    searched: &mut SearchedWork<'_>,
-) -> Result<(usize, usize), ExpressionFailure> {
-    let anchored_at_the_start = match anchored {
-        Anchored::No => forward.is_always_start_anchored(),
-        Anchored::Yes | Anchored::Pattern(_) => true,
-    };
-    if from == end.offset() || anchored_at_the_start {
-        return Ok((from, end.offset()));
-    }
-    let back_to_the_start = Input::new(haystack)
-        .span(from..end.offset())
-        .anchored(Anchored::Yes)
-        .earliest(false);
-    let start = reverse
-        .try_search_rev(&back_to_the_start)
-        .map_err(|_| ExpressionFailure::Malformed)?
-        .ok_or(ExpressionFailure::Malformed)?;
-    searched
-        .searched(end.offset().saturating_sub(start.offset()))
-        .map_err(ExpressionFailure::Input)?;
-    if start.pattern() != end.pattern() || start.offset() > end.offset() {
-        return Err(ExpressionFailure::Malformed);
-    }
-    Ok((start.offset(), end.offset()))
-}
-
-#[cold]
-#[inline(never)]
-fn held_starts_a_page_at_a_time<'m>(
-    request: &PlugInRequest<'_, 'm>,
-    record: &ExpressionRecord<'m>,
-    subject: &Subject,
-    held: &[u8],
-    anchored: Anchored,
-    work: &mut WorkMeter,
-) -> Result<Starts, ExpressionFailure> {
-    paged_starts(
-        request,
-        record,
-        subject,
-        &mut ObjectPages::searching_held_bytes(&held),
-        anchored,
-        FirstMatchEnd::Unknown,
-        work,
-    )
-}
-
-fn held_automata_starts<'m>(
-    image: &Image<'m>,
-    record: &ExpressionRecord<'m>,
-    subject: &Subject,
-    haystack: &[u8],
-    anchored: Anchored,
-    (forward_bytes, reverse_bytes): (&'m [u8], &'m [u8]),
-    work: &mut WorkMeter,
-) -> Result<Starts, ExpressionFailure> {
-    let (mut forward_copy, mut reverse_copy) = (Vec::new(), Vec::new());
-    let forward = in_place(image, forward_bytes, &mut forward_copy)?;
-    let mut first_searched = SearchedWork::charging(work);
-    let Some(first_end) = held_match_end(&forward, haystack, 0, anchored, &mut first_searched)?
-    else {
-        first_searched
-            .settled(0, haystack.len())
-            .map_err(ExpressionFailure::Input)?;
-        return Ok(Starts::default());
-    };
-    let mut known_first_end = Some((first_end, first_searched.charged_bytes()));
-    let reverse = in_place(image, reverse_bytes, &mut reverse_copy)?;
-    Ok(Starts::without_giving_up(matched_starts(
-        record,
-        subject,
-        haystack.len(),
-        work,
-        |from, work| {
-            let (end, mut searched) = if let Some((end, charged)) = known_first_end.take() {
-                (Some(end), SearchedWork::already_charged(work, charged))
-            } else {
-                let mut searched = SearchedWork::charging(work);
-                let end = held_match_end(&forward, haystack, from, anchored, &mut searched)?;
-                (end, searched)
-            };
-            let found = match end {
-                Some(end) => Some(held_match_from_its_end(
-                    &forward,
-                    &reverse,
-                    haystack,
-                    from,
-                    anchored,
-                    end,
-                    &mut searched,
-                )?),
-                None => None,
-            };
-            settled(searched, from, found, haystack.len())?;
-            Ok(found)
-        },
-    )?))
+    work.charge_expression_within_the_budget(ExpressionWork::AutomatonCopied {
+        bytes: bytes.len(),
+    })
+    .map_err(ExpressionFailure::Input)?;
+    Ok(automaton_in_place(
+        copy.get_or_init(|| aligned_copy(bytes)).as_bytes(),
+    )?)
 }
 
 fn held_starts<'m>(
@@ -754,78 +713,155 @@ fn held_starts<'m>(
     anchored: Anchored,
     work: &mut WorkMeter,
 ) -> Result<Starts, ExpressionFailure> {
-    let image = request.image;
     let haystack = held.get(subject.start..subject.end).unwrap_or_default();
     Ok(match record.form {
-        RecordedForm::Automata {
-            forward: forward_bytes,
-            reverse: reverse_bytes,
-        } => {
-            if work.ran_out() {
-                return Ok(Starts::default());
-            }
-            if !searched_whole_within_one_step(haystack.len()) {
-                return held_starts_a_page_at_a_time(
-                    request, record, subject, held, anchored, work,
-                );
-            }
-            held_automata_starts(
-                image,
-                record,
-                subject,
-                haystack,
-                anchored,
-                (forward_bytes, reverse_bytes),
-                work,
-            )?
-        }
-        RecordedForm::Text => {
-            if !searched_whole_within_one_step(haystack.len()) {
-                return held_starts_a_page_at_a_time(
-                    request, record, subject, held, anchored, work,
-                );
-            }
-            let regex = compiled_whole(record, work)?;
-            Starts::without_giving_up(matched_starts(
-                record,
-                subject,
-                haystack.len(),
-                work,
-                |from, work| {
-                    let input = Input::new(haystack).range(from..).anchored(anchored);
-                    let found = regex
-                        .search(&input)
-                        .map(|found| (found.start(), found.end()));
-                    let searched_to = found.map_or(haystack.len(), |(_, end)| end);
-                    let mut searched = SearchedWork::charging(work);
-                    let forward_and_back = searched_to
-                        .saturating_sub(from)
-                        .saturating_add(found.map_or(0, |(start, end)| end.saturating_sub(start)));
-                    searched
-                        .searched(forward_and_back)
-                        .map_err(ExpressionFailure::Input)?;
-                    settled(searched, from, found, haystack.len())?;
-                    Ok(found)
-                },
-            )?)
-        }
+        RecordedForm::Automata { forward, reverse } => Starts::without_giving_up(automata_starts(
+            (request.image, record, subject),
+            (forward, reverse),
+            &mut HeldSubject(haystack),
+            anchored,
+            FirstMatchEnd::Unknown,
+            work,
+        )?),
+        RecordedForm::Text { wider } => Starts::without_giving_up(compiled_text_starts(
+            (request.image, record, subject),
+            wider,
+            (&mut HeldSubject(haystack), Some(haystack)),
+            anchored,
+            work,
+        )?),
         RecordedForm::Backtracking(bytes) => {
-            let program = BacktrackingProgram::read(bytes).map_err(|_| AutomatonMalformed)?;
+            let program = opened_for_backtracking(bytes, work)?;
             let mut gave_up = None;
+            let mut held = haystack;
+            let mut machine =
+                Machine::new(&program, &mut held, request.settings.bounds.backtracking)
+                    .map_err(|_| AutomatonMalformed)?;
             let found = matched_starts(record, subject, haystack.len(), work, |from, work| {
-                let searched = search_subject(
-                    &program,
-                    &mut &*haystack,
-                    from,
-                    subject.anchored,
-                    request.settings.bounds.backtracking,
-                    work,
-                )
-                .map_err(|_| AutomatonMalformed)?;
+                let searched = machine
+                    .search(from, subject.anchored, work)
+                    .map_err(|_| AutomatonMalformed)?;
                 Ok(found_unless_given_up(searched, &mut gave_up))
             })?;
             Starts { found, gave_up }
         }
+    })
+}
+
+fn opened_for_backtracking<'m>(
+    bytes: &'m [u8],
+    work: &WorkMeter,
+) -> Result<BacktrackingProgram<'m>, ExpressionFailure> {
+    work.charge_expression_within_the_budget(ExpressionWork::BacktrackingProgramOpened)
+        .map_err(ExpressionFailure::Input)?;
+    Ok(BacktrackingProgram::read(bytes).map_err(|_| AutomatonMalformed)?)
+}
+
+fn automata_starts<'m>(
+    (image, record, subject): (&Image<'m>, &ExpressionRecord<'m>, &Subject),
+    (forward_bytes, reverse_bytes): (&'m [u8], &'m [u8]),
+    searched_bytes: &mut impl SearchedBytes,
+    anchored: Anchored,
+    mut known_first_end: FirstMatchEnd,
+    work: &mut WorkMeter,
+) -> Result<Vec<usize>, ExpressionFailure> {
+    let length = searched_bytes.length();
+    let (forward_copy, reverse_copy) = (OnceCell::new(), OnceCell::new());
+    automaton_opened(work)?;
+    let forward = in_place(image, forward_bytes, &forward_copy, work)?;
+    let mut reverse = None;
+    matched_starts(record, subject, length, work, |from, work| {
+        work.charge_expression_within_the_budget(ExpressionWork::SearchStarted)
+            .map_err(ExpressionFailure::Input)?;
+        let (end, searched) = match std::mem::replace(&mut known_first_end, FirstMatchEnd::Unknown)
+        {
+            FirstMatchEnd::Known {
+                end,
+                searched_bytes,
+            } => (end, SearchedWork::already_charged(work, searched_bytes)),
+            FirstMatchEnd::Unknown => {
+                let searched = SearchedWork::charging(work);
+                let end = first_end_in_place(&forward, searched_bytes, from, anchored, &searched)?;
+                (end, searched)
+            }
+        };
+        let found = match end {
+            None => None,
+            Some(end) if starts_where_it_is_searched_from(&forward, anchored, from, end) => {
+                Some((from, end))
+            }
+            Some(end) => {
+                let reverse = if let Some(reverse) = &reverse {
+                    reverse
+                } else {
+                    automaton_opened(work)?;
+                    reverse.insert(in_place(image, reverse_bytes, &reverse_copy, work)?)
+                };
+                let start =
+                    start_of_the_match_ending_at(reverse, searched_bytes, from, end, &searched)?;
+                Some((start, end))
+            }
+        };
+        settled(searched, from, found, length)?;
+        Ok(found)
+    })
+}
+
+fn automaton_opened(work: &WorkMeter) -> Result<(), ExpressionFailure> {
+    work.charge_expression_within_the_budget(ExpressionWork::AutomatonOpened)
+        .map_err(ExpressionFailure::Input)
+}
+
+fn compiled_text_starts<'m>(
+    (image, record, subject): (&Image<'m>, &ExpressionRecord<'m>, &Subject),
+    wider: Option<&'m [u8]>,
+    (searched_bytes, held): (&mut impl SearchedBytes, Option<&[u8]>),
+    anchored: Anchored,
+    work: &mut WorkMeter,
+) -> Result<Vec<usize>, ExpressionFailure> {
+    let length = searched_bytes.length();
+    if let Some(wider) = wider {
+        automaton_opened(work)?;
+        let copy = OnceCell::new();
+        let wider = in_place(image, wider, &copy, work)?;
+        let searched = SearchedWork::charging(work);
+        if !matches_in_place(
+            &wider,
+            searched_bytes,
+            subject.searched_from,
+            anchored,
+            &searched,
+        )? {
+            return Ok(Vec::new());
+        }
+    }
+    work.charge_expression_within_the_budget(ExpressionWork::TextCompiled {
+        states: record.states,
+    })
+    .map_err(ExpressionFailure::Input)?;
+    let text = record.text().map_err(|_| AutomatonMalformed)?;
+    let parsed = ExpressionWork::TextParsed { bytes: text.len() };
+    work.charge_expression_within_the_budget(parsed)
+        .map_err(ExpressionFailure::Input)?;
+    let expression = compile_text_lazily(text)?;
+    let texts = if anchored == Anchored::No && held.is_some() {
+        work.charge_expression_within_the_budget(parsed)
+            .map_err(ExpressionFailure::Input)?;
+        Some(texts_of(text)?)
+    } else {
+        None
+    };
+    let mut search = CompiledTextSearch::of(&expression, anchored);
+    if let (Some(held), Some(texts)) = (held, &texts) {
+        search = search.in_a_held_object(held, texts);
+    }
+    matched_starts(record, subject, length, work, |from, work| {
+        work.charge_expression_within_the_budget(ExpressionWork::SearchStarted)
+            .map_err(ExpressionFailure::Input)?;
+        let searched = SearchedWork::charging(work);
+        let found = search.first_match_from(searched_bytes, from, &searched)?;
+        settled(searched, from, found, length)?;
+        Ok(found)
     })
 }
 
@@ -835,102 +871,45 @@ fn paged_starts<'m>(
     subject: &Subject,
     pages: &mut ObjectPages<'_>,
     anchored: Anchored,
-    mut known_first_end: FirstMatchEnd,
+    known_first_end: FirstMatchEnd,
     work: &mut WorkMeter,
 ) -> Result<Starts, ExpressionFailure> {
-    let image = request.image;
     let mut searched_bytes: PagedSubject<'_, '_> = pages.subject(
         u64::try_from(subject.start).unwrap_or(u64::MAX),
         u64::try_from(subject.end).unwrap_or(u64::MAX),
     );
-    let length = searched_bytes.length();
     Ok(match record.form {
-        RecordedForm::Automata {
-            forward: forward_bytes,
-            reverse: reverse_bytes,
-        } => {
-            let (mut forward_copy, mut reverse_copy) = (Vec::new(), Vec::new());
-            let forward = in_place(image, forward_bytes, &mut forward_copy)?;
-            let reverse = in_place(image, reverse_bytes, &mut reverse_copy)?;
-            Starts::without_giving_up(matched_starts(
-                record,
-                subject,
-                length,
-                work,
-                |from, work| {
-                    let (found, searched) =
-                        match std::mem::replace(&mut known_first_end, FirstMatchEnd::Unknown) {
-                            FirstMatchEnd::Known {
-                                end,
-                                searched_bytes: charged,
-                            } => {
-                                let mut searched = SearchedWork::already_charged(work, charged);
-                                let found = search_in_place_from_its_end(
-                                    &forward,
-                                    &reverse,
-                                    &mut searched_bytes,
-                                    from,
-                                    anchored,
-                                    end,
-                                    &mut searched,
-                                )?;
-                                (found, searched)
-                            }
-                            FirstMatchEnd::Unknown => {
-                                let mut searched = SearchedWork::charging(work);
-                                let found = search_in_place(
-                                    &forward,
-                                    &reverse,
-                                    &mut searched_bytes,
-                                    from,
-                                    anchored,
-                                    &mut searched,
-                                )?;
-                                (found, searched)
-                            }
-                        };
-                    settled(searched, from, found, length)?;
-                    Ok(found)
-                },
-            )?)
-        }
-        RecordedForm::Text => {
-            let expression = compiled_lazily(record, work)?;
-            let mut cache = LazyExpressionCache::of(&expression);
-            Starts::without_giving_up(matched_starts(
-                record,
-                subject,
-                length,
-                work,
-                |from, work| {
-                    let mut searched = SearchedWork::charging(work);
-                    let found = search_lazily(
-                        &expression,
-                        &mut cache,
-                        &mut searched_bytes,
-                        from,
-                        anchored,
-                        &mut searched,
-                    )?;
-                    settled(searched, from, found, length)?;
-                    Ok(found)
-                },
-            )?)
-        }
+        RecordedForm::Automata { forward, reverse } => Starts::without_giving_up(automata_starts(
+            (request.image, record, subject),
+            (forward, reverse),
+            &mut searched_bytes,
+            anchored,
+            known_first_end,
+            work,
+        )?),
+        RecordedForm::Text { wider } => Starts::without_giving_up(compiled_text_starts(
+            (request.image, record, subject),
+            wider,
+            (&mut searched_bytes, None),
+            anchored,
+            work,
+        )?),
         RecordedForm::Backtracking(bytes) => {
-            let program = BacktrackingProgram::read(bytes).map_err(|_| AutomatonMalformed)?;
+            let program = opened_for_backtracking(bytes, work)?;
             let mut gave_up = None;
+            let length = SubjectBytes::length(&searched_bytes);
+            let mut machine = Machine::new(
+                &program,
+                &mut searched_bytes,
+                request.settings.bounds.backtracking,
+            )
+            .map_err(|_| AutomatonMalformed)?;
             let found = matched_starts(record, subject, length, work, |from, work| {
-                let searched = search_subject(
-                    &program,
-                    &mut searched_bytes,
-                    from,
-                    subject.anchored,
-                    request.settings.bounds.backtracking,
-                    work,
-                )
-                .map_err(|_| AutomatonMalformed)?;
-                searched_bytes
+                let searched = machine
+                    .search(from, subject.anchored, work)
+                    .map_err(|_| AutomatonMalformed)?;
+                machine
+                    .subject()
                     .take_failure()
                     .map_err(ExpressionFailure::Input)?;
                 Ok(found_unless_given_up(searched, &mut gave_up))
@@ -959,10 +938,11 @@ fn matched_starts(
     mut search: impl FnMut(usize, &mut WorkMeter) -> Result<Option<(usize, usize)>, ExpressionFailure>,
 ) -> Result<Vec<usize>, ExpressionFailure> {
     let mut starts = Vec::new();
-    let mut from = 0usize;
-    while !work.ran_out()
-        && let Some((start, end)) = search(from, work)?
-    {
+    let mut from = subject.searched_from;
+    while !work.ran_out() {
+        let Some((start, end)) = search(from, work)? else {
+            break;
+        };
         if !record.bounded_by_shift && subject.shift > 0 && start > subject.shift {
             break;
         }
@@ -978,76 +958,4 @@ fn matched_starts(
         }
     }
     Ok(starts)
-}
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use regex_automata::dfa::{StartKind, dense};
-    use regex_automata::nfa::thompson;
-    use regex_automata::util::syntax;
-    use regex_automata::{Anchored, MatchKind};
-
-    use super::{ExpressionFailure, held_match_end, held_match_from_its_end};
-    use crate::searched_work::SearchedWork;
-    use crate::work_meter::WorkMeter;
-
-    fn found_by_both(
-        forward: &dense::DFA<Vec<u32>>,
-        reverse: &dense::DFA<Vec<u32>>,
-        haystack: &[u8],
-    ) -> Result<Option<(usize, usize)>, ExpressionFailure> {
-        let work = WorkMeter::unlimited();
-        let mut searched = SearchedWork::charging(&work);
-        let (forward, reverse) = (forward.as_ref(), reverse.as_ref());
-        match held_match_end(&forward, haystack, 0, Anchored::No, &mut searched)? {
-            Some(end) => held_match_from_its_end(
-                &forward,
-                &reverse,
-                haystack,
-                0,
-                Anchored::No,
-                end,
-                &mut searched,
-            )
-            .map(Some),
-            None => Ok(None),
-        }
-    }
-
-    fn automaton(pattern: &str, reverse: bool) -> dense::DFA<Vec<u32>> {
-        let config = if reverse {
-            dense::Config::new()
-                .start_kind(StartKind::Anchored)
-                .match_kind(MatchKind::All)
-        } else {
-            dense::Config::new()
-                .start_kind(StartKind::Both)
-                .match_kind(MatchKind::LeftmostFirst)
-        };
-        dense::Builder::new()
-            .configure(config)
-            .syntax(syntax::Config::new().unicode(false).utf8(false))
-            .thompson(thompson::Config::new().utf8(false).reverse(reverse))
-            .build(pattern)
-            .unwrap()
-    }
-
-    #[test]
-    fn a_reverse_automaton_that_does_not_confirm_the_forward_match_is_malformed() {
-        let forward = automaton("ab", false);
-        let reverse = automaton("zz", true);
-        let found = found_by_both(&forward, &reverse, b"xxab");
-
-        assert!(matches!(found, Err(ExpressionFailure::Malformed)));
-    }
-
-    #[test]
-    fn automata_that_agree_find_the_whole_match() {
-        let forward = automaton("ab", false);
-        let reverse = automaton("ab", true);
-        let found = found_by_both(&forward, &reverse, b"xxab");
-
-        assert!(matches!(found, Ok(Some((2, 4)))));
-    }
 }

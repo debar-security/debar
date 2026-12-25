@@ -7,8 +7,7 @@ use crate::backtracking_search::SubjectBytes;
 use crate::wanted_bytes::WantedBytes;
 use crate::work_meter::{ByteWork, WorkMeter};
 
-const PAGE_LENGTH: usize = 128 * 1024;
-const PAGES_KEPT_SEARCHING_HELD_BYTES: usize = 2;
+pub(crate) const PAGE_LENGTH: usize = 128 * 1024;
 pub const DEFAULT_WHOLE_OBJECT_BYTES: u64 = 4 * 1024 * 1024;
 
 pub trait ChargedObjectBytes: ObjectBytes {
@@ -190,10 +189,6 @@ impl<'o> ObjectPages<'o> {
             repeats_paid_by: None,
             read_this_pass: PageSet::default(),
         }
-    }
-
-    pub(crate) fn searching_held_bytes(held: &'o &'o [u8]) -> Self {
-        Self::new(held, PAGE_LENGTH, PAGES_KEPT_SEARCHING_HELD_BYTES)
     }
 
     fn read_again_paid(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {

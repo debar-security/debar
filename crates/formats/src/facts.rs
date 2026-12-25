@@ -101,21 +101,23 @@ impl LeftByASwitch {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum Unsupported {
-    CompressionMethod,
-    MacroSheetInABookStream,
-    RtfContentOutsideObjectData,
-    WebPageCutShortAtAStyleEnd,
-    WebPageStyleAfterUndecodableData,
-    WebPageViewsAfterATrustedView,
-    Zip64MemberSizes,
-    VbaProjectWithoutUnicodeModuleNames,
-    SmimeMessage,
-    MailMessageFragment,
-    BinhexFile,
-    UuencodedText,
-    VbaProjectCodePage,
-    InnoSetupInstaller,
-    InstallShieldInstaller,
+debar_image::listed_enum! {
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Unsupported {
+        CompressionMethod,
+        MacroSheetInABookStream,
+        RtfContentOutsideObjectData,
+        WebPageCutShortAtAStyleEnd,
+        WebPageStyleAfterUndecodableData,
+        WebPageViewsAfterATrustedView,
+        Zip64MemberSizes,
+        VbaProjectWithoutUnicodeModuleNames,
+        SmimeMessage,
+        MailMessageFragment,
+        BinhexFile,
+        UuencodedText,
+        VbaProjectCodePage,
+        InnoSetupInstaller,
+        InstallShieldInstaller,
+    }
 }
