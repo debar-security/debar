@@ -93,6 +93,7 @@ pub struct Object<'o> {
 
 #[derive(Clone, Default)]
 struct ToldToTheRuns {
+    found_behind: Option<u64>,
     recognised_at: Option<u64>,
     handed_on_by_earlier_runs: Vec<Rc<PlacesHandedOn>>,
 }
@@ -270,6 +271,28 @@ impl<'o> Object<'o> {
     #[must_use]
     pub fn recognised_at(&self) -> Option<u64> {
         self.told_to_its_runs.as_ref()?.recognised_at
+    }
+
+    pub fn note_the_object_it_was_found_in(&mut self, outer: &Self) {
+        let behind = self
+            .start
+            .checked_sub(outer.start)
+            .filter(|_| Rc::ptr_eq(&self.whole, &outer.whole));
+        if behind.is_some() {
+            self.told_to_later_runs().found_behind = behind;
+        }
+    }
+
+    #[must_use]
+    pub fn bytes_ahead_where_it_was_found(&self) -> Option<Self> {
+        let length = self.told_to_its_runs.as_ref()?.found_behind?;
+        Some(Self {
+            start: self.start.checked_sub(length)?,
+            length,
+            its_own_producer: None,
+            told_to_its_runs: None,
+            ..self.clone()
+        })
     }
 
     pub fn note_a_run_that_handed_on(&mut self, places: PlacesHandedOn) {
@@ -589,6 +612,34 @@ mod tests {
         assert!(whole.waits_holding_only_its_place());
         assert!(!whole.window(8, 8).unwrap().waits_holding_only_its_place());
         assert!(!whole.onward_from(0).unwrap().waits_holding_only_its_place());
+    }
+
+    #[test]
+    fn an_object_found_in_another_reads_what_lies_ahead_of_it_there_and_nothing_further() {
+        let whole = Object::held((0..32).collect(), WorkMeter::unlimited());
+        let outer = whole.window(4, 20).unwrap();
+        let mut found = outer.onward_from(6).unwrap();
+        assert!(found.bytes_ahead_where_it_was_found().is_none());
+
+        found.note_the_object_it_was_found_in(&outer);
+        found.note_the_mark_it_was_recognised_by(None);
+
+        let ahead = found
+            .clone()
+            .read_again_and_metered_by(WorkMeter::unlimited())
+            .bytes_ahead_where_it_was_found()
+            .unwrap();
+        let mut read = [0; 6];
+        ahead.read_at(0, &mut read).unwrap();
+        assert_eq!(read, [4, 5, 6, 7, 8, 9]);
+        assert!(ahead.read_at(1, &mut read).is_err());
+        assert!(ahead.bytes_ahead_where_it_was_found().is_none());
+        let part = found.window(1, 2).unwrap();
+        assert!(part.bytes_ahead_where_it_was_found().is_none());
+
+        let mut elsewhere = Object::held(vec![0; 8], WorkMeter::unlimited());
+        elsewhere.note_the_object_it_was_found_in(&outer);
+        assert!(elsewhere.bytes_ahead_where_it_was_found().is_none());
     }
 
     #[test]

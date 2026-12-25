@@ -1476,7 +1476,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let Some(from) = self.current().bytes.onward_from(member.starts_at) else {
             return Ok(Flow::Continue);
         };
-        let (bytes, _) = checked_extent(from, member.length);
+        let (mut bytes, _) = checked_extent(from, member.length);
+        bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let child = FoundChild {
             arrival: Arrival::Embedded(Embedding::MemberToldOfByItsListing(member.told)),
             kind: Some(FOUND_AS_ONE_MEMBER),
@@ -4423,7 +4424,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             ..
         } = find;
         let beyond_the_reference = found_by == FoundBy::DebarAlone;
-        let Some((bytes, its_end)) =
+        let Some((mut bytes, its_end)) =
             self.within_its_proved_extent(beyond_the_reference, find, sought, (bytes, its_end))?
         else {
             return Ok(Child::Scanned);
@@ -4434,6 +4435,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             return Ok(Child::Scanned);
         }
+        bytes.note_the_object_it_was_found_in(&self.current().bytes);
         let opened_in_place = opened.opened(find.starts_at, bytes, its_end);
         let child = FoundChild::embedded(self.embedding_of(&find), kind, opened_in_place);
         let outcome = self.found_child(found_by, child)?;
