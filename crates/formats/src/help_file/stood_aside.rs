@@ -4,7 +4,7 @@ use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::lzx::LzxStanding;
 
 const HELD_FOR_ONE: u64 = 128;
-const MOST_HELD: u64 = 512 * 1024;
+const DECODER_MEMORY_FOR_EACH_BYTE_HELD: u64 = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Reached {
@@ -22,7 +22,8 @@ impl StoodAside {
     pub fn put(&mut self, reached: Reached, standing: LzxStanding, memory: &DecoderMemory) {
         let bytes = standing.bytes_held().saturating_add(HELD_FOR_ONE);
         loop {
-            let within = self.held.saturating_add(bytes) <= MOST_HELD;
+            let within = self.held.saturating_add(bytes)
+                <= memory.held_at_most() / DECODER_MEMORY_FOR_EACH_BYTE_HELD;
             if within && let Ok(charged) = memory.charged(bytes) {
                 self.held = self.held.saturating_add(bytes);
                 self.furthest_last.insert(reached, (standing, charged));
