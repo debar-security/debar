@@ -293,7 +293,7 @@ mod tests {
     use std::io::Write as _;
 
     use debar_image::ObjectKind;
-    use debar_matching::WorkMeter;
+    use debar_matching::{ByteWork, DecodingWork, WorkMeter};
     use debar_platform::input::ObjectBytes;
     use flate2::Compression;
     use flate2::write::ZlibEncoder;
@@ -463,7 +463,6 @@ mod tests {
         const CONTENT_BYTES: usize = 80 * 1024;
         const ROOM_FOR_A_PART: u64 = 100 * 1024;
         const ROOM_TO_PRODUCE: u64 = 1024 * 1024;
-        const BYTES_DECODED_FOR_A_WORK_UNIT: u64 = 256;
         let mut content = Vec::new();
         let mut line = 0usize;
         while content.len() < CONTENT_BYTES {
@@ -502,13 +501,18 @@ mod tests {
         let (kept, spent) = kept_and_work_spent(&content);
         let (_, spent_with_one_line) = kept_and_work_spent(b"BT (one line) Tj ET\n");
         let spent_on_the_content = spent - spent_with_one_line;
-        let one_decoding = u64::try_from(CONTENT_BYTES).unwrap() / BYTES_DECODED_FOR_A_WORK_UNIT;
+        let bytes = u64::try_from(CONTENT_BYTES).unwrap();
+        let from_bytes = u64::try_from(page_of_content(&content).len()).unwrap();
+        let decoding = WorkMeter::unlimited();
+        decoding.charge_bytes(ByteWork::Decoded, bytes);
+        decoding.charge_decoding(DecodingWork::Inflated { from_bytes, bytes });
+        let one_decoding = decoding.spent();
         assert_eq!(
             kept, 2,
             "the content and its page text are both kept and handed on"
         );
         assert!(
-            spent_on_the_content < 2 * one_decoding,
+            spent_on_the_content < one_decoding * 3 / 2,
             "{spent_on_the_content} work units charged, beyond a page of one line, for {one_decoding} a decoding of the content"
         );
     }
