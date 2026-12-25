@@ -384,7 +384,7 @@ fn digests(directory: &Path, name: &str, archive: &str) -> Result<String, Archiv
 }
 
 fn cargo(root: &Path) -> Command {
-    let mut cargo = Command::new("cargo");
+    let mut cargo = crate::start::program("cargo");
     cargo
         .current_dir(root)
         .env_remove(TOOLCHAIN_CHOSEN_BY_THE_CALLER);
