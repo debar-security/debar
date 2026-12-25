@@ -341,28 +341,34 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
 
 #[test]
 fn a_member_stored_in_fewer_bytes_than_its_size_is_scanned_as_what_it_decodes_to() {
+    const BLOCK_OF_NO_KIND: &[u8] = &[7];
+    let stored_behind_another_mark =
+        told_as_stored(second()).whose(|member| member.local.mark = *b"PK\x03\x05");
+    let inner = in_a_file(&archive_of(&[told_as_stored(second())]));
+    let holding_it_in_damaged_data = holding(&inner, true)
+        .whose(|member| {
+            member
+                .data
+                .splice(..5, BLOCK_OF_NO_KIND.iter().copied())
+                .for_each(drop)
+        })
+        .whose(|member| {
+            let length = u32::try_from(member.data.len()).unwrap();
+            member.local.compressed = length;
+            member.listed.compressed = length;
+        });
     check_each(
         "zip-stored-in-fewer-bytes",
         &[
             case(
-                "in the data of another, stored in fewer bytes than its size",
-                in_a_file(&inside_the_data_of_another(&told_as_stored(
-                    unknown_to_a_carver(),
-                ))),
+                "behind a mark that is not a header's",
+                archive_of(&[first(), stored_behind_another_mark]),
                 &[DAMAGED, SECOND_SCANNED],
             ),
             case(
-                "in an extra field, stored in fewer bytes than its size",
-                in_a_file(&inside_the_extra_field_of_another(
-                    &told_as_stored(second()),
-                    false,
-                )),
+                "in an archive inside data that does not decode",
+                archive_of(&[holding_it_in_damaged_data]),
                 &[DAMAGED, SECOND_SCANNED],
-            ),
-            case(
-                "ZIP64 end records, stored in fewer bytes than its size",
-                listed_by_zip64_end_records_alone(&told_as_stored(unknown_to_a_carver())),
-                &[SECOND_SCANNED],
             ),
         ],
     );

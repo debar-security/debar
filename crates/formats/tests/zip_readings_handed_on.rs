@@ -1442,6 +1442,31 @@ fn each_length_a_header_tells_is_charged_and_no_more_is_read_than_is_allowed() {
     assert_eq!(read.settled, Settled::SomeReadingIsLeftOut { at: data_at });
 }
 
+#[test]
+fn a_member_stored_in_fewer_bytes_than_its_size_is_counted_for_each_way_it_is_read() {
+    const RECORDS: u32 = 5;
+    const PACKED: u32 = 60_000;
+    let records: Vec<Vec<u8>> = (0..RECORDS)
+        .map(|less| fields(STORED, PACKED - less, PACKED + 1).listed_at(0))
+        .collect();
+    let mut archive = Archive::default();
+    let data = vec![b'd'; usize::try_from(PACKED).unwrap()];
+    archive.put(&fields(STORED, PACKED, PACKED + 1).holding(&data));
+    let directory_at = archive.put(&records.concat());
+    archive.put(&end(archive.here() - directory_at, NOWHERE));
+    let allowed = 5 * length_of(&archive.bytes);
+    let readings = read_from(archive.bytes).readings;
+    let [as_stored, decoded] = [true, false].map(|names_the_file| {
+        readings
+            .iter()
+            .filter(|reading| reading.names_the_file == names_the_file)
+            .count()
+    });
+    assert!(as_stored > 0 && decoded > 0, "{as_stored}, {decoded}");
+    let bytes_read: u64 = readings.iter().map(|reading| reading.length).sum();
+    assert!(bytes_read <= allowed, "{bytes_read}, not {allowed}");
+}
+
 const UNITS_FOR_A_FIELD: u64 = 12;
 
 struct Directory {
