@@ -12,6 +12,7 @@ mod lzfse_work;
 mod matching_work;
 mod page_work;
 mod picture_work;
+mod rich_text_work;
 mod setup_work;
 mod seven_zip_header_work;
 
@@ -21,6 +22,7 @@ pub use instructions::INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS;
 pub use lzfse_work::LzfseWork;
 pub use page_work::PageStep;
 pub use picture_work::PictureCounts;
+pub use rich_text_work::RichTextWork;
 pub use setup_work::SetupWork;
 pub use seven_zip_header_work::SevenZipHeaderWork;
 
