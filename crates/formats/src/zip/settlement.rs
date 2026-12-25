@@ -11,7 +11,7 @@ use crate::zip::directories::{
     SIZE_IN_A_ZIP64_FIELD, SIZES_IN_A_DATA_DESCRIPTOR, central_record_length, charge_a_structure,
     holds_the_magic, last_end_record,
 };
-use crate::zip::every_reading::{EveryReading, ReadingsMade};
+use crate::zip::every_reading::{EveryReading, ReadAsTold, ReadingsMade};
 use crate::zip::headers::{
     DeclaredSizes, LOCAL_HEADER_MAGIC, alike_but_for_separators, holds_nothing_as_told,
 };
@@ -385,7 +385,13 @@ impl Settling<'_, '_> {
             let fields = Fields::of(&record.fixed);
             let method = fields.u16_at(10);
             let packed = starts_at.saturating_add(length).saturating_sub(data_at);
-            self.made.note(data_at, method, packed, fields.u16_at(8));
+            let read = ReadAsTold {
+                method,
+                packed,
+                real: sizes.real,
+                flags: fields.u16_at(8),
+            };
+            self.made.note(data_at, read);
             (self.not_read)(ListedMember {
                 starts_at,
                 length,

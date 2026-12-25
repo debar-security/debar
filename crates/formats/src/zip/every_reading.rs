@@ -56,6 +56,7 @@ struct Reading {
     method: u16,
     packed: u64,
     flags_it_goes_by: u16,
+    is_decoded_though_stored: bool,
 }
 
 impl Reading {
@@ -70,6 +71,14 @@ impl Reading {
             method,
             packed,
             flags_it_goes_by: flags & gone_by,
+            is_decoded_though_stored: false,
+        }
+    }
+
+    const fn decoded_though_stored(self) -> Self {
+        Self {
+            is_decoded_though_stored: true,
+            ..self
         }
     }
 }
@@ -85,9 +94,12 @@ impl ReadingsMade {
         }
     }
 
-    pub fn note(&mut self, data_at: u64, method: u16, packed: u64, flags: u16) {
-        let reading = Reading::of(data_at, method, packed, flags);
+    pub fn note(&mut self, data_at: u64, read: ReadAsTold) {
+        let reading = Reading::of(data_at, read.method, read.packed, read.flags);
         self.is_new(reading, IfItFails::TheFileIsNamed);
+        if read.is_stored_yet_grows() {
+            self.is_new(reading.decoded_though_stored(), IfItFails::TheFileIsNamed);
+        }
     }
 
     fn is_new(&mut self, reading: Reading, if_it_fails: IfItFails) -> bool {
@@ -756,7 +768,7 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
 
     fn note_as_made(&mut self, place: u64, data_at: u64, local: &Fields<'_>) {
         let read = self.read.first_from(place);
-        let (method, packed, flags) = match read.filter(|(at, _)| *at == place) {
+        let read = match read.filter(|(at, _)| *at == place) {
             None | Some((_, HowRead::NamedAsLeftOut)) => return,
             Some((
                 _,
@@ -765,19 +777,21 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
                     method,
                     flags,
                 },
-            )) => (method, sizes.compressed, flags),
-            Some((_, HowRead::AsItsLocalHeaderTells)) => (
-                local.u16_at(8),
-                u64::from(local.u32_at(18)),
-                local.u16_at(6),
-            ),
+            )) => ReadAsTold {
+                method,
+                packed: sizes.compressed,
+                real: sizes.real,
+                flags,
+            },
+            Some((_, HowRead::AsItsLocalHeaderTells)) => ReadAsTold {
+                method: local.u16_at(8),
+                packed: u64::from(local.u32_at(18)),
+                real: u64::from(local.u32_at(22)),
+                flags: local.u16_at(6),
+            },
         };
-        self.made.note(
-            data_at,
-            method,
-            self.packed_in_the_file(data_at, packed),
-            flags,
-        );
+        let packed = self.packed_in_the_file(data_at, read.packed);
+        self.made.note(data_at, ReadAsTold { packed, ..read });
     }
 
     fn as_its_header_and_its_record_tell(
@@ -847,29 +861,52 @@ impl<'a, 'b, 'o> EveryReading<'a, 'b, 'o> {
     fn handed_on(&mut self, data_at: u64, read: ReadAsTold, if_it_fails: IfItFails) {
         let packed = self.packed_in_the_file(data_at, read.packed);
         let reading = Reading::of(data_at, read.method, packed, read.flags);
+        let real = if read.method == STORED {
+            packed
+        } else {
+            read.real
+        };
+        self.handed_on_once(
+            reading,
+            ReadAsTold {
+                packed,
+                real,
+                ..read
+            },
+            if_it_fails,
+        );
+        if read.is_stored_yet_grows() && packed == read.packed {
+            self.handed_on_once(
+                reading.decoded_though_stored(),
+                read,
+                IfItFails::NothingIsNamed,
+            );
+        }
+    }
+
+    fn handed_on_once(&mut self, reading: Reading, read: ReadAsTold, if_it_fails: IfItFails) {
+        let ReadAsTold {
+            method,
+            packed,
+            real,
+            flags,
+        } = read;
         if packed == 0 || !self.made.is_new(reading, if_it_fails) {
             return;
         }
         let Some(left) = self.left_for_packed_bytes.checked_sub(packed) else {
-            self.left_out(data_at);
+            self.left_out(reading.data_at);
             return;
         };
         self.left_for_packed_bytes = left;
         (self.not_made)(ListedMember {
-            starts_at: data_at,
+            starts_at: reading.data_at,
             length: packed,
             told: ToldByItsListing {
                 compressed_size: packed,
-                real_size: if read.method == STORED {
-                    packed
-                } else {
-                    read.real
-                },
-                method: read.method,
-                read_as: ReadAs::DataAlone {
-                    flags: read.flags,
-                    if_it_fails,
-                },
+                real_size: real,
+                method,
+                read_as: ReadAs::DataAlone { flags, if_it_fails },
             },
         });
     }
@@ -885,11 +922,17 @@ struct RecordRead {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct ReadAsTold {
-    method: u16,
-    packed: u64,
-    real: u64,
-    flags: u16,
+pub struct ReadAsTold {
+    pub method: u16,
+    pub packed: u64,
+    pub real: u64,
+    pub flags: u16,
+}
+
+impl ReadAsTold {
+    const fn is_stored_yet_grows(self) -> bool {
+        self.method == STORED && self.real > self.packed
+    }
 }
 
 impl EndOfADirectory {

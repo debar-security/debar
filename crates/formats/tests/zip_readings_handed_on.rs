@@ -516,9 +516,29 @@ fn each_method_length_and_encryption_a_header_or_its_record_tells_is_read() {
                 reading(0, 50, 70, DEFLATED),
                 reading(0, 60, 60, DEFLATED),
                 reading(0, 40, 40, STORED),
+                reading(0, 40, 60, STORED).naming_nothing(),
                 reading(0, 50, 50, STORED),
+                reading(0, 50, 70, STORED).naming_nothing(),
                 reading(0, 60, 60, STORED),
             ],
+        ),
+        where_its_header_was_read(
+            "stored in fewer bytes than its size and read",
+            fields(STORED, 40, 60),
+            fields(STORED, 40, 70),
+            vec![reading(0, 60, 60, STORED)],
+        ),
+        where_its_header_was_read(
+            "stored in fewer bytes than its size in its record alone",
+            fields(STORED, 40, 40),
+            fields(STORED, 40, 60),
+            vec![reading(0, 40, 60, STORED).naming_nothing()],
+        ),
+        case(
+            "stored in fewer bytes than its size, past the end of the file",
+            fields(STORED, 50_000, 70_000),
+            fields(STORED, 50_000, 70_000),
+            vec![reading(0, left_of_it, left_of_it, STORED)],
         ),
         case(
             "a method in the header of a streamed member, and a size in its record",
@@ -1517,6 +1537,14 @@ fn the_sizes_of_a_member_are_taken_again_from_each_further_zip64_field_and_its_p
             of_two_fields(50, 60, &[SECOND_AT], &[NOWHERE << 32 | NOWHERE, 78]),
             &[(SECOND_AT, 50)],
         ),
+        told(
+            "a field told longer than its extra field goes",
+            Directory::of(vec![
+                listed(ELSEWHERE, 60, [&[1, 0, 24, 0][..], &wide(&[77])].concat())
+                    .listed_at(SECOND_AT),
+            ]),
+            &[(SECOND_AT, 77), (SECOND_AT, 280)],
+        ),
     ]);
 }
 
@@ -1860,6 +1888,15 @@ fn a_record_that_lies_where_a_zip64_field_of_28_bytes_would_lead_is_read() {
         let field = [&[1, 0][..], &short(&value), &value].concat();
         Directory::of(vec![first_with(field), rest.to_vec()])
     };
+    let from_within_each_of_two = || {
+        let holding = |packed, within| {
+            let within = listed(within, 60, Vec::new()).listed_at(SECOND_AT);
+            let value = [&[b'-'; 28][..], &within, b"and more"].concat();
+            let field = [&[1, 0][..], &short(&value), &value].concat();
+            listed(packed, 60, field).listed_at(0)
+        };
+        Directory::of(vec![holding(20, 50), holding(21, 51)])
+    };
     let of_28_bytes = {
         let field = [&[1, 0, 28, 0][..], &[b'-'; 28]].concat();
         Directory::of(vec![first_with(field), [&[b'-'; 20], &second[..]].concat()])
@@ -1893,6 +1930,11 @@ fn a_record_that_lies_where_a_zip64_field_of_28_bytes_would_lead_is_read() {
             "from within a longer field",
             from_within_a_long_field,
             &[(0, 20), (SECOND_AT, 50)],
+        ),
+        told(
+            "from within each of two longer fields that lie in turn",
+            from_within_each_of_two(),
+            &[(0, 20), (0, 21), (SECOND_AT, 50), (SECOND_AT, 51)],
         ),
         told(
             "by the first of two fields",

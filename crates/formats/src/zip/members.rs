@@ -44,6 +44,10 @@ enum DamageOfItsMembers {
 }
 
 impl DamageOfItsMembers {
+    const fn is_of_a_further_reading(self) -> bool {
+        matches!(self, Self::IsNamedOfAFurtherReading(_))
+    }
+
     const fn is_named_where_data_ends_early(self) -> bool {
         matches!(self, Self::IsNamed)
     }
@@ -201,7 +205,9 @@ impl<'o> Members<'o> {
                 return Ok(1);
             }
             STORED => {
-                if self.decoded(Method::Deflate, &record, &data, owed, context)? {
+                if self.decoded(Method::Deflate, &record, &data, owed, context)?
+                    && !self.damage.is_of_a_further_reading()
+                {
                     self.stored(&record, None);
                 }
                 return Ok(2);

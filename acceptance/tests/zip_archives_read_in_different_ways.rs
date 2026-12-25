@@ -71,6 +71,13 @@ fn unknown_to_a_carver() -> AnyMember {
     second().of_no_known_version_or_flags()
 }
 
+fn told_as_stored(deflated: AnyMember) -> AnyMember {
+    deflated.whose(|member| {
+        member.local.method = 0;
+        member.listed.method = 0;
+    })
+}
+
 fn in_a_file(archive: &[u8]) -> Vec<u8> {
     [HOST, archive].concat()
 }
@@ -304,6 +311,26 @@ fn a_member_some_program_extracts_is_scanned_or_the_archive_names_what_it_left_o
                 "in the data of another",
                 in_a_file(&inside_the_data_of_another(&unknown_to_a_carver())),
                 &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "in the data of another, stored in fewer bytes than its size",
+                in_a_file(&inside_the_data_of_another(&told_as_stored(
+                    unknown_to_a_carver(),
+                ))),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "in an extra field, stored in fewer bytes than its size",
+                in_a_file(&inside_the_extra_field_of_another(
+                    &told_as_stored(second()),
+                    false,
+                )),
+                &[DAMAGED, SECOND_SCANNED],
+            ),
+            case(
+                "ZIP64 end records, stored in fewer bytes than its size",
+                listed_by_zip64_end_records_alone(&told_as_stored(unknown_to_a_carver())),
+                &[SECOND_SCANNED],
             ),
             case(
                 "a header of no known kind before a long comment",
