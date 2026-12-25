@@ -311,6 +311,13 @@ impl<'o> Decoding<'o> {
         }
     }
 
+    pub fn likely_done_at(self, place: u64) -> Self {
+        Self {
+            lines: self.lines.likely_done_at(place),
+            ..self
+        }
+    }
+
     pub const fn place(&self) -> u64 {
         self.lines.position()
     }

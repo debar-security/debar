@@ -564,7 +564,9 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
         let read_on = match &self.at {
-            At::Content(part) if part.encodings.quoted_printable => {
+            At::Content(part)
+                if part.encodings.quoted_printable || part.holds == Holds::AMessage =>
+            {
                 let mut read_on = part.clone();
                 read_on.encodings.base64 = false;
                 Some(read_on)
@@ -573,6 +575,7 @@ impl<'o> GenerousReader<'o> {
         };
         if let At::Content(part) = &mut self.at {
             part.encodings.quoted_printable = false;
+            part.encodings.as_written = false;
         }
         self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
         self.at = read_on.map_or(At::LeftUntilTheNextDelimiter, At::Content);
@@ -1222,7 +1225,8 @@ impl<'o> GenerousReader<'o> {
         if separator >= to {
             return Ok(());
         }
-        if !part.encodings.quoted_printable && !is_a_message {
+        let sent_as_it_is = is_a_message && part.encodings.as_written;
+        if !part.encodings.quoted_printable && !sent_as_it_is {
             return Ok(());
         }
         let whole = ContentLeft {
