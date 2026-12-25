@@ -129,6 +129,10 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
         Ok(false)
     }
 
+    pub fn hold_a_mark_more(&mut self, data: DataOfAMember) -> Result<bool, InputError> {
+        Ok(self.next_mark_decoded_from(data)?.is_some())
+    }
+
     fn next_mark_decoded_from(
         &mut self,
         data: DataOfAMember,

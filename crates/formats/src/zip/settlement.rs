@@ -272,6 +272,7 @@ pub fn settled(
         listing_only_what_lies_in: None,
         headers_not_read: ChargedList::within(memory),
         members_handed_on: ChargedList::within(memory),
+        every_end_record_leads_to_a_directory: true,
         records: ReadInPieces::of(archive),
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
@@ -293,6 +294,7 @@ struct Settling<'a, 'o> {
     listing_only_what_lies_in: Option<(Directory, Range<u64>)>,
     headers_not_read: ChargedList<u64>,
     members_handed_on: ChargedList<MemberHandedOn>,
+    every_end_record_leads_to_a_directory: bool,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
@@ -339,7 +341,7 @@ impl Settling<'_, '_> {
                 continue;
             }
             match &statement.leads_to {
-                LeadsTo::NoDirectory => {}
+                LeadsTo::NoDirectory => self.every_end_record_leads_to_a_directory = false,
                 LeadsTo::Several(_) => return self.contradicted(&statement),
                 LeadsTo::OneDirectory { directory, ends_at } => {
                     match self.followed(directory, *ends_at)? {
@@ -455,6 +457,9 @@ impl Settling<'_, '_> {
             };
             let is_carried = match data {
                 Some(data) if data.method == STORED => true,
+                Some(data) if self.every_end_record_leads_to_a_directory => {
+                    self.headers_copied.hold_a_mark_more(data)?
+                }
                 Some(data) => self.headers_copied.hold_the_header_at(data, at)?,
                 None => false,
             };
