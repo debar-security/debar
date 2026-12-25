@@ -564,8 +564,12 @@ fn what_follows_a_cpios_end_is_scanned_as_extra_content() {
             ),
             ("zeros", [ended.as_slice(), &[0; 4_096]].concat(), &[]),
         ] {
-            let native = native_scan(&directory, &compiled.image, &contents).unwrap();
-            assert_eq!(native.found, found, "{REQUIREMENT}: {variant:?} {what}");
+            let native = native_scan(&directory, &compiled.image, &contents, &[]).unwrap();
+            assert_eq!(
+                native.signatures_found(),
+                found,
+                "{REQUIREMENT}: {variant:?} {what}"
+            );
             assert_eq!(
                 native.named,
                 Vec::<String>::new(),
@@ -626,8 +630,12 @@ fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
                 None,
             ),
         ] {
-            let native = native_scan(&directory, &compiled.image, &archive).unwrap();
-            assert_eq!(native.found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+            let native = native_scan(&directory, &compiled.image, &archive, &[]).unwrap();
+            assert_eq!(
+                native.signatures_found(),
+                Vec::<String>::new(),
+                "{REQUIREMENT}: {what}"
+            );
             assert_eq!(
                 native.named.first().map(String::as_str),
                 named,
@@ -652,8 +660,12 @@ fn a_cpio_holding_data_no_entry_was_read_from_is_incomplete_naming_it() {
     let of_a_fifo = Entry::file("fifo", b"ONESTART and more words").with_mode(FIFO);
     for variant in [Variant::OldBinaryLittleEndian, Variant::OldBinaryBigEndian] {
         let archive = cpio_archive(variant, std::slice::from_ref(&of_a_fifo));
-        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
-        assert_eq!(native.found, ["Test.StartsOne.UNOFFICIAL"], "{REQUIREMENT}");
+        let native = native_scan(&directory, &compiled.image, &archive, &[]).unwrap();
+        assert_eq!(
+            native.signatures_found(),
+            ["Test.StartsOne.UNOFFICIAL"],
+            "{REQUIREMENT}"
+        );
         let reported = objects(&directory, &compiled.image, &archive, &[]);
         assert!(members(&reported).is_empty(), "{REQUIREMENT}");
     }

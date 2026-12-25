@@ -2,7 +2,7 @@ mod biff_names;
 mod biff_records;
 mod bytes_in_use;
 mod ciphered_blocks;
-mod codepages;
+pub mod codepages;
 mod compressed_container;
 mod deciphered_stream;
 mod default_password;

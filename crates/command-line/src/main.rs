@@ -566,6 +566,9 @@ fn update_command(options: &[OsString]) -> ExitCode {
                     println!("debar: {}", terminal_safe(switched));
                 }
             }
+            for allowed in databases_allowed_out_of_date(&outcome) {
+                println!("debar: {}", terminal_safe(allowed));
+            }
             let warnings = match &outcome {
                 UpdateOutcome::PublishedWithWarnings { warnings, .. }
                 | UpdateOutcome::NothingNew { warnings, .. } => warnings.as_slice(),
@@ -612,6 +615,20 @@ fn own_files_not_read_line(outcome: &UpdateOutcome) -> Option<String> {
             names.join(", ")
         )
     })
+}
+
+fn databases_allowed_out_of_date(outcome: &UpdateOutcome) -> &[String] {
+    match outcome {
+        UpdateOutcome::Published(publication)
+        | UpdateOutcome::PublishedWithWarnings { publication, .. } => {
+            &publication.allowed_out_of_date
+        }
+        UpdateOutcome::NothingNew {
+            allowed_out_of_date,
+            ..
+        } => allowed_out_of_date,
+        UpdateOutcome::Waiting { .. } => &[],
+    }
 }
 
 fn update_outcome_line(outcome: &UpdateOutcome) -> String {

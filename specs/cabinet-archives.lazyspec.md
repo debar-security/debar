@@ -111,7 +111,7 @@ What a scan finds inside a Microsoft Cabinet (CAB) archive, and how each entry i
 
 ## What Follows A CAB Is Scanned As Extra Content
 
-- A cabinet ends where the furthest of these does: the length its header declares, its tables, and the data blocks of each of its folders, whether or not a file lies in it. What follows that end, from its first byte that is not zero, is an object one level below the cabinet, scanned after the cabinet's files as extra content (`extra-content`), so a cabinet appended to another is read.
+- A cabinet ends where the furthest of these does: the length its header declares, its tables, and the data blocks of each of its folders, whether or not a file lies in it. What follows that end, from its first byte that is not zero, is an object one level below the cabinet, scanned after the cabinet's files as extra content (`extra-content`), so a cabinet appended to another is read. An ISO 9660 or UDF image or an HFS+ volume there begins at its own start, the zeros before its first mark included.
 - A cabinet that ends the object, or that zeros alone follow, has none.
 - The comparison report neither scans nor names it.
 

@@ -6,6 +6,7 @@ const FILE_START: &[u8] = b"From html-normalise\nContent-type: ";
 const BASE64_MARK: &[u8] = b";base64";
 const BASE64_ENCODING_LINE: &[u8] = b"Content-transfer-encoding: base64\n";
 
+#[derive(Clone)]
 pub struct DataUriFiles {
     bytes: Vec<u8>,
     ends: Vec<usize>,
@@ -27,6 +28,13 @@ impl DataUriFiles {
             open: false,
             opened: 0,
             work,
+        }
+    }
+
+    pub fn charged_to(&self, work: &ViewWork) -> Self {
+        Self {
+            work: work.clone(),
+            ..self.clone()
         }
     }
 
@@ -56,6 +64,18 @@ impl DataUriFiles {
         if std::mem::take(&mut self.open) {
             self.ends.push(self.bytes.len());
         }
+    }
+
+    pub const fn bytes_held(&self) -> usize {
+        self.bytes
+            .capacity()
+            .saturating_add(self.ends.capacity().saturating_mul(size_of::<usize>()))
+    }
+
+    pub const fn bytes_a_place_holds(&self) -> usize {
+        self.bytes
+            .len()
+            .saturating_add(self.ends.len().saturating_mul(size_of::<usize>()))
     }
 
     pub const fn opened(&self) -> u64 {

@@ -2235,8 +2235,8 @@ fn what_follows_a_cab_is_scanned_as_extra_content() {
         ("text", [first.as_slice(), &text].concat(), &[MEMBER]),
         ("zeros", [first.as_slice(), &[0; 4_096]].concat(), &[]),
     ] {
-        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
-        assert_eq!(native.found, found, "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &contents, &[]).unwrap();
+        assert_eq!(native.signatures_found(), found, "{REQUIREMENT}: {what}");
         assert_eq!(native.named, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         let reported = objects(&directory, &compiled.image, &contents, &[]);
         assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
@@ -2374,7 +2374,7 @@ fn a_cab_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         Some(DAMAGED),
     ));
     for (compression, what, archive, named) in cases {
-        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
+        let native = native_scan(&directory, &compiled.image, &archive, &[]).unwrap();
         let named: Vec<&str> = named.into_iter().collect();
         assert_eq!(native.named, named, "{REQUIREMENT}: {compression:?} {what}");
         let expected = if named.is_empty() {

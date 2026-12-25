@@ -1,0 +1,44 @@
+[[bound]]
+path = "crates/formats/src/mail.rs"
+name = "LARGEST_TEXT_CHECKED_FOR_LINKS"
+observed = "knowledge/links-in-mail.md"
+
+[[bound]]
+path = "crates/formats/src/mail/line_decoding.rs"
+name = "LONGEST_UUENCODED_LINE"
+format = "a uuencoded line holds at most 45 bytes, which is 60 characters and a length character"
+
+[[bound]]
+path = "crates/formats/src/mail/message.rs"
+name = "MOST_HEADER_BYTES"
+observed = "knowledge/limit-alerts.md"
+
+[[bound]]
+path = "crates/formats/src/mail/message.rs"
+name = "MOST_HEADERS"
+observed = "knowledge/limit-alerts.md"
+
+[[bound]]
+path = "crates/formats/src/mail/typed_bounces.rs"
+name = "LONGEST_BOUNCE_START"
+observed = "knowledge/format-modules-text-and-mail.md"
+
+[[bound]]
+path = "crates/formats/src/mail/walk.rs"
+name = "MOST_PARTS_KEPT"
+observed = "knowledge/format-modules-text-and-mail.md"
+
+[[bound]]
+path = "crates/formats/src/mail/headers.rs"
+name = "MOST_PARAMETERS_READ"
+observed = "knowledge/limit-alerts.md"
+
+[[bound]]
+path = "crates/formats/src/mail/stored.rs"
+name = "MOST_BLANK_LED_LINES_IN_A_ROW"
+observed = "knowledge/limit-alerts.md"
+
+[[bound]]
+path = "crates/formats/src/mail/lines.rs"
+name = "MOST_BYTES_A_LINE_READ_TAKES"
+observed = "knowledge/format-modules-text-and-mail.md"

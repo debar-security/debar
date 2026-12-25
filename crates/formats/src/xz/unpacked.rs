@@ -20,8 +20,9 @@ use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop, lzma2_dictionary};
 use crate::object::Object;
 use crate::xz::block_check::{BlockCheck, CheckKind};
 use crate::xz::headers::{
-    BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,
-    read_block_header_or_index, read_index, read_stream_footer, read_stream_header,
+    BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read,
+    STREAM_MAGIC, StreamFlags, read_block_header_or_index, read_index, read_stream_footer,
+    read_stream_header,
 };
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -56,11 +57,13 @@ pub struct Unpacked<'o> {
     length: u64,
     decoder_memory: DecoderMemory,
     history_kept: HistoryKept,
+    streams_read: StreamsRead,
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
     a_whole_stream_was_read: bool,
     follows_a_whole_stream: bool,
+    ended_before: Option<u64>,
     decoded: Vec<u8>,
     handed_out: u64,
     entropy_coded: u64,
@@ -71,6 +74,12 @@ pub struct Unpacked<'o> {
 enum HistoryKept {
     WithTheContent,
     InMemory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamsRead {
+    AsFarAsTheReferenceReads,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +116,14 @@ struct Block {
     check: BlockCheck,
     uncompressed: u64,
     lzma2_ended: bool,
-    history_outgrown: bool,
+    cut_short: Option<CutShort>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CutShort {
+    HistoryOutgrown,
+    Damaged { at: u64 },
+    InputEnded { at: u64 },
 }
 
 #[derive(Debug)]
@@ -129,11 +145,13 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             length: source.length(),
             decoder_memory,
             history_kept: HistoryKept::WithTheContent,
+            streams_read: StreamsRead::AsFarAsTheReferenceReads,
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
             a_whole_stream_was_read: false,
             follows_a_whole_stream: false,
+            ended_before: None,
             decoded: Vec::new(),
             handed_out: 0,
             entropy_coded: 0,
@@ -189,6 +207,21 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
     fn history_outgrown(&self) -> bool {
         self.ending == Ending::HistoryOutgrown
     }
+
+    fn ended_before(&self) -> Option<u64> {
+        self.ended_before
+    }
+
+    fn a_later_stream_starts_with() -> Option<&'static [u8]> {
+        Some(&STREAM_MAGIC)
+    }
+
+    fn reading_every_stream(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
+        Self {
+            streams_read: StreamsRead::All,
+            ..Self::from_the_start(source, decoder_memory)
+        }
+    }
 }
 
 struct NothingKept;
@@ -233,6 +266,7 @@ impl<'o> Unpacked<'o> {
     pub fn holding_its_history(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
         Self {
             history_kept: HistoryKept::InMemory,
+            streams_read: StreamsRead::All,
             ..Self::from_the_start(source, decoder_memory)
         }
     }
@@ -265,10 +299,14 @@ impl Unpacked<'_> {
         self.phase = match phase {
             Phase::Ended => return Ok(Made::Ended),
             Phase::StreamHeader => match read_stream_header(&mut self.input)? {
-                Read::Found(flags) => Phase::BlockOrIndex(Stream {
-                    flags,
-                    blocks: BlocksSummary::default(),
-                }),
+                Read::Found(flags) => {
+                    self.work
+                        .charge_setup_within_the_budget(SetupWork::XzStream)?;
+                    Phase::BlockOrIndex(Stream {
+                        flags,
+                        blocks: BlocksSummary::default(),
+                    })
+                }
                 Read::Damaged(found) => {
                     self.follows_a_whole_stream = self.a_whole_stream_was_read;
                     self.damaged(at, found)
@@ -347,19 +385,22 @@ impl Unpacked<'_> {
         }
         block.settled.clear();
         block.handed_out = 0;
-        if block.history_outgrown {
-            self.ending = Ending::HistoryOutgrown;
-            return Ok((Made::Ended, Phase::Ended));
+        if let Some(cut_short) = block.cut_short {
+            return Ok((Made::Nothing, self.cut_short(cut_short)));
         }
         if block.lzma2_ended {
             return Ok((Made::Nothing, Phase::BlockEnd(stream, block)));
         }
         let at = self.input.taken();
         let input = self.input.unused()?;
-        if input.is_empty() {
-            return Ok((Made::Nothing, self.input_ended(at)));
-        }
         self.decoded.clear();
+        if input.is_empty() {
+            return self.cut_short_after_what_was_decoded(
+                stream,
+                block,
+                CutShort::InputEnded { at },
+            );
+        }
         let plain_before = block.decoder.plain_bytes();
         let step = match &block.history {
             BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
@@ -396,7 +437,7 @@ impl Unpacked<'_> {
             Lzma2Stop::Ended | Lzma2Stop::HistoryOutgrown => false,
         };
         if damaged {
-            return Ok((Made::Nothing, self.damaged(at, FoundAt::TheLastByteRead)));
+            return self.cut_short_after_what_was_decoded(stream, block, CutShort::Damaged { at });
         }
         self.input.consume(step.consumed);
         block.compressed = block
@@ -408,13 +449,42 @@ impl Unpacked<'_> {
             self.last_block_ended_in_call = Some(call_of(self.input.taken().saturating_sub(1)));
         } else if step.stop == Lzma2Stop::HistoryOutgrown {
             observed = observed.saturating_add(block.finish_filtering());
-            block.history_outgrown = true;
+            block.cut_short = Some(CutShort::HistoryOutgrown);
         }
         self.work.charge_bytes_within_the_budget(
             ByteWork::ConvertedAgain,
             u64::try_from(observed).unwrap_or(u64::MAX),
         )?;
         Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn cut_short_after_what_was_decoded(
+        &mut self,
+        stream: Stream,
+        mut block: Box<Block>,
+        cut_short: CutShort,
+    ) -> Result<(Made, Phase), InputError> {
+        if self.streams_read == StreamsRead::AsFarAsTheReferenceReads {
+            return Ok((Made::Nothing, self.cut_short(cut_short)));
+        }
+        let observed = block.filter(&self.decoded);
+        self.work.charge_bytes_within_the_budget(
+            ByteWork::ConvertedAgain,
+            u64::try_from(observed).unwrap_or(u64::MAX),
+        )?;
+        block.cut_short = Some(cut_short);
+        Ok((Made::Nothing, Phase::BlockData(stream, block)))
+    }
+
+    fn cut_short(&mut self, cut_short: CutShort) -> Phase {
+        match cut_short {
+            CutShort::HistoryOutgrown => {
+                self.ending = Ending::HistoryOutgrown;
+                Phase::Ended
+            }
+            CutShort::Damaged { at } => self.damaged(at, FoundAt::TheLastByteRead),
+            CutShort::InputEnded { at } => self.input_ended(at),
+        }
     }
 
     fn block_end(
@@ -471,8 +541,11 @@ impl Unpacked<'_> {
         loop {
             let at = self.input.taken();
             let first = self.input.unused()?.first().copied();
-            if at.is_multiple_of(INPUT_CALL_BYTES) || first.is_none() {
+            let the_reference_stops_here = at.is_multiple_of(INPUT_CALL_BYTES)
+                && self.streams_read == StreamsRead::AsFarAsTheReferenceReads;
+            if first.is_none() || the_reference_stops_here {
                 self.ending = Ending::Whole;
+                self.ended_before = first.map(|_| at);
                 return Ok(Phase::Ended);
             }
             if first != Some(0) {
@@ -602,7 +675,7 @@ fn block(
         check: BlockCheck::new(check),
         uncompressed: 0,
         lzma2_ended: false,
-        history_outgrown: false,
+        cut_short: None,
     })
 }
 
@@ -709,4 +782,106 @@ fn pre_filter(flags: &FilterFlags) -> Option<FilterConfig> {
 fn delta(flags: &FilterFlags) -> Option<FilterConfig> {
     let distance = u32::try_from(delta_distance(flags)?).ok()?;
     Some(FilterConfig::new_delta(distance))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
+
+    use super::*;
+
+    const STREAM_OF_NOTHING: &[u8] =
+        b"\xfd7zXZ\0\0\x04\xe6\xd6\xb4\x46\0\0\0\0\x1c\xdf\x44\x21\x1f\xb6\xf3\x7d\x01\0\0\0\0\x04YZ";
+    const LEAST_UNITS_FOR_A_STREAM: u64 = 128;
+
+    fn units_to_read(streams: usize) -> u64 {
+        let work = WorkMeter::unlimited();
+        let object = Object::held(STREAM_OF_NOTHING.repeat(streams), work.clone());
+        let mut unpacked =
+            Unpacked::holding_its_history(&object, DecoderMemory::of_its_own(u64::MAX));
+        let filled = unpacked.fill(&mut [0; 1]).unwrap();
+        assert_eq!((filled.written, filled.decoding), (0, Decoding::Ended));
+        work.spent()
+    }
+
+    #[test]
+    fn every_stream_is_charged_though_it_holds_nothing() {
+        const STREAMS: usize = 1_000;
+        let more = units_to_read(STREAMS).saturating_sub(units_to_read(1));
+        let streams = u64::try_from(STREAMS - 1).unwrap();
+        assert!(more / streams >= LEAST_UNITS_FOR_A_STREAM, "{more}");
+    }
+
+    #[test]
+    fn a_block_holding_its_history_reads_on_where_the_reference_would_stop() {
+        const WHERE_THE_REFERENCE_STOPS: usize = 262_144;
+        let work = WorkMeter::unlimited();
+        let mut streams = STREAM_OF_NOTHING.to_vec();
+        streams.resize(WHERE_THE_REFERENCE_STOPS, 0);
+        streams.extend_from_slice(STREAM_OF_NOTHING);
+        let length = u64::try_from(streams.len()).unwrap();
+        let object = Object::held(streams, work);
+        let mut unpacked =
+            Unpacked::holding_its_history(&object, DecoderMemory::of_its_own(u64::MAX));
+
+        let filled = unpacked.fill(&mut [0; 1]).unwrap();
+
+        assert_eq!(filled.decoding, Decoding::Ended);
+        assert_eq!(unpacked.bytes_taken(), length);
+    }
+    const HEADERS_OF_A_BLOCK_FILTERED_FOR_X86: &[u8] =
+        b"\xfd7zXZ\x00\x00\x00\xff\x12\xd9A\x02\x01\x04\x00!\x01\x16\x00\x0d\x865\x1f";
+    const CALLS: &[u8] =
+        b"some words and a call \xe8+ 0\x00 and more words, then the start of one \xe8\x01\x02";
+    const CALLS_CONVERTED: &[u8] =
+        b"some words and a call \xe8\x10 0\x00 and more words, then the start of one \xe8\x01\x02";
+    const MOST_BYTES_A_FILTER_KEEPS_BACK: usize = 4;
+
+    fn stored(contents: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(contents.len() - 1).unwrap();
+        [&[1], length.to_be_bytes().as_slice(), contents].concat()
+    }
+
+    fn decoded_by(mut unpacked: Unpacked<'_>) -> Vec<u8> {
+        let mut decoded = Vec::new();
+        let mut window = [0; 4096];
+        loop {
+            let written = unpacked.fill(&mut window).unwrap().written;
+            if written == 0 {
+                return decoded;
+            }
+            decoded.extend_from_slice(window.get(..written).unwrap());
+        }
+    }
+
+    #[test]
+    fn a_filtered_block_cut_short_gives_what_its_filter_had_converted() {
+        let whole = [HEADERS_OF_A_BLOCK_FILTERED_FOR_X86, &stored(CALLS)].concat();
+        let damaged = [whole.as_slice(), &[0x7f; 8]].concat();
+        for bytes in [whole, damaged] {
+            let object = Object::held(bytes, WorkMeter::unlimited());
+            let memory = DecoderMemory::of_its_own(u64::MAX);
+            let every = decoded_by(Unpacked::reading_every_stream(&object, memory));
+            assert!(CALLS_CONVERTED.starts_with(&every), "{every:?}");
+            let kept_back = CALLS_CONVERTED.len() - every.len();
+            assert!(
+                (1..=MOST_BYTES_A_FILTER_KEEPS_BACK).contains(&kept_back),
+                "{kept_back}"
+            );
+        }
+    }
+    const A_CHUNK_DAMAGED_WITHIN: &[u8] = b"\xfd7zXZ\x00\x00\x00\xff\x12\xd9A\x02\x00!\x01\x16\x00\x00\x00t/\xe5\xa3\xe0\x02\x9d\x00X]\x006\x1aJ\x1f\x08\xa0&\x03M\x06\x9d\xfa\x02\xe1\x80\x00SM\xa5\xb7{\xb8\xde4\xbe*/1\x07\x9a;Y\xc5\xb1~\xfat=DR\xb5QH\xde`\xef\xe1\x94j/oJ:SN\x14\xc7\xdd=)\x04\x9e\x97U\xd1:\x96\xbe's\xa0\xd1\x15,\xf9\xf8\xd5\xc97\x98`1\xbd\xfcl\xcf\xd9T\x00\x00\x01l\x9e\x05\x00\x00\x00\xbfr\x8b\xe5\xa8\x00\x0a\xfc\x02\x00\x00\x00\x00\x00YZ";
+
+    #[test]
+    fn a_chunk_damaged_within_gives_nothing_of_itself_where_the_reference_reads() {
+        let object = Object::held(A_CHUNK_DAMAGED_WITHIN.to_vec(), WorkMeter::unlimited());
+        let memory = || DecoderMemory::of_its_own(u64::MAX);
+        let as_the_reference = decoded_by(Unpacked::from_the_start(&object, memory()));
+        let every = decoded_by(Unpacked::reading_every_stream(&object, memory()));
+        assert_eq!(as_the_reference, b"");
+        assert!(
+            every.starts_with(b"line 0 of words\nline 1 of words\n"),
+            "{every:?}"
+        );
+    }
 }

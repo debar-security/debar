@@ -1,3 +1,4 @@
+use debar_clamav_update_rules::DatabaseAllowedOutOfDate;
 use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -79,6 +80,7 @@ pub struct Account {
     pub default_file_types: Vec<LineOutcome>,
     pub programs: Vec<ProgramAccount>,
     pub switched_off: Vec<SwitchedOffByALine>,
+    pub allowed_out_of_date: Vec<DatabaseAllowedOutOfDate>,
 }
 
 impl Account {

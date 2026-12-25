@@ -195,7 +195,7 @@ impl<'o> DocumentStreams<'o> {
                 context.reached_beyond_the_reference(limit);
                 self.phase = Phase::LeftOut(left);
             }
-            Err(error) => left_out_for_want_of_work(error, context)?,
+            Err(error) => context.left_out_for_want_of_work(error)?,
         }
         Ok(())
     }
@@ -230,7 +230,7 @@ impl<'o> DocumentStreams<'o> {
         match left {
             Ok(Ok(left)) => return Ok(Phase::LeftOut(Box::new(left))),
             Ok(Err(NotLookedFor::PastTheDeepestStorage | NotLookedFor::WithoutMemory)) => {}
-            Err(error) => left_out_for_want_of_work(error.into(), context)?,
+            Err(error) => context.left_out_for_want_of_work(error.into())?,
         }
         Ok(Phase::Finished)
     }
@@ -794,15 +794,4 @@ fn ended(end: WalkEnd, context: &mut ModuleContext, pending: &mut VecDeque<Modul
             at: u64::try_from(at.0).unwrap_or(0),
         })),
     }
-}
-
-fn left_out_for_want_of_work(
-    error: ModuleError,
-    context: &mut ModuleContext,
-) -> Result<(), ModuleError> {
-    if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || context.scan_stopped() {
-        return Err(error);
-    }
-    context.reached_beyond_the_reference(Limit::AddedScanTime);
-    Ok(())
 }

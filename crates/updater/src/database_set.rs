@@ -254,6 +254,7 @@ mod tests {
             keep_replaced_images_for: None,
             confinement_required: false,
             skip_unsupported_signatures: false,
+            expired_database_certificates: crate::ExpiredCertificates::Refuse,
             program_proof_database_steps: 1,
         }
     }

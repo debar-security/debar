@@ -153,12 +153,19 @@ What becomes of the databases a user loads: every line accounted for, and the im
 
 - Each pinned database is recorded as verified by its detached signature.
 - Each member it loads matches the size and SHA-256 its signed index lists.
-- Whether a database verifies never depends on the clock: certificate validity dates are not checked.
 
 ## A Database Whose Digital Signature Does Not Verify Is Refused
 
 - A signed container changed after signing fails the compile, naming the file, whether or not its detached signature is beside it.
 - No image is written.
+
+## A Database Signed With An Expired Certificate Fails The Compile Unless --allow-expired-database-certificates Is Given
+
+- A database is refused when the certificate that signed it, or any above it up to the publisher's root, has expired or is not valid yet at the moment of the compile. The message names the file, the certificate's dates, the time the clock gave, the option, and the setting of `debar update`. No image is written.
+- The signature in such a database's header does not stand in for the certificate.
+- With `--allow-expired-database-certificates` it compiles, and the compiler and its account name it, its certificate's dates and the time the clock gave. The image is the one compiled while the certificates were valid, byte for byte, so a scan knows nothing of the dates.
+- With the option, a database whose signature does not verify is refused all the same.
+- A database with no certificate, signed only in its header, compiles at any moment.
 
 ## A Malformed Certificate, Icon, URL-Rule Or Switch Line, Or A Malformed Signature Program, Fails The Compile
 

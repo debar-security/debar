@@ -29,6 +29,7 @@ const INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED: u64 = 8_000;
 const INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED: u64 = 50;
 const INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH: u64 = 600;
+const INSTRUCTIONS_FOR_AN_XZ_STREAM: u64 = 8_000;
 const INSTRUCTIONS_FOR_AN_XZ_BLOCK: u64 = 6_200;
 const INSTRUCTIONS_FOR_AN_LZMA2_CHUNK: u64 = 6_000;
 const INSTRUCTIONS_FOR_AN_LZMA2_DECODER: u64 = 770;
@@ -100,6 +101,7 @@ pub enum SetupWork {
         bytes_examined: u64,
         searches: u64,
     },
+    XzStream,
     XzBlock,
     Lzma2Chunk,
     Lzma2Decoder,
@@ -207,6 +209,7 @@ impl SetupWork {
                 (bytes_examined, INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED),
                 (searches, INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH),
             ]),
+            Self::XzStream => INSTRUCTIONS_FOR_AN_XZ_STREAM,
             Self::XzBlock => INSTRUCTIONS_FOR_AN_XZ_BLOCK,
             Self::Lzma2Chunk => INSTRUCTIONS_FOR_AN_LZMA2_CHUNK,
             Self::Lzma2Decoder => INSTRUCTIONS_FOR_AN_LZMA2_DECODER,

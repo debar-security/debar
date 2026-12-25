@@ -407,8 +407,8 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
         ),
         ("zeros", [archive.as_slice(), &[0; 8 * BLOCK]].concat(), &[]),
     ] {
-        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
-        assert_eq!(native.found, found, "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &contents, &[]).unwrap();
+        assert_eq!(native.signatures_found(), found, "{REQUIREMENT}: {what}");
         let mut named = native.named;
         named.dedup();
         let is_nameless = what.starts_with("an entry of no name");
@@ -447,10 +447,11 @@ fn what_follows_a_tar_without_its_end_or_a_damaged_header_is_scanned() {
             &directory,
             &compiled.image,
             &[first.as_slice(), &behind].concat(),
+            &[],
         )
         .unwrap();
         assert_eq!(
-            native.found,
+            native.signatures_found(),
             ["Test.StartsOne.UNOFFICIAL"],
             "{REQUIREMENT}: {what} where the closing zeros are missing"
         );
@@ -467,9 +468,9 @@ fn what_follows_a_tar_without_its_end_or_a_damaged_header_is_scanned() {
             [archive.as_slice(), &archive, &two_zips].concat(),
         ),
     ] {
-        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        let native = native_scan(&directory, &compiled.image, &contents, &[]).unwrap();
         assert_eq!(
-            native.found,
+            native.signatures_found(),
             ["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
             "{REQUIREMENT}: two ZIPs whose sizes follow their data behind {what}"
         );
@@ -495,9 +496,9 @@ fn what_follows_a_tar_without_its_end_or_a_damaged_header_is_scanned() {
             [damaged.as_slice(), &first, &closing].concat(),
         ),
     ] {
-        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        let native = native_scan(&directory, &compiled.image, &contents, &[]).unwrap();
         assert_eq!(
-            native.found,
+            native.signatures_found(),
             ["Test.StartsOne.UNOFFICIAL"],
             "{REQUIREMENT}: a ZIP behind a damaged header, {what}"
         );
@@ -552,8 +553,12 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         ));
     }
     for (what, archive, named) in cases {
-        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
-        assert_eq!(native.found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &archive, &[]).unwrap();
+        assert_eq!(
+            native.signatures_found(),
+            Vec::<String>::new(),
+            "{REQUIREMENT}: {what}"
+        );
         assert_eq!(
             native.named.first().map(String::as_str),
             named,
@@ -657,8 +662,8 @@ fn a_tar_with_a_header_in_no_known_form_is_named_and_its_other_files_are_scanned
             &[],
         ),
     ] {
-        let native = native_scan(&directory, &compiled.image, &archive).unwrap();
-        assert_eq!(native.found, expected, "{REQUIREMENT}: {what}");
+        let native = native_scan(&directory, &compiled.image, &archive, &[]).unwrap();
+        assert_eq!(native.signatures_found(), expected, "{REQUIREMENT}: {what}");
         let names_damage = native.named.contains(&"damaged-structure".to_owned());
         assert_eq!(
             names_damage,
@@ -682,10 +687,10 @@ fn a_tar_with_a_header_in_no_known_form_is_named_and_its_other_files_are_scanned
         ]
         .concat();
         let NativeScan {
-            found,
+            detections: found,
             named,
             verdict,
-        } = native_scan(&directory, &compiled.image, &unreadable).unwrap();
+        } = native_scan(&directory, &compiled.image, &unreadable, &[]).unwrap();
         assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {size}");
         assert_eq!(named, ["damaged-structure"], "{REQUIREMENT}: {size}");
         assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {size}");
@@ -719,10 +724,10 @@ fn a_sparse_file_in_a_tar_is_named_as_not_built() {
         ),
     ] {
         let NativeScan {
-            found,
+            detections: found,
             named,
             verdict,
-        } = native_scan(&directory, &compiled.image, &archive).unwrap();
+        } = native_scan(&directory, &compiled.image, &archive, &[]).unwrap();
         assert_eq!(found, Vec::<String>::new(), "{REQUIREMENT}: {what}");
         assert_eq!(named, ["not-built"], "{REQUIREMENT}: {what}");
         assert_eq!(verdict, "incomplete", "{REQUIREMENT}: {what}");
