@@ -10,6 +10,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::accounts::AccountsForItself;
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch, Unsupported};
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
@@ -26,6 +27,13 @@ use crate::rtf::tokens::{Token, Tokeniser, WINDOW_BYTES};
 pub struct RtfDocuments;
 
 pub static RTF_DOCUMENTS: RtfDocuments = RtfDocuments;
+
+pub const FORMAT: Format = Format {
+    name: "rtf",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&RTF_DOCUMENTS],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::RichText];
 const RTF_SIGNATURE: &[u8; 4] = b"{\\rt";

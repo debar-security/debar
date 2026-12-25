@@ -39,6 +39,10 @@ impl<'o> PackedBits<'o> {
         self.consumed
     }
 
+    pub fn bytes_consumed(&self) -> u64 {
+        self.consumed.div_ceil(BYTES_BITS_U64)
+    }
+
     pub const fn tally(&mut self) -> &mut DecodingTally {
         &mut self.tally
     }

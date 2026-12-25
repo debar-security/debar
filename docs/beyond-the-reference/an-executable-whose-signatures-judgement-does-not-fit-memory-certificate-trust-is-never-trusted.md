@@ -1,0 +1,7 @@
+# An executable whose signature's judgement does not fit `memory.certificate-trust` is never trusted
+
+- **Debar reports**: in native mode, the detections of a signed Windows executable, at top level or nested, when judging its signature needs more memory than `memory.certificate-trust`, with that limit named. Such an executable is scanned as with `matching.certificate-trust` off, whole, so one with no detection is still nothing found, with the limit named beside it.
+- **The reference scanner reports**: `OK` for the same file when its signature verifies through a trusting certificate rule.
+- **Settings that matter**: `memory.certificate-trust`; trusting certificate rules (`.crb`); `matching.certificate-trust`. `memory.produced-bytes` does not change it.
+- **Proved by**: `specs/executable-signatures.lazyspec.md`, "Reading An Executable's Signature Holds Memory That Does Not Grow With The Signature", and `specs/start-and-memory.lazyspec.md`, "What A Signature Sees Does Not Depend On How Many Produced Bytes Are Held".
+- **Never a false positive because**: the detections are of signatures matching the file as written, and the reference scanner makes them for the same file without a trusting rule. With the default `memory.certificate-trust`, which is over 50 times what the largest real signatures measured need, Debar trusts the file as the reference does. The proof of each such detection with the same trust and context (Constitution §1) is outstanding, as for the other trust kinds on this page.

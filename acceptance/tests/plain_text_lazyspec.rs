@@ -9,9 +9,9 @@ use std::path::Path;
 
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
-    scratch_directory, write_file,
+    native_scan_within_memory, scratch_directory, write_file,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 const FILE_TYPES: &str = "1:*:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
@@ -27,6 +27,8 @@ Test.TextNearTheEnd:7:EOF-20:2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a
 const LONGEST_TEXT_PART: usize = 16;
 const TEXT_PIECE: usize = 131_072 + LONGEST_TEXT_PART;
 const LARGEST_NORMALISED: usize = 20 * 1024 * 1024;
+const LARGEST_FILE: usize = 100 * 1024 * 1024;
+const MOST_KIBIBYTES: u64 = 512 * 1024;
 
 fn databases(test: &str, extra: &[(&str, &str)]) -> (acceptance::ScratchDirectory, CompiledImage) {
     let directory = scratch_directory(test).unwrap();
@@ -135,10 +137,55 @@ fn whitespace_starts_afresh_every_131_072_bytes_plus_the_longest_part_of_a_signa
     );
 }
 
+fn names_detected(result: &Value) -> Vec<String> {
+    let mut names: Vec<String> = result["detections"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|detection| detection["name"].as_str().unwrap().to_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn text_larger_than_the_normalised_text_size_is_not_normalised() {
+fn text_of_any_size_the_file_size_admits_is_matched_through_its_normalised_text() {
     const REQUIREMENT: &str =
-        "Text Larger Than limits.normalised-text-size, 20 MiB By Default, Is Not Normalised";
+        "Text Of Any Size limits.file-size Admits Is Matched Through Its Normalised Text";
+    let (directory, compiled) = databases("plain-text-any-size", &[]);
+    let log_ending = |length: usize, ending: &[u8]| {
+        let line = b"2026-12-22 10:15:01 INFO  request served in 12 ms\n";
+        let mut log = line.repeat(length.div_ceil(line.len()));
+        log.truncate(length - ending.len());
+        log.extend_from_slice(ending);
+        log
+    };
+    for (length, settings) in [
+        (LARGEST_FILE, [].as_slice()),
+        (LARGEST_FILE + 1, &["--limits.file-size=101MiB"]),
+    ] {
+        for (ending, verdict, names) in [
+            (
+                b"HELLO   WORLD\n",
+                "detected",
+                ["Test.Text.UNOFFICIAL"].as_slice(),
+            ),
+            (b"GOODBYE WORLD\n", "clean", &[]),
+        ] {
+            let input = directory.join("log");
+            write_file(&input, &log_ending(length, ending)).unwrap();
+            let result =
+                native_scan_within_memory(MOST_KIBIBYTES, &compiled.image, settings, &input)
+                    .unwrap();
+            assert_eq!(result["verdict"], verdict, "{REQUIREMENT}: {result}");
+            assert_eq!(names_detected(&result), names, "{REQUIREMENT}: {result}");
+        }
+    }
+}
+
+#[test]
+fn the_comparison_report_does_not_normalise_text_larger_than_20_mebibytes() {
+    const REQUIREMENT: &str = "The Comparison Report Does Not Normalise Text Larger Than 20 MiB";
     let (directory, compiled) = databases("plain-text-largest", &[]);
     let text_of = |length: usize| {
         let mut text = b"Some   hello world ".to_vec();
@@ -166,6 +213,12 @@ fn text_larger_than_the_normalised_text_size_is_not_normalised() {
     assert_eq!(
         detections(&beyond),
         ["Test.AnyAsWritten.UNOFFICIAL"],
+        "{REQUIREMENT}"
+    );
+    assert_eq!(largest["limits"], json!([]), "{REQUIREMENT}");
+    assert_eq!(
+        beyond["limits"],
+        json!(["normalised-text-size"]),
         "{REQUIREMENT}"
     );
 }

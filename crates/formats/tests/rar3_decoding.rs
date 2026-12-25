@@ -174,6 +174,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .map(|reached| match reached {
             Reached::Alerting(limit)
             | Reached::Silently(limit)
+            | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)
             | Reached::DecliningTrust(limit) => limit,
         })
@@ -187,7 +188,7 @@ fn bytes_of(archive: &Object<'_>, bytes: PartBytes<'_>) -> Vec<u8> {
         all
     };
     match bytes {
-        PartBytes::Kept(kept) => read(kept.as_ref()),
+        PartBytes::Decoded { kept, .. } => read(kept.as_ref()),
         PartBytes::Produced(produced) => produced,
         PartBytes::Window { offset, length } => read(&archive.window(offset, length).unwrap()),
         _ => panic!("a RAR part is kept, produced or a window"),
@@ -953,6 +954,26 @@ fn an_input_error_inside_ppmd_data_is_handed_on_and_not_taken_for_damage() {
             Err(ModuleError::Input(InputError::Unreadable { .. }))
         ),
         "{walked:?}"
+    );
+}
+
+#[test]
+fn each_escape_byte_of_a_ppmd_stream_is_charged_for_the_run_of_symbols_it_starts() {
+    const BYTES: u64 = 20_000;
+    let units_of = |byte: u8| {
+        let contents = vec![byte; usize::try_from(BYTES).unwrap()];
+        let mut encoder = PpmdEncoder::new();
+        let mut symbols = encoder.text(&contents);
+        symbols.extend(encoder.end_of_file());
+        let stream = encoder.block(PpmdHeader::reset(4, 0), &symbols);
+        let work = WorkMeter::unlimited();
+        walked_with_work(archive(&[packed("p.bin", &contents, stream)]), &work).unwrap();
+        work.spent()
+    };
+    let beyond_letters = units_of(PpmdEncoder::new().escape) - units_of(b'a');
+    assert!(
+        (12 * BYTES..15 * BYTES).contains(&beyond_letters),
+        "{beyond_letters}"
     );
 }
 

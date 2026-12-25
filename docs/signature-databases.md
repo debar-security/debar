@@ -58,7 +58,7 @@ A line of a `.cfg` file turns parts of a scan on or off, for every database in t
 
 Four more change how something is matched, not how much: turning off `DOCUMENT` bit `0x10` matches a page's own bytes beside its views, `PHISHING` bit `0x2` leaves named character references as written, `PCRE` bit `0x2` drops the options of regular expressions, and `PCRE` bit `0x4` counts one match of each at most.
 
-Turning off something Debar does not do changes nothing, and [`not-scanned.md`](not-scanned.md) lists what that is.
+Turning off something Debar does not do changes nothing, and [`not-scanned/`](not-scanned/README.md) lists what that is.
 
 ## Lines that load but never detect
 

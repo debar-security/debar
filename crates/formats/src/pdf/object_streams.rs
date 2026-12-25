@@ -495,7 +495,7 @@ mod tests {
     }
 
     #[test]
-    fn finding_the_objects_of_a_kept_stream_stops_at_the_scan_time_limit() {
+    fn finding_the_objects_of_a_kept_stream_stops_at_the_scan_work_limit() {
         let (stream, layout) = object_stream(&ordinary_objects());
 
         let (_, found) = found_in_kept(

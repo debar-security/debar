@@ -7,6 +7,9 @@ use debar_platform::network;
 use debar_platform::walk;
 use debar_scan::DeepestLevel;
 
+use crate::following::Taken;
+use crate::settings_table::SettingId;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Amount {
     Bounded(u64),
@@ -59,7 +62,6 @@ pub enum Kind {
     Depth { default: Level },
     Switch { default: bool },
     OutputFormat { default: OutputFormat },
-    SpillMode,
     Threads,
     Directory { default: &'static str },
     File { default: &'static str },
@@ -68,21 +70,14 @@ pub enum Kind {
     Moment,
     WebAddresses,
     OptionalWebAddress,
-    DiskSpace,
     ExcludedPaths,
     MemoryBudget,
+    Follows { followed: SettingId, taken: Taken },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryBudget {
     FromTheEnvironment,
-    Bounded(u64),
-    Unbounded,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DiskSpace {
-    Reckoned,
     Bounded(u64),
     Unbounded,
 }
@@ -167,7 +162,6 @@ pub enum Value {
     Depth(Level),
     Switch(bool),
     OutputFormat(OutputFormat),
-    SpillMode(SpillMode),
     Threads(Threads),
     SpillSpace(SpillSpace),
     Path(PathBuf),
@@ -176,9 +170,9 @@ pub enum Value {
     Moment(ValidityMoment),
     WebAddresses(Vec<WebAddress>),
     WebAddress(WebAddress),
-    DiskSpace(DiskSpace),
     ExcludedPaths(ExcludedPaths),
     MemoryBudget(MemoryBudget),
+    OfAnotherSetting,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -197,22 +191,6 @@ impl OutputFormat {
             Self::Auto => "auto",
             Self::JsonLines => "json-lines",
             Self::Text => "text",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpillMode {
-    TempFile,
-}
-
-impl SpillMode {
-    const EVERY: [Self; 1] = [Self::TempFile];
-
-    #[must_use]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TempFile => "temp-file",
         }
     }
 }
@@ -299,7 +277,6 @@ impl Kind {
             Self::Depth { default } => Value::Depth(default),
             Self::Switch { default } => Value::Switch(default),
             Self::OutputFormat { default } => Value::OutputFormat(default),
-            Self::SpillMode => Value::SpillMode(SpillMode::TempFile),
             Self::Threads => Value::Threads(Threads::Auto),
             Self::Directory { default } | Self::File { default } => {
                 Value::Path(PathBuf::from(default))
@@ -311,8 +288,8 @@ impl Kind {
             Self::Versions => Value::Versions(Vec::new()),
             Self::Moment => Value::Moment(ValidityMoment::ScanTime),
             Self::WebAddresses => Value::WebAddresses(Vec::new()),
-            Self::DiskSpace => Value::DiskSpace(DiskSpace::Reckoned),
             Self::MemoryBudget => Value::MemoryBudget(MemoryBudget::FromTheEnvironment),
+            Self::Follows { .. } => Value::OfAnotherSetting,
         }
     }
 
@@ -323,7 +300,6 @@ impl Kind {
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace
             | Self::MemoryBudget => "size",
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -335,7 +311,7 @@ impl Kind {
             | Self::BoundedCountFromOne { .. }
             | Self::Depth { .. } => "count",
             Self::Switch { .. } => "switch",
-            Self::OutputFormat { .. } | Self::SpillMode => "choice",
+            Self::OutputFormat { .. } => "choice",
             Self::Threads => "thread count",
             Self::Directory { .. } | Self::OptionalDirectory => "directory",
             Self::File { .. } => "file",
@@ -343,6 +319,7 @@ impl Kind {
             Self::Moment => "moment",
             Self::WebAddresses | Self::OptionalWebAddress => "web address",
             Self::ExcludedPaths => "regular expression",
+            Self::Follows { taken, .. } => taken.kind().type_name(),
         }
     }
 
@@ -354,9 +331,6 @@ impl Kind {
             }
             Self::SpillSpace => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for one scan's worst case"
-            }
-            Self::DiskSpace => {
-                "bytes, written with B, KiB, MiB, GiB or TiB, or auto for the downloads' sizes plus one image"
             }
             Self::MemoryBudget => {
                 "bytes, written with B, KiB, MiB, GiB or TiB, or auto for 7/8 of the memory this process may use beyond 64MiB"
@@ -371,7 +345,7 @@ impl Kind {
             | Self::BoundedCountFromOne { unit, .. } => unit,
             Self::Depth { .. } => "levels",
             Self::Switch { .. } => "none, true or false",
-            Self::OutputFormat { .. } | Self::SpillMode => "none, one of the choices",
+            Self::OutputFormat { .. } => "none, one of the choices",
             Self::Threads => "threads, or auto for the cores this process may use",
             Self::Directory { .. } | Self::File { .. } => "none, an absolute path",
             Self::OptionalDirectory => "none, an absolute path or none",
@@ -384,6 +358,7 @@ impl Kind {
             }
             Self::OptionalWebAddress => "none, an http:// or https:// address, or none",
             Self::ExcludedPaths => "none, a regular expression matched anywhere in a path, or none",
+            Self::Follows { taken, .. } => taken.kind().unit(),
         }
     }
 
@@ -468,11 +443,6 @@ impl Kind {
                 "false" => Ok(Value::Switch(false)),
                 _ => Err(not_of_its_kind()),
             },
-            Self::SpillMode => SpillMode::EVERY
-                .into_iter()
-                .find(|mode| mode.name() == text)
-                .map(Value::SpillMode)
-                .ok_or_else(not_of_its_kind),
             Self::OutputFormat { .. } => OutputFormat::EVERY
                 .into_iter()
                 .find(|format| format.name() == text)
@@ -500,7 +470,6 @@ impl Kind {
                     .map(Value::WebAddress)
                     .ok_or_else(not_of_its_kind)
             }
-            Self::DiskSpace => self.disk_space(text),
             Self::ExcludedPaths => {
                 if text == NONE {
                     return Ok(Value::Absent);
@@ -512,6 +481,13 @@ impl Kind {
                     })
             }
             Self::MemoryBudget => self.memory_budget(text),
+            Self::Follows { taken, .. } => match text {
+                AUTO => Ok(Value::OfAnotherSetting),
+                _ => taken.kind().parse(text).map_err(|refused| match refused {
+                    ValueNotTaken::NotOfItsKind { .. } => not_of_its_kind(),
+                    refused => refused,
+                }),
+            },
             Self::Versions => versions(text)
                 .map(Value::Versions)
                 .ok_or_else(not_of_its_kind),
@@ -615,30 +591,13 @@ impl Kind {
         }
     }
 
-    fn disk_space(self, text: &str) -> Result<Value, ValueNotTaken> {
-        match text {
-            AUTO => return Ok(Value::DiskSpace(DiskSpace::Reckoned)),
-            UNBOUNDED => return Ok(Value::DiskSpace(DiskSpace::Unbounded)),
-            _ => {}
-        }
-        match number_with_units(text, &SIZE_UNITS) {
-            Number::Read(space) => Ok(Value::DiskSpace(DiskSpace::Bounded(space))),
-            Number::TooLarge => Err(ValueNotTaken::TooLarge {
-                largest: self.written(Value::Count(u64::MAX)).bare(),
-            }),
-            Number::Unreadable => Err(ValueNotTaken::NotOfItsKind {
-                expected: self.expected(),
-            }),
-        }
-    }
-
     const fn units(self) -> &'static [(&'static str, u64)] {
         match self {
+            Self::Follows { taken, .. } => taken.kind().units(),
             Self::Size { .. }
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace
             | Self::MemoryBudget => &SIZE_UNITS,
             Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -651,7 +610,6 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
-            | Self::SpillMode
             | Self::Threads
             | Self::Directory { .. }
             | Self::File { .. }
@@ -692,7 +650,7 @@ impl Kind {
                 with_largest_whole_unit(least, &SIZE_UNITS),
                 with_largest_whole_unit(largest, &SIZE_UNITS)
             ),
-            Self::SpillSpace | Self::DiskSpace | Self::MemoryBudget => {
+            Self::SpillSpace | Self::MemoryBudget => {
                 format!("a whole number followed by B, KiB, MiB, GiB or TiB, {AUTO} or {UNBOUNDED}")
             }
             Self::Depth { .. } => format!(
@@ -703,10 +661,6 @@ impl Kind {
             Self::OutputFormat { .. } => format!(
                 "one of {}",
                 OutputFormat::EVERY.map(OutputFormat::name).join(", ")
-            ),
-            Self::SpillMode => format!(
-                "one of {}",
-                SpillMode::EVERY.map(SpillMode::name).join(", ")
             ),
             Self::Threads => {
                 format!("a whole number from 1 to {MOST_SCANS_AT_ONCE}, or {AUTO}")
@@ -724,6 +678,7 @@ impl Kind {
                 format!("an http:// or https:// address naming no user or password, or {NONE}")
             }
             Self::ExcludedPaths => format!("a regular expression, or {NONE}"),
+            Self::Follows { taken, .. } => format!("{}, or {AUTO}", taken.kind().expected()),
 
             Self::Versions => format!(
                 "database:version pairs separated by commas, such as daily:28200,main:63, or {NONE}"
@@ -742,21 +697,18 @@ impl Kind {
             Value::Depth(level) => u64::from(level.get()),
             Value::Switch(on) => return WrittenValue::Switch(on),
             Value::OutputFormat(format) => return WrittenValue::Text(format.name().to_owned()),
-            Value::SpillMode(mode) => return WrittenValue::Text(mode.name().to_owned()),
             Value::Threads(Threads::Auto)
             | Value::SpillSpace(SpillSpace::OneScansWorstCase)
-            | Value::DiskSpace(DiskSpace::Reckoned)
-            | Value::MemoryBudget(MemoryBudget::FromTheEnvironment) => {
+            | Value::MemoryBudget(MemoryBudget::FromTheEnvironment)
+            | Value::OfAnotherSetting => {
                 return WrittenValue::Text(AUTO.to_owned());
             }
             Value::Threads(Threads::Count(count)) => u64::try_from(count.get()).unwrap_or(u64::MAX),
             Value::SpillSpace(SpillSpace::Unbounded)
-            | Value::DiskSpace(DiskSpace::Unbounded)
             | Value::MemoryBudget(MemoryBudget::Unbounded) => {
                 return WrittenValue::Text(UNBOUNDED.to_owned());
             }
             Value::SpillSpace(SpillSpace::Bounded(space))
-            | Value::DiskSpace(DiskSpace::Bounded(space))
             | Value::MemoryBudget(MemoryBudget::Bounded(space)) => space,
             Value::WebAddress(address) => return WrittenValue::Text(address.to_string()),
             Value::WebAddresses(addresses) => {
@@ -797,11 +749,11 @@ impl Kind {
             }
         };
         match self {
+            Self::Follows { taken, .. } => taken.kind().written(Value::Count(amount)),
             Self::Size { .. }
             | Self::BoundedSize { .. }
             | Self::SizeBetween { .. }
             | Self::SpillSpace
-            | Self::DiskSpace
             | Self::MemoryBudget
             | Self::Duration { .. }
             | Self::DurationFromOne { .. }
@@ -816,7 +768,6 @@ impl Kind {
             | Self::Depth { .. }
             | Self::Switch { .. }
             | Self::OutputFormat { .. }
-            | Self::SpillMode
             | Self::Threads
             | Self::Directory { .. }
             | Self::File { .. }
