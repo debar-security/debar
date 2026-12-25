@@ -15,6 +15,8 @@ use std::time::Duration;
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{Compression, File as CabFile, Folder as CabFolder, cabinet};
 use acceptance::coded_streams::{ImplodeShape, imploded};
+use acceptance::hangul_document;
+use acceptance::hangul3_document::{self, Hangul3Document};
 use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
@@ -24,11 +26,13 @@ use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
 };
 use acceptance::tar_archive::{Entry as TarEntry, tar_archive};
+use acceptance::tnef_file;
 use acceptance::vba_project::{Module, compressed, dir_stream, dir_stream_in_codepage};
 use acceptance::windows_executable::{
     WindowsExecutable, WindowsSection, program_resources_address, program_with_resources,
     raw_data_resource,
 };
+use acceptance::xml_document::{DECLARATION, Language};
 use acceptance::xz_files::{Check, crc32, xz_file};
 use acceptance::zip_archive::{Member, deflate, zip_archive, zip_archive_listing};
 use acceptance::{
@@ -56,7 +60,7 @@ const LONG_SCAN_BYTES: u64 = 1 << 32;
 const UNBOUNDED_SCAN: [&str; 3] = [
     "--limits.file-size=unbounded",
     "--limits.scan-size=unbounded",
-    "--limits.scan-time=unbounded",
+    "--limits.scan-work=unbounded",
 ];
 
 fn images(
@@ -433,6 +437,19 @@ fn a_result_names_the_file_its_verdict_its_detections_its_findings_the_image_and
         .filter(|(limit, _)| limit == "regular-expression-object-size")
         .count();
     assert_eq!(regular_expression_skips, 2, "{REQUIREMENT}: {each_part}");
+
+    for (setting, value) in [("depth", "0"), ("objects", "1"), ("scan-work", "0ms")] {
+        let (_, records) = scanned(
+            debar_scan(&compiled.image)?
+                .arg(format!("--limits.{setting}={value}"))
+                .arg(&two_parts),
+        )?;
+        let cut = record_for(&records, &two_parts)?;
+        assert!(
+            findings(cut)?.contains(&(setting.to_owned(), Some(format!("limits.{setting}")))),
+            "{REQUIREMENT}: {cut}"
+        );
+    }
     Ok(())
 }
 
@@ -497,12 +514,12 @@ fn a_file_is_clean_detected_or_incomplete_and_detected_wins() -> Checked<()> {
     let both = record_for(&records, &archive)?;
     assert_eq!(both["verdict"], "detected", "{REQUIREMENT}");
     assert!(
-        findings(both)?.contains(&("recursion".to_owned(), Some("limits.depth".to_owned()))),
+        findings(both)?.contains(&("depth".to_owned(), Some("limits.depth".to_owned()))),
         "{REQUIREMENT}: {both}"
     );
 
     for (option, limit, setting) in [
-        ("--limits.scan-time=0ms", "scan-time", "limits.scan-time"),
+        ("--limits.scan-work=0ms", "scan-work", "limits.scan-work"),
         ("--limits.file-size=10B", "file-size", "limits.file-size"),
     ] {
         let (_, records) = scanned(debar_scan(&compiled.image)?.arg(option).arg(&clean))?;
@@ -668,7 +685,7 @@ fn debar_scan_exits_with_the_worst_outcome_of_its_files() -> Checked<()> {
             .status
             .code())
     };
-    let scan_time_off = OsStr::new("--limits.scan-time=0ms");
+    let scan_time_off = OsStr::new("--limits.scan-work=0ms");
     for (arguments, expected, why) in [
         (vec![clean.as_os_str()], 0, "clean"),
         (vec![clean.as_os_str(), detected.as_os_str()], 1, "detected"),
@@ -1317,20 +1334,38 @@ fn debar_scan_gives_each_file_the_same_result_at_any_threads_scans() -> Checked<
         };
         write_file(&files.join(format!("file-{index}")), &contents)?;
     }
-    let sorted = |threads: &str| -> Checked<Vec<Value>> {
+    let sorted = |threads: &str, spill_space: &str| -> Checked<Vec<Value>> {
         let (_, mut records) = scanned(
             debar_scan(&compiled.image)?
                 .arg(format!("--threads.scans={threads}"))
+                .arg(format!("--spill.space={spill_space}"))
                 .arg("--matching.every-match=true")
                 .arg(&files),
         )?;
         records.sort_by(|left, right| left["path"].as_str().cmp(&right["path"].as_str()));
         Ok(records)
     };
-    let one = sorted("1")?;
+    let one = sorted("1", "1GiB")?;
     assert_eq!(one.len(), 12, "{REQUIREMENT}");
-    assert_eq!(sorted("4")?, one, "{REQUIREMENT}");
-    assert_eq!(sorted("auto")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("4", "1GiB")?, one, "{REQUIREMENT}");
+    assert_eq!(sorted("auto", "1GiB")?, one, "{REQUIREMENT}");
+    let but_for_the_digest = |mut records: Vec<Value>| -> Checked<Vec<Value>> {
+        for record in &mut records {
+            let digest = record
+                .as_object_mut()
+                .and_then(|record| record.remove("settings"));
+            assert!(digest.is_some_and(|digest| digest.is_string()));
+        }
+        Ok(records)
+    };
+    let one = but_for_the_digest(one)?;
+    for threads in ["1", "4", "auto"] {
+        assert_eq!(
+            but_for_the_digest(sorted(threads, "auto")?)?,
+            one,
+            "{REQUIREMENT}: spill.space at auto, {threads} scans at once"
+        );
+    }
     for count in ["0", "4097", "99999999999999999999999"] {
         let refused = output_within(
             debar_scan(&compiled.image)?
@@ -1499,25 +1534,20 @@ fn a_file_whose_produced_bytes_cannot_be_spilled_gets_an_error_record_and_is_nev
     Ok(())
 }
 
-const UNOPENED_TYPES: [(&str, &str); 23] = [
-    ("CL_TYPE_ARJ", "arj-archive"),
+const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_ALZ", "alz-archive"),
     ("CL_TYPE_EGG", "egg-archive"),
     ("CL_TYPE_MSCHM", "chm-file"),
-    ("CL_TYPE_TNEF", "tnef-file"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
     ("CL_TYPE_ISO9660", "iso-9660-image"),
     ("CL_TYPE_UDF", "udf-image"),
-    ("CL_TYPE_DMG", "dmg-image"),
     ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
     ("CL_TYPE_NULSFT", "nsis-installer"),
     ("CL_TYPE_ISHIELD_MSI", "installshield-installer"),
-    ("CL_TYPE_HWP3", "hwp-document"),
-    ("CL_TYPE_HWPOLE2", "hwp-ole2-document"),
     ("CL_TYPE_ONENOTE", "onenote-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
@@ -1547,10 +1577,9 @@ enum FoundInside {
     AnExecutable,
 }
 
-const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 5] = [
+const TYPES_FOUND_AT_AN_OFFSET: [(&str, &str, FoundInside); 4] = [
     ("CL_TYPE_ISO9660", "iso-9660-image", FoundInside::Text),
     ("CL_TYPE_UDF", "udf-image", FoundInside::Text),
-    ("CL_TYPE_DMG", "dmg-image", FoundInside::Text),
     (
         "CL_TYPE_NULSFT",
         "nsis-installer",
@@ -1593,6 +1622,13 @@ fn tagged(index: usize) -> Vec<u8> {
     let mut contents = tag_of(index);
     contents.extend_from_slice(&clean_contents());
     contents
+}
+
+fn tagged_as(wanted: &str) -> Vec<u8> {
+    let index = UNOPENED_TYPES
+        .iter()
+        .position(|(type_name, _)| *type_name == wanted);
+    index.map_or_default(tagged)
 }
 
 fn unopened_type_rules() -> Checked<String> {
@@ -1675,6 +1711,11 @@ fn macro_sheets_left_unlisted() -> Vec<LeftUnopened> {
     .collect()
 }
 
+const ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE: &str =
+    "encrypted-zip-member-whose-header-gives-no-compressed-size";
+const SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE: &str =
+    "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none";
+
 struct LeftUnopened {
     name: String,
     contents: Vec<u8>,
@@ -1756,15 +1797,6 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "limit",
         ),
         left(
-            "hwp-document-in-an-ole2-file",
-            ole2_document(&[Node::stream(
-                "FileHeader",
-                b"HWP Document File V5.00 \x1a\x01\x02\x03\x04\x05 and the rest of its header",
-            )]),
-            "hwp-ole2-document",
-            "not-built",
-        ),
-        left(
             "rtf-document-with-a-picture",
             rtf_document(&format!(
                 "{{\\pict\\pngblip {}}}{}",
@@ -1788,10 +1820,10 @@ fn content_found_by_modules_and_at_offsets() -> Vec<LeftUnopened> {
             "not-built",
         ),
         left(
-            "arj-self-extractor-in-an-executable",
+            "arj-self-extractor-whose-files-cannot-be-read-in-an-executable",
             executable_carrying(&arj_main_header()),
             "arj-archive",
-            "not-built",
+            "damage",
         ),
         left(
             "pdf-encrypted-behind-a-malformed-startxref",
@@ -1868,13 +1900,13 @@ fn content_in_a_form_not_read() -> Checked<Vec<LeftUnopened>> {
             "not-built",
         ),
         left(
-            "encrypted-zip-member-whose-header-gives-no-compressed-size",
+            ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE,
             sized_by_the_directory_alone,
             "encrypted-archive-member",
             "encrypted",
         ),
         left(
-            "zip-member-whose-directory-gives-zip64-sizes-and-whose-header-gives-none",
+            SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE,
             zip_member_sized_by_a_zip64_field_of_the_directory()?,
             "zip64-member-sizes",
             "not-built",
@@ -1946,12 +1978,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged(0)),
+        Member::stored("inner", &tagged_as("CL_TYPE_EGG")),
     ]);
     files.push(left(
-        "arj-archive-inside-a-zip",
+        "egg-archive-inside-a-zip",
         inside,
-        "arj-archive",
+        "egg-archive",
         "not-built",
     ));
     files.push(left(
@@ -2429,7 +2461,7 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged(0);
+    let mut contents = tagged_as("CL_TYPE_EGG");
     contents.extend_from_slice(b" and listed as a false positive");
     contents
 }
@@ -2465,6 +2497,24 @@ fn random_sectors_with_only_an_mbr_mark() -> Vec<u8> {
         signature.copy_from_slice(MBR_MARK);
     }
     sectors
+}
+
+fn arj_behind_a_cabinet_that_is_opened() -> Checked<LeftUnopened> {
+    let opened = cabinet(&[CabFolder::of(
+        Compression::Stored,
+        vec![CabFile::new("inner", ARJ_MARK_WITHOUT_A_HEADER)],
+    )])?;
+    Ok(left(
+        "arj-self-extractor-behind-a-cabinet-that-is-opened",
+        [
+            executable_carrying(ARJ_MARK_WITHOUT_A_HEADER),
+            opened,
+            arj_main_header(),
+        ]
+        .concat(),
+        "arj-archive",
+        "damage",
+    ))
 }
 
 fn repeating_arj_marks() -> Vec<u8> {
@@ -2657,7 +2707,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "arj-archive-listed-as-a-false-positive",
+            "egg-archive-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -2747,8 +2797,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-arj-archive");
-    let mut contents = tagged(0);
+    let detected_with_unopened_content = files.join("detected-egg-archive");
+    let mut contents = tagged_as("CL_TYPE_EGG");
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2764,7 +2814,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("arj-archive".to_owned(), "not-built".to_owned())],
+            [("egg-archive".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -2824,6 +2874,7 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     std::fs::create_dir(&files)?;
     let mut left_unopened = content_left_unopened()?;
     left_unopened.extend(content_found_at_an_offset());
+    left_unopened.push(arj_behind_a_cabinet_that_is_opened()?);
     let mut command = debar_scan(&compiled.image)?;
     for unopened in &left_unopened {
         let path = files.join(&unopened.name);
@@ -2847,9 +2898,17 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
             [((*what).to_owned(), (*cause).to_owned())],
             "{REQUIREMENT}: {name}"
         );
+        let its_header_and_directory_disagree = [
+            ENCRYPTED_AND_SIZED_BY_THE_DIRECTORY_ALONE,
+            SIZED_BY_A_ZIP64_FIELD_OF_THE_DIRECTORY_ALONE,
+        ]
+        .contains(&name.as_str());
         assert_eq!(
             findings(record)?,
-            [],
+            its_header_and_directory_disagree
+                .then(|| ("damaged-structure".to_owned(), None))
+                .into_iter()
+                .collect::<Vec<_>>(),
             "{REQUIREMENT}: {name}: one cause gives one finding"
         );
         let reference = acceptance::comparison_report(&compiled.image, &path, &directory)?;
@@ -2887,11 +2946,14 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
 const DISK_IMAGE_LENGTH: usize = 160 * 512;
 const FIRST_VOLUME_DESCRIPTOR: usize = 32_768;
 const SECTOR: usize = 2_048;
-const DMG_TRAILER: usize = 512;
 const HFS_PLUS_VOLUME_HEADER: usize = 1_024;
 
 fn disk_image(marks: &[(usize, &[u8])]) -> Vec<u8> {
-    let mut image = vec![0u8; DISK_IMAGE_LENGTH];
+    marked(&vec![0u8; DISK_IMAGE_LENGTH], marks)
+}
+
+fn marked(file: &[u8], marks: &[(usize, &[u8])]) -> Vec<u8> {
+    let mut image = file.to_vec();
     for (at, mark) in marks {
         for (byte, marked) in image.iter_mut().skip(*at).zip(*mark) {
             *byte = *marked;
@@ -2917,7 +2979,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         (FIRST_VOLUME_DESCRIPTOR, b"\x01CD001\x01"),
         (FIRST_VOLUME_DESCRIPTOR + SECTOR, b"\xffCD001\x01"),
     ]);
-    let dmg = disk_image(&[(DISK_IMAGE_LENGTH - DMG_TRAILER, b"koly\0\0\0\x04\0\0\x02\0")]);
     let hfs_plus = |mark: &[u8]| {
         disk_image(&[
             (HFS_PLUS_VOLUME_HEADER, mark),
@@ -2939,7 +3000,6 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
             Some("udf-image"),
         ),
         ("iso-9660", iso_9660, Some("iso-9660-image")),
-        ("dmg", dmg, Some("dmg-image")),
         (
             "hfs-plus",
             hfs_plus(b"H+\0\x04\x80\0"),
@@ -3384,6 +3444,8 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
 
 type Marked<'m> = (&'m str, &'m [(usize, &'m [u8])]);
 
+const ARJ_ARCHIVE_OF_ONE_WORD: &[u8] = b"`\xea%\0\x1e\x0b\x01\0\0\0\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0 \0\0\0a.arj\0\0\x01(G^\0\0\
+    `\xea!\0\x1e\x0b\x01\0\0\0\0\0\0\0\0\0\x05\0\0\0\x05\0\0\0\x8c\x1e}q\0\0 \0\0\0a\0\0\x88\xaepQ\0\0words`\xea\0\0";
 const LHA_ARCHIVE_OF_ONE_WORD: &[u8] =
     b"\x17--lh0-\x05\0\0\0\x05\0\0\0\0\0\0\0 \0\x01a\x22!words\0";
 
@@ -3406,11 +3468,13 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         (1_080, b"\x53\xef"),
         (1_100, b"\x01"),
     ];
-    let behind_either: [Marked<'_>; 5] = [
+    let behind_any: [Marked<'_>; 7] = [
         ("hfs-plus-partition", &hfs_plus),
         ("hfs-volume", &hfs),
         ("ext-volume", &ext),
         ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        ("gpt-partition-table", &[(512, b"EFI PART")]),
+        ("gpt-partition-table", &[(4_096, b"EFI PART")]),
         (
             "mbr-partition-table",
             &[(446, one_partition), (510, b"\x55\xaa")],
@@ -3430,12 +3494,19 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
         ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
     ];
-    let files = behind_either
+    let seven_zip = seven_zip_archive(&Archive::new(
+        &[Folder::of(SevenZipMethod::Copy)],
+        vec![SevenZipEntry::file("a", b"words", 0)],
+    ))?
+    .bytes;
+    let files = behind_any
         .iter()
         .flat_map(|(what, marks)| {
             [
                 (*what, *marks, FREE_IN_EACH, AUTOIT_MARK, "autoit"),
                 (*what, *marks, 0, LHA_ARCHIVE_OF_ONE_WORD, "lha"),
+                (*what, *marks, 0, ARJ_ARCHIVE_OF_ONE_WORD, "arj"),
+                (*what, *marks, 0, &seven_zip, "7z"),
             ]
         })
         .chain(
@@ -3452,7 +3523,79 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             Some((what, NOT_BUILT)),
         )?;
     }
+    for (what, marks) in behind_any {
+        for (by, contents) in documents_holding(marks)? {
+            only_what_is_named_is_left(
+                requirement,
+                &official.image,
+                &directory.join(format!("{what}-in-{by}")),
+                &contents,
+                Some((what, NOT_BUILT)),
+            )?;
+        }
+    }
     Ok(())
+}
+
+const HWP_3_FREE_TEXT_END: usize = 1_166;
+
+fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec<u8>)>> {
+    let attached = |contents: &[u8]| {
+        tnef_file::tnef_file(&[
+            tnef_file::version(),
+            tnef_file::rendering(),
+            tnef_file::title(b"disk"),
+            tnef_file::data(contents),
+        ])
+    };
+    let around = attached(b"DATA");
+    let attached_from = around
+        .windows(4)
+        .position(|bytes| bytes == b"DATA")
+        .ok_or("no data")?;
+    let attached_length = DISK_IMAGE_LENGTH.saturating_sub(around.len().saturating_sub(4));
+    let mut hangul3 = Hangul3Document::compressed(hangul3_document::body(&[], &[])).file();
+    hangul3.resize(DISK_IMAGE_LENGTH, 0);
+    let hangul5 = ole2_document(&[
+        Node::stream("FileHeader", &hangul_document::header(0)),
+        Node::stream("DocInfo", &hangul_document::document_information(&[])),
+        Node::stream("PrvText", &[b' '; 16 * OLE2_SECTOR_BYTES]),
+    ]);
+    let disk = disk_image(marks);
+    let mut documents = vec![(
+        "tnef",
+        attached(
+            disk.get(attached_from..)
+                .and_then(|rest| rest.get(..attached_length))
+                .ok_or("a short disk")?,
+        ),
+    )];
+    if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
+        documents.push(("hwp3", marked(&hangul3, marks)));
+    }
+    if marks.iter().all(|(at, _)| *at < OLE2_SECTOR_BYTES) {
+        let entries = [&[(462, [0; 48].as_slice())], marks].concat();
+        documents.push(("hwp5", marked(&hangul5, &entries)));
+        let mut behind_its_size = u32::try_from(hangul5.len())?.to_le_bytes().to_vec();
+        behind_its_size.extend_from_slice(&hangul5);
+        behind_its_size.resize(hangul5.len().saturating_add(OLE2_SECTOR_BYTES), 0);
+        documents.push(("ole2-behind-its-size", marked(&behind_its_size, &entries)));
+    }
+    if marks
+        .iter()
+        .all(|(_, mark)| mark.iter().all(|byte| matches!(byte, b' '..=b'~')))
+    {
+        for (language, starts, named) in [
+            (Language::Word, "", "word-2003-xml"),
+            (Language::Package, "", "xdp"),
+            (Language::Hangul, "\u{feff}", "hwpml"),
+        ] {
+            let document = language.document(&format!("<!--{}-->", " ".repeat(DISK_IMAGE_LENGTH)));
+            let free = [starts.as_bytes(), DECLARATION.as_bytes(), &document].concat();
+            documents.push((named, marked(&free, marks)));
+        }
+    }
+    Ok(documents)
 }
 
 const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
@@ -3828,6 +3971,8 @@ fn text_that_compresses_to_several_sectors() -> Vec<u8> {
     text.into_bytes()
 }
 
+type StreamOf = fn(&ArchiveInAStream) -> Vec<u8>;
+
 struct ArchiveInAStream {
     before_it: Vec<u8>,
     archive: Vec<u8>,
@@ -3963,6 +4108,15 @@ impl ArchiveInAStream {
         let mut stream = [self.before_it.as_slice(), &self.archive].concat();
         stream.resize(stream.len().next_multiple_of(OLE2_SECTOR_BYTES), 0);
         stream.extend_from_slice(&self.last_sector);
+        stream
+    }
+
+    fn stream_ending_in_padding(&self) -> Vec<u8> {
+        let mut stream = self.stream();
+        let last_sector_at = stream.len().saturating_sub(self.last_sector.len());
+        if let Some(last_sector) = stream.get_mut(last_sector_at..) {
+            last_sector.fill(b' ');
+        }
         stream
     }
 
@@ -4119,20 +4273,23 @@ fn zips_in_the_raw_bytes_of_an_ole2_document() -> Checked<Vec<DamagedAndWhole>> 
             whole,
         });
     }
-    for (name, archive) in [
+    let undamaged_as: [(&str, ArchiveInAStream, StreamOf); 2] = [
         (
             "ole2-document-holding-a-cabinet-across-exchanged-sectors",
             cabinet_whose_data_starts_a_sector()?,
+            ArchiveInAStream::stream,
         ),
         (
             "ole2-document-whose-raw-bytes-give-a-zip-member-another-end",
             zip_member_with_another_end_in_the_last_sector()?,
+            ArchiveInAStream::stream_ending_in_padding,
         ),
-    ] {
+    ];
+    for (name, archive, undamaged) in undamaged_as {
         cases.push(DamagedAndWhole {
             name,
             damaged: archive.in_a_document_across_exchanged_sectors(&[])?,
-            whole: ole2_document(&[Node::stream("Data", &archive.stream())]),
+            whole: ole2_document(&[Node::stream("Data", &undamaged(&archive))]),
         });
     }
     Ok(cases)

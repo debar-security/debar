@@ -617,7 +617,7 @@ fn an_lha_file_a_limit_refuses_is_named() {
 
     for (method, is_the_references) in [("-lh7-", true), ("-lhx-", false)] {
         let archive = lha_archive(&[Entry::compressed("first.txt", method, &first())]);
-        let seen = fixture.seen_with(&archive, &[], &["--limits.extra-files=0"]);
+        let seen = fixture.seen_with(&archive, &[], &["--limits.extra-content-objects=0"]);
         let verdict = if is_the_references {
             "detected"
         } else {

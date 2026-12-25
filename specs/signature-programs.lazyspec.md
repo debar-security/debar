@@ -46,7 +46,7 @@ What a scan reports for the signature programs its image holds: the code a signa
 
 - A run may write content and hand it back, more than once; each time it is scanned as an object inside the one the program runs on, and the run then goes on with an answer: scanned, or refused for a limit.
 - What it has written and not handed back when it ends is scanned then, however the run ended.
-- That object counts against `limits.depth`, `limits.files`, `limits.file-size` and `limits.scan-size` as any other inside a file does; what they refuse is not scanned, and the limit is named.
+- That object counts against `limits.depth`, `limits.objects`, `limits.file-size` and `limits.scan-size` as any other inside a file does; what they refuse is not scanned, and the limit is named.
 - Programs run in it as in any object, the one that wrote it among them, down to `limits.depth`.
 - A detection in it that ends the scan ends the run.
 
@@ -69,13 +69,13 @@ What a scan reports for the signature programs its image holds: the code a signa
 - A file with no detection on which a run stops so is `incomplete`, never `clean`.
 - Its default is 1,200,000,000 units.
 
-## limits.program-time Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File
+## limits.all-programs-work Bounds All The Signature Programs Of A Scan Together, And Never The Rest Of The File
 
-- The runs of a scan's programs count against `limits.program-time` together, and never against `limits.scan-time`.
-- Once it is spent, the run under way stops and reports nothing, and no later program runs; `program-time` is named among the limits reached.
+- The runs of a scan's programs count against `limits.all-programs-work` together, and never against `limits.scan-work`.
+- Once it is spent, the run under way stops and reports nothing, and no later program runs; `all-programs-work` is named among the limits reached.
 - Each program stopped or left out so is named in a `not-scanned` finding with `what` `signature-program`, `program` the program's identifier and `cause` `limit`, at a hook point as where a trigger matches.
 - The rest of the file is scanned: what any other signature detects in it is reported, and a file with no detection is `incomplete`, never `clean`.
-- A run stopped by `limits.program-work` leaves what is left of `limits.program-time` to the programs after it.
+- A run stopped by `limits.program-work` leaves what is left of `limits.all-programs-work` to the programs after it.
 - Its default is 160 s, which two runs that each reach the default `limits.program-work` do not spend.
 
 ## memory.program-state Bounds The Fixed State One Run Holds
@@ -113,9 +113,9 @@ What a scan reports for the signature programs its image holds: the code a signa
 - An instruction is read as 32-bit code, whatever the object is.
 - At the object's end, for bytes that are no x86 instruction the signature format knows, and for an instruction the object's end cuts, the answer is failure.
 
-## Signature Program Runs Count Two Units Of limits.program-time For Every Unit Of Program Work
+## Signature Program Runs Count Two Units Of limits.all-programs-work For Every Unit Of Program Work
 
-- Each run counts its program work against `limits.program-time`, two units for every unit of program work, each a unit as `limits.scan-time` counts them.
+- Each run counts its program work against `limits.all-programs-work`, two units for every unit of program work, each a unit as `limits.scan-work` counts them.
 - A run's program work includes setting up its state, before any of it is made: one unit for every 293 bytes of globals and facts zeroed, and one for every 235 bytes of starting globals copied in.
 - A unit of the costliest kind of program work takes at most 140 processor instructions, twice the 35 that each of the two units it counts stands for, on each architecture measured.
 

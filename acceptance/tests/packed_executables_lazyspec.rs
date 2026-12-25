@@ -1362,7 +1362,7 @@ fn named(record: &Value, field: &str, key: &str) -> Vec<String> {
 #[test]
 fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is_not() {
     let (directory, compiled) = databases("upx-image-beyond-the-reference", None, None);
-    let no_extra_content = ["--limits.extra-files=0"];
+    let no_extra_content = ["--limits.extra-content-objects=0"];
     let unpacked_found = [REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()];
     for (case, executable) in [
         ("LZMA, as UPX 3.94 and later write it", later_lzma()),
@@ -1384,7 +1384,7 @@ fn an_image_only_debar_unpacks_is_extra_content_and_one_the_reference_unpacks_is
             "{case}: {left_out}"
         );
         assert!(
-            named(&left_out, "findings", "limit").contains(&"extra-files".to_owned()),
+            named(&left_out, "findings", "limit").contains(&"extra-content-objects".to_owned()),
             "{case}: {left_out}"
         );
         let no_required_room = scanned_natively(
@@ -1436,7 +1436,7 @@ fn databases_typing_zip(test: &str) -> (acceptance::ScratchDirectory, CompiledIm
 }
 
 #[test]
-fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_members_scanned() {
+fn spending_the_extra_content_work_on_an_image_only_debar_unpacks_leaves_later_members_scanned() {
     let (directory, compiled) = databases_typing_zip("upx-added-scan-time-spent");
     let archive = zip_archive(&[
         Member::stored("packed.exe", &later_lzma().bytes()),
@@ -1447,7 +1447,7 @@ fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_memb
         &directory,
         &compiled.image,
         &archive,
-        &["--limits.added-scan-time=0ms"],
+        &["--limits.extra-content-work=0ms"],
     );
 
     assert_eq!(
@@ -1456,8 +1456,11 @@ fn spending_the_added_scan_time_on_an_image_only_debar_unpacks_leaves_later_memb
         "{scanned}"
     );
     let limits = named(&scanned, "findings", "limit");
-    assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
-    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+    assert!(
+        limits.contains(&"extra-content-work".to_owned()),
+        "{scanned}"
+    );
+    assert!(!limits.contains(&"scan-work".to_owned()), "{scanned}");
 }
 
 fn loading_its_data_one_byte_in(mut executable: Vec<u8>) -> Vec<u8> {
@@ -1471,7 +1474,7 @@ fn loading_its_data_one_byte_in(mut executable: Vec<u8>) -> Vec<u8> {
 }
 
 #[test]
-fn the_reference_lzma_attempt_unpacks_whatever_the_added_scan_time_left() {
+fn the_reference_lzma_attempt_unpacks_whatever_the_extra_content_work_left() {
     let (directory, compiled) = databases_typing_zip("upx-reference-lzma-with-no-added-time");
     let archive = zip_archive(&[
         Member::stored("spends-the-added-time.exe", &later_lzma().bytes()),
@@ -1485,7 +1488,7 @@ fn the_reference_lzma_attempt_unpacks_whatever_the_added_scan_time_left() {
         &directory,
         &compiled.image,
         &archive,
-        &["--limits.added-scan-time=0ms"],
+        &["--limits.extra-content-work=0ms"],
     );
 
     assert_eq!(
@@ -1494,8 +1497,11 @@ fn the_reference_lzma_attempt_unpacks_whatever_the_added_scan_time_left() {
         "{scanned}"
     );
     let limits = named(&scanned, "findings", "limit");
-    assert!(limits.contains(&"added-scan-time".to_owned()), "{scanned}");
-    assert!(!limits.contains(&"scan-time".to_owned()), "{scanned}");
+    assert!(
+        limits.contains(&"extra-content-work".to_owned()),
+        "{scanned}"
+    );
+    assert!(!limits.contains(&"scan-work".to_owned()), "{scanned}");
 }
 
 fn unpacking_in_a_cabinet_counts_its_history_held(
@@ -1656,7 +1662,7 @@ fn stopped_before_any_unpacked_image(case: &str, found: &[Value]) {
 }
 
 #[test]
-fn walking_short_import_names_stops_at_the_scan_time_limit() {
+fn walking_short_import_names_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("upx-short-import-names", None, None);
     let contents = lzma_walking_short_import_names();
     let found = objects(&directory, &compiled.image, &contents, &[]);
@@ -1674,7 +1680,7 @@ fn walking_short_import_names_stops_at_the_scan_time_limit() {
 }
 
 #[test]
-fn moving_a_headerless_image_behind_its_fixed_headers_stops_at_the_scan_time_limit() {
+fn moving_a_headerless_image_behind_its_fixed_headers_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("upx-headerless-move", None, None);
     let contents = lzma_short_under_a_long_declared_length().bytes();
     let found = objects(&directory, &compiled.image, &contents, &[]);
@@ -1694,7 +1700,7 @@ fn moving_a_headerless_image_behind_its_fixed_headers_stops_at_the_scan_time_lim
 }
 
 #[test]
-fn copying_an_nrv_image_over_the_working_image_for_lzma_stops_at_the_scan_time_limit() {
+fn copying_an_nrv_image_over_the_working_image_for_lzma_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("upx-copy-before-lzma", None, None);
     let contents = nrv_image_copied_under_an_lzma_stub().bytes();
     let found = objects(&directory, &compiled.image, &contents, &[]);
@@ -1713,7 +1719,7 @@ fn copying_an_nrv_image_over_the_working_image_for_lzma_stops_at_the_scan_time_l
 }
 
 #[test]
-fn searching_the_packed_section_for_the_import_pointer_stops_at_the_added_scan_time_limit() {
+fn searching_the_packed_section_for_the_import_pointer_stops_at_the_extra_content_work_limit() {
     let (directory, compiled) = databases("upx-packed-section-search", None, None);
     let contents = import_pointer_searched_for_through_a_long_packed_section();
     let scanned = scanned_natively(&directory, &compiled.image, &contents, &[]);
@@ -1726,7 +1732,7 @@ fn searching_the_packed_section_for_the_import_pointer_stops_at_the_added_scan_t
         &directory,
         &compiled.image,
         &contents,
-        &["--limits.added-scan-time=1ms"],
+        &["--limits.extra-content-work=1ms"],
     );
     assert!(
         named(&stopped, "detections", "name").is_empty(),
@@ -1734,13 +1740,13 @@ fn searching_the_packed_section_for_the_import_pointer_stops_at_the_added_scan_t
     );
     assert_eq!(
         named(&stopped, "findings", "limit"),
-        ["added-scan-time".to_owned()],
+        ["extra-content-work".to_owned()],
         "{stopped}"
     );
 }
 
 #[test]
-fn handing_out_an_unpacked_image_stops_at_the_scan_time_limit() {
+fn handing_out_an_unpacked_image_stops_at_the_scan_work_limit() {
     let (directory, compiled) = databases("upx-hand-out", None, None);
     let contents = UpxPacked {
         room_in_memory: FAR_DECLARED_LENGTH,

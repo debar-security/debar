@@ -67,7 +67,9 @@ impl ShortValue {
         )
         .unwrap_or(u64::MAX)
     }
+}
 
+impl<const MOST: usize> ShortText<MOST> {
     pub fn as_written(written: &[u8], numbers: NumbersOfReferences) -> Self {
         let mut short = Self::EMPTY;
         let mut rest = written;
@@ -134,6 +136,18 @@ enum DocumentType {
     DeclaresSomething,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Namespaces {
+    NoneDeclared,
+    SomeDeclared,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Addresses {
+    Known,
+    MayBeOthers,
+}
+
 impl Fault {
     pub const fn is_in_a_text(&self) -> bool {
         matches!(self.construct, Construct::Text | Construct::Reference)
@@ -154,6 +168,8 @@ pub struct StrictReader<'o> {
     construct: Construct,
     text_from: u64,
     an_empty_element_is_open: bool,
+    namespaces: Namespaces,
+    addresses: Addresses,
     is_read_by_the_reference: bool,
     outgrown: Option<Fault>,
     document_type: DocumentType,
@@ -191,6 +207,8 @@ impl<'o> StrictReader<'o> {
             construct: Construct::Text,
             text_from: 0,
             an_empty_element_is_open: false,
+            namespaces: Namespaces::NoneDeclared,
+            addresses: Addresses::Known,
             is_read_by_the_reference: true,
             outgrown: None,
             document_type: DocumentType::NoneRead,
@@ -207,6 +225,10 @@ impl<'o> StrictReader<'o> {
 
     pub const fn an_entity_may_hold_elements(&self) -> bool {
         matches!(self.entities, Entities::MayHoldElements)
+    }
+
+    pub const fn a_prefix_may_mean_another_address(&self) -> bool {
+        matches!(self.addresses, Addresses::MayBeOthers)
     }
 
     pub const fn outgrew_the_reference(&mut self) -> Option<Fault> {
@@ -379,7 +401,7 @@ impl<'o> StrictReader<'o> {
     }
 
     pub const fn a_namespace_is_declared(&self) -> bool {
-        !self.prefixes.is_empty()
+        matches!(self.namespaces, Namespaces::SomeDeclared)
     }
 
     fn comment_or_character_data(&mut self) -> Result<Event, Broken> {

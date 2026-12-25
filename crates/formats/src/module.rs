@@ -57,6 +57,21 @@ pub trait FormatModule: Sync {
         Ok(HeaderCheck::NotNeeded)
     }
 
+    fn mark_ending_its_archives(&self) -> Option<[u8; 4]> {
+        None
+    }
+
+    fn archives_inside_settled(
+        &self,
+        object: &Object<'_>,
+        read: &MembersReadInside<'_>,
+        told_in_several_ways: ToldInSeveralWays,
+        not_read: &mut dyn FnMut(ListedMember),
+    ) -> Result<Settled, ModuleError> {
+        let _ = (object, read, told_in_several_ways, not_read);
+        Ok(Settled::EveryListedMemberIsAccountedFor)
+    }
+
     fn extent_found_beyond_the_reference(
         &self,
         from: &Object<'_>,
@@ -107,7 +122,55 @@ pub enum HeaderCheck {
     NotNeeded,
     Holds { length: u64 },
     HoldsToTheEnd,
-    Fails,
+    HoldsNothingOfItsFormat { because: &'static str },
+    LeavesOut(LeftOutOfAFind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum Settled {
+    EveryListedMemberIsAccountedFor,
+    BytesAreListedTwice { at: u64 },
+    Contradicted { at: u64 },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToldInSeveralWays {
+    HandedOn,
+    LeftOut,
+}
+
+pub struct MembersReadInside<'a> {
+    pub opened_at: &'a [u64],
+    pub left_out_by_name_at: &'a [u64],
+    pub scanned_apart: &'a dyn Fn(u64) -> bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ListedMember {
+    pub starts_at: u64,
+    pub length: u64,
+    pub told: ToldByItsListing,
+}
+
+impl ListedMember {
+    #[must_use]
+    pub const fn holds_nothing(&self) -> bool {
+        self.told.real_size == 0
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToldByItsListing {
+    pub compressed_size: u64,
+    pub real_size: u64,
+    pub method: u16,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LeftOutOfAFind {
+    ForItsDamage,
+    NamedBy(Fact),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -136,6 +199,7 @@ pub enum ModuleOutput<'o> {
     EmbeddedCertificatesUnreadable {
         at: u64,
     },
+    ListedMember(ListedMember),
     MemberHandedOnFrom {
         starts_at: u64,
     },
@@ -272,6 +336,9 @@ pub enum PartRole {
     Child {
         kind: Option<ObjectKind>,
         found_by: FoundBy,
+    },
+    ReadingOfOtherParts {
+        kind: Option<ObjectKind>,
     },
     NormalisedChild,
     View {

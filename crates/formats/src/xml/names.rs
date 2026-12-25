@@ -102,7 +102,7 @@ pub fn pass_a_name(bytes: &mut XmlBytes<'_>, encoding: Encoding) -> Result<Name,
         return Err(Broken::Malformed);
     }
     let started = bytes.position();
-    let mut name = Name::NONE;
+    let mut name = NameBeingRead::NOTHING;
     loop {
         let rest = bytes.rest()?;
         let held = rest.len();
@@ -116,7 +116,7 @@ pub fn pass_a_name(bytes: &mut XmlBytes<'_>, encoding: Encoding) -> Result<Name,
                 past_ascii = true;
                 break;
             }
-            add_to(&mut name, *byte);
+            name.goes_on_with(*byte, starts_a_part_of_a_name(*byte));
             passed = passed.saturating_add(1);
         }
         let went_on = passed > 0 && passed == held;
@@ -130,36 +130,159 @@ pub fn pass_a_name(bytes: &mut XmlBytes<'_>, encoding: Encoding) -> Result<Name,
             if encoding == Encoding::Ascii {
                 return Err(Broken::Malformed);
             }
-            let before = bytes.position();
-            let ahead = bytes.at_least(4)?;
-            let mut character = [0u8; 4];
-            for (into, byte) in character.iter_mut().zip(ahead) {
-                *into = *byte;
+            if pass_a_character_of_a_name(bytes, &mut name)? {
+                continue;
             }
-            pass_a_character_past_ascii(bytes)?;
-            let length = bytes.position().saturating_sub(before);
-            for byte in character.iter().take(usize::try_from(length).unwrap_or(0)) {
-                add_to(&mut name, *byte);
-            }
-            continue;
+            return name.whole().ok_or(Broken::Malformed);
         }
         if bytes.position().saturating_sub(started) > LONGEST_NAME {
             return Err(Broken::Malformed);
         }
         if !went_on {
-            return Ok(name);
+            return name.whole().ok_or(Broken::Malformed);
         }
     }
 }
 
-fn add_to(name: &mut Name, byte: u8) {
-    if byte == b':' && name.prefix.is_none() {
-        name.prefix = Some(name.whole);
-        name.local_hash = NameHash::START;
-        name.local = LocalName::EMPTY;
-    } else {
-        name.local_hash = name.local_hash.and(byte);
-        name.local.push(byte);
+fn pass_a_character_of_a_name(
+    bytes: &mut XmlBytes<'_>,
+    name: &mut NameBeingRead,
+) -> Result<bool, Broken> {
+    let mut character = [0u8; 4];
+    for (into, byte) in character.iter_mut().zip(bytes.at_least(4)?) {
+        *into = *byte;
     }
-    name.whole = name.whole.and(byte);
+    let before = bytes.position();
+    let next = the_first_character_of(&character);
+    let starts = next.is_some_and(starts_a_name_past_ascii);
+    if next.is_some_and(|next| !starts && !goes_on_in_a_name_past_ascii(next)) {
+        return Ok(false);
+    }
+    if !starts && name.is_empty() {
+        return Err(Broken::Malformed);
+    }
+    pass_a_character_past_ascii(bytes)?;
+    let length = bytes.position().saturating_sub(before);
+    for byte in character.iter().take(usize::try_from(length).unwrap_or(0)) {
+        name.goes_on_with(*byte, starts);
+    }
+    Ok(true)
+}
+
+fn the_first_character_of(bytes: &[u8]) -> Option<char> {
+    let whole = match std::str::from_utf8(bytes) {
+        Ok(whole) => whole,
+        Err(error) => std::str::from_utf8(bytes.get(..error.valid_up_to())?).ok()?,
+    };
+    whole.chars().next()
+}
+
+const fn starts_a_name_past_ascii(character: char) -> bool {
+    matches!(
+        character,
+        '\u{c0}'..='\u{d6}'
+            | '\u{d8}'..='\u{f6}'
+            | '\u{f8}'..='\u{2ff}'
+            | '\u{370}'..='\u{37d}'
+            | '\u{37f}'..='\u{1fff}'
+            | '\u{200c}'..='\u{200d}'
+            | '\u{2070}'..='\u{218f}'
+            | '\u{2c00}'..='\u{2fef}'
+            | '\u{3001}'..='\u{d7ff}'
+            | '\u{f900}'..='\u{fdcf}'
+            | '\u{fdf0}'..='\u{fffd}'
+            | '\u{10000}'..='\u{effff}'
+    )
+}
+
+const fn goes_on_in_a_name_past_ascii(character: char) -> bool {
+    starts_a_name_past_ascii(character)
+        || matches!(
+            character,
+            '\u{b7}' | '\u{300}'..='\u{36f}' | '\u{203f}'..='\u{2040}'
+        )
+}
+
+const fn starts_a_part_of_a_name(byte: u8) -> bool {
+    starts_a_name(byte) && byte != b':'
+}
+
+#[derive(Clone, Copy)]
+enum Prefix {
+    NotRead,
+    Ended { it: NameHash, held: LocalName },
+    Read(NameHash),
+    NoneInThisName,
+}
+
+struct NameBeingRead {
+    whole: NameHash,
+    prefix: Prefix,
+    local_hash: NameHash,
+    local: LocalName,
+}
+
+impl NameBeingRead {
+    const NOTHING: Self = Self {
+        whole: NameHash::START,
+        prefix: Prefix::NotRead,
+        local_hash: NameHash::START,
+        local: LocalName::EMPTY,
+    };
+
+    const fn is_empty(&self) -> bool {
+        matches!(self.prefix, Prefix::NotRead) && self.local.length == 0
+    }
+
+    fn goes_on_with(&mut self, byte: u8, may_start_a_part: bool) {
+        if let Prefix::Ended { it, held } = self.prefix {
+            if may_start_a_part {
+                self.prefix = Prefix::Read(it);
+            } else {
+                self.the_colon_parts_nothing(held);
+            }
+        }
+        if byte == b':' && matches!(self.prefix, Prefix::NotRead) {
+            if self.is_empty() {
+                self.prefix = Prefix::NoneInThisName;
+            } else {
+                self.prefix = Prefix::Ended {
+                    it: self.whole,
+                    held: self.local,
+                };
+                self.whole = self.whole.and(byte);
+                self.local_hash = NameHash::START;
+                self.local = LocalName::EMPTY;
+                return;
+            }
+        }
+        self.whole = self.whole.and(byte);
+        self.local_hash = self.local_hash.and(byte);
+        self.local.push(byte);
+    }
+
+    fn the_colon_parts_nothing(&mut self, before: LocalName) {
+        self.prefix = Prefix::NoneInThisName;
+        self.local_hash = self.whole;
+        self.local = before;
+        self.local.push(b':');
+    }
+
+    fn whole(mut self) -> Option<Name> {
+        if self.is_empty() {
+            return None;
+        }
+        if let Prefix::Ended { held, .. } = self.prefix {
+            self.the_colon_parts_nothing(held);
+        }
+        Some(Name {
+            whole: self.whole,
+            prefix: match self.prefix {
+                Prefix::Read(prefix) => Some(prefix),
+                Prefix::NotRead | Prefix::Ended { .. } | Prefix::NoneInThisName => None,
+            },
+            local_hash: self.local_hash,
+            local: self.local,
+        })
+    }
 }

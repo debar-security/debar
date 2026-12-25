@@ -2,15 +2,17 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::process::Command;
 
 use acceptance::produced_bytes::{seen_by_signatures, seen_by_signatures_with};
 use acceptance::seven_zip_archive::{
-    Archive, Branches, Entry, Folder, Kind, Method, PPMD_MEMORY, RangeCodedDamage, branch_filtered,
-    crc32, seven_zip_archive, split_by_bcj2, stored_lzma2,
+    Archive, BesideThePackedHeader, Branches, Entry, Folder, Kind, Method, MoreInFourStreams,
+    PPMD_MEMORY, RangeCodedDamage, branch_filtered, crc32, seven_zip_archive, split_by_bcj2,
+    start_header, stored_lzma2,
 };
 use acceptance::{
     CompiledImage, Failure, Outcome, comparison_report_objects, compile, detections, lowercase_hex,
-    scratch_directory, write_file,
+    release_binaries, scratch_directory, write_file,
 };
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
@@ -25,6 +27,7 @@ Test.Inner:0:*:494e4e4552424f445954455854
 ";
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 const MAX_FILES: &str = "Heuristics.Limits.Exceeded.MaxFiles";
+const ROMVAULT_RECORD: &[u8] = b"RomVault7Z01\x07\x22\x5d\x8e\0\0\0\0\0\0\0\0\x20\0\0\0\0\0\0\0";
 const MEMBER: &str = "Test.Member.UNOFFICIAL";
 const INNER: &str = "Test.Inner.UNOFFICIAL";
 const ARM_WORD_BYTES: usize = 4;
@@ -1482,7 +1485,7 @@ fn twenty_thousand_files_of_a_folder_over_a_gibibyte(requirement: &str) -> Outco
         .bytes,
         &["--max-files", "10000"],
     )?;
-    let layout = "a folder over 1 GiB holding 20,000 files, with limits.files at 10,000";
+    let layout = "a folder over 1 GiB holding 20,000 files, with limits.objects at 10,000";
     assert!(members(&found)?.is_empty(), "{requirement}: {layout}");
     let archive = archive_object(&found)?;
     assert_eq!(
@@ -1909,7 +1912,7 @@ fn a_bcj2_conversion_failing_early_before_a_stream_too_large_to_decode(
         .without_file_checks();
         let input = directory.join("bcj2-failing-early.7z");
         write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-work=1ms"])?;
         let [.., report, _ending] = seen.as_slice() else {
             return Err(missing("report of the scan"));
         };
@@ -1949,7 +1952,7 @@ fn a_later_file_spending_the_scan_time(
         );
         let input = directory.join("scanned-before-decoded-past.7z");
         write_file(&input, &seven_zip_archive(&archive)?.bytes)?;
-        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-time=1ms"])?;
+        let seen = seen_by_signatures_with(image, &input, &["--limits.scan-work=1ms"])?;
         let [.., report, _ending] = seen.as_slice() else {
             return Err(missing("report of the scan"));
         };
@@ -2155,6 +2158,361 @@ fn a_7z_archive_holds_its_parsed_header_within_memory_decoder_while_its_files_ar
             (&report["limits"], &last["ending"]),
             (&limits, &json!(ending)),
             "{REQUIREMENT}: {settings:?}"
+        );
+    }
+    Ok(())
+}
+
+fn verdict_and_what_was_named(image: &Path, input: &Path) -> Outcome<(Value, Vec<String>)> {
+    let output = Command::new(&release_binaries()?.debar)
+        .env_clear()
+        .args(["scan", "--output.format=json-lines", "--image"])
+        .arg(image)
+        .arg(input)
+        .output()?;
+    let record: Value = serde_json::from_slice(&output.stdout)?;
+    let mut named = Vec::new();
+    for finding in record
+        .get("findings")
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("findings"))?
+    {
+        let text = |field: &str| finding.get(field).and_then(Value::as_str);
+        named.push(match (text("limit"), text("what"), text("cause")) {
+            (Some(limit), _, _) => limit.to_owned(),
+            (None, Some(what), Some(cause)) => format!("{what} {cause}"),
+            _ => return Err(missing("name in a finding")),
+        });
+    }
+    Ok((
+        record
+            .get("verdict")
+            .cloned()
+            .ok_or_else(|| missing("verdict"))?,
+        named,
+    ))
+}
+
+fn with_a_record_before_the_header(archive: &Archive, record: &[u8]) -> Outcome<Vec<u8>> {
+    const START_HEADER_BYTES: usize = 32;
+    let written = seven_zip_archive(archive)?;
+    let (before, header) = written
+        .bytes
+        .split_at_checked(written.header.start)
+        .ok_or_else(|| missing("header"))?;
+    let packed = [before.get(START_HEADER_BYTES..).unwrap_or_default(), record].concat();
+    let start = start_header(u64::try_from(packed.len())?, header);
+    Ok([start.as_slice(), &packed, header].concat())
+}
+
+fn archives_holding_bytes_no_file_was_read_from() -> Outcome<Vec<(String, Vec<u8>, String)>> {
+    const BYTES_IN_USE: &str = "bytes-in-use not-accounted-for";
+    const NOT_HANDED_ON: &str = "content-found-and-not-handed-on not-accounted-for";
+    let left = text_holding(b"no signature", "bytes no file holds", 20);
+    let mut archives = Vec::new();
+    for method in [Method::Copy, Method::Lzma, Method::Lzma2, PPMD] {
+        let whole = || plain_archive_of(Folder::of(method));
+        for (layout, archive, named) in [
+            (
+                "the last file of a solid folder not listed",
+                whole().with_unlisted_bytes_after(1, &left),
+                NOT_HANDED_ON,
+            ),
+            (
+                "a folder whose file is not listed",
+                whole().with_unlisted_bytes_after(2, &left),
+                NOT_HANDED_ON,
+            ),
+            (
+                "bytes before the packed data",
+                whole().with_bytes_before_the_packed_data(&left),
+                BYTES_IN_USE,
+            ),
+            (
+                "a stream an encoded header calls its own",
+                whole().with_an_encoded_header_beside(
+                    Method::Lzma,
+                    BesideThePackedHeader::AnotherStream(left.clone()),
+                ),
+                NOT_HANDED_ON,
+            ),
+        ] {
+            archives.push((
+                format!("{method:?}, {layout}"),
+                seven_zip_archive(&archive)?.bytes,
+                named.to_owned(),
+            ));
+        }
+        if matches!(method, Method::Lzma | Method::Lzma2) {
+            let archive = whole().with_bytes_after_the_packed_data_of(0, &left);
+            archives.push((
+                format!("{method:?}, bytes after what a folder decodes"),
+                seven_zip_archive(&archive)?.bytes,
+                BYTES_IN_USE.to_owned(),
+            ));
+        }
+        let mut without_a_header = start_header(0, b"");
+        without_a_header.extend_from_slice(&left);
+        archives.push((
+            format!("{method:?}, no header"),
+            without_a_header,
+            "damaged-structure".to_owned(),
+        ));
+    }
+    for (layout, archive) in [
+        archives_whose_four_streams_hold_more()?,
+        folders_of_nothing_holding_more()?,
+        headers_holding_content_beside_their_lists()?,
+    ]
+    .concat()
+    {
+        archives.push((layout, archive, NOT_HANDED_ON.to_owned()));
+    }
+    archives.push((
+        "no header where the start header says more, found in text".to_owned(),
+        [text_holding(b"words", "a text", 9), start_header(9, b"")].concat(),
+        "damaged-structure".to_owned(),
+    ));
+    Ok(archives)
+}
+
+fn archives_whose_four_streams_hold_more() -> Outcome<Vec<(String, Vec<u8>)>> {
+    let mut archives = Vec::new();
+    for more in [
+        MoreInFourStreams::Calls(b"left in the calls"),
+        MoreInFourStreams::Jumps(b"left in the jumps"),
+    ] {
+        let folder =
+            Folder::with_branches(Method::Lzma, Branches::X86InFourStreamsHoldingMore(more));
+        let listed = Archive::new(&[folder], vec![Entry::file("empty", b"", 0)]);
+        let not_listed = Archive::new(&[folder], vec![Entry::empty_file("empty")]);
+        let header = plain_archive_of(Folder::of(Method::Lzma)).with_an_encoded_header_in(folder);
+        for (layout, archive) in [
+            ("a folder of an empty file", listed),
+            ("a folder of no file", not_listed),
+            ("a packed header", header),
+        ] {
+            archives.push((
+                format!("{layout}, {more:?}"),
+                seven_zip_archive(&archive)?.bytes,
+            ));
+        }
+    }
+    Ok(archives)
+}
+
+const EMPTY_INPUT_ENCRYPTED: (&str, &[u8], &[u8], u8) = (
+    "encrypted LZMA2",
+    &[2, 0x24, 6, 0xf1, 7, 1, 1, 0x13, 0x21, 0x21, 1, 16, 1, 0],
+    &[1, 0],
+    16,
+);
+const EMPTY_INPUT_IN_BZIP2: (&str, &[u8], &[u8], u8) = ("BZip2", &[1, 3, 4, 2, 2], &[0], 14);
+const EMPTY_INPUT_IN_DEFLATE: (&str, &[u8], &[u8], u8) = ("Deflate", &[1, 3, 4, 1, 8], &[0], 5);
+
+fn folders_of_nothing(
+    (_, folder, unpack_sizes, _): (&str, &[u8], &[u8], u8),
+    packed: u8,
+    folders: u8,
+) -> Outcome<Vec<u8>> {
+    let each = |bytes: &[u8]| bytes.repeat(usize::from(folders));
+    let data = each(&(b'A'..=b'Z').take(usize::from(packed)).collect::<Vec<_>>());
+    let header = [
+        &[1, 4, 6, 0, folders, 9][..],
+        &each(&[packed]),
+        &[0, 7, 0x0b, folders, 0],
+        &each(folder),
+        &[0x0c],
+        &each(unpack_sizes),
+        &[0, 8, 0x0d],
+        &each(&[0]),
+        &[0, 0, 5, 1, 0x0e, 1, 0x80, 0x0f, 1, 0x80, 0x11, 5, 0],
+        b"e\0\0\0",
+        &[0, 0],
+    ]
+    .concat();
+    Ok([
+        start_header(u64::try_from(data.len())?, &header),
+        data,
+        header,
+    ]
+    .concat())
+}
+
+fn folders_of_nothing_holding_more() -> Outcome<Vec<(String, Vec<u8>)>> {
+    let mut archives = Vec::new();
+    for empty in [
+        EMPTY_INPUT_ENCRYPTED,
+        EMPTY_INPUT_IN_BZIP2,
+        EMPTY_INPUT_IN_DEFLATE,
+    ] {
+        let (method, .., takes) = empty;
+        archives.push((
+            format!("{method}, a byte more than empty input takes"),
+            folders_of_nothing(empty, takes.saturating_add(1), 1)?,
+        ));
+    }
+    Ok(archives)
+}
+
+fn folders_of_empty_input() -> Outcome<Vec<(String, Vec<u8>)>> {
+    let mut archives = Vec::new();
+    for empty in [
+        EMPTY_INPUT_ENCRYPTED,
+        EMPTY_INPUT_IN_BZIP2,
+        EMPTY_INPUT_IN_DEFLATE,
+    ] {
+        let (method, .., takes) = empty;
+        for folders in [1, 3] {
+            archives.push((
+                format!("{method}, empty input in {folders} folders"),
+                folders_of_nothing(empty, takes, folders)?,
+            ));
+        }
+    }
+    Ok(archives)
+}
+
+fn header_holding(listed: &[u8], after_the_header: &[u8]) -> Outcome<Vec<u8>> {
+    let mut archive = plain_archive_of(Folder::of(Method::Lzma));
+    archive.folders.truncate(2);
+    let written = seven_zip_archive(&archive)?;
+    let (before, header) = written
+        .bytes
+        .split_at_checked(written.header.start)
+        .ok_or_else(|| missing("header"))?;
+    let (lists, ends) = header
+        .split_last_chunk::<2>()
+        .ok_or_else(|| missing("ends of the lists"))?;
+    let header = [lists, listed, ends, after_the_header].concat();
+    let packed = before.get(32..).unwrap_or_default();
+    let start = start_header(u64::try_from(packed.len())?, &header);
+    Ok([&start, packed, &header].concat())
+}
+
+fn headers_holding_content_beside_their_lists() -> Outcome<Vec<(String, Vec<u8>)>> {
+    [
+        (
+            "a property the format does not define",
+            &b"\x1e\x04kept"[..],
+            &b""[..],
+        ),
+        ("a comment", b"\x16\x04kept", b""),
+        ("padding that holds words", b"\x19\x04kept", b""),
+        (
+            "the attributes twice",
+            &[[0x15, 18, 1].as_slice(), &[0; 17], &[0x15, 18, 1], &[0; 17]].concat(),
+            b"",
+        ),
+        ("bytes after the header's end", b"", b"kept"),
+    ]
+    .into_iter()
+    .map(|(layout, listed, after)| Ok((layout.to_owned(), header_holding(listed, after)?)))
+    .collect()
+}
+
+fn plain_archive_of(folder: Folder) -> Archive {
+    Archive::new(
+        &[folder, folder, folder],
+        vec![
+            Entry::file("a.txt", &text_holding(b"words", "the first file", 30), 0),
+            Entry::file("b.txt", &text_holding(b"words", "the second file", 9), 0),
+            Entry::directory("d"),
+            Entry::file("c.bin", &with_branches(b"words", "the third file"), 1),
+        ],
+    )
+    .counting_streams_for_folder(2, 0)
+}
+
+#[test]
+fn a_7z_archive_holding_bytes_no_file_was_read_from_is_incomplete_naming_them() -> Outcome<()> {
+    const REQUIREMENT: &str =
+        "A 7z Archive Holding Bytes No File Was Read From Is Incomplete, Naming Them";
+    let (directory, compiled) = databases("7z-bytes-no-file-was-read-from", "")?;
+    let input = directory.join("input");
+    for (layout, archive, named) in archives_holding_bytes_no_file_was_read_from()? {
+        write_file(&input, &archive)?;
+        assert_eq!(
+            verdict_and_what_was_named(&compiled.image, &input)?,
+            (json!("incomplete"), vec![named]),
+            "{REQUIREMENT}: {layout}"
+        );
+        let found = objects(&directory, &compiled.image, &archive, &[])?;
+        assert_eq!(
+            limits(archive_object(&found)?),
+            Some(&json!([])),
+            "{REQUIREMENT}: {layout}, in the comparison report"
+        );
+    }
+
+    let intact = [
+        Folder::of(Method::Copy),
+        Folder::of(Method::Lzma),
+        Folder::of(Method::LzmaEndingInAMarker),
+        Folder::of(Method::Lzma2),
+        Folder::of(PPMD),
+        Folder::with_branches(Method::Lzma, Branches::X86),
+        Folder::with_branches(Method::Lzma2, Branches::Arm),
+        Folder::with_branches(Method::Copy, Branches::X86InFourStreams),
+        Folder::with_branches(Method::Lzma, Branches::X86InFourStreams),
+        Folder::with_branches(Method::LzmaEndingInAMarker, Branches::X86InFourStreams),
+    ];
+    let mut whole = Vec::new();
+    let empty = Archive::new(
+        &[Folder::of(Method::LzmaEndingInAMarker)],
+        vec![Entry::empty_file("empty")],
+    );
+    whole.push((
+        "a folder that holds an end marker alone".to_owned(),
+        seven_zip_archive(&empty)?.bytes,
+    ));
+    for folder in intact {
+        let mut archive = plain_archive_of(folder);
+        archive.folders.truncate(2);
+        for archive in [
+            archive.clone().with_an_encoded_header(Method::Lzma),
+            archive,
+        ] {
+            whole.push((
+                format!("{folder:?}, header {:?}", archive.header_folder),
+                seven_zip_archive(&archive)?.bytes,
+            ));
+            whole.push((
+                format!("{folder:?}, RomVault's record"),
+                with_a_record_before_the_header(&archive, ROMVAULT_RECORD)?,
+            ));
+            whole.push((
+                format!("{folder:?}, padding"),
+                with_a_record_before_the_header(&archive, &[0; 300])?,
+            ));
+        }
+    }
+    whole.extend(folders_of_empty_input()?);
+    whole.push((
+        "padding in the header and after it".to_owned(),
+        header_holding(&[0x19, 3, 0, 0, 0], &[0; 5])?,
+    ));
+    let nothing_at_all = start_header(0, b"");
+    let text = text_holding(b"words", "a text", 9);
+    whole.push((
+        "nothing at all, found in text".to_owned(),
+        [text.as_slice(), &nothing_at_all, &text].concat(),
+    ));
+    whole.push(("nothing at all".to_owned(), nothing_at_all));
+    let mut only_a_signature = start_header(20, &[0; 9]);
+    if let Some(check) = only_a_signature.get_mut(8..12) {
+        check.fill(0x5a);
+    }
+    whole.push((
+        "a signature in text whose start header and header fail their checks".to_owned(),
+        [text.as_slice(), &only_a_signature, &text].concat(),
+    ));
+    for (layout, archive) in whole {
+        write_file(&input, &archive)?;
+        assert_eq!(
+            verdict_and_what_was_named(&compiled.image, &input)?,
+            (json!("clean"), Vec::new()),
+            "{REQUIREMENT}: {layout}"
         );
     }
     Ok(())

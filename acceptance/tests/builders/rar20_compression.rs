@@ -33,7 +33,14 @@ pub enum Token {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Block {
     Lz(Vec<Token>),
-    Audio { channels: usize, bytes: Vec<u8> },
+    Audio {
+        channels: usize,
+        bytes: Vec<u8>,
+    },
+    Coded {
+        lengths: Vec<u8>,
+        tokens: Vec<Token>,
+    },
 }
 
 #[derive(Default)]
@@ -136,7 +143,7 @@ impl Stream {
         }
         self.table_header(block);
         match block {
-            Block::Lz(tokens) => {
+            Block::Lz(tokens) | Block::Coded { tokens, .. } => {
                 for token in tokens {
                     self.token(token);
                 }
@@ -176,6 +183,10 @@ impl Stream {
 
     fn table_header(&mut self, block: &Block) {
         let lengths = match block {
+            Block::Coded { lengths, .. } => {
+                self.bits.put(0, 2);
+                lengths.clone()
+            }
             Block::Lz(_) => {
                 self.bits.put(0, 2);
                 let mut lengths = vec![9u8; MAIN_SYMBOLS];
@@ -203,7 +214,7 @@ impl Stream {
             length_code.write(&mut self.bits, usize::from(*length));
         }
         self.codes = Some(match block {
-            Block::Lz(_) => Codes::Lz {
+            Block::Lz(_) | Block::Coded { .. } => Codes::Lz {
                 main: Code::canonical(&lengths[..MAIN_SYMBOLS]),
                 distance: Code::canonical(&lengths[MAIN_SYMBOLS..MAIN_SYMBOLS + DISTANCE_SYMBOLS]),
                 length: Code::canonical(&lengths[MAIN_SYMBOLS + DISTANCE_SYMBOLS..]),

@@ -6,6 +6,9 @@
     clippy::panic
 )]
 
+#[path = "builders/arj_archive.rs"]
+#[allow(dead_code)]
+mod arj_archive;
 #[path = "builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
@@ -28,12 +31,17 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde_json::{Value, json};
 
+use acceptance::apple_disk_image::{
+    DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image,
+};
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::cabinet::{self, cabinet};
+use acceptance::hangul3_document::{self, Hangul3Document, picture};
 use acceptance::ole2_document::{Node, ole2_document};
 use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::szdd_file::{NO_LETTER, compressed};
 use acceptance::tar_archive::{self, tar_archive};
+use acceptance::tnef_file::{data, title, tnef_file};
 use acceptance::xz_files::{Check, xz_file};
 use acceptance::zip_archive::{self, zip_archive};
 
@@ -498,6 +506,21 @@ fn unopened(
     }
 }
 
+fn zip_archive_whose_member_only_its_directory_tells_of() -> Vec<u8> {
+    let mut archive = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
+    let directory_at = archive
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    for version_and_flags_at in [4, directory_at + 6] {
+        archive.splice(
+            version_and_flags_at..version_and_flags_at + 4,
+            [0xff, 0xff, 0x00, 0x80],
+        );
+    }
+    archive
+}
+
 fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     let zip = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
     let seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
@@ -514,7 +537,12 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     )])
     .unwrap();
     let rar = |format| rar_archive::rar_archive(format, &[rar_archive::Entry::file("a", MARK)]);
-    let mut files = Vec::new();
+    let mut files = vec![unopened(
+        after_other_bytes(&zip_archive_whose_member_only_its_directory_tells_of()),
+        "ARCHIVE:0x3ffffffd",
+        "zip-archive",
+        "archive-zip",
+    )];
     for (archive, line, what, switch) in [
         (zip, "ARCHIVE:0x3ffffffd", "zip-archive", "archive-zip"),
         (
@@ -536,6 +564,12 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
             "rar-archive",
             "archive-rar",
         ),
+        (
+            arj_archive::arj_archive(&[arj_archive::Entry::stored("a", MARK)]),
+            "ARCHIVE:0x3fffefff",
+            "arj-archive",
+            "archive-arj",
+        ),
     ] {
         files.push(unopened(after_other_bytes(&archive), line, what, switch));
         files.push(unopened(archive, line, what, switch));
@@ -543,9 +577,41 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     files
 }
 
+fn disk_image_of(contents: &[u8]) -> Vec<u8> {
+    let mut sector = contents.to_vec();
+    sector.resize(SECTOR, 0);
+    let partition = Partition::named("a")
+        .followed_by(Holding::Adc, 1, adc_run(&sector))
+        .terminated();
+    apple_disk_image(&DiskImage::of(vec![partition])).bytes
+}
+
 fn compiled_autoit_script(version: autoit_script::Version) -> Vec<u8> {
     let script = autoit_script::Member::stored(autoit_script::PLAIN_SCRIPT, MARK);
     autoit_script::autoit_archive(version, &[script]).bytes
+}
+
+fn images_documents_and_mail_parts() -> [Unopened; 3] {
+    [
+        unopened(
+            disk_image_of(MARK),
+            "ARCHIVE:0x3ffbffff",
+            "dmg-image",
+            "archive-dmg",
+        ),
+        unopened(
+            Hangul3Document::compressed(hangul3_document::body(&[], &[picture(MARK)])).file(),
+            "DOCUMENT:0x5ff",
+            "hwp-document",
+            "document-hwp",
+        ),
+        unopened(
+            tnef_file(&[title(b"a"), data(MARK)]),
+            "MAIL:0x1",
+            "tnef-file",
+            "mail-tnef",
+        ),
+    ]
 }
 
 fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
@@ -640,6 +706,7 @@ fn files_a_switch_leaves_unopened() -> Vec<Unopened> {
             "archive-autoit",
         )
     }));
+    files.extend(images_documents_and_mail_parts());
     files.extend(archives_found_alone_and_after_other_bytes());
     files
 }
@@ -716,18 +783,78 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
         "{REQUIREMENT}: text is matched as text"
     );
 
-    let never_opened = databases.image("arj-off", &[("own.cfg", "ARCHIVE:0x3fffefff")]);
-    let arj = [&[0x60, 0xea][..], &[0; 40]].concat();
+    let never_opened = databases.image("xar-off", &[("own.cfg", "ARCHIVE:0x3ff7ffff")]);
+    let xar = [&b"xar!"[..], &[0; 40]].concat();
     assert_eq!(
-        databases.native(&never_opened, &arj)["findings"],
-        databases.native(&every_one, &arj)["findings"],
+        databases.native(&never_opened, &xar)["findings"],
+        databases.native(&every_one, &xar)["findings"],
         "{REQUIREMENT}: content Debar never opens"
     );
     assert_eq!(
-        databases.native(&never_opened, &arj)["findings"][0]["cause"],
+        databases.native(&never_opened, &xar)["findings"][0]["cause"],
         "not-built",
         "{REQUIREMENT}: content Debar never opens"
     );
+}
+
+#[test]
+fn a_member_that_cannot_be_opened_behind_other_bytes_is_named_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    const FLAGS_AT: usize = 6;
+    const SIZES: std::ops::Range<usize> = 18..26;
+    let databases = Databases::recognising_every_type(
+        "switched-off-refused-zip",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+    let record = zip_archive::Member::stored("a", MARK).local_record();
+    let mut masked = record.clone();
+    masked[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&[1, 0x20]);
+    let mut streamed = record.clone();
+    streamed[FLAGS_AT] = 8;
+    streamed[SIZES].fill(0);
+
+    for (shape, member) in [
+        ("a masked header", &masked[..]),
+        ("data cut short", &record[..record.len() - 8]),
+        ("sizes after the data", &streamed[..]),
+    ] {
+        let result = databases.native(&image, &after_other_bytes(member));
+
+        assert_eq!(result["verdict"], "incomplete", "{REQUIREMENT}: {shape}");
+        assert_eq!(
+            result["findings"],
+            json!([finding("zip-archive", "archive-zip")]),
+            "{REQUIREMENT}: {shape}"
+        );
+    }
+}
+
+#[test]
+fn a_zip_mark_with_no_header_after_it_names_nothing_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-zip-mark",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+
+    for mark in [
+        &b"PK\x03\x04 is what a ZIP starts with, and more words follow it here"[..],
+        b"PK\x03\x04",
+    ] {
+        let result = databases.native(&image, &after_other_bytes(mark));
+
+        assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
+    }
 }
 
 #[test]
@@ -979,7 +1106,7 @@ fn a_compile_says_which_switches_change_what_debar_finds_one_line_each() {
             ("daily.cfg", "DOCUMENT:0x0:1:51\nMAIL:0x0\nPCRE:0x1"),
             (
                 "own.cfg",
-                "#ARCHIVE:0x0\nMAIL:0x3\nARCHIVE:0x3ffffffd\nARCHIVE:0x3fffeffe\nDOCUMENT:0x7ef\n\
+                "#ARCHIVE:0x0\nMAIL:0x3\nARCHIVE:0x3ffffffd\nARCHIVE:0x3ff7fffe\nDOCUMENT:0x7ef\n\
                  OTHER:0x7bbf\nPHISHING:0x1\nBYTECODE:0x0",
             ),
         ],

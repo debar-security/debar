@@ -11,16 +11,21 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+pub mod apple_disk_image;
 pub mod authenticode_signing;
 pub mod bzip2_files;
 pub mod cabinet;
 pub mod coded_streams;
 pub mod database_container;
+pub mod hangul3_document;
+pub mod hangul_document;
 mod held_bytes_losses;
+pub mod hostile_pages;
 pub mod hostile_xar_archives;
 pub mod hostile_xml_documents;
 pub mod image_swap_cost;
 pub mod largest_file;
+pub mod lzfse_stream;
 pub mod lzx_compression;
 pub mod ole2_document;
 mod prefix_code_lengths;
@@ -41,6 +46,7 @@ pub mod speed_records;
 pub mod swap_cost_corpus;
 pub mod szdd_file;
 pub mod tar_archive;
+pub mod tnef_file;
 pub mod vba_project;
 pub mod windows_executable;
 pub mod xar_archive;
@@ -659,14 +665,40 @@ pub struct NativeVerdict {
 }
 
 pub fn native_scan(image: &Path, settings: &[&str], input: &Path) -> Outcome<Value> {
-    let output = Command::new(&release_binaries()?.debar)
-        .env_clear()
-        .arg("scan")
-        .arg("--image")
-        .arg(image)
-        .args(settings)
-        .arg(input)
-        .output()?;
+    native_result_of(
+        Command::new(&release_binaries()?.debar)
+            .env_clear()
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .args(settings)
+            .arg(input),
+    )
+}
+
+pub fn native_scan_within_memory(
+    most_kibibytes: u64,
+    image: &Path,
+    settings: &[&str],
+    input: &Path,
+) -> Outcome<Value> {
+    native_result_of(
+        Command::new("sh")
+            .env_clear()
+            .arg("-c")
+            .arg(format!(r#"ulimit -v {most_kibibytes} && exec "$0" "$@""#))
+            .arg(&release_binaries()?.debar)
+            .arg("scan")
+            .arg("--image")
+            .arg(image)
+            .arg("--threads.scans=1")
+            .args(settings)
+            .arg(input),
+    )
+}
+
+fn native_result_of(scan: &mut Command) -> Outcome<Value> {
+    let output = scan.output()?;
     if output.stdout.is_empty() {
         return Err(Failure(format!(
             "debar scan gave no result: {}: {}",

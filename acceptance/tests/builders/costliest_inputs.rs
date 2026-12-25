@@ -4,6 +4,10 @@
     clippy::arithmetic_side_effects
 )]
 
+#[path = "costly_archives.rs"]
+mod costly_archives;
+#[path = "costly_decoding.rs"]
+mod costly_decoding;
 #[path = "rar15_compression.rs"]
 #[allow(dead_code, clippy::arithmetic_side_effects, clippy::panic)]
 mod rar15_compression;
@@ -13,6 +17,9 @@ mod rar20_compression;
 #[path = "rar3_compression.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::panic)]
 mod rar3_compression;
+#[path = "rar3_ppmd_encoding.rs"]
+#[allow(clippy::arithmetic_side_effects, clippy::panic, unreachable_pub)]
+mod rar3_ppmd_encoding;
 #[path = "rar5_compression.rs"]
 #[allow(clippy::arithmetic_side_effects, clippy::panic)]
 mod rar5_compression;
@@ -229,6 +236,21 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         build: cabinet_of_quantum_literals,
     },
     CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of Quantum literals",
+        build: costly_archives::cabinet_of_the_last_byte_of_quantum_literals,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of short Quantum matches",
+        build: costly_archives::cabinet_of_the_last_byte_of_short_quantum_matches,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of long Quantum matches",
+        build: costly_archives::cabinet_of_the_last_byte_of_long_quantum_matches,
+    },
+    CostlyInput {
         format: "RAR",
         input: "RAR 1.5 literals",
         build: rar15_of_literals,
@@ -257,6 +279,306 @@ pub const COSTLIEST_INPUTS: &[CostlyInput] = &[
         format: "RAR",
         input: "RAR5 empty blocks, each with its tables",
         build: rar5_of_empty_blocks_with_tables,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of MSZIP content",
+        build: costly_archives::cabinet_of_the_last_byte_of_mszip_content,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of LZX content",
+        build: costly_archives::cabinet_of_the_last_byte_of_lzx_content,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "the last byte of a folder of LZX matches",
+        build: costly_archives::cabinet_of_the_last_byte_of_lzx_matches,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files each before the one listed ahead of it",
+        build: costly_archives::cabinet_of_files_each_before_the_last,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "a cabinet joined from thousands of files of one byte, its files read through all of them",
+        build: costly_archives::cabinet_of_a_file_joined_from_the_bytes_of_others,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP blocks without a mark",
+        build: costly_archives::cabinet_of_mszip_blocks_without_a_mark,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files of two MSZIP folders in turn",
+        build: || costly_archives::cabinet_of_files_of_two_folders_in_turn(Compression::Mszip),
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files of two LZX folders in turn",
+        build: costly_archives::cabinet_of_files_of_two_lzx_folders_in_turn,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 literals",
+        build: costly_archives::rar20_of_literals,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 four-channel audio",
+        build: costly_archives::rar20_of_audio,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x literals",
+        build: costly_archives::rar3_of_literals,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x literals of the longest codes",
+        build: costly_archives::rar3_of_literals_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x repeats of no match",
+        build: costly_archives::rar3_of_repeats_of_no_match,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of noise",
+        build: costly_archives::rar3_ppmd_of_noise,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content that makes a context at every order",
+        build: costly_archives::rar3_ppmd_of_contexts_at_every_order,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of irregular letters past its declared size",
+        build: costly_archives::rar3_ppmd_of_letters_past_the_declared_size,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of the escape byte",
+        build: costly_archives::rar3_ppmd_of_the_escape_byte,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd content of the shortest runs",
+        build: costly_archives::rar3_ppmd_of_the_shortest_runs,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd blocks that each restart the model",
+        build: costly_archives::rar3_ppmd_of_models_restarted,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x PPMd blocks that each make a model of another size",
+        build: costly_archives::rar3_ppmd_of_models_of_two_sizes_in_turn,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight audio filters",
+        build: costly_archives::rar3_audio_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight picture filters",
+        build: costly_archives::rar3_picture_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight delta filters",
+        build: costly_archives::rar3_delta_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight filters of x86 calls",
+        build: costly_archives::rar3_calls_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a RAR 3.x block passed through eight filters of Itanium branches",
+        build: costly_archives::rar3_itanium_branches_filtered_again_and_again,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x filters behind one never released",
+        build: costly_archives::rar3_of_filters_behind_one_never_released,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x filters of empty blocks",
+        build: costly_archives::rar3_of_filters_of_empty_blocks,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 literals",
+        build: costly_archives::rar5_of_literals,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 repeats of no match",
+        build: costly_archives::rar5_of_repeats_of_no_match,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 filters never reached",
+        build: costly_archives::rar5_of_filters_never_reached,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "a solid RAR5 entry with a larger window",
+        build: costly_archives::rar5_solid_with_a_larger_window,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX literals of the shortest codes",
+        build: costly_decoding::lzx_literals_of_the_shortest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX literals of the longest codes",
+        build: costly_decoding::lzx_literals_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX repeats of two bytes",
+        build: costly_decoding::lzx_repeats_of_two_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX repeats of eight bytes",
+        build: costly_decoding::lzx_repeats_of_eight_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX far matches of few offset bits",
+        build: costly_decoding::lzx_far_matches_of_few_offset_bits,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX far matches of aligned offset bits",
+        build: costly_decoding::lzx_far_matches_of_aligned_offset_bits,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX far matches of many offset bits",
+        build: costly_decoding::lzx_far_matches_of_many_offset_bits,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "LZX calls that are translated",
+        build: costly_decoding::lzx_translated_calls,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "files that each hold the start of one LZX folder, each a byte longer",
+        build: costly_decoding::files_each_holding_the_start_of_an_lzx_folder,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP literals of the shortest codes",
+        build: costly_decoding::mszip_literals_of_the_shortest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP literals of the longest codes",
+        build: costly_decoding::mszip_literals_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP repeats of three bytes",
+        build: costly_decoding::mszip_repeats_of_three_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP repeats of eight bytes",
+        build: costly_decoding::mszip_repeats_of_eight_bytes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP repeats of the longest codes",
+        build: costly_decoding::mszip_repeats_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP near matches of the longest codes",
+        build: costly_decoding::mszip_near_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "cabinet",
+        input: "MSZIP far matches of the longest codes",
+        build: costly_decoding::mszip_far_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 repeats",
+        build: costly_decoding::rar20_repeats,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 2.0 matches of the longest codes",
+        build: costly_decoding::rar20_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x repeats of six bytes",
+        build: costly_decoding::rar3_repeats_of_six_bytes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x literals of short codes",
+        build: costly_decoding::rar3_literals_of_short_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR 3.x prefixes no code covers",
+        build: costly_decoding::rar3_prefixes_no_code_covers,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 repeats of two bytes",
+        build: costly_decoding::rar5_repeats_of_two_bytes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 repeats of six bytes",
+        build: costly_decoding::rar5_repeats_of_six_bytes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 matches of an old distance",
+        build: costly_decoding::rar5_matches_of_an_old_distance,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 far matches of short codes",
+        build: costly_decoding::rar5_far_matches_of_short_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 far matches of the longest codes",
+        build: costly_decoding::rar5_far_matches_of_the_longest_codes,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 x86 filters over small blocks",
+        build: costly_decoding::rar5_x86_filters_over_small_blocks,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 delta filters over small blocks",
+        build: costly_decoding::rar5_delta_filters_over_small_blocks,
+    },
+    CostlyInput {
+        format: "RAR",
+        input: "RAR5 delta filters of one byte",
+        build: costly_decoding::rar5_filters_of_one_byte,
     },
     CostlyInput {
         format: "bzip2",

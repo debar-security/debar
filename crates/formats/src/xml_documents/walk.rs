@@ -219,7 +219,8 @@ impl<'o> Walk<'o> {
                 Reader::Strict(reader) => {
                     let event = reader.next_event(&mut note)?;
                     self.encoding = reader.encoding();
-                    self.may_have_misread |= reader.an_entity_may_hold_elements();
+                    self.may_have_misread |= reader.an_entity_may_hold_elements()
+                        || reader.a_prefix_may_mean_another_address();
                     let outgrown = reader.outgrew_the_reference();
                     let is_read_by_the_reference = reader.is_read_by_the_reference();
                     if let Some(fault) = outgrown {
@@ -379,7 +380,7 @@ impl<'o> Walk<'o> {
         }
         match &self.reader {
             Reader::Strict(reader) => {
-                declared.settle(|prefix| reader.is_a_declared_prefix(prefix))?;
+                declared.settle(|prefix| reader.the_reference_reads_attributes_of(prefix))?;
             }
             Reader::Tolerant(_) | Reader::Ended => {
                 declared.settle(|_| Ok::<_, InputError>(true))?;

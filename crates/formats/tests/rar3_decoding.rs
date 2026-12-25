@@ -13,6 +13,8 @@ mod rar3_ppmd_encoding;
 #[path = "../../../acceptance/tests/builders/rar_archive.rs"]
 #[allow(dead_code)]
 mod rar_archive;
+#[path = "work_budget/stopping.rs"]
+mod stopping;
 
 use std::io::Write;
 use std::rc::Rc;
@@ -26,11 +28,14 @@ use debar_formats::{
 use debar_image::ObjectKind;
 use debar_matching::WorkMeter;
 use debar_platform::input::{InputError, ObjectBytes};
+use sha2::{Digest, Sha256};
+
 use rar_archive::{Archive, Entry, Format};
 use rar3_compression::{
     Block, FilterRecord, Lengths, StandardFilter, Stream, Token, compressed, literals, program_of,
 };
 use rar3_ppmd_encoding::{PpmdEncoder, PpmdHeader, PpmdSymbol};
+use stopping::{Walk, assert_the_work_budget_stops_inside_the_entry};
 
 const DEFAULT_DECODER_HISTORY: u64 = 64 * 1024 * 1024;
 
@@ -169,6 +174,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .map(|reached| match reached {
             Reached::Alerting(limit)
             | Reached::Silently(limit)
+            | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)
             | Reached::DecliningTrust(limit) => limit,
         })
@@ -182,7 +188,7 @@ fn bytes_of(archive: &Object<'_>, bytes: PartBytes<'_>) -> Vec<u8> {
         all
     };
     match bytes {
-        PartBytes::Kept(kept) => read(kept.as_ref()),
+        PartBytes::Decoded { kept, .. } => read(kept.as_ref()),
         PartBytes::Produced(produced) => produced,
         PartBytes::Window { offset, length } => read(&archive.window(offset, length).unwrap()),
         _ => panic!("a RAR part is kept, produced or a window"),
@@ -779,6 +785,199 @@ fn a_filter_record_read_from_ppmd_filters_its_block() {
 }
 
 #[test]
+fn ppmd_content_longer_than_its_window_is_decoded_with_filters_waiting_across_the_windows_end() {
+    const WINDOW: usize = 256 * 1024;
+    const FILTERED: usize = 40_000;
+    let mut encoder = PpmdEncoder::new();
+    let record = FilterRecord::new_program(
+        StandardFilter::Delta.program(),
+        0,
+        u32::try_from(FILTERED).unwrap(),
+    )
+    .with_registers(&[(0, 1)]);
+    let mut symbols = Vec::new();
+    let mut expected = Vec::new();
+    for (seed, plain) in (1u64..).zip([300, WINDOW - FILTERED - 257, 255, 40_003, 261]) {
+        let before = [text(4, "a plain run"), noise(plain, seed)].concat();
+        symbols.extend(encoder.text(&before));
+        expected.extend_from_slice(&before);
+        symbols.extend(encoder.filter(&record.bytes()));
+        let stored = vec![255u8; FILTERED];
+        symbols.extend(encoder.text(&stored));
+        expected.extend((1..=FILTERED).map(|count| u8::try_from(count % 256).unwrap()));
+    }
+    symbols.extend(encoder.end_of_file());
+    let stream = encoder.block(PpmdHeader::reset(6, 1), &symbols);
+    let walked = walked(archive(&[packed("w.bin", &expected, stream)]));
+    assert!(walked.parts == [expected], "the content differs");
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+#[test]
+fn a_ppmd_file_past_its_declared_size_stops_where_its_window_is_due_and_the_next_file_continues_the_model_from_there()
+ {
+    const DECODED_BEFORE_THE_WINDOW_IS_DUE: usize = 256 * 1024 - 260;
+    let mut encoder = PpmdEncoder::new();
+    let mut longer = text(8_000, "a file longer than it declares");
+    longer.truncate(DECODED_BEFORE_THE_WINDOW_IS_DUE);
+    let symbols = encoder.text(&longer);
+    let mut first = encoder.block(PpmdHeader::reset(6, 0), &symbols);
+    first.extend(noise(200, 5));
+    let next = text(40, "the file after it");
+    let mut symbols = encoder.text(&next);
+    symbols.extend(encoder.end_of_file());
+    let second = encoder.block(PpmdHeader::continuing(), &symbols);
+    let walked = walked(archive(&[
+        packed("a.txt", &longer[..10], first),
+        packed("b.txt", &next, second),
+    ]));
+    assert_eq!(walked.parts.len(), 2);
+    assert!(
+        walked.parts[1] == next,
+        "the file after it is not what was packed"
+    );
+}
+
+fn mixed_ppmd_content() -> Vec<u8> {
+    let mut contents = Vec::new();
+    for part in 0..24u8 {
+        let seed = u64::from(part) + 1;
+        contents.extend(noise(12_000, seed));
+        contents.extend(text(400, &format!("part {part}")));
+        contents.extend(
+            noise(30_000, seed + 100)
+                .iter()
+                .map(|byte| byte.leading_zeros().to_le_bytes()[0] * (part + 1)),
+        );
+        contents.extend(vec![part; 700]);
+        contents.extend((b'!'..b'z').flat_map(|rare| [part, rare]));
+        contents.extend([part, b'~'].repeat(300));
+    }
+    contents
+}
+
+fn ppmd_stream_digest(order: u32, megabytes_less_one: u8) -> u64 {
+    let mut encoder = PpmdEncoder::new();
+    let mut symbols = encoder.text(&mixed_ppmd_content());
+    symbols.extend(encoder.end_of_file());
+    let stream = encoder.block(PpmdHeader::reset(order, megabytes_less_one), &symbols);
+    let digest = Sha256::digest(&stream);
+    u64::from_be_bytes(*digest.first_chunk().unwrap())
+}
+
+#[test]
+fn the_ppmd_model_codes_mixed_content_to_the_same_bytes_at_low_and_high_orders() {
+    let digests = [(2, 0), (6, 0), (16, 0), (64, 0), (64, 7)]
+        .map(|(order, memory)| ppmd_stream_digest(order, memory));
+    assert_eq!(
+        digests,
+        [
+            0xd99d_450f_b775_e100,
+            0x6d49_8496_c5e6_6d8d,
+            0x4936_b822_446c_9fdd,
+            0x8fb0_1acb_ad08_58f1,
+            0x17ea_6b24_75c2_7b3f
+        ]
+    );
+}
+
+#[test]
+fn ppmd_data_that_ends_early_ends_its_file_there() {
+    let contents = noise(20_000, 9);
+    let mut encoder = PpmdEncoder::new();
+    let symbols = encoder.text(&contents);
+    let stream = encoder.block(PpmdHeader::reset(6, 0), &symbols);
+    let bytes_past_the_data = 8;
+    let walked = walked(archive(&[
+        packed("a.bin", &contents, stream).declaring(1 << 30)
+    ]));
+    let [decoded] = walked.parts.as_slice() else {
+        panic!("one file is decoded");
+    };
+    assert!(decoded.starts_with(&contents));
+    assert!(decoded.len() <= contents.len() + bytes_past_the_data);
+    assert!(walked.reached.contains(&Limit::DamagedStructure));
+}
+
+#[test]
+fn ppmd_content_behind_a_filter_block_nearly_as_long_as_its_window_is_decoded_to_its_end() {
+    const WINDOW: u32 = 256 * 1024;
+    let mut encoder = PpmdEncoder::new();
+    let record = FilterRecord::new_program(StandardFilter::Delta.program(), 0, WINDOW - 100)
+        .with_registers(&[(0, 1)]);
+    let contents = text(8_000, "content behind a filter that waits");
+    let mut symbols = encoder.filter(&record.bytes());
+    symbols.extend(encoder.text(&contents));
+    symbols.extend(encoder.end_of_file());
+    let stream = encoder.block(PpmdHeader::reset(6, 0), &symbols);
+    let walked = walked(archive(&[packed("a.txt", &contents, stream)]));
+    assert!(walked.parts == [contents], "the content differs");
+    assert!(walked.reached.is_empty(), "{:?}", walked.reached);
+}
+
+struct UnreadableFrom {
+    bytes: Vec<u8>,
+    from: u64,
+}
+
+impl ObjectBytes for UnreadableFrom {
+    fn length(&self) -> u64 {
+        self.bytes.as_slice().length()
+    }
+
+    fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
+        let end = offset + u64::try_from(into.len()).unwrap();
+        if offset < self.from || end == self.length() && into.len() < 64 {
+            return self.bytes.as_slice().read_at(offset, into);
+        }
+        Err(InputError::Unreadable {
+            offset,
+            reason: std::io::Error::other("the test makes these bytes unreadable"),
+        })
+    }
+}
+
+#[test]
+fn an_input_error_inside_ppmd_data_is_handed_on_and_not_taken_for_damage() {
+    let contents = noise(600_000, 21);
+    let mut encoder = PpmdEncoder::new();
+    let symbols = encoder.text(&contents);
+    let stream = encoder.block(PpmdHeader::reset(4, 0), &symbols);
+    let bytes = UnreadableFrom {
+        bytes: archive(&[packed("a.bin", &contents, stream)]),
+        from: 100_000,
+    };
+    let walked = walked_over(Object::borrowed(&bytes, WorkMeter::unlimited()), &mut 0);
+    assert!(
+        matches!(
+            walked,
+            Err(ModuleError::Input(InputError::Unreadable { .. }))
+        ),
+        "{walked:?}"
+    );
+}
+
+#[test]
+fn each_escape_byte_of_a_ppmd_stream_is_charged_for_the_run_of_symbols_it_starts() {
+    const BYTES: u64 = 20_000;
+    let units_of = |byte: u8| {
+        let contents = vec![byte; usize::try_from(BYTES).unwrap()];
+        let mut encoder = PpmdEncoder::new();
+        let mut symbols = encoder.text(&contents);
+        symbols.extend(encoder.end_of_file());
+        let stream = encoder.block(PpmdHeader::reset(4, 0), &symbols);
+        let work = WorkMeter::unlimited();
+        walked_with_work(archive(&[packed("p.bin", &contents, stream)]), &work).unwrap();
+        work.spent()
+    };
+    let beyond_letters = units_of(PpmdEncoder::new().escape) - units_of(b'a');
+    assert!(
+        (12 * BYTES..15 * BYTES).contains(&beyond_letters),
+        "{beyond_letters}"
+    );
+}
+
+#[test]
 fn ppmd_decoding_is_charged_until_the_scan_runs_out() {
     let mut encoder = PpmdEncoder::new();
     let contents = noise(200_000, 3);
@@ -844,16 +1043,37 @@ fn filters_run_over_their_whole_register_size_are_charged_until_the_scan_runs_ou
 }
 
 fn walked_with_work(archive: Vec<u8>, work: &WorkMeter) -> Result<(), ModuleError> {
+    walked_counting_parts(archive, work, &mut 0)
+}
+
+fn walked_counting_parts(
+    archive: Vec<u8>,
+    work: &WorkMeter,
+    parts: &mut usize,
+) -> Result<(), ModuleError> {
+    walked_over(Object::held(archive, work.clone()), parts)
+}
+
+fn walked_over(object: Object<'_>, parts: &mut usize) -> Result<(), ModuleError> {
     let held = ProducedBytesHeld::default();
     let history = DecoderHistoryHeld::default();
     let mut opening = context(&held, &history, DEFAULT_DECODER_HISTORY);
-    let object = Object::held(archive, work.clone());
     let mut entries = RAR_ARCHIVES.open(object, &mut opening)?;
     loop {
         let mut walking = context(&held, &history, DEFAULT_DECODER_HISTORY);
-        if entries.next(&mut walking)?.is_none() {
-            return Ok(());
+        match entries.next(&mut walking)? {
+            Some(ModuleOutput::Part(_)) => *parts += 1,
+            Some(_) => {}
+            None => return Ok(()),
         }
+    }
+}
+
+fn walk_of(archive: &[u8]) -> impl Fn(&WorkMeter) -> Walk {
+    move |work| {
+        let mut parts = 0;
+        let ended = walked_counting_parts(archive.to_vec(), work, &mut parts);
+        Walk { parts, ended }
     }
 }
 
@@ -887,4 +1107,21 @@ fn an_old_style_comment_whose_last_write_is_empty_names_damage_and_is_not_scanne
 #[test]
 fn every_table_length_written_as_a_change_from_zero_gives_a_complete_code() {
     assert_eq!(Lengths::complete().all.len(), 404);
+}
+
+#[test]
+fn one_long_rar_3_entry_stops_inside_the_entry_when_the_work_budget_runs_out() {
+    let noise = noise(200_000, 9);
+    let mut matching = literals(b"x");
+    matching.extend((0..8_000).map(|_| Token::Match {
+        length: 200,
+        distance: 1,
+    }));
+    for (name, contents, tokens) in [
+        ("3.x literals", noise.clone(), literals(&noise)),
+        ("3.x long matches", vec![b'x'; 1 + 200 * 8_000], matching),
+    ] {
+        let entry = packed("a.bin", &contents, one_block(tokens));
+        assert_the_work_budget_stops_inside_the_entry(name, walk_of(&archive(&[entry])));
+    }
 }

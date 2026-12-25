@@ -854,8 +854,6 @@ fn image_within(files: &[(&str, &[u8])], proof_bounds: ProgramProofBounds) -> Ve
 }
 
 const NOTHING_PROVEN: ProgramProofBounds = ProgramProofBounds {
-    known_values: 1,
-    steps_per_instruction: 0,
     steps_per_database: 0,
 };
 
