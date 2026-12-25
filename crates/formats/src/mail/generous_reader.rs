@@ -243,7 +243,7 @@ impl<'o> GenerousReader<'o> {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         loop {
             if self.accounts.any_was_forgotten() {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
             }
             if let Some(fact) = self.facts.next() {
                 return Ok(Some(ModuleOutput::Fact(fact)));
@@ -348,7 +348,7 @@ impl<'o> GenerousReader<'o> {
             let end = self.object.length();
             self.end_what_is_open(end, end, context)?;
             let closed = self.sections.close_every_one();
-            self.name_the_sections_never_read(&closed, context);
+            name_the_sections_never_read(&closed, context);
             if self.handed_on.left_out.any_was_never_read() {
                 context.reached_beyond_the_reference(Limit::ExtraSize);
             }
@@ -422,12 +422,12 @@ impl<'o> GenerousReader<'o> {
             }
         };
         if goes_on_after_all {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         if let Some(possible) = self.possible_message {
             if is_a_content_header(&line.text) {
                 self.possible_message = None;
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
                 self.another_message(possible, context)?;
             } else if !is_a_header(&line.text) && !matches!(line.text.first(), Some(b' ' | b'\t')) {
                 self.possible_message = None;
@@ -435,7 +435,7 @@ impl<'o> GenerousReader<'o> {
         }
         if let Some((delimiter, before)) = self.uncertain.take() {
             if is_a_header(&line.text) {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
                 self.delimiter_reached(delimiter.starting_a_part(), before, line.start, context)?;
             } else if delimiter.kind == DelimiterKind::Closes {
                 self.delimiter_reached(delimiter, before, line.start, context)?;
@@ -443,7 +443,7 @@ impl<'o> GenerousReader<'o> {
                     *after = After::AnUncertainDelimiter;
                 }
             } else {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
             }
         }
         if line.text.is_empty() {
@@ -451,7 +451,7 @@ impl<'o> GenerousReader<'o> {
         }
         if let Some(delimiter) = self.sections.delimiter(line, &self.object)? {
             if self.sections.read_by(delimiter) == ReadBy::SomeReaders && delimiter.certain {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
             }
             if delimiter.certain {
                 return self.delimiter_reached(delimiter, line.start, self.read_up_to, context);
@@ -508,7 +508,7 @@ impl<'o> GenerousReader<'o> {
         header: &RawLine,
         context: &mut ModuleContext,
     ) -> Result<(), InputError> {
-        self.reached(Limit::DamagedStructure, context);
+        context.reached_silently(Limit::DamagedStructure);
         self.end_what_is_open(delimiter.starts, delimiter.content_before_it_ends, context)?;
         let level = self
             .sections
@@ -518,20 +518,6 @@ impl<'o> GenerousReader<'o> {
         self.within_what_is_open(header, context)
     }
 
-    fn reached(&self, limit: Limit, context: &mut ModuleContext) {
-        context.reached_silently(limit);
-    }
-
-    fn damage_in_the_lines_at(&self, place: u64, context: &mut ModuleContext) {
-        context.reached_in_the_lines_at(place, Limit::DamagedStructure);
-    }
-
-    fn name_the_sections_never_read(&self, closed: &[Closed], context: &mut ModuleContext) {
-        if closed.contains(&Closed::WithItsDelimiterNeverSeen) {
-            self.reached(Limit::DamagedStructure, context);
-        }
-    }
-
     fn another_message(
         &mut self,
         message: PossibleMessage,
@@ -539,7 +525,7 @@ impl<'o> GenerousReader<'o> {
     ) -> Result<(), InputError> {
         self.end_what_is_open(message.starts, message.content_before_it_ends, context)?;
         let closed = self.sections.another_message();
-        self.name_the_sections_never_read(&closed, context);
+        name_the_sections_never_read(&closed, context);
         self.at = At::Headers(self.headers(HeadersOf::TheFile, 0, message.starts));
         Ok(())
     }
@@ -593,7 +579,7 @@ impl<'o> GenerousReader<'o> {
                     let goes_on =
                         is_a_header(&line.text) || matches!(line.text.first(), Some(b' ' | b'\t'));
                     if part.after_an_encoding_it_states && !goes_on {
-                        self.reached(Limit::DamagedStructure, context);
+                        context.reached_silently(Limit::DamagedStructure);
                     }
                     part.after_an_encoding_it_states = states_an_encoding(&line.text)
                         || (part.after_an_encoding_it_states && goes_on);
@@ -612,7 +598,7 @@ impl<'o> GenerousReader<'o> {
             }
             At::ScannedAsAnObject { up_to } => {
                 if !blank && (line.ends > up_to || line.is_not_kept_as_written()) {
-                    self.reached(Limit::DamagedStructure, context);
+                    context.reached_silently(Limit::DamagedStructure);
                 }
                 self.at = At::ScannedAsAnObject { up_to };
                 Ok(())
@@ -651,7 +637,7 @@ impl<'o> GenerousReader<'o> {
         }
         if !blank {
             if after == After::AnUncertainDelimiter {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
             }
             self.sections.text_before_a_delimiter();
         }
@@ -731,7 +717,7 @@ impl<'o> GenerousReader<'o> {
             return Ok(());
         }
         if line.leaves_bytes_out() {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         let continues = matches!(text.first(), Some(b' ' | b'\t'));
         let ended_at = headers.ended_by_blanks_at.take();
@@ -745,7 +731,7 @@ impl<'o> GenerousReader<'o> {
             && !(may_be_a_delimiter && starts_a_part_of(line, headers.read.boundaries()));
         charge_work_on(&self.object, headers.read.boundaries().take_work_in_bytes())?;
         if !goes_on && has_blanks_before_its_colon(text) && headers.read.states_an_encoding() {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         if goes_on {
             headers.read.goes_on(text);
@@ -754,14 +740,14 @@ impl<'o> GenerousReader<'o> {
         } else {
             if ended_at.is_none() && headers.read.states_nothing_yet() && !starts_a_block(text) {
                 if self.first_line == FirstLine::ASeparator && headers.of == HeadersOf::TheFile {
-                    self.reached(Limit::DamagedStructure, context);
+                    context.reached_silently(Limit::DamagedStructure);
                 }
                 headers.line_that_is_no_header = Some(line.clone());
                 self.at = At::Headers(headers);
                 return Ok(());
             }
             if ended_at.is_none() && headers.read.states_an_encoding() {
-                self.reached(Limit::DamagedStructure, context);
+                context.reached_silently(Limit::DamagedStructure);
             }
             self.headers_ended(headers, ended_at.unwrap_or(line.start), context)?;
             self.a_line(line, context)?;
@@ -792,14 +778,14 @@ impl<'o> GenerousReader<'o> {
             && of == HeadersOf::TheFile
             && !read.any_header_of_mail()
         {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         let stated = read.finished();
         for fact in &stated.facts {
             self.facts.note(*fact);
         }
         for limit in &stated.limits {
-            self.reached(*limit, context);
+            context.reached_silently(*limit);
         }
         let is_a_message = stated.says_it_is(StatedType::Message)
             || (of == HeadersOf::APartThatIsAMessage && stated.says_no_type());
@@ -808,7 +794,7 @@ impl<'o> GenerousReader<'o> {
         self.at = if stated.boundaries.is_empty() {
             if is_a_message {
                 if states_a_section {
-                    self.reached(Limit::DamagedStructure, context);
+                    context.reached_silently(Limit::DamagedStructure);
                 }
                 self.attached_message(stated.readings_within(within), level, from, context)
             } else {
@@ -862,7 +848,7 @@ impl<'o> GenerousReader<'o> {
         }
         let level = level.saturating_add(1);
         if level > self.deepest_level {
-            self.reached(Limit::DeepestLevel, context);
+            context.reached_silently(Limit::DeepestLevel);
             return At::LeftUntilTheNextDelimiter;
         }
         At::Headers(self.headers(HeadersOf::AnAttachedMessage, level, from))
@@ -878,7 +864,7 @@ impl<'o> GenerousReader<'o> {
         context: &mut ModuleContext,
     ) -> At {
         if level > self.deepest_level {
-            self.reached(Limit::DeepestLevel, context);
+            context.reached_silently(Limit::DeepestLevel);
             return At::LeftUntilTheNextDelimiter;
         }
         let readings = stated.readings();
@@ -891,7 +877,7 @@ impl<'o> GenerousReader<'o> {
             SectionStated::OnlyABoundary
         };
         if !only_a_section && readings.is_encoded() {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         let encodings = stated.readings_within(within);
         self.sections
@@ -919,11 +905,11 @@ impl<'o> GenerousReader<'o> {
             && matches!(&self.at, At::Content(part)
                 if part.encodings.base64 || part.encodings.quoted_printable);
         if ends_text_of_a_later_message {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         self.end_what_is_open(starts, starts.min(self.previous_ends), context)?;
         let closed = self.sections.reached(delimiter);
-        self.name_the_sections_never_read(&closed, context);
+        name_the_sections_never_read(&closed, context);
         self.at = match delimiter.kind {
             DelimiterKind::Closes => At::OutsideEveryPart {
                 after: After::AClosingDelimiter,
@@ -988,7 +974,7 @@ impl<'o> GenerousReader<'o> {
             return Ok(());
         };
         if part.holds == Holds::ASectionWithoutABoundary {
-            self.reached(Limit::DamagedStructure, context);
+            context.reached_silently(Limit::DamagedStructure);
         }
         for (stated, reading, decoded) in [
             (part.encodings.base64, Reading::Base64, Decoded::Base64),
@@ -1102,7 +1088,7 @@ impl<'o> GenerousReader<'o> {
         let read_in_more_than_one_way =
             self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
         if read_in_more_than_one_way && self.blocks.any_block_is_open() {
-            self.damage_in_the_lines_at(line.start, context);
+            context.reached_in_the_lines_at(line.start, Limit::DamagedStructure);
         }
         self.blocks_ended(line.start, context)
     }
@@ -1179,10 +1165,10 @@ impl<'o> GenerousReader<'o> {
             BlockEnded::QuotedTextNotDecoded => self
                 .facts
                 .note(Fact::Unsupported(Unsupported::UuencodedText)),
-            BlockEnded::Damaged => self.damage_in_the_lines_at(place, context),
+            BlockEnded::Damaged => context.reached_in_the_lines_at(place, Limit::DamagedStructure),
             BlockEnded::Block { block, damaged } => {
                 if damaged {
-                    self.damage_in_the_lines_at(block.announced_at, context);
+                    context.reached_in_the_lines_at(block.announced_at, Limit::DamagedStructure);
                 }
                 return self.block(block, !damaged, context);
             }
@@ -1219,6 +1205,12 @@ impl<'o> GenerousReader<'o> {
             self.account_for_what_goes_on_after_padding(found, context)?;
         }
         Ok(())
+    }
+}
+
+fn name_the_sections_never_read(closed: &[Closed], context: &mut ModuleContext) {
+    if closed.contains(&Closed::WithItsDelimiterNeverSeen) {
+        context.reached_silently(Limit::DamagedStructure);
     }
 }
 

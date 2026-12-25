@@ -885,6 +885,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         content_that_cannot_be_scanned().as_slice(),
         damaged_blocks_only_decoding_shows().as_slice(),
         uuencoded_files_no_reading_decodes().as_slice(),
+        &[data_ended_by_a_delimiter_no_header_declares()],
     ]
     .concat();
     let files: Vec<(String, Vec<u8>)> = not_scanned
@@ -966,7 +967,17 @@ fn uuencoded_files_no_reading_decodes() -> Vec<(&'static str, String)> {
     .collect()
 }
 
-fn content_that_cannot_be_scanned() -> [(&'static str, String); 22] {
+fn data_ended_by_a_delimiter_no_header_declares() -> (&'static str, String) {
+    (
+        "damaged-structure",
+        mail(
+            "Content-Transfer-Encoding: base64\n\nd29yZHMg\n--undeclared\n\
+Content-Type: text/plain\n\nwords\n",
+        ),
+    )
+}
+
+fn content_that_cannot_be_scanned() -> [(&'static str, String); 21] {
     let nested_too_deep = String::from_utf8(nested_multiparts(70))
         .unwrap()
         .replace("PARTBODY", "words words");
@@ -980,14 +991,6 @@ fn content_that_cannot_be_scanned() -> [(&'static str, String); 22] {
         ("depth", mailbox(&[nested_too_deep, text("words\n")])),
         ("damaged-structure", section("")),
         ("damaged-structure", section("; boundary=another")),
-        (
-            "damaged-structure",
-            text("words\n").replace(
-                "Content-Type: text/plain\n\nwords\n",
-                "Content-Transfer-Encoding: base64\n\nd29yZHMg\n--undeclared\n\
-Content-Type: text/plain\n\nwords\n",
-            ),
-        ),
         ("damaged-structure", section("; boundary=\"\"")),
         (
             "damaged-structure",
@@ -1253,6 +1256,30 @@ Content-Transfer-Encoding: quoted-printable\n\n{}\n--{boundary}--\n",
     messages
 }
 
+fn ordinary_mailboxes(page: &str, attachment: &str) -> [(String, Vec<u8>); 2] {
+    [
+        (
+            "a mailbox with a section that never closes".to_owned(),
+            mailbox(&[
+                mail(&multipart("mixed", &[page, attachment])).replace("--b--\n", ""),
+                mail(HARMLESS_TEXT),
+            ])
+            .into_bytes(),
+        ),
+        (
+            "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
+            mailbox(&[
+                mail(
+                    "Content-Transfer-Encoding: quoted-printable\n\n\
+words=20\n--zz\nContent-Transfer-Encoding: base64\n",
+                ),
+                mail(&multipart("mixed", &[HARMLESS_TEXT, attachment])),
+            ])
+            .into_bytes(),
+        ),
+    ]
+}
+
 #[test]
 fn an_ordinary_mail_message_with_nothing_detected_is_clean() {
     const REQUIREMENT: &str = "An Ordinary Mail Message With Nothing Detected Is Clean";
@@ -1332,25 +1359,7 @@ Reporting-UA: b.c\nDisposition: manual-action/MDN-sent-manually; displayed\n";
     messages.extend(ordinary_mail_with_an_uuencoded_file());
     messages.extend(ordinary_messages_attached_in_quoted_printable());
     messages.extend(ordinary_uuencoded_files_encoded_again_with_each_forward());
-    messages.push((
-        "a mailbox with a section that never closes".to_owned(),
-        mailbox(&[
-            mail(&multipart("mixed", &[HTML, ATTACHMENT])).replace("--b--\n", ""),
-            mail(HARMLESS_TEXT),
-        ])
-        .into_bytes(),
-    ));
-    messages.push((
-        "a mailbox beginning with a quoted-printable message that quotes a header".to_owned(),
-        mailbox(&[
-            mail(
-                "Content-Transfer-Encoding: quoted-printable\n\n\
-words=20\n--zz\nContent-Transfer-Encoding: base64\n",
-            ),
-            mail(&multipart("mixed", &[HARMLESS_TEXT, ATTACHMENT])),
-        ])
-        .into_bytes(),
-    ));
+    messages.extend(ordinary_mailboxes(HTML, ATTACHMENT));
     for ((name, _), result) in
         messages
             .iter()

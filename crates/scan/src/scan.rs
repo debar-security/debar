@@ -212,6 +212,23 @@ pub fn scan_for_a_comparison_report(
     )
 }
 
+fn accounts_kept_apart(settings: &ScanSettings<'_>, stop: Option<&ScanStop>) -> Accounts {
+    Accounts::kept_apart(
+        BoundedMemory::bounded_by(Some(ROOM_FOR_THE_ACCOUNTS)),
+        work_meter_for(
+            settings
+                .limits
+                .longest_scan
+                .map(ScanTime::share_for_the_accounts),
+            stop,
+        ),
+    )
+}
+
+fn extra_content_memory(settings: &ScanSettings<'_>, held: &ProducedBytesHeld) -> BoundedMemory {
+    BoundedMemory::sharing(held, settings.limits.extra_content.most_bytes_held)
+}
+
 fn scan_stopped_by(
     image: &Image<'_>,
     object: &dyn ObjectBytes,
@@ -252,23 +269,11 @@ fn scan_stopped_by(
         &held_beyond_the_reference,
         extra_work.meter(),
     );
-    let accounts = Accounts::kept_apart(
-        BoundedMemory::bounded_by(Some(ROOM_FOR_THE_ACCOUNTS)),
-        work_meter_for(
-            settings
-                .limits
-                .longest_scan
-                .map(ScanTime::share_for_the_accounts),
-            stop,
-        ),
-    );
+    let accounts = accounts_kept_apart(settings, stop);
     let mut scan = Scan {
         names_held_back: NamesHeldBack::kept_in(
             &accounts,
-            &BoundedMemory::sharing(
-                &held_beyond_the_reference,
-                settings.limits.extra_content.most_bytes_held,
-            ),
+            &extra_content_memory(settings, &held_beyond_the_reference),
         ),
         damage_in_the_lines_at: None,
         accounts,

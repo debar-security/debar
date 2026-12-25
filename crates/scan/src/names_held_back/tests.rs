@@ -1,4 +1,4 @@
-#![allow(clippy::unwrap_used)]
+#![allow(clippy::arithmetic_side_effects, clippy::unwrap_used)]
 
 use debar_formats::{
     Accounts, BoundedMemory, Decoded, Limit, LinesRead, ObjectWindow, OpenedMessage, ReadBecause,
@@ -278,15 +278,11 @@ fn a_block_of_a_text_does_not_answer_for_what_the_text_was_decoded_from() {
 #[test]
 fn a_text_not_recorded_leaves_only_what_holds_it_without_an_answer() {
     let mut held = Held::of_a_message();
-    let mut texts = Vec::new();
-    for start in [0, 1_000] {
+    let [of_a_missing_text, another] = [0, 1_000].map(|start| {
         let stretch = (start, start + 100);
-        texts.push(held.as_written(held.message, stretch));
         held.as_stated_and_scanned(held.message, stretch);
-    }
-    let [of_a_missing_text, another] = texts[..] else {
-        unreachable!()
-    };
+        held.as_written(held.message, stretch)
+    });
     held.names.texts.misses_a_text_in(of_a_missing_text);
     assert!(held.damage(of_a_missing_text, None));
     assert!(held.damage(another, None));
