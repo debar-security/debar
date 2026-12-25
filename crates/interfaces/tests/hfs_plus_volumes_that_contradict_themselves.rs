@@ -21,7 +21,9 @@ use hfs_plus_volume::{
 use one_format_scans::{MARK, OneFormat, Scanned};
 
 const VOLUMES: OneFormat = OneFormat {
-    module: &HFS_PLUS_VOLUMES,
+    modules: &[&HFS_PLUS_VOLUMES],
+    for_any_kind: &[],
+    typed_by: (0, &MARK),
 };
 const HIDDEN: &[u8] = b"content that is there to be found";
 const HEADER_BYTES: usize = 512;

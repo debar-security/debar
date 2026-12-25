@@ -24,7 +24,9 @@ use hfs_plus_volume::{
 use one_format_scans::{MARK, OneFormat, Scanned};
 
 const VOLUMES: OneFormat = OneFormat {
-    module: &HFS_PLUS_VOLUMES,
+    modules: &[&HFS_PLUS_VOLUMES],
+    for_any_kind: &[],
+    typed_by: (0, &MARK),
 };
 const EXTRA_SIZE: &str = "ExtraSize";
 const EXTENTS_FORK_AT: usize = 192;

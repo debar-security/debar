@@ -1,6 +1,6 @@
 use debar_formats::{
-    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, UnopenedFormat,
-    Unsupported, XmlDocument,
+    EncryptedContent, Fact, FileSystemVolume, LeftByASwitch, MacroLanguage, PartitionTable,
+    UnopenedFormat, Unsupported, XmlDocument,
 };
 use debar_image::{EngineFeature, ObjectKind};
 
@@ -327,6 +327,9 @@ pub(crate) const fn left_by_a_switch(unopened: LeftByASwitch) -> LeftUnscanned {
             LeftByASwitch::NormalisedText => "normalised-text",
             LeftByASwitch::WebPageScripts => "web-page-scripts",
             LeftByASwitch::LzwStreams => "pdf-lzw-streams",
+            LeftByASwitch::BootRecord => "mbr-partition-table",
+            LeftByASwitch::GuidPartitionTable => "gpt-partition-table",
+            LeftByASwitch::ApplePartitionMap => "apple-partition-map",
         },
         cause: NotScannedCause::SwitchedOffByTheDatabases(unopened.feature()),
     }
@@ -418,6 +421,12 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::CompressionMethod) => {
             Some(not_built("zip-member-compression-method"))
         }
+        Fact::UnopenedVolume(volume) => Some(volume_left_unopened(volume)),
+        Fact::MarkedPartitionTable(table) => Some(not_built(match table {
+            PartitionTable::BootRecord => "mbr-partition-table",
+            PartitionTable::Guid => "gpt-partition-table",
+            PartitionTable::Apple => "apple-partition-map",
+        })),
         Fact::Unsupported(Unsupported::MacroSheetInABookStream) => {
             Some(not_built("excel-4-macro-sheet"))
         }
@@ -535,7 +544,14 @@ mod tests {
         let unsupported = Unsupported::ALL
             .into_iter()
             .map(|unsupported| left_unscanned_by(Fact::Unsupported(unsupported)).unwrap());
-        let others = volumes.chain(formats).chain(documents).chain(unsupported);
+        let tables = PartitionTable::ALL
+            .into_iter()
+            .map(|table| left_unscanned_by(Fact::MarkedPartitionTable(table)).unwrap());
+        let others = volumes
+            .chain(formats)
+            .chain(documents)
+            .chain(unsupported)
+            .chain(tables);
         kinds.chain(others.map(|left| left.what)).collect()
     }
 

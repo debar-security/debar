@@ -1,10 +1,10 @@
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::hfs_plus::fork_in_place::ForkInPlace;
-use crate::hfs_plus::set_aside::{
+use crate::module::ObjectWindow;
+use crate::repeated_byte::{
     BYTES_READ_AT_ONCE, FEWEST_BYTES_OF_PADDING, UNITS_FOR_A_PIECE, is_of_one_value,
 };
-use crate::module::ObjectWindow;
 
 pub fn next_behind_padding(
     fork: &ForkInPlace<'_>,

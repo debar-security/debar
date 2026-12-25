@@ -42,6 +42,7 @@ What a line of a `.cfg` database file, which turns a part of scanning on or off,
 - With a line turning off a kind of archive, OLE2, PDF or mail, a file of that kind is matched as its own bytes alone, whether scanned by itself, held in another file or found at an offset in one. Text a line stops from being read as mail is matched as text.
 - With a line turning off LZW, a PDF's streams are decoded up to their `LZWDecode` filter.
 - Debar names what it left in a `not-scanned` finding, with `what` the kind of content, `cause` `database-switch` and `switch` the switch, such as `archive-rar`, so with nothing detected the file is `incomplete`.
+- A disk image with several partition tables is opened by those whose switch is on. Each other table is named, as `mbr-partition-table`, `gpt-partition-table` or `apple-partition-map`, whatever kind of file the image starts as.
 - Content Debar does not open whatever the switches keeps the cause `not-built`.
 
 ## A View A Switch Line Leaves Out Is Named With The Switch As The Cause

@@ -6,15 +6,16 @@ use debar_formats::{
     ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember, LzwStreams,
     MembersReadInside, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object,
     ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
-    PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production, ProgramBounds,
-    ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom, ReadingCharged,
-    Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge,
-    ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage, StoreError,
-    TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged, TrustJudgement, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint, bytes_held_by, executable_icons,
-    file_system_volume, fingerprint_picture, holds_a_btrfs_volume, holds_a_guid_partition_table,
-    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
-    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
+    PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production,
+    ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom,
+    ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
+    ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
+    StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
+    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, holds_a_btrfs_volume,
+    holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in, office_document_in_xml,
+    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
+    stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -677,6 +678,7 @@ struct WaitingObject<'o> {
     kind: Option<ObjectKind>,
     bytes: Object<'o>,
     room: Option<ChargedRoom>,
+    tables_read: TablesRead,
     place: Rc<PlaceInTheTree>,
     read_from: Option<PlaceInAContainer>,
 }
@@ -830,6 +832,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             arrival,
             kind,
             bytes,
+            tables_read,
             place,
             read_from,
             ..
@@ -848,6 +851,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.layers
             .push_in_its_place(arrival, bytes, place, self.ledger.work());
+        self.current_mut().tables_read = tables_read;
         let flow = self.object_steps(kind);
         let flow = self.stopped_if_the_work_was_spent(flow);
         self.finish_layer_after(&flow);
@@ -899,6 +903,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
+        tables_read: TablesRead,
         reading_of_other_parts: Option<ReadingId>,
     ) -> Result<Child, ScanFailure> {
         if self.nested_in_a_certificate_table() {
@@ -910,7 +915,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if let Some(refused) = self.refused_at_the_push(bytes.length())? {
             return Ok(refused);
         }
-        self.scanned_once_admitted(arrival, given_kind, bytes, reading_of_other_parts)
+        self.scanned_once_admitted(
+            arrival,
+            given_kind,
+            bytes,
+            tables_read,
+            reading_of_other_parts,
+        )
     }
 
     fn nested_in_a_certificate_table(&mut self) -> bool {
@@ -940,7 +951,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Flow::Abort => Child::Aborted,
             });
         }
-        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes, None)
+        let of_the_same_bytes = self.current().tables_read.clone();
+        self.scanned_once_admitted(Arrival::Retyped, Some(kind), bytes, of_the_same_bytes, None)
     }
 
     fn scanned_once_admitted(
@@ -948,9 +960,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         arrival: Arrival,
         given_kind: Option<ObjectKind>,
         bytes: Object<'o>,
+        tables_read: TablesRead,
         reading_of_other_parts: Option<ReadingId>,
     ) -> Result<Child, ScanFailure> {
         self.layers.push(arrival, bytes, self.ledger.work());
+        self.current_mut().tables_read = tables_read;
         if reading_of_other_parts.is_some() {
             self.current_mut().reading_of_other_parts = reading_of_other_parts;
         }
@@ -1083,9 +1097,17 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    tables_read,
                     ..
                 } = child;
-                self.left_waiting(arrival, kind, WaitingBytes::Found(bytes), held, None)
+                self.left_waiting(
+                    arrival,
+                    kind,
+                    WaitingBytes::Found(bytes),
+                    held,
+                    tables_read,
+                    None,
+                )
             }
         }
     }
@@ -1096,6 +1118,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: Option<ObjectKind>,
         bytes: WaitingBytes<'o>,
         held: Option<ChargedRoom>,
+        tables_read: TablesRead,
         read_from: Option<PlaceInAContainer>,
     ) -> Result<Child, ScanFailure> {
         if bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
@@ -1139,6 +1162,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             room,
+            tables_read,
             place: Rc::new(self.layers.place_of_a_child()),
             read_from,
         });
@@ -1242,9 +1266,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind,
             bytes,
             held,
+            tables_read,
             reading_of_other_parts,
         } = child;
-        let scanned = self.scan_child(arrival, kind, bytes, reading_of_other_parts);
+        let scanned = self.scan_child(arrival, kind, bytes, tables_read, reading_of_other_parts);
         drop(held);
         scanned
     }
@@ -1285,7 +1310,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         self.current_mut().hooks_reached_as = Some(kind);
         self.note_a_kind_left_unopened(kind, first_bytes)?;
-        if self.run_modules(kind, Stage::BeforeOwnBytes)? == Flow::Abort {
+        if self.content == Content::Extra
+            && self.run_the_modules_its_marks_alone_ask_for()? == Flow::Abort
+        {
+            return Ok(Flow::Abort);
+        }
+        let modules = self.modules.starting_with_the_first_for(kind);
+        if self.run_those_for(kind, modules.for_kind(kind, Stage::BeforeOwnBytes))? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         if self.current().trusted_by_its_signature {
@@ -1298,7 +1329,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         else {
             return Ok(Flow::Abort);
         };
-        if self.steps_after_own_bytes(kind, &matched_groups)? == Flow::Abort {
+        if self.steps_after_own_bytes(kind, modules, &matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
         if self.found_at_offsets(
@@ -1448,6 +1479,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             kind: Some(FOUND_AS_ONE_MEMBER),
             bytes,
             held: None,
+            tables_read: TablesRead::default(),
             reading_of_other_parts: None,
         };
         Ok(flow_after_a_part(
@@ -1464,6 +1496,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn steps_after_own_bytes(
         &mut self,
         kind: ObjectKind,
+        modules: FormatModules<'r>,
         matched_groups: &MatchedGroups,
     ) -> Result<Flow, ScanFailure> {
         if self.current().trusted_by_its_signature {
@@ -1473,7 +1506,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.extra_pass(kind, matched_groups)? == Flow::Abort {
             return Ok(Flow::Abort);
         }
-        self.run_modules(kind, Stage::AfterOwnBytes)
+        if self.run_those_for(kind, modules.for_kind(kind, Stage::AfterOwnBytes))? == Flow::Abort {
+            return Ok(Flow::Abort);
+        }
+        match self.content {
+            Content::Required => self.run_the_modules_its_marks_alone_ask_for(),
+            Content::Extra => Ok(Flow::Continue),
+        }
     }
 
     fn raw_only_pass(&mut self) -> Result<Flow, ScanFailure> {
@@ -1488,11 +1527,22 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         )
     }
 
-    fn run_modules(&mut self, kind: ObjectKind, stage: Stage) -> Result<Flow, ScanFailure> {
+    fn run_those_for(
+        &mut self,
+        kind: ObjectKind,
+        modules: impl Iterator<Item = &'r dyn FormatModule>,
+    ) -> Result<Flow, ScanFailure> {
         if self.switch_leaving_unopened(kind)?.is_some() {
             return Ok(Flow::Continue);
         }
-        for module in self.modules.for_kind(kind, stage) {
+        self.run_those(modules)
+    }
+
+    fn run_those(
+        &mut self,
+        modules: impl Iterator<Item = &'r dyn FormatModule>,
+    ) -> Result<Flow, ScanFailure> {
+        for module in modules {
             let run_for = if self.module_runs(module)? {
                 ModuleRunFor::Scanning
             } else {
@@ -1504,6 +1554,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             if self.current().trusted_by_its_signature {
                 break;
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn run_the_modules_its_marks_alone_ask_for(&mut self) -> Result<Flow, ScanFailure> {
+        if !self
+            .scanned_for
+            .content_the_reference_passes_over_is_scanned()
+        {
+            return Ok(Flow::Continue);
+        }
+        for marked in self.modules.opened_by_a_mark_alone() {
+            let module: &dyn FormatModule = marked;
+            if self.current().trusted_by_its_signature {
+                break;
+            }
+            if marked.is_marked(&self.current().bytes)?
+                && self.run_those(std::iter::once(module))? == Flow::Abort
+            {
+                return Ok(Flow::Abort);
             }
         }
         Ok(Flow::Continue)
@@ -2276,6 +2347,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .typing_by(self.image.type_magic()?)
             .unpacking_with(self.unpackers_switched_on()?)
             .keeping_accounts(self.accounts_of_the_current())
+            .where_the_tables_read_are(self.current().tables_read.clone())
             .giving_its_hook_points(self.hook_points_given())
             .following(self.content_switches()?);
         if let Some(trust) = trust {
@@ -2685,12 +2757,24 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         Ok(())
     }
 
+    fn tables_read_of_a_part(&self, bytes: &PartBytes<'o>) -> TablesRead {
+        let current = self.current();
+        match bytes {
+            PartBytes::Window { offset: 0, length } if *length < current.bytes.length() => {
+                current.tables_read.of_a_part_from_the_start()
+            }
+            PartBytes::Window { offset: 0, .. } => current.tables_read.clone(),
+            _ => TablesRead::default(),
+        }
+    }
+
     fn part_scanned(
         &mut self,
         part: Part<'o>,
         places: PlacesOfAPart,
         room: &RoomOfAModuleRun,
     ) -> Result<Child, ScanFailure> {
+        let tables_read = self.tables_read_of_a_part(&part.bytes);
         if let PartRole::Child {
             kind,
             found_by: FoundBy::DebarAlone,
@@ -2707,7 +2791,14 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 Ok(bytes) => bytes,
                 Err(limit) => return Ok(self.refused_silently(limit)),
             };
-            return self.left_waiting(Arrival::Part, kind, bytes, None, places.read_from);
+            return self.left_waiting(
+                Arrival::Part,
+                kind,
+                bytes,
+                None,
+                tables_read,
+                places.read_from,
+            );
         }
         if let Some(refused) =
             self.refused_before_its_bytes(part.role, part.bytes.length(), room)?
@@ -2727,6 +2818,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    tables_read,
                     reading_of_other_parts: None,
                 },
             ),
@@ -2737,6 +2829,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind,
                     bytes,
                     held,
+                    tables_read,
                     reading_of_other_parts: places.begins,
                 },
             ),
@@ -2747,6 +2840,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     kind: None,
                     bytes,
                     held,
+                    tables_read,
                     reading_of_other_parts: None,
                 },
             ),
@@ -3147,6 +3241,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.feature_switched_off(EngineFeature::OtherLzw)? {
             switches.lzw_streams = LzwStreams::LeftEncoded;
         }
+        switches.partition_tables = PartitionTablesOpened {
+            boot_records: !self.feature_switched_off(EngineFeature::ArchiveMbr)?,
+            guid_tables: !self.feature_switched_off(EngineFeature::ArchiveGpt)?,
+            apple_maps: !self.feature_switched_off(EngineFeature::ArchiveApm)?,
+        };
         Ok(switches)
     }
 
@@ -3242,7 +3341,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Ok(self.limit_reached_silently(Limit::DamagedStructure));
         }
         if let Some(left) = left_unscanned_by(fact) {
-            self.the_module_named_what_it_left_out();
+            let names_what_is_scanned_all_the_same = matches!(fact, Fact::MarkedPartitionTable(_));
+            if !names_what_is_scanned_all_the_same {
+                self.the_module_named_what_it_left_out();
+            }
             self.record_left_unscanned(left);
             if self.ledger.charges_signature_trust() {
                 return Ok(Flow::Abort);
@@ -4060,9 +4162,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             match action {
                 OffsetAction::Recorded => {}
                 OffsetAction::RetypesTheObject => {
+                    if KINDS_A_HIDDEN_MARK_LEAVES_AS_THEY_ARE.contains(&current_kind)
+                        && self.a_mark_before_hides(found, types_found)?
+                    {
+                        continue;
+                    }
                     if description.acts_in(current_kind)
                         && !self.found_kind_a_switch_leaves_unopened(found.kind)?
-                        && self.retype(found.kind, Some(found.offset))? == Flow::Abort
+                        && self.retyped_where_its_mark_is_found(found.kind, found.offset)?
+                            == Flow::Abort
                     {
                         return Ok(Flow::Abort);
                     }
@@ -4427,6 +4535,117 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
+    fn a_mark_before_hides(
+        &self,
+        found: &TypeFound,
+        types_found: &[TypeFound],
+    ) -> Result<bool, ScanFailure> {
+        let mut winning = None;
+        for before in types_found.iter().take_while(|before| *before != found) {
+            let rank = self.description(before.kind)?.recognition;
+            if rank.replaces(winning) {
+                winning = Some(rank.priority);
+            }
+        }
+        let rank = self.description(found.kind)?.recognition;
+        Ok(!rank.replaces(winning))
+    }
+
+    fn retyped_where_its_mark_is_found(
+        &mut self,
+        marked: ObjectKind,
+        recognised_at: u64,
+    ) -> Result<Flow, ScanFailure> {
+        let kind = match self.kind_its_header_confirms(marked)? {
+            Stepped::On(kind) => kind,
+            Stepped::Ended(flow) => return Ok(flow),
+        };
+        let was_opened_at_a_mark = self.current().opened_at_a_mark_as.contains(&kind);
+        let was_opened_before_its_own_bytes =
+            was_opened_at_a_mark || self.current().hooks_reached_as == Some(kind);
+        if !was_opened_at_a_mark {
+            self.current_mut().opened_at_a_mark_as.push(kind);
+        }
+        self.is_typed_again_as(kind);
+        if !KINDS_THEIR_MODULE_NAMES_AT_A_MARK.contains(&kind) {
+            self.note_a_kind_left_unopened(kind, None)?;
+        }
+        self.current_mut()
+            .bytes
+            .note_the_mark_it_was_recognised_by(Some(recognised_at));
+        let flow =
+            self.opened_at_a_mark(kind, was_opened_before_its_own_bytes, was_opened_at_a_mark);
+        self.current_mut()
+            .bytes
+            .note_the_mark_it_was_recognised_by(None);
+        flow
+    }
+
+    fn is_typed_again_as(&mut self, kind: ObjectKind) {
+        let current = self.current_mut();
+        current.kind = Some(kind);
+        current
+            .broken_unless_opened_as
+            .take_if(|broken| broken.kind == kind);
+    }
+
+    fn opened_at_a_mark(
+        &mut self,
+        kind: ObjectKind,
+        was_opened_before_its_own_bytes: bool,
+        was_opened_at_a_mark: bool,
+    ) -> Result<Flow, ScanFailure> {
+        for (stage, was_opened) in [
+            (Stage::BeforeOwnBytes, was_opened_before_its_own_bytes),
+            (Stage::WhereItsMarkIsFound, was_opened_at_a_mark),
+        ] {
+            let modules = self
+                .modules
+                .for_kind(kind, stage)
+                .filter(|module| !was_opened || module.opens_an_object_again_at_each_mark());
+            if self.run_those_for(kind, modules)? == Flow::Abort {
+                return Ok(Flow::Abort);
+            }
+            if self.current().trusted_by_its_signature {
+                break;
+            }
+        }
+        Ok(Flow::Continue)
+    }
+
+    fn kind_its_header_confirms(
+        &mut self,
+        marked: ObjectKind,
+    ) -> Result<Stepped<ObjectKind>, ScanFailure> {
+        let host_kind = self.current_kind();
+        let bytes = self.current().bytes.clone();
+        let modules = self.modules;
+        let mut tested = Ok(Flow::Continue);
+        let mut each_entry =
+            |entry: ContainerEntry| self.entry_tested_while(host_kind, &entry, &mut tested);
+        let checked = modules.header_check(marked, &bytes, &mut each_entry);
+        let refined = match checked {
+            Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }) | Err(_) => Ok(None),
+            Ok(
+                HeaderCheck::NotNeeded
+                | HeaderCheck::HoldsToTheEnd
+                | HeaderCheck::Holds { .. }
+                | HeaderCheck::LeavesOut(_),
+            ) => modules.refined_kind(marked, &bytes, &mut each_entry),
+        };
+        if tested? == Flow::Abort {
+            return Ok(Stepped::Ended(Flow::Abort));
+        }
+        Ok(match (checked, refined) {
+            (Ok(HeaderCheck::HoldsNothingOfItsFormat { because: _ }), _) => {
+                Stepped::Ended(Flow::Continue)
+            }
+            (Ok(_), Ok(refined)) => Stepped::On(refined.unwrap_or(marked)),
+            (Ok(_), Err(ModuleError::Damaged { .. })) => Stepped::On(marked),
+            (Ok(_), Err(error)) | (Err(error), _) => Stepped::Ended(self.module_stopped(error)?),
+        })
+    }
+
     fn found_kind_a_switch_leaves_unopened(
         &mut self,
         kind: ObjectKind,
@@ -4502,16 +4721,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         kind: ObjectKind,
         recognised_at: Option<u64>,
     ) -> Result<Flow, ScanFailure> {
-        let current = self.current_mut();
-        current.kind = Some(kind);
-        current
-            .broken_unless_opened_as
-            .take_if(|broken| broken.kind == kind);
+        self.is_typed_again_as(kind);
         self.note_a_kind_left_unopened(kind, None)?;
         self.current_mut()
             .bytes
             .note_the_mark_it_was_recognised_by(recognised_at);
-        let flow = self.run_modules(kind, Stage::BeforeOwnBytes);
+        let flow = self.run_those_for(kind, self.modules.for_kind(kind, Stage::BeforeOwnBytes));
         self.current_mut()
             .bytes
             .note_the_mark_it_was_recognised_by(None);
@@ -5641,9 +5856,16 @@ const fn alerted_for(fact: Fact) -> Option<EngineAlert> {
         | Fact::Expansion { .. }
         | Fact::BrokenStructure { .. }
         | Fact::BrokenUnlessOpenedAs { .. }
-        | Fact::Unsupported(_) => None,
+        | Fact::Unsupported(_)
+        | Fact::UnopenedVolume(_)
+        | Fact::MarkedPartitionTable(_) => None,
     }
 }
+
+const KINDS_A_HIDDEN_MARK_LEAVES_AS_THEY_ARE: [ObjectKind; 2] = [
+    ObjectKind::GuidPartitionTable,
+    ObjectKind::ApplePartitionMap,
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum VolumeBehindTheMark {
@@ -5700,6 +5922,9 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Mail
         | ObjectKind::AppleDiskImage
         | ObjectKind::HfsPlusPartition
+        | ObjectKind::ApplePartitionMap
+        | ObjectKind::GuidPartitionTable
+        | ObjectKind::MasterBootRecord
         | ObjectKind::Mhtml => VolumeBehindTheMark::NotLookedFor,
         ObjectKind::Untyped
         | ObjectKind::BinaryData
@@ -5724,7 +5949,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::PostScript
         | ObjectKind::PythonCompiled
         | ObjectKind::AiModel
-        | ObjectKind::MasterBootRecord
         | ObjectKind::SelfExtracting
         | ObjectKind::ZipSelfExtracting
         | ObjectKind::RarSelfExtracting
@@ -5734,8 +5958,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::EggSelfExtracting
         | ObjectKind::NullsoftInstaller
         | ObjectKind::InstallShieldMsi
-        | ObjectKind::GuidPartitionTable
-        | ObjectKind::ApplePartitionMap
         | ObjectKind::XmlDataPackage
         | ObjectKind::XmlWord
         | ObjectKind::XmlSpreadsheet
@@ -5758,7 +5980,18 @@ pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
         || volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named
 }
 
-const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 1] = [ObjectKind::HfsPlusPartition];
+const KINDS_THEIR_MODULE_NAMES_AT_A_MARK: [ObjectKind; 3] = [
+    ObjectKind::MasterBootRecord,
+    ObjectKind::GuidPartitionTable,
+    ObjectKind::ApplePartitionMap,
+];
+
+const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 4] = [
+    ObjectKind::HfsPlusPartition,
+    ObjectKind::MasterBootRecord,
+    ObjectKind::GuidPartitionTable,
+    ObjectKind::ApplePartitionMap,
+];
 pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::Text,
     ObjectKind::TextUtf8,

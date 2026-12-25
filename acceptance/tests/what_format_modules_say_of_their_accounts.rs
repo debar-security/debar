@@ -52,7 +52,7 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 17] = [
     ("rar/entries.rs", "a file of no bytes"),
     ("zip/members.rs", "a ZIP entry said to hold no data"),
 ];
-const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
+const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 7] = [
     (
         "arj.rs",
         "an ARJ mark with no main header after it that holds",
@@ -60,6 +60,10 @@ const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 6] = [
     (
         "cabinet.rs",
         "four letters with no cabinet header after them",
+    ),
+    (
+        "partition_tables.rs",
+        "the mark of an MBR whose partitions do not check out",
     ),
     (
         "windows_executable_sections.rs",

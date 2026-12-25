@@ -8,11 +8,11 @@ use crate::context::ModuleContext;
 use crate::decoding::{Decoding, Filled};
 use crate::hfs_plus::as_the_reference_reads::forks::{ForkRead, fork_as_the_reference_reads_it};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
-use crate::hfs_plus::set_aside::holds_more_than_one_byte_value;
 use crate::hfs_plus::volume::{Fork, Volume};
 use crate::little_endian::Fields;
 use crate::module::{ModuleError, ObjectWindow};
 use crate::object::Object;
+use crate::repeated_byte::holds_more_than_one_byte_value;
 use crate::zlib_stream::ZlibStream;
 
 const ZLIB_IN_THE_ATTRIBUTE: u32 = 3;

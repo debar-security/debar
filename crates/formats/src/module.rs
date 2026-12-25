@@ -16,6 +16,7 @@ use crate::signature_program::ExecutableFacts;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     BeforeOwnBytes,
+    WhereItsMarkIsFound,
     AfterOwnBytes,
 }
 
@@ -34,9 +35,17 @@ pub const fn nothing_left_unopened(_: &Object<'_>) -> Result<Option<LeftByASwitc
 pub trait FormatModule: Sync {
     fn kinds(&self) -> &[ObjectKind];
 
+    fn claims(&self, kind: ObjectKind) -> bool {
+        self.kinds().contains(&kind)
+    }
+
     fn stage(&self) -> Stage;
 
     fn accounts_for_itself(&self) -> AccountsForItself<'_>;
+
+    fn opens_an_object_again_at_each_mark(&self) -> bool {
+        false
+    }
 
     fn feature_switch(&self) -> Option<FeatureSwitch> {
         None
@@ -102,6 +111,10 @@ pub trait FormatModule: Sync {
         let _ = (object, typed_as, entries);
         Ok(None)
     }
+}
+
+pub trait OpenedByAMarkAlone: FormatModule {
+    fn is_marked(&self, object: &Object<'_>) -> Result<bool, InputError>;
 }
 
 pub trait PartSource<'o> {

@@ -19,7 +19,9 @@ use hfs_plus_volume::{BLOCK, File, HEADER_AT, HfsPlusVolume, hfs_plus_volume};
 use one_format_scans::{MARK, OneFormat};
 
 const VOLUMES: OneFormat = OneFormat {
-    module: &HFS_PLUS_VOLUMES,
+    modules: &[&HFS_PLUS_VOLUMES],
+    for_any_kind: &[],
+    typed_by: (0, &MARK),
 };
 const ALLOCATION_FIRST_BLOCK_AT: usize = 112 + 16;
 const BYTES_IN_USE: &str = "Content(\"bytes-in-use\")";
@@ -97,7 +99,9 @@ fn a_volume_a_wrapper_holds_is_handed_on_whatever_mark_stands_before_it() {
 #[test]
 fn a_partition_read_only_as_the_reference_reads_it_names_nothing() {
     const PARTITIONS: OneFormat = OneFormat {
-        module: &PARTITIONS_OF_ANY_KIND,
+        modules: &[&PARTITIONS_OF_ANY_KIND],
+        for_any_kind: &[],
+        typed_by: (0, &MARK),
     };
     let volume = volume();
     let wrapper = in_a_wrapper(&volume, b"H+", 3, volume.len() / WRAPPED_BLOCK);

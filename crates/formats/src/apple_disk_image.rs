@@ -12,13 +12,13 @@ mod order_of_equal_runs;
 mod partition_checksum;
 mod property_list;
 mod run_decoder;
-mod trailer;
+pub(crate) mod trailer;
 mod unpacked_by_the_reference;
 mod volumes_of_the_disk;
 
 use std::collections::VecDeque;
 
-use debar_image::{EngineFeature, FoundBy, MagicTable, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 use sha2::{Digest as _, Sha256};
@@ -47,6 +47,7 @@ use crate::module::{
     PartRole, PartSource, Stage, nothing_left_unopened,
 };
 use crate::object::Object;
+use crate::partition_kind::partition_kind;
 use crate::resource_fork::{NextResource, ResourceFork};
 use crate::want_of_work::left_out_for_want_of_work;
 
@@ -63,7 +64,6 @@ pub const FORMAT: Format = Format {
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
 const BLOCK_TABLES: [u8; 4] = *b"blkx";
-const BYTES_SHOWING_A_PARTITION: usize = 2048;
 const BYTES_DECODED_AT_ONCE: usize = 1024;
 const UNITS_FOR_A_RESOURCE: u64 = 56;
 
@@ -823,25 +823,4 @@ impl TableBytes for CodedText<'_> {
     fn fill(&mut self, into: &mut [u8]) -> Result<usize, InputError> {
         CodedText::fill(self, into)
     }
-}
-
-pub fn partition_kind(
-    partition: &dyn ObjectBytes,
-    context: &ModuleContext,
-) -> Result<ObjectKind, ModuleError> {
-    let mut first = [0u8; BYTES_SHOWING_A_PARTITION];
-    let present = usize::try_from(partition.length())
-        .unwrap_or(usize::MAX)
-        .min(first.len());
-    let first = first.get_mut(..present).unwrap_or_default();
-    partition.read_at(0, first)?;
-    Ok(context
-        .type_magic()
-        .and_then(|magic| {
-            magic
-                .first_match(MagicTable::Partitions, first)
-                .ok()
-                .flatten()
-        })
-        .unwrap_or(ObjectKind::AnyPartition))
 }

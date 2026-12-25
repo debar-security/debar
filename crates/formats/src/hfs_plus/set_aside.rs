@@ -3,10 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes as _};
 use crate::hfs_plus::volume::{HEADER_AT, HEADER_BYTES, Volume};
 use crate::module::ObjectWindow;
 use crate::object::Object;
-
-pub const UNITS_FOR_A_PIECE: u64 = 64;
-pub const BYTES_READ_AT_ONCE: usize = 4096;
-pub const FEWEST_BYTES_OF_PADDING: u64 = 16;
+use crate::repeated_byte::{FEWEST_BYTES_OF_PADDING, first_run_before_another_value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BytesKept {
@@ -133,48 +130,20 @@ impl BytesLookedAt {
     }
 }
 
-pub fn is_of_one_value(piece: &[u8]) -> bool {
-    let (_, behind_the_first) = piece.split_first().unwrap_or((&0, &[]));
-    let before_the_last = piece.get(..behind_the_first.len()).unwrap_or_default();
-    behind_the_first == before_the_last
-}
-
-pub fn holds_more_than_one_byte_value(
-    object: &Object<'_>,
-    window: ObjectWindow,
-) -> Result<bool, InputError> {
-    Ok(bytes_kept_in(object, window)?.is_some())
-}
-
 fn bytes_kept_in(
     object: &Object<'_>,
     window: ObjectWindow,
 ) -> Result<Option<BytesKept>, InputError> {
-    let mut piece = vec![0u8; BYTES_READ_AT_ONCE];
-    let mut at = window.offset;
-    let mut value = None;
-    while at < window.end() {
-        let length = usize::try_from(window.end().saturating_sub(at))
-            .unwrap_or(usize::MAX)
-            .min(BYTES_READ_AT_ONCE);
-        let piece = piece.get_mut(..length).unwrap_or_default();
-        object.work().charge_within_the_budget(UNITS_FOR_A_PIECE)?;
-        object.read_at(at, piece)?;
-        let first = *value.get_or_insert(piece.first().copied().unwrap_or(0));
-        if piece.first() != Some(&first) || !is_of_one_value(piece) {
-            let differs = piece.iter().position(|byte| *byte != first).unwrap_or(0);
-            let other_at = at.saturating_add(u64::try_from(differs).unwrap_or(u64::MAX));
-            let is_behind_zeros =
-                first == 0 && other_at.saturating_sub(window.offset) >= FEWEST_BYTES_OF_PADDING;
-            return Ok(Some(BytesKept {
-                whole: window,
-                behind_its_zeros: is_behind_zeros.then(|| ObjectWindow {
-                    offset: other_at,
-                    length: window.end().saturating_sub(other_at),
-                }),
-            }));
-        }
-        at = at.saturating_add(piece.length());
-    }
-    Ok(None)
+    let Some(run) = first_run_before_another_value(object, window)? else {
+        return Ok(None);
+    };
+    let is_behind_zeros =
+        run.value == 0 && run.ends_at.saturating_sub(window.offset) >= FEWEST_BYTES_OF_PADDING;
+    Ok(Some(BytesKept {
+        whole: window,
+        behind_its_zeros: is_behind_zeros.then(|| ObjectWindow {
+            offset: run.ends_at,
+            length: window.end().saturating_sub(run.ends_at),
+        }),
+    }))
 }

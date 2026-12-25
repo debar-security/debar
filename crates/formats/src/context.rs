@@ -19,6 +19,7 @@ use crate::module::{ModuleError, ToldByItsListing};
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
+use crate::tables_read::TablesRead;
 
 pub const LARGEST_OBJECT_LEFT_UNSCANNED: u64 = 5;
 
@@ -65,6 +66,7 @@ pub struct ModuleContext<'s> {
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
+    tables_read: TablesRead,
     told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
     content_switches: ContentSwitches,
@@ -76,6 +78,14 @@ pub struct ContentSwitches {
     pub page_scripts: PageScripts,
     pub lzw_streams: LzwStreams,
     pub normalised_text: NormalisedText,
+    pub partition_tables: PartitionTablesOpened,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PartitionTablesOpened {
+    pub boot_records: bool,
+    pub guid_tables: bool,
+    pub apple_maps: bool,
 }
 
 impl ContentSwitches {
@@ -84,6 +94,11 @@ impl ContentSwitches {
         page_scripts: PageScripts::Normalised,
         lzw_streams: LzwStreams::Decoded,
         normalised_text: NormalisedText::Matched,
+        partition_tables: PartitionTablesOpened {
+            boot_records: true,
+            guid_tables: true,
+            apple_maps: true,
+        },
     };
 }
 
@@ -360,9 +375,28 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            tables_read: TablesRead::default(),
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
+        }
+    }
+
+    #[must_use]
+    pub fn where_the_tables_read_are(mut self, tables_read: TablesRead) -> Self {
+        self.tables_read = tables_read;
+        self
+    }
+
+    #[must_use]
+    pub const fn tables_read(&self) -> &TablesRead {
+        &self.tables_read
+    }
+
+    pub fn reads_every_table_of_the_object(&self) {
+        self.tables_read.everything_is_read_now();
+        if let Some(accounts) = &self.accounts {
+            accounts.all_its_bytes_are_in_use();
         }
     }
 

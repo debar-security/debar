@@ -9,6 +9,7 @@
 #[allow(dead_code)]
 mod iso_9660_image;
 #[path = "builders/work_cost.rs"]
+#[allow(dead_code)]
 mod work_cost;
 
 use iso_9660_image::{DIRECTORY, Fields, GOES_ON, SECTOR_BYTES, in_raw_sectors, stored_twice};

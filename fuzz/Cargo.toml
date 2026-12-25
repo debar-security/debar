@@ -491,6 +491,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "partition_tables"
+path = "../crates/formats/fuzz_targets/partition_tables.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "cabinet_quantum"
 path = "../crates/formats/fuzz_targets/cabinet_quantum.rs"
 test = false

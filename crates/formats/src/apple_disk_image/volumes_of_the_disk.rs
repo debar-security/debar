@@ -5,7 +5,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 use crate::apple_disk_image::block_table::SECTOR_BYTES;
 use crate::apple_disk_image::disk_of_tables::OnTheDisk;
 use crate::big_endian::big_endian_u32;
-use crate::file_system_volume::file_system_volume_held_in;
+use crate::file_system_volume::{file_system_volume_held_in, is_a_disc};
 use crate::little_endian::Fields;
 use crate::object::Object;
 
@@ -24,8 +24,6 @@ const FEWEST_BYTES_BETWEEN_GUID_ENTRIES: u64 = 128;
 const APPLE_PARTITION_MARK: &[u8] = b"PM";
 const APPLE_PARTITION_ENTRY_BYTES: usize = 16;
 const APPLE_DRIVER_MARK: &[u8] = b"ER";
-const VOLUME_OF_A_DISC_AT: u64 = 32_769;
-const MARKS_OF_A_DISC: [&[u8]; 2] = [b"CD001", b"BEA01"];
 const UNITS_FOR_A_PARTITION_LOOKED_UP: u64 = 24;
 
 pub fn every_volume_is_shown_by_a_table(
@@ -114,9 +112,7 @@ impl DiskInTables<'_, '_> {
     }
 
     fn is_one_volume(&self) -> Result<bool, InputError> {
-        let mark: [u8; 5] = self.read(VOLUME_OF_A_DISC_AT)?;
-        Ok(MARKS_OF_A_DISC.contains(&mark.as_slice())
-            || file_system_volume_held_in(self.disk)?.is_some())
+        Ok(is_a_disc(self.disk)? || file_system_volume_held_in(self.disk)?.is_some())
     }
 
     fn volumes_of_the_boot_record(&self) -> Result<Volumes, InputError> {

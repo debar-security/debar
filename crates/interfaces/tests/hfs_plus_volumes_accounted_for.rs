@@ -26,7 +26,9 @@ use lzfse_stream::{BlockKind, bare_lzvn, lzfse_stream};
 use one_format_scans::{MARK, OneFormat, Scanned};
 
 const VOLUMES: OneFormat = OneFormat {
-    module: &HFS_PLUS_VOLUMES,
+    modules: &[&HFS_PLUS_VOLUMES],
+    for_any_kind: &[],
+    typed_by: (0, &MARK),
 };
 const DAMAGED: &str = "DamagedStructure";
 const UNDECODED: &str = "UndecodedCompression";

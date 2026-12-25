@@ -9,11 +9,11 @@ use crate::hfs_plus::compressed_content::is_unpacked_from_the_attribute;
 use crate::hfs_plus::compression_header::{ATTRIBUTE_NAME, CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::forks::{Forks, KindOfFork};
 use crate::hfs_plus::own_files::THE_ATTRIBUTES_FILE;
-use crate::hfs_plus::set_aside::is_of_one_value;
 use crate::hfs_plus::tree::{Leaves, Tree, WasRead};
 use crate::hfs_plus::volume::{Fork, Volume, extents_at};
 use crate::module::ObjectWindow;
 use crate::object::Object;
+use crate::repeated_byte::is_of_one_value;
 
 const NUMBER_AT: usize = 4;
 const FIRST_BLOCK_AT: usize = 8;

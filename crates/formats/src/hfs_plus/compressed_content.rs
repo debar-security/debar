@@ -8,13 +8,13 @@ use crate::context::ModuleContext;
 use crate::decoder_history::DecoderMemory;
 use crate::decoding::{Decoding, Filled};
 use crate::hfs_plus::compression_header::CompressionHeader;
-use crate::hfs_plus::set_aside::holds_more_than_one_byte_value;
 use crate::hfs_plus::tree::WasRead;
 use crate::limits::Limit;
 use crate::little_endian::Fields;
 use crate::lzfse::Lzfse;
 use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
+use crate::repeated_byte::holds_more_than_one_byte_value;
 use crate::resource_fork::{NextResource, Resource, ResourceFork};
 use crate::zlib_stream::ZlibStream;
 

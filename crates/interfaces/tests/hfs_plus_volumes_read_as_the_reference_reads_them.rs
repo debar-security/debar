@@ -31,7 +31,9 @@ use hfs_plus_volume::{
 use one_format_scans::{MARK, OneFormat};
 
 const VOLUMES: OneFormat = OneFormat {
-    module: &HFS_PLUS_VOLUMES,
+    modules: &[&HFS_PLUS_VOLUMES],
+    for_any_kind: &[],
+    typed_by: (0, &MARK),
 };
 
 fn zlib(contents: &[u8]) -> Vec<u8> {

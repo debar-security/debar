@@ -8,7 +8,9 @@ use crate::one_format_scans::{MARK, OneFormat, Scanned};
 use crate::xz_files::{Check, compressed_xz_file};
 
 const DISK_IMAGES: OneFormat = OneFormat {
-    module: &APPLE_DISK_IMAGES,
+    modules: &[&APPLE_DISK_IMAGES],
+    for_any_kind: &[],
+    typed_by: (0, &MARK),
 };
 
 pub fn scanned(file: &[u8]) -> Scanned {

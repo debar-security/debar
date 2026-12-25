@@ -5,6 +5,8 @@ use crate::hfs_plus::Volume;
 use crate::module::ObjectWindow;
 use crate::object::Object;
 
+const VOLUME_OF_A_DISC_AT: u64 = 0x8001;
+const MARKS_OF_A_DISC: [&[u8]; 2] = [b"CD001", b"BEA01"];
 const BOOT_SECTOR_BYTES: usize = 512;
 const BOOT_SIGNATURE_AT: usize = 510;
 const BOOT_SIGNATURE: &[u8] = &[0x55, 0xaa];
@@ -13,12 +15,9 @@ const APFS_BLOCK_SIZE_AT: usize = 36;
 const APFS_BLOCK_SIZES: std::ops::RangeInclusive<u32> = 4096..=65536;
 const HFS_PLUS_HEADER_AT: u64 = 1024;
 const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
+const BTRFS_MARK_AT: u64 = 0x1_0040;
+const BTRFS_MARK: &[u8; 8] = b"_BHRfS_M";
 const HFS_MARK: &[u8] = b"BD";
-const MARKS_BEHIND_THE_HEADERS: [(u64, &[u8]); 3] = [
-    (32_769, b"CD001"),
-    (32_769, b"BEA01"),
-    (65_600, b"_BHRfS_M"),
-];
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
 const HFS_NAME_AT: usize = 36;
@@ -75,6 +74,15 @@ const BOOT_SECTOR_MARKS: [(usize, &[u8], FileSystemVolume); 6] = [
     (82, b"FAT32   ", FileSystemVolume::Fat),
 ];
 
+pub fn is_a_disc(object: &Object<'_>) -> Result<bool, InputError> {
+    let mut mark = [0u8; 5];
+    if object.length() < VOLUME_OF_A_DISC_AT.saturating_add(mark.length()) {
+        return Ok(false);
+    }
+    object.read_at(VOLUME_OF_A_DISC_AT, &mut mark)?;
+    Ok(MARKS_OF_A_DISC.contains(&mark.as_slice()))
+}
+
 pub fn file_system_volume_held_in(
     object: &Object<'_>,
 ) -> Result<Option<FileSystemVolume>, InputError> {
@@ -109,6 +117,17 @@ pub fn file_system_volume(
     Ok(marked_as_hfs(&header).or_else(|| marked_as_ext(&header)))
 }
 
+pub fn volume_told_by_its_boot_sector(
+    object: &Object<'_>,
+) -> Result<Option<FileSystemVolume>, InputError> {
+    let mut start = [0u8; BOOT_SECTOR_BYTES];
+    if object.length() < start.length() {
+        return Ok(None);
+    }
+    object.read_at(0, &mut start)?;
+    Ok(marked_by_its_boot_sector(&start))
+}
+
 pub fn hfs_plus_volumes_within(
     object: &Object<'_>,
 ) -> Result<[Option<ObjectWindow>; 2], InputError> {
@@ -131,16 +150,15 @@ pub fn holds_a_volume_of_another_kind(object: &Object<'_>) -> Result<bool, Input
     if marked_by_its_first_sector(&start).is_some() || marked_as_ext(&header).is_some() {
         return Ok(true);
     }
-    for (at, mark) in MARKS_BEHIND_THE_HEADERS {
-        let mut read = vec![0u8; mark.len()];
-        if at.saturating_add(mark.length()) <= object.length() {
-            object.read_at(at, &mut read)?;
-            if read == mark {
-                return Ok(true);
-            }
-        }
+    if is_a_disc(object)? {
+        return Ok(true);
     }
-    Ok(false)
+    let mut mark = [0u8; BTRFS_MARK.len()];
+    if object.length() < BTRFS_MARK_AT.saturating_add(mark.length()) {
+        return Ok(false);
+    }
+    object.read_at(BTRFS_MARK_AT, &mut mark)?;
+    Ok(mark == *BTRFS_MARK)
 }
 
 fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {

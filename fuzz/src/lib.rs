@@ -14,6 +14,8 @@ mod objects_within_the_limits;
 #[path = "../../acceptance/src/ole2_document.rs"]
 pub mod ole2_document;
 mod ole2_workbook_from_fuzz_input;
+#[path = "../../acceptance/src/partition_tables.rs"]
+pub mod partition_tables;
 mod produced_bytes_oracle;
 mod rar5_archive_from_fuzz_input;
 #[path = "../../acceptance/src/scan_time_stop.rs"]

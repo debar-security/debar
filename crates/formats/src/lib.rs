@@ -72,7 +72,6 @@ mod lzma_range_coder;
 mod lzx;
 mod mach_o_universal;
 mod mail;
-mod mbr_partition_table;
 mod mew_packed_executables;
 mod module;
 mod nspack_packed_executables;
@@ -83,6 +82,7 @@ mod ole2;
 mod ole2_behind_its_size;
 mod onenote;
 mod packed_executables;
+mod partition_kind;
 mod partition_tables;
 mod pdf;
 mod pespin_packed_executables;
@@ -96,6 +96,7 @@ mod program_content;
 mod pulled;
 mod rar;
 mod raw_deflate_stream;
+mod repeated_byte;
 mod resource_fork;
 mod rtf;
 mod scan_room;
@@ -108,6 +109,7 @@ mod stated_twice;
 mod strided_bytes;
 mod symbian;
 mod szdd;
+mod tables_read;
 mod tar;
 mod tnef;
 mod udf;
@@ -146,8 +148,9 @@ pub use byte_store::{ByteStore, Production, StoreError, StoreFault, released_unf
 pub use context::{
     CharacterReferences, ContentBeingScanned, ContentSwitches, ContextOfTheObject, HookPoints,
     ItsMember, LARGEST_OBJECT_LEFT_UNSCANNED, LinksInMail, LzwStreams, ModuleContext,
-    NormalisedText, PageScripts, PartOutcome, Residence, ScannedFor, SignatureTrust, Unpacker,
-    UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound, WorkBeyondTheReference,
+    NormalisedText, PageScripts, PartOutcome, PartitionTablesOpened, Residence, ScannedFor,
+    SignatureTrust, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, ViewSizeBound,
+    WorkBeyondTheReference,
 };
 pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
@@ -159,8 +162,8 @@ pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
 pub use facts::{
-    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, ScriptLanguage,
-    Unsupported,
+    DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, PartitionTable,
+    ScriptLanguage, Unsupported,
 };
 pub use file_system_volume::{FileSystemVolume, file_system_volume};
 pub use held_bytes::{
@@ -176,12 +179,11 @@ pub use lzma_decoder::{
 };
 pub use lzma2_decoder::{Lzma2Decoded, Lzma2Decoder, Lzma2Stop};
 pub use mail::{DEEPEST_MIME_NESTING, MAIL_MESSAGES, MailMessages};
-pub use mbr_partition_table::holds_an_mbr_partition_table;
 pub use module::{
     AfterTheEntry, ContainerEntry, ExtentFound, FeatureSwitch, FormatModule, HeaderCheck,
-    LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError, ModuleOutput, ObjectWindow, Part,
-    PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing, ToldInSeveralWays,
-    TrustJudged, TrustJudgement, nothing_left_unopened,
+    LeftOutOfAFind, ListedMember, MembersReadInside, ModuleError, ModuleOutput, ObjectWindow,
+    OpenedByAMarkAlone, Part, PartBytes, PartRole, PartSource, Settled, Stage, ToldByItsListing,
+    ToldInSeveralWays, TrustJudged, TrustJudgement, nothing_left_unopened,
 };
 pub use object::{Object, ReadApart, ReadingCharged, Regenerable, ReleasedLater};
 pub use picture_fingerprint::{
@@ -217,6 +219,10 @@ pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use ole2_behind_its_size::{OLE2_DOCUMENTS_BEHIND_THEIR_SIZE, Ole2DocumentsBehindTheirSize};
 pub use onenote::{ONENOTE_SECTIONS, OneNoteSections};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
+pub use partition_tables::{
+    APPLE_PARTITION_MAPS, DISKS_OF_ANY_KIND, DisksWithPartitionTables, GUID_PARTITION_TABLES,
+    GUID_PARTITION_TABLES_OF_LARGER_SECTORS, MASTER_BOOT_RECORDS, holds_an_mbr_partition_table,
+};
 pub use pdf::{
     PDF_DOCUMENTS, PdfDocuments, STREAM_DECODING_HELD_BYTES as PDF_STREAM_DECODING_HELD_BYTES,
 };
@@ -235,6 +241,7 @@ pub use signature_program::{
 };
 pub use solid_blocks::SolidBlocksKept;
 pub use szdd::{SZDD_FILES, SzddFiles};
+pub use tables_read::TablesRead;
 pub use tar::{TAR_ARCHIVES, TarArchives};
 pub use tnef::{TNEF_FILES, TnefFiles};
 pub use unopened_format::{UnopenedFormat, unopened_format};
@@ -246,3 +253,5 @@ pub use windows_executable_signatures::{
 pub use xml_document::{XmlDocument, office_document_in_xml};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
+
+pub const BUILT_IN_MODULES_FOR_ANY_KIND: &[&dyn OpenedByAMarkAlone] = &[&DISKS_OF_ANY_KIND];
