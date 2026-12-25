@@ -5835,10 +5835,12 @@ fn left_unopened_by_its_own_marks(
     first_bytes: &[u8],
     object: &Object<'_>,
 ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-    if matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt) {
-        return Ok(unopened_format(first_bytes).map(format_left_unopened));
+    if matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt)
+        && let Some(format) = unopened_format(first_bytes)
+    {
+        return Ok(Some(format_left_unopened(format)));
     }
-    if !KINDS_OF_PLAIN_TEXT.contains(&kind) {
+    if kind != ObjectKind::BinaryData && !KINDS_OF_PLAIN_TEXT.contains(&kind) {
         return Ok(None);
     }
     Ok(office_document_in_xml(first_bytes, object)?.map(xml_document_left_unopened))

@@ -3122,6 +3122,8 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
     let directory = scratch_directory("scan-results-forms-of-a-kind")?;
     let word = "<?xml version='1.0'?><w:wordDocument xmlns:w='http://schemas.microsoft.com/office/word/2003/wordml'/>";
     let hangul = "<?xml version=\"1.0\" standalone=\"no\"?><HWPML Version=\"2.91\"></HWPML>";
+    let before_bytes_that_are_no_text =
+        |document: &str| [document.as_bytes(), b"MSCF\0\0\0\0abc"].concat();
     let symbian = disk_image(&[(0, b"\x7a\x1a\x20\x10\0\0\0\0\x07\xa9\x01\x20")]);
     let contents_of_a_notebook = disk_image(&[(
         0,
@@ -3159,6 +3161,21 @@ fn a_kind_is_named_in_each_form_programs_write_it(requirement: &str) -> Checked<
             "hwpml-without-a-byte-order-mark",
             hangul.into(),
             "hwp-xml-document",
+        ),
+        (
+            "hwpml-before-bytes-that-are-no-text",
+            before_bytes_that_are_no_text(&format!("\u{feff}{hangul}")),
+            "hwp-xml-document",
+        ),
+        (
+            "word-before-bytes-that-are-no-text",
+            before_bytes_that_are_no_text(word),
+            "word-2003-xml-document",
+        ),
+        (
+            "excel-before-bytes-that-are-no-text",
+            before_bytes_that_are_no_text(WORKBOOK_ELEMENT),
+            "excel-2003-xml-document",
         ),
         ("sis-of-symbian-9", symbian.clone(), "sis-file"),
         (
@@ -3821,21 +3838,29 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
         behind_its_size.resize(hangul5.len().saturating_add(OLE2_SECTOR_BYTES), 0);
         documents.push(("ole2-behind-its-size", marked(&behind_its_size, &entries)));
     }
-    if marks
-        .iter()
-        .all(|(_, mark)| mark.iter().all(|byte| matches!(byte, b' '..=b'~')))
-    {
-        for (language, starts, named) in [
-            (Language::Word, "", "word-2003-xml"),
-            (Language::Package, "", "xdp"),
-            (Language::Hangul, "\u{feff}", "hwpml"),
-        ] {
-            let document = language.document(&format!("<!--{}-->", " ".repeat(DISK_IMAGE_LENGTH)));
-            let free = [starts.as_bytes(), DECLARATION.as_bytes(), &document].concat();
-            documents.push((named, marked(&free, marks)));
-        }
-    }
+    documents.extend(xml_documents_holding(marks));
     Ok(documents)
+}
+
+fn xml_documents_holding(marks: &[(usize, &[u8])]) -> Vec<(&'static str, Vec<u8>)> {
+    let are_text = marks
+        .iter()
+        .all(|(_, mark)| mark.iter().all(|byte| matches!(byte, b' '..=b'~')));
+    if !are_text {
+        return Vec::new();
+    }
+    [
+        (Language::Word, "", "word-2003-xml"),
+        (Language::Package, "", "xdp"),
+        (Language::Hangul, "\u{feff}", "hwpml"),
+    ]
+    .into_iter()
+    .map(|(language, starts, named)| {
+        let document = language.document(&format!("<!--{}-->", " ".repeat(DISK_IMAGE_LENGTH)));
+        let free = [starts.as_bytes(), DECLARATION.as_bytes(), &document].concat();
+        (named, marked(&free, marks))
+    })
+    .collect()
 }
 
 const PAGE: &[u8] = b"<html><BODY>Alpha  <B>Beta</B> <!-- hidden --> Gamma</BODY></HTML>\n";
