@@ -789,13 +789,21 @@ fn references_in_a_value<T: Searchable + ?Sized>(
     }
 }
 
+const BYTES_COUNTED_FOR_A_REFERENCE_FOLLOWED: u64 = 8;
+
 pub fn objects_referred_to<T: Searchable + ?Sized>(
     text: &T,
     start: u64,
     each: &mut dyn FnMut(u32),
 ) {
     if !begins_a_stream(&mut Lexer::within(text, start, text.length())) {
-        let _ = references_in_a_value(&mut Lexer::within(text, start, text.length()), each);
+        let _ = references_in_a_value(
+            &mut Lexer::within(text, start, text.length()),
+            &mut |number| {
+                text.count_bytes_examined(BYTES_COUNTED_FOR_A_REFERENCE_FOLLOWED);
+                each(number);
+            },
+        );
     }
 }
 
@@ -859,7 +867,10 @@ pub fn each_attached_file_named_in<T: Searchable + ?Sized>(text: &T, each: &mut 
             if let Ok(Some(Token::Name(key))) = lexer.next()
                 && key.is(KEY_OF_AN_ATTACHED_FILE)
             {
-                let _ = references_in_a_value(&mut lexer, each);
+                let _ = references_in_a_value(&mut lexer, &mut |number| {
+                    text.count_bytes_examined(BYTES_COUNTED_FOR_A_REFERENCE_FOLLOWED);
+                    each(number);
+                });
             }
         }
     }

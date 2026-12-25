@@ -507,7 +507,12 @@ impl<'o> ObjectMembers<'o> {
             .take_while(move |listed| listed.number == number)
     }
 
-    pub fn each_count(&self, number: u32, take: &mut dyn FnMut(Option<u64>)) {
+    pub fn each_count(
+        &self,
+        number: u32,
+        text: &dyn Searchable,
+        take: &mut dyn FnMut(Option<u64>),
+    ) {
         let counts = self.counts.as_slice();
         let mut without_a_count = self.numbered(number).len();
         for member in counts
@@ -516,6 +521,10 @@ impl<'o> ObjectMembers<'o> {
             .iter()
             .take_while(|member| member.number == number)
         {
+            text.count_bytes_examined(1);
+            if text.refused() {
+                return;
+            }
             take(Some(member.count));
             without_a_count = without_a_count.saturating_sub(1);
         }

@@ -401,7 +401,7 @@ impl NumberedObjects for Claimants<'_, '_> {
             return WereAllFound::No;
         }
         let members = self.members.borrow();
-        members.each_count(number, take);
+        members.each_count(number, self.text, take);
         for listed in members.listed_as(number) {
             take(count_held_at(self.text, listed.start));
         }

@@ -188,6 +188,69 @@ fn documents_costly_by_their_objects() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn documents_costly_by_what_they_refer_to() -> Vec<(&'static str, Vec<u8>)> {
+    let files =
+        (9..30_000_usize).fold(String::new(), |files, file| files + &format!("{file} 0 R "));
+    let counts = "5 0 ".repeat(2_000);
+    let counts_of_one_number = attached(
+        1,
+        &format!(
+            "/Type /ObjStm /N 2000 /First {} /Filter /FlateDecode",
+            counts.len()
+        ),
+        &zlib(&[counts.as_bytes(), b"7"].concat()),
+    );
+    let nothing_compressed = zlib(b"");
+    let shorter_lengths = (0..15_usize).fold(String::new(), |lengths, length| {
+        lengths
+            + &format!(
+                "7 0 obj {} endobj\n",
+                length.saturating_mul(150).saturating_add(9)
+            )
+    });
+    let text = b"some text ".repeat(300);
+    vec![
+        (
+            "files attached by one list",
+            repeated(1, |_| {
+                format!("1 0 obj << /EF [ {files} ] >> endobj\n").into_bytes()
+            }),
+        ),
+        (
+            "files attached one by one",
+            repeated(20_000, |file| {
+                format!("/EF {} 0 R ", file.saturating_add(9)).into_bytes()
+            }),
+        ),
+        (
+            "lengths held by members of one number",
+            repeated(500, |number| {
+                if number == 1 {
+                    counts_of_one_number.clone()
+                } else {
+                    attached(number, "/Length 5 0 R /Filter /FlateDecode", b"x")
+                }
+            }),
+        ),
+        (
+            "streams that hold nothing",
+            repeated(1_500, |number| {
+                attached(number, "/Filter /FlateDecode", &nothing_compressed)
+            }),
+        ),
+        (
+            "streams with shorter lengths",
+            [
+                repeated(60, |number| {
+                    attached(number.saturating_add(9), "/Length 7 0 R", &text)
+                }),
+                shorter_lengths.into_bytes(),
+            ]
+            .concat(),
+        ),
+    ]
+}
+
 fn documents_costly_by_their_filters() -> Vec<(&'static str, Vec<u8>)> {
     let inflated_six_times = (0..6).fold(b"41".to_vec(), |data, _| zlib(&data));
     let six_filters = format!("/Filter [{}]", "/FlateDecode ".repeat(6));
@@ -249,6 +312,7 @@ fn no_shape_of_a_pdf_costs_more_than_twice_what_it_is_charged() {
     let compiled = image_matching_nothing(&directory);
     let documents = [
         documents_costly_by_their_objects(),
+        documents_costly_by_what_they_refer_to(),
         documents_costly_by_their_filters(),
     ]
     .concat();
