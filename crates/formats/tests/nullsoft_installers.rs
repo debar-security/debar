@@ -328,9 +328,10 @@ fn a_mark_among_other_signatures_is_no_installer_and_names_nothing() {
         &[0; 400],
     ]
     .concat();
-    let read = read(&table);
-    assert_eq!(read.by_debar_alone(), [&[0; 0]; 0]);
-    assert_eq!(read.named, []);
+    let inside_a_program = read_behind(b"a program", &table);
+    assert_eq!(inside_a_program.by_debar_alone(), [&[0; 0]; 0]);
+    assert_eq!(inside_a_program.named, []);
+    assert_eq!(read(&table).named, [Limit::DamagedStructure]);
 }
 
 #[test]
@@ -518,6 +519,20 @@ fn a_file_the_script_reads_on_to_from_the_one_before_is_named() {
 }
 
 #[test]
+fn a_command_that_writes_an_uninstaller_only_in_other_versions_names_nothing() {
+    let seeks = Entry::WritesAnUninstaller {
+        patches_at: u32::MAX,
+        patch_bytes: 137,
+    };
+    let script = script(&[seeks], Pointers::Of32Bits);
+    let builds: [Build; 2] = [installer, solid_installer];
+    for build in builds {
+        let file = build(&[&script, PROGRAM, TEXT], Method::Deflate).unwrap();
+        assert_eq!(read(&file).named, []);
+    }
+}
+
+#[test]
 fn a_whole_uninstaller_is_the_program_as_patched_and_the_data_behind_the_patches() {
     let program = noise(3_000);
     let own_data = installer(&[HEADER], Method::Deflate).unwrap();
@@ -612,5 +627,239 @@ fn a_header_stored_as_it_is_that_also_starts_one_stream_is_read_both_ways() {
     let read = read(&installer_around(&blocks, HEADER_LENGTH, 0, CHECKSUM));
     for file in [TEXT, PROGRAM] {
         assert!(read.found.iter().any(|found| found.bytes == file));
+    }
+}
+
+const LISTED_AT_IN_32_BITS: usize = 4 + 2 * 8;
+const LISTED_AT_IN_64_BITS: usize = 4 + 2 * 12;
+const HIDDEN: &[u8] = b"a file only entries outside the list of a script lead to, and nothing else";
+
+fn entry_at(script: &mut Vec<u8>, at: usize, entry: Entry) {
+    let one = crate::script(&[entry], Pointers::Of32Bits);
+    script.resize(script.len().max(at), 0);
+    script.splice(at..(at + 28).min(script.len()), one[68..96].to_vec());
+}
+
+fn scripts_whose_entries_lie_elsewhere(entry: Entry) -> Vec<(String, Vec<u8>)> {
+    let mut scripts = Vec::new();
+    for (pointers, listed_at, pointer_bytes) in [
+        (Pointers::Of32Bits, LISTED_AT_IN_32_BITS, 4),
+        (Pointers::Of64Bits, LISTED_AT_IN_64_BITS, 8),
+    ] {
+        for (base, at) in [
+            (40, 40 + 28 * 9),
+            (0, 28 * 9),
+            (-28 * 5, 28 * 9),
+            (0x10_0000, 300),
+            (1, 301),
+            (-27, 329),
+            (120, 120 + 4),
+            (120, 120 + 28 * 3 + 16),
+            (i64::from(i32::MIN), 28 * 11),
+        ] {
+            let mut script = crate::script(&[], pointers);
+            script.resize(200, 0);
+            entry_at(&mut script, at, entry);
+            let pointer = base.to_le_bytes();
+            script[listed_at..listed_at + pointer_bytes].copy_from_slice(&pointer[..pointer_bytes]);
+            scripts.push((
+                format!("{pointers:?}, listed at {base}, entry at {at}"),
+                script,
+            ));
+        }
+    }
+    scripts
+}
+
+#[test]
+fn a_file_an_entry_outside_the_list_of_the_script_extracts_is_found() {
+    for (method, is_solid) in each_way_to_write() {
+        for (case, script) in scripts_whose_entries_lie_elsewhere(Entry::Extracts { file_at: 4 }) {
+            let mut installer = Installer::of(&script, method, is_solid);
+            let covering = block(HIDDEN, if is_solid { Method::Stored } else { method }).unwrap();
+            installer
+                .blocks
+                .extend(block(&covering, Method::Stored).unwrap());
+            let read = read(&installer.whole());
+            let times = read.found.iter().filter(|found| found.bytes == HIDDEN);
+            assert_eq!(times.count(), 1, "{case}, {method:?}, solid: {is_solid}");
+            let may_read_the_other_way_too = method == Method::Stored
+                || (is_solid && method == Method::DeflateStoredByLengthsAlone);
+            if !may_read_the_other_way_too {
+                assert_eq!(read.named, [], "{case}, {method:?}, solid: {is_solid}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_entry_cut_off_by_the_end_of_the_script_is_read_as_far_as_it_goes() {
+    for bytes in [16, 20, 27] {
+        let mut script = crate::script(&[], Pointers::Of32Bits);
+        script.resize(200, 0);
+        entry_at(&mut script, 200, Entry::Extracts { file_at: 4 });
+        script.truncate(200 + bytes);
+        let mut installer = Installer::of(&script, Method::Deflate, false);
+        let covering = block(HIDDEN, Method::Deflate).unwrap();
+        installer
+            .blocks
+            .extend(block(&covering, Method::Stored).unwrap());
+        let read = read(&installer.whole());
+        assert!(read.by_debar_alone().contains(&HIDDEN), "{bytes}");
+    }
+}
+
+#[test]
+fn a_file_behind_one_that_an_entry_outside_the_list_extracts_is_named() {
+    for is_solid in [false, true] {
+        for at in [0, 4] {
+            let extracts = Entry::Extracts { file_at: at };
+            let mut script = crate::script(&[extracts], Pointers::Of32Bits);
+            let behind = Entry::Extracts { file_at: u32::MAX };
+            entry_at(&mut script, 200, behind);
+            let mut installer = Installer::of(&script, Method::Deflate, is_solid);
+            let inside = [PROGRAM, HIDDEN].map(|file| block(file, Method::Stored).unwrap());
+            installer
+                .blocks
+                .extend(block(&inside.concat(), Method::Stored).unwrap());
+            let named: &[Limit] = if at == 0 {
+                &[]
+            } else {
+                &[Limit::DamagedStructure]
+            };
+            assert_eq!(
+                read(&installer.whole()).named,
+                named,
+                "{at}, solid: {is_solid}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_block_whose_length_leads_past_the_end_is_found_where_its_stream_ends_in_it() {
+    for method in [Method::Deflate, Method::Bzip2, Method::USUAL_LZMA] {
+        let mut script = crate::script(&[], Pointers::Of32Bits);
+        entry_at(&mut script, 200, Entry::Extracts { file_at: 4 });
+        let mut hidden = block(HIDDEN, method).unwrap();
+        hidden[..4].copy_from_slice(&u32::MAX.to_le_bytes());
+        hidden.resize(20_000, 0);
+        let mut installer = Installer::of(&script, method, false);
+        installer
+            .blocks
+            .extend(block(&hidden, Method::Stored).unwrap());
+        let read = read(&installer.whole());
+        assert!(read.by_debar_alone().contains(&HIDDEN), "{method:?}");
+    }
+}
+
+#[test]
+fn an_uninstaller_written_from_the_file_behind_the_last_one_is_found_whole() {
+    let program = noise(500);
+    let own_data = installer(&[HEADER], Method::Bzip2).unwrap();
+    let list = patches(&[(20, b"patched")]);
+    let mut expected = program.clone();
+    expected[20..27].copy_from_slice(b"patched");
+    expected.extend_from_slice(&own_data);
+    let ways = each_way_to_write();
+    let ways = ways.flat_map(|way| [(way, 0), (way, 9)]);
+    for ((method, is_solid), more_stated) in ways {
+        let names = Entry::WritesAnUninstaller {
+            patches_at: u32::MAX,
+            patch_bytes: length_of(&list) + more_stated,
+        };
+        let mut script = crate::script(&[], Pointers::Of32Bits);
+        entry_at(&mut script, 200, names);
+        let mut installer = Installer::of(&script, method, is_solid);
+        for file in [PROGRAM, &list, &own_data, TEXT] {
+            installer.push(file);
+        }
+        let found = read_behind(&program, &installer.whole());
+        let beyond = found.by_debar_alone();
+        let times = beyond.iter().filter(|found| **found == expected);
+        assert_eq!(times.count(), 1, "{method:?}, solid: {is_solid}");
+        assert_eq!(found.named, [], "{method:?}, solid: {is_solid}");
+    }
+}
+
+#[test]
+fn one_stream_whose_first_bytes_look_like_an_entry_is_no_run_of_blocks() {
+    let looks_like_an_entry = [&60u32.to_le_bytes()[..], &[0; 8], &[0x40; 5]].concat();
+    let header = [&[0; 100][..], &looks_like_an_entry.repeat(4), &noise(900)].concat();
+    let files: [&[u8]; 3] = [&header, PROGRAM, TEXT];
+    let file = solid_installer(&files, Method::DeflateStoredByLengthsAlone).unwrap();
+    let read = read(&file);
+    let mut every = read.by_the_reference();
+    every.extend(read.by_debar_alone().into_iter().skip(1));
+    assert_eq!(every, files);
+    assert_eq!(read.named, []);
+}
+
+#[test]
+fn a_header_whose_entries_lie_elsewhere_is_still_read_the_other_way() {
+    const FIRST_BLOCK: usize = 1024;
+    let mut script = script(&[Entry::Extracts { file_at: 0 }], Pointers::Of32Bits);
+    script[LISTED_AT_IN_32_BITS..LISTED_AT_IN_32_BITS + 4].copy_from_slice(&40_u32.to_le_bytes());
+    script.resize(128, 0);
+    for longer_by_256 in [0, 1] {
+        let text = block(TEXT, Method::Stored).unwrap();
+        let run = [script.as_slice(), &text, &noise(300)].concat();
+        let mut blocks = vec![0, 4, 0, 0x80, longer_by_256, 0, 0];
+        blocks.extend(Method::Deflate.packed(&run).unwrap());
+        blocks.resize(4 + FIRST_BLOCK, 0);
+        blocks.extend(block(PROGRAM, Method::Deflate).unwrap());
+        blocks.extend(0x7fff_ffff_u32.to_le_bytes());
+        let read = read(&installer_around(&blocks, 128, 0, CHECKSUM));
+        let wanted: &[&[u8]] = if longer_by_256 == 0 {
+            &[TEXT, PROGRAM]
+        } else {
+            &[TEXT]
+        };
+        for file in wanted {
+            let is_found = read.found.iter().any(|found| found.bytes == *file);
+            assert!(is_found, "{longer_by_256}, {}", file.len());
+        }
+    }
+}
+
+#[test]
+fn a_first_header_that_states_no_length_is_an_installers_where_its_script_extracts_a_file() {
+    let program = noise(600);
+    let script = script(&[Entry::Extracts { file_at: 0 }], Pointers::Of32Bits);
+    let mut blocks = script.clone();
+    blocks.extend(block(PROGRAM, Method::Deflate).unwrap());
+    let blocks = [0x7fff_ffff_u32.to_le_bytes().as_slice(), &blocks].concat();
+    let mut file = installer_around(&blocks, script.len(), 0, CHECKSUM);
+    file[FIRST_HEADER_BYTES - 4..FIRST_HEADER_BYTES].copy_from_slice(&[0; 4]);
+    let read = read_behind(&program, &file);
+    assert!(read.by_debar_alone().contains(&PROGRAM));
+    assert_eq!(read.named, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn a_solid_installer_whose_stream_does_not_end_is_named() {
+    let run: Vec<u8> = FILES
+        .iter()
+        .flat_map(|file| block(file, Method::Stored).unwrap())
+        .collect();
+    let mut encoder = flate2::Compress::new(flate2::Compression::best(), false);
+    let mut packed = Vec::with_capacity(4096);
+    encoder
+        .compress_vec(&run, &mut packed, flate2::FlushCompress::Sync)
+        .unwrap();
+    let read = read(&installer_around(&packed, HEADER.len(), 0, CHECKSUM));
+    assert_eq!(read.by_the_reference(), FILES);
+    assert_eq!(read.named, [Limit::DamagedStructure]);
+}
+
+#[test]
+fn flags_no_installer_knows_are_named_and_so_is_a_mark_out_of_its_place() {
+    let sound: [Build; 2] = [installer, solid_installer];
+    for build in sound {
+        let mut file = build(&FILES, Method::Deflate).unwrap();
+        file[1] = 1;
+        assert_eq!(read(&file).named, [Limit::DamagedStructure]);
+        let moved = [&[0; 8], file.as_slice()].concat();
+        assert_eq!(read(&moved).named, [Limit::DamagedStructure]);
     }
 }

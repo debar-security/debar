@@ -16,11 +16,11 @@ use crate::nullsoft_installer::first_header::{FIRST_HEADER_BYTES, FirstHeader};
 use crate::nullsoft_installer::kept_run::{KeptRun, RunIs};
 use crate::nullsoft_installer::length_words::WORD_BYTES;
 use crate::nullsoft_installer::parts::{
-    FileIs, HeaderBlock, Ready, hold_an_installer, holds_nothing, is_no_uninstaller,
+    FileIs, HeaderBlock, Ready, handed_on, holds_nothing, is_no_uninstaller,
 };
 use crate::nullsoft_installer::script::{
     AfterAnUninstaller, FileNamed, Left, LeftByTheWalk, NamedByTheScript, ReadAtNamedPlaces,
-    UninstallerNamed, taken_up_to,
+    UninstallerNamed, holds_a_script_that_extracts, taken_up_to,
 };
 use crate::nullsoft_installer::uninstaller::{WholeUninstaller, WrittenBy};
 use crate::object::Object;
@@ -119,7 +119,7 @@ impl<'o> OneStream<'o> {
         header: &FirstHeader,
         context: &mut ModuleContext,
     ) -> Result<bool, ModuleError> {
-        if self.first_word(context)? == Some(header.header_length) {
+        if self.starts_with_the_header(installer, header, context)? {
             return Ok(true);
         }
         let first_complement_at = self.run.stream().first_complement_at();
@@ -130,11 +130,41 @@ impl<'o> OneStream<'o> {
         }
         let with = Coding::Deflate(StoredLengths::WithTheirComplements);
         let again = Self::starting(installer, header, with, ReadBy::DebarAlone, context)?;
-        let first = match again {
-            Some(mut again) => again.first_word(context)?,
-            None => None,
+        match again {
+            Some(mut again) => again.starts_with_the_header(installer, header, context),
+            None => Ok(false),
+        }
+    }
+
+    fn starts_with_the_header(
+        &mut self,
+        installer: &Object<'o>,
+        header: &FirstHeader,
+        context: &mut ModuleContext,
+    ) -> Result<bool, ModuleError> {
+        let length = u64::from(header.header_length);
+        let first = self.first_word(context)?.map(u64::from);
+        if first.is_none_or(|first| first < length) {
+            return Ok(false);
+        }
+        if first == Some(length) {
+            return Ok(true);
+        }
+        let decoded = self.decoded_up_to(WORD_BYTES.saturating_add(length), context);
+        self.contained(decoded, context)?;
+        let Some(beyond) = context.beyond_the_reference() else {
+            return Ok(false);
         };
-        Ok(first == Some(header.header_length))
+        let block = self.run.window(WORD_BYTES, length);
+        let block = block.map(HeaderBlock::Decoded);
+        let block = block.and_then(|block| block.read_beyond_the_reference(installer, &beyond));
+        let extracts = match block {
+            Some(block) => holds_a_script_that_extracts(&block, [0; 3], &beyond, |_| Ok(true))
+                .map_err(Into::into),
+            None => Ok(false),
+        };
+        contained_beyond_the_reference(FoundBy::DebarAlone, extracts, context)
+            .map(|extracts| extracts == Some(true))
     }
 
     fn first_word(&mut self, context: &mut ModuleContext) -> Result<Option<u32>, ModuleError> {
@@ -161,9 +191,10 @@ impl<'o> OneStream<'o> {
             let next = self.next_file(installer, header, header_block, context, ready);
             if self.contained(next, context)?.unwrap_or(false) {
                 if let Some(script) = &mut self.script
-                    && hold_an_installer(ready, installer)?
+                    && !script
+                        .the_walk_handed_on(&handed_on(ready, installer)?, &installer.work())?
                 {
-                    script.the_file_walked_last_is_an_installer();
+                    context.reached_beyond_the_reference(Limit::ExtraSize);
                 }
                 return Ok(StreamWalk::GoesOn);
             }
@@ -185,8 +216,16 @@ impl<'o> OneStream<'o> {
         let Some(left) = self.left.as_mut().and_then(Iterator::next) else {
             return Ok(false);
         };
+        let handed_on_before = ready.len();
         match left {
-            Left::File(file) => self.named_file(file, installer, context, ready)?,
+            Left::File(file) => {
+                self.named_file(file, installer, context, ready)?;
+                let left = self.left.as_ref();
+                let may_go_on = left.is_some_and(LeftByTheWalk::may_go_on_from_a_file_left);
+                if ready.len() > handed_on_before && may_go_on {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+            }
             Left::Uninstaller(named) => {
                 let after = self.hands_a_whole_uninstaller_on(named, installer, context, ready)?;
                 if after == AfterAnUninstaller::ItsBlocksMayBeFiles {
@@ -521,10 +560,7 @@ impl<'o> OneStream<'o> {
         let ended = self.run.stream().ended();
         let is_whole = left_over == 0
             && self.stated_past_its_end == 0
-            && matches!(
-                ended,
-                Some(StreamEnd::WhereItSaysSo | StreamEnd::InputUsedUp)
-            );
+            && matches!(ended, Some(StreamEnd::WhereItSaysSo));
         if left_over < WORD_BYTES {
             let window = ObjectWindow {
                 offset: self.at,

@@ -34,7 +34,7 @@ use crate::nullsoft_installer::block_by_block::{
 use crate::nullsoft_installer::compression::{
     COMPRESSED, Coding, Layout, guessed_as_the_reference_does,
 };
-use crate::nullsoft_installer::first_header::FirstHeader;
+use crate::nullsoft_installer::first_header::{FirstHeader, starts_with_a_first_header};
 use crate::nullsoft_installer::length_words::LengthWords;
 use crate::nullsoft_installer::one_stream::{OneStream, ReadBy, StreamWalk};
 use crate::nullsoft_installer::parts::{HeaderBlock, Ready};
@@ -145,8 +145,15 @@ impl<'o> PartSource<'o> for InstallerParts<'o> {
                 return Ok(None);
             };
             let Walks::Chosen(walks) = &mut self.walks else {
-                let is_one = is_an_installer(&self.installer, &header)?;
-                if is_one && (header.is_cut_short() || !header.may_state_blocks()) {
+                let starts_as_one =
+                    header.has_only_known_flags() && starts_with_a_first_header(&self.installer)?;
+                let is_one = is_an_installer(&self.installer, &header)?
+                    || (starts_as_one
+                        && is_installed_from_blocks(&self.installer, &header, context)?);
+                let is_sound =
+                    is_one && starts_as_one && header.may_state_blocks() && !header.is_cut_short();
+                let is_a_find = self.installer.bytes_ahead_where_it_was_found().is_some();
+                if !is_sound && (is_one || !is_a_find) {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 self.walks = Walks::Chosen(if is_one {
@@ -234,10 +241,7 @@ fn as_the_other_layout<'o>(
         .iter()
         .any(|walk| matches!(walk, Walk::BlockByBlock(walk) if walk.is_as_written()));
     if !is_read_in_blocks {
-        let holds_a_script = first_block_holds_a_script(installer, &header, context);
-        let alone = FoundBy::DebarAlone;
-        let is_one = contained_beyond_the_reference(alone, holds_a_script, context)?;
-        return Ok((is_one == Some(true))
+        return Ok(is_installed_from_blocks(installer, &header, context)?
             .then(|| Walk::BlockByBlock(Box::new(BlockByBlock::as_written(header)))));
     }
     if first_word(installer, &header)? != Some(header.header_length) {
@@ -251,6 +255,16 @@ fn as_the_other_layout<'o>(
     };
     let starts_as_one = stream.starts_with(installer, &header, context)?;
     Ok(starts_as_one.then(|| Walk::OneStream(Box::new(stream))))
+}
+
+fn is_installed_from_blocks(
+    installer: &Object<'_>,
+    header: &FirstHeader,
+    context: &mut ModuleContext,
+) -> Result<bool, ModuleError> {
+    let holds_a_script = first_block_holds_a_script(installer, header, context);
+    let is_one = contained_beyond_the_reference(FoundBy::DebarAlone, holds_a_script, context)?;
+    Ok(is_one == Some(true))
 }
 
 fn as_guessed<'o>(

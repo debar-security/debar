@@ -94,7 +94,15 @@ pub const fn as_it_lies<'o>(window: ObjectWindow) -> PartBytes<'o> {
     }
 }
 
-pub fn hold_an_installer(ready: &Ready<'_>, outer: &Object<'_>) -> Result<bool, InputError> {
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HandedOn {
+    pub is_an_installer: bool,
+    pub first_length: u64,
+    pub last_length: u64,
+}
+
+pub fn handed_on(ready: &Ready<'_>, outer: &Object<'_>) -> Result<HandedOn, InputError> {
+    let mut handed_on = HandedOn::default();
     for output in ready {
         let (ModuleOutput::Part(part)
         | ModuleOutput::Settling {
@@ -104,18 +112,24 @@ pub fn hold_an_installer(ready: &Ready<'_>, outer: &Object<'_>) -> Result<bool, 
         else {
             continue;
         };
-        let is_one = match &part.bytes {
-            PartBytes::Window { offset, length } => outer
-                .window(*offset, *length)
-                .map(|bytes| starts_with_a_first_header(&bytes)),
-            PartBytes::Decoded { kept, .. } => Some(starts_with_a_first_header(kept.as_ref())),
-            _ => None,
+        let (length, is_an_installer) = match &part.bytes {
+            PartBytes::Window { offset, length } => {
+                let bytes = outer.window(*offset, *length);
+                let is_one = bytes.map(|bytes| starts_with_a_first_header(&bytes));
+                (*length, is_one.transpose()? == Some(true))
+            }
+            PartBytes::Decoded { kept, .. } => {
+                (kept.length(), starts_with_a_first_header(kept.as_ref())?)
+            }
+            _ => continue,
         };
-        if is_one.transpose()? == Some(true) {
-            return Ok(true);
+        handed_on.is_an_installer |= is_an_installer;
+        if handed_on.first_length == 0 {
+            handed_on.first_length = length;
         }
+        handed_on.last_length = length;
     }
-    Ok(false)
+    Ok(handed_on)
 }
 
 pub fn read_from(window: ObjectWindow, context: &ModuleContext) -> ReadFrom {

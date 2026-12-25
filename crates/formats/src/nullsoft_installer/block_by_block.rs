@@ -20,12 +20,12 @@ use crate::nullsoft_installer::in_place::inflated_in_place;
 use crate::nullsoft_installer::length_words::{LengthWords, WORD_BYTES};
 use crate::nullsoft_installer::one_block::{BlockEnd, OneBlock, WhenItDoesNotFit, decode};
 use crate::nullsoft_installer::parts::{
-    FileIs, HeaderBlock, Ready, as_it_lies, hold_an_installer, holds_nothing, is_no_uninstaller,
-    read_from, reads_as_nothing_here,
+    FileIs, HeaderBlock, Ready, as_it_lies, handed_on, holds_nothing, is_no_uninstaller, read_from,
+    reads_as_nothing_here,
 };
 use crate::nullsoft_installer::script::{
     AfterAnUninstaller, FileNamed, Left, LeftByTheWalk, NamedByTheScript, ReadAtNamedPlaces,
-    UninstallerNamed, lists_a_script, read_on_from, taken_up_to,
+    UninstallerNamed, holds_a_script_that_extracts, read_on_from, taken_up_to,
 };
 use crate::nullsoft_installer::uninstaller::{WholeUninstaller, WrittenBy, is_a_list_of_patches};
 use crate::object::Object;
@@ -65,6 +65,7 @@ struct Block {
     window: ObjectWindow,
     is_packed: bool,
     is_cut_short: bool,
+    is_certain: bool,
     file: FileIs,
 }
 
@@ -139,9 +140,10 @@ impl BlockByBlock {
         if self.left.is_none() {
             if self.walks_on(installer, header_block, context, ready)? {
                 if let Some(script) = &mut self.script
-                    && hold_an_installer(ready, installer)?
+                    && !script
+                        .the_walk_handed_on(&handed_on(ready, installer)?, &installer.work())?
                 {
-                    script.the_file_walked_last_is_an_installer();
+                    context.reached_beyond_the_reference(Limit::ExtraSize);
                 }
                 return Ok(true);
             }
@@ -150,8 +152,14 @@ impl BlockByBlock {
         let Some(left) = self.left.as_mut().and_then(Iterator::next) else {
             return Ok(false);
         };
+        let handed_on_before = ready.len();
         match left {
-            Left::File(file) => self.named_file(file, installer, header_block, context, ready)?,
+            Left::File(file) => {
+                self.named_file(file, installer, header_block, context, ready)?;
+                if ready.len() > handed_on_before && self.may_go_on_from_a_file_left() {
+                    context.reached_silently(Limit::DamagedStructure);
+                }
+            }
             Left::Uninstaller(named) => {
                 let after = self.hands_a_whole_uninstaller_on(named, installer, context, ready)?;
                 if after == AfterAnUninstaller::ItsBlocksMayBeFiles {
@@ -165,6 +173,11 @@ impl BlockByBlock {
             }
         }
         Ok(true)
+    }
+
+    fn may_go_on_from_a_file_left(&self) -> bool {
+        let left = self.left.as_ref();
+        left.is_some_and(LeftByTheWalk::may_go_on_from_a_file_left)
     }
 
     fn block_at(&mut self, at: u64, installer: &Object<'_>) -> Result<Option<Block>, InputError> {
@@ -183,6 +196,7 @@ impl BlockByBlock {
             window: ObjectWindow { offset, length },
             is_packed: word & COMPRESSED != 0,
             is_cut_short: length < stated,
+            is_certain: true,
             file: FileIs::Installed,
         }))
     }
@@ -195,10 +209,15 @@ impl BlockByBlock {
         context: &mut ModuleContext,
         ready: &mut Ready<'o>,
     ) -> Result<(), ModuleError> {
-        let block = self.block_at(file.at, installer)?;
-        let may_be_one = file.is_among_the_stated || block.is_some_and(|block| !block.is_cut_short);
-        if may_be_one {
-            self.file_at(file.at, installer, header_block, context, ready)?;
+        let Some(block) = self.block_at(file.at, installer)? else {
+            return Ok(());
+        };
+        if file.is_among_the_stated || block.is_packed || !block.is_cut_short {
+            let block = Block {
+                is_certain: file.is_among_the_stated,
+                ..block
+            };
+            self.block_left(block, installer, header_block, context, ready)?;
         }
         Ok(())
     }
@@ -211,20 +230,29 @@ impl BlockByBlock {
         context: &mut ModuleContext,
         ready: &mut Ready<'o>,
     ) -> Result<(), ModuleError> {
+        match self.block_at(at, installer)? {
+            Some(block) => self.block_left(block, installer, header_block, context, ready),
+            None => Ok(()),
+        }
+    }
+
+    fn block_left<'o>(
+        &mut self,
+        block: Block,
+        installer: &Object<'o>,
+        header_block: &mut Option<HeaderBlock>,
+        context: &mut ModuleContext,
+        ready: &mut Ready<'o>,
+    ) -> Result<(), ModuleError> {
         installer
             .work()
             .charge_within_the_budget(UNITS_FOR_WHAT_A_BLOCK_HOLDS)?;
-        match self.block_at(at, installer)? {
-            Some(block) => {
-                let length = block.window.length;
-                if !self.read_at_named_places.has_room_for(length, installer, 0) {
-                    context.reached_beyond_the_reference(Limit::ExtraSize);
-                    return Ok(());
-                }
-                self.read_as_written(block, None, installer, header_block, context, ready)
-            }
-            None => Ok(()),
+        let length = block.window.length;
+        if !self.read_at_named_places.has_room_for(length, installer, 0) {
+            context.reached_beyond_the_reference(Limit::ExtraSize);
+            return Ok(());
         }
+        self.read_as_written(block, None, installer, header_block, context, ready)
     }
 
     fn hands_a_whole_uninstaller_on<'o>(
@@ -417,6 +445,7 @@ impl BlockByBlock {
             window: is_written.unwrap_or(window),
             is_packed: word & COMPRESSED != 0,
             is_cut_short: is_written.is_some_and(|written| written.length < window.length),
+            is_certain: true,
             file: FileIs::numbered(self.number),
         };
         self.number = self.number.saturating_add(1);
@@ -644,7 +673,7 @@ impl BlockByBlock {
                     }
                     None => reading.is_damaged,
                 };
-                if is_damaged {
+                if is_damaged && block.is_certain {
                     context.reached_silently(Limit::DamagedStructure);
                 }
                 is_read_before
@@ -732,6 +761,9 @@ impl Beyond<'_, '_, '_, '_> {
                 BlockEnd::OfTheStream(_) => {}
             }
             reading = Reading::of(coding, &made);
+            if block.is_cut_short && !block.is_certain && made.ended.is_damage() {
+                return Ok(None);
+            }
             if made.length <= known_already || !block.file.is_handed_on_at(made.length) {
                 return Ok(None);
             }
@@ -810,12 +842,23 @@ pub fn first_block_holds_a_script(
     let Some(block) = walk.block_at(FIRST_HEADER_BYTES, &installer)? else {
         return Ok(false);
     };
-    let holds_one = |bytes: Object<'_>| {
-        Ok(bytes.length() >= u64::from(header.header_length) && lists_a_script(&bytes)?)
+    let mut holds_one = |bytes: Object<'_>, files_start_at| {
+        let holds_a_file_at = |at| {
+            let block = walk.block_at(at, &installer)?;
+            Ok(block.is_some_and(|block| !block.is_cut_short))
+        };
+        match bytes.window(0, u64::from(header.header_length)) {
+            Some(header) => {
+                holds_a_script_that_extracts(&header, files_start_at, &beyond, holds_a_file_at)
+                    .map_err(Into::into)
+            }
+            None => Ok(false),
+        }
     };
     if !block.is_packed {
         let bytes = installer.window(block.window.offset, block.window.length);
-        return bytes.map_or(Ok(false), holds_one);
+        let files_start_at = taken_up_to(block.window, header.header_length);
+        return bytes.map_or(Ok(false), |bytes| holds_one(bytes, files_start_at));
     }
     let coding = coding_at(&installer, block.window)?;
     let window_left = WindowLeft::default();
@@ -829,7 +872,10 @@ pub fn first_block_holds_a_script(
         &beyond,
     )?;
     match (made.ended, made.kept) {
-        (BlockEnd::OfTheStream(_), Some(kept)) => holds_one(Object::kept(kept, installer.work())),
+        (BlockEnd::OfTheStream(_), Some(kept)) => {
+            let files_start_at = read_on_from(block.window, made.read.length);
+            holds_one(Object::kept(kept, installer.work()), files_start_at)
+        }
         (BlockEnd::OfTheStream(_), None) => Ok(false),
         (BlockEnd::Refused(_) | BlockEnd::PastTheMostWritten, _) => Ok(true),
     }

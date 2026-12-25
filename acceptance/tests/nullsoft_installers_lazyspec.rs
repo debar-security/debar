@@ -298,6 +298,24 @@ fn a_file_only_the_script_of_an_nsis_installer_leads_to_is_scanned_in_native_mod
     for digest in digests(&[FIRST, HOLDING]) {
         assert!(every.contains(&digest), "{REQUIREMENT}: read both ways");
     }
+    let place = script(&[Entry::Extracts { file_at: 12 }], Pointers::Of32Bits);
+    let covering = [
+        b"covering",
+        block(HOLDING, Method::Stored).unwrap().as_slice(),
+    ]
+    .concat();
+    for (listed_at, entry_at) in [(40_u32, 68), (68, 72), (u32::MAX - 27, 84), (1, 69)] {
+        let mut elsewhere = place[..68].to_vec();
+        elsewhere[20..24].copy_from_slice(&listed_at.to_le_bytes());
+        elsewhere.resize(entry_at, 0);
+        elsewhere.extend_from_slice(&place[68..]);
+        let file = installer(&[&elsewhere, &covering], Method::Stored).unwrap();
+        let every = files_reported(&objects(&directory, &compiled.image, &file, &[UNPROVED]));
+        assert!(
+            every.contains(&digests(&[HOLDING])[0]),
+            "{REQUIREMENT}: listed at {listed_at}, an entry at {entry_at}"
+        );
+    }
     let places: Vec<Entry> = (0..20_000)
         .map(|file_at| Entry::Extracts { file_at })
         .collect();
@@ -317,7 +335,7 @@ fn the_uninstaller_an_nsis_installer_writes_is_scanned_whole_in_native_mode_as_e
     const REQUIREMENT: &str =
         "The Uninstaller An NSIS Installer Writes Is Scanned Whole In Native Mode As Extra Content";
     let (directory, compiled) = databases("nsis-uninstaller", &[]);
-    let own_data = installer(&[SCRIPT], Method::Deflate).unwrap();
+    let own_data = installer(&[SCRIPT, &[b'a'; 300]], Method::Stored).unwrap();
     for length_of_the_program in [2_000, 6 << 20] {
         let program = [
             b"MZ, which starts the program of an installer BODY".repeat(4),
@@ -413,7 +431,20 @@ fn an_nsis_installer_that_is_cut_short_or_damaged_is_scanned_as_far_as_it_is_rea
     }
     let table_of_signatures = [b"@@@@", MARK, &[0; 4], b"lzma", &[0; 400]].concat();
     let scan = scanned(&directory, &compiled.image, &table_of_signatures);
-    assert_eq!(scan.verdict, "clean", "{REQUIREMENT}: a mark alone");
+    let named = ["damaged-structure"];
+    assert_eq!(scan.limits_named, named, "{REQUIREMENT}: a mark alone");
+    let inside_a_program = [&b"MZ"[..], &[0; 2_000], &table_of_signatures].concat();
+    let scan = scanned(&directory, &compiled.image, &inside_a_program);
+    assert_eq!(scan.verdict, "clean", "{REQUIREMENT}: a mark in a program");
+    let mut unknown_flags = installer(&[SCRIPT, FIRST], Method::Deflate).unwrap();
+    unknown_flags[1] = 1;
+    let scan = scanned(&directory, &compiled.image, &unknown_flags);
+    assert_eq!(scan.limits_named, named, "{REQUIREMENT}: unknown flags");
+    let mut without_an_end = Method::Deflate.packed(&[0; 400]).unwrap();
+    without_an_end[0] &= !1;
+    let file = installer_around(&without_an_end, 0, 0, CHECKSUM);
+    let scan = scanned(&directory, &compiled.image, &file);
+    assert_eq!(scan.limits_named, named, "{REQUIREMENT}: no end");
 }
 
 #[test]

@@ -5,6 +5,10 @@ use crate::nullsoft_installers::{
     script, solid_installer,
 };
 
+const LISTED_AT_IN_32_BITS: usize = 20;
+const LISTED_AT_IN_64_BITS: usize = 28;
+const EXTRACTS_A_FILE: u32 = 20;
+const WRITES_AN_UNINSTALLER: u32 = 62;
 const HEADER: &[u8] = b"a header block, a header block, a header block";
 const TINY: &[u8] = b"tiny tiny";
 const LARGEST_LZMA_PROPERTIES: u8 = 134;
@@ -203,6 +207,21 @@ fn as_place(at: usize) -> u32 {
     u32::try_from(at).unwrap_or(u32::MAX)
 }
 
+fn script_out_of_step(words: impl Iterator<Item = u32>) -> Vec<u8> {
+    let mut script = script(&[], Pointers::Of32Bits);
+    for (listed_at, first) in [LISTED_AT_IN_32_BITS, LISTED_AT_IN_64_BITS]
+        .into_iter()
+        .zip(1..)
+    {
+        if let Some(pointer) = script.get_mut(listed_at) {
+            *pointer = first;
+        }
+    }
+    script.push(0);
+    script.extend(words.flat_map(u32::to_le_bytes));
+    script
+}
+
 fn installers_whose_script_is_hostile(bytes: usize) -> io::Result<Vec<HostileInstaller>> {
     let entries = bytes.div_euclid(16);
     let far = as_place(bytes);
@@ -216,6 +235,10 @@ fn installers_whose_script_is_hostile(bytes: usize) -> io::Result<Vec<HostileIns
     let backwards = extracts(&|at| far.saturating_sub(as_place(at)));
     let alike = extracts(&|_| 12);
     let long_words = many(&[0, 1, 0, 0], bytes);
+    let of_other_words = script_out_of_step((0..as_place(bytes)).map(|_| 19));
+    let command_by_command = script_out_of_step(
+        (0..as_place(entries)).flat_map(|at| [EXTRACTS_A_FILE, WRITES_AN_UNINSTALLER, at, at]),
+    );
     let packed = packed_block(&Method::Deflate.packed(TINY)?);
     let packed_all_over = many(&packed, bytes);
     let mut all = Vec::new();
@@ -225,6 +248,20 @@ fn installers_whose_script_is_hostile(bytes: usize) -> io::Result<Vec<HostileIns
             &apart,
             Method::Deflate,
             &long_words,
+            false,
+        ),
+        (
+            "a script that names no place",
+            &of_other_words,
+            Method::Deflate,
+            &packed_all_over,
+            false,
+        ),
+        (
+            "a script of commands out of step",
+            &command_by_command,
+            Method::Deflate,
+            &packed_all_over,
             false,
         ),
         (
@@ -327,5 +364,27 @@ fn installers_whose_uninstallers_are_hostile(bytes: usize) -> io::Result<Vec<Hos
             bytes: [program.as_slice(), &installer].concat(),
         });
     }
+    all.push(behind_the_last_file(&program, &own_data)?);
     Ok(all)
+}
+
+fn behind_the_last_file(program: &[u8], own_data: &[u8]) -> io::Result<HostileInstaller> {
+    let each = program.len().div_euclid(64);
+    let lengths = (1..=as_place(each))
+        .flat_map(|patch_bytes| [WRITES_AN_UNINSTALLER, 0, u32::MAX, patch_bytes]);
+    let script = script_out_of_step(lengths);
+    let mut blocks = block(&script, Method::Deflate)?;
+    for length in 1..each.min(300) {
+        blocks.extend(block(
+            &patches(&[(0, &vec![b'x'; length])]),
+            Method::Stored,
+        )?);
+        blocks.extend(block(own_data, Method::Stored)?);
+    }
+    let installer = installer_around(&blocks, script.len(), 0, CHECKSUM);
+    Ok(HostileInstaller {
+        named: "many uninstallers behind the last file",
+        bytes_ahead: program.len(),
+        bytes: [program, &installer].concat(),
+    })
 }

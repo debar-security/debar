@@ -8,24 +8,34 @@ use crate::context::ModuleContext;
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
 use crate::module::{ModuleError, ObjectWindow};
+use crate::nullsoft_installer::parts::HandedOn;
 use crate::object::Object;
 
 const FLAGS_BYTES: u64 = 4;
 const BLOCKS_LISTED: u64 = 8;
 const ENTRIES_ARE_LISTED_AS: u64 = 2;
 const COUNT_BYTES: u64 = 4;
-const ENTRY_BYTES: usize = 28;
-const ENTRY_BYTES_READ: u64 = 28;
-const ENTRIES_READ_AT_ONCE: usize = 256;
+const ENTRY_BYTES: u64 = 28;
+const ENTRY_WORDS_READ: usize = 4;
+const BYTES_READ_BEHIND_A_WORD: usize = 12;
+const WORD_BYTES: u64 = 4;
+const WORDS_READ_AT_ONCE: usize = 1792;
 const EXTRACTS_A_FILE: u32 = 20;
 const WRITES_AN_UNINSTALLER: u32 = 62;
 const MAY_WRITE_AN_UNINSTALLER: std::ops::RangeInclusive<u32> = 56..=80;
 const FURTHEST_PLACE: u32 = 0x7fff_ffff;
-const UNITS_FOR_AN_ENTRY: u64 = 1;
+const UNITS_FOR_A_PLACE: u64 = 1;
+const WORDS_READ_FOR_A_UNIT: u64 = 7;
 const STEPS_OF_PUTTING_IN_ORDER_FOR_A_UNIT: u64 = 4;
 const PACKED_BYTES_READ_AT_ONCE: u64 = 16 * 1024;
 const MOST_TIMES_OVERLAPPING_BYTES_ARE_READ: u64 = 4;
 const BYTES_A_DECODER_HOLDS_READY: u64 = 8;
+
+const fn may_take_a_file(command: u32) -> bool {
+    command == EXTRACTS_A_FILE
+        || (command >= *MAY_WRITE_AN_UNINSTALLER.start()
+            && command <= *MAY_WRITE_AN_UNINSTALLER.end())
+}
 
 pub fn read_on_from(block: ObjectWindow, packed_bytes_used: u64) -> [u64; 3] {
     let after = |used: u64| {
@@ -75,15 +85,13 @@ impl Pointers {
         };
         header.read_at(listed_at, bytes.unwrap_or_default())?;
         let at = u64::from_le_bytes(pointer);
-        if !(list_ends_at..header.length()).contains(&at) {
-            return Ok(None);
-        }
         let mut count = [0; 4];
         header.read_at(listed_at.saturating_add(self.bytes()), &mut count)?;
-        let stated = u64::from(u32::from_le_bytes(count)).saturating_mul(ENTRY_BYTES_READ);
+        let stated = u64::from(u32::from_le_bytes(count)).saturating_mul(ENTRY_BYTES);
         Ok(Some(Entries {
             at,
             end_as_stated: at.saturating_add(stated),
+            lie_behind_the_lists: (list_ends_at..header.length()).contains(&at),
         }))
     }
 }
@@ -92,11 +100,44 @@ impl Pointers {
 struct Entries {
     at: u64,
     end_as_stated: u64,
+    lie_behind_the_lists: bool,
 }
 
-pub fn lists_a_script(header: &Object<'_>) -> Result<bool, InputError> {
-    Ok(Pointers::Of32Bits.entries_in(header)?.is_some()
-        || Pointers::Of64Bits.entries_in(header)?.is_some())
+impl Entries {
+    const fn first_word_in_step(self) -> u64 {
+        self.at % WORD_BYTES
+    }
+
+    const fn states_one_at(self, at: u64) -> bool {
+        match at.checked_sub(self.at) {
+            Some(behind) => at < self.end_as_stated && behind.is_multiple_of(ENTRY_BYTES),
+            None => false,
+        }
+    }
+}
+
+pub fn holds_a_script_that_extracts(
+    header: &Object<'_>,
+    files_start_at: [u64; 3],
+    context: &ModuleContext,
+    mut holds_a_file_at: impl FnMut(u64) -> Result<bool, InputError>,
+) -> Result<bool, InputError> {
+    let mut named = NamedByTheScript::within(context.regenerated_reading());
+    named.read(header, files_start_at)?;
+    let first_files = named
+        .goes_on_from_the_last_file
+        .then_some(files_start_at)
+        .into_iter()
+        .flatten();
+    let files = named.files.named.as_slice().iter().map(|file| file.at);
+    let uninstallers = named.uninstallers.named.as_slice().iter();
+    let patches = uninstallers.map(|uninstaller| uninstaller.patches_at);
+    for at in first_files.chain(files).chain(patches) {
+        if holds_a_file_at(at)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -182,6 +223,15 @@ impl NamedAgain for UninstallerNamed {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct PatchBytes(u32);
+
+impl NamedAgain for PatchBytes {
+    fn joined_with(&mut self, next: &Self) -> bool {
+        self == next
+    }
+}
+
 struct Distinct<T> {
     named: ChargedList<T>,
     passed: usize,
@@ -228,9 +278,15 @@ pub struct NamedByTheScript {
     files: Distinct<FileNamed>,
     files_not_walked: usize,
     uninstallers: Distinct<UninstallerNamed>,
+    uninstallers_behind_the_last_file: Distinct<PatchBytes>,
+    longest_patches_behind_the_last_file: u32,
+    found_behind_the_last_file: Distinct<UninstallerNamed>,
     goes_on_from_the_last_file: bool,
+    is_stated_to_go_on_from_it: bool,
     walked_last: u64,
     walked_before_it: u64,
+    lengths_walked_last: [u64; 2],
+    lengths_walked_before_it: [u64; 2],
 }
 
 impl NamedByTheScript {
@@ -239,9 +295,15 @@ impl NamedByTheScript {
             files: Distinct::within(memory),
             files_not_walked: 0,
             uninstallers: Distinct::within(memory),
+            uninstallers_behind_the_last_file: Distinct::within(memory),
+            longest_patches_behind_the_last_file: 0,
+            found_behind_the_last_file: Distinct::within(memory),
             goes_on_from_the_last_file: false,
+            is_stated_to_go_on_from_it: false,
             walked_last: 0,
             walked_before_it: 0,
+            lengths_walked_last: [0; 2],
+            lengths_walked_before_it: [0; 2],
         }
     }
 
@@ -259,10 +321,13 @@ impl NamedByTheScript {
             .read(&header, files_start_at)
             .and_then(|()| named.every_entry_was_read(&header.work()));
         contained_beyond_the_reference(FoundBy::DebarAlone, read.map_err(Into::into), context)?;
-        if named.files.did_not_fit || named.uninstallers.did_not_fit {
+        if named.files.did_not_fit
+            || named.uninstallers.did_not_fit
+            || named.uninstallers_behind_the_last_file.did_not_fit
+        {
             context.reached_beyond_the_reference(Limit::ExtraSize);
         }
-        if named.goes_on_from_the_last_file {
+        if named.is_stated_to_go_on_from_it {
             context.reached_silently(Limit::DamagedStructure);
         }
         Ok(Some(named))
@@ -271,51 +336,66 @@ impl NamedByTheScript {
     fn read(&mut self, header: &Object<'_>, files_start_at: [u64; 3]) -> Result<(), InputError> {
         let as_32_bits = Pointers::Of32Bits.entries_in(header)?;
         let as_64_bits = Pointers::Of64Bits.entries_in(header)?;
-        let where_none_is_stated = |entries: Entries| Entries {
-            end_as_stated: entries.at,
-            ..entries
-        };
-        let as_64_bits = match as_32_bits {
-            Some(_) => as_64_bits.map(where_none_is_stated),
-            None => as_64_bits,
-        };
-        for entries in as_32_bits.into_iter().chain(as_64_bits) {
-            self.read_entries(header, entries, files_start_at)?;
+        let both = [as_32_bits, as_64_bits].into_iter().flatten();
+        let stated = both
+            .clone()
+            .find(|entries| entries.lie_behind_the_lists)
+            .or(as_32_bits);
+        let mut read = [false; 4];
+        for first in both.map(Entries::first_word_in_step) {
+            let slot = usize::try_from(first)
+                .ok()
+                .and_then(|first| read.get_mut(first));
+            if slot.is_some_and(|read| !std::mem::replace(read, true)) {
+                self.read_words(header, first, stated, files_start_at)?;
+            }
         }
         Ok(())
     }
 
-    fn read_entries(
+    fn read_words(
         &mut self,
         header: &Object<'_>,
-        all: Entries,
+        first: u64,
+        stated: Option<Entries>,
         files_start_at: [u64; 3],
     ) -> Result<(), InputError> {
         let work = header.work();
-        let mut at = all.at;
+        let mut at = first;
         let mut held = Vec::new();
         loop {
             let left = usize::try_from(header.length().saturating_sub(at)).unwrap_or(usize::MAX);
-            let entries = left.div_euclid(ENTRY_BYTES).min(ENTRIES_READ_AT_ONCE);
-            if entries == 0 {
+            let words = left.div_euclid(4).min(WORDS_READ_AT_ONCE);
+            if words == 0 {
                 return Ok(());
             }
-            work.charge_within_the_budget(
-                UNITS_FOR_AN_ENTRY.saturating_mul(u64::try_from(entries).unwrap_or(u64::MAX)),
-            )?;
-            held.resize(entries.saturating_mul(ENTRY_BYTES), 0);
-            header.read_at(at, &mut held)?;
-            for entry in held.as_chunks::<ENTRY_BYTES>().0 {
-                let is_among_the_stated = at < all.end_as_stated;
-                self.read_entry(entry, is_among_the_stated, files_start_at, &work)?;
-                at = at.saturating_add(ENTRY_BYTES_READ);
+            let units = u64::try_from(words).unwrap_or(u64::MAX);
+            work.charge_within_the_budget(units.div_ceil(WORDS_READ_FOR_A_UNIT))?;
+            let bytes = words
+                .saturating_mul(4)
+                .saturating_add(BYTES_READ_BEHIND_A_WORD);
+            held.clear();
+            held.resize(bytes, 0);
+            let present = held.get_mut(..bytes.min(left)).unwrap_or_default();
+            header.read_at(at, present)?;
+            for entry in held.windows(ENTRY_WORDS_READ.saturating_mul(4)).step_by(4) {
+                let command = entry
+                    .first_chunk()
+                    .map_or(0, |word| u32::from_le_bytes(*word));
+                if may_take_a_file(command) {
+                    work.charge_within_the_budget(UNITS_FOR_A_PLACE)?;
+                    let is_among_the_stated =
+                        stated.is_some_and(|entries| entries.states_one_at(at));
+                    self.read_entry(entry, is_among_the_stated, files_start_at, &work)?;
+                }
+                at = at.saturating_add(WORD_BYTES);
             }
         }
     }
 
     fn read_entry(
         &mut self,
-        entry: &[u8; ENTRY_BYTES],
+        entry: &[u8],
         is_among_the_stated: bool,
         files_start_at: [u64; 3],
         work: &WorkMeter,
@@ -335,7 +415,17 @@ impl NamedByTheScript {
             _ => return Ok(()),
         };
         if file_at > FURTHEST_PLACE {
-            self.goes_on_from_the_last_file |= is_among_the_stated && field(0) == EXTRACTS_A_FILE;
+            if patch_bytes != 0 {
+                let behind_the_last_file = PatchBytes(patch_bytes);
+                self.uninstallers_behind_the_last_file
+                    .add(behind_the_last_file, work)?;
+            }
+            if known_by == KnownBy::ItsCommand {
+                self.goes_on_from_the_last_file = true;
+                self.is_stated_to_go_on_from_it |= is_among_the_stated && patch_bytes == 0;
+                self.longest_patches_behind_the_last_file =
+                    self.longest_patches_behind_the_last_file.max(patch_bytes);
+            }
             return Ok(());
         }
         let [first, second, third] = files_start_at;
@@ -366,11 +456,51 @@ impl NamedByTheScript {
 
     fn every_entry_was_read(&mut self, work: &WorkMeter) -> Result<(), InputError> {
         self.files.put_in_order(work)?;
-        self.uninstallers.put_in_order(work)
+        self.uninstallers.put_in_order(work)?;
+        self.uninstallers_behind_the_last_file.put_in_order(work)
     }
 
-    pub fn the_file_walked_last_is_an_installer(&mut self) {
+    pub fn the_walk_handed_on(
+        &mut self,
+        handed_on: &HandedOn,
+        work: &WorkMeter,
+    ) -> Result<bool, InputError> {
+        if handed_on.last_length > 0 {
+            if self.lengths_walked_last == [0; 2] {
+                self.lengths_walked_last = [handed_on.first_length; 2];
+            }
+            let [_, last] = &mut self.lengths_walked_last;
+            *last = handed_on.last_length;
+        }
+        if handed_on.is_an_installer {
+            self.the_file_walked_last_is_an_installer(work)?;
+        }
+        Ok(!self.found_behind_the_last_file.did_not_fit)
+    }
+
+    fn the_file_walked_last_is_an_installer(&mut self, work: &WorkMeter) -> Result<(), InputError> {
         let patches_at = self.walked_before_it;
+        let behind_another = self.uninstallers_behind_the_last_file.named.as_slice();
+        let patch_bytes = self.lengths_walked_before_it.into_iter().find_map(|bytes| {
+            let bytes = u32::try_from(bytes).ok()?;
+            let is_named = behind_another.binary_search(&PatchBytes(bytes)).is_ok();
+            is_named.then_some(bytes)
+        });
+        let longest = self.longest_patches_behind_the_last_file;
+        if let Some(patch_bytes) = patch_bytes.or((longest > 0).then_some(longest)) {
+            let known_by = if longest > 0 {
+                KnownBy::ItsCommand
+            } else {
+                KnownBy::TheInstallerBehindThePatches
+            };
+            let found = UninstallerNamed {
+                patches_at,
+                patch_bytes,
+                known_by,
+                is_walked: true,
+            };
+            self.found_behind_the_last_file.add(found, work)?;
+        }
         let uninstallers = self.uninstallers.named.as_mut_slice();
         let first = uninstallers.partition_point(|named| named.patches_at < patches_at);
         for named in uninstallers.iter_mut().skip(first) {
@@ -381,10 +511,12 @@ impl NamedByTheScript {
                 named.known_by = KnownBy::TheInstallerBehindThePatches;
             }
         }
+        Ok(())
     }
 
     pub fn a_file_was_walked_at(&mut self, at: u64) {
         self.walked_before_it = std::mem::replace(&mut self.walked_last, at);
+        self.lengths_walked_before_it = std::mem::take(&mut self.lengths_walked_last);
         while let Some(&file) = self.files.named.as_slice().get(self.files.passed)
             && file.at <= at
         {
@@ -411,8 +543,11 @@ impl NamedByTheScript {
         LeftByTheWalk {
             files: self.files.named,
             uninstallers: self.uninstallers.named,
+            found_behind_the_last_file: self.found_behind_the_last_file.named,
+            goes_on_from_the_last_file: self.goes_on_from_the_last_file,
             next_file: 0,
             next_uninstaller: 0,
+            next_behind_the_last_file: 0,
         }
     }
 }
@@ -420,8 +555,17 @@ impl NamedByTheScript {
 pub struct LeftByTheWalk {
     files: ChargedList<FileNamed>,
     uninstallers: ChargedList<UninstallerNamed>,
+    found_behind_the_last_file: ChargedList<UninstallerNamed>,
+    goes_on_from_the_last_file: bool,
     next_file: usize,
     next_uninstaller: usize,
+    next_behind_the_last_file: usize,
+}
+
+impl LeftByTheWalk {
+    pub const fn may_go_on_from_a_file_left(&self) -> bool {
+        self.goes_on_from_the_last_file
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -438,13 +582,16 @@ impl Iterator for LeftByTheWalk {
             self.next_file = self.next_file.saturating_add(1);
             return Some(Left::File(*file));
         }
-        loop {
-            let named = self.uninstallers.as_slice().get(self.next_uninstaller)?;
+        while let Some(named) = self.uninstallers.as_slice().get(self.next_uninstaller) {
             self.next_uninstaller = self.next_uninstaller.saturating_add(1);
             if named.known_by != KnownBy::Nothing {
                 return Some(Left::Uninstaller(*named));
             }
         }
+        let found = self.found_behind_the_last_file.as_slice();
+        let named = found.get(self.next_behind_the_last_file)?;
+        self.next_behind_the_last_file = self.next_behind_the_last_file.saturating_add(1);
+        Some(Left::Uninstaller(*named))
     }
 }
 
@@ -462,7 +609,7 @@ mod tests {
 
     fn entry(words: [u32; 4]) -> Vec<u8> {
         let mut entry: Vec<u8> = words.into_iter().flat_map(u32::to_le_bytes).collect();
-        entry.resize(ENTRY_BYTES, 0);
+        entry.resize(28, 0);
         entry
     }
 
@@ -549,7 +696,8 @@ mod tests {
         for walked in [1000, 1020, 1040] {
             named.a_file_was_walked_at(walked);
             if walked == 1040 {
-                named.the_file_walked_last_is_an_installer();
+                let work = WorkMeter::unlimited();
+                named.the_file_walked_last_is_an_installer(&work).unwrap();
             }
         }
         assert!(!named.goes_on_from_the_last_file);
@@ -574,7 +722,7 @@ mod tests {
             [EXTRACTS_A_FILE, 0, 7, u32::MAX],
         ];
         let named = named_in(&header(Pointers::Of32Bits, 1, &entries), &unbounded());
-        assert!(!named.goes_on_from_the_last_file);
+        assert!(!named.is_stated_to_go_on_from_it);
         let left: Vec<Left> = named.the_walk_is_over().collect();
         let behind = FileNamed {
             at: 1009,

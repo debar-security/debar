@@ -3,8 +3,8 @@ use acceptance::nullsoft_installers::{
 };
 
 use super::{
-    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows, numbers_after,
-    texts_starting_with_each_marker,
+    BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    numbers_after, texts_starting_with_each_marker,
 };
 
 pub const FORMAT: Format = Format {
@@ -23,7 +23,33 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::Unread,
         unread_behind_another: Some(BEHIND_THE_END_OF_ANOTHER),
         read_only_at_the_end: None,
-        pairs: &[],
+        pairs: &[
+            Pair {
+                first: "cabinet",
+                second: "nullsoft_installer",
+                unread: None,
+            },
+            Pair {
+                first: "help_file",
+                second: "nullsoft_installer",
+                unread: None,
+            },
+            Pair {
+                first: "onenote",
+                second: "nullsoft_installer",
+                unread: None,
+            },
+            Pair {
+                first: "tar",
+                second: "nullsoft_installer",
+                unread: None,
+            },
+            Pair {
+                first: "xar_archive",
+                second: "nullsoft_installer",
+                unread: None,
+            },
+        ],
     },
 };
 
