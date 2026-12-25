@@ -392,6 +392,8 @@ def read_definitions(root):
         if "have" in goal or "gaps" in goal:
             continue
         parts = [json.loads(path.read_text()) for path in sorted((root / "goals" / goal["id"]).glob("*.json"))]
+        if not parts:
+            raise ValueError(f"goal {goal['id']} lists nothing and has no files in goals/{goal['id']}")
         goal["have"] = [line for part in parts for line in part["have"]]
         goal["gaps"] = [line for part in parts for line in part["gaps"]]
     return definitions

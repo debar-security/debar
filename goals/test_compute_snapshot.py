@@ -64,6 +64,17 @@ class GoalDefinitions(unittest.TestCase):
         self.assertEqual(read[0], {"id": "detect", "have": ["ARJ", "ZIP"], "gaps": ["ZIP64"]})
         self.assertEqual(read[1], written[1])
 
+    def test_a_goal_that_lists_neither_and_has_no_files_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            goals = Path(directory) / "goals"
+            goals.mkdir()
+            (goals / "release-goals.json").write_text(json.dumps({"goals": [{"id": "detect"}]}))
+            with self.assertRaisesRegex(ValueError, "detect"):
+                snapshot.read_definitions(Path(directory))
+            (goals / "detect").mkdir()
+            with self.assertRaisesRegex(ValueError, "detect"):
+                snapshot.read_definitions(Path(directory))
+
     def test_the_labels_the_comparison_mirror_applies_name_goals(self):
         workflow = (ROOT / ".github" / "workflows" / "comparison-issues.yml").read_text()
         mirrored = re.findall(r"^\s+(?:SPEED|PARITY)_GOAL_LABEL: (.+)$", workflow, re.MULTILINE)
