@@ -111,7 +111,7 @@ impl ObjectBytes for Length {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Window {
     pub offset: usize,
     pub length: usize,

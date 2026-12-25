@@ -521,7 +521,18 @@ fn file_data_references_without_a_mark_or_cut_are_handed_on_without_their_overla
         offset: data_at,
         length: file.len() - data_at,
     };
-    assert_eq!(opened(&file)?.by_debar_alone(), [&rest]);
+    let the_first_as_named = Window {
+        offset: mark,
+        length: file.len() - mark,
+    };
+    let the_second = Window {
+        offset: second,
+        length: 100,
+    };
+    assert_eq!(
+        opened(&file)?.by_debar_alone(),
+        [&the_first_as_named, &rest, &the_second]
+    );
     Ok(())
 }
 

@@ -11,7 +11,7 @@ use crate::onenote::bytes::{
 use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
 use crate::onenote::package::{Element, ElementKind, Grammar, Seen, read_package};
 use crate::onenote::property_sets::{PropertySets, identities_of};
-use crate::onenote::record::{Record, from_to};
+use crate::onenote::record::{NamedBy, Reading, Record, Stretch, from_to};
 use crate::onenote::revision_store;
 
 const LENGTH_OF_A_KIND: u64 = 4;
@@ -99,7 +99,11 @@ impl Contents {
                 self.hold_what_is_not_padding(object, after(window, LENGTH_OF_A_KIND))
             }
             Seen::PropertiesOfAnObject(window) => {
-                self.read_properties(object, window, &mut sets, &mut record)?;
+                let stretch = Stretch {
+                    window,
+                    named: NamedBy::TheSection,
+                };
+                self.read_properties(object, stretch, &mut sets, &mut record)?;
                 record.hand_on_the_rest(object, window, self)
             }
         });
@@ -129,19 +133,17 @@ impl Contents {
     pub fn read_properties(
         &mut self,
         object: &Object<'_>,
-        window: ObjectWindow,
+        stretch: Stretch,
         sets: &mut PropertySets,
         record: &mut Record,
     ) -> Read<()> {
-        let before = record.point();
-        match self.read_properties_as_the_format_has_them(object, window, sets, record) {
-            Err(Unread::NotAsTheFormatHasIt) => {
-                self.properties = Properties::SomeNotAsTheFormatHasThem;
-                record.forget_since(before);
-                Ok(())
-            }
-            read => read,
+        let read = record.enters_what_reads_whole(stretch, |reading| {
+            self.read_properties_as_the_format_has_them(object, stretch.window, sets, reading)
+        })?;
+        if !read && stretch.named == NamedBy::TheSection {
+            self.properties = Properties::SomeNotAsTheFormatHasThem;
         }
+        Ok(())
     }
 
     fn read_properties_as_the_format_has_them(
@@ -149,13 +151,13 @@ impl Contents {
         object: &Object<'_>,
         window: ObjectWindow,
         sets: &mut PropertySets,
-        record: &mut Record,
+        reading: &mut Reading<'_>,
     ) -> Read<()> {
         let identities = identities_of(object, window.offset, window.end())?;
         let mut read_up_to = window.offset;
         for stream in [identities.objects, identities.spaces, identities.contexts] {
             if stream.count > 0 {
-                record.accounts_for(from_to(read_up_to, stream.at))?;
+                reading.read(from_to(read_up_to, stream.at))?;
                 let listed = ObjectWindow {
                     offset: stream.at,
                     length: stream.count.saturating_mul(LENGTH_OF_AN_IDENTITY),
@@ -165,31 +167,31 @@ impl Contents {
                 {
                     self.hold(listed)?;
                 }
-                record.accounts_for(listed)?;
+                reading.read(listed)?;
                 read_up_to = listed.end();
             }
         }
         let end =
             sets.read_with_each_value(object, identities.set_at, window.end(), &mut |value| {
-                record.accounts_for(from_to(read_up_to, value.offset))?;
+                reading.read(from_to(read_up_to, value.offset))?;
                 read_up_to = value.end();
-                self.hold_a_field(object, value, record)
+                self.hold_a_field(object, value, reading)
             })?;
-        record.accounts_for(from_to(read_up_to, end))
+        reading.read(from_to(read_up_to, end))
     }
 
     pub fn hold_a_field(
         &mut self,
         object: &Object<'_>,
         field: ObjectWindow,
-        record: &mut Record,
+        reading: &mut Reading<'_>,
     ) -> Read<()> {
         if field.length >= SHORTEST_VALUE_SCANNED
             && !is_text_of_two_byte_characters(object, field.offset, field.length)?
         {
             self.hold(field)?;
         }
-        record.accounts_for(field)
+        reading.read(field)
     }
 
     pub fn hold_what_is_not_padding(

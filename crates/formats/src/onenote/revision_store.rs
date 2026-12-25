@@ -9,7 +9,7 @@ use crate::onenote::contents::Contents;
 use crate::onenote::file_data::{Marks, file_data_at};
 use crate::onenote::object_space::{charge_a_look_up, charge_an_ordering};
 use crate::onenote::property_sets::PropertySets;
-use crate::onenote::record::{Record, from_to};
+use crate::onenote::record::{NamedBy, ReadOfIt, Record, Stretch, from_to};
 
 const TRANSACTIONS_AT: u64 = 96;
 const HASHED_CHUNKS_AT: u64 = 148;
@@ -48,6 +48,13 @@ impl Chunk {
         self.length == 0 || self.start == u64::MAX
     }
 
+    const fn named(self, named: NamedBy) -> Stretch {
+        Stretch {
+            window: self.window(),
+            named,
+        }
+    }
+
     const fn window(self) -> ObjectWindow {
         ObjectWindow {
             offset: self.start,
@@ -72,7 +79,13 @@ struct Fragment {
 struct Waiting {
     fragment: Fragment,
     nodes_before: u32,
-    committed: bool,
+    named: NamedBy,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Referred {
+    chunk: Chunk,
+    named: NamedBy,
 }
 
 struct Committed {
@@ -82,6 +95,7 @@ struct Committed {
 
 struct Entry {
     list: u32,
+    log: u32,
     at: u64,
 }
 
@@ -103,6 +117,9 @@ impl ReadAsLists {
     fn were_free(&mut self, object: &Object<'_>, chunk: Chunk) -> Read<bool> {
         let end = chunk.window().end() >> 3;
         let mut at = chunk.start.div_ceil(8);
+        if at >= end {
+            return Ok(false);
+        }
         while at < end {
             object.work().charge_within_the_budget(1)?;
             let bit = at & 63;
@@ -129,13 +146,15 @@ struct Lists<'a, 'o> {
     read: ReadAsLists,
     record: Record,
     committed: ChargedList<Committed>,
+    logs: ChargedList<Chunk>,
     entries: ChargedList<Entry>,
     identities_read: ChargedList<u32>,
     waiting: ChargedList<Waiting>,
+    left_behind: ChargedList<Waiting>,
     begun: ChargedList<Fragment>,
     met_again: ChargedList<Fragment>,
-    files: ChargedList<Chunk>,
-    properties: ChargedList<Chunk>,
+    files: ChargedList<Referred>,
+    properties: ChargedList<Referred>,
 }
 
 pub fn read_its_contents(
@@ -148,25 +167,34 @@ pub fn read_its_contents(
         read: ReadAsLists::nothing_of(object, memory)?,
         record: Record::within(memory),
         committed: ChargedList::within(memory),
+        logs: ChargedList::within(memory),
         entries: ChargedList::within(memory),
         identities_read: ChargedList::within(memory),
         waiting: ChargedList::within(memory),
+        left_behind: ChargedList::within(memory),
         begun: ChargedList::within(memory),
         met_again: ChargedList::within(memory),
         files: ChargedList::within(memory),
         properties: ChargedList::within(memory),
     };
+    lists.record.enters(
+        Stretch {
+            window: from_to(0, HEADER_LENGTH.min(object.length())),
+            named: NamedBy::TheSection,
+        },
+        ReadOfIt::This(from_to(0, END_OF_THE_HEADERS_FIELDS)),
+    )?;
     contents.damaged |= was_damaged(lists.read_the_log())?;
     for (at, every_section_has_it) in [(HASHED_CHUNKS_AT, false), (ROOT_LIST_AT, true)] {
         match whole_chunk(&mut Cursor::between(object, at, u64::MAX)) {
             Ok(chunk) if chunk.is_nowhere() => contents.damaged |= every_section_has_it,
-            Ok(chunk) => lists.names_a_list(chunk)?,
+            Ok(chunk) => lists.names_a_list(chunk, NamedBy::TheSection)?,
             read => contents.damaged |= was_damaged(read.map(|_| ()))?,
         }
     }
-    while let Some(waiting) = lists.waiting.pop() {
+    while let Some(waiting) = lists.waiting.pop().or_else(|| lists.left_behind.pop()) {
         let damaged = was_damaged(lists.read_a_fragment(&waiting, contents))?;
-        contents.damaged |= damaged && waiting.committed;
+        contents.damaged |= damaged && waiting.named == NamedBy::TheSection;
     }
     contents.damaged |= !lists.each_met_again_is_the_same_list()?;
     lists.account_for_the_entries_of_lists_read()?;
@@ -174,14 +202,8 @@ pub fn read_its_contents(
     lists.hand_on_files(contents)?;
     search_for_what_no_list_names(object, &mut lists.record, contents)?;
     name_the_end_it_expects(object, &mut lists.record, contents)?;
-    lists.record.names(from_to(
-        END_OF_THE_HEADERS_FIELDS,
-        HEADER_LENGTH.min(object.length()),
-    ))?;
-    let past_its_fields = from_to(END_OF_THE_HEADERS_FIELDS, object.length());
-    lists
-        .record
-        .hand_on_the_rest(object, past_its_fields, contents)
+    let all_of_it = from_to(0, object.length());
+    lists.record.hand_on_the_rest(object, all_of_it, contents)
 }
 
 fn was_damaged(read: Read<()>) -> Read<bool> {
@@ -231,16 +253,24 @@ fn as_the_format_has_it(it_is: bool) -> Read<()> {
 }
 
 impl Lists<'_, '_> {
-    fn names_a_list(&mut self, chunk: Chunk) -> Read<()> {
-        self.record.names(chunk.window())?;
-        room_was_found(self.waiting.pushed(Waiting {
+    fn names_a_list(&mut self, chunk: Chunk, named: NamedBy) -> Read<()> {
+        self.record.enters(chunk.named(named), ReadOfIt::Nothing)?;
+        self.waits(Waiting {
             fragment: Fragment {
                 chunk,
                 continues: None,
             },
             nodes_before: 0,
-            committed: true,
-        }))
+            named,
+        })
+    }
+
+    fn waits(&mut self, waiting: Waiting) -> Read<()> {
+        room_was_found(if waiting.named == NamedBy::TheSection {
+            self.waiting.pushed(waiting)
+        } else {
+            self.left_behind.pushed(waiting)
+        })
     }
 
     fn read_the_log(&mut self) -> Read<()> {
@@ -276,11 +306,14 @@ impl Lists<'_, '_> {
         let object = self.object;
         let window = chunk.window();
         as_the_format_has_it(!chunk.is_nowhere())?;
-        self.record.names(window)?;
+        let part = chunk.named(NamedBy::TheSection);
+        self.record.enters(part, ReadOfIt::Nothing)?;
         as_the_format_has_it(
             window.length >= NEXT_REFERENCE_LENGTH && window.end() <= object.length(),
         )?;
         as_the_format_has_it(self.read.were_free(object, chunk)?)?;
+        let logged_in = u32::try_from(self.logs.len()).unwrap_or(u32::MAX);
+        room_was_found(self.logs.pushed(chunk))?;
         let end_of_the_entries = window.end().saturating_sub(NEXT_REFERENCE_LENGTH);
         let mut log = Cursor::between(object, chunk.start, end_of_the_entries);
         while *transactions_left > 0 && log.left() >= LENGTH_OF_AN_ENTRY {
@@ -289,14 +322,21 @@ impl Lists<'_, '_> {
             let nodes = log.u32()?;
             if list == END_OF_A_TRANSACTION {
                 *transactions_left = transactions_left.saturating_sub(1);
-                self.record.accounts_for(from_to(at, log.at()))?;
+                self.record
+                    .enters(part, ReadOfIt::This(from_to(at, log.at())))?;
             } else {
-                room_was_found(self.entries.pushed(Entry { list, at }))?;
+                room_was_found(self.entries.pushed(Entry {
+                    list,
+                    log: logged_in,
+                    at,
+                }))?;
                 room_was_found(self.committed.pushed(Committed { list, nodes }))?;
             }
         }
-        self.record
-            .accounts_for(from_to(end_of_the_entries, window.end()))?;
+        self.record.enters(
+            part,
+            ReadOfIt::This(from_to(end_of_the_entries, window.end())),
+        )?;
         whole_chunk(&mut Cursor::between(
             object,
             end_of_the_entries,
@@ -326,8 +366,11 @@ impl Lists<'_, '_> {
             .work()
             .charge_within_the_budget(UNITS_FOR_A_FRAGMENT)?;
         if !self.read.were_free(object, chunk)? {
-            return room_was_found(self.met_again.pushed(waiting.fragment));
+            return room_was_found(
+                waiting.named != NamedBy::TheSection || self.met_again.pushed(waiting.fragment),
+            );
         }
+        let part = chunk.named(waiting.named);
         room_was_found(self.begun.pushed(waiting.fragment))?;
         let mut header = Cursor::between(object, chunk.start, end);
         as_the_format_has_it(header.u64()? == LIST_MAGIC)?;
@@ -336,7 +379,7 @@ impl Lists<'_, '_> {
             fragment: header.u32()?,
         };
         self.record
-            .accounts_for(from_to(chunk.start, header.at()))?;
+            .enters(part, ReadOfIt::This(from_to(chunk.start, header.at())))?;
         room_was_found(self.identities_read.pushed(here.list))?;
         let end_of_the_nodes = end.saturating_sub(LIST_END_LENGTH);
         let mut after_the_nodes = Cursor::between(object, end_of_the_nodes, end);
@@ -346,23 +389,35 @@ impl Lists<'_, '_> {
         let mut nodes = Nodes {
             left: Cursor::between(object, header.at(), end_of_the_nodes),
             read: waiting.nodes_before,
+            in_use: if waiting.named == NamedBy::TheSection {
+                in_use
+            } else {
+                0
+            },
+            part,
         };
         let read = self.read_nodes(&mut nodes, contents);
         let all_are_nodes = !was_damaged(read)?;
         let met = nodes.read >= in_use || in_use == u32::MAX && next.is_nowhere();
         if ends_as_a_fragment {
-            self.record.accounts_for(from_to(end_of_the_nodes, end))?;
+            self.record
+                .enters(part, ReadOfIt::This(from_to(end_of_the_nodes, end)))?;
         }
         if !next.is_nowhere() {
-            self.record.names(next.window())?;
-            room_was_found(self.waiting.pushed(Waiting {
+            let named = if met {
+                NamedBy::WhatASaveLeftBehind
+            } else {
+                waiting.named
+            };
+            self.record.enters(next.named(named), ReadOfIt::Nothing)?;
+            self.waits(Waiting {
                 fragment: Fragment {
                     chunk: next,
                     continues: Some(here),
                 },
                 nodes_before: nodes.read,
-                committed: waiting.committed && !met,
-            }))?;
+                named,
+            })?;
         }
         as_the_format_has_it(
             ends_as_a_fragment
@@ -380,7 +435,8 @@ impl Lists<'_, '_> {
             let header = nodes.left.u32()?;
             let id = header & 0x3ff;
             if id == END_OF_A_FRAGMENT {
-                self.record.accounts_for(from_to(at, nodes.left.at()))?;
+                self.record
+                    .enters(nodes.part, ReadOfIt::This(from_to(at, nodes.left.at())))?;
             }
             if id == 0 || id == END_OF_A_FRAGMENT {
                 break;
@@ -390,9 +446,15 @@ impl Lists<'_, '_> {
                 end >= nodes.left.at() && end.saturating_sub(nodes.left.at()) <= nodes.left.left(),
             )?;
             let mut node = Cursor::between(self.object, nodes.left.at(), end);
-            self.read_a_node(id, header, &mut node, contents)?;
-            self.record.accounts_for(from_to(at, node.at()))?;
-            contents.hold_a_field(self.object, from_to(node.at(), end), &mut self.record)?;
+            let named = if nodes.read < nodes.in_use {
+                NamedBy::TheSection
+            } else {
+                NamedBy::WhatASaveLeftBehind
+            };
+            self.read_a_node((id, header), named, &mut node, contents)?;
+            let mut reading = self.record.reading(nodes.part);
+            reading.read(from_to(at, node.at()))?;
+            contents.hold_a_field(self.object, from_to(node.at(), end), &mut reading)?;
             nodes.left.go_to(end);
             nodes.read = nodes.read.saturating_add(1);
         }
@@ -401,8 +463,8 @@ impl Lists<'_, '_> {
 
     fn read_a_node(
         &mut self,
-        id: u32,
-        header: u32,
+        (id, header): (u32, u32),
+        named: NamedBy,
         node: &mut Cursor<'_, '_>,
         contents: &mut Contents,
     ) -> Read<()> {
@@ -416,13 +478,13 @@ impl Lists<'_, '_> {
             return Ok(());
         }
         if refers_to == REFERS_TO_A_LIST {
-            return self.names_a_list(chunk);
+            return self.names_a_list(chunk, named);
         }
-        self.record.names(chunk.window())?;
+        let referred = Referred { chunk, named };
         match id {
-            FILE_DATA => room_was_found(self.files.pushed(chunk)),
-            COUNTS_OF_REFERENCES => Ok(()),
-            _ => room_was_found(self.properties.pushed(chunk)),
+            FILE_DATA => room_was_found(self.files.pushed(referred)),
+            COUNTS_OF_REFERENCES => self.record.enters(chunk.named(named), ReadOfIt::Nothing),
+            _ => room_was_found(self.properties.pushed(referred)),
         }
     }
 
@@ -453,10 +515,18 @@ impl Lists<'_, '_> {
                 .binary_search(&entry.list)
                 .is_ok()
             {
-                self.record.accounts_for(from_to(
-                    entry.at,
-                    entry.at.saturating_add(LENGTH_OF_AN_ENTRY),
-                ))?;
+                let logged_in = usize::try_from(entry.log)
+                    .ok()
+                    .and_then(|log| self.logs.as_slice().get(log));
+                if let Some(log) = logged_in {
+                    self.record.enters(
+                        log.named(NamedBy::TheSection),
+                        ReadOfIt::This(from_to(
+                            entry.at,
+                            entry.at.saturating_add(LENGTH_OF_AN_ENTRY),
+                        )),
+                    )?;
+                }
             }
         }
         Ok(())
@@ -464,15 +534,25 @@ impl Lists<'_, '_> {
 
     fn read_properties(&mut self, memory: &BoundedMemory, contents: &mut Contents) -> Read<()> {
         charge_an_ordering(&self.object.work(), self.properties.len())?;
-        self.properties
-            .sort_by_key(|chunk| (chunk.start, std::cmp::Reverse(chunk.length)));
+        self.properties.sort_by_key(|Referred { chunk, named }| {
+            (*named, chunk.start, std::cmp::Reverse(chunk.length))
+        });
         let mut sets = PropertySets::within(memory);
         let mut read_up_to = 0;
-        for chunk in self.properties.as_slice() {
+        let mut read_for = NamedBy::TheSection;
+        for Referred { chunk, named } in self.properties.as_slice() {
+            if *named != read_for {
+                read_for = *named;
+                read_up_to = 0;
+            }
             let end = chunk.window().end().min(self.object.length());
+            self.record.enters(chunk.named(*named), ReadOfIt::Nothing)?;
             if chunk.start >= read_up_to && end > chunk.start {
-                let window = from_to(chunk.start, end);
-                contents.read_properties(self.object, window, &mut sets, &mut self.record)?;
+                let stretch = Stretch {
+                    window: from_to(chunk.start, end),
+                    named: *named,
+                };
+                contents.read_properties(self.object, stretch, &mut sets, &mut self.record)?;
                 read_up_to = end;
             }
         }
@@ -482,33 +562,37 @@ impl Lists<'_, '_> {
     fn hand_on_files(&mut self, contents: &mut Contents) -> Read<()> {
         let object = self.object;
         charge_an_ordering(&object.work(), self.files.len())?;
-        self.files.sort_by_key(|chunk| chunk.start);
-        self.files
-            .join_neighbours(|before, next| before.start == next.start);
-        let mut handed_on_up_to = 0;
-        let mut handed_on_again = 0u64;
-        for chunk in self.files.as_slice() {
-            let Some(found) = file_data_at(object, chunk.start)? else {
-                contents.damaged = true;
+        self.files.sort_by_key(|file| file.chunk.start);
+        let mut handed_on = 0u64;
+        let mut before = None;
+        for Referred { chunk, named } in self.files.as_slice() {
+            let named = *named;
+
+            let found = file_data_at(object, chunk.start)?;
+            let window = match &found {
+                Some(found) => found.whole_in(object)?,
+                None => None,
+            };
+            let (Some(found), Some(window)) = (found, window) else {
+                contents.damaged |= named == NamedBy::TheSection;
+                self.record.enters(chunk.named(named), ReadOfIt::Nothing)?;
                 continue;
             };
-            let Some(window) = found.whole_in(object)? else {
-                contents.damaged = true;
-                self.record
-                    .accounts_for(from_to(chunk.start, found.data_at))?;
-                continue;
+            let stretch = Stretch {
+                window: from_to(chunk.start, chunk.window().end().max(found.end())),
+                named,
             };
-            if chunk.start < handed_on_up_to {
+            self.record
+                .enters(stretch, ReadOfIt::This(from_to(chunk.start, found.end())))?;
+            if before.replace(chunk.start) == Some(chunk.start) {
+                continue;
+            }
+            handed_on = handed_on.saturating_add(window.length);
+            if handed_on > object.length() {
                 contents.damaged = true;
-                handed_on_again = handed_on_again.saturating_add(window.length);
-                if handed_on_again > object.length() {
-                    continue;
-                }
+                continue;
             }
             contents.hold(window)?;
-            self.record
-                .accounts_for(from_to(chunk.start, found.end()))?;
-            handed_on_up_to = handed_on_up_to.max(found.end());
         }
         Ok(())
     }
@@ -525,6 +609,8 @@ impl Fragment {
 struct Nodes<'a, 'o> {
     left: Cursor<'a, 'o>,
     read: u32,
+    in_use: u32,
+    part: Stretch,
 }
 
 fn search_for_what_no_list_names(
@@ -540,7 +626,7 @@ fn search_for_what_no_list_names(
         };
         if let Some(window) = found.whole_in(object)? {
             contents.hold(window)?;
-            record.accounts_for(from_to(mark, found.end()))?;
+            record.enters(found_by_its_mark(mark, found.end()), ReadOfIt::All)?;
             next = marks.next(object, window.end())?;
             continue;
         }
@@ -551,9 +637,16 @@ fn search_for_what_no_list_names(
             .saturating_add(found.declared)
             .min(next.unwrap_or(object.length()));
         contents.hold(from_to(found.data_at, end))?;
-        record.accounts_for(from_to(mark, end))?;
+        record.enters(found_by_its_mark(mark, end), ReadOfIt::All)?;
     }
     Ok(())
+}
+
+const fn found_by_its_mark(mark: u64, end: u64) -> Stretch {
+    Stretch {
+        window: from_to(mark, end),
+        named: NamedBy::AMarkAlone,
+    }
 }
 
 fn name_the_end_it_expects(
@@ -569,7 +662,11 @@ fn name_the_end_it_expects(
     let expected = expected.u64()?.max(HEADER_LENGTH);
     contents.damaged |= expected > object.length();
     if expected < object.length() {
-        record.names(from_to(expected, object.length()))?;
+        let past_it = Stretch {
+            window: from_to(expected, object.length()),
+            named: NamedBy::TheSection,
+        };
+        record.enters(past_it, ReadOfIt::Nothing)?;
     }
     Ok(())
 }
