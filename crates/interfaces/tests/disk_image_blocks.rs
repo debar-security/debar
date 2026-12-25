@@ -24,8 +24,11 @@ mod xz_files;
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
 use debar_scan::Verdict;
 use disk_image_scans::{MARK, Scanned, scanned};
-use written_disk_images::{holding, sum_of, text, whole, with_its_list, written, zlib};
+use written_disk_images::{
+    KIND_OF_AN_HFS_PLUS_PARTITION, holding, sum_of, text, whole, with_its_list, written, zlib,
+};
 
+const NONE_RECOGNISES: &str = "Content(\"partition\")";
 const DAMAGED: &str = "DamagedStructure";
 const UNDECODED: &str = "UndecodedCompression";
 const DATA_FORK_LENGTH_FROM_THE_END: usize = 512 - 32;
@@ -420,7 +423,9 @@ fn a_volume_no_table_shows_whole_is_named_as_in_one_table() {
     for cut in [&[16][..], &[2, 14], &[1, 15], &[3, 13], &[1, 1, 14]] {
         let seen = whole(&cut_into_tables(&disk, cut));
         assert!(names_a_volume(&seen), "{cut:?}: {:?}", seen.named());
-        assert_eq!(seen.named().len(), 1, "{cut:?}: {:?}", seen.named());
+        let names = seen.named();
+        let volumes = names.iter().filter(|name| *name != NONE_RECOGNISES);
+        assert_eq!(volumes.count(), 1, "{cut:?}: {names:?}");
     }
     for left_out in [1, 2] {
         let seen = whole(&one_table_from(&disk, left_out));
@@ -489,7 +494,7 @@ fn guid_header(entries_at: u64, entries: u32, entry_bytes: u32, other: u64) -> V
 
 fn guid_entry(first: u64, sectors: u64) -> Vec<u8> {
     written_over(
-        vec![7; 16],
+        KIND_OF_AN_HFS_PLUS_PARTITION.to_vec(),
         &[
             (32, &first.to_le_bytes()),
             (40, &(first + sectors - 1).to_le_bytes()),
@@ -749,7 +754,7 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
             "boot record with an unused entry",
             written_over(
                 master_boot_record(0xaf, 32, 16),
-                &[(462, &master_boot_record(0, 33, 8)[446..462])],
+                &[(462, &master_boot_record(0, 33, 0)[446..462])],
             ),
         ),
         ("apple", apple_partition_map(512, 32, 16)),
@@ -759,7 +764,7 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
                 apple_partition_map(512, 32, 16),
                 &[
                     (SECTOR, &apple_partition_entry(4, 32, 16)),
-                    (4 * SECTOR, &apple_partition_entry(4, 3, 29)),
+                    (4 * SECTOR, &apple_partition_entry(4, 4, 28)),
                 ],
             ),
         ),
@@ -768,9 +773,15 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
         let disk = mapped(map);
         let whole_disk = whole(&cut_into_tables(&disk, &[disk.len() / SECTOR]));
         assert_eq!(whole_disk.times_holding(&disk), 1, "{what} in one table");
-        assert!(is_clean(&whole_disk), "{what}: {:?}", whole_disk.named());
-        let block = if what.ends_with("2048") { 4 } else { 1 };
-        let cut = [block, 2 * block, MAP_SECTORS - 3 * block, MAPPED_SECTORS];
+        assert!(!is_clean(&whole_disk), "{what} in one table");
+        let of_the_map: &[usize] = match what {
+            "guid of 4096" => &[1, 7, 8, 16],
+            "apple of many entries" => &[1, 3, 28],
+            "apple of 2048" => &[4, 8, 20],
+            _ => &[1, 2, 29],
+        };
+        assert_eq!(of_the_map.iter().sum::<usize>(), MAP_SECTORS);
+        let cut = [of_the_map, &[MAPPED_SECTORS]].concat();
         let mut image = cut_into_tables(&disk, &cut);
         image.partitions.rotate_left(2);
         let seen = whole(&image);
@@ -783,14 +794,17 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
 #[test]
 fn a_partition_of_nothing_but_zeros_is_shown_by_its_table() {
     let disk = [
-        written_over(master_boot_record(0xaf, 32, 8), &[(32 * SECTOR - 1, &[1])]),
+        written_over(
+            master_boot_record(0xaf, 32, 8),
+            &[(31 * SECTOR, &text(9, 1))],
+        ),
         vec![0; 8 * SECTOR],
         text(1, 8),
     ]
     .concat();
-    let mut image = cut_into_tables(&disk, &[32, 8, 8]);
-    image.partitions[1].runs[0].holding = Holding::Zeros;
-    image.partitions[1].runs[0].packed.clear();
+    let mut image = cut_into_tables(&disk, &[1, 31, 8, 8]);
+    image.partitions[2].runs[0].holding = Holding::Zeros;
+    image.partitions[2].runs[0].packed.clear();
     let seen = whole(&image);
     assert_eq!(seen.times_holding(&disk), 0, "{:?}", seen.named());
     assert!(is_clean(&seen), "{:?}", seen.named());

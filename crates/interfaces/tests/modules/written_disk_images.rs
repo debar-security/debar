@@ -5,11 +5,21 @@ use crate::disk_image_scans::{MARK, Scanned, scanned};
 use crate::lzfse_stream::{BlockKind, lzfse_stream};
 use crate::xz_files::{Check, compressed_xz_file};
 
+const ENTRY_OF_A_GUID_PARTITION_TABLE: usize = 128;
+pub const KIND_OF_AN_HFS_PLUS_PARTITION: &[u8; 16] =
+    b"\x00SFH\x00\x00\xaa\x11\xaa\x11\x00\x30\x65\x43\xec\xac";
+const SECTORS_OF_A_PARTITION: std::ops::Range<usize> = 32..48;
+
 pub fn text(name: usize, sectors: usize) -> Vec<u8> {
-    (0u32..)
+    let mut entries = (0u32..)
         .flat_map(|line| format!("line {line} of partition {name}\n").into_bytes())
         .take(sectors * SECTOR)
-        .collect()
+        .collect::<Vec<u8>>();
+    for entry in entries.chunks_mut(ENTRY_OF_A_GUID_PARTITION_TABLE) {
+        entry[..KIND_OF_AN_HFS_PLUS_PARTITION.len()].copy_from_slice(KIND_OF_AN_HFS_PLUS_PARTITION);
+        entry[SECTORS_OF_A_PARTITION].fill(0);
+    }
+    entries
 }
 
 pub fn zlib(contents: &[u8]) -> Vec<u8> {

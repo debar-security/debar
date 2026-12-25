@@ -37,39 +37,32 @@ const EVERY_WAY: [Holding; 5] = [
     Holding::Lzma,
 ];
 
+fn names_only_bytes_not_accounted_for(seen: &Scanned) -> bool {
+    let named = &seen.report.not_scanned;
+    !named.is_empty() && named.iter().all(|left| left.cause == NOT_ACCOUNTED_FOR)
+}
+
 #[test]
 fn a_part_a_module_forgets_is_named_whichever_it_is() {
     let partitions: Vec<Partition> = EVERY_WAY
         .into_iter()
         .chain(EVERY_WAY)
         .enumerate()
-        .map(|(name, how)| holding(name, how, 1 + name * 3))
+        .map(|(name, how)| holding(name, how, 1 + name * 2))
         .collect();
-    let parts = partitions.len() + 3;
-    let mut front = vec![0u8; SECTOR];
-    front[450] = 0xaf;
-    front[454] = 3;
-    front[458] = 9;
-    front[510..].copy_from_slice(&[0x55, 0xaa]);
-    let front = Partition::named("a boot record")
-        .followed_by(Holding::Stored, 1, front)
-        .terminated();
-    let every = std::iter::once(front).chain(partitions).collect();
-    let file = written(&DiskImage::of(every));
+    let parts = partitions.len() + 2;
+    let file = written(&DiskImage::of(partitions));
 
     let nothing_forgotten = scanned(&file);
     assert_eq!(nothing_forgotten.report.verdict, Verdict::NothingFound);
     assert_eq!(nothing_forgotten.report.not_scanned, []);
     for the_part in 0..parts {
-        let report = scanned_forgetting(&file, the_part).report;
-        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+        let seen = scanned_forgetting(&file, the_part);
+        assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned, "{the_part}");
         assert!(
-            report
-                .not_scanned
-                .iter()
-                .all(|named| named.cause == NotScannedCause::NotAccountedFor),
+            names_only_bytes_not_accounted_for(&seen),
             "{the_part}: {:?}",
-            report.not_scanned
+            seen.named()
         );
     }
     assert_eq!(

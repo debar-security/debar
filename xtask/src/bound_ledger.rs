@@ -166,6 +166,20 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/apple_disk_image/partition_recognised.rs",
+        name: "BYTES_A_MAP_LIES_WITHIN",
+        basis: Basis::Security {
+            risk: "a partition that holds only a partition map is not named, so a setting past the length partition maps have would let a larger partition made to look like one be reported clean",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/mbr_partition_table.rs",
+        name: "MOST_BYTES_BEHIND_A_KERNEL",
+        basis: Basis::Security {
+            risk: "a Linux kernel's own header is told from a partition by the kernel ending where the file does, so a setting past what signers and packers append would let a volume behind a kernel go unnamed",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/apple_disk_image/property_list.rs",
         name: "LONGEST_NAME_KEPT",
         basis: Basis::Format {
