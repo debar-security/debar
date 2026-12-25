@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T13:49:02Z",
+ "generatedAt": "2026-12-25T13:55:46Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -1149,7 +1149,7 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 21,
+    "open": 22,
     "closed14d": 30,
     "active": 9,
     "waiting": 0
@@ -1399,6 +1399,16 @@
      "number": 1020,
      "title": "A mailbox is not read as one message, and nothing says so",
      "url": "https://github.com/debar-security/debar/issues/1020",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1055,
+     "title": "A sound partition beside an unusual unused entry is never reported clean unread",
+     "url": "https://github.com/debar-security/debar/issues/1055",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -1761,7 +1771,7 @@
    "label": "goal: Scan time and memory bounded",
    "state": "active",
    "counts": {
-    "open": 11,
+    "open": 12,
     "closed14d": 18,
     "active": 7,
     "waiting": 0
@@ -1862,6 +1872,16 @@
      "number": 1024,
      "title": "Searching for a regular expression costs more than twice its charge on some processors",
      "url": "https://github.com/debar-security/debar/issues/1024",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1054,
+     "title": "A small disk image can take more than a minute to scan",
+     "url": "https://github.com/debar-security/debar/issues/1054",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
