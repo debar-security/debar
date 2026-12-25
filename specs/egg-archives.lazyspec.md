@@ -14,6 +14,7 @@ What a scan finds inside an EGG archive, and how each file in it is tested, as a
 - A file of five bytes or fewer is not an object.
 - A file with a block of a method that the scanner whose signatures Debar supports does not decode is extra content: it comes after the other files, takes nothing from the limits on them, and is scanned only when its blocks give the sizes and checks they list.
 - A file whose blocks hold no bytes, and an LZMA block that ends with an end marker, name nothing.
+- A file is read, and nothing is named, whether the size of its name counts the code page and the parent folder that stand before the name or leaves them out, and also when it holds the field that marks a solid archive.
 - A detection in a file is reported on the file.
 
 ## Each EGG File Is Tested Against Container Signatures By Its Name, Sizes, Encryption And Position

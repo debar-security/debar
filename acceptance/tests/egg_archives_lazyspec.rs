@@ -327,6 +327,46 @@ fn an_eggs_files_are_scanned_as_objects_of_their_own() {
 }
 
 #[test]
+fn an_egg_file_is_read_whatever_its_name_and_its_own_fields_hold() {
+    const REQUIREMENT: &str = "An EGG's Files Are Scanned As Objects Of Their Own";
+    let fixture = Fixture::new("egg-fields", "");
+    let first = first();
+    let second = second();
+    let file = Entry::deflated("first.txt", &first);
+    let last = Entry::deflated("second.txt", &second);
+    for (file, how) in [
+        (
+            file.clone()
+                .named_under_a_parent("a", NameSize::OfTheNameAlone),
+            "a parent its size leaves out",
+        ),
+        (
+            file.clone()
+                .named_under_a_parent("a", NameSize::OfTheNameAndWhatStandsBeforeIt),
+            "a parent its size counts",
+        ),
+        (
+            file.clone()
+                .named_in_a_code_page("a", NameSize::OfTheNameAndWhatStandsBeforeIt),
+            "a code page its size counts",
+        ),
+        (
+            file.holding_the_field_of_a_solid_archive(),
+            "a solid archive's field",
+        ),
+    ] {
+        let seen = fixture.seen(&egg_archive(&[file, last.clone()]));
+        assert_eq!(seen.found_on(&first), [FIRST], "{REQUIREMENT}: {how}");
+        assert_eq!(seen.found_on(&second), [SECOND], "{REQUIREMENT}: {how}");
+        assert!(
+            seen.limits().is_empty(),
+            "{REQUIREMENT}: {how}: {:?}",
+            seen.limits()
+        );
+    }
+}
+
+#[test]
 fn an_eggs_files_the_reference_scanner_does_not_decode_take_nothing_from_the_others() {
     const REQUIREMENT: &str = "An EGG's Files Are Scanned As Objects Of Their Own";
     let fixture = Fixture::new("egg-extra", "");
@@ -602,6 +642,18 @@ fn four_bytes_of_a_record_nobody_read_are_named() {
     }
 
     let an_egg = egg_archive(std::slice::from_ref(&last));
+    let in_a_comments_text = [b"words, ".as_slice(), &comment(&an_egg)].concat();
+    let seen = fixture.seen(&egg_archive(&[good.clone().commented(&in_a_comments_text)]));
+    assert_eq!(
+        seen.found(),
+        [FIRST, SECOND],
+        "{REQUIREMENT}: an EGG in a comment within another's text"
+    );
+    assert_eq!(
+        seen.limits(),
+        ["damaged-structure"],
+        "{REQUIREMENT}: an EGG in a comment within another's text"
+    );
     let encrypted = [
         head(),
         good.bytes(),
@@ -1029,7 +1081,7 @@ fn a_file(numbers: &mut Numbers) -> Entry {
         number @ 5..9 => entry.packed_on_windows(number == 5),
         number @ 9..12 => entry.packed_on_unix(number == 9),
         12 | 13 => entry.named_in_a_code_page("name", NameSize::OfTheNameAlone),
-        14 | 15 => entry.named_in_a_code_page("name", NameSize::OfTheNameAndItsCodePage),
+        14 | 15 => entry.named_in_a_code_page("name", NameSize::OfTheNameAndWhatStandsBeforeIt),
         16 => entry.holding_a_record_of_no_known_kind(),
         17..20 => {
             let method = numbers.one_of(&[0, 1, 2, 5, 6, 0x10, 0x20, 9]);
@@ -1066,7 +1118,7 @@ fn a_solid_archive(numbers: &mut Numbers) -> Vec<u8> {
             0 => entry.encrypted(EncryptionSize::OfTheWholeField),
             1 => entry.packed_on_windows(true),
             2 => entry.named_in_a_code_page("name", NameSize::OfTheNameAlone),
-            3 => entry.named_in_a_code_page("name", NameSize::OfTheNameAndItsCodePage),
+            3 => entry.named_in_a_code_page("name", NameSize::OfTheNameAndWhatStandsBeforeIt),
             _ => entry,
         }
     });

@@ -19,6 +19,7 @@ const DUMMY: u32 = 0x0746_3307;
 const UNKNOWN_RECORD: u32 = 0x1234_5678;
 const VERSION: u16 = 0x0100;
 const NAMES_A_CODE_PAGE: u8 = 0x08;
+const NAMES_A_PARENT: u8 = 0x10;
 const SIZE_IN_FOUR_BYTES: u8 = 0x01;
 const ENCRYPTED: u8 = 0x04;
 const KOREAN: u16 = 949;
@@ -49,7 +50,7 @@ pub enum EncryptionSize {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameSize {
     OfTheNameAlone,
-    OfTheNameAndItsCodePage,
+    OfTheNameAndWhatStandsBeforeIt,
 }
 
 #[derive(Debug, Clone)]
@@ -184,6 +185,24 @@ impl Entry {
             named[5..7].copy_from_slice(&of_the_name.to_le_bytes());
         }
         self.fields = named;
+        self
+    }
+
+    #[must_use]
+    pub fn named_under_a_parent(mut self, name: &str, size: NameSize) -> Self {
+        let mut named = field(FILE_NAME, &[[0; 4].as_slice(), name.as_bytes()].concat());
+        named[4] = NAMES_A_PARENT;
+        if size == NameSize::OfTheNameAlone {
+            let of_the_name = u16::try_from(name.len()).unwrap();
+            named[5..7].copy_from_slice(&of_the_name.to_le_bytes());
+        }
+        self.fields = named;
+        self
+    }
+
+    #[must_use]
+    pub fn holding_the_field_of_a_solid_archive(mut self) -> Self {
+        self.fields.extend_from_slice(&field(SOLID, b""));
         self
     }
 

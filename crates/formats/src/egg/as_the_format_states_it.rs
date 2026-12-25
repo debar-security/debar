@@ -349,8 +349,8 @@ fn joins_another_volume(archive: &Object<'_>, head: FieldHead) -> Result<bool, I
 }
 
 fn end_of_the_field(archive: &Object<'_>, head: FieldHead) -> Result<u64, InputError> {
-    let data = head.data();
-    let beside_its_size = match head.magic {
+    let as_its_size_says = head.data().end();
+    match head.magic {
         FILE_NAME => {
             let code_page = if head.names_a_code_page() {
                 CODE_PAGE_BYTES
@@ -362,20 +362,30 @@ fn end_of_the_field(archive: &Object<'_>, head: FieldHead) -> Result<u64, InputE
             } else {
                 0
             };
-            data.end().saturating_add(code_page).saturating_add(parent)
+            let behind_the_whole_name = as_its_size_says
+                .saturating_add(code_page)
+                .saturating_add(parent);
+            let its_size_counts_all = behind_the_whole_name == as_its_size_says
+                || goes_on_at(archive, as_its_size_says)?;
+            Ok(if its_size_counts_all {
+                as_its_size_says
+            } else {
+                behind_the_whole_name
+            })
         }
-        ENCRYPTION if counts_its_own_head(archive, head)? => data
-            .end()
-            .saturating_sub(FIELD_HEAD_COUNTED_IN_AN_ENCRYPTION_SIZE),
-        _ => return Ok(data.end()),
-    };
-    if beside_its_size != data.end()
-        && !goes_on_at(archive, beside_its_size)?
-        && goes_on_at(archive, data.end())?
-    {
-        return Ok(data.end());
+        ENCRYPTION if counts_its_own_head(archive, head)? => {
+            let without_its_own_head =
+                as_its_size_says.saturating_sub(FIELD_HEAD_COUNTED_IN_AN_ENCRYPTION_SIZE);
+            let its_size_is_right =
+                !goes_on_at(archive, without_its_own_head)? && goes_on_at(archive, as_its_size_says)?;
+            Ok(if its_size_is_right {
+                as_its_size_says
+            } else {
+                without_its_own_head
+            })
+        }
+        _ => Ok(as_its_size_says),
     }
-    Ok(beside_its_size)
 }
 
 fn counts_its_own_head(archive: &Object<'_>, head: FieldHead) -> Result<bool, InputError> {

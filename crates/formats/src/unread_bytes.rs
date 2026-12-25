@@ -251,6 +251,40 @@ mod tests {
     }
 
     #[test]
+    fn every_record_of_an_egg_and_an_alz_is_found_by_its_mark() {
+        for mark in [
+            *b"EGGA",
+            [0xe3, 0x90, 0x85, 0x0a],
+            [0x13, 0x0c, 0xb5, 0x02],
+            [0x22, 0x82, 0xe2, 0x08],
+            [0x0f, 0x47, 0xd1, 0x08],
+            [0x0b, 0x95, 0x86, 0x2c],
+            [0xe5, 0x22, 0xe9, 0x1e],
+            [0xac, 0x91, 0x85, 0x0a],
+            [0x72, 0x36, 0xc6, 0x04],
+            [0x62, 0xa2, 0xf5, 0x24],
+            [0x60, 0xa0, 0xe5, 0x24],
+            [0x07, 0x33, 0x46, 0x07],
+            *b"ALZ\x01",
+            *b"BLZ\x01",
+            *b"CLZ\x01",
+            *b"CLZ\x02",
+            *b"CLZ\x03",
+        ] {
+            let bytes = [b"words".as_slice(), &mark, b"words"].concat();
+            let archive = Object::held(bytes, WorkMeter::unlimited());
+            assert_eq!(
+                first_mark_in(&archive, window_between(0, 14)).unwrap(),
+                Some(FoundMark {
+                    at: 5,
+                    mark: u32::from_le_bytes(mark),
+                }),
+                "{mark:x?}"
+            );
+        }
+    }
+
+    #[test]
     fn what_a_record_holds_and_nobody_read_is_searched_before_the_next_record() {
         let bytes = [b"field".as_slice(), b"BLZ\x01", b"data", b"BLZ\x01"].concat();
         let archive = Object::held(bytes, WorkMeter::unlimited());
