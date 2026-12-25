@@ -41,6 +41,7 @@ const INSTRUCTIONS_FOR_A_PDF_FILTER_STARTED: u64 = 48_000;
 const INSTRUCTIONS_FOR_A_PREDICTED_ROW: u64 = 60;
 const INSTRUCTIONS_FOR_A_PREDICTED_BYTE: u64 = 16;
 const INSTRUCTIONS_FOR_A_REPEATED_RUN: u64 = 60;
+const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
 const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
@@ -124,6 +125,9 @@ pub enum SetupWork {
     RunsRepeated {
         runs: usize,
     },
+    EncodedTextRead {
+        characters: u64,
+    },
     LinksRead {
         bytes: u64,
         tags: u64,
@@ -165,15 +169,7 @@ impl SetupWork {
             }
             Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
-                let symbols = as_count(symbols);
-                if sorted {
-                    symbols
-                        .saturating_mul(symbols)
-                        .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
-                        >> 1
-                } else {
-                    symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
-                }
+                instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
             Self::DeflateLookupTables { lengths } => {
@@ -233,6 +229,9 @@ impl SetupWork {
             Self::PredictionsUndone { rows, bytes } => each(rows, INSTRUCTIONS_FOR_A_PREDICTED_ROW)
                 .saturating_add(each(bytes, INSTRUCTIONS_FOR_A_PREDICTED_BYTE)),
             Self::RunsRepeated { runs } => each(runs, INSTRUCTIONS_FOR_A_REPEATED_RUN),
+            Self::EncodedTextRead { characters } => {
+                characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
+            }
             Self::LinksRead { bytes, tags } => bytes
                 .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
                 .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
@@ -252,5 +251,16 @@ impl SetupWork {
                 (1, INSTRUCTIONS_FOR_A_LINK_CHECKED),
             ]),
         }
+    }
+}
+
+const fn instructions_to_shrink_a_quantum_model(symbols: u64, sorted: bool) -> u64 {
+    if sorted {
+        symbols
+            .saturating_mul(symbols)
+            .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
+            >> 1
+    } else {
+        symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
     }
 }
