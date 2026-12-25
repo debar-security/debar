@@ -1968,12 +1968,12 @@ fn content_left_unopened() -> Checked<Vec<LeftUnopened>> {
     }
     let inside = zip_archive(&[
         Member::stored("plain", &clean_contents()),
-        Member::stored("inner", &tagged_as("CL_TYPE_EGG")),
+        Member::stored("inner", &tagged_as("CL_TYPE_SIS")),
     ]);
     files.push(left(
-        "egg-archive-inside-a-zip",
+        "sis-file-inside-a-zip",
         inside,
-        "egg-archive",
+        "sis-file",
         "not-built",
     ));
     files.push(left(
@@ -2451,12 +2451,15 @@ fn cab_covering_ten_more_marks() -> Checked<Vec<u8>> {
 }
 
 fn listed_as_a_false_positive() -> Vec<u8> {
-    let mut contents = tagged_as("CL_TYPE_EGG");
+    let mut contents = tagged_as("CL_TYPE_SIS");
     contents.extend_from_slice(b" and listed as a false positive");
     contents
 }
 
 const ARJ_MARK_WITHOUT_A_HEADER: &[u8] = b"\x60\xea\x01\x02\x03\x04\x05\x06\x07\x00\x02";
+const PARTITION_ENTRIES_AT: usize = 446;
+const ONE_PARTITION: &[u8] = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
+const ONE_FOR_A_GUID_TABLE: &[u8] = b"\0\0\x01\0\xee\0\x01\0\x01\0\0\0\x08\0\0\0";
 const MBR_MARK_OFFSET: usize = 510;
 const MBR_MARK: &[u8] = b"\x55\xaa";
 
@@ -2697,7 +2700,7 @@ fn files_that_stay_clean(requirement: &str, image: &Path, files: &Path) -> Check
             holding_marks(b"\x00\x01binary", CAB_SELF_EXTRACTOR_MARK, 10),
         ),
         (
-            "egg-archive-listed-as-a-false-positive",
+            "sis-file-listed-as-a-false-positive",
             listed_as_a_false_positive(),
         ),
     ];
@@ -2787,8 +2790,8 @@ fn a_detection_leaves_unopened_content_named(
     image: &Path,
     files: &Path,
 ) -> Checked<()> {
-    let detected_with_unopened_content = files.join("detected-egg-archive");
-    let mut contents = tagged_as("CL_TYPE_EGG");
+    let detected_with_unopened_content = files.join("detected-sis-file");
+    let mut contents = tagged_as("CL_TYPE_SIS");
     contents.extend_from_slice(ANYWHERE);
     write_file(&detected_with_unopened_content, &contents)?;
     for every_match in [false, true] {
@@ -2804,7 +2807,7 @@ fn a_detection_leaves_unopened_content_named(
         );
         assert_eq!(
             content_findings(record)?,
-            [("egg-archive".to_owned(), "not-built".to_owned())],
+            [("sis-file".to_owned(), "not-built".to_owned())],
             "{requirement}: every match {every_match}"
         );
     }
@@ -2832,6 +2835,23 @@ fn content_a_database_switch_leaves_unopened_names_the_switch(
             "switch": "document-pdf"
         }]),
         "{requirement}"
+    );
+    write_file(&databases.join("own.cfg"), b"ARCHIVE:0x3fffdfff\n")?;
+    let without_autoit = compile(databases, directory, "autoit-switched-off")?;
+    let both = directory.join("switched-off.lha");
+    write_file(
+        &both,
+        &disk_image(&[(0, LHA_ARCHIVE_OF_ONE_WORD), (200, AUTOIT_MARK)]),
+    )?;
+    let (_, records) = scanned(debar_scan(&without_autoit.image)?.arg(&both))?;
+    let record = record_for(&records, &both)?;
+    assert_eq!(
+        content_findings(record)?,
+        [
+            ("lha-archive".to_owned(), "not-built".to_owned()),
+            ("autoit-script".to_owned(), "database-switch".to_owned()),
+        ],
+        "{requirement}: {record}"
     );
     Ok(())
 }
@@ -2924,6 +2944,8 @@ fn a_file_holding_content_debar_does_not_unpack_or_decode_is_incomplete_naming_t
     a_volume_is_named_by_its_header(REQUIREMENT)?;
     a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(REQUIREMENT)?;
     a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_marks(REQUIREMENT)?;
+    a_disk_is_named_whatever_format_the_file_starts_as(REQUIREMENT)?;
+    a_disc_is_opened_or_named_whatever_format_the_file_starts_as(REQUIREMENT)?;
     a_kind_is_named_in_each_form_programs_write_it(REQUIREMENT)?;
     encoded_data_is_named_wherever_in_a_text_it_starts(REQUIREMENT)?;
     a_file_that_starts_uuencoded_is_named_however_its_lines_are_written(REQUIREMENT)?;
@@ -2986,6 +3008,15 @@ fn a_disk_image_is_named_wherever_its_format_puts_its_mark(requirement: &str) ->
         ("fat-12", boot_sector(54, b"FAT12   "), Some("fat-volume")),
         ("fat-16", boot_sector(54, b"FAT16   "), Some("fat-volume")),
         ("fat-32", boot_sector(82, b"FAT32   "), Some("fat-volume")),
+        (
+            "gpt-behind-its-protective-mbr",
+            disk_image(&[
+                (PARTITION_ENTRIES_AT, ONE_FOR_A_GUID_TABLE),
+                (MBR_MARK_OFFSET, MBR_MARK),
+                (512, b"EFI PART"),
+            ]),
+            Some("gpt-partition-table"),
+        ),
         ("zeros", disk_image(&[]), None),
         (
             "apfs-mark-without-a-block-size",
@@ -3430,7 +3461,6 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
     const FREE_IN_EACH: usize = 200;
     let official = acceptance::official_image()?;
     let directory = scratch_directory("scan-results-behind-a-mark")?;
-    let one_partition = b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0";
     let hfs_plus = [(1_024, b"H+\0\x04".as_slice()), (1_064, b"\0\0\x10\0")];
     let hfs = [
         (1_024, b"BD".as_slice()),
@@ -3452,7 +3482,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
         ("gpt-partition-table", &[(4_096, b"EFI PART")]),
         (
             "mbr-partition-table",
-            &[(446, one_partition), (510, b"\x55\xaa")],
+            &[(PARTITION_ENTRIES_AT, ONE_PARTITION), (510, b"\x55\xaa")],
         ),
     ];
     let behind_the_autoit_mark: [Marked<'_>; 6] = [
@@ -3506,7 +3536,7 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             let its_first_sector_starts_a_document =
                 what == "mbr-partition-table" && by == "ole2-behind-its-size";
             if its_first_sector_starts_a_document {
-                named.push(("bytes-in-use", "not-accounted-for"));
+                named.insert(0, ("bytes-in-use", "not-accounted-for"));
             }
             only_these_are_left(
                 requirement,
@@ -3565,6 +3595,137 @@ fn a_volume_and_a_file_one_mark_alone_lists_are_both_named_in_an_image_of_two_ma
         assert_eq!(exit, Some(2), "{requirement}: {name}");
     }
     Ok(())
+}
+
+const STARTS_OF_FORMATS: [(&str, &[u8]); 30] = [
+    ("zip", b"PK\x03\x04"),
+    ("gzip", b"\x1f\x8b\x08"),
+    ("bzip2", b"BZh9"),
+    ("xz", b"\xfd7zXZ\0"),
+    ("rar", b"Rar!\x1a\x07\0"),
+    ("rar5", b"Rar!\x1a\x07\x01\0"),
+    ("cab", b"MSCF\0\0\0\0"),
+    ("szdd", b"SZDD\x88\xf0'3A"),
+    ("cpio", b"070701"),
+    ("old-cpio", b"\xc7\x71"),
+    ("arj", b"\x60\xea"),
+    ("7z", b"7z\xbc\xaf\x27\x1c"),
+    ("ole2", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"),
+    ("program", b"MZ"),
+    ("elf", b"\x7fELF"),
+    ("mach-o", b"\xcf\xfa\xed\xfe"),
+    ("java-class", b"\xca\xfe\xba\xbe"),
+    ("png", b"\x89PNG\r\n\x1a\n"),
+    ("gif", b"GIF89a"),
+    ("jpeg", b"\xff\xd8\xff\xe0\0\x10JFIF"),
+    ("tiff", b"II\x2a\0"),
+    ("bmp", b"BM"),
+    ("flash", b"FWS"),
+    ("pdf", b"%PDF-1.7\n"),
+    ("rtf", b"{\\rtf1 "),
+    ("page", b"<html>"),
+    ("mail", b"From: a\nSubject: b\n\n"),
+    ("text", b"plain words\n"),
+    ("font", b"\0\x01\0\0\0"),
+    ("tnef", b"\x78\x9f\x3e\x22"),
+];
+
+fn a_disk_is_named_whatever_format_the_file_starts_as(requirement: &str) -> Checked<()> {
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-disk-behind-any-start")?;
+    let disks: [Marked<'_>; 7] = [
+        (
+            "hfs-plus-partition",
+            &[(1_024, b"H+\0\x04"), (1_064, b"\0\0\x10\0")],
+        ),
+        (
+            "hfs-volume",
+            &[
+                (1_024, b"BD"),
+                (1_042, b"\x1f\xf9\0\0\x02\0"),
+                (1_060, b"\x05words"),
+            ],
+        ),
+        (
+            "ext-volume",
+            &[
+                (1_024, b"\x10"),
+                (1_056, b"\0\x20"),
+                (1_080, b"\x53\xef"),
+                (1_100, b"\x01"),
+            ],
+        ),
+        ("btrfs-volume", &[(65_600, b"_BHRfS_M")]),
+        ("gpt-partition-table", &[(512, b"EFI PART")]),
+        ("gpt-partition-table", &[(4_096, b"EFI PART")]),
+        (
+            "mbr-partition-table",
+            &[
+                (446, b"\x80\0\x01\0\x07\0\x01\0\x01\0\0\0\x08\0\0\0"),
+                (510, b"\x55\xaa"),
+            ],
+        ),
+    ];
+    for (start, first_bytes) in STARTS_OF_FORMATS {
+        let file = directory.join(start);
+        let without = names_in_a_scan(&official.image, &file, &disk_image(&[(0, first_bytes)]))?;
+        for (what, marks) in disks {
+            assert!(
+                !without.iter().any(|named| named == what),
+                "{requirement}: {start} alone names {what}"
+            );
+            let contents = disk_image(&[&[(0, first_bytes)], marks].concat());
+            let named = names_in_a_scan(&official.image, &file, &contents)?;
+            assert!(
+                named.iter().any(|named| named == what),
+                "{requirement}: {what} behind {start}: {named:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn a_disc_is_opened_or_named_whatever_format_the_file_starts_as(requirement: &str) -> Checked<()> {
+    const INSTALLER: &[u8] = b"\x7a\x1a\x20\x10\0\0\0\0words of an installer";
+    let official = acceptance::official_image()?;
+    let directory = scratch_directory("scan-results-disc-behind-any-start")?;
+    let iso_9660 = iso_9660_image::iso_9660_image(&iso_9660_image::Contents {
+        primary: vec![iso_9660_image::Node::file("SETUP.SIS;1", INSTALLER)],
+        ..iso_9660_image::Contents::default()
+    });
+    let udf = udf_image::udf_image(
+        udf_image::Volume::default(),
+        &[udf_image::UdfNode::file("setup.sis", INSTALLER)],
+    );
+    for (what, disc) in [("iso-9660-image", iso_9660), ("udf-image", udf)] {
+        let alone = names_in_a_scan(&official.image, &directory.join(what), &disc)?;
+        assert_eq!(alone, ["sis-file"], "{requirement}: {what}");
+        for (start, first_bytes) in STARTS_OF_FORMATS {
+            let file = directory.join(format!("{what}-behind-{start}"));
+            let named =
+                names_in_a_scan(&official.image, &file, &marked(&disc, &[(0, first_bytes)]))?;
+            assert!(
+                named
+                    .iter()
+                    .any(|named| named == what || named == "sis-file"),
+                "{requirement}: {what} behind {start}: {named:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn names_in_a_scan(image: &Path, file: &Path, contents: &[u8]) -> Checked<Vec<String>> {
+    write_file(file, contents)?;
+    let (_, records) = scanned(debar_scan(image)?.arg(file))?;
+    let record = records.first().ok_or("no record")?;
+    let named = content_findings(record)?;
+    assert!(
+        named.is_empty() || record["verdict"] != "clean",
+        "{}: {record}",
+        file.display()
+    );
+    Ok(named.into_iter().map(|(what, _)| what).collect())
 }
 
 const HWP_3_FREE_TEXT_END: usize = 1_166;

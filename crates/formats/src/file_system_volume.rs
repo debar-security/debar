@@ -7,7 +7,7 @@ use crate::object::Object;
 
 const VOLUME_OF_A_DISC_AT: u64 = 0x8001;
 const MARKS_OF_A_DISC: [&[u8]; 2] = [b"CD001", b"BEA01"];
-const BOOT_SECTOR_BYTES: usize = 512;
+pub const BOOT_SECTOR_BYTES: usize = 512;
 const BOOT_SIGNATURE_AT: usize = 510;
 const BOOT_SIGNATURE: &[u8] = &[0x55, 0xaa];
 const APFS_MARK_AT: usize = 32;
@@ -115,6 +115,20 @@ pub fn file_system_volume(
         return Ok(Some(FileSystemVolume::HfsPlus));
     }
     Ok(marked_as_hfs(&header).or_else(|| marked_as_ext(&header)))
+}
+
+pub fn volume_marked_at_the_start_of(start: &[u8], object_length: u64) -> Option<FileSystemVolume> {
+    let header_at = usize::try_from(HFS_PLUS_HEADER_AT).unwrap_or(usize::MAX);
+    let header = start.get(header_at..)?;
+    if header.len() < WRAPPER_HEADER_BYTES {
+        return None;
+    }
+    marked_by_its_first_sector(start.get(..BOOT_SECTOR_BYTES)?).or_else(|| {
+        if Volume::is_what_a_header_describes(header, object_length) {
+            return Some(FileSystemVolume::HfsPlus);
+        }
+        marked_as_hfs(header).or_else(|| marked_as_ext(header))
+    })
 }
 
 pub fn volume_told_by_its_boot_sector(

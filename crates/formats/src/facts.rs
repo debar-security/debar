@@ -145,5 +145,6 @@ debar_image::listed_enum! {
         VbaProjectCodePage,
         InnoSetupInstaller,
         InstallShieldInstaller,
+        PartitionNoneRecognises,
     }
 }

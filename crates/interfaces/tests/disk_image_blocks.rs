@@ -22,7 +22,7 @@ mod written_disk_images;
 mod xz_files;
 
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
-use debar_scan::Verdict;
+use debar_scan::{Verdict, WhatWasNotScanned};
 use one_format_scans::{MARK, Scanned};
 use written_disk_images::{holding, scanned, sum_of, text, whole, with_its_list, written, zlib};
 
@@ -40,7 +40,7 @@ fn names_damage(seen: &Scanned) -> bool {
 }
 
 fn is_clean(seen: &Scanned) -> bool {
-    seen.report.verdict == Verdict::NothingFound
+    seen.report.verdict != Verdict::StrongIndicator && seen.is_silent()
 }
 
 #[test]
@@ -411,11 +411,16 @@ fn cut_into_tables(disk: &[u8], sectors: &[usize]) -> DiskImage {
 }
 
 fn names_given(seen: &Scanned) -> usize {
-    seen.report.not_scanned.len() + seen.report.limits.len()
+    let named = seen
+        .report
+        .not_scanned
+        .iter()
+        .filter(|left| left.what != WhatWasNotScanned::Content("partition"));
+    named.count() + seen.report.limits.len()
 }
 
 fn names_a_volume(seen: &Scanned) -> bool {
-    !is_clean(seen) && names_given(seen) > 0
+    names_given(seen) > 0
 }
 
 #[test]
@@ -753,7 +758,7 @@ fn a_disk_whose_volumes_are_its_tables_is_not_handed_on_again() {
             "boot record with an unused entry",
             written_over(
                 master_boot_record(0xaf, 32, 16),
-                &[(462, &master_boot_record(0, 33, 8)[446..462])],
+                &[(462, &master_boot_record(0, 33, 0)[446..462])],
             ),
         ),
         ("apple", apple_partition_map(512, 32, 16)),

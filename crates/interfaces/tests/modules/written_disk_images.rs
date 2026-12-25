@@ -7,6 +7,8 @@ use crate::lzfse_stream::{BlockKind, lzfse_stream};
 use crate::one_format_scans::{MARK, OneFormat, Scanned};
 use crate::xz_files::{Check, compressed_xz_file};
 
+const START_OF_AN_XFS_VOLUME: &[u8] = b"XFSB\0\0\x10\0";
+
 const DISK_IMAGES: OneFormat = OneFormat {
     modules: &[&APPLE_DISK_IMAGES],
     for_any_kind: &[],
@@ -22,8 +24,11 @@ pub fn scanned_forgetting(file: &[u8], the_part: usize) -> Scanned {
 }
 
 pub fn text(name: usize, sectors: usize) -> Vec<u8> {
-    (0u32..)
-        .flat_map(|line| format!("line {line} of partition {name}\n").into_bytes())
+    let lines = (0u32..).flat_map(|line| format!("line {line} of partition {name}\n").into_bytes());
+    START_OF_AN_XFS_VOLUME
+        .iter()
+        .copied()
+        .chain(lines)
         .take(sectors * SECTOR)
         .collect()
 }

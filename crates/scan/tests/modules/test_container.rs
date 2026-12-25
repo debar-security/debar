@@ -565,7 +565,7 @@ impl<'o> Records<'o> {
             }),
             _ => Box::new(ReadsCounted {
                 bytes: self.counted_bytes()?,
-                furthest_read: Cell::new(0),
+                last_read_ended_at: Cell::new(0),
             }),
         };
         Ok(PartBytes::Regenerable(producer))
@@ -942,7 +942,7 @@ impl ObjectBytes for ReadWithAReadingState<'_> {
 
 struct ReadsCounted {
     bytes: Vec<u8>,
-    furthest_read: Cell<u64>,
+    last_read_ended_at: Cell<u64>,
 }
 
 impl Regenerable for ReadsCounted {
@@ -961,11 +961,11 @@ impl ObjectBytes for ReadsCounted {
     fn read_at(&self, offset: u64, into: &mut [u8]) -> Result<(), InputError> {
         self.bytes.as_slice().read_at(offset, into)?;
         READS_OF_REGENERATED_PARTS.fetch_add(1, Ordering::Relaxed);
-        if offset < self.furthest_read.get() {
+        if offset < self.last_read_ended_at.get() {
             READS_GOING_BACK.fetch_add(1, Ordering::Relaxed);
         }
         let end = offset.saturating_add(into.length());
-        self.furthest_read.set(self.furthest_read.get().max(end));
+        self.last_read_ended_at.set(end);
         Ok(())
     }
 }

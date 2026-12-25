@@ -61,23 +61,18 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
 
     let nothing_forgotten = scanned(&file);
     assert!(nothing_forgotten.is_silent());
-    assert_eq!(nothing_forgotten.report.not_scanned, []);
     for the_part in 0..parts {
-        let report = scanned_forgetting(&file, the_part).report;
-        assert_eq!(report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+        let seen = scanned_forgetting(&file, the_part);
+        assert_eq!(seen.report.verdict, Verdict::NotWhollyScanned, "{the_part}");
+        assert!(!seen.is_silent(), "{the_part}");
         assert!(
-            report
-                .not_scanned
-                .iter()
+            seen.left_unscanned()
                 .all(|named| named.cause == NotScannedCause::NotAccountedFor),
             "{the_part}: {:?}",
-            report.not_scanned
+            seen.report.not_scanned
         );
     }
-    assert_eq!(
-        scanned_forgetting(&file, parts).report.verdict,
-        Verdict::NothingFound
-    );
+    assert!(scanned_forgetting(&file, parts).is_silent());
 }
 
 #[test]
@@ -313,12 +308,7 @@ fn names_bytes_not_accounted_for(seen: &Scanned) -> bool {
 fn bytes_in_no_run_are_left_over_when_every_checksum_of_the_image_holds() {
     let (image, left_over) = leaving_bytes_in_no_run();
     let seen = whole(&image);
-    assert_eq!(
-        seen.report.verdict,
-        Verdict::NothingFound,
-        "{:?}",
-        seen.named()
-    );
+    assert!(seen.is_silent(), "{:?}", seen.named());
     assert_eq!(seen.times_holding(&left_over), 1);
 }
 

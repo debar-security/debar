@@ -113,10 +113,19 @@ impl Volume {
 
     pub fn is_what_a_file_holds(object: &Object<'_>) -> Result<bool, InputError> {
         Ok(Self::of(object)?.is_some_and(|(volume, read_from)| {
-            read_from == ReadFrom::ItsSpareHeader
-                || volume.is_one_macos_opens()
-                || volume.has_a_tree_within(object.length())
+            read_from == ReadFrom::ItsSpareHeader || volume.is_plausible_in(object.length())
         }))
+    }
+
+    pub fn is_what_a_header_describes(header: &[u8], object_length: u64) -> bool {
+        header
+            .first_chunk::<HEADER_BYTES>()
+            .and_then(|header| Self::marked_in(header))
+            .is_some_and(|volume| volume.is_plausible_in(object_length))
+    }
+
+    fn is_plausible_in(&self, object_length: u64) -> bool {
+        self.is_one_macos_opens() || self.has_a_tree_within(object_length)
     }
 
     pub fn at(object: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {

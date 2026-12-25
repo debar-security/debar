@@ -7,6 +7,7 @@ mod disk_opened;
 mod everything_listed;
 mod guid_header;
 mod guid_table_walk;
+mod linux_kernel;
 mod marks;
 mod tables_marked;
 mod walk;
@@ -36,8 +37,8 @@ use crate::partition_tables::everything_listed::{
 };
 use crate::partition_tables::guid_header::is_marked_at;
 use crate::partition_tables::guid_table_walk::GuidTableWalk;
-use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
-use crate::partition_tables::tables_marked::tables_marked_and_not_left_by_a_switch;
+pub use crate::partition_tables::marks::holds_the_mark_of_a_partition_table;
+pub use crate::partition_tables::tables_marked::tables_marked_and_not_left_by_a_switch;
 use crate::partition_tables::walk::WalkAsTheReferenceReads;
 
 pub struct DisksWithPartitionTables {

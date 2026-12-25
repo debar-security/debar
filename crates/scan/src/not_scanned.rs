@@ -450,6 +450,7 @@ pub(crate) const fn left_unscanned_by(fact: Fact) -> Option<LeftUnscanned> {
         Fact::Unsupported(Unsupported::WebPageViewsAfterATrustedView) => {
             Some(not_built("web-page-views-after-a-trusted-view"))
         }
+        Fact::Unsupported(Unsupported::PartitionNoneRecognises) => Some(not_built("partition")),
         Fact::Unsupported(Unsupported::Zip64MemberSizes) => Some(not_built("zip64-member-sizes")),
         Fact::Unsupported(Unsupported::VbaProjectWithoutUnicodeModuleNames) => {
             Some(not_built("vba-project-without-unicode-module-names"))

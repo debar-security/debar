@@ -2,20 +2,19 @@ use debar_formats::{
     Accounts, AccountsForItself, Admitted, AfterTheEntry, AuxiliaryContentKept, BoundedMemory,
     ByteStore, CharacterReferences, ChargedRoom, ContainerEntry, ContentBeingScanned,
     ContentSwitches, ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText,
-    ExecutableFacts, ExtentFound, Fact, FormatModule, HandedBack, HeaderCheck, HookPoints,
-    ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember, LzwStreams,
-    MembersReadInside, ModuleContext, ModuleError, ModuleOutput, NormalisedText, Object,
-    ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
+    ExecutableFacts, ExtentFound, Fact, FileSystemVolume, FormatModule, HandedBack, HeaderCheck,
+    HookPoints, ItsMember, LeftByASwitch, LeftOutOfAFind, Limit, LinksInMail, ListedMember,
+    LzwStreams, MembersReadInside, ModuleContext, ModuleError, ModuleOutput, NormalisedText,
+    Object, ObjectWindow, PageScripts, Part, PartBytes, PartOutcome, PartRole, PartSource,
     PartitionTablesOpened, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld, Production,
     ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart, ReadFrom,
     ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded, ScanRoom,
     ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept, Stage,
     StoreError, TablesRead, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, holds_a_btrfs_volume,
-    holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in, office_document_in_xml,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format,
+    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhereAVolumeIsSought,
+    WhyNoFingerprint, bytes_held_by, disk_layouts_of, executable_icons, fingerprint_picture,
+    holds_an_mbr_partition_table, links_in, office_document_in_xml, program_executable_facts,
+    recognised_picture, released_unfinished, run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -1282,6 +1281,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
         if flow == Flow::Continue {
             self.name_what_lies_beside_every_run()?;
+            self.name_the_disks_laid_out_and_not_opened()?;
         }
         self.name_the_members_left_out();
         Ok(flow)
@@ -1310,7 +1310,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return self.raw_only_pass();
         }
         self.current_mut().hooks_reached_as = Some(kind);
-        self.note_a_kind_left_unopened(kind, first_bytes)?;
+        let volume = self.note_the_disk_its_bytes_lay_out(kind)?;
+        let is_the_mark_of_a_volume = kind == ObjectKind::MasterBootRecord && volume.is_some();
+        if !is_the_mark_of_a_volume {
+            self.note_a_kind_left_unopened(kind, first_bytes)?;
+        }
         if self.content == Content::Extra
             && self.run_the_modules_its_marks_alone_ask_for()? == Flow::Abort
         {
@@ -3377,8 +3381,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         {
             self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
         }
-        let opened_by_a_mark = volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named;
-        if may_be_a_volume(kind) || KINDS_OF_PLAIN_TEXT.contains(&kind) {
+        if holds_a_format_known_by_its_own_marks(kind) {
             let first_bytes = match first_bytes {
                 Some(read) => read,
                 None => self.first_bytes()?,
@@ -3386,11 +3389,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let bytes = &self.current().bytes;
             if let Some(left) = left_unopened_by_its_own_marks(kind, &first_bytes, bytes)? {
                 self.record_left_unscanned(left);
-                if !opened_by_a_mark {
+                if kind != ObjectKind::AutoIt {
                     return Ok(());
                 }
-            } else if opened_by_a_mark {
-                self.note_a_disk_behind_the_mark()?;
             }
         }
         if self.modules.claim(kind)
@@ -3402,13 +3403,46 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.note_an_unopened_kind(kind)
     }
 
-    fn note_a_disk_behind_the_mark(&mut self) -> Result<(), ScanFailure> {
-        self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
-        if holds_a_guid_partition_table(&self.current().bytes)? {
-            self.note_an_unopened_kind(ObjectKind::GuidPartitionTable)?;
+    fn note_the_disk_its_bytes_lay_out(
+        &mut self,
+        kind: ObjectKind,
+    ) -> Result<Option<FileSystemVolume>, ScanFailure> {
+        if !self.content_left_unscanned_matters()
+            || KINDS_WHOSE_MODULE_NAMES_THE_VOLUMES_IN_THEM.contains(&kind)
+        {
+            return Ok(None);
         }
-        if holds_a_btrfs_volume(&self.current().bytes)? {
-            self.note_an_unopened_kind(ObjectKind::BtrfsVolume)?;
+        let sought = if KINDS_WHOSE_END_IS_READ_FOR_A_SPARE_HEADER.contains(&kind) {
+            WhereAVolumeIsSought::AlsoAtTheEnd
+        } else {
+            WhereAVolumeIsSought::AtTheStartAlone
+        };
+        let layouts = disk_layouts_of(&self.current().bytes, sought)?;
+        if let Some(volume) = layouts.volume {
+            self.record_left_unscanned(volume_left_unopened(volume));
+        }
+        self.current_mut().laid_out_as = layouts.kinds;
+        Ok(layouts.volume)
+    }
+
+    fn name_the_disks_laid_out_and_not_opened(&mut self) -> Result<(), ScanFailure> {
+        let laid_out_as = std::mem::take(&mut self.current_mut().laid_out_as);
+        if self.current().trusted_by_its_signature {
+            return Ok(());
+        }
+        for laid_out in laid_out_as {
+            let current = self.current();
+            let was_opened = current
+                .hooks_reached_as
+                .iter()
+                .chain(&current.opened_at_a_mark_as)
+                .any(|opened| {
+                    *opened == laid_out || KIND_THAT_READS_ANOTHER_BESIDE_IT == (*opened, laid_out)
+                });
+            if !was_opened && let Some(unopened) = kind_left_unopened(laid_out) {
+                let left = unopened.left_unscanned(self.why_unopened(laid_out)?);
+                self.record_left_unscanned(left);
+            }
         }
         Ok(())
     }
@@ -5801,11 +5835,6 @@ fn left_unopened_by_its_own_marks(
     first_bytes: &[u8],
     object: &Object<'_>,
 ) -> Result<Option<LeftUnscanned>, ScanFailure> {
-    if may_be_a_volume(kind)
-        && let Some(volume) = file_system_volume(first_bytes, object)?
-    {
-        return Ok(Some(volume_left_unopened(volume)));
-    }
     if matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt) {
         return Ok(unopened_format(first_bytes).map(format_left_unopened));
     }
@@ -5873,117 +5902,17 @@ const KINDS_A_HIDDEN_MARK_LEAVES_AS_THEY_ARE: [ObjectKind; 2] = [
     ObjectKind::ApplePartitionMap,
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum VolumeBehindTheMark {
-    Named,
-    NotLookedFor,
-    KindNotOpened,
-}
+const KINDS_WHOSE_MODULE_NAMES_THE_VOLUMES_IN_THEM: [ObjectKind; 5] = [
+    ObjectKind::AnyPartition,
+    ObjectKind::HfsPlusPartition,
+    ObjectKind::GuidPartitionTable,
+    ObjectKind::ApplePartitionMap,
+    ObjectKind::BtrfsVolume,
+];
 
-const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
-    match kind {
-        ObjectKind::Arj
-        | ObjectKind::Egg
-        | ObjectKind::Alz
-        | ObjectKind::MicrosoftHelp
-        | ObjectKind::Iso9660
-        | ObjectKind::Udf
-        | ObjectKind::Tnef
-        | ObjectKind::SevenZip
-        | ObjectKind::Hangul3
-        | ObjectKind::Lha
-        | ObjectKind::AutoIt
-        | ObjectKind::HangulOle2
-        | ObjectKind::Ole2
-        | ObjectKind::Xar
-        | ObjectKind::XmlWord
-        | ObjectKind::XmlSpreadsheet
-        | ObjectKind::XmlDataPackage
-        | ObjectKind::XmlHangul
-        | ObjectKind::OneNote => VolumeBehindTheMark::Named,
-        ObjectKind::Text
-        | ObjectKind::TextUtf8
-        | ObjectKind::TextUtf16LittleEndian
-        | ObjectKind::TextUtf16BigEndian
-        | ObjectKind::WindowsExecutable
-        | ObjectKind::MachOUniversal
-        | ObjectKind::PosixTar
-        | ObjectKind::OldTar
-        | ObjectKind::CpioOld
-        | ObjectKind::CpioOdc
-        | ObjectKind::CpioNewc
-        | ObjectKind::CpioCrc
-        | ObjectKind::Gzip
-        | ObjectKind::Zip
-        | ObjectKind::Bzip2
-        | ObjectKind::Rar
-        | ObjectKind::MicrosoftSzdd
-        | ObjectKind::MicrosoftCabinet
-        | ObjectKind::Pdf
-        | ObjectKind::Script
-        | ObjectKind::RichText
-        | ObjectKind::Flash
-        | ObjectKind::Xz
-        | ObjectKind::OfficeOpenWord
-        | ObjectKind::OfficeOpenPresentation
-        | ObjectKind::OfficeOpenSpreadsheet
-        | ObjectKind::HangulOpen
-        | ObjectKind::AnyPartition
-        | ObjectKind::Html
-        | ObjectKind::Mail
-        | ObjectKind::AppleDiskImage
-        | ObjectKind::HfsPlusPartition
-        | ObjectKind::ApplePartitionMap
-        | ObjectKind::GuidPartitionTable
-        | ObjectKind::MasterBootRecord
-        | ObjectKind::Mhtml => VolumeBehindTheMark::NotLookedFor,
-        ObjectKind::Untyped
-        | ObjectKind::BinaryData
-        | ObjectKind::Unreadable
-        | ObjectKind::Elf
-        | ObjectKind::MachO
-        | ObjectKind::SymbianInstaller
-        | ObjectKind::ScriptEncoded
-        | ObjectKind::Graphics
-        | ObjectKind::Gif
-        | ObjectKind::Png
-        | ObjectKind::Jpeg
-        | ObjectKind::Tiff
-        | ObjectKind::Riff
-        | ObjectKind::BinHex
-        | ObjectKind::CryptFf
-        | ObjectKind::Uuencoded
-        | ObjectKind::HtmlUtf16
-        | ObjectKind::JavaClass
-        | ObjectKind::ScannerMetadata
-        | ObjectKind::PostScript
-        | ObjectKind::PythonCompiled
-        | ObjectKind::AiModel
-        | ObjectKind::SelfExtracting
-        | ObjectKind::ZipSelfExtracting
-        | ObjectKind::RarSelfExtracting
-        | ObjectKind::SevenZipSelfExtracting
-        | ObjectKind::CabinetSelfExtracting
-        | ObjectKind::ArjSelfExtracting
-        | ObjectKind::EggSelfExtracting
-        | ObjectKind::NullsoftInstaller
-        | ObjectKind::InstallShieldMsi
-        | ObjectKind::WindowsShortcut
-        | ObjectKind::Other
-        | ObjectKind::Ignored
-        | ObjectKind::Rar5SelfExtracting
-        | ObjectKind::Rar14SelfExtracting
-        | ObjectKind::Rar4FoundByDebarAlone
-        | ObjectKind::UuencodedDataInAText
-        | ObjectKind::BinHexDataInAText
-        | ObjectKind::EncodedScriptInAText
-        | ObjectKind::BtrfsVolume => VolumeBehindTheMark::KindNotOpened,
-    }
-}
-
-pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
-    matches!(kind, ObjectKind::BinaryData | ObjectKind::MasterBootRecord)
-        || volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named
+fn holds_a_format_known_by_its_own_marks(kind: ObjectKind) -> bool {
+    matches!(kind, ObjectKind::BinaryData | ObjectKind::AutoIt)
+        || KINDS_OF_PLAIN_TEXT.contains(&kind)
 }
 
 const KINDS_THEIR_MODULE_NAMES_AT_A_MARK: [ObjectKind; 3] = [
@@ -6003,6 +5932,32 @@ pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::TextUtf8,
     ObjectKind::TextUtf16LittleEndian,
     ObjectKind::TextUtf16BigEndian,
+];
+const KIND_THAT_READS_ANOTHER_BESIDE_IT: (ObjectKind, ObjectKind) =
+    (ObjectKind::Iso9660, ObjectKind::Udf);
+
+const KINDS_WHOSE_END_IS_READ_FOR_A_SPARE_HEADER: [ObjectKind; 21] = [
+    ObjectKind::BinaryData,
+    ObjectKind::MasterBootRecord,
+    ObjectKind::Arj,
+    ObjectKind::Egg,
+    ObjectKind::Alz,
+    ObjectKind::MicrosoftHelp,
+    ObjectKind::Iso9660,
+    ObjectKind::Udf,
+    ObjectKind::Tnef,
+    ObjectKind::SevenZip,
+    ObjectKind::Hangul3,
+    ObjectKind::Lha,
+    ObjectKind::AutoIt,
+    ObjectKind::HangulOle2,
+    ObjectKind::Ole2,
+    ObjectKind::Xar,
+    ObjectKind::XmlWord,
+    ObjectKind::XmlSpreadsheet,
+    ObjectKind::XmlDataPackage,
+    ObjectKind::XmlHangul,
+    ObjectKind::OneNote,
 ];
 const PICTURE_FINGERPRINT: &str = "picture-fingerprint";
 
@@ -6493,26 +6448,8 @@ mod tests {
     use debar_formats::ProducedBytesHeld;
     use debar_matching::WorkMeter;
 
-    use debar_image::ObjectKind;
-
-    use super::{
-        HeldWhileItWaits, VolumeBehindTheMark, extra_content_left_out_by,
-        produced_held_while_it_waits, volume_behind_the_mark_of,
-    };
-    use crate::format_modules::FormatModules;
+    use super::{HeldWhileItWaits, extra_content_left_out_by, produced_held_while_it_waits};
     use crate::report::ScanFailure;
-
-    #[test]
-    fn it_is_settled_for_each_kind_a_module_opens_whether_its_mark_hides_a_volume() {
-        let modules = FormatModules::built_in();
-        let mut opened = 0;
-        for kind in ObjectKind::ALL {
-            let settled = volume_behind_the_mark_of(kind) != VolumeBehindTheMark::KindNotOpened;
-            assert_eq!(modules.claim(kind), settled, "{kind:?}");
-            opened += usize::from(settled);
-        }
-        assert_ne!(opened, 0);
-    }
 
     #[test]
     fn a_part_produced_beyond_the_reference_waits_in_its_own_buffer_charged_to_the_extra_room() {

@@ -38,6 +38,7 @@ Test.Third:0:*:5448495244424f4459
 const FIRST: &str = "FIRSTBODY";
 const SECOND: &str = "SECONDBODY";
 const THIRD: &str = "THIRDBODY";
+const XZ_INPUT_PIECE: usize = 262_144;
 const MAX_FILE_SIZE: &str = "Heuristics.Limits.Exceeded.MaxFileSize";
 
 fn databases(test: &str) -> (acceptance::ScratchDirectory, CompiledImage) {
@@ -565,6 +566,12 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
             compressed_xz_file(&first, Check::Crc32).unwrap()
         })
         .terminated();
+    let mut two_streams = compressed_xz_file(&text_of("nothing", 3), Check::Crc32).unwrap();
+    two_streams.resize(XZ_INPUT_PIECE, 0);
+    two_streams.extend(compressed_xz_file(&first, Check::Crc32).unwrap());
+    let two_streams_in_a_block = Partition::named("two streams")
+        .followed_by(Holding::Lzma, 7, two_streams)
+        .terminated();
     let broken = Partition::named("broken")
         .followed_by(Holding::Bzip2, 1, vec![0; 90])
         .terminated();
@@ -595,12 +602,26 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
     volume_across.truncate(8 * SECTOR);
     volume_across[2 * SECTOR + 40..2 * SECTOR + 44].copy_from_slice(&4096u32.to_be_bytes());
     volume_across[2 * SECTOR..2 * SECTOR + 4].copy_from_slice(b"H+\0\x04");
+    let far_apart = {
+        let zeros = [0; 4 * SECTOR];
+        let mut sum = flate2::Crc::new();
+        sum.update(&zeros);
+        let near = one_run("near", Holding::Stored, &zeros).summing_to(sum.sum());
+        let mut far = near.clone().followed_by(Holding::Comment, 0, gzip.clone());
+        far.first_sector = Some(1 << 31);
+        DiskImage::of(vec![near, far])
+    };
     for (case, image) in [
+        ("beside partitions a tebibyte apart", far_apart),
         (
             "LZFSE",
             DiskImage::of(vec![one_run("first", Holding::Lzfse, &first)]),
         ),
         ("LZMA", DiskImage::of(vec![across_a_gap])),
+        (
+            "LZMA of two streams",
+            DiskImage::of(vec![two_streams_in_a_block]),
+        ),
         (
             "after the end",
             DiskImage::of(vec![broken, one_run("first", Holding::Zlib, &first)]),
@@ -633,10 +654,11 @@ fn what_the_reference_scanner_passes_over_in_a_dmg_is_scanned_too() {
 fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
     const REQUIREMENT: &str = "A DMG Holding Content Debar Cannot Read Is Incomplete, Naming It";
     let (directory, compiled) = databases("dmg-named");
-    let ordinary = one_run("ordinary", Holding::Zlib, &text_of("nothing", 30));
+    let free = vec![b'.'; 30 * SECTOR];
+    let ordinary = one_run("ordinary", Holding::Zlib, &free);
     let whole = DiskImage::of(vec![ordinary.clone()]);
     let first_in_lzma = DiskImage::of(vec![
-        one_run("first", Holding::Lzma, &text_of("nothing", 30)),
+        one_run("first", Holding::Lzma, &free),
         ordinary.clone(),
     ]);
     for image in [&whole, &first_in_lzma] {
@@ -645,7 +667,7 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
     }
 
     let mut sum = flate2::Crc::new();
-    sum.update(&text_of("nothing", 30));
+    sum.update(&free);
     for (left_over, verdict) in [
         (text_of("nothing", 1), "clean"),
         (gzip(&text_of(FIRST, 1)), "detected"),
@@ -756,4 +778,100 @@ fn a_dmg_whose_first_bytes_are_an_xz_stream_is_damaged_unless_the_databases_know
         ),
         "{REQUIREMENT}"
     );
+}
+
+fn hfs_plus_volume() -> Vec<u8> {
+    let mut volume = vec![0; 32 * SECTOR];
+    volume[1024..1028].copy_from_slice(b"H+\0\x04");
+    volume[1064..1068].copy_from_slice(&4096u32.to_be_bytes());
+    volume[1068..1072].copy_from_slice(&4u32.to_be_bytes());
+    volume[8 * SECTOR..8 * SECTOR + 9].copy_from_slice(b"some file");
+    volume
+}
+
+fn wrapped(mark: [u8; 2]) -> Vec<u8> {
+    let volume = hfs_plus_volume();
+    let mut wrapper = vec![0; 16 * SECTOR];
+    wrapper[1024..1026].copy_from_slice(&mark);
+    wrapper[1024 + 124..1024 + 126].copy_from_slice(b"H+");
+    [wrapper, volume].concat()
+}
+
+#[test]
+fn a_partition_debar_does_not_recognise_makes_a_dmg_incomplete() {
+    const REQUIREMENT: &str = "A Partition Of A DMG Debar Does Not Recognise Is Named";
+    let (directory, compiled) = databases("dmg-partition-none-recognises");
+    let noise = text_of("noise", 9);
+    let swapped: Vec<u8> = hfs_plus_volume()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .flat_map(|[first, second]| [*second, *first])
+        .collect();
+    let mut as_an_archive = swapped.clone();
+    as_an_archive.extend(zip_archive(&[Member::stored("a", b"a")]));
+    as_an_archive.resize(as_an_archive.len().next_multiple_of(SECTOR), 0);
+    let whole: Vec<(&str, Vec<u8>)> = vec![
+        (
+            "behind a sector",
+            [vec![0; SECTOR], hfs_plus_volume()].concat(),
+        ),
+        (
+            "behind 4,096 zeros",
+            [vec![0; 4096], hfs_plus_volume()].concat(),
+        ),
+        ("behind noise", [noise, hfs_plus_volume()].concat()),
+        ("in a wrapper without its mark", wrapped([0, 0])),
+        ("in a wrapper with its mark swapped", wrapped(*b"DB")),
+        ("with its bytes swapped", swapped),
+        ("beside an archive", as_an_archive),
+    ];
+    let mut images: Vec<(&str, DiskImage)> = Vec::new();
+    for (case, partition) in &whole {
+        for holding in [Holding::Zlib, Holding::Lzma] {
+            images.push((
+                case,
+                DiskImage::of(vec![one_run("disk", holding, partition)]),
+            ));
+        }
+    }
+    let behind_a_sector = &whole[0].1;
+    let in_small_pieces = behind_a_sector
+        .chunks(2 * SECTOR)
+        .map(|piece| one_run("piece", Holding::Zlib, piece))
+        .collect();
+    images.push(("across small partitions", DiskImage::of(in_small_pieces)));
+    for (case, image) in images {
+        let seen = scanned(&directory, &compiled.image, &apple_disk_image(&image).bytes);
+        assert_eq!(seen.verdict, "incomplete", "{REQUIREMENT}: {case}");
+        assert!(
+            seen.named.contains(&"partition".to_owned()),
+            "{REQUIREMENT}: {case}: {:?}",
+            seen.named
+        );
+    }
+
+    let mut map = vec![0; 63 * SECTOR];
+    map[..4].copy_from_slice(b"PM\0\0");
+    map[SECTOR..SECTOR + 4].copy_from_slice(b"PM\0\0");
+    for (case, partition) in [
+        ("free space", vec![0; 9 * SECTOR]),
+        ("free space of another byte", vec![0xf6; 9 * SECTOR]),
+        ("three sectors", text_of("short", 3)),
+    ] {
+        let image = DiskImage::of(vec![one_run(case, Holding::Zlib, &partition)]);
+        let seen = scanned(&directory, &compiled.image, &apple_disk_image(&image).bytes);
+        assert_eq!(
+            seen.verdict, "clean",
+            "{REQUIREMENT}: {case}: {:?}",
+            seen.named
+        );
+    }
+    let of_a_map = DiskImage::of(vec![one_run("map", Holding::Zlib, &map)]);
+    let seen = scanned(
+        &directory,
+        &compiled.image,
+        &apple_disk_image(&of_a_map).bytes,
+    );
+    assert_eq!(seen.named, ["apple-partition-map"], "{REQUIREMENT}");
 }

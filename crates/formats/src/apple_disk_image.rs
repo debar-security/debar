@@ -10,6 +10,7 @@ mod list_characters;
 mod listed_data;
 mod order_of_equal_runs;
 mod partition_checksum;
+mod partition_recognised;
 mod property_list;
 mod run_decoder;
 pub(crate) mod trailer;
@@ -35,11 +36,13 @@ use crate::apple_disk_image::fed_list::EndOfTheReading;
 use crate::apple_disk_image::image_of_runs::{ImageOfRuns, image_of_the_runs};
 use crate::apple_disk_image::listed_data::{DataInTheList, ListedData};
 use crate::apple_disk_image::partition_checksum::PartitionChecksum;
+use crate::apple_disk_image::partition_recognised::may_hold_a_volume_none_recognises;
 use crate::apple_disk_image::trailer::Trailer;
 use crate::apple_disk_image::unpacked_by_the_reference::{Unpacked, unpacked_by_the_reference};
 use crate::byte_store::{StoreError, released_unfinished};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
+use crate::facts::{Fact, Unsupported};
 use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
@@ -299,8 +302,9 @@ impl<'o> DiskImage<'o> {
             Ok(DiskSeen::ShownByItsTables) => Ok(()),
             Ok(DiskSeen::MoreThanItsTables(disk)) => {
                 let owed = context.content_owed();
-                let part =
-                    regenerated(disk.lying_where_its_tables_do(context.accounts()), context)?;
+                let disk = disk.lying_where_its_tables_do(context.accounts());
+                self.named_unless_recognised(&disk, &beyond)?;
+                let part = regenerated(disk, context)?;
                 self.pending.push_back(owed.handed_on_as(part));
                 Ok(())
             }
@@ -467,6 +471,9 @@ impl<'o> DiskImage<'o> {
                 self.the_walk_of_the_reference_ended = context
                     .largest_file()
                     .is_some_and(|largest| kept.length() > largest);
+                if context.content_the_reference_passes_over_is_scanned() {
+                    self.named_unless_recognised(kept.as_ref(), context)?;
+                }
                 let part = Part {
                     role: PartRole::Child {
                         kind: Some(partition_kind(kept.as_ref(), context)?),
@@ -714,8 +721,26 @@ impl<'o> DiskImage<'o> {
         )?;
         self.disk
             .a_table_was_decoded(&table, &measured.image, &image)?;
+        self.named_unless_recognised(&measured.image, beyond)?;
         let part = regenerated(measured.image, context)?;
         self.pending.push_back(owed.handed_on_as(part));
+        Ok(())
+    }
+
+    fn named_unless_recognised(
+        &mut self,
+        partition: &dyn ObjectBytes,
+        context: &ModuleContext,
+    ) -> Result<(), InputError> {
+        let is_refused_by_its_size = context
+            .room_to_decode()
+            .is_some_and(|most| partition.length() > most);
+        if !is_refused_by_its_size && may_hold_a_volume_none_recognises(partition, &context.work())?
+        {
+            self.pending.push_back(ModuleOutput::Fact(Fact::Unsupported(
+                Unsupported::PartitionNoneRecognises,
+            )));
+        }
         Ok(())
     }
 
