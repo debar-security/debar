@@ -35,7 +35,7 @@ use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::{Object, ReadingCharged, Regenerable};
 
-const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 8;
+const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 12;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";

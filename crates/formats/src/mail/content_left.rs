@@ -15,7 +15,7 @@ use crate::object::Object;
 
 const WORK_OF_LOOKING_THROUGH_A_TEXT_IN_BYTES: usize = 384;
 const WORK_OF_LOOKING_AT_A_PIECE_IN_BYTES: usize = 48;
-const WORK_OF_COMPARING_A_LINE_IN_BYTES: usize = 128;
+const WORK_OF_COMPARING_A_LINE_IN_BYTES: usize = 64;
 const BYTES_LOOKED_AT_OF_A_LINE: usize = 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
