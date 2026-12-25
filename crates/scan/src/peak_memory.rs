@@ -4,6 +4,7 @@ use debar_matching::{
 };
 use debar_platform::spill::PAGE_BYTES;
 
+use crate::account_of_an_object::ROOM_FOR_THE_ACCOUNTS;
 use crate::byte_store::CHUNK_LENGTH;
 use crate::settings::ScanSettings;
 
@@ -36,6 +37,7 @@ impl ScanSettings<'_> {
         let matching = &limits.matching;
         [
             Some(SCAN_FIXED_STATE_BYTES),
+            Some(ROOM_FOR_THE_ACCOUNTS),
             limits.largest_matching_state,
             limits.most_produced_bytes_held,
             Some(self.byte_store_working_bytes()),

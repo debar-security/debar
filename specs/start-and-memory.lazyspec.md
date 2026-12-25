@@ -56,7 +56,7 @@ How soon Debar is ready to scan and how much memory it holds, with every pinned 
 - The matching state the image's signatures need is held once per scan, not once per level: a ZIP stored 6 levels deep, each level holding parts of 20,000 counted signatures, peaks less than one level's matching state above the same ZIP stored once.
 - A level holds at most 16 KiB beside its finds and what `memory.container-reading` and `memory.decoder` count: a stored RAR, ZIP or CAB archive nested 13 deep peaks at most 16 KiB for each level above the same archive nested 3 deep.
 
-## One Scan's Peak Memory At The Default Settings Is At Most 2,738,065,540 Bytes
+## One Scan's Peak Memory At The Default Settings Is At Most 2,739,114,116 Bytes
 
 - It is the peak "One Scan's Peak Heap Never Passes The Peak Its Settings Give" computes from the default settings, the amount `memory.budget` admits one scan by.
 
