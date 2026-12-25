@@ -1,6 +1,11 @@
 use debar_image::ObjectKind;
+use debar_platform::input::InputError;
 
 use crate::module::FormatModule;
+use crate::object::Object;
+use crate::where_it_ends::WhereItEnds;
+
+pub type KindShownByItsMarks = fn(&Object<'_>) -> Result<Option<ObjectKind>, InputError>;
 
 #[derive(Clone, Copy)]
 pub struct Format {
@@ -8,6 +13,8 @@ pub struct Format {
     pub kinds: &'static [ObjectKind],
     pub found_inside: &'static [ObjectKind],
     pub opened_by: &'static [&'static dyn FormatModule],
+    pub ends: WhereItEnds,
+    pub marked_away_from_its_first_byte: Option<KindShownByItsMarks>,
 }
 
 pub const FORMATS: &[Format] = &[
@@ -59,6 +66,15 @@ pub const FORMATS: &[Format] = &[
     crate::plain_text::FORMAT,
     crate::windows_executables::FORMAT,
 ];
+
+pub fn formats_marked_away_from_the_first_byte()
+-> impl Iterator<Item = (&'static [ObjectKind], KindShownByItsMarks)> {
+    FORMATS.iter().filter_map(|format| {
+        format
+            .marked_away_from_its_first_byte
+            .map(|kind_shown_in| (format.kinds, kind_shown_in))
+    })
+}
 
 pub const BUILT_IN_MODULES: &[&dyn FormatModule] = {
     const HOW_MANY: usize = {

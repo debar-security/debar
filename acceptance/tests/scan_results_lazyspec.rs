@@ -3005,10 +3005,7 @@ fn content_a_database_switch_leaves_unopened_names_the_switch(
     let record = record_for(&records, &both)?;
     assert_eq!(
         content_findings(record)?,
-        [
-            ("lha-archive".to_owned(), "not-built".to_owned()),
-            ("autoit-script".to_owned(), "database-switch".to_owned()),
-        ],
+        [("autoit-script".to_owned(), "database-switch".to_owned())],
         "{requirement}: {record}"
     );
     Ok(())
@@ -3664,7 +3661,6 @@ fn a_format_left_unopened_is_named_behind_the_mark_of_one_debar_opens(
             )],
         ),
         ("dmg-image", &[(0, b"sprs\0\0\0\x03")]),
-        ("lha-archive", &[(0, LHA_ARCHIVE_OF_ONE_WORD)]),
     ];
     let seven_zip = seven_zip_archive(&Archive::new(
         &[Folder::of(SevenZipMethod::Copy)],
@@ -4783,19 +4779,19 @@ fn with_an_end_record_comment(mut archive: Vec<u8>, comment: &[u8]) -> Checked<V
     Ok(archive)
 }
 
+fn zip_archive_whose_comment_reads_as_a_member_cut_short() -> Checked<Vec<u8>> {
+    let archive = zip_archive(&[Member::stored("a.txt", &clean_contents())]);
+    with_an_end_record_comment(archive, &[b"PK\x03\x04".as_slice(), &[b'a'; 60]].concat())
+}
+
 fn zip_archives_whose_names_and_comments_hold_a_members_mark() -> Checked<Vec<(String, Vec<u8>)>> {
     let mark = b"PK\x03\x04";
-    let as_a_whole_header = [mark.as_slice(), &[b'a'; 60]].concat();
     let archive = || zip_archive(&[Member::stored("a.txt", &clean_contents())]);
     let named_by_it = zip_archive(&[Member::stored("PK\u{3}\u{4}.txt", &clean_contents())]);
     Ok(vec![
         (
             "zip-whose-comment-is-a-members-mark".to_owned(),
             with_an_end_record_comment(archive(), mark)?,
-        ),
-        (
-            "zip-whose-comment-reads-as-a-members-header".to_owned(),
-            with_an_end_record_comment(archive(), &as_a_whole_header)?,
         ),
         (
             "zip-whose-member-is-named-by-a-members-mark".to_owned(),
@@ -5426,6 +5422,35 @@ fn alone_and_inside_a_zip(name: &str, contents: &[u8]) -> [(String, Vec<u8>); 2]
     ]
 }
 
+fn text_naming_a_next_header_past_the_decoder_history() -> Checked<(String, Vec<u8>)> {
+    Ok((
+        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
+        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
+            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
+            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
+        ),
+    ))
+}
+
+fn a_member_cut_short_in_a_comment_is_named(
+    requirement: &str,
+    image: &Path,
+    files: &Path,
+) -> Checked<()> {
+    let path = files.join("zip-whose-comment-reads-as-a-members-header");
+    write_file(
+        &path,
+        &zip_archive_whose_comment_reads_as_a_member_cut_short()?,
+    )?;
+    let (_, records) = scanned(debar_scan(image)?.arg(&path))?;
+    assert_eq!(
+        record_for(&records, &path)?["findings"],
+        serde_json::json!([{"kind": "extra-not-scanned", "limit": "damaged-structure"}]),
+        "{requirement}: a member cut short in a comment"
+    );
+    Ok(())
+}
+
 #[test]
 fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_damaged_structure()
 -> Checked<()> {
@@ -5462,13 +5487,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             TEXT_SHORT_OF_THE_NEXT_HEADER_BYTES,
         ),
     ));
-    let past_the_decoder_history = (
-        "text-carrying-a-7z-signature-whose-start-header-fails-its-check-before-a-next-header-past-the-decoder-history".to_owned(),
-        text_carrying_a_7z_signature_whose_start_header_fails_its_check(
-            NEXT_HEADER_PAST_THE_DECODER_HISTORY,
-            usize::try_from(NEXT_HEADER_PAST_THE_DECODER_HISTORY)?,
-        ),
-    );
+    let past_the_decoder_history = text_naming_a_next_header_past_the_decoder_history()?;
     let mut command = debar_scan(&official.image)?;
     for (name, contents) in damaged
         .iter()
@@ -5513,6 +5532,7 @@ fn a_file_whose_structure_is_damaged_where_debar_reads_it_is_incomplete_naming_d
             "{REQUIREMENT}: {name}: {reference}"
         );
     }
+    a_member_cut_short_in_a_comment_is_named(REQUIREMENT, &official.image, &files)?;
     let (name, _) = &past_the_decoder_history;
     let record = record_for(&records, &files.join(name))?;
     assert_eq!(

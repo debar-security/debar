@@ -3,8 +3,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, PlacesOnceDecoded,
-    Regenerable, ReleasedLater, TablesRead, ToldByItsListing,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow,
+    PlacesOnceDecoded, Regenerable, ReleasedLater, TablesRead, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -27,6 +27,20 @@ pub(crate) enum Embedding {
     InBytesAPartWasScannedFrom,
     MemberToldOfByItsListing(ToldByItsListing),
     ObjectOfItsOwn,
+    TheObjectAsAnotherFormat,
+    WhatStandsBehindAnEnd,
+}
+
+impl Embedding {
+    pub(crate) const fn was_found_by_marks_inside_another(self) -> bool {
+        match self {
+            Self::FragmentOfAMemberAPartScanned
+            | Self::InBytesAPartWasScannedFrom
+            | Self::MemberToldOfByItsListing(_)
+            | Self::ObjectOfItsOwn => true,
+            Self::TheObjectAsAnotherFormat | Self::WhatStandsBehindAnEnd => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

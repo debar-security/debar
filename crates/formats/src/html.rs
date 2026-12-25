@@ -52,6 +52,7 @@ use crate::module::{
 use crate::object::Object;
 
 pub use crate::html::links::links_in;
+use crate::where_it_ends::WhereItEnds;
 
 pub struct HtmlPages;
 
@@ -62,6 +63,10 @@ pub const FORMAT: Format = Format {
     kinds: &PAGE_KINDS,
     found_inside: &[],
     opened_by: &[&HTML_PAGES],
+    ends: WhereItEnds::NotTold {
+        because: "a text is read to the end of the object",
+    },
+    marked_away_from_its_first_byte: None,
 };
 
 const PAGE_KINDS: [ObjectKind; 1] = [ObjectKind::Html];
