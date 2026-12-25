@@ -5590,7 +5590,8 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Lha
         | ObjectKind::AutoIt
         | ObjectKind::HangulOle2
-        | ObjectKind::Ole2 => VolumeBehindTheMark::Named,
+        | ObjectKind::Ole2
+        | ObjectKind::OneNote => VolumeBehindTheMark::Named,
         ObjectKind::Text
         | ObjectKind::TextUtf8
         | ObjectKind::TextUtf16LittleEndian
@@ -5645,7 +5646,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Xar
         | ObjectKind::ScannerMetadata
         | ObjectKind::PostScript
-        | ObjectKind::OneNote
         | ObjectKind::PythonCompiled
         | ObjectKind::AiModel
         | ObjectKind::HfsPlusPartition

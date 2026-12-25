@@ -21,6 +21,7 @@ use acceptance::ole2_document::{
     Node, directory_entry_offset, ole2_document,
     ole2_document_whose_first_stream_has_two_sectors_exchanged, ole2_document_with_layout,
 };
+use acceptance::onenote_file::section_saved_online;
 use acceptance::rtf_document::{ole1_object, package};
 use acceptance::seven_zip_archive::{
     Archive, Entry as SevenZipEntry, Folder, Method as SevenZipMethod, seven_zip_archive,
@@ -1550,7 +1551,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_XML_XL", "excel-2003-xml-document"),
     ("CL_TYPE_XDP", "xdp-package"),
     ("CL_TYPE_XML_HWP", "hwp-xml-document"),
-    ("CL_TYPE_ONENOTE", "onenote-document"),
     ("CL_TYPE_HTML_UTF16", "utf-16-web-page"),
     ("CL_TYPE_UUENCODED", "uuencoded-file"),
     ("CL_TYPE_SCRENC", "encoded-script"),
@@ -3591,6 +3591,18 @@ fn documents_holding(marks: &[(usize, &[u8])]) -> Checked<Vec<(&'static str, Vec
                 .ok_or("a short disk")?,
         ),
     )];
+    let around = section_saved_online(&[&vec![b'D'; DISK_IMAGE_LENGTH]]);
+    let begins = around
+        .windows(OLE2_SECTOR_BYTES)
+        .position(|bytes| bytes == [b'D'; OLE2_SECTOR_BYTES])
+        .ok_or("no attached file")?;
+    if marks.iter().all(|(at, _)| *at >= begins) {
+        let attached = vec![0; (2 * DISK_IMAGE_LENGTH).saturating_sub(around.len())];
+        documents.push((
+            "onenote",
+            marked(&section_saved_online(&[&attached]), marks),
+        ));
+    }
     if marks.iter().all(|(at, _)| *at < HWP_3_FREE_TEXT_END) {
         documents.push(("hwp3", marked(&hangul3, marks)));
     }

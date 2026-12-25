@@ -61,6 +61,7 @@ use acceptance::hangul3_document::{
     drawing, paragraph, picture,
 };
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::onenote_file::{section_on_disk, section_saved_online};
 use acceptance::seven_zip_archive::{
     Archive as SevenZipArchive, Entry, Folder, Method, crc32, seven_zip_archive,
 };
@@ -95,6 +96,7 @@ const FILE_TYPES: &str = "\
 0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2
 0:0:45474741:EGG:CL_TYPE_ANY:CL_TYPE_EGG
 0:0:414c5a01:ALZ:CL_TYPE_ANY:CL_TYPE_ALZ
+0:0:e4525c7b8cd8a74daeb15378d02996d3:OneNote:CL_TYPE_ANY:CL_TYPE_ONENOTE
 0:0:535a4444:compress.exed:CL_TYPE_ANY:CL_TYPE_MSSZDD
 1:*:a3484bbe986c4aa9994c530a86d6487d41553321454130(35|36):AutoIt:CL_TYPE_ANY:CL_TYPE_AUTOIT
 0:2:2d6c68:LHA:CL_TYPE_ANY:CL_TYPE_LHA_LZH
@@ -116,6 +118,7 @@ const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
 const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
 const ZIP_MAGIC_BYTES: usize = 4;
+const SECTION_MARK_BYTES: usize = 16;
 const LARGE_STREAM_BYTES: usize = 5_000;
 const EGG_MAGIC_BYTES: usize = 4;
 const ALZ_MAGIC_BYTES: usize = 4;
@@ -304,6 +307,18 @@ fn planted_autoit_script(version: Version) -> Planted {
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
         file: written.bytes,
+    }
+}
+
+fn planted_section(name: &'static str, file: Vec<u8>, embedded: &Range<usize>) -> Planted {
+    Planted {
+        name: name.to_owned(),
+        markers: MARKERS.len(),
+        structure: vec![SECTION_MARK_BYTES..embedded.start, embedded.end..file.len()],
+        file,
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
     }
 }
 
@@ -519,6 +534,21 @@ fn planted_solid_egg_archive() -> Planted {
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
     }
+}
+
+fn planted_section_kept_on_disk() -> Planted {
+    let section = section_on_disk(&[&planted_ole2_document().file]);
+    planted_section("onenote-on-disk", section.bytes, &section.file_data[0])
+}
+
+fn planted_section_saved_online() -> Planted {
+    let embedded = planted_ole2_document().file;
+    let file = section_saved_online(&[&embedded]);
+    let at = file
+        .windows(embedded.len())
+        .position(|window| window == embedded)
+        .unwrap();
+    planted_section("onenote-saved-online", file, &(at..at + embedded.len()))
 }
 
 fn planted_disk_image() -> Planted {
@@ -1123,6 +1153,8 @@ fn a_container_damaged_in_one_byte_never_loses_a_part_silently() {
         planted_egg_archive(),
         planted_solid_egg_archive(),
         planted_alz_archive(),
+        planted_section_kept_on_disk(),
+        planted_section_saved_online(),
         planted_7z_archive(),
         planted_arj_archive(),
         planted_tnef_file(),

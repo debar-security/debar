@@ -198,6 +198,14 @@ Each case is one `##` section with the same fields, in this order:
 - **Proved by**: `specs/ole2-documents.lazyspec.md`, "The Storages A PowerPoint Document Holds Compressed Are Scanned As Objects Of Their Own".
 - **Never a false positive because**: a storage is inflated from the document by the same rules wherever it lies, and is the same object as in a document whose storages the reference scanner reads. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
 
+## Every file a OneNote section saved online holds is scanned
+
+- **Debar reports**: in native mode, the detections in what the reference scanner leaves out of a OneNote section handed out by OneDrive or SharePoint: pictures, files attached to a paragraph below another, to an earlier version of a page or to none, what follows the section's end or an object's properties, and an object's values that are runs of 64 bytes or more and no text of two-byte characters. Such a section whose structure is damaged names `damaged-structure`, one protected by a password `encrypted`, and one whose parts come in pieces `not-built`; a section kept on a disk names `onenote-document`. With nothing detected each is `incomplete`.
+- **The reference scanner reports**: only what the section's own bytes match and the files attached in an outline's own paragraphs, or, where it does not read the section, the embedded files up to the first that does not fit; and nothing about damage or a password. A file attached in two places it scans twice, where Debar scans the same bytes once, at the place the reference scans first.
+- **Settings that matter**: `limits.extra-content-objects`, `memory.extra-content` and `limits.extra-content-work`; what Debar adds is extra content (`specs/extra-content.lazyspec.md`). The comparison report leaves it out unless it is given `--unproved-extra-content`.
+- **Proved by**: `specs/onenote-files.lazyspec.md`, "What Else A OneNote Section Holds Is Scanned In Native Mode As Extra Content", "A OneNote Section Kept On A Disk Is Named As Not Wholly Scanned" and "A OneNote Section Whose Structure Is Damaged Is Named And Scanned As Far As It Is Read".
+- **Never a false positive because**: the bytes scanned are the files as they were put into the section, its values as they lie in it, or what lies beside its structure, never anything decoded from it. The comparison harness's proof of each such detection is still outstanding (Constitution §1).
+
 ## An OLE2 document whose content was not all accounted for is named as not wholly scanned
 
 - **Debar reports**: `bytes-in-use` or `content-found-and-not-handed-on`, with the cause `not-accounted-for`, for an OLE2 document in which bytes its own allocation tables say are in use were scanned in no part, or content was found and lost. The document is then `incomplete` where nothing is detected.

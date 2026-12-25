@@ -58,6 +58,7 @@ pub enum DocumentAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LeftByASwitch {
     RtfDocument,
+    OneNoteSection,
     CompressedFlashFile,
     MachOUniversalBinary,
     UpxPackedImage,
@@ -81,6 +82,7 @@ impl LeftByASwitch {
     pub const fn feature(self) -> EngineFeature {
         match self {
             Self::RtfDocument => EngineFeature::DocumentRtf,
+            Self::OneNoteSection => EngineFeature::ArchiveSis,
             Self::CompressedFlashFile => EngineFeature::DocumentSwf,
             Self::MachOUniversalBinary => EngineFeature::MachOParsing,
             Self::UpxPackedImage | Self::UpackPackedImageInTwoSections => EngineFeature::UnpackUpx,
@@ -104,6 +106,7 @@ impl LeftByASwitch {
 pub enum Unsupported {
     CompressionMethod,
     MacroSheetInABookStream,
+    OneNoteSectionKeptOnADisk,
     RtfContentOutsideObjectData,
     WebPageCutShortAtAStyleEnd,
     WebPageStyleAfterUndecodableData,

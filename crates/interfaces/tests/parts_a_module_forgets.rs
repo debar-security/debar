@@ -33,6 +33,9 @@ mod lha_archive;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/src/onenote_file.rs"]
+#[allow(dead_code)]
+mod onenote_file;
 #[path = "../../../acceptance/src/prefix_code_lengths.rs"]
 #[allow(dead_code)]
 mod prefix_code_lengths;
@@ -80,8 +83,8 @@ use bzip2_files::bzip2_file;
 use debar_formats::{
     ALZ_ARCHIVES, ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, EGG_ARCHIVES, FormatModule,
     HANGUL_3_DOCUMENTS, LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS,
-    Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
-    ZIP_ARCHIVES,
+    ONENOTE_SECTIONS, Object, PartSource, RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage,
+    TNEF_FILES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -94,6 +97,7 @@ use lha_archive::{Entry as LhaEntry, lha_archive};
 use ole2_document::{
     Node, directory_entry_offset, ole2_document, ole2_document_with_layout, sector_offset,
 };
+use onenote_file::{attachment, author, id, image, outline, outline_element, page, section_of};
 use rar_of_each_version::PackedBy;
 use rar14_archive::{Archive14, Comment14, Entry14};
 use scans_by_one_module::scanned_by;
@@ -233,6 +237,23 @@ fn a_stream_a_module_forgets_is_named_whichever_it_is() {
     for document in document_and_one_whose_small_sector_stream_runs_on_into_a_large_stream() {
         each_part_forgotten_is_named(&OLE2_DOCUMENTS, &document, LENGTHS.len());
     }
+}
+
+#[test]
+fn a_file_or_picture_in_a_section_saved_online_that_a_module_forgets_is_named_whichever_it_is() {
+    let [first, second, third, picture] =
+        [(0, 70), (1, 6_000), (2, 513), (3, 900)].map(|(name, length)| text(name, length));
+    let mut objects = Vec::new();
+    objects.extend(attachment(0x20_100, "first.bin", &first));
+    objects.extend(attachment(0x20_102, "second.bin", &second));
+    objects.extend(attachment(0x20_104, "third.bin", &third));
+    objects.extend(image(0x20_106, &picture));
+    let held = [0x20_100, 0x20_102, 0x20_104, 0x20_106].map(id).to_vec();
+    objects.push(outline(0x20_010, vec![id(0x20_020)]));
+    objects.push(outline_element(0x20_020, held, Vec::new()));
+    objects.push(author(0x20_021));
+    let section = section_of(vec![page(0, vec![id(0x20_010)], objects)]).bytes();
+    each_part_forgotten_is_named(&ONENOTE_SECTIONS, &section, 4);
 }
 
 #[test]

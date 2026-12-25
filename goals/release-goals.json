@@ -58,7 +58,8 @@
         "OLE2 streams and VBA project text",
         "RTF embedded objects",
         "HWP 5 text, scripts, embedded items and distribution copies",
-        "HWP 3 text, pictures and embedded objects"
+        "HWP 3 text, pictures and embedded objects",
+        "Files embedded in OneNote sections"
       ],
       "gaps": [
         "Password-protected documents",
@@ -175,7 +176,7 @@
       "have": [
         "Byte store with encrypted spill",
         "Error and not-scanned records",
-        "Every part handed on or named: 7z, ARJ, EGG, ALZ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3"
+        "Every part handed on or named: 7z, ARJ, EGG, ALZ, LHA, SZDD, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections"
       ],
       "gaps": [
         "Every part handed on or named, still to be proven: ZIP, RAR, CAB, TAR, CPIO, gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"

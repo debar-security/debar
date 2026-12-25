@@ -621,6 +621,13 @@ fn rtf() {
     );
 }
 
+fn onenote() {
+    use acceptance::onenote_file::{section_on_disk, section_saved_online};
+    let files = [TEXT, CSV, C_SOURCE];
+    out("onenote", "on_a_disk.one", &section_on_disk(&files).bytes);
+    out("onenote", "saved_online.one", &section_saved_online(&files));
+}
+
 fn pdf_encrypted() {
     use encrypted_pdf::{Handler, Part, encrypted_pdf};
     let parts = [
@@ -835,6 +842,7 @@ fn main() {
     disk_images();
     ole2();
     rtf();
+    onenote();
     pdf_encrypted();
     pictures();
     packers();

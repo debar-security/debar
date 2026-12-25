@@ -59,6 +59,7 @@ use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use serde_json::{Value, json};
 
+use acceptance::onenote_file::{section_on_disk, section_saved_online};
 use acceptance::rtf_document::{embedding, hex, ole1_object, package};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
@@ -230,6 +231,19 @@ fn universal_binary_of(slice: &[u8]) -> Vec<u8> {
     file
 }
 
+fn onenote_sections() -> Vec<Switched> {
+    let text = text();
+    vec![Switched {
+        switch: "archive-sis",
+        line: "ARCHIVE:0x3ffffbff",
+        left: json!("onenote-document"),
+        files: vec![
+            ("on a disk", section_on_disk(&[&text]).bytes),
+            ("in a package", section_saved_online(&[&text])),
+        ],
+    }]
+}
+
 fn documents() -> Vec<Switched> {
     let office = |folder: &str| {
         zip_archive(&[
@@ -372,6 +386,7 @@ fn every_switch_a_compile_names_changes_what_a_scan_finds() {
     let rows = [
         packed_executables(),
         documents(),
+        onenote_sections(),
         pictures_left_without_fingerprint(),
     ];
     for (at, switched) in rows.into_iter().flatten().enumerate() {
