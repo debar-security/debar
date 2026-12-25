@@ -1,6 +1,7 @@
 mod codes_by_place;
 mod randomised_blocks;
 mod symbol_words;
+mod symbols_followed;
 
 use std::sync::LazyLock;
 
@@ -9,14 +10,14 @@ use debar_platform::input::InputError;
 
 use crate::bzip2_stream::codes_by_place::CodesByPlace;
 use crate::bzip2_stream::randomised_blocks::FlippedBits;
-use crate::bzip2_stream::symbol_words::SymbolWords;
+use crate::bzip2_stream::symbols_followed::{
+    PaidAsTheyAreDecoded, PaidWithTheBytesScanned, SymbolsFollowed, units_for,
+};
 use crate::compressed_bits::HighBitsFirst;
 use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode};
 
-const UNITS_FOR_A_SYMBOLS_BIT: u64 = 1;
-const UNITS_FOR_A_SORTED_BYTE: u64 = 3;
 const STREAM_MAGIC: [u8; 3] = *b"BZh";
 const SMALLEST_LEVEL: u8 = b'1';
 const LARGEST_LEVEL: u8 = b'9';
@@ -57,31 +58,55 @@ enum BlockReading {
     ByTheReferenceInAlz,
 }
 
-impl BlockReading {
-    fn codes(self, lengths: &[u8], work: &WorkMeter) -> Result<Option<Codes>, InputError> {
-        Ok(match self {
-            Self::OfTheFormat | Self::ByTheReferenceInEgg => {
-                Some(Codes::Canonical(PrefixCode::canonical(lengths, work)?))
+enum CodesOfABlock {
+    Canonical(Vec<PrefixCode>),
+    ByPlace(Vec<CodesByPlace>),
+}
+
+impl CodesOfABlock {
+    const fn none_yet(reading: BlockReading) -> Self {
+        match reading {
+            BlockReading::OfTheFormat | BlockReading::ByTheReferenceInEgg => {
+                Self::Canonical(Vec::new())
             }
-            Self::ByTheReferenceInAlz => CodesByPlace::of(lengths, work)?.map(Codes::ByPlace),
-        })
+            BlockReading::ByTheReferenceInAlz => Self::ByPlace(Vec::new()),
+        }
+    }
+
+    fn take_in(&mut self, lengths: &[u8], work: &WorkMeter) -> Result<Read<()>, InputError> {
+        match self {
+            Self::Canonical(codes) => codes.push(PrefixCode::canonical(lengths, work)?),
+            Self::ByPlace(codes) => match CodesByPlace::of(lengths, work)? {
+                Some(code) => codes.push(code),
+                None => return Ok(Read::Invalid),
+            },
+        }
+        Ok(Read::Value(()))
     }
 }
 
-enum Codes {
-    Canonical(PrefixCode),
-    ByPlace(CodesByPlace),
+trait SymbolCode {
+    fn decode(
+        &self,
+        next_bit: impl FnMut() -> Result<Option<bool>, InputError>,
+    ) -> Result<Decoded, InputError>;
 }
 
-impl Codes {
+impl SymbolCode for PrefixCode {
     fn decode(
         &self,
         next_bit: impl FnMut() -> Result<Option<bool>, InputError>,
     ) -> Result<Decoded, InputError> {
-        match self {
-            Self::Canonical(codes) => codes.decode(next_bit),
-            Self::ByPlace(codes) => codes.decode(next_bit),
-        }
+        self.decode(next_bit)
+    }
+}
+
+impl SymbolCode for CodesByPlace {
+    fn decode(
+        &self,
+        next_bit: impl FnMut() -> Result<Option<bool>, InputError>,
+    ) -> Result<Decoded, InputError> {
+        self.decode(next_bit)
     }
 }
 
@@ -436,21 +461,22 @@ impl<'o> Bzip2<'o> {
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
         };
-        let mut codes = Vec::new();
+        let mut codes = CodesOfABlock::none_yet(self.reading);
         for _ in 0..groups {
             let lengths_at = self.bits.bits_taken();
             let lengths = self.code_lengths(alphabet)?;
             self.charge_bits_since(lengths_at)?;
             match lengths {
-                Some(Read::Value(lengths)) => match self.reading.codes(&lengths, &self.work)? {
-                    Some(code) => codes.push(code),
-                    None => return Ok(Some(Read::Invalid)),
-                },
+                Some(Read::Value(lengths)) => {
+                    if let Read::Invalid = codes.take_in(&lengths, &self.work)? {
+                        return Ok(Some(Read::Invalid));
+                    }
+                }
                 Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
                 None => return Ok(None),
             }
         }
-        let vector = match self.symbols(&used, &selectors, &codes)? {
+        let vector = match self.symbols_paid_for(&used, &selectors, &codes)? {
             Some(Read::Value(vector)) => vector,
             Some(Read::Invalid) => return Ok(Some(Read::Invalid)),
             None => return Ok(None),
@@ -556,17 +582,32 @@ impl<'o> Bzip2<'o> {
     }
 
     fn charge_bits_since(&self, bit: u64) -> Result<(), InputError> {
-        self.charge_symbols(self.bits.bits_taken().saturating_sub(bit), 0)
-    }
-
-    fn charge_symbols(&self, bits: u64, sorted_bytes: u32) -> Result<(), InputError> {
         match self.symbols_paid {
             SymbolsPaid::WithTheBytesScanned => Ok(()),
-            SymbolsPaid::AsTheyAreDecoded => self.work.charge_within_the_budget(
-                bits.saturating_mul(UNITS_FOR_A_SYMBOLS_BIT).saturating_add(
-                    u64::from(sorted_bytes).saturating_mul(UNITS_FOR_A_SORTED_BYTE),
-                ),
-            ),
+            SymbolsPaid::AsTheyAreDecoded => {
+                let bits = self.bits.bits_taken().saturating_sub(bit);
+                self.work.charge_within_the_budget(units_for(bits, 0))
+            }
+        }
+    }
+
+    fn symbols_paid_for(
+        &mut self,
+        used: &[u8],
+        selectors: &[u8],
+        codes: &CodesOfABlock,
+    ) -> Result<Option<Read<Vec<u32>>>, InputError> {
+        let paid_as_decoded = PaidAsTheyAreDecoded::starting_at(self.bits.bits_taken(), &self.work);
+        match (codes, self.symbols_paid) {
+            (CodesOfABlock::Canonical(codes), SymbolsPaid::WithTheBytesScanned) => {
+                self.symbols(used, selectors, codes, PaidWithTheBytesScanned)
+            }
+            (CodesOfABlock::Canonical(codes), SymbolsPaid::AsTheyAreDecoded) => {
+                self.symbols(used, selectors, codes, paid_as_decoded)
+            }
+            (CodesOfABlock::ByPlace(codes), _) => {
+                self.symbols(used, selectors, codes, paid_as_decoded)
+            }
         }
     }
 
@@ -574,7 +615,8 @@ impl<'o> Bzip2<'o> {
         &mut self,
         used: &[u8],
         selectors: &[u8],
-        codes: &[Codes],
+        codes: &[impl SymbolCode],
+        mut followed: impl SymbolsFollowed,
     ) -> Result<Option<Read<Vec<u32>>>, InputError> {
         let end_of_block = u16::try_from(used.len().saturating_add(1)).unwrap_or(u16::MAX);
         let largest = usize::try_from(self.largest_block).unwrap_or(0);
@@ -583,13 +625,9 @@ impl<'o> Bzip2<'o> {
         let mut decoded = 0u32;
         let mut run = 0u32;
         let mut run_weight = 1u32;
-        let mut begins_at = self.bits.bits_taken();
-        let mut words = SymbolWords::starting_at(begins_at);
-        let mut paid_up_to = begins_at;
         loop {
             if decoded.is_multiple_of(SYMBOLS_PER_GROUP) {
-                self.charge_symbols(begins_at.saturating_sub(paid_up_to), SYMBOLS_PER_GROUP)?;
-                paid_up_to = begins_at;
+                followed.before_a_group()?;
             }
             let group = usize::try_from(decoded / SYMBOLS_PER_GROUP).unwrap_or(usize::MAX);
             let Some(code) = selectors
@@ -604,9 +642,7 @@ impl<'o> Bzip2<'o> {
                 Decoded::InputEnded => return Ok(None),
                 Decoded::NoSuchCode => return Ok(Some(Read::Invalid)),
             };
-            let ends_at = self.bits.bits_taken();
-            words.hold_a_symbol(begins_at, ends_at);
-            begins_at = ends_at;
+            followed.behind_a_symbol(&self.bits);
             if symbol == RUN_A || symbol == RUN_B {
                 if run_weight >= LONGEST_RUN_WEIGHT {
                     return Ok(Some(Read::Invalid));
@@ -622,13 +658,13 @@ impl<'o> Bzip2<'o> {
                 if vector.len().saturating_add(run_length) > largest {
                     return Ok(Some(Read::Invalid));
                 }
-                self.charge_symbols(0, run)?;
+                followed.before_a_run(run)?;
                 vector.resize(vector.len().saturating_add(run_length), u32::from(byte));
                 run = 0;
                 run_weight = 1;
             }
             if symbol == end_of_block {
-                self.last_block.words_reach = words.reach();
+                self.last_block.words_reach = followed.words_reach();
                 return Ok(Some(Read::Value(vector)));
             }
             if vector.len() >= largest {
@@ -737,10 +773,7 @@ impl Block {
             .unwrap_or(0);
         self.at = entry >> 8;
         self.fetched = self.fetched.saturating_add(1);
-        let byte = u8::try_from(entry & 0xff).unwrap_or(0);
-        self.flipped
-            .as_mut()
-            .map_or(byte, |flipped| byte ^ flipped.next_bit())
+        u8::try_from(entry & 0xff).unwrap_or(0)
     }
 
     const fn start_the_next_run(&mut self) {
@@ -758,6 +791,15 @@ impl Block {
     }
 
     fn emit(&mut self, into: &mut [u8]) -> usize {
+        let Some(mut flipped) = self.flipped.take() else {
+            return self.emit_each(into, |byte| byte);
+        };
+        let written = self.emit_each(into, |byte| byte ^ flipped.next_bit());
+        self.flipped = Some(flipped);
+        written
+    }
+
+    fn emit_each(&mut self, into: &mut [u8], mut as_written: impl FnMut(u8) -> u8) -> usize {
         let mut written = 0usize;
         while let Some(slot) = into.get_mut(written) {
             if self.run_left > 0 {
@@ -767,12 +809,13 @@ impl Block {
                 written = written.saturating_add(1);
                 continue;
             }
-            if self.takes_a_byte_past_its_last() {
+            if self.fetched >= self.length {
+                if !self.takes_a_byte_past_its_last() {
+                    break;
+                }
                 self.a_count_was_missing = true;
-            } else if self.fetched >= self.length {
-                break;
             }
-            let byte = self.fetch();
+            let byte = as_written(self.fetch());
             if self.repeats == BYTES_BEFORE_A_COUNT {
                 self.run_byte = self.previous.unwrap_or(0);
                 self.run_left = u32::from(byte);
@@ -865,6 +908,9 @@ mod tests {
             &format!("{one_selector}{three_codes_of_two_bits}{run_of_17_digits}10000000"),
         );
         let bytes = (1u64 << 17) - 1;
-        assert!(units >= bytes * UNITS_FOR_A_SORTED_BYTE, "{units}");
+        assert!(
+            units >= bytes * symbols_followed::UNITS_FOR_A_SORTED_BYTE,
+            "{units}"
+        );
     }
 }
