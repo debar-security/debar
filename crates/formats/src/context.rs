@@ -14,6 +14,7 @@ use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::limits::{Limit, Reached, Room};
+use crate::module::ToldByItsListing;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -62,6 +63,7 @@ pub struct ModuleContext<'s> {
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
+    told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
     content_switches: ContentSwitches,
 }
@@ -360,6 +362,7 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            told_by_its_listing: None,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
@@ -369,6 +372,17 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
         self.accounts = accounts;
         self
+    }
+
+    #[must_use]
+    pub const fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
+        self.told_by_its_listing = listing;
+        self
+    }
+
+    #[must_use]
+    pub const fn told_by_its_listing(&self) -> Option<ToldByItsListing> {
+        self.told_by_its_listing
     }
 
     #[must_use]

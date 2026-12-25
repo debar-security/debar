@@ -1129,6 +1129,7 @@ fn a_tar_member_whose_sections_cannot_be_read_again_and_its_tar_are_each_reporte
     let tar = tar_holding(&program)?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
+        not_scanned: NotScannedRecords::Dropped,
         ..ScanSettings::default()
     };
     let scanned = |listed: &[Listed]| -> Outcome<_> {
@@ -1211,6 +1212,7 @@ fn an_object_whose_sections_cannot_be_read_again_is_not_cacheable() -> Outcome {
     let object = Pe::new().bytes()?;
     let settings = ScanSettings {
         matching: Matching::EveryMatch,
+        not_scanned: NotScannedRecords::Dropped,
         ..ScanSettings::default()
     };
     let scanned = |listed: &[Listed]| -> Outcome<_> {

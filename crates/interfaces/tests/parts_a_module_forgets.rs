@@ -12,6 +12,9 @@ mod arj_archive;
 #[path = "../../../acceptance/tests/builders/autoit_script.rs"]
 #[allow(dead_code)]
 mod autoit_script;
+#[path = "../../../acceptance/src/bzip2_files.rs"]
+#[allow(dead_code)]
+mod bzip2_files;
 #[path = "../../../acceptance/src/hangul3_document.rs"]
 #[allow(dead_code)]
 mod hangul3_document;
@@ -24,6 +27,9 @@ mod lha_archive;
 #[path = "../../../acceptance/src/ole2_document.rs"]
 #[allow(dead_code)]
 mod ole2_document;
+#[path = "../../../acceptance/src/prefix_code_lengths.rs"]
+#[allow(dead_code)]
+mod prefix_code_lengths;
 #[path = "../../../acceptance/tests/builders/rar14_archive.rs"]
 #[allow(dead_code)]
 mod rar14_archive;
@@ -57,14 +63,18 @@ mod szdd_file;
 #[path = "../../../acceptance/src/tnef_file.rs"]
 #[allow(dead_code)]
 mod tnef_file;
+#[path = "../../../acceptance/src/zip_archive.rs"]
+#[allow(dead_code)]
+mod zip_archive;
 
 use autoit_script::{
     EQUALS, Member, TOKENISED_SCRIPT, Version, autoit_archive, quoted, script, variable,
 };
+use bzip2_files::bzip2_file;
 use debar_formats::{
     ARJ_ARCHIVES, AUTOIT_SCRIPTS, AccountsForItself, FormatModule, HANGUL_3_DOCUMENTS,
     LHA_ARCHIVES, ModuleContext, ModuleError, ModuleOutput, OLE2_DOCUMENTS, Object, PartSource,
-    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES,
+    RAR_ARCHIVES, SEVEN_ZIP_ARCHIVES, SZDD_FILES, Stage, TNEF_FILES, ZIP_ARCHIVES,
 };
 use debar_image::ObjectKind;
 use debar_scan::{NotScannedCause, ScanReport, Verdict};
@@ -86,6 +96,7 @@ use tnef_file::{
     BODY, TEXT_VALUE, data, message_properties, message_text, packed_rich_text, property,
     property_list, rich_text_property, title, tnef_file, version,
 };
+use zip_archive::{Member as ZipMember, zip_archive};
 
 const END_OF_CHAIN: u32 = 0xffff_fffe;
 
@@ -472,5 +483,24 @@ fn a_file_or_comment_of_a_rar_archive_a_module_forgets_is_named_whichever_it_is(
             archive
         };
         each_part_forgotten_is_named(&RAR_ARCHIVES, &archive.bytes(), files.len() + 1);
+    }
+}
+
+#[test]
+fn a_member_of_a_zip_a_module_forgets_is_named_whichever_it_is() {
+    let lengths = [70, 6_000, 90_000, 9];
+    let texts: Vec<Vec<u8>> = (0u32..)
+        .zip(lengths)
+        .map(|(name, length)| text(name, length))
+        .collect();
+    let bzip2 = |name: &str, text: &[u8]| ZipMember::coded(name, 12, 0, &bzip2_file(text), text);
+    for member in [ZipMember::stored, ZipMember::deflated, bzip2] {
+        let members: Vec<ZipMember> = texts
+            .iter()
+            .enumerate()
+            .map(|(number, text)| member(&format!("member{number}"), text))
+            .collect();
+        let archive = zip_archive(&members);
+        each_part_forgotten_is_named(&ZIP_ARCHIVES, &archive, lengths.len());
     }
 }

@@ -677,6 +677,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/zip/zip64_records.rs",
+        name: "LOCATORS_ARE_LOOKED_FOR_WITHIN",
+        basis: Basis::Security {
+            risk: "programs find a ZIP64 locator up to 28 bytes ahead of its place, so a setting below that would let an archive they read differently be reported clean",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/zip/headers.rs",
         name: "LONGEST_NAME_TESTED",
         basis: Basis::Observed {
@@ -1171,6 +1178,13 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LONGEST_START_TESTED",
         basis: Basis::Format {
             fact: "a compressed SWF file starts with the three bytes CWS or ZWS, the longest start any kind left unopened is told by",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/zip/bytes_in_use.rs",
+        name: "LONGEST_DESCRIPTOR",
+        basis: Basis::Format {
+            fact: "a ZIP data descriptor is at most its four-byte mark, a four-byte checksum and two eight-byte sizes, 24 bytes",
         },
     },
     RecordedBound {

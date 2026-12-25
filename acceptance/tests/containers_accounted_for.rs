@@ -65,6 +65,7 @@ use acceptance::tnef_file::{
     rich_text_property, title, tnef_file, version,
 };
 use acceptance::xz_files::{Check, compressed_xz_file};
+use acceptance::zip_archive::{Member as ZipMember, zip_archive};
 use acceptance::{compile, lowercase_hex, scratch_directory, write_file};
 use autoit_script::{
     BEFORE_THE_SCRIPT, EQUALS, Member, PLAIN_SCRIPT, TOKENISED_SCRIPT, Version, autoit_archive,
@@ -95,6 +96,8 @@ const FILE_TYPES: &str = "\
 0:0:789f3e22:TNEF:CL_TYPE_ANY:CL_TYPE_TNEF
 0:0:48575020446f63756d656e742046696c652056332e3030201a0102030405:HWP3:CL_TYPE_ANY:CL_TYPE_HWP3
 0:0:60ea:ARJ:CL_TYPE_ANY:CL_TYPE_ARJ
+0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP
+1:*:504b0304:ZIP-SFX:CL_TYPE_ANY:CL_TYPE_ZIPSFX
 ";
 const SZDD_MARK_BYTES: usize = 8;
 const BYTES_OF_EIGHT_LITERALS: usize = 9;
@@ -104,6 +107,7 @@ const SEVEN_ZIP_MAGIC_BYTES: usize = 6;
 const SEVEN_ZIP_START_HEADER_BYTES: usize = 32;
 const DMG_MAGIC_BYTES: usize = 4;
 const OLE2_MAGIC_BYTES: usize = 8;
+const ZIP_MAGIC_BYTES: usize = 4;
 const LARGE_STREAM_BYTES: usize = 5_000;
 const LHA_MARK: Range<usize> = 2..7;
 const KEY_SEED: u32 = 0x1234_567d;
@@ -790,6 +794,52 @@ fn rar5_headers_resealed(file: &mut [u8]) {
     }
 }
 
+fn planted_zip_archive(inside: &[u8]) -> Planted {
+    let members: Vec<ZipMember> = MARKERS
+        .iter()
+        .zip([200, 900, 70, 5_000, 400])
+        .enumerate()
+        .map(|(number, (marker, length))| {
+            let text = text_starting_with(marker, length);
+            let name = format!("{number}.txt");
+            if number == 1 {
+                ZipMember::stored(&name, &text)
+            } else {
+                ZipMember::deflated(&name, &text)
+            }
+        })
+        .collect();
+    let archive = zip_archive(&members);
+    let start = inside.len();
+    let starts_with = |mark: &'static [u8], length: usize| {
+        archive
+            .windows(mark.len())
+            .enumerate()
+            .filter(move |(_, window)| *window == mark)
+            .map(move |(at, _)| start + at..start + at + length)
+    };
+    let mut structure: Vec<Range<usize>> = starts_with(b"PK\x03\x04", 35)
+        .chain(starts_with(b"PK\x01\x02", 51))
+        .chain(starts_with(b"PK\x05\x06", 22))
+        .collect();
+    if inside.is_empty() {
+        structure[0].start = ZIP_MAGIC_BYTES;
+    }
+    Planted {
+        name: if inside.is_empty() {
+            "zip".to_owned()
+        } else {
+            "zip-in-a-file".to_owned()
+        },
+        markers: MARKERS.len(),
+        resealed: |_| {},
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        structure,
+        file: [inside, &archive, inside].concat(),
+    }
+}
+
 fn scanner(directory: &Path) -> (Image, Scanner) {
     let databases = directory.join("databases");
     std::fs::create_dir(&databases).unwrap();
@@ -934,6 +984,17 @@ fn a_rar_archive_damaged_in_one_byte_never_loses_a_part_silently() {
     let mut every = vec![planted_rar14_archive()];
     every.extend(PackedBy::ALL.map(planted_rar_archive));
     never_lose_a_part_silently("rar", &every);
+}
+
+#[test]
+fn a_zip_archive_damaged_in_one_byte_never_loses_a_part_silently() {
+    never_lose_a_part_silently(
+        "zip",
+        &[
+            planted_zip_archive(b""),
+            planted_zip_archive(b"\x01\x02 bytes of a file that holds an archive \xff\x00"),
+        ],
+    );
 }
 
 #[test]

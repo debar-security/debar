@@ -506,6 +506,21 @@ fn unopened(
     }
 }
 
+fn zip_archive_whose_member_only_its_directory_tells_of() -> Vec<u8> {
+    let mut archive = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
+    let directory_at = archive
+        .windows(4)
+        .position(|bytes| bytes == b"PK\x01\x02")
+        .unwrap();
+    for version_and_flags_at in [4, directory_at + 6] {
+        archive.splice(
+            version_and_flags_at..version_and_flags_at + 4,
+            [0xff, 0xff, 0x00, 0x80],
+        );
+    }
+    archive
+}
+
 fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     let zip = zip_archive(&[zip_archive::Member::stored("a", MARK)]);
     let seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
@@ -522,7 +537,12 @@ fn archives_found_alone_and_after_other_bytes() -> Vec<Unopened> {
     )])
     .unwrap();
     let rar = |format| rar_archive::rar_archive(format, &[rar_archive::Entry::file("a", MARK)]);
-    let mut files = Vec::new();
+    let mut files = vec![unopened(
+        after_other_bytes(&zip_archive_whose_member_only_its_directory_tells_of()),
+        "ARCHIVE:0x3ffffffd",
+        "zip-archive",
+        "archive-zip",
+    )];
     for (archive, line, what, switch) in [
         (zip, "ARCHIVE:0x3ffffffd", "zip-archive", "archive-zip"),
         (

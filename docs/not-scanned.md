@@ -404,6 +404,27 @@ Sections are in two groups: what is not planned, then what is not built yet.
 - **Why**: Signatures are written against decoded text, and the scanner whose signatures Debar supports decodes none of these either.
 - **Status**: Not yet. No issue.
 
+## What the end records of a ZIP archive tell of differently
+
+- **What**: A member that only one of several statements in a ZIP archive tells of, where the archive's end records do not agree on one directory, or a member its directory lists that is not where it says or not as it says.
+- **What Debar does instead**: Every member found by its own header is scanned, and the scan names `damaged-structure`, so with nothing detected the file is not wholly scanned. `debar comparison-report --unproved-extra-content` scans what can be read by the other statement (`specs/extra-content.lazyspec.md`, "Extra Content No Comparison Has Proved Is Never Reported By A Scan"). An old spreadsheet cuts a long embedded archive into records. Where the header of one falls inside the archive's own directory, the scan names `damaged-structure` too, though every member was scanned.
+- **Why**: Programs that open such an archive differ in what they extract, so no comparison proves what it holds.
+- **Status**: Not planned.
+
+## What lies behind the end of a ZIP archive
+
+- **What**: Bytes behind a ZIP archive's end record and its comment, such as a 7z, tar or gzip file joined to it.
+- **What Debar does instead**: The archive is matched as its own bytes, those included, and a ZIP member found there is scanned, as is a RAR archive that ends the file (`docs/beyond-the-reference.md`, "A RAR archive ending a ZIP, tar or similar object is scanned"). Another format found there is not opened, and nothing names it, so an otherwise complete scan with nothing detected reports nothing found.
+- **Why**: Not built yet. Programs that read the ZIP do not read what is behind it.
+- **Status**: Not yet.
+
+## A volume holding only the middle of a member of a split ZIP archive
+
+- **What**: A file that is one volume of a split ZIP archive and holds only a stretch from inside one member's data: no header starts in it and no directory ends it.
+- **What Debar does instead**: The file is matched as its own bytes. Nothing in it says it is part of an archive, so nothing is named, and an otherwise complete scan with nothing detected reports nothing found. The first volume, any volume a member starts in and the last one are named `damaged-structure` (`specs/zip-archives.lazyspec.md`, "An Archive Found Inside Another File And Not Opened Is Named").
+- **Why**: Compressed or encrypted bytes with no header around them cannot be told from any other data.
+- **Status**: Not planned. Join the volumes and scan the whole archive.
+
 ## ZIP members compressed by a method Debar does not read
 
 - **What**: ZIP members compressed by a method other than stored, Deflate, Deflate64, bzip2 or Implode, such as LZMA, PPMd, Shrink and Reduce.
