@@ -23,6 +23,7 @@ mod logical_lines;
 mod name_classes;
 mod numbers;
 mod parsed_program;
+mod posix_character_names;
 mod posix_expression_syntax;
 mod program_inertness;
 mod program_interface;

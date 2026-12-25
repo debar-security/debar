@@ -221,6 +221,30 @@ Y:.+\\.agent\\.net:www\\.bank\\.test\\.com\n",
             "{REQUIREMENT}: {leads_to} shown as {shows}"
         );
     }
+
+    for (number, (allowed, reported)) in [
+        (r".*partner\.net:www\.bank\.test\.com", false),
+        (r"\<a\.partner.*:www\.bank\.test\.com", false),
+        (r".*[[:alpha:]]artner.*:www\.bank\.test\.com", false),
+        (r".*partner\.net:www\.bank\.test\.com\>", true),
+        (r".*partner\.net:www\.bank\.test\.[[:alpha:]]om", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let lists = Lists::of(
+            &format!("links-allowed-by-expression-{number}"),
+            &[
+                ("own.pdb", "H:bank.test.com\n"),
+                ("own.wdb", &format!("X:{allowed}\n")),
+            ],
+        );
+        assert_eq!(
+            lists.found_for("http://a.partner.net/x", "www.bank.test.com"),
+            reported.then_some(SPOOFED).into_iter().collect::<Vec<_>>(),
+            "{REQUIREMENT}: {allowed}"
+        );
+    }
 }
 
 #[test]

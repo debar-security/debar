@@ -32,6 +32,7 @@ pub enum MalformedUrlLine {
     KindNotAccepted(u8),
     Expression(MalformedPosixExpression),
     PatternTooShort,
+    NoTextToLookUp,
     DigestType(u8),
     DigestNotHexadecimal,
 }
@@ -49,6 +50,9 @@ impl fmt::Display for MalformedUrlLine {
             Self::Expression(reason) => write!(formatter, "the regular expression: {reason}"),
             Self::PatternTooShort => formatter
                 .write_str("the pattern leaves less than two bytes of fixed text at its end"),
+            Self::NoTextToLookUp => {
+                formatter.write_str("the pattern starts with no text to look up")
+            }
             Self::DigestType(kind) => {
                 write!(
                     formatter,
@@ -148,18 +152,14 @@ fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, Malfo
         }
     }
     let expression = translate_posix(&pattern).map_err(MalformedUrlLine::Expression)?;
-    let never_matches = match fixed_tails(&pattern) {
-        FixedTails::EndsTheParse => true,
-        FixedTails::Tails(tails) => {
-            if tails
-                .shortest
-                .is_some_and(|length| length < SHORTEST_SUFFIX)
-            {
-                return Err(MalformedUrlLine::PatternTooShort);
-            }
-            !tails.some_without_a_brace
-        }
-    };
+    let tails = fixed_tails(&pattern).ok_or(MalformedUrlLine::NoTextToLookUp)?;
+    if tails
+        .shortest
+        .is_some_and(|length| length < SHORTEST_SUFFIX)
+    {
+        return Err(MalformedUrlLine::PatternTooShort);
+    }
+    let never_matches = !tails.some_an_address_can_hold;
     Ok(UrlRule {
         list,
         pattern: UrlPattern::Expression {
@@ -170,25 +170,20 @@ fn expression_rule(list: UrlList, mut pattern: Vec<u8>) -> Result<UrlRule, Malfo
     })
 }
 
-enum FixedTails {
-    EndsTheParse,
-    Tails(TailSummary),
-}
-
 #[derive(Clone, Copy)]
 struct TailSummary {
     shortest: Option<usize>,
-    some_without_a_brace: bool,
+    some_an_address_can_hold: bool,
 }
 
 impl TailSummary {
     const NONE: Self = Self {
         shortest: None,
-        some_without_a_brace: false,
+        some_an_address_can_hold: false,
     };
     const EMPTY_TAIL: Self = Self {
         shortest: Some(0),
-        some_without_a_brace: true,
+        some_an_address_can_hold: true,
     };
 
     fn extended_by_one_of(self, members: &[u8]) -> Self {
@@ -198,8 +193,15 @@ impl TailSummary {
             } else {
                 self.shortest.map(|length| length.saturating_add(1))
             },
-            some_without_a_brace: self.some_without_a_brace
+            some_an_address_can_hold: self.some_an_address_can_hold
                 && members.iter().any(|member| !is_brace(*member)),
+        }
+    }
+
+    fn extended_by_a_byte_no_address_holds(self) -> Self {
+        Self {
+            shortest: self.shortest.map(|length| length.saturating_add(1)),
+            some_an_address_can_hold: false,
         }
     }
 
@@ -209,7 +211,8 @@ impl TailSummary {
                 .shortest
                 .zip(continuations.shortest)
                 .map(|(before, after)| before.saturating_add(after)),
-            some_without_a_brace: self.some_without_a_brace && continuations.some_without_a_brace,
+            some_an_address_can_hold: self.some_an_address_can_hold
+                && continuations.some_an_address_can_hold,
         }
     }
 
@@ -219,7 +222,8 @@ impl TailSummary {
                 (Some(left), Some(right)) => Some(left.min(right)),
                 (left, right) => left.or(right),
             },
-            some_without_a_brace: self.some_without_a_brace || other.some_without_a_brace,
+            some_an_address_can_hold: self.some_an_address_can_hold
+                || other.some_an_address_can_hold,
         }
     }
 }
@@ -230,146 +234,192 @@ fn is_brace(byte: u8) -> bool {
 
 enum Token {
     Fixed(u8),
+    NeverInAnAddress,
     Class(Vec<u8>),
     Group(Vec<Vec<Token>>),
     Stop,
 }
 
 const DEEPEST_GROUP: usize = 32;
+const END_OF_TEXT: u8 = b'$';
 
-fn fixed_tails(pattern: &[u8]) -> FixedTails {
+fn fixed_tails(pattern: &[u8]) -> Option<TailSummary> {
     let body = pattern.strip_prefix(b"(?i)").unwrap_or(pattern);
-    if contains_unescaped(body, b'$') {
-        return FixedTails::EndsTheParse;
-    }
     let mut position = 0;
-    let branches = branches_of(body, &mut position, 0);
-    FixedTails::Tails(
-        branches
-            .iter()
-            .map(|branch| branch_tails(branch, TailSummary::EMPTY_TAIL, 0))
-            .fold(TailSummary::NONE, TailSummary::or_any_of),
-    )
+    let branches = branches_of(body, &mut position, 0)?;
+    let collected = tails_of_branches(&branches, 0);
+    let all = collected.ended.or_any_of(collected.open);
+    Some(TailSummary {
+        some_an_address_can_hold: all.some_an_address_can_hold
+            && body.get(position) != Some(&END_OF_TEXT),
+        ..all
+    })
 }
 
-fn branch_tails(tokens: &[Token], after: TailSummary, depth: usize) -> TailSummary {
-    let mut collected = after;
+#[derive(Clone, Copy)]
+struct CollectedTails {
+    open: TailSummary,
+    ended: TailSummary,
+}
+
+impl CollectedTails {
+    fn all_ended(self) -> Self {
+        Self {
+            open: TailSummary::NONE,
+            ended: self.ended.or_any_of(self.open),
+        }
+    }
+}
+
+fn tails_of_branches(branches: &[Vec<Token>], depth: usize) -> CollectedTails {
+    let none = CollectedTails {
+        open: TailSummary::NONE,
+        ended: TailSummary::NONE,
+    };
+    branches.iter().fold(none, |sum, branch| {
+        let of_branch = branch_tails(branch, depth);
+        CollectedTails {
+            open: sum.open.or_any_of(of_branch.open),
+            ended: sum.ended.or_any_of(of_branch.ended),
+        }
+    })
+}
+
+fn branch_tails(tokens: &[Token], depth: usize) -> CollectedTails {
+    let mut collected = CollectedTails {
+        open: TailSummary::EMPTY_TAIL,
+        ended: TailSummary::NONE,
+    };
     for token in tokens.iter().rev() {
         match token {
-            Token::Fixed(byte) => collected = collected.extended_by_one_of(&[*byte]),
+            Token::Fixed(byte) => collected.open = collected.open.extended_by_one_of(&[*byte]),
+            Token::NeverInAnAddress => {
+                collected.open = collected.open.extended_by_a_byte_no_address_holds();
+            }
             Token::Class(members) if members.len() <= LARGEST_EXPANDED_CLASS => {
-                collected = collected.extended_by_one_of(members);
+                collected.open = collected.open.extended_by_one_of(members);
             }
             Token::Group(branches) if depth < DEEPEST_GROUP => {
-                let continuations = branches
-                    .iter()
-                    .map(|branch| {
-                        branch_tails(branch, TailSummary::EMPTY_TAIL, depth.saturating_add(1))
-                    })
-                    .fold(TailSummary::NONE, TailSummary::or_any_of);
-                return collected.extended_by_each_of(continuations);
+                let inner = tails_of_branches(branches, depth.saturating_add(1));
+                collected = CollectedTails {
+                    open: collected.open.extended_by_each_of(inner.open),
+                    ended: collected
+                        .ended
+                        .or_any_of(collected.open.extended_by_each_of(inner.ended)),
+                };
             }
-            Token::Class(_) | Token::Group(_) | Token::Stop => break,
+            Token::Class(_) | Token::Group(_) | Token::Stop => return collected.all_ended(),
         }
     }
     collected
 }
 
-fn contains_unescaped(text: &[u8], wanted: u8) -> bool {
-    let mut escaped = false;
-    for byte in text {
-        if escaped {
-            escaped = false;
-        } else if *byte == b'\\' {
-            escaped = true;
-        } else if *byte == wanted {
-            return true;
-        }
-    }
-    false
-}
-
-fn branches_of(text: &[u8], position: &mut usize, depth: usize) -> Vec<Vec<Token>> {
-    let mut branches = vec![Vec::new()];
+fn branches_of(text: &[u8], position: &mut usize, depth: usize) -> Option<Vec<Vec<Token>>> {
+    let mut branches = Vec::new();
+    let mut tokens = Vec::new();
+    let mut a_named_class_was_cut_short = false;
     while let Some(byte) = text.get(*position) {
-        *position = position.saturating_add(1);
-        let tokens = branches.last_mut();
-        let Some(tokens) = tokens else {
+        if matches!(*byte, b')' | END_OF_TEXT) {
             break;
-        };
+        }
+        *position = position.saturating_add(1);
         match byte {
             b'\\' => {
                 if let Some(escaped) = text.get(*position) {
-                    tokens.push(Token::Fixed(*escaped));
+                    tokens.push(match escaped {
+                        b'<' | b'>' => Token::NeverInAnAddress,
+                        other => Token::Fixed(*other),
+                    });
                     *position = position.saturating_add(1);
                 }
             }
-            b'|' => branches.push(Vec::new()),
-            b')' if depth > 0 => return branches,
+            b'|' => branches.push(std::mem::take(&mut tokens)),
             b'(' => {
-                let inner = branches_of(text, position, depth.saturating_add(1));
+                let Some(inner) = branches_of(text, position, depth.saturating_add(1)) else {
+                    tokens.clear();
+                    break;
+                };
+                *position = position.saturating_add(1);
                 tokens.push(if depth < DEEPEST_GROUP {
                     Token::Group(inner)
                 } else {
                     Token::Stop
                 });
             }
-            b'*' | b'?' | b'+' => {
-                tokens.pop();
-                tokens.push(Token::Stop);
-            }
-            b'.' | b')' => tokens.push(Token::Stop),
+            b'*' | b'?' => tokens = vec![Token::Stop],
+            b'+' if matches!(tokens.first(), Some(Token::Stop)) => {}
+            b'+' => tokens.insert(0, Token::Stop),
+            b'.' => tokens.push(Token::Stop),
             b'[' => {
-                let (members, length) = bracket_members(text.get(*position..).unwrap_or_default());
+                let class = text.get(*position..).unwrap_or_default();
+                let (members, length) = bracket_members(class);
+                a_named_class_was_cut_short = class.get(..length).is_some_and(names_a_class);
                 *position = position.saturating_add(length);
                 tokens.push(members.map_or(Token::Stop, Token::Class));
+            }
+            b']' if a_named_class_was_cut_short => {
+                a_named_class_was_cut_short = false;
+                tokens.push(Token::NeverInAnAddress);
             }
             other => tokens.push(Token::Fixed(*other)),
         }
     }
-    branches
+    if !tokens.is_empty() {
+        branches.push(tokens);
+    }
+    (!branches.is_empty()).then_some(branches)
+}
+
+fn names_a_class(text: &[u8]) -> bool {
+    text.windows(2).any(|pair| matches!(pair, b"[:" | b"[="))
 }
 
 fn bracket_members(text: &[u8]) -> (Option<Vec<u8>>, usize) {
-    let negated = text.first() == Some(&b'^');
+    let at = |position: usize| text.get(position).copied();
+    let negated = at(0) == Some(b'^');
     let mut position = usize::from(negated);
-    let mut members = Vec::new();
-    let mut first = true;
-    let mut named_class = false;
-    while let Some(byte) = text.get(position) {
-        if *byte == b']' && !first {
-            position = position.saturating_add(1);
+    let mut members = [negated; 256];
+    let mut flip = |byte: u8| {
+        if let Some(member) = members.get_mut(usize::from(byte)) {
+            *member = !*member;
+        }
+    };
+    let mut before = None;
+    while let Some(byte) = at(position) {
+        match before.take() {
+            Some(low) if byte == b'-' => {
+                position = position.saturating_add(1);
+                let high = at(position).unwrap_or(low);
+                if high == b'[' && at(position.saturating_add(1)) == Some(b'.') {
+                    return (None, past_a_named_range_end(text, position));
+                }
+                for between in low.saturating_add(1)..=high {
+                    flip(between);
+                }
+            }
+            _ => {
+                flip(byte);
+                before = Some(byte);
+                position = position.saturating_add(1);
+            }
+        }
+        if at(position) == Some(b']') {
             break;
         }
-        first = false;
-        if *byte == b'['
-            && matches!(
-                text.get(position.saturating_add(1)),
-                Some(b':' | b'.' | b'=')
-            )
-        {
-            named_class = true;
-        }
-        if text.get(position.saturating_add(1)) == Some(&b'-')
-            && text
-                .get(position.saturating_add(2))
-                .is_some_and(|end| *end != b']')
-        {
-            let low = *byte;
-            let high = text.get(position.saturating_add(2)).copied().unwrap_or(low);
-            members.extend(low..=high);
-            position = position.saturating_add(3);
-            continue;
-        }
-        members.push(*byte);
-        position = position.saturating_add(1);
     }
-    if negated || named_class {
-        return (None, position);
-    }
-    members.sort_unstable();
-    members.dedup();
-    (Some(members), position)
+    let members = (0..u8::MAX)
+        .filter(|byte| members.get(usize::from(*byte)) == Some(&true))
+        .collect();
+    (Some(members), position.saturating_add(1))
+}
+
+fn past_a_named_range_end(text: &[u8], position: usize) -> usize {
+    text.iter()
+        .enumerate()
+        .skip(position)
+        .filter(|(_, byte)| **byte == b']')
+        .nth(1)
+        .map_or(text.len(), |(end, _)| end.saturating_add(1))
 }
 
 fn digest_rule(

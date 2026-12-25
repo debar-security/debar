@@ -498,6 +498,50 @@ fn a_url_pattern_with_one_short_branch_after_many_classes_is_refused_as_too_shor
 }
 
 #[test]
+fn a_url_pattern_is_looked_up_by_the_text_the_signature_format_takes_from_its_end() {
+    for (pattern, never_matches) in [
+        (r"\<shop.+org", false),
+        (r"[[:<:]]shop.+org", false),
+        (r"sho+p\.org", false),
+        (r"[[:alpha:]]hop.+org", false),
+        (r"shop\.o[a-q]", false),
+        (r"shop\.org\>", true),
+        (r"\<shop\.org", true),
+        (r"\<(shop|sale)\.org", true),
+        (r"shop\.org[[:>:]]", true),
+        (r"shop\.[[:alpha:]]rg", true),
+        (r"shop\.org$", true),
+    ] {
+        assert_eq!(
+            allowed_expression_rule_never_matches(pattern),
+            never_matches,
+            "{pattern}"
+        );
+    }
+    assert!(!allowed_expression_rule_never_matches("shop)"));
+}
+
+#[test]
+fn a_url_pattern_that_gives_no_text_to_look_up_is_refused() {
+    for (pattern, expected) in [
+        ("()shop", MalformedUrlLine::NoTextToLookUp),
+        ("shop(())", MalformedUrlLine::NoTextToLookUp),
+        ("$shop", MalformedUrlLine::NoTextToLookUp),
+        ("a)shop", MalformedUrlLine::PatternTooShort),
+        ("a$shop", MalformedUrlLine::PatternTooShort),
+        ("shop[a-r]", MalformedUrlLine::PatternTooShort),
+    ] {
+        let line = format!("R:{pattern}\n");
+        match compile_files(&[("local.pdb", line.as_bytes())]) {
+            Err(DatabaseError::MalformedUrlLine { reason, .. }) => {
+                assert_eq!(reason, expected, "{pattern}");
+            }
+            other => panic!("{pattern}: {:?}", other.map(|_| ())),
+        }
+    }
+}
+
+#[test]
 fn an_allowed_digest_loaded_first_shadows_the_same_digest_listed_later() {
     let compiled = compile_files(&[("local.gdb", b"S:W:abcd\nS:F:abcd\n")]).unwrap();
     assert_eq!(

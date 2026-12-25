@@ -2,6 +2,7 @@ use std::fmt;
 
 use regex_syntax::hir::{Hir, Look, Repetition};
 
+use crate::posix_character_names::posix_character_named;
 use crate::regular_expression_classes::{
     ByteClass, any_byte, class_hir, folded_literal, posix_class_named,
 };
@@ -9,6 +10,11 @@ use crate::regular_expression_classes::{
 const CASELESS_PREFIX: &[u8] = b"(?i)";
 const LARGEST_BOUND: u32 = 255;
 const DEEPEST_NESTING: usize = 250;
+const CLASSES_POSIX_DOES_NOT_NAME: [&[u8]; 2] = [b"ascii", b"word"];
+const WORD_EDGES_WRITTEN_AS_CLASSES: [(&[u8], Look); 2] = [
+    (b"[:<:]]", Look::WordStartAscii),
+    (b"[:>:]]", Look::WordEndAscii),
+];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MalformedPosixExpression {
@@ -49,11 +55,7 @@ pub fn translate_posix(text: &[u8]) -> Result<Hir, MalformedPosixExpression> {
         at: 0,
         caseless,
     };
-    let hir = parser.alternation(0)?;
-    if parser.at < text.len() {
-        return Err(MalformedPosixExpression::UnmatchedParenthesis);
-    }
-    Ok(hir)
+    parser.alternation(0)
 }
 
 struct Parser<'t> {
@@ -62,7 +64,7 @@ struct Parser<'t> {
     caseless: bool,
 }
 
-impl Parser<'_> {
+impl<'t> Parser<'t> {
     fn peek(&self) -> Option<u8> {
         self.text.get(self.at).copied()
     }
@@ -85,11 +87,11 @@ impl Parser<'_> {
     fn concatenation(&mut self, depth: usize) -> Result<Hir, MalformedPosixExpression> {
         let mut items = Vec::new();
         while let Some(byte) = self.peek() {
-            if matches!(byte, b'|' | b')') {
+            if byte == b'|' || (byte == b')' && depth > 0) {
                 break;
             }
             let atom = self.atom(depth)?;
-            items.push(self.repetitions(atom)?);
+            items.extend(self.repeated_if_asked(atom, byte)?);
         }
         if items.is_empty() {
             return Err(MalformedPosixExpression::EmptySubexpression);
@@ -98,61 +100,92 @@ impl Parser<'_> {
     }
 
     fn atom(&mut self, depth: usize) -> Result<Hir, MalformedPosixExpression> {
+        if self.a_repetition_follows() {
+            return Err(MalformedPosixExpression::NothingToRepeat);
+        }
         let Some(byte) = self.next() else {
             return Err(MalformedPosixExpression::EmptySubexpression);
         };
         match byte {
-            b'(' => {
-                let depth = depth.saturating_add(1);
-                if depth > DEEPEST_NESTING {
-                    return Err(MalformedPosixExpression::TooDeep);
+            b'(' => self.group(depth.saturating_add(1)),
+            b'[' => {
+                for (written, edge) in WORD_EDGES_WRITTEN_AS_CLASSES {
+                    if self.rest().starts_with(written) {
+                        self.at = self.at.saturating_add(written.len());
+                        return Ok(Hir::look(edge));
+                    }
                 }
-                let inner = self.alternation(depth)?;
-                if self.next() != Some(b')') {
-                    return Err(MalformedPosixExpression::UnmatchedParenthesis);
-                }
-                Ok(inner)
+                self.bracket()
             }
-            b'[' => self.bracket(),
             b'.' => Ok(any_byte()),
             b'^' => Ok(Hir::look(Look::Start)),
             b'$' => Ok(Hir::look(Look::End)),
-            b'*' | b'+' | b'?' => Err(MalformedPosixExpression::NothingToRepeat),
-            b'{' if self.peek().is_some_and(|byte| byte.is_ascii_digit()) => {
-                Err(MalformedPosixExpression::NothingToRepeat)
-            }
-            b'\\' => {
-                let escaped = self
-                    .next()
-                    .ok_or(MalformedPosixExpression::TrailingBackslash)?;
-                Ok(folded_literal(escaped, self.caseless))
-            }
+            b'\\' => match self.next() {
+                None => Err(MalformedPosixExpression::TrailingBackslash),
+                Some(b'<') => Ok(Hir::look(Look::WordStartAscii)),
+                Some(b'>') => Ok(Hir::look(Look::WordEndAscii)),
+                Some(escaped) => Ok(folded_literal(escaped, self.caseless)),
+            },
             literal => Ok(folded_literal(literal, self.caseless)),
         }
     }
 
-    fn repetitions(&mut self, mut item: Hir) -> Result<Hir, MalformedPosixExpression> {
-        loop {
-            let (min, max) = match self.peek() {
-                Some(b'*') => (0, None),
-                Some(b'+') => (1, None),
-                Some(b'?') => (0, Some(1)),
-                Some(b'{')
-                    if self
-                        .text
-                        .get(self.at.saturating_add(1))
-                        .is_some_and(u8::is_ascii_digit) =>
-                {
-                    self.at = self.at.saturating_add(1);
-                    let bounds = self.bound()?;
-                    item = repeated(item, bounds.0, bounds.1);
-                    continue;
-                }
-                _ => return Ok(item),
-            };
-            self.at = self.at.saturating_add(1);
-            item = repeated(item, min, max);
+    fn group(&mut self, depth: usize) -> Result<Hir, MalformedPosixExpression> {
+        if depth > DEEPEST_NESTING {
+            return Err(MalformedPosixExpression::TooDeep);
         }
+        let inner = if self.peek() == Some(b')') {
+            Hir::empty()
+        } else {
+            self.alternation(depth)?
+        };
+        if self.next() != Some(b')') {
+            return Err(MalformedPosixExpression::UnmatchedParenthesis);
+        }
+        Ok(inner)
+    }
+
+    fn rest(&self) -> &[u8] {
+        self.text.get(self.at..).unwrap_or_default()
+    }
+
+    fn a_repetition_follows(&self) -> bool {
+        match self.rest() {
+            [b'*' | b'+' | b'?', ..] => true,
+            [b'{', digit, ..] => digit.is_ascii_digit(),
+            _ => false,
+        }
+    }
+
+    fn repeated_if_asked(
+        &mut self,
+        item: Hir,
+        written_from: u8,
+    ) -> Result<Option<Hir>, MalformedPosixExpression> {
+        if !self.a_repetition_follows() {
+            return Ok(Some(item));
+        }
+        if written_from == b'^' {
+            return Err(MalformedPosixExpression::NothingToRepeat);
+        }
+        let (min, max) = match self.next() {
+            Some(b'*') => (0, None),
+            Some(b'+') => (1, None),
+            Some(b'?') => (0, Some(1)),
+            _ => self.bound()?,
+        };
+        if self.a_repetition_follows() {
+            return Err(MalformedPosixExpression::NothingToRepeat);
+        }
+        if max == Some(0) {
+            return Ok(None);
+        }
+        Ok(Some(Hir::repetition(Repetition {
+            min,
+            max,
+            greedy: true,
+            sub: Box::new(item),
+        })))
     }
 
     fn number(&mut self) -> Result<u32, MalformedPosixExpression> {
@@ -195,54 +228,41 @@ impl Parser<'_> {
             self.at = self.at.saturating_add(1);
         }
         let mut class = ByteClass::default();
-        let mut first = true;
+        if let Some(first @ (b']' | b'-')) = self.peek() {
+            self.at = self.at.saturating_add(1);
+            class.insert(first);
+        }
         loop {
-            let byte = self
-                .next()
-                .ok_or(MalformedPosixExpression::UnterminatedBracket)?;
-            if byte == b']' && !first {
-                break;
-            }
-            first = false;
-            let low = if byte == b'[' && matches!(self.peek(), Some(b':' | b'=' | b'.')) {
-                match self.bracket_term()? {
-                    BracketTerm::Class(set) => {
-                        class.insert_all(&set);
-                        continue;
-                    }
-                    BracketTerm::Byte(byte) => byte,
+            match self.rest() {
+                [] => return Err(MalformedPosixExpression::UnterminatedBracket),
+                [b']', ..] => break,
+                [b'-', b']', ..] => {
+                    self.at = self.at.saturating_add(1);
+                    class.insert(b'-');
                 }
-            } else {
-                byte
-            };
-            let range_ahead = self.peek() == Some(b'-')
-                && self
-                    .text
-                    .get(self.at.saturating_add(1))
-                    .is_some_and(|after| *after != b']');
-            if range_ahead {
-                self.at = self.at.saturating_add(1);
-                let high = self
-                    .next()
-                    .ok_or(MalformedPosixExpression::UnterminatedBracket)?;
-                let high = if high == b'[' && matches!(self.peek(), Some(b'=' | b'.')) {
-                    match self.bracket_term()? {
-                        BracketTerm::Byte(byte) => byte,
-                        BracketTerm::Class(_) => {
-                            return Err(MalformedPosixExpression::RangeOutOfOrder);
+                [b'-', ..] => return Err(MalformedPosixExpression::RangeOutOfOrder),
+                [b'[', b':', ..] => {
+                    let name = self.named(b':')?;
+                    let set = posix_class_named(name)
+                        .filter(|_| !CLASSES_POSIX_DOES_NOT_NAME.contains(&name))
+                        .ok_or(MalformedPosixExpression::UnknownClass)?;
+                    class.insert_all(&set);
+                }
+                [b'[', b'=', ..] => class.insert(self.named_character(b'=')?),
+                [_, ..] => {
+                    let low = self.range_edge()?;
+                    match self.rest() {
+                        [b'-', after, ..] if *after != b']' => {
+                            self.at = self.at.saturating_add(1);
+                            let high = self.range_edge()?;
+                            insert_signed_range(&mut class, low, high)?;
                         }
+                        _ => class.insert(low),
                     }
-                } else {
-                    high
-                };
-                if high < low {
-                    return Err(MalformedPosixExpression::RangeOutOfOrder);
                 }
-                class.insert_range(low, high);
-            } else {
-                class.insert(low);
             }
         }
+        self.at = self.at.saturating_add(1);
         if self.caseless {
             class = class.case_folded();
         }
@@ -252,45 +272,48 @@ impl Parser<'_> {
         Ok(class_hir(&class))
     }
 
-    fn bracket_term(&mut self) -> Result<BracketTerm, MalformedPosixExpression> {
-        let delimiter = self
-            .next()
+    fn range_edge(&mut self) -> Result<u8, MalformedPosixExpression> {
+        if self.rest().starts_with(b"[.") {
+            return self.named_character(b'.');
+        }
+        self.next()
+            .ok_or(MalformedPosixExpression::UnterminatedBracket)
+    }
+
+    fn named_character(&mut self, delimiter: u8) -> Result<u8, MalformedPosixExpression> {
+        let name = self.named(delimiter)?;
+        if delimiter == b'=' && matches!(name.first(), Some(b'-' | b']')) {
+            return Err(MalformedPosixExpression::UnknownClass);
+        }
+        if let [only] = name {
+            return Ok(*only);
+        }
+        posix_character_named(name).ok_or(MalformedPosixExpression::UnknownClass)
+    }
+
+    fn named(&mut self, delimiter: u8) -> Result<&'t [u8], MalformedPosixExpression> {
+        let start = self.at.saturating_add(2);
+        let text = self.text.get(start..).unwrap_or_default();
+        let length = text
+            .windows(2)
+            .position(|pair| pair == [delimiter, b']'])
             .ok_or(MalformedPosixExpression::UnterminatedBracket)?;
-        let start = self.at;
-        loop {
-            match self.next() {
-                None => return Err(MalformedPosixExpression::UnterminatedBracket),
-                Some(byte) if byte == delimiter && self.peek() == Some(b']') => break,
-                Some(_) => {}
-            }
-        }
-        let name = self
-            .text
-            .get(start..self.at.saturating_sub(1))
-            .unwrap_or_default();
-        self.at = self.at.saturating_add(1);
-        if delimiter == b':' {
-            return posix_class_named(name)
-                .map(BracketTerm::Class)
-                .ok_or(MalformedPosixExpression::UnknownClass);
-        }
-        match name {
-            [only] => Ok(BracketTerm::Byte(*only)),
-            _ => Err(MalformedPosixExpression::UnknownClass),
-        }
+        self.at = start.saturating_add(length).saturating_add(2);
+        Ok(text.get(..length).unwrap_or_default())
     }
 }
 
-enum BracketTerm {
-    Class(ByteClass),
-    Byte(u8),
-}
-
-fn repeated(item: Hir, min: u32, max: Option<u32>) -> Hir {
-    Hir::repetition(Repetition {
-        min,
-        max,
-        greedy: true,
-        sub: Box::new(item),
-    })
+fn insert_signed_range(
+    class: &mut ByteClass,
+    low: u8,
+    high: u8,
+) -> Result<(), MalformedPosixExpression> {
+    let (low, high) = (low.cast_signed(), high.cast_signed());
+    if high < low {
+        return Err(MalformedPosixExpression::RangeOutOfOrder);
+    }
+    for byte in low..=high {
+        class.insert(byte.cast_unsigned());
+    }
+    Ok(())
 }

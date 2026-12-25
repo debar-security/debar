@@ -3,8 +3,8 @@
 
 use debar_clamav_signatures::{
     Account, DatabaseError, DatabaseFile, LineOutcome, MalformedByteComparison,
-    MalformedContainerLine, MalformedLogicalLine, MalformedRegularExpressionSubsignature,
-    MalformedSubsignature, compile,
+    MalformedContainerLine, MalformedLogicalLine, MalformedPosixExpression,
+    MalformedRegularExpressionSubsignature, MalformedSubsignature, compile,
 };
 use debar_image::{Image, ImageBuilder};
 
@@ -276,6 +276,62 @@ C.Within:CL_TYPE_ZIP:*:*:*:*:*:*:*:*:0:255
     let (image, _) = compile_file("test.cdb", text).unwrap();
     let image = Image::open(&image).unwrap();
     assert_eq!(image.container_signatures().unwrap().unwrap().count(), 5);
+}
+
+#[test]
+fn an_entry_name_expression_loads_when_the_signature_format_loads_it() {
+    let line = |expression: &str| format!("C.A:CL_TYPE_ZIP:*:{expression}:*:*:*:*:*:*\n");
+    for expression in [
+        r"a\>",
+        r"\<a",
+        r"a\b",
+        "a)",
+        "()",
+        "a()",
+        "(a))",
+        "a)*",
+        "$*a",
+        "(^)*a",
+        "xa{0}",
+        "a{,2}",
+        "{",
+        "[]a]",
+        "[^]a]",
+        "[a-]",
+        "[^-a]",
+        "[%--]",
+        "[[.space.]]",
+        "[[.a.]-c]",
+        "[[=a=]]",
+    ] {
+        assert_eq!(
+            container_outcomes(&line(expression)),
+            [LineOutcome::Compiled],
+            "{expression}"
+        );
+    }
+    for (expression, reason) in [
+        ("^*a", MalformedPosixExpression::NothingToRepeat),
+        ("a**", MalformedPosixExpression::NothingToRepeat),
+        ("a{2}{3}", MalformedPosixExpression::NothingToRepeat),
+        ("{1}", MalformedPosixExpression::NothingToRepeat),
+        ("a{0}", MalformedPosixExpression::EmptySubexpression),
+        ("a|", MalformedPosixExpression::EmptySubexpression),
+        ("(|a)", MalformedPosixExpression::EmptySubexpression),
+        ("(a", MalformedPosixExpression::UnmatchedParenthesis),
+        ("[a-c-e]", MalformedPosixExpression::RangeOutOfOrder),
+        ("[[=a=]-z]", MalformedPosixExpression::RangeOutOfOrder),
+        ("[[.nothing.]]", MalformedPosixExpression::UnknownClass),
+        ("a{256}", MalformedPosixExpression::MalformedBound),
+        ("a{2", MalformedPosixExpression::MalformedBound),
+        ("a\\", MalformedPosixExpression::TrailingBackslash),
+    ] {
+        assert_eq!(
+            malformed_container(&line(expression)),
+            MalformedContainerLine::EntryName(reason),
+            "{expression}"
+        );
+    }
 }
 
 #[test]

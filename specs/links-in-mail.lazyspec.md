@@ -20,6 +20,7 @@ What a scan reports for the links in a mail message, checked by default against 
 ## A Link An Allowed Line Names Is Not Reported As Disguised
 
 - An `M` line allows the real host it names to show the host it names, and an `X` or `Y` line every pair of addresses its expression matches.
+- It allows none when the text its expression ends with, up to the first `*`, `?`, `.` or class of more than 16 bytes before the end, is text no address holds: `\<` and `\>` stand there for `<` and `>`, and a class that names another, such as `[[:alpha:]]`, for one that ends in `]`. An `R` line of that form reports none.
 
 ## A Link In Mail To An Address Listed By Its Digest Is Reported
 
