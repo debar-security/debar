@@ -98,7 +98,7 @@ What a scan finds inside an OLE2 compound file (a legacy Word, Excel or PowerPoi
 ## Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back
 
 - Excel leaves bytes that are no records behind the last sheet of a workbook it embeds in another document. The reference scanner takes them for records, and gives up the listing and the pictures at the first that cannot be one.
-- In native mode such a `Workbook` stream is listed up to there, and its listing and its drawing group's pictures are scanned as extra content (`extra-content`). `damaged-structure` is not named.
+- In native mode such a `Workbook` stream is listed up to there, and its listing and its drawing group's pictures are scanned as extra content (`extra-content`). `damaged-structure` is not named, unless the reference scanner reads the stream from another place in the document than the format says.
 - The last sheet has ended where the workbook's own part and every sheet begun in it have each met their end record, behind the furthest place a sheet's record says a sheet begins at.
 
 ## The Pictures In An Excel Workbook's Drawing Group Are Scanned As Objects Of Their Own

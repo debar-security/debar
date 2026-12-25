@@ -2098,6 +2098,50 @@ fn bytes_behind_the_last_sheet_of_a_workbook_keep_neither_its_listing_nor_its_pi
     }
 }
 
+#[test]
+fn a_workbook_with_bytes_behind_its_last_sheet_that_lies_in_two_places_is_named() {
+    const REQUIREMENT: &str =
+        "Bytes Behind The Last Sheet Of A Workbook Keep Neither Its Listing Nor Its Pictures Back";
+    const MINI_STREAM_CUTOFF_FIELD: usize = 56;
+    let whole = workbook_of_one_sheet(&[], None).bytes;
+    let (directory, compiled) = databases_with(
+        "ole2-xlm-workbook-in-two-places",
+        &[("listing.ndb", LISTING_MARKERS)],
+    );
+    for behind in bytes_that_are_no_records() {
+        let workbook = [&whole, &behind[..]].concat();
+        let mut held = workbook.clone();
+        held.resize(8192, 0);
+        let mut in_the_mini_stream = [
+            biff_record(BEGINNING_OF_FILE, &beginning_of_file()),
+            biff_record(END_OF_FILE, &[]),
+        ]
+        .concat();
+        in_the_mini_stream.resize(workbook.len(), 0);
+        let mut document = (1..16)
+            .find_map(|mini_sectors_before| {
+                let (document, layout) = ole2_document_with_layout(&[
+                    Node::stream("Before", &vec![0x20; mini_sectors_before * 64]),
+                    Node::stream("Held", &held),
+                    Node::stream("Workbook", &in_the_mini_stream),
+                ]);
+                let [held_at, workbook_at] = [2, 3]
+                    .map(|entry| entry_field(&document, layout, entry, DIRECTORY_START_FIELD));
+                (held_at == workbook_at).then_some(document)
+            })
+            .unwrap();
+        document[MINI_STREAM_CUTOFF_FIELD..MINI_STREAM_CUTOFF_FIELD + 4]
+            .copy_from_slice(&64u32.to_le_bytes());
+        let (names, findings) = detected_natively(&directory, &compiled.image, &document);
+        assert_eq!(names, ["Test.ListingHeader.UNOFFICIAL"], "{REQUIREMENT}");
+        assert_eq!(
+            limits_named(&findings),
+            ["damaged-structure"],
+            "{REQUIREMENT}"
+        );
+    }
+}
+
 fn with_a_letter_behind_the_name(name: &str, document: &[u8]) -> Vec<u8> {
     let named: Vec<u8> = name.encode_utf16().flat_map(u16::to_le_bytes).collect();
     let at = document

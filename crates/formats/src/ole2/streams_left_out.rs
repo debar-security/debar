@@ -99,6 +99,7 @@ impl RawStreamsInflated {
 
 pub struct WorkbooksLeft {
     chains: BTreeSet<StreamChain>,
+    not_listed_yet: BTreeSet<StreamChain>,
     held: GrowingRoom,
 }
 
@@ -106,6 +107,7 @@ impl WorkbooksLeft {
     pub fn within(memory: &BoundedMemory) -> Self {
         Self {
             chains: BTreeSet::new(),
+            not_listed_yet: BTreeSet::new(),
             held: memory.growing_room(),
         }
     }
@@ -114,6 +116,7 @@ impl WorkbooksLeft {
         let has_room = self.held.grown_by(HANDED_OVER_HELD_BYTES);
         if has_room {
             self.chains.insert(chain);
+            self.not_listed_yet.insert(chain);
         }
         has_room
     }
@@ -325,7 +328,9 @@ impl<'o> StreamsLeftOut<'o> {
                 context.reached_silently(Limit::RegeneratedReadingMemory);
             }
         }
-        if matches!(stepped, Ok(LeftOutStep::Ended)) && self.lost_something {
+        if matches!(stepped, Ok(LeftOutStep::Ended))
+            && (self.lost_something || self.a_workbook_left_was_not_listed())
+        {
             context.reached_silently(Limit::DamagedStructure);
         }
         stepped
@@ -729,6 +734,23 @@ impl<'o> StreamsLeftOut<'o> {
                 .is_some_and(|header| header.the_reference_inflates(entry.name.as_deref()))
     }
 
+    fn a_workbook_left_was_not_listed(&self) -> bool {
+        self.by_the_reference
+            .workbooks_left
+            .as_ref()
+            .is_some_and(|left| !left.not_listed_yet.is_empty())
+    }
+
+    fn note_a_workbook_listed(&mut self, chain: StreamChain) {
+        let lies_alike = self
+            .handed_over
+            .get(&chain)
+            .is_some_and(|handed_over| self.lies_alike(*handed_over));
+        if lies_alike && let Some(left) = &mut self.by_the_reference.workbooks_left {
+            left.not_listed_yet.remove(&chain);
+        }
+    }
+
     fn is_a_workbook_left(&self, chain: StreamChain) -> bool {
         self.by_the_reference
             .workbooks_left
@@ -817,6 +839,7 @@ impl<'o> StreamsLeftOut<'o> {
             ));
         }
         if let Some(workbook) = workbook {
+            self.note_a_workbook_listed(chain);
             listing_and_pictures_of(&workbook, ListedFor::DebarAlone, context, pending)?;
         }
         if let Some(package) = package {
