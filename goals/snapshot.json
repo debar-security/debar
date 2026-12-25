@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T15:44:26Z",
+ "generatedAt": "2026-12-25T15:46:21Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -28,10 +28,10 @@
    "release": true,
    "doneWhen": "Text and every web-page view a signature tests reach matching as the reference hands them over.",
    "have": [
+    "data: URIs in tag arguments",
     "Normalised plain text",
-    "Page without comments, page without tags",
     "Normalised scripts",
-    "data: URIs in tag arguments"
+    "Page without comments, page without tags"
    ],
    "gaps": [
     "UTF-16 web pages"
@@ -76,12 +76,12 @@
    "release": true,
    "doneWhen": "Mail parts reach matching as the reference hands them over.",
    "have": [
-    "MIME parts and transfer encodings",
-    "Mailboxes",
-    "TNEF (winmail.dat): attachments, bodies, properties and embedded messages",
-    "uuencoded blocks",
     "Bounced messages",
-    "Links checked against the monitored and allowed addresses the databases list"
+    "Links checked against the monitored and allowed addresses the databases list",
+    "Mailboxes",
+    "MIME parts and transfer encodings",
+    "TNEF (winmail.dat): attachments, bodies, properties and embedded messages",
+    "uuencoded blocks"
    ],
    "gaps": [
     "Every part of every message proven to be scanned or named"
@@ -126,51 +126,31 @@
    "release": true,
    "doneWhen": "OOXML, OLE2 and RTF contents reach matching as in the reference.",
    "have": [
+    "Files embedded in OneNote sections",
+    "Files embedded in Word 2003, Excel 2003, HWPML and XDP documents",
+    "HWP 3 text, pictures and embedded objects",
+    "HWP 5 text, scripts, embedded items and distribution copies",
     "Office Open XML members",
     "OLE2 streams and VBA project text",
-    "RTF embedded objects",
-    "HWP 5 text, scripts, embedded items and distribution copies",
-    "HWP 3 text, pictures and embedded objects",
-    "Files embedded in OneNote sections"
+    "RTF embedded objects"
    ],
    "gaps": [
-    "Password-protected documents",
-    "OneNote documents",
-    "Word and Excel 2003 XML documents",
     "Hangul XML documents",
+    "OneNote documents",
+    "Password-protected documents",
+    "Word and Excel 2003 XML documents",
     "XDP packages"
    ],
    "label": "goal: Detection: office documents",
-   "state": "active",
+   "state": "not-started",
    "counts": {
-    "open": 5,
-    "closed14d": 5,
-    "active": 1,
-    "waiting": 1
+    "open": 3,
+    "closed14d": 6,
+    "active": 0,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
-    {
-     "number": 937,
-     "title": "The files inside Word and Excel 2003 XML documents, XDP packages and HWPML documents are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/937",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
     {
      "number": 1034,
      "title": "Office documents encrypted with the program's default password are not decrypted",
@@ -251,6 +231,16 @@
      "pr": null
     },
     {
+     "number": 937,
+     "title": "The files inside Word and Excel 2003 XML documents, XDP packages and HWPML documents are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/937",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 939,
      "title": "The files attached to a OneNote section are not scanned",
      "url": "https://github.com/debar-security/debar/issues/939",
@@ -261,20 +251,7 @@
      "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 957,
-     "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
-     "url": "https://github.com/debar-security/debar/pull/957",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "stale",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-pdf",
@@ -284,8 +261,8 @@
    "doneWhen": "Every PDF fact a signature tests matches the reference.",
    "have": [
     "Objects and object streams",
-    "Stream filters",
-    "Scripts and page text"
+    "Scripts and page text",
+    "Stream filters"
    ],
    "gaps": [],
    "label": "goal: Detection: PDF",
@@ -375,39 +352,42 @@
    "release": true,
    "doneWhen": "Members of every archive the reference opens are scanned; none silently skipped.",
    "have": [
-    "ZIP, gzip, bzip2, xz, TAR, CPIO",
     "7z: stored, LZMA, LZMA2, PPMd, x86 and ARM branch filters, BCJ2",
-    "CAB: stored, MSZIP, LZX, Quantum",
-    "Windows help files (CHM)",
-    "Files packed by COMPRESS.EXE (SZDD)",
-    "RAR 1.3 to 7: every method decoded",
-    "EGG, solid ones too: every method decoded but AZO",
     "ALZ: every method decoded",
+    "Apple disk images (DMG): every block method, each partition as an object",
     "ARJ, self-extracting ones too: every method decoded",
-    "LHA and LZH: every publicly described method decoded",
+    "CAB: stored, MSZIP, LZX, Quantum",
     "Compiled AutoIt scripts: EA05, EA06",
-    "Apple disk images (DMG): every block method, each partition as an object"
+    "Disk images with an MBR, GPT or Apple partition map: every partition",
+    "EGG, solid ones too: every method decoded but AZO",
+    "Files packed by COMPRESS.EXE (SZDD)",
+    "HFS+ volumes in disk images: forks, extended attributes, every method of a compressed file but LZBITMAP",
+    "ISO 9660 images, with Joliet and El Torito",
+    "LHA and LZH: every publicly described method decoded",
+    "RAR 1.3 to 7: every method decoded",
+    "UDF images",
+    "Windows help files (CHM)",
+    "XAR: files stored or compressed with zlib or LZMA",
+    "ZIP, gzip, bzip2, xz, TAR, CPIO"
    ],
    "gaps": [
-    "XAR, BinHex, SIS, KWAJ and QuickBASIC SZ files",
     "7z: Deflate, BZip2 and the other methods and filters",
-    "ZIP: LZMA, PPMd, Shrink, Reduce and the other methods",
-    "xz: the ARM64 and RISC-V branch filters and the other filters",
+    "BinHex, SIS, KWAJ and QuickBASIC SZ files",
     "Encoded scripts and CryptFF files",
     "Encrypted and sparse Apple disk images",
-    "ISO 9660 and UDF images",
-    "Partition tables: MBR, GPT, Apple",
-    "File systems: HFS+, APFS, FAT, exFAT, NTFS, ext and others",
+    "File systems: APFS, FAT, exFAT, NTFS, ext and others",
     "Installers: NSIS, InstallShield, Inno Setup",
-    "Password-protected ZIP, 7z, RAR and ARJ content"
+    "Password-protected ZIP, 7z, RAR and ARJ content",
+    "xz: the ARM64 and RISC-V branch filters and the other filters",
+    "ZIP: LZMA, PPMd, Shrink, Reduce and the other methods"
    ],
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 19,
-    "closed14d": 8,
-    "active": 8,
-    "waiting": 4
+    "open": 10,
+    "closed14d": 12,
+    "active": 3,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -423,48 +403,6 @@
       "stale": true
      },
      "pr": null
-    },
-    {
-     "number": 893,
-     "title": "Scan the files of ISO 9660 disk images",
-     "url": "https://github.com/debar-security/debar/issues/893",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 894,
-     "title": "Scan the files of UDF disk images",
-     "url": "https://github.com/debar-security/debar/issues/894",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 898,
@@ -560,48 +498,6 @@
      }
     },
     {
-     "number": 938,
-     "title": "The files in a XAR archive are not scanned",
-     "url": "https://github.com/debar-security/debar/issues/938",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 990,
-     "title": "An HFS+ volume in a disk image can go unrecognised and unnamed",
-     "url": "https://github.com/debar-security/debar/issues/990",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 991,
      "title": "A bzip2 file with randomised blocks keeps the detections of its content",
      "url": "https://github.com/debar-security/debar/issues/991",
@@ -692,6 +588,26 @@
      "pr": null
     },
     {
+     "number": 893,
+     "title": "Scan the files of ISO 9660 disk images",
+     "url": "https://github.com/debar-security/debar/issues/893",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:39Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 894,
+     "title": "Scan the files of UDF disk images",
+     "url": "https://github.com/debar-security/debar/issues/894",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 895,
      "title": "The file packed in a COMPRESS.EXE (SZDD) file is not scanned",
      "url": "https://github.com/debar-security/debar/issues/895",
@@ -710,70 +626,29 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 938,
+     "title": "The files in a XAR archive are not scanned",
+     "url": "https://github.com/debar-security/debar/issues/938",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 990,
+     "title": "An HFS+ volume in a disk image can go unrecognised and unnamed",
+     "url": "https://github.com/debar-security/debar/issues/990",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:42Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 905,
-     "title": "Scan the files of ISO 9660 disk images",
-     "url": "https://github.com/debar-security/debar/pull/905",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 919,
-     "title": "Scan the files of UDF disk images",
-     "url": "https://github.com/debar-security/debar/pull/919",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pass",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 926,
-     "title": "Open HFS+ volumes in disk images",
-     "url": "https://github.com/debar-security/debar/pull/926",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "stale",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 954,
-     "title": "Open disk images by their MBR, GPT or Apple partition map",
-     "url": "https://github.com/debar-security/debar/pull/954",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 963,
-     "title": "Scan the files inside XAR archives",
-     "url": "https://github.com/debar-security/debar/pull/963",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "pending"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "detect-executables",
@@ -782,9 +657,9 @@
    "release": true,
    "doneWhen": "Executable facts, trust decisions and unpacked programs match the reference.",
    "have": [
+    "Authenticode trust",
     "PE, ELF, Mach-O header facts",
     "Section hashes, version info, icons",
-    "Authenticode trust",
     "Ten 32-bit packers"
    ],
    "gaps": [],
@@ -885,7 +760,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -997,10 +872,10 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 5,
-    "closed14d": 11,
-    "active": 2,
-    "waiting": 1
+    "open": 3,
+    "closed14d": 12,
+    "active": 1,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1017,31 +892,10 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": true,
-      "gates": {
-       "ci": "pass",
-       "review": "pending",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1006,
-     "title": "Refuse a database signed with an expired certificate, unless a setting allows it",
-     "url": "https://github.com/debar-security/debar/issues/1006",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pass",
-       "review": "stale",
+       "review": "pending",
        "harness": "pending"
       }
      }
@@ -1175,22 +1029,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1006,
+     "title": "Refuse a database signed with an expired certificate, unless a setting allows it",
+     "url": "https://github.com/debar-security/debar/issues/1006",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:40Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
-   "pullRequests": [
-    {
-     "number": 1011,
-     "title": "Refuse a database signed with an expired certificate unless a setting allows it",
-     "url": "https://github.com/debar-security/debar/pull/1011",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pending",
-      "review": "pass-merges",
-      "harness": "none"
-     }
-    }
-   ]
+   "pullRequests": []
   },
   {
    "id": "unscanned",
@@ -1201,7 +1052,7 @@
    "have": [
     "Byte store with encrypted spill",
     "Error and not-scanned records",
-    "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections"
+    "Every part handed on or named: ZIP, RAR, 7z, CAB, TAR, CPIO, ARJ, EGG, ALZ, LHA, SZDD, Windows help files, AutoIt, Apple disk images, TNEF, OLE2 with HWP 5, HWP 3, OneNote sections, ISO 9660 and UDF images, HFS+ volumes, disks by their partition table, Word 2003 XML, HWPML and XDP documents, XAR"
    ],
    "gaps": [
     "Every part handed on or named, still to be proven: gzip, bzip2, xz, mail, PDF, RTF, Flash, web pages, plain text, executables"
@@ -1209,10 +1060,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 26,
-    "closed14d": 30,
-    "active": 9,
-    "waiting": 4
+    "open": 16,
+    "closed14d": 35,
+    "active": 6,
+    "waiting": 0
    },
    "measurement": null,
    "issues": [
@@ -1260,7 +1111,7 @@
       "title": "Scan the parts of a mail message whatever its header begins with",
       "url": "https://github.com/debar-security/debar/pull/845",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "pending",
@@ -1342,98 +1193,25 @@
      "pr": null
     },
     {
-     "number": 968,
-     "title": "A ZIP archive whose directory programs read differently can be clean with a member unscanned",
-     "url": "https://github.com/debar-security/debar/issues/968",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Progress",
-     "claim": null,
-     "pr": {
-      "number": 985,
-      "title": "Judge every end record of a ZIP by what it tells of, wherever it lies",
-      "url": "https://github.com/debar-security/debar/pull/985",
-      "draft": true,
-      "conflicts": true,
-      "gates": {
-       "ci": "fail",
-       "review": "pass",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 969,
-     "title": "What a disk image keeps for the program that wrote it is counted as read, not scanned",
-     "url": "https://github.com/debar-security/debar/issues/969",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 980,
-     "title": "Bytes behind an xz stream can go unscanned and unnamed",
-     "url": "https://github.com/debar-security/debar/issues/980",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 981,
-     "title": "A disk volume hidden in a ZIP, bzip2 or tar file is not named",
-     "url": "https://github.com/debar-security/debar/issues/981",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
      "number": 993,
      "title": "A ZIP behind other bytes, and an LHA archive or DMG behind a program's start, are never clean unread",
      "url": "https://github.com/debar-security/debar/issues/993",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1050,
+      "title": "Scan what stands behind the end of an archive or document, or under another start",
+      "url": "https://github.com/debar-security/debar/pull/1050",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1001,
@@ -1441,27 +1219,17 @@
      "url": "https://github.com/debar-security/debar/issues/1001",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 1003,
-     "title": "No test puts one format beside another",
-     "url": "https://github.com/debar-security/debar/issues/1003",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
+     "progress": "In Progress",
      "claim": null,
      "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
+      "number": 1050,
+      "title": "Scan what stands behind the end of an archive or document, or under another start",
+      "url": "https://github.com/debar-security/debar/pull/1050",
+      "draft": true,
       "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "stale",
+       "ci": "pending",
+       "review": "none",
        "harness": "pending"
       }
      }
@@ -1482,9 +1250,20 @@
      "url": "https://github.com/debar-security/debar/issues/1055",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1061,
+      "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
+      "url": "https://github.com/debar-security/debar/pull/1061",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1063,
@@ -1787,6 +1566,46 @@
      "pr": null
     },
     {
+     "number": 968,
+     "title": "A ZIP archive whose directory programs read differently can be clean with a member unscanned",
+     "url": "https://github.com/debar-security/debar/issues/968",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 969,
+     "title": "What a disk image keeps for the program that wrote it is counted as read, not scanned",
+     "url": "https://github.com/debar-security/debar/issues/969",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 980,
+     "title": "Bytes behind an xz stream can go unscanned and unnamed",
+     "url": "https://github.com/debar-security/debar/issues/980",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 981,
+     "title": "A disk volume hidden in a ZIP, bzip2 or tar file is not named",
+     "url": "https://github.com/debar-security/debar/issues/981",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 987,
      "title": "A format can be missing from one of the lists that say what Debar opens",
      "url": "https://github.com/debar-security/debar/issues/987",
@@ -1795,69 +1614,19 @@
      "progress": "Done",
      "claim": null,
      "pr": null
+    },
+    {
+     "number": 1003,
+     "title": "No test puts one format beside another",
+     "url": "https://github.com/debar-security/debar/issues/1003",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
     }
    ],
    "pullRequests": [
-    {
-     "number": 972,
-     "title": "Scan what a disk image's structures keep for the program that wrote them",
-     "url": "https://github.com/debar-security/debar/pull/972",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 973,
-     "title": "Make a normalised page or text again from any place when it does not fit",
-     "url": "https://github.com/debar-security/debar/pull/973",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 988,
-     "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
-     "url": "https://github.com/debar-security/debar/pull/988",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1004,
-     "title": "Every format is tested beside every other",
-     "url": "https://github.com/debar-security/debar/pull/1004",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "pass",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1050,
-     "title": "Scan what stands behind the end of an archive or document, or under another start",
-     "url": "https://github.com/debar-security/debar/pull/1050",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "pending"
-     }
-    },
     {
      "number": 1057,
      "title": "Scan what any program extracts from a ZIP archive, whichever directory it reads",
@@ -1890,7 +1659,7 @@
    "counts": {
     "open": 10,
     "closed14d": 18,
-    "active": 4,
+    "active": 5,
     "waiting": 0
    },
    "measurement": null,
@@ -1998,9 +1767,20 @@
      "url": "https://github.com/debar-security/debar/issues/1054",
      "state": "open",
      "closedAt": null,
-     "progress": "Open",
+     "progress": "In Progress",
      "claim": null,
-     "pr": null
+     "pr": {
+      "number": 1061,
+      "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
+      "url": "https://github.com/debar-security/debar/pull/1061",
+      "draft": true,
+      "conflicts": false,
+      "gates": {
+       "ci": "pending",
+       "review": "none",
+       "harness": "pending"
+      }
+     }
     },
     {
      "number": 1062,
@@ -2342,7 +2122,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -2494,10 +2274,10 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "7ed8d55aa132b5a215edc74f02634e8541409f76",
-     "committedAt": "2026-12-25T10:25:17Z",
-     "commitsBehindMain": 1,
-     "mainHead": "b5dbefcb25e1dc3cac7edcf9a69bd4cea15a4957"
+     "sha": "edadc18b70a652ee1fa22036c38729b20d18f7d1",
+     "committedAt": "2026-12-25T15:45:38Z",
+     "commitsBehindMain": 0,
+     "mainHead": "edadc18b70a652ee1fa22036c38729b20d18f7d1"
     },
     "checks": {
      "cargo xtask check (ubuntu-24.04)": "success",
@@ -2552,7 +2332,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3008,10 +2788,10 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 17,
-    "closed14d": 11,
-    "active": 3,
-    "waiting": 3
+    "open": 13,
+    "closed14d": 13,
+    "active": 1,
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -3114,48 +2894,6 @@
      "progress": "Open",
      "claim": null,
      "pr": null
-    },
-    {
-     "number": 1008,
-     "title": "Two branches that open formats conflict in the release goals",
-     "url": "https://github.com/debar-security/debar/issues/1008",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
-    },
-    {
-     "number": 1014,
-     "title": "Two branches that open formats conflict in the bounds and reasons",
-     "url": "https://github.com/debar-security/debar/issues/1014",
-     "state": "open",
-     "closedAt": null,
-     "progress": "In Review",
-     "claim": null,
-     "pr": {
-      "number": 1059,
-      "title": "Scan the files inside disk images, XML documents and XAR archives, and name a disk behind any format",
-      "url": "https://github.com/debar-security/debar/pull/1059",
-      "draft": false,
-      "conflicts": false,
-      "gates": {
-       "ci": "pass",
-       "review": "stale",
-       "harness": "pending"
-      }
-     }
     },
     {
      "number": 1015,
@@ -3271,11 +3009,31 @@
      "pr": null
     },
     {
+     "number": 1008,
+     "title": "Two branches that open formats conflict in the release goals",
+     "url": "https://github.com/debar-security/debar/issues/1008",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:41Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1010,
      "title": "CI repeats checks already made and leaves its machines mostly idle",
      "url": "https://github.com/debar-security/debar/issues/1010",
      "state": "closed",
      "closedAt": "2026-12-25T11:25:33Z",
+     "progress": "Done",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1014,
+     "title": "Two branches that open formats conflict in the bounds and reasons",
+     "url": "https://github.com/debar-security/debar/issues/1014",
+     "state": "closed",
+     "closedAt": "2026-12-25T15:45:42Z",
      "progress": "Done",
      "claim": null,
      "pr": null
@@ -3291,30 +3049,6 @@
      "gates": {
       "ci": "pass",
       "review": "none",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1009,
-     "title": "Branches that open formats no longer conflict in the release goals",
-     "url": "https://github.com/debar-security/debar/pull/1009",
-     "draft": true,
-     "conflicts": true,
-     "gates": {
-      "ci": "pass",
-      "review": "stale",
-      "harness": "none"
-     }
-    },
-    {
-     "number": 1016,
-     "title": "Branches that open formats no longer conflict in the bounds and reasons",
-     "url": "https://github.com/debar-security/debar/pull/1016",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "stale",
       "harness": "none"
      }
     },
@@ -4657,20 +4391,7 @@
   }
  ],
  "issuesWithoutGoal": [],
- "pullRequestsWithoutGoal": [
-  {
-   "number": 1061,
-   "title": "Bound the reading of a disk image's partition tables, and drop none for an unusual unused entry",
-   "url": "https://github.com/debar-security/debar/pull/1061",
-   "draft": true,
-   "conflicts": false,
-   "gates": {
-    "ci": "pending",
-    "review": "none",
-    "harness": "pending"
-   }
-  }
- ],
+ "pullRequestsWithoutGoal": [],
  "problems": [
   "#1036 is labelled claimed but no comment names its branch, so it reads as unclaimed",
   "#1035 is labelled claimed but no comment names its branch, so it reads as unclaimed",
