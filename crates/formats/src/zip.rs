@@ -12,6 +12,7 @@ mod marks;
 mod members;
 mod members_left_out;
 mod office_open;
+mod passed_over;
 mod read_in_pieces;
 mod settlement;
 mod shannon_fano;
@@ -136,7 +137,6 @@ impl FormatModule for ZipArchives {
         Ok(settlement::settled(
             object,
             read,
-            read.memory,
             told_in_several_ways,
             not_read,
         )?)
@@ -156,7 +156,7 @@ impl FormatModule for ZipArchives {
 }
 
 fn left_out_if_it_is_a_header(from: &ItsStartHeld<'_>, left_out: LeftOutOfAFind) -> HeaderCheck {
-    if reads_as_a_local_header(from.start()) {
+    if reads_as_a_local_header(from) {
         HeaderCheck::LeavesOut(left_out)
     } else {
         HeaderCheck::HoldsNothingOfItsFormat {

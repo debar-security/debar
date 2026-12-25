@@ -1208,7 +1208,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .objects_its_search_opened_as(FOUND_AS_ONE_MEMBER);
         let left_out_by_name_at = self.current().members_left_out_by_name_at();
         let apart = self.accounts.read_apart(&self.current().bytes);
-        let memory = self.accounts.memory().clone();
         let modules = self.modules;
         let most_files = usize::try_from(self.settings.limits.extra_content.most_files)
             .unwrap_or(usize::MAX)
@@ -1227,7 +1226,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                         .the_part_waiting_around(at)
                         .or_else(|| scan.the_part_searched_around(FOUND_AS_ONE_MEMBER, at))
                 },
-                memory: &memory,
             },
             told_in_several_ways,
             &mut |member| {
@@ -1242,7 +1240,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             settled,
             Ok(Settled::EveryListedMemberIsAccountedFor
                 | Settled::BytesAreListedTwice { .. }
-                | Settled::AHeaderIsLeftOut { .. })
+                | Settled::ItsFirstHeaderMayBePassedOver { .. })
         );
         if !is_settled && told_in_several_ways == ToldInSeveralWays::LeftOut {
             not_read.clear();
@@ -1253,7 +1251,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Ok(
                 Settled::Contradicted { .. }
                 | Settled::BytesAreListedTwice { .. }
-                | Settled::AHeaderIsLeftOut { .. },
+                | Settled::ItsFirstHeaderMayBePassedOver { .. },
             )
             | Err(ModuleError::Damaged { .. } | ModuleError::Store(StoreError::Refused(_))) => {
                 self.damage_named_where_it_matters();
@@ -1297,7 +1295,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         });
         current.arrival.brings_bytes_no_other_layer_searches()
             && !its_own_module_settles_them
-            && current.holds_the_mark_ending_archives != Some(false)
+            && (current.holds_the_mark_ending_archives != Some(false)
+                || current.its_search_opened_any_as(FOUND_AS_ONE_MEMBER))
     }
 
     fn damage_named_where_it_matters(&mut self) {

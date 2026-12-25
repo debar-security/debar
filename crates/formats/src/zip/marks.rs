@@ -30,87 +30,6 @@ impl<'a, 'o> MarksOf<'a, 'o> {
     }
 }
 
-pub struct MarksOfEither<'a, 'o> {
-    object: &'a Object<'o>,
-    marks: [&'static [u8]; 2],
-    next: [NextInTheWindow; 2],
-    window: Vec<u8>,
-    window_starts_at: u64,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum NextInTheWindow {
-    NotLookedFor,
-    At(u64),
-    Nowhere,
-}
-
-impl<'a, 'o> MarksOfEither<'a, 'o> {
-    pub const fn of(object: &'a Object<'o>, marks: [&'static [u8]; 2]) -> Self {
-        Self {
-            object,
-            marks,
-            next: [NextInTheWindow::NotLookedFor; 2],
-            window: Vec::new(),
-            window_starts_at: 0,
-        }
-    }
-
-    pub fn next_from(&mut self, from: u64) -> Result<Option<(u64, &'static [u8])>, InputError> {
-        const MAY_BEGIN_A_MARK: u64 = 3;
-        let mut from = from;
-        loop {
-            if let Some(found) = self.held_from(from) {
-                return Ok(Some(found));
-            }
-            let window_ends_at = self
-                .window_starts_at
-                .saturating_add(self.window.as_slice().length());
-            from = from.max(window_ends_at.saturating_sub(MAY_BEGIN_A_MARK));
-            let left = self.object.length().saturating_sub(from);
-            if left <= MAY_BEGIN_A_MARK {
-                return Ok(None);
-            }
-            let read = left.min(SEARCHED_AT_ONCE);
-            for _ in self.marks {
-                charge_searched(self.object, read)?;
-            }
-            let Some(window) = read_within(self.object, from, read)? else {
-                return Ok(None);
-            };
-            self.window = window;
-            self.window_starts_at = from;
-            self.next = [NextInTheWindow::NotLookedFor; 2];
-        }
-    }
-
-    fn held_from(&mut self, from: u64) -> Option<(u64, &'static [u8])> {
-        let skipped = usize::try_from(from.checked_sub(self.window_starts_at)?).ok()?;
-        let left = self.window.get(skipped..)?;
-        for (next, mark) in self.next.iter_mut().zip(self.marks) {
-            let is_known = match *next {
-                NextInTheWindow::NotLookedFor => false,
-                NextInTheWindow::At(at) => at >= from,
-                NextInTheWindow::Nowhere => true,
-            };
-            if !is_known {
-                *next = memchr::memmem::find(left, mark)
-                    .map_or(NextInTheWindow::Nowhere, |index| {
-                        NextInTheWindow::At(from.saturating_add(as_offset(index)))
-                    });
-            }
-        }
-        self.next
-            .iter()
-            .zip(self.marks)
-            .filter_map(|(next, mark)| match next {
-                NextInTheWindow::At(at) => Some((*at, mark)),
-                NextInTheWindow::NotLookedFor | NextInTheWindow::Nowhere => None,
-            })
-            .min_by_key(|(at, _)| *at)
-    }
-}
-
 pub struct SearchedForAMark {
     mark: &'static [u8],
     window: Vec<u8>,
@@ -187,33 +106,6 @@ mod tests {
             assert_eq!(marks.next_from(before).unwrap(), Some(before));
             assert_eq!(marks.next_from(before + 1).unwrap(), Some(2 * before + 4));
             assert_eq!(marks.next_from(2 * before + 5).unwrap(), None);
-        }
-    }
-
-    #[test]
-    fn either_of_two_marks_is_found_in_the_order_they_lie() {
-        for before in 65_530..65_541u64 {
-            let filling = vec![b'P'; usize::try_from(before).unwrap()];
-            let bytes = [&filling[..], b"MARKSIGN", &filling, b"SIGN", b"MARK"].concat();
-            let object = Object::held(bytes, WorkMeter::unlimited());
-            let mut marks = MarksOfEither::of(&object, [b"MARK", b"SIGN"]);
-            let mut found = Vec::new();
-            let mut from = 0;
-            while let Some((at, mark)) = marks.next_from(from).unwrap() {
-                found.push((at, mark));
-                from = at + 1;
-            }
-            let then = 2 * before + 8;
-            let (mark, sign): (&[u8], &[u8]) = (b"MARK", b"SIGN");
-            assert_eq!(
-                found,
-                [
-                    (before, mark),
-                    (before + 4, sign),
-                    (then, sign),
-                    (then + 4, mark)
-                ]
-            );
         }
     }
 

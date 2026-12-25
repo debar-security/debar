@@ -2,22 +2,17 @@ use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::little_endian::{Fields, read_within};
+use crate::little_endian::read_within;
 use crate::object::Object;
 use crate::zip::decoded::{Method, Stream};
 use crate::zip::directories::{
     END_RECORD_LENGTH, END_RECORD_MAGIC, as_offset, charge_a_structure, charge_searched,
 };
-use crate::zip::headers::{
-    DEFLATED, DEFLATED_64, LOCAL_HEADER_LENGTH, LOCAL_HEADER_MAGIC, LONGEST_NAME_TESTED,
-};
+use crate::zip::headers::{DEFLATED, DEFLATED_64};
 
 const LONGEST_STORED_BLOCK: usize = 65_535;
 const DECODED_AT_ONCE: usize = 32 * 1024;
 const COMPARED_AT_ONCE: u64 = 1024;
-const LONGEST_HEADER_COMPARED: usize = 30 + 255;
-const STORED_BLOCK_HEADER_LENGTH: u64 = 5;
-const LAST_BLOCK: u8 = 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DataOfAMember {
@@ -34,7 +29,6 @@ impl DataOfAMember {
 
 pub struct CopiedOut<'a, 'o> {
     archive: &'a Object<'o>,
-    mark: &'static [u8],
     of: Option<DecodedAgain<'o>>,
     last_copy: Option<FoundCopied>,
 }
@@ -57,19 +51,9 @@ impl FoundCopied {
 }
 
 impl<'a, 'o> CopiedOut<'a, 'o> {
-    pub const fn end_records(archive: &'a Object<'o>) -> Self {
+    pub const fn of(archive: &'a Object<'o>) -> Self {
         Self {
             archive,
-            mark: END_RECORD_MAGIC,
-            of: None,
-            last_copy: None,
-        }
-    }
-
-    pub const fn local_headers(archive: &'a Object<'o>) -> Self {
-        Self {
-            archive,
-            mark: &LOCAL_HEADER_MAGIC,
             of: None,
             last_copy: None,
         }
@@ -106,33 +90,6 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
         Ok(None)
     }
 
-    pub fn hold_the_header_at(&mut self, data: DataOfAMember, at: u64) -> Result<bool, InputError> {
-        let archive = self.archive;
-        let left = data.ends_at.saturating_sub(at);
-        let fixed = read_within(archive, at, LOCAL_HEADER_LENGTH.min(left))?.unwrap_or_default();
-        let name_length = u64::from(Fields::of(&fixed).u16_at(26)).min(LONGEST_NAME_TESTED);
-        let length = LOCAL_HEADER_LENGTH.saturating_add(name_length).min(left);
-        let header = read_within(archive, at, length)?.unwrap_or_default();
-        while let Some(copy) = self.next_mark_decoded_from(data)? {
-            let alike = header
-                .iter()
-                .zip(copy.from_the_mark)
-                .take_while(|(one, other)| one == other)
-                .count();
-            charge_searched(archive, as_offset(alike))?;
-            if alike == header.len()
-                || starts_a_stored_block(archive, at.saturating_add(as_offset(alike)))?
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    pub fn hold_a_mark_more(&mut self, data: DataOfAMember) -> Result<bool, InputError> {
-        Ok(self.next_mark_decoded_from(data)?.is_some())
-    }
-
     fn next_mark_decoded_from(
         &mut self,
         data: DataOfAMember,
@@ -141,7 +98,7 @@ impl<'a, 'o> CopiedOut<'a, 'o> {
             self.of = DecodedAgain::of(self.archive, data);
         }
         match self.of.as_mut() {
-            Some(decoded) => decoded.next_mark(self.archive, self.mark),
+            Some(decoded) => decoded.next_mark(self.archive),
             None => Ok(None),
         }
     }
@@ -184,26 +141,22 @@ impl<'o> DecodedAgain<'o> {
         })
     }
 
-    fn next_mark(
-        &mut self,
-        archive: &Object<'_>,
-        mark: &[u8],
-    ) -> Result<Option<AroundAMark<'_>>, InputError> {
+    fn next_mark(&mut self, archive: &Object<'_>) -> Result<Option<AroundAMark<'_>>, InputError> {
         let at = loop {
             let unsearched = self.held.get(self.searched..).unwrap_or_default();
-            let found = memchr::memmem::find(unsearched, mark)
+            let found = memchr::memmem::find(unsearched, END_RECORD_MAGIC)
                 .map(|index| self.searched.saturating_add(index));
             match found {
                 Some(at)
                     if self.is_whole
-                        || self.held.len().saturating_sub(at) >= LONGEST_HEADER_COMPARED =>
+                        || as_offset(self.held.len().saturating_sub(at)) >= END_RECORD_LENGTH =>
                 {
                     break at;
                 }
                 Some(at) => self.searched = at,
                 None if self.is_whole => return Ok(None),
                 None => {
-                    let may_begin_a_mark = mark.len().saturating_sub(1);
+                    let may_begin_a_mark = END_RECORD_MAGIC.len().saturating_sub(1);
                     self.searched = self
                         .searched
                         .max(self.held.len().saturating_sub(may_begin_a_mark));
@@ -275,13 +228,4 @@ fn bytes_alike_from(
             .get(..decoded.len().saturating_sub(count))
             .unwrap_or_default();
     }
-}
-
-fn starts_a_stored_block(archive: &Object<'_>, at: u64) -> Result<bool, InputError> {
-    let header = read_within(archive, at, STORED_BLOCK_HEADER_LENGTH)?.unwrap_or_default();
-    let Some((kind, lengths)) = header.split_first() else {
-        return Ok(false);
-    };
-    let lengths = Fields::of(lengths);
-    Ok(*kind <= LAST_BLOCK && lengths.u16_at(0) == !lengths.u16_at(2))
 }

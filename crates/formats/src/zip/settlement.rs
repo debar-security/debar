@@ -2,8 +2,6 @@ use std::ops::Range;
 
 use debar_platform::input::{InputError, ObjectBytes};
 
-use crate::charged_list::ChargedList;
-use crate::held_bytes::BoundedMemory;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
     ListedMember, MembersReadInside, Settled, ToldByItsListing, ToldInSeveralWays,
@@ -16,11 +14,11 @@ use crate::zip::directories::{
     charge_a_structure, holds_the_magic, last_end_record,
 };
 use crate::zip::headers::{
-    DeclaredSizes, LOCAL_HEADER_MAGIC, LONGEST_NAME_TESTED, alike_but_for_separators,
-    holds_nothing_as_told, reads_as_a_local_header,
+    DeclaredSizes, LOCAL_HEADER_MAGIC, alike_but_for_separators, holds_nothing_as_told,
 };
 use crate::zip::listed_sizes::told_by_a_central_record;
-use crate::zip::marks::{MarksOf, MarksOfEither};
+use crate::zip::marks::MarksOf;
+use crate::zip::passed_over::may_be_passed_over;
 use crate::zip::read_in_pieces::ReadInPieces;
 use crate::zip::zip64_records::{COUNT_IN_A_ZIP64_RECORD, Zip64Records};
 
@@ -257,7 +255,6 @@ pub fn end_of_the_archive(archive: &Object<'_>) -> Result<Option<EndOfTheArchive
 pub fn settled(
     archive: &Object<'_>,
     read: &dyn MembersRead,
-    memory: &BoundedMemory,
     told_in_several_ways: ToldInSeveralWays,
     not_read: &mut dyn FnMut(ListedMember),
 ) -> Result<Settled, InputError> {
@@ -266,19 +263,13 @@ pub fn settled(
         read,
         told_in_several_ways,
         not_read,
-        marks: MarksOfEither::of(archive, [END_RECORD_MAGIC, &LOCAL_HEADER_MAGIC]),
-        end_records_copied: CopiedOut::end_records(archive),
-        headers_copied: CopiedOut::local_headers(archive),
+        end_records: MarksOf::of(archive, END_RECORD_MAGIC),
+        end_records_copied: CopiedOut::of(archive),
         listing_only_what_lies_in: None,
-        headers_not_read: ChargedList::within(memory),
-        members_handed_on: ChargedList::within(memory),
-        every_end_record_leads_to_a_directory: true,
         records: ReadInPieces::of(archive),
         headers: ReadInPieces::of(archive),
         last_statement_at: 0,
-        marks_followed_to: 0,
-        not_kept_in_memory: None,
-        memory,
+        end_records_followed_to: 0,
     }
     .settled()
 }
@@ -288,24 +279,13 @@ struct Settling<'a, 'o> {
     read: &'a dyn MembersRead,
     told_in_several_ways: ToldInSeveralWays,
     not_read: &'a mut dyn FnMut(ListedMember),
-    marks: MarksOfEither<'a, 'o>,
+    end_records: MarksOf<'a, 'o>,
     end_records_copied: CopiedOut<'a, 'o>,
-    headers_copied: CopiedOut<'a, 'o>,
     listing_only_what_lies_in: Option<(Directory, Range<u64>)>,
-    headers_not_read: ChargedList<u64>,
-    members_handed_on: ChargedList<MemberHandedOn>,
-    every_end_record_leads_to_a_directory: bool,
     records: ReadInPieces<'a, 'o>,
     headers: ReadInPieces<'a, 'o>,
     last_statement_at: u64,
-    marks_followed_to: u64,
-    not_kept_in_memory: Option<u64>,
-    memory: &'a BoundedMemory,
-}
-
-struct MemberHandedOn {
-    header_at: u64,
-    data: DataOfAMember,
+    end_records_followed_to: u64,
 }
 
 struct CentralRecord {
@@ -332,16 +312,14 @@ impl Settling<'_, '_> {
     fn settled(&mut self) -> Result<Settled, InputError> {
         let mut last: Option<Statement> = None;
         let mut lists_bytes_twice: Option<u64> = None;
-        let mut an_archive_ends_here = false;
         while let Some(end_record) = self.next_end_record()? {
-            an_archive_ends_here = true;
             let at = end_record.at;
             let statement = Statement::of(self.archive, end_record)?;
             if self.is_read_whole_in_a_copy(&statement)? {
                 continue;
             }
             match &statement.leads_to {
-                LeadsTo::NoDirectory => self.every_end_record_leads_to_a_directory = false,
+                LeadsTo::NoDirectory => {}
                 LeadsTo::Several(_) => return self.contradicted(&statement),
                 LeadsTo::OneDirectory { directory, ends_at } => {
                     match self.followed(directory, *ends_at)? {
@@ -370,104 +348,21 @@ impl Settling<'_, '_> {
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
         }
-        if an_archive_ends_here && let Some(at) = self.header_left_out()? {
-            return Ok(Settled::AHeaderIsLeftOut { at });
+        if let Some((at, _)) = self.read.first_from(0)
+            && may_be_passed_over(self.archive, at)?
+        {
+            return Ok(Settled::ItsFirstHeaderMayBePassedOver { at });
         }
         Ok(Settled::EveryListedMemberIsAccountedFor)
     }
 
     fn next_end_record(&mut self) -> Result<Option<EndRecord>, InputError> {
-        while let Some((at, mark)) = self.marks.next_from(self.marks_followed_to)? {
-            self.marks_followed_to = at.saturating_add(1);
-            if *mark == LOCAL_HEADER_MAGIC {
-                self.header_noted(at)?;
-                continue;
-            }
-            let fixed = read_within(self.archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
-            if let Some(end_record) = EndRecord::at_the_start_of(&fixed, at) {
-                return Ok(Some(end_record));
-            }
-        }
-        Ok(None)
-    }
-
-    fn header_noted(&mut self, at: u64) -> Result<(), InputError> {
-        charge_a_structure(self.archive)?;
-        let is_read = self
-            .read
-            .first_from(at)
-            .is_some_and(|(read_at, _)| read_at == at);
-        if is_read
-            || self.a_whole_copy_around(at)?.is_some()
-            || !self.reads_as_a_header_of_something(at)?
-        {
-            return Ok(());
-        }
-        if !self.headers_not_read.pushed(at) {
-            self.not_kept_in_memory.get_or_insert(at);
-        }
-        Ok(())
-    }
-
-    fn reads_as_a_header_of_something(&self, at: u64) -> Result<bool, InputError> {
-        let left = self.archive.length().saturating_sub(at);
-        let length = LOCAL_HEADER_LENGTH
-            .saturating_add(LONGEST_NAME_TESTED)
-            .min(left);
-        let header = read_within(self.archive, at, length)?.unwrap_or_default();
-        if !reads_as_a_local_header(&header) {
-            return Ok(false);
-        }
-        let local = Fields::of(&header);
-        let sizes = DeclaredSizes {
-            compressed: u64::from(local.u32_at(18)),
-            real: u64::from(local.u32_at(22)),
+        let Some(at) = self.end_records.next_from(self.end_records_followed_to)? else {
+            return Ok(None);
         };
-        let holds_nothing = holds_nothing_as_told(
-            self.archive,
-            data_of_a_header_at(at, &local),
-            sizes,
-            local.u16_at(8),
-            local.u16_at(6),
-        )?;
-        Ok(!holds_nothing)
-    }
-
-    fn header_left_out(&mut self) -> Result<Option<u64>, InputError> {
-        if self.not_kept_in_memory.is_some() {
-            return Ok(self.not_kept_in_memory);
-        }
-        self.members_handed_on
-            .sort_by_key(|member| member.header_at);
-        let headers =
-            std::mem::replace(&mut self.headers_not_read, ChargedList::within(self.memory));
-        for at in headers.as_slice().iter().copied() {
-            charge_a_structure(self.archive)?;
-            let members = self.members_handed_on.as_slice();
-            let handed_on = members
-                .partition_point(|member| member.header_at <= at)
-                .checked_sub(1)
-                .and_then(|index| members.get(index));
-            if handed_on.is_some_and(|member| member.header_at == at) {
-                continue;
-            }
-            let data = match handed_on.map(|member| member.data) {
-                Some(data) if data.holds(at) => Some(data),
-                _ => self.data_holding(at)?,
-            };
-            let is_carried = match data {
-                Some(data) if data.method == STORED => true,
-                Some(data) if self.every_end_record_leads_to_a_directory => {
-                    self.headers_copied.hold_a_mark_more(data)?
-                }
-                Some(data) => self.headers_copied.hold_the_header_at(data, at)?,
-                None => false,
-            };
-            if !is_carried {
-                return Ok(Some(at));
-            }
-        }
-        Ok(None)
+        self.end_records_followed_to = at.saturating_add(1);
+        let fixed = read_within(self.archive, at, END_RECORD_LENGTH)?.unwrap_or_default();
+        Ok(EndRecord::at_the_start_of(&fixed, at))
     }
 
     fn a_whole_copy_around(&mut self, at: u64) -> Result<Option<Range<u64>>, InputError> {
@@ -627,28 +522,13 @@ impl Settling<'_, '_> {
                 return Ok(Followed::Contradicted);
             };
             let place = directory.place_of(told_at).unwrap_or(u64::MAX);
-            if place != told_at && self.a_header_lies_unread_at(told_at)? {
-                return Ok(Followed::Contradicted);
-            }
             match self.standing_of(&record, place)? {
                 Standing::AsListed => found_after = place.saturating_add(1),
                 Standing::NotRead { data_at, length } => {
                     some_share_bytes |=
                         self.data_holding(place)?.is_some() || handed_on.contains(&place);
-                    let data = DataOfAMember {
-                        starts_at: data_at,
-                        ends_at: place.saturating_add(length),
-                        method: Fields::of(&record.fixed).u16_at(10),
-                    };
-                    let is_kept = self.members_handed_on.pushed(MemberHandedOn {
-                        header_at: place,
-                        data,
-                    });
-                    if !is_kept {
-                        self.not_kept_in_memory.get_or_insert(place);
-                    }
                     self.handed_on(&record, place, length);
-                    handed_on = data_at..data.ends_at;
+                    handed_on = data_at..place.saturating_add(length);
                     found_after = place.saturating_add(1);
                 }
                 Standing::ToldOtherwise { .. } => return Ok(Followed::Contradicted),

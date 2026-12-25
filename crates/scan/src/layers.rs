@@ -214,6 +214,12 @@ impl<'o> Layer<'o> {
         opened_at
     }
 
+    pub(crate) fn its_search_opened_any_as(&self, kind: ObjectKind) -> bool {
+        self.objects_its_search_found
+            .iter()
+            .any(|found| found.scanned_as == kind)
+    }
+
     pub(crate) fn members_left_out_by_name_at(&self) -> Vec<u64> {
         let mut left_out_at: Vec<u64> = self
             .members_left_out

@@ -10,7 +10,7 @@ use crate::accounts::{AccountsForItself, ContentOwed, DecodingEnd, ReadFrom, Set
 use crate::byte_store::{StoreError, StoreFault};
 use crate::context::ModuleContext;
 use crate::facts::{Fact, LeftByASwitch};
-use crate::held_bytes::{BoundedMemory, HeldBytes};
+use crate::held_bytes::HeldBytes;
 use crate::object::{Object, Regenerable};
 use crate::signature_program::ExecutableFacts;
 
@@ -132,7 +132,7 @@ pub enum HeaderCheck {
 pub enum Settled {
     EveryListedMemberIsAccountedFor,
     BytesAreListedTwice { at: u64 },
-    AHeaderIsLeftOut { at: u64 },
+    ItsFirstHeaderMayBePassedOver { at: u64 },
     Contradicted { at: u64 },
 }
 
@@ -146,7 +146,6 @@ pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
     pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
-    pub memory: &'a BoundedMemory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
