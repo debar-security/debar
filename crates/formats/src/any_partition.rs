@@ -5,7 +5,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::ModuleContext;
-use crate::file_system_volume::hfs_plus_volume_within;
+use crate::file_system_volume::hfs_plus_volumes_within;
 use crate::module::{
     FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
     Stage,
@@ -43,11 +43,11 @@ impl FormatModule for PartitionsOfAnyKind {
             accounts.all_its_bytes_are_in_use();
         }
         let whole = everything_in(&partition);
-        let volume = hfs_plus_volume_within(&partition)?;
-        let is_the_whole = volume == Some(whole);
+        let volumes = hfs_plus_volumes_within(&partition)?;
+        let is_the_whole = volumes.contains(&Some(whole));
         Ok(Box::new(TypedAgain {
             whole: (!is_the_whole).then_some(whole),
-            volume,
+            volumes,
         }))
     }
 }
@@ -69,7 +69,7 @@ impl StatesBytesInUse for PartitionsOfAnyKind {
 #[derive(Default)]
 struct TypedAgain {
     whole: Option<ObjectWindow>,
-    volume: Option<ObjectWindow>,
+    volumes: [Option<ObjectWindow>; 2],
 }
 
 impl<'o> PartSource<'o> for TypedAgain {
@@ -79,7 +79,7 @@ impl<'o> PartSource<'o> for TypedAgain {
     ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
         let typed_again = self.whole.take().map(|whole| (whole, None));
         let handed_on = typed_again.or_else(|| {
-            let volume = self.volume.take()?;
+            let volume = self.volumes.iter_mut().find_map(Option::take)?;
             Some((volume, Some(ObjectKind::HfsPlusPartition)))
         });
         Ok(handed_on.map(|(window, kind)| {

@@ -27,7 +27,7 @@ const EXTENTS_AT: usize = 192;
 const CATALOG_AT: usize = 272;
 const ATTRIBUTES_AT: usize = 352;
 const STARTUP_AT: usize = 432;
-const SMALLEST_BLOCK: u32 = 512;
+const SMALLEST_BLOCK_OF_MACOS: u32 = 512;
 const BLOCK_COUNT_IN_A_FORK_AT: usize = 12;
 const EXTENTS_IN_A_FORK_AT: usize = 16;
 const EXTENT_BYTES: usize = 8;
@@ -78,15 +78,34 @@ pub enum ReadFrom {
 
 impl Volume {
     pub fn of(object: &Object<'_>) -> Result<Option<(Self, ReadFrom)>, InputError> {
-        if let Some(volume) = Self::at(object, HEADER_AT)? {
+        let marked = Self::at(object, HEADER_AT)?;
+        if let Some(volume) = marked.filter(|volume| volume.has_a_tree_within(object.length())) {
             return Ok(Some((volume, ReadFrom::ItsHeader)));
         }
         let spare_at = object.length().saturating_sub(SPARE_HEADER_FROM_THE_END);
-        let Some(spare) = Self::at(object, spare_at)? else {
-            return Ok(None);
-        };
-        let is_of_this_object = spare.fills(object.length()) || spare.has_its_catalog_in(object)?;
-        Ok(is_of_this_object.then_some((spare, ReadFrom::ItsSpareHeader)))
+        if let Some(spare) = Self::at(object, spare_at)?
+            && (spare.fills(object.length()) || spare.has_its_catalog_in(object)?)
+        {
+            return Ok(Some((spare, ReadFrom::ItsSpareHeader)));
+        }
+        Ok(marked.map(|volume| (volume, ReadFrom::ItsHeader)))
+    }
+
+    pub fn is_marked_in(object: &Object<'_>) -> Result<bool, InputError> {
+        let mut mark = [0u8; 2];
+        if object.length() < HEADER_AT.saturating_add(mark.length()) {
+            return Ok(false);
+        }
+        object.read_at(HEADER_AT, &mut mark)?;
+        Ok(MARKS.contains(&mark.as_slice()))
+    }
+
+    pub fn is_what_a_file_holds(object: &Object<'_>) -> Result<bool, InputError> {
+        Ok(Self::of(object)?.is_some_and(|(volume, read_from)| {
+            read_from == ReadFrom::ItsSpareHeader
+                || volume.is_one_macos_opens()
+                || volume.has_a_tree_within(object.length())
+        }))
     }
 
     pub fn at(object: &Object<'_>, at: u64) -> Result<Option<Self>, InputError> {
@@ -95,28 +114,20 @@ impl Volume {
             return Ok(None);
         }
         object.read_at(at, &mut header)?;
-        let Some(volume) = Self::of_any_version_in(&header) else {
-            return Ok(None);
-        };
-        let is_one = volume.is_one_macos_opens() || volume.is_laid_out_within(object.length());
-        Ok(is_one.then_some(volume))
-    }
-
-    pub fn described_by(header: &[u8]) -> Option<Self> {
-        Self::of_any_version_in(header).filter(Self::is_one_macos_opens)
+        Ok(Self::marked_in(&header))
     }
 
     fn is_one_macos_opens(&self) -> bool {
         VERSIONS.contains(&big_endian_u16(&self.mark, VERSION_AT))
             && self.block_size.is_power_of_two()
+            && self.block_size >= SMALLEST_BLOCK_OF_MACOS
     }
 
-    fn is_laid_out_within(&self, length: u64) -> bool {
-        let [first, ..] = self.catalog.extents;
-        self.length() <= length
-            && self.catalog.length > 0
-            && first.blocks > 0
-            && self.window_of(first).end() <= self.length()
+    fn has_a_tree_within(&self, length: u64) -> bool {
+        [self.catalog, self.extents]
+            .iter()
+            .flat_map(|fork| fork.extents)
+            .any(|extent| extent.blocks > 0 && self.window_of(extent).offset < length)
     }
 
     fn has_its_catalog_in(&self, object: &Object<'_>) -> Result<bool, InputError> {
@@ -133,10 +144,10 @@ impl Volume {
             && node_size >= SMALLEST_NODE)
     }
 
-    fn of_any_version_in(header: &[u8]) -> Option<Self> {
+    fn marked_in(header: &[u8]) -> Option<Self> {
         let block_size = big_endian_u32(header, BLOCK_SIZE_AT);
         let is_marked = MARKS.iter().any(|mark| header.starts_with(mark));
-        if !is_marked || block_size == 0 || !block_size.is_multiple_of(SMALLEST_BLOCK) {
+        if !is_marked || block_size == 0 {
             return None;
         }
         let has_a_journal =

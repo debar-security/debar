@@ -18,12 +18,15 @@ mod volume;
 use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::InputError;
 
-use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
+use crate::accounts::{
+    Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
+};
 use crate::byte_store::StoreError;
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
+use crate::file_system_volume::holds_a_volume_of_another_kind;
 use crate::hfs_plus::as_the_reference_reads::ReferenceWalk;
-use crate::hfs_plus::beyond_the_reference::EverythingInTheVolume;
+use crate::hfs_plus::beyond_the_reference::{EverythingInTheVolume, window_handed_on};
 use crate::hfs_plus::bytes_in_use::blocks_allocated;
 use crate::hfs_plus::catalog_record::HandedOn;
 use crate::hfs_plus::volume::ReadFrom;
@@ -69,7 +72,7 @@ impl FormatModule for HfsPlusVolumes {
     ) -> Result<Box<dyn PartSource<'o> + 'o>, ModuleError> {
         let Some((volume, read_from)) = Volume::of(&object)? else {
             context.reached_beyond_the_reference(Limit::DamagedStructure);
-            return Ok(Box::new(Nothing));
+            return Ok(Box::new(TypedAgain::of(&object)?));
         };
         let the_reference_opens_it =
             read_from == ReadFrom::ItsHeader && volume.is_marked_as_the_reference_reads();
@@ -85,6 +88,7 @@ impl FormatModule for HfsPlusVolumes {
             Phase::AsTheReferenceReads(Box::new(walk))
         });
         Ok(Box::new(VolumeOpened {
+            typed_again: TypedAgain::of(&object)?,
             object,
             volume,
             handed_on: ChargedList::within(context.regenerated_reading()),
@@ -104,15 +108,29 @@ impl StatesBytesInUse for HfsPlusVolumes {
     }
 }
 
-struct Nothing;
+struct TypedAgain(Option<ObjectWindow>);
 
-impl<'o> PartSource<'o> for Nothing {
-    fn next(&mut self, _: &mut ModuleContext) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
-        Ok(None)
+impl TypedAgain {
+    fn of(object: &Object<'_>) -> Result<Self, InputError> {
+        let is_another_volume_too = holds_a_volume_of_another_kind(object)?;
+        Ok(Self(is_another_volume_too.then(|| everything_in(object))))
+    }
+}
+
+impl<'o> PartSource<'o> for TypedAgain {
+    fn next(
+        &mut self,
+        context: &mut ModuleContext,
+    ) -> Result<Option<ModuleOutput<'o>>, ModuleError> {
+        if !context.content_the_reference_passes_over_is_scanned() {
+            return Ok(None);
+        }
+        Ok(self.0.take().map(|whole| window_handed_on(whole, context)))
     }
 }
 
 struct VolumeOpened<'o> {
+    typed_again: TypedAgain,
     object: Object<'o>,
     volume: Volume,
     handed_on: ChargedList<HandedOn>,
@@ -136,6 +154,9 @@ impl<'o> PartSource<'o> for VolumeOpened<'o> {
                 return Ok(Some(output));
             }
             self.phase = Phase::ReferenceWalkEnded;
+        }
+        if let Some(output) = self.typed_again.next(context)? {
+            return Ok(Some(output));
         }
         if matches!(self.phase, Phase::Finished) {
             return Ok(None);

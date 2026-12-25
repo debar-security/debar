@@ -18,6 +18,7 @@ mod one_format_scans;
 use std::io::Write as _;
 
 use debar_formats::HFS_PLUS_VOLUMES;
+use debar_image::ObjectKind;
 use hfs_plus_records::{half, offset_at, put, put_half, put_word, word};
 use hfs_plus_volume::{
     BLOCK, File, HEADER_AT, HfsPlusVolume, NODE, Packed, Value, Written, chunks_between_offsets,
@@ -37,6 +38,16 @@ fn text(of: &str, bytes: usize) -> Vec<u8> {
     (0u32..)
         .flat_map(|line| format!("line {line} of {of}\n").into_bytes())
         .take(bytes)
+        .collect()
+}
+
+fn noise(bytes: usize) -> Vec<u8> {
+    let mut state = 7u32;
+    (0..bytes)
+        .map(|_| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state.to_be_bytes()[0]
+        })
         .collect()
 }
 
@@ -108,6 +119,83 @@ fn a_volume_of_a_version_nobody_wrote_is_read_where_its_catalog_is() {
     let catalog = written(vec![File::holding("f", &contents)]).catalog.start;
     let seen = changed(&|volume, _| volume[catalog + 8] = 0);
     assert_named(&seen, &[DAMAGED], "a catalog that starts with another node");
+}
+
+#[test]
+fn a_volume_is_read_by_its_mark_whatever_else_its_header_says() {
+    let contents = text("behind a mark", 900);
+    let changes: [(&str, usize, u32); 4] = [
+        ("more blocks than there are", 44, u32::MAX),
+        ("a first extent past the volume", 272 + 20, u32::MAX),
+        (
+            "a catalog of more blocks than its extents hold",
+            272 + 12,
+            0,
+        ),
+        ("an extents file nowhere", 192 + 16, u32::MAX),
+    ];
+    for version in [0, 4, 6] {
+        for (case, at, word) in changes {
+            let mut volume = written(vec![File::holding("f", &contents)]).bytes;
+            let spare_at = volume.len() - SPARE_FROM_THE_END;
+            put(&mut volume, spare_at, &[0; HEADER_BYTES]);
+            put_half(&mut volume, HEADER_AT + 2, version);
+            put_word(&mut volume, HEADER_AT + at, word);
+            let seen = VOLUMES.scanned(&volume);
+            assert_eq!(seen.times_holding(&contents), 1, "{case} {version}");
+        }
+    }
+}
+
+#[test]
+fn a_mark_over_blocks_of_any_size_is_followed_or_named() {
+    for block_size in [0, 1, 256, 1000, 4097, u32::MAX] {
+        for version in [4, 6] {
+            let mut volume = written(vec![File::holding("f", b"contents")]).bytes;
+            let spare_at = volume.len() - SPARE_FROM_THE_END;
+            put(&mut volume, spare_at, &[0; HEADER_BYTES]);
+            put_half(&mut volume, HEADER_AT + 2, version);
+            put_word(&mut volume, HEADER_AT + 40, block_size);
+            let seen = VOLUMES.scanned(&volume);
+            assert!(
+                seen.named().contains(&DAMAGED.to_owned()),
+                "{block_size} {version}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_header_that_leads_nowhere_gives_way_to_the_spare_one() {
+    let contents = text("found by the spare", 900);
+    let mut volume = written(vec![File::holding("f", &contents)]).bytes;
+    for fork in [192, 272] {
+        put(&mut volume, HEADER_AT + fork + 16, &[0xff; 64]);
+    }
+    let seen = VOLUMES.scanned(&volume);
+    assert_eq!(seen.times_holding(&contents), 1);
+    assert!(seen.named().contains(&DAMAGED.to_owned()));
+}
+
+#[test]
+fn a_volume_that_is_another_one_too_is_typed_again_as_a_whole() {
+    let contents = text("in two volumes", 900);
+    let marks: [(&str, usize, &[u8]); 3] = [
+        ("apfs", 32, b"NXSB\0\x10\0\0"),
+        ("a disc", 32_769, b"CD001"),
+        ("btrfs", 65_600, b"_BHRfS_M"),
+    ];
+    let mut files = vec![File::holding("f", &contents)];
+    files.push(File::holding("room", &vec![0; 80_000]));
+    let plain = written(files).bytes;
+    assert_eq!(VOLUMES.scanned(&plain).times_holding(&plain), 0);
+    for (case, at, mark) in marks {
+        let mut volume = plain.clone();
+        put(&mut volume, at, mark);
+        let seen = VOLUMES.scanned_typed_as(ObjectKind::HfsPlusPartition, &volume);
+        assert_eq!(seen.times_holding(&volume), 1, "{case}");
+        assert_eq!(seen.times_holding(&contents), 1, "{case}");
+    }
 }
 
 #[test]
@@ -214,12 +302,45 @@ fn fork_whose_map_names_the_second_of_two(first: &[u8], second: &[u8]) -> Vec<u8
 
 #[test]
 fn a_table_of_blocks_before_the_one_the_map_names_is_a_contradiction() {
-    let (first, second) = (text("first", 900), text("second", 900));
-    let fork = fork_whose_map_names_the_second_of_two(&first, &second);
-    let file = packed(4, second.len(), Packed::InTheResourceFork(fork));
-    let seen = VOLUMES.scanned(&written(vec![file]).bytes);
-    assert_eq!(seen.times_holding(&second), 1);
-    assert_named(&seen, &[DAMAGED], "two tables of blocks");
+    let second = text("second", 900);
+    for (case, first) in [
+        ("the reference unpacks none", text("first", 900)),
+        ("the reference unpacks it", noise(8000)),
+    ] {
+        let fork = fork_whose_map_names_the_second_of_two(&first, &second);
+        let file = packed(4, second.len(), Packed::InTheResourceFork(fork));
+        let seen = VOLUMES.scanned(&written(vec![file]).bytes);
+        assert_eq!(seen.times_holding(&second), 1, "{case}");
+        assert_named(&seen, &[DAMAGED], case);
+    }
+}
+
+#[test]
+fn bytes_behind_the_end_of_a_block_are_named_whoever_unpacked_it() {
+    for (case, bytes) in [("our own reading", 900), ("the reference", 8000)] {
+        let contents = noise(bytes);
+        for (behind, named) in [(&b"kept behind"[..], &[DAMAGED][..]), (&[0; 9], &[])] {
+            let block = [&zlib(&contents), behind].concat();
+            let fork = Packed::InTheResourceFork(chunks_in_a_resource(&[block]));
+            let seen = VOLUMES.scanned(&written(vec![packed(4, bytes, fork)]).bytes);
+            assert_ne!(seen.times_holding(&contents), 0, "{case}");
+            assert_named(&seen, named, case);
+        }
+    }
+}
+
+#[test]
+fn a_block_its_list_does_not_count_is_named_whoever_unpacked_the_others() {
+    for bytes in [900, 8000] {
+        let contents = noise(bytes);
+        let blocks = [zlib(&contents), zlib(b"not counted")];
+        let mut fork = chunks_in_a_resource(&blocks);
+        put(&mut fork, 256 + 4, &1u32.to_le_bytes());
+        let file = packed(4, bytes, Packed::InTheResourceFork(fork));
+        let seen = VOLUMES.scanned(&written(vec![file]).bytes);
+        assert_eq!(seen.times_holding(&contents), 1, "{bytes}");
+        assert_named(&seen, &[DAMAGED], "one block too many");
+    }
 }
 
 #[test]

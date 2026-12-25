@@ -12,10 +12,12 @@ use crate::hfs_plus::catalog_record::{
     DigestOfWhatWasRead, FILE, FILE_RECORD_BYTES, FOLDER, FileRecord, HandedOn, PIECES_OF_A_FILE,
     PieceOfAFile, PlaceInTheCatalog, THREADS, digest_of_an_attribute,
 };
-use crate::hfs_plus::compressed_content::{ContentRead, MarkOfAStoredChunk, compressed_content};
+use crate::hfs_plus::compressed_content::{
+    ContentRead, MarkOfAStoredChunk, chunks_listed_as_unpacked, compressed_content,
+};
 use crate::hfs_plus::compression_header::{CompressionHeader, HEADER_BYTES};
 use crate::hfs_plus::fork_in_place::ForkInPlace;
-use crate::hfs_plus::forks::{Forks, KindOfFork};
+use crate::hfs_plus::forks::{ForkFound, Forks, KindOfFork};
 use crate::hfs_plus::journal::waits_to_be_replayed;
 use crate::hfs_plus::own_files::{OWN_FILES, OwnFile, THE_CATALOG_FILE, THE_STARTUP_FILE};
 use crate::hfs_plus::set_aside::{
@@ -441,17 +443,22 @@ impl<'o> EverythingInTheVolume<'o> {
         value.read_at(0, &mut bytes)?;
         if self.was_handed_on(place, digest_of_an_attribute(&bytes, &self.object)?)? {
             owed.was_never_of_this_format("content handed on as the reference scanner unpacks it");
+            let resource = self.resource_fork_of(file)?;
+            named_if_not_read(
+                resource.read.or(chunks_listed_as_unpacked(
+                    CompressionHeader::of(&bytes),
+                    &resource.bytes.into_an_object(),
+                    beyond,
+                )?),
+                context,
+            );
             return Ok(None);
         }
         let Some(header) = CompressionHeader::of(&bytes) else {
             return Ok(left_out(owed, Limit::DamagedStructure, context));
         };
         let behind_the_header = value.onward_from(u64::try_from(HEADER_BYTES).unwrap_or(0));
-        let resource = self.forks.fork(
-            &file.record.resource,
-            file.record.number,
-            KindOfFork::Resource,
-        )?;
+        let resource = self.resource_fork_of(file)?;
         let resource_read = resource.read;
         let resource = resource.bytes.into_an_object();
         let read = compressed_content(
@@ -497,6 +504,14 @@ impl<'o> EverythingInTheVolume<'o> {
             ContentRead::UnknownMethod => left_out(owed, Limit::UndecodedCompression, context),
             ContentRead::LeftOut(limit) => left_out(owed, limit, context),
         })
+    }
+
+    fn resource_fork_of(&self, file: &File) -> Result<ForkFound<'o>, InputError> {
+        self.forks.fork(
+            &file.record.resource,
+            file.record.number,
+            KindOfFork::Resource,
+        )
     }
 
     fn attribute(
@@ -590,7 +605,7 @@ fn found_by_debar_alone(bytes: PartBytes<'_>) -> Part<'_> {
     }
 }
 
-fn window_handed_on<'o>(window: ObjectWindow, context: &ModuleContext) -> ModuleOutput<'o> {
+pub fn window_handed_on<'o>(window: ObjectWindow, context: &ModuleContext) -> ModuleOutput<'o> {
     context
         .content_owed()
         .handed_on_as(found_by_debar_alone(PartBytes::Window {

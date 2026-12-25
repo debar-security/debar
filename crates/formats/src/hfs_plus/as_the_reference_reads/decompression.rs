@@ -223,9 +223,18 @@ impl Decompression<'_, '_> {
                 }
             };
             *self.a_file_was_decompressed = true;
+            let taken = stream.bytes_taken();
+            let goes_on = holds_more_than_one_byte_value(
+                &block,
+                ObjectWindow {
+                    offset: taken,
+                    length: block.length().saturating_sub(taken),
+                },
+            )?;
             let from_this_block = production.length().saturating_sub(started_at);
             let is_the_last = index.saturating_add(1) == table.blocks;
-            every_block_is_full &= ended == Decoding::Ended
+            every_block_is_full &= !goes_on
+                && ended == Decoding::Ended
                 && (from_this_block == BLOCK_BYTES || is_the_last && from_this_block < BLOCK_BYTES);
         }
         Ok(BlocksUnpacked::Whole {

@@ -13,6 +13,12 @@ const APFS_BLOCK_SIZE_AT: usize = 36;
 const APFS_BLOCK_SIZES: std::ops::RangeInclusive<u32> = 4096..=65536;
 const HFS_PLUS_HEADER_AT: u64 = 1024;
 const SMALLEST_HFS_PLUS_BLOCK: u32 = 512;
+const HFS_MARK: &[u8] = b"BD";
+const MARKS_BEHIND_THE_HEADERS: [(u64, &[u8]); 3] = [
+    (32_769, b"CD001"),
+    (32_769, b"BEA01"),
+    (65_600, b"_BHRfS_M"),
+];
 const HFS_BITMAP_STARTS_AT: usize = 14;
 const HFS_BITMAP_START: &[u8] = &[0, 3];
 const HFS_NAME_AT: usize = 36;
@@ -90,33 +96,49 @@ pub fn file_system_volume(
     if object.length() < header_end {
         return Ok(None);
     }
-    let begun = marked_by_its_boot_sector(start)
-        .or_else(|| marked_as_apfs(start))
-        .or_else(|| marked_as_xfs(start))
-        .or_else(|| marked_as_squashfs(start));
+    let begun = marked_by_its_first_sector(start);
     if begun.is_some() {
         return Ok(begun);
     }
     object.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
-    let marked = marked_as_hfs_plus(&header)
-        .or_else(|| marked_as_hfs(&header))
-        .or_else(|| marked_as_ext(&header));
-    if marked.is_some() {
-        return Ok(marked);
+    if Volume::is_what_a_file_holds(object)? {
+        return Ok(Some(FileSystemVolume::HfsPlus));
     }
-    let is_told_by_its_spare_header = Volume::of(object)?.is_some();
-    Ok(is_told_by_its_spare_header.then_some(FileSystemVolume::HfsPlus))
+    Ok(marked_as_hfs(&header).or_else(|| marked_as_ext(&header)))
 }
 
-pub fn hfs_plus_volume_within(object: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
-    match file_system_volume_held_in(object)? {
-        Some(FileSystemVolume::HfsPlus) => Ok(Some(ObjectWindow {
-            offset: 0,
-            length: object.length(),
-        })),
-        Some(FileSystemVolume::Hfs) => volume_a_wrapper_holds(object),
-        _ => Ok(None),
+pub fn hfs_plus_volumes_within(
+    object: &Object<'_>,
+) -> Result<[Option<ObjectWindow>; 2], InputError> {
+    let is_one = Volume::is_marked_in(object)? || Volume::of(object)?.is_some();
+    let whole = ObjectWindow {
+        offset: 0,
+        length: object.length(),
+    };
+    Ok([is_one.then_some(whole), volume_a_wrapper_holds(object)?])
+}
+
+pub fn holds_a_volume_of_another_kind(object: &Object<'_>) -> Result<bool, InputError> {
+    let mut start = [0u8; BOOT_SECTOR_BYTES];
+    let mut header = [0u8; WRAPPER_HEADER_BYTES];
+    if object.length() < HFS_PLUS_HEADER_AT.saturating_add(header.length()) {
+        return Ok(false);
     }
+    object.read_at(0, &mut start)?;
+    object.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
+    if marked_by_its_first_sector(&start).is_some() || marked_as_ext(&header).is_some() {
+        return Ok(true);
+    }
+    for (at, mark) in MARKS_BEHIND_THE_HEADERS {
+        let mut read = vec![0u8; mark.len()];
+        if at.saturating_add(mark.length()) <= object.length() {
+            object.read_at(at, &mut read)?;
+            if read == mark {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, InputError> {
@@ -125,7 +147,7 @@ fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, 
         return Ok(None);
     }
     wrapper.read_at(HFS_PLUS_HEADER_AT, &mut header)?;
-    if !wraps_a_volume(&header) {
+    if !holds(&header, 0, HFS_MARK) || !wraps_a_volume(&header) {
         return Ok(None);
     }
     let block_size = u64::from(big_endian_u32(&header, HFS_BLOCK_SIZE_AT));
@@ -136,13 +158,23 @@ fn volume_a_wrapper_holds(wrapper: &Object<'_>) -> Result<Option<ObjectWindow>, 
             .saturating_add(in_blocks(WRAPPED_START_AT)),
         length: in_blocks(WRAPPED_BLOCKS_AT),
     };
+    let left = wrapper.length().saturating_sub(held.offset);
     Ok(Some(ObjectWindow {
-        length: held
-            .length
-            .min(wrapper.length().saturating_sub(held.offset)),
+        length: if held.length == 0 {
+            left
+        } else {
+            held.length.min(left)
+        },
         ..held
     })
     .filter(|held| held.length > 0))
+}
+
+fn marked_by_its_first_sector(start: &[u8]) -> Option<FileSystemVolume> {
+    marked_by_its_boot_sector(start)
+        .or_else(|| marked_as_apfs(start))
+        .or_else(|| marked_as_xfs(start))
+        .or_else(|| marked_as_squashfs(start))
 }
 
 fn marked_by_its_boot_sector(start: &[u8]) -> Option<FileSystemVolume> {
@@ -189,10 +221,6 @@ fn marked_as_ext(header: &[u8]) -> Option<FileSystemVolume> {
     marked.then_some(FileSystemVolume::Ext)
 }
 
-fn marked_as_hfs_plus(header: &[u8]) -> Option<FileSystemVolume> {
-    Volume::described_by(header).map(|_| FileSystemVolume::HfsPlus)
-}
-
 fn marked_as_hfs(header: &[u8]) -> Option<FileSystemVolume> {
     let block_size = word_at(header, HFS_BLOCK_SIZE_AT).map(u32::from_be_bytes)?;
     let has_whole_sectors = block_size > 0 && block_size.is_multiple_of(SMALLEST_HFS_PLUS_BLOCK);
@@ -202,7 +230,7 @@ fn marked_as_hfs(header: &[u8]) -> Option<FileSystemVolume> {
     let is_laid_out_as_a_volume = holds(header, HFS_BITMAP_STARTS_AT, HFS_BITMAP_START)
         || LENGTHS_OF_AN_HFS_NAME.contains(header.get(HFS_NAME_AT)?)
             && (has_blocks || has_its_bitmap_before_them);
-    let marked = holds(header, 0, b"BD")
+    let marked = holds(header, 0, HFS_MARK)
         && (wraps_a_volume(header) || has_whole_sectors && is_laid_out_as_a_volume);
     marked.then_some(FileSystemVolume::Hfs)
 }
@@ -365,11 +393,11 @@ mod tests {
 
     #[test]
     fn a_file_too_short_for_a_volume_s_header_is_none() {
-        let mut bytes = vec![0u8; 1154];
+        let mut bytes = vec![0u8; 1536];
         bytes[1024..1028].copy_from_slice(b"H+\0\x04");
         bytes[1064..1068].copy_from_slice(&4096u32.to_be_bytes());
         assert_eq!(volume_in(&bytes), Some(FileSystemVolume::HfsPlus));
-        assert_eq!(volume_in(&bytes[..1153]), None);
+        assert_eq!(volume_in(&bytes[..1535]), None);
     }
 
     #[test]
