@@ -151,13 +151,9 @@ jobs:
           persist-credentials: false
       - run: ./in-toolchain cargo xtask miri
 
-  fuzz-shards:
-    name: fuzz targets, share ${{ matrix.part }}
+  fuzz-targets:
+    name: ${{ github.event.pull_request.draft && 'every fuzz target, not run on a draft' || 'every fuzz target' }}
     if: ${{ !github.event.pull_request.draft }}
-    strategy:
-      fail-fast: false
-      matrix:
-        part: [1/2, 2/2]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -165,18 +161,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - env:
-          PART: ${{ matrix.part }}
-        run: ./in-toolchain cargo xtask fuzz 30 --shard "$PART"
+      - run: ./in-toolchain cargo xtask fuzz 60
 
   fuzz:
     name: ${{ github.event.pull_request.draft && 'cargo xtask fuzz, not run on a draft' || 'cargo xtask fuzz' }}
-    needs: fuzz-shards
+    needs: fuzz-targets
     if: ${{ always() && !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     permissions: {}
     steps:
-      - name: Every share of the fuzz targets passed
+      - name: Every fuzz target passed
         env:
-          RESULT: ${{ needs.fuzz-shards.result }}
+          RESULT: ${{ needs.fuzz-targets.result }}
         run: test "$RESULT" = success

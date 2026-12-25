@@ -16,6 +16,7 @@ pub mod exact_versions;
 pub mod fuzz_allowances;
 pub mod fuzz_corpus;
 pub mod fuzz_roots;
+pub mod fuzz_run;
 pub mod fuzz_tree;
 pub mod github;
 pub mod github_responses;
