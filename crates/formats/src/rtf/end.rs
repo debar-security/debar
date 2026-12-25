@@ -111,16 +111,16 @@ mod tests {
         ends_with_its_last_byte(b"{\\rtf1 words}");
         ends_with_its_last_byte(b"{\\rtf1 {\\b words} {{}} here}");
         ends_with_its_last_byte(b"{\\rtf1 \\} \\{ \\\\}");
-        assert!(end_of(b"{\\rtf1 {words}").is_empty());
-        assert!(end_of(b"{\\rtf1 words\\}").is_empty());
-        assert!(end_of(b"").is_empty());
+        assert_eq!(end_of(b"{\\rtf1 {words}"), []);
+        assert_eq!(end_of(b"{\\rtf1 words\\}"), []);
+        assert_eq!(end_of(b""), []);
     }
 
     #[test]
     fn a_brace_in_binary_data_closes_nothing() {
         ends_with_its_last_byte(b"{\\rtf1 {\\bin4 }}}}} here}");
         ends_with_its_last_byte(b"{\\rtf1 {\\binary}}");
-        assert!(end_of(b"{\\rtf1 {\\bin99 }}}}}").is_empty());
+        assert_eq!(end_of(b"{\\rtf1 {\\bin99 }}}}}"), []);
     }
 
     #[test]

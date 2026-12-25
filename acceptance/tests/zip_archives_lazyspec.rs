@@ -982,6 +982,28 @@ fn with_bytes_in_no_member(first: &Member, second: &Member) -> [(Vec<u8>, &'stat
     ]
 }
 
+fn bytes_in_no_member_are_named_behind_other_bytes_too(
+    named: &dyn Fn(&[u8]) -> (String, Vec<String>),
+    requirement: &str,
+) {
+    let [first, second] = plain_members();
+    for (file, says) in with_bytes_in_no_member(&first, &second) {
+        for before in [&b""[..], HOST] {
+            assert_eq!(
+                named(&[before, &file].concat()),
+                ("incomplete".to_owned(), vec!["bytes-in-use".to_owned()]),
+                "{requirement}: {says}, {} bytes before it",
+                before.len()
+            );
+        }
+    }
+    assert_eq!(
+        named(&[HOST, &zip_archive(&[first, second])].concat()),
+        ("clean".to_owned(), Vec::new()),
+        "{requirement}: intact behind other bytes"
+    );
+}
+
 #[test]
 fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming_it() {
     const REQUIREMENT: &str =
@@ -1057,21 +1079,7 @@ fn a_zip_archive_holding_content_no_member_was_scanned_from_is_incomplete_naming
         clean,
         "{REQUIREMENT}: bytes behind the end record"
     );
-    for (file, says) in with_bytes_in_no_member(&first, &second) {
-        for before in [&b""[..], HOST] {
-            assert_eq!(
-                named(&[before, &file].concat()),
-                incomplete("bytes-in-use"),
-                "{REQUIREMENT}: {says}, {} bytes before it",
-                before.len()
-            );
-        }
-    }
-    assert_eq!(
-        named(&[HOST, &archive].concat()),
-        clean,
-        "{REQUIREMENT}: intact behind other bytes"
-    );
+    bytes_in_no_member_are_named_behind_other_bytes_too(&named, REQUIREMENT);
     for (file, what, says) in where_other_end_records_or_headers_lie(&archive, &first, &second) {
         assert_eq!(
             named(&file),

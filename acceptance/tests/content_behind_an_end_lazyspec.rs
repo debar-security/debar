@@ -189,7 +189,7 @@ fn an_lha_or_tar_archive_or_a_dmg_image_that_starts_as_another_format_is_scanned
         let archive = samples::lha::archive_packed_by(method, &hidden());
         let found = bench.scan(&archive, &[]);
         assert_eq!(found.detections, [DETECTED], "{requirement}: LHA, {method}");
-        assert!(found.named.is_empty(), "{requirement}: {:?}", found.named);
+        assert_eq!(found.named, [""; 0], "{requirement}: LHA, {method}");
     }
     let quiet = planted_lha_archives(&QUIET, 1, &[4]).file;
     assert_eq!(bench.scan(&quiet, &[]).verdict, "clean", "{requirement}");

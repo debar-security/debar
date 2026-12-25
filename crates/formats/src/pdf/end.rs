@@ -44,8 +44,8 @@ mod tests {
 
     #[test]
     fn a_document_ends_behind_its_last_mark_of_an_end_wherever_that_lies() {
-        assert!(end_of(b"%PDF-1.4 no end").is_empty());
-        assert!(end_of(b"%%EO").is_empty());
+        assert_eq!(end_of(b"%PDF-1.4 no end"), []);
+        assert_eq!(end_of(b"%%EO"), []);
         assert_eq!(end_of(b"%PDF %%EOF more %%EOF tail"), [21]);
         let piece = usize::try_from(SEARCHED_AT_ONCE).unwrap();
         for behind in piece.saturating_sub(6)..piece.saturating_add(2) {

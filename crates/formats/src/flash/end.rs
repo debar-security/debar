@@ -54,7 +54,7 @@ mod tests {
         let tail = b"what stands behind";
         let plain = [&b"FWS\x08\x30\0\0\0"[..], &[7; 40]].concat();
         assert_eq!(end_of(&[&plain[..], tail].concat()), [48]);
-        assert!(end_of(&plain[..40]).is_empty());
+        assert_eq!(end_of(&plain[..40]), []);
         let mut packed = flate2::write::ZlibEncoder::new(
             b"CWS\x08\x30\0\0\0".to_vec(),
             flate2::Compression::best(),
@@ -62,7 +62,7 @@ mod tests {
         packed.write_all(&[7; 40]).unwrap();
         let packed = packed.finish().unwrap();
         assert_eq!(end_of(&[&packed[..], tail].concat()), [packed.length()]);
-        assert!(end_of(&packed[..packed.len() - 6]).is_empty());
+        assert_eq!(end_of(&packed[..packed.len() - 6]), []);
         let lzma = [&b"ZWS\x0d\x30\0\0\0\x09\0\0\0"[..], &[0; 14], tail].concat();
         assert_eq!(end_of(&lzma), [26]);
     }
