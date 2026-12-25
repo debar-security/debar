@@ -1,15 +1,26 @@
+#[path = "../builders/default_password_document.rs"]
+#[allow(dead_code)]
+mod default_password_document;
+
 use std::io::Write;
 
 use acceptance::ole2_document::{Node, ole2_document};
+use acceptance::zip_archive::{Member, zip_archive};
+use default_password_document::{INFORMATION_AT, default_password_document, package};
 
 use super::{
     BEHIND_THE_END_OF_ANOTHER, BesideOthers, Format, Marks, Planted, WhatFollows,
-    text_starting_with,
+    text_starting_with, texts_starting_with_each_marker,
 };
 
 pub const FORMAT: Format = Format {
     name: "ole2",
-    samples: |marks| vec![planted_ole2_document(marks)],
+    samples: |marks| {
+        vec![
+            planted_ole2_document(marks),
+            planted_default_password_document(marks),
+        ]
+    },
     holding: |file| ole2_document(&[Node::stream("Held", file)]),
     holds_multiples_of: 1,
     names_what_it_holds: false,
@@ -23,6 +34,7 @@ pub const FORMAT: Format = Format {
 
 pub const LARGE_STREAM_BYTES: usize = 5_000;
 pub const OLE2_MAGIC_BYTES: usize = 8;
+const LARGEST_SHORT_STREAM_BYTES: usize = 4_095;
 
 fn compressed_stream(text: &[u8]) -> Vec<u8> {
     let mut encoder = flate2::write::ZlibEncoder::new(
@@ -59,6 +71,34 @@ pub fn planted_ole2_document(marks: &Marks) -> Planted {
         markers: marks.len(),
         file,
         structure: std::iter::once(OLE2_MAGIC_BYTES..first_stream_at).collect(),
+        fields_at_every_value: Vec::new(),
+        where_bytes_come_and_go: Vec::new(),
+        resealed: |_| {},
+    }
+}
+
+fn planted_default_password_document(marks: &Marks) -> Planted {
+    let texts = texts_starting_with_each_marker(marks);
+    let inside = zip_archive(&[
+        Member::stored("one", &texts[0]),
+        Member::stored("two", &texts[1]),
+        Member::stored("three", &text_starting_with(marks[2], LARGE_STREAM_BYTES)),
+    ]);
+    let file = default_password_document(
+        &package(&inside),
+        &[
+            ("Four", &texts[3]),
+            (
+                "Five",
+                &text_starting_with(marks[4], LARGEST_SHORT_STREAM_BYTES),
+            ),
+        ],
+    );
+    Planted {
+        name: "ole2-under-the-default-password".to_owned(),
+        markers: marks.len(),
+        file,
+        structure: std::iter::once(OLE2_MAGIC_BYTES..INFORMATION_AT).collect(),
         fields_at_every_value: Vec::new(),
         where_bytes_come_and_go: Vec::new(),
         resealed: |_| {},
