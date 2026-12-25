@@ -8,12 +8,12 @@
 #[path = "../../../acceptance/src/apple_disk_image.rs"]
 #[allow(dead_code)]
 mod apple_disk_image;
-#[path = "modules/disk_image_scans.rs"]
-#[allow(dead_code)]
-mod disk_image_scans;
 #[path = "../../../acceptance/src/lzfse_stream.rs"]
 #[allow(dead_code)]
 mod lzfse_stream;
+#[path = "modules/one_format_scans.rs"]
+#[allow(dead_code)]
+mod one_format_scans;
 #[path = "modules/written_disk_images.rs"]
 #[allow(dead_code)]
 mod written_disk_images;
@@ -23,8 +23,8 @@ mod xz_files;
 
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run};
 use debar_scan::Verdict;
-use disk_image_scans::{MARK, Scanned, scanned};
-use written_disk_images::{holding, sum_of, text, whole, with_its_list, written, zlib};
+use one_format_scans::{MARK, Scanned};
+use written_disk_images::{holding, scanned, sum_of, text, whole, with_its_list, written, zlib};
 
 const DAMAGED: &str = "DamagedStructure";
 const UNDECODED: &str = "UndecodedCompression";
@@ -410,8 +410,12 @@ fn cut_into_tables(disk: &[u8], sectors: &[usize]) -> DiskImage {
     DiskImage::of(partitions)
 }
 
+fn names_given(seen: &Scanned) -> usize {
+    seen.report.not_scanned.len() + seen.report.limits.len()
+}
+
 fn names_a_volume(seen: &Scanned) -> bool {
-    !is_clean(seen) && !seen.named().is_empty()
+    !is_clean(seen) && names_given(seen) > 0
 }
 
 #[test]
@@ -420,7 +424,7 @@ fn a_volume_no_table_shows_whole_is_named_as_in_one_table() {
     for cut in [&[16][..], &[2, 14], &[1, 15], &[3, 13], &[1, 1, 14]] {
         let seen = whole(&cut_into_tables(&disk, cut));
         assert!(names_a_volume(&seen), "{cut:?}: {:?}", seen.named());
-        assert_eq!(seen.named().len(), 1, "{cut:?}: {:?}", seen.named());
+        assert_eq!(names_given(&seen), 1, "{cut:?}: {:?}", seen.report);
     }
     for left_out in [1, 2] {
         let seen = whole(&one_table_from(&disk, left_out));

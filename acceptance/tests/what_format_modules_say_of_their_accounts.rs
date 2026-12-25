@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 17] = [
     ("alz/members.rs", "a file of no bytes"),
     (
         "apple_disk_image.rs",
@@ -27,6 +27,18 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
     ("arj/members.rs", "a member of no bytes"),
     ("cabinet/files.rs", "a file of no bytes"),
     ("egg/files.rs", "a file of no bytes"),
+    (
+        "hfs_plus/beyond_the_reference.rs",
+        "a fork handed on as the reference scanner reads it",
+    ),
+    (
+        "hfs_plus/beyond_the_reference.rs",
+        "content handed on as the reference scanner unpacks it",
+    ),
+    (
+        "hfs_plus/beyond_the_reference.rs",
+        "a compressed file that is empty",
+    ),
     ("lha/members.rs", "a member of no bytes"),
     (
         "ole2/stream_decoding.rs",

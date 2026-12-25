@@ -15,7 +15,6 @@ mod run_decoder;
 mod trailer;
 mod unpacked_by_the_reference;
 mod volumes_of_the_disk;
-mod zlib_run;
 
 use std::collections::VecDeque;
 
@@ -49,6 +48,7 @@ use crate::module::{
 };
 use crate::object::Object;
 use crate::resource_fork::{NextResource, ResourceFork};
+use crate::want_of_work::left_out_for_want_of_work;
 
 pub struct AppleDiskImages;
 
@@ -771,7 +771,7 @@ fn regenerated<'o>(
     Ok(Part {
         bytes: PartBytes::Regenerable(Box::new(image)),
         role: PartRole::Child {
-            kind: (kind != ObjectKind::AnyPartition).then_some(kind),
+            kind: Some(kind),
             found_by: FoundBy::DebarAlone,
         },
     })
@@ -844,15 +844,4 @@ pub fn partition_kind(
                 .flatten()
         })
         .unwrap_or(ObjectKind::AnyPartition))
-}
-
-fn left_out_for_want_of_work(
-    error: ModuleError,
-    context: &mut ModuleContext,
-) -> Result<(), ModuleError> {
-    if !matches!(error, ModuleError::Input(InputError::WorkSpent)) || context.scan_stopped() {
-        return Err(error);
-    }
-    context.reached_beyond_the_reference(Limit::AddedScanTime);
-    Ok(())
 }

@@ -27,6 +27,7 @@ struct AccountOfOneObject {
     content_left_unsaid: Cell<bool>,
     debts_and_runs_open: Cell<u64>,
     a_run_was_not_checked: Cell<bool>,
+    all_its_bytes_are_in_use: Cell<bool>,
     scanned: Rc<RefCell<Covered>>,
     judged_whole: Rc<Cell<Option<JudgedWhole>>>,
     left_beside_structures: Rc<RefCell<LeftBesideStructures>>,
@@ -96,6 +97,7 @@ impl Accounts {
             content_left_unsaid: Cell::new(false),
             debts_and_runs_open: Cell::new(0),
             a_run_was_not_checked: Cell::new(false),
+            all_its_bytes_are_in_use: Cell::new(false),
         }))
     }
 
@@ -113,6 +115,7 @@ impl Accounts {
             content_left_unsaid: Cell::new(false),
             debts_and_runs_open: Cell::new(0),
             a_run_was_not_checked: Cell::new(false),
+            all_its_bytes_are_in_use: Cell::new(false),
             scanned: Rc::clone(&of_the_runs_before.scanned),
             judged_whole: Rc::clone(&of_the_runs_before.judged_whole),
             left_beside_structures: Rc::clone(&of_the_runs_before.left_beside_structures),
@@ -175,6 +178,15 @@ impl Accounts {
 
     pub fn a_decoding_ended_early(&self) {
         self.0.content_left_unsaid.set(true);
+    }
+
+    pub fn all_its_bytes_are_in_use(&self) {
+        self.0.all_its_bytes_are_in_use.set(true);
+    }
+
+    #[must_use]
+    pub fn are_all_its_bytes_in_use(&self) -> bool {
+        self.0.all_its_bytes_are_in_use.get()
     }
 
     pub fn content_was_left_out(&self) {

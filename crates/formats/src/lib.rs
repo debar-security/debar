@@ -11,6 +11,7 @@ mod authenticode;
 mod autoit;
 mod auxiliary_content;
 mod beyond_the_reference;
+mod big_endian;
 mod binhex;
 mod branch_checkpoints;
 mod branch_conversion;
@@ -120,6 +121,7 @@ mod utf_16_pages;
 mod uuencoded_files;
 mod volume_behind_another_mark;
 mod walk_state;
+mod want_of_work;
 mod window_digest;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -131,6 +133,7 @@ mod xml_documents;
 mod xz;
 mod yc_packed_executables;
 mod zip;
+mod zlib_stream;
 
 pub use accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, ContentOwed, DecodedRun, DecodingEnd,
@@ -204,6 +207,7 @@ pub use formats::{BUILT_IN_MODULES, FORMATS, Format};
 pub use gzip::{GZIP_FILES, GzipFiles};
 pub use hangul3_documents::{HANGUL_3_DOCUMENTS, Hangul3Documents};
 pub use help_file::{HELP_FILES, HelpFiles};
+pub use hfs_plus::{HFS_PLUS_VOLUMES, HfsPlusVolumes};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};

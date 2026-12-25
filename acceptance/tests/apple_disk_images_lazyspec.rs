@@ -7,17 +7,17 @@
 
 use std::io::Write as _;
 use std::path::Path;
-use std::process::Command;
 
 use acceptance::apple_disk_image::{
     DiskImage, Holding, Partition, SECTOR, TRAILER_BYTES, adc_run, apple_disk_image,
 };
 use acceptance::bzip2_files::bzip2_file;
 use acceptance::lzfse_stream::{BlockKind, lzfse_stream};
+use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::xz_files::{Check, compressed_xz_file};
 use acceptance::zip_archive::{Member, zip_archive};
 use acceptance::{
-    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
+    CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
 };
 use serde_json::Value;
@@ -59,39 +59,8 @@ fn objects(directory: &Path, image: &Path, contents: &[u8], options: &[&str]) ->
     comparison_report_objects(image, &all, &input, directory).unwrap()
 }
 
-struct Scanned {
-    verdict: String,
-    detections: Vec<String>,
-    named: Vec<String>,
-}
-
-fn scanned(directory: &Path, image: &Path, contents: &[u8]) -> Scanned {
-    let input = directory.join("scanned");
-    write_file(&input, contents).unwrap();
-    let output = Command::new(&release_binaries().unwrap().debar)
-        .env_clear()
-        .args(["scan", "--image"])
-        .arg(image)
-        .arg("--matching.every-match=true")
-        .arg(&input)
-        .output()
-        .unwrap();
-    let record: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let texts = |field: &str, key: &str| -> Vec<String> {
-        record[field]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|entry| entry[key].as_str().map(str::to_owned))
-            .collect()
-    };
-    let mut named = texts("findings", "limit");
-    named.extend(texts("findings", "what"));
-    Scanned {
-        verdict: record["verdict"].as_str().unwrap().to_owned(),
-        detections: texts("detections", "name"),
-        named,
-    }
+fn scanned(directory: &Path, image: &Path, contents: &[u8]) -> NativeScan {
+    native_scan(directory, image, contents, &[]).unwrap()
 }
 
 fn text_of(body: &str, sectors: usize) -> Vec<u8> {
@@ -695,7 +664,7 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         .followed_by(Holding::Other(0x8000_0009), 1, text_of("unknown", 1))
         .terminated();
     let mut volume = text_of("volume", 9);
-    volume[1024..1028].copy_from_slice(b"H+\0\x04");
+    volume[32..40].copy_from_slice(b"NXSB\0\x10\0\0");
     let volume = one_run("volume", Holding::Lzfse, &volume);
     let mut overlapping = ordinary.clone();
     overlapping.runs.insert(1, overlapping.runs[0].clone());
@@ -727,7 +696,7 @@ fn a_dmg_holding_content_debar_cannot_read_is_incomplete_naming_it() {
         ),
         (DiskImage::of(vec![overlapping]), "damaged-structure"),
         (DiskImage::of(vec![longer]), "damaged-structure"),
-        (DiskImage::of(vec![volume]), "hfs-plus-partition"),
+        (DiskImage::of(vec![volume]), "apfs-volume"),
         (segment, "missing-volume"),
         (segment_without_a_list, "missing-volume"),
         (unlisted, "bytes-in-use"),

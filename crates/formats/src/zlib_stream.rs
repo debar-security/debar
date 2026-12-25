@@ -6,7 +6,7 @@ use crate::object::Object;
 
 const INPUT_BYTES: usize = 4096;
 
-pub struct ZlibRun<'o> {
+pub struct ZlibStream<'o> {
     packed: Object<'o>,
     read: u64,
     input: Vec<u8>,
@@ -16,7 +16,7 @@ pub struct ZlibRun<'o> {
     ended: Option<Decoding>,
 }
 
-impl<'o> ZlibRun<'o> {
+impl<'o> ZlibStream<'o> {
     pub fn new(packed: Object<'o>) -> Self {
         Self {
             decoder: DeflateDecoder::zlib(packed.work()),

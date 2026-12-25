@@ -1486,7 +1486,7 @@ fn what_programs_read_counts_with_them_and_what_they_hand_back_does_not(requirem
     let image = Image::open(&image).unwrap();
     let short_programs = ScanSettings {
         limits: Limits {
-            longest_program_time: Some(ScanTime::from_milliseconds(1)),
+            longest_program_time: Some(ScanTime::from_milliseconds(5)),
             ..Limits::default()
         },
         ..every_match()

@@ -1,6 +1,6 @@
 {
   "have": [],
   "gaps": [
-    "File systems: HFS+, APFS, FAT, exFAT, NTFS, ext and others"
+    "File systems: APFS, FAT, exFAT, NTFS, ext and others"
   ]
 }

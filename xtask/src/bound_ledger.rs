@@ -278,6 +278,69 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads.rs",
+        name: "LARGEST_BLOCK",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads.rs",
+        name: "MOST_LEAVES",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads/attributes.rs",
+        name: "LONGEST_VALUE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads/decompression.rs",
+        name: "LARGEST_IN_THE_ATTRIBUTE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads/decompression.rs",
+        name: "LARGEST_TABLE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads/trees.rs",
+        name: "LARGEST_NODE",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads/trees.rs",
+        name: "LONGEST_KEYS_OF_THE_CATALOG",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/as_the_reference_reads/trees.rs",
+        name: "LONGEST_KEY_OF_THE_EXTENTS",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-hfs-plus.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/hfs_plus/beyond_the_reference.rs",
+        name: "LARGEST_COMPRESSION_ATTRIBUTE",
+        basis: Basis::Format {
+            fact: "the attribute that says how a file is compressed is read from its record, which lies in one node of the attributes file, and a node's size is a 16-bit number; a larger one is named as damaged",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/html/links.rs",
         name: "MOST_SHOWN_BYTES",
         basis: Basis::Observed {
@@ -1108,13 +1171,6 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LARGEST_EXT_BLOCK_SIZE_EXPONENT",
         basis: Basis::Format {
             fact: "an ext2, ext3 or ext4 volume's block size is 1,024 bytes shifted left by its superblock's field, at most 6, so 64 KiB",
-        },
-    },
-    RecordedBound {
-        path: "crates/formats/src/file_system_volume.rs",
-        name: "LONGEST_HFS_NAME",
-        basis: Basis::Format {
-            fact: "an HFS volume's name is a counted string of 1 to 27 characters in its master directory block",
         },
     },
     RecordedBound {

@@ -2,7 +2,8 @@ use debar_platform::input::InputError;
 use sha2::{Digest as _, Sha256};
 
 use crate::apple_disk_image::order_of_equal_runs::SortedAsTheReferenceDoes;
-use crate::apple_disk_image::trailer::{big_endian_u32, big_endian_u64, crc32_at};
+use crate::apple_disk_image::trailer::crc32_at;
+use crate::big_endian::{big_endian_u32, big_endian_u64};
 use crate::charged_list::ChargedList;
 use crate::held_bytes::BoundedMemory;
 use crate::object::Object;

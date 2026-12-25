@@ -3270,6 +3270,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
+        if kind == ObjectKind::HfsPlusPartition && !self.modules.claim(ObjectKind::MasterBootRecord)
+        {
+            self.note_an_unopened_kind(ObjectKind::MasterBootRecord)?;
+        }
         let opened_by_a_mark = volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named;
         if may_be_a_volume(kind) || KINDS_OF_PLAIN_TEXT.contains(&kind) {
             let first_bytes = match first_bytes {
@@ -3286,7 +3290,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 self.note_a_disk_behind_the_mark()?;
             }
         }
-        if self.modules.claim(kind) && self.switch_leaving_unopened(kind)?.is_none() {
+        if self.modules.claim(kind)
+            && !KINDS_OPENED_AND_NAMED_ALL_THE_SAME.contains(&kind)
+            && self.switch_leaving_unopened(kind)?.is_none()
+        {
             return Ok(());
         }
         self.note_an_unopened_kind(kind)
@@ -5692,6 +5699,7 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::Html
         | ObjectKind::Mail
         | ObjectKind::AppleDiskImage
+        | ObjectKind::HfsPlusPartition
         | ObjectKind::Mhtml => VolumeBehindTheMark::NotLookedFor,
         ObjectKind::Untyped
         | ObjectKind::BinaryData
@@ -5716,7 +5724,6 @@ const fn volume_behind_the_mark_of(kind: ObjectKind) -> VolumeBehindTheMark {
         | ObjectKind::PostScript
         | ObjectKind::PythonCompiled
         | ObjectKind::AiModel
-        | ObjectKind::HfsPlusPartition
         | ObjectKind::MasterBootRecord
         | ObjectKind::SelfExtracting
         | ObjectKind::ZipSelfExtracting
@@ -5751,6 +5758,7 @@ pub(crate) fn may_be_a_volume(kind: ObjectKind) -> bool {
         || volume_behind_the_mark_of(kind) == VolumeBehindTheMark::Named
 }
 
+const KINDS_OPENED_AND_NAMED_ALL_THE_SAME: [ObjectKind; 1] = [ObjectKind::HfsPlusPartition];
 pub(crate) const KINDS_OF_PLAIN_TEXT: [ObjectKind; 4] = [
     ObjectKind::Text,
     ObjectKind::TextUtf8,

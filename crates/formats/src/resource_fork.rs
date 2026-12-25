@@ -69,6 +69,10 @@ impl<'o> ResourceFork<'o> {
         Ok(read)
     }
 
+    pub const fn first_in_its_data_at(&self) -> u64 {
+        self.data_at.saturating_add(LENGTH_BYTES)
+    }
+
     pub fn next(&mut self) -> Result<NextResource, InputError> {
         loop {
             if self.damaged {

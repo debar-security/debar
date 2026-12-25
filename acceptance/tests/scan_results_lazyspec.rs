@@ -1555,7 +1555,6 @@ const UNOPENED_TYPES: &[(&str, &str)] = &[
     ("CL_TYPE_XAR", "xar-archive"),
     ("CL_TYPE_BINHEX", "binhex-file"),
     ("CL_TYPE_SIS", "sis-file"),
-    ("CL_TYPE_PART_HFSPLUS", "hfs-plus-partition"),
     ("CL_TYPE_GPT", "gpt-partition-table"),
     ("CL_TYPE_APM", "apple-partition-map"),
     ("CL_TYPE_MBR", "mbr-partition-table"),
@@ -3392,11 +3391,7 @@ fn a_volume_is_named_by_its_header(requirement: &str) -> Checked<()> {
     };
     for (name, contents, what) in [
         ("hfs", hfs(b""), Some("hfs-volume")),
-        (
-            "hfs-around-hfs-plus",
-            hfs(b"H+"),
-            Some("hfs-plus-partition"),
-        ),
+        ("hfs-around-hfs-plus", hfs(b"H+"), Some("hfs-volume")),
         ("ext", ext(b"\x53\xef"), Some("ext-volume")),
         ("ext-without-its-mark", ext(b""), None),
         (

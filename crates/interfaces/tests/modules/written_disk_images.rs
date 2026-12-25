@@ -1,9 +1,23 @@
 use std::io::Write as _;
 
+use debar_formats::APPLE_DISK_IMAGES;
+
 use crate::apple_disk_image::{DiskImage, Holding, Partition, SECTOR, adc_run, apple_disk_image};
-use crate::disk_image_scans::{MARK, Scanned, scanned};
 use crate::lzfse_stream::{BlockKind, lzfse_stream};
+use crate::one_format_scans::{MARK, OneFormat, Scanned};
 use crate::xz_files::{Check, compressed_xz_file};
+
+const DISK_IMAGES: OneFormat = OneFormat {
+    module: &APPLE_DISK_IMAGES,
+};
+
+pub fn scanned(file: &[u8]) -> Scanned {
+    DISK_IMAGES.scanned(file)
+}
+
+pub fn scanned_forgetting(file: &[u8], the_part: usize) -> Scanned {
+    DISK_IMAGES.scanned_forgetting(file, the_part)
+}
 
 pub fn text(name: usize, sectors: usize) -> Vec<u8> {
     (0u32..)

@@ -8,11 +8,11 @@
 #[path = "../../../acceptance/src/apple_disk_image.rs"]
 #[allow(dead_code)]
 mod apple_disk_image;
-#[path = "modules/disk_image_scans.rs"]
-mod disk_image_scans;
 #[path = "../../../acceptance/src/lzfse_stream.rs"]
 #[allow(dead_code)]
 mod lzfse_stream;
+#[path = "modules/one_format_scans.rs"]
+mod one_format_scans;
 #[path = "modules/written_disk_images.rs"]
 mod written_disk_images;
 #[path = "../../../acceptance/src/xz_files.rs"]
@@ -21,8 +21,10 @@ mod xz_files;
 
 use apple_disk_image::{DiskImage, Holding, Partition, SECTOR};
 use debar_scan::{NotScannedCause, Verdict};
-use disk_image_scans::{Scanned, scanned, scanned_forgetting};
-use written_disk_images::{holding, sum_of, text, whole, with_its_list, written, zlib};
+use one_format_scans::Scanned;
+use written_disk_images::{
+    holding, scanned, scanned_forgetting, sum_of, text, whole, with_its_list, written, zlib,
+};
 use xz_files::{Check, compressed_xz_file};
 
 const DAMAGED: &str = "DamagedStructure";
@@ -58,7 +60,7 @@ fn a_part_a_module_forgets_is_named_whichever_it_is() {
     let file = written(&DiskImage::of(every));
 
     let nothing_forgotten = scanned(&file);
-    assert_eq!(nothing_forgotten.report.verdict, Verdict::NothingFound);
+    assert!(nothing_forgotten.is_silent());
     assert_eq!(nothing_forgotten.report.not_scanned, []);
     for the_part in 0..parts {
         let report = scanned_forgetting(&file, the_part).report;
