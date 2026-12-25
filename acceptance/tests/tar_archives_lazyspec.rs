@@ -9,7 +9,7 @@ use std::path::Path;
 
 use acceptance::native_scan::{NativeScan, native_scan};
 use acceptance::tar_archive::{Entry, tar_archive};
-use acceptance::zip_archive::{Member, zip_archive};
+use acceptance::zip_archive::{Member, end_record, zip_archive};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex,
     scratch_directory, write_file,
@@ -300,6 +300,26 @@ fn marked(mark: &str) -> Vec<u8> {
     [mark.as_bytes(), &text_holding(b"words", "a file", 20)].concat()
 }
 
+fn damaged_header_of(record: &[u8]) -> Vec<u8> {
+    let mut damaged = record.to_vec();
+    damaged[110] ^= 1;
+    damaged
+}
+
+fn zip_written_to_a_pipe(name: &str, contents: &[u8]) -> Vec<u8> {
+    const SIZES_FOLLOW_THE_DATA: u8 = 8;
+    let member = Member::deflated(name, contents);
+    let mut local = member.local_record();
+    local[6] |= SIZES_FOLLOW_THE_DATA;
+    let sizes = local[14..26].to_vec();
+    local[14..26].fill(0);
+    local.extend([b"PK\x07\x08".as_slice(), &sizes].concat());
+    let mut central = member.central_record(0);
+    central[8] |= SIZES_FOLLOW_THE_DATA;
+    let ends = end_record(1, &central, u32::try_from(local.len()).unwrap());
+    [local, central, ends].concat()
+}
+
 #[test]
 fn what_follows_a_tars_end_is_scanned_as_extra_content() {
     const REQUIREMENT: &str = "What Follows A TAR's End Is Scanned As Extra Content";
@@ -416,6 +436,46 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
             native.found,
             ["Test.StartsOne.UNOFFICIAL"],
             "{REQUIREMENT}: {what} where the closing zeros are missing"
+        );
+    }
+    let two_zips = [
+        archive.as_slice(),
+        &zip_written_to_a_pipe("one", &marked("ONESTART")),
+        &zip_written_to_a_pipe("two", &marked("TWOSTART")),
+    ]
+    .concat();
+    let native = native_scan(&directory, &compiled.image, &two_zips).unwrap();
+    assert_eq!(
+        native.found,
+        ["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
+        "{REQUIREMENT}: two ZIPs whose sizes follow their data"
+    );
+    let zip_with_zeros = zip_archive(&[
+        Member::stored("one", &marked("ONESTART")),
+        Member::stored("zeros", &[0; 3 * BLOCK]),
+    ]);
+    let damaged = damaged_header_of(&Entry::file("a.zip", &zip_with_zeros).record());
+    let closing = [0; 2 * BLOCK];
+    for (what, contents) in [
+        ("alone", [damaged.as_slice(), &closing].concat()),
+        (
+            "after another",
+            [first.as_slice(), &damaged, &closing].concat(),
+        ),
+        (
+            "after another damaged one",
+            [damaged_header_of(&first).as_slice(), &damaged, &closing].concat(),
+        ),
+        (
+            "before another",
+            [damaged.as_slice(), &first, &closing].concat(),
+        ),
+    ] {
+        let native = native_scan(&directory, &compiled.image, &contents).unwrap();
+        assert_eq!(
+            native.found,
+            ["Test.StartsOne.UNOFFICIAL"],
+            "{REQUIREMENT}: a ZIP behind a damaged header, {what}"
         );
     }
 }

@@ -144,6 +144,7 @@ pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
     pub scanned_apart: &'a dyn Fn(u64) -> bool,
+    pub part_waiting_with: &'a dyn Fn(u64) -> Option<ObjectWindow>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

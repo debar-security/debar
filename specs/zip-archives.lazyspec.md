@@ -106,5 +106,6 @@ What a scan finds inside a ZIP file or an Office Open XML document (which is a Z
 - So does a file of any kind holding a ZIP that is not settled, however long the comment and whatever lies behind it; one ending in an end record that lists members and leads to no directory; and the last volume of a split archive that starts inside a member.
 - In the workbook stream of an old spreadsheet, where an archive's directory is not where it is said to be, a member may lie before the place its directory tells of by the header of each record the archive is continued in, four bytes or sixteen, for one record in every 8,208 bytes and one more, if no header lies at that place. In any other file, and for any other distance, the archive is not settled.
 - A mark that no header follows, such as one a program holds as a constant, an entry that holds nothing, and what a part of the file scanned on its own holds name nothing here.
+- A part that begins as a ZIP is opened as one archive. Where it holds the end records of several, the archives are settled in the file around it too, so none is left out because the part holds it.
 - A volume of a split archive that holds only the middle of a member cannot be told from other data, and names nothing.
 - The comparison report does not change.

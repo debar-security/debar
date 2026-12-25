@@ -1354,10 +1354,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 opened_at: &opened_at,
                 left_out_by_name_at: &left_out_by_name_at,
                 scanned_apart: &|at| {
-                    let mut scan = scan.borrow_mut();
-                    scan.current().a_part_waiting_holds_the_byte_at(at)
-                        || scan.a_part_was_searched_for(FOUND_AS_ONE_MEMBER, at)
+                    scan.borrow_mut()
+                        .a_part_was_searched_for(FOUND_AS_ONE_MEMBER, at)
                 },
+                part_waiting_with: &|at| scan.borrow().current().part_waiting_with(at),
             },
             told_in_several_ways,
             &mut |member| {

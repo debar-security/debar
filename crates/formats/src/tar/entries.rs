@@ -31,14 +31,15 @@ pub struct Entries<'o> {
     headers: KnownEntries,
     passed_over: Option<HeadersPassedOver>,
     of_headers_passed_over: VecDeque<ObjectWindow>,
-    after_the_last_header: Option<AfterAHeader>,
+    before_the_end: BeforeTheEnd,
     awaiting_the_member: bool,
     finished: bool,
 }
 
-enum AfterAHeader {
-    Nothing,
-    BlocksThatAreNoHeaderFrom(u64),
+enum BeforeTheEnd {
+    NoHeader,
+    AHeader,
+    LeftUnreadFrom(u64),
 }
 
 enum Header {
@@ -67,7 +68,7 @@ impl<'o> Entries<'o> {
             headers: KnownEntries::default(),
             passed_over: None,
             of_headers_passed_over: VecDeque::new(),
-            after_the_last_header: None,
+            before_the_end: BeforeTheEnd::NoHeader,
             awaiting_the_member: false,
             finished: false,
         }
@@ -155,12 +156,14 @@ impl<'o> Entries<'o> {
         }
         if !checksum_holds(&block) {
             context.reached_silently(Limit::DamagedStructure);
-            if let Some(after @ AfterAHeader::Nothing) = &mut self.after_the_last_header {
-                *after = AfterAHeader::BlocksThatAreNoHeaderFrom(header_at);
+            if has_posix_magic(&block) {
+                self.before_the_end = BeforeTheEnd::LeftUnreadFrom(self.at);
+            } else if matches!(self.before_the_end, BeforeTheEnd::AHeader) {
+                self.before_the_end = BeforeTheEnd::LeftUnreadFrom(header_at);
             }
             return Ok(Header::Skipped);
         }
-        self.after_the_last_header = Some(AfterAHeader::Nothing);
+        self.before_the_end = BeforeTheEnd::AHeader;
         if self.posix && !has_posix_magic(&block) {
             return Ok(Header::Damaged { at: header_at });
         }
@@ -229,7 +232,7 @@ impl<'o> Entries<'o> {
                 });
             }
         }
-        if let Some(AfterAHeader::BlocksThatAreNoHeaderFrom(first)) = self.after_the_last_header {
+        if let BeforeTheEnd::LeftUnreadFrom(first) = self.before_the_end {
             end = first;
         }
         let after = after_the_end(&self.object, end, &accounts)?;
