@@ -1013,7 +1013,14 @@ impl<'o> GenerousReader<'o> {
                 is_a_message: part.holds == Holds::AMessage,
                 because: self.why_read(part, reading),
             };
-            self.note_what_was_left_out_is_read_in(&found, first_text);
+            let lies_in_the_text_of_the_object =
+                part.holds == Holds::TextOfTheFileItself && decoded == Decoded::AsWritten;
+            let last_start = if lies_in_the_text_of_the_object {
+                to
+            } else {
+                first_text
+            };
+            self.note_what_was_left_out_is_read_in(&found, last_start);
             let scanned = match part.holds {
                 Holds::TextOfTheFileItself => {
                     AlreadyScanned::as_the_text_of_the_object(&self.object, &found)
@@ -1041,7 +1048,7 @@ impl<'o> GenerousReader<'o> {
         Ok(())
     }
 
-    fn note_what_was_left_out_is_read_in(&mut self, found: &ContentLeft, starts: u64) {
+    fn note_what_was_left_out_is_read_in(&mut self, found: &ContentLeft, last_start: u64) {
         let left_out = &mut self.handed_on.left_out;
         if found.is_a_message && found.decoded == Decoded::AsWritten {
             left_out.is_read_in_the_object_handed_on(found.from, found.to);
@@ -1053,7 +1060,7 @@ impl<'o> GenerousReader<'o> {
         } else {
             found.to
         };
-        left_out.is_read_from_between(found.from, starts, up_to, reading_of(found.decoded));
+        left_out.is_read_from_between(found.from, last_start, up_to, reading_of(found.decoded));
     }
 
     fn why_read(&self, part: &Content, reading: Reading) -> ReadBecause {

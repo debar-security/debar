@@ -13,14 +13,30 @@ use crate::scan::{
     KINDS_OF_PLAIN_TEXT, extra_content_left_out_by, kind_described, may_be_a_volume,
 };
 
+const MOST_PLACES_KEPT: usize = 4096;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct MarkLeftUnopened {
+    pub(crate) kind: ObjectKind,
+    pub(crate) at: Option<u64>,
+}
+
 #[derive(Default)]
 pub(crate) struct EndingArchiveSearch {
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
-    left_unopened: RefCell<Vec<(ObjectKind, u64)>>,
+    kinds_left_unopened: RefCell<Vec<ObjectKind>>,
+    places_of_uuencoded_data: RefCell<Option<Vec<u64>>>,
 }
 
 impl EndingArchiveSearch {
+    pub(crate) fn keeping_each_place_of_uuencoded_data(keeping: bool) -> Self {
+        Self {
+            places_of_uuencoded_data: RefCell::new(keeping.then(Vec::new)),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn left_unproved_by(self) -> Result<Option<Limit>, ScanFailure> {
         let cut_short = self.cut_short.into_inner().transpose()?;
         if self.proved.into_inner() {
@@ -29,16 +45,39 @@ impl EndingArchiveSearch {
         Ok(cut_short)
     }
 
-    pub(crate) fn marks_left_unopened(&self) -> Vec<(ObjectKind, u64)> {
-        self.left_unopened.take()
+    pub(crate) fn marks_left_unopened(&self) -> Vec<MarkLeftUnopened> {
+        let of_a_kind = self.kinds_left_unopened.take().into_iter();
+        let at_a_place = self.places_of_uuencoded_data.take().unwrap_or_default();
+        of_a_kind
+            .map(|kind| MarkLeftUnopened { kind, at: None })
+            .chain(at_a_place.into_iter().map(|at| MarkLeftUnopened {
+                kind: ObjectKind::UuencodedDataInAText,
+                at: Some(at),
+            }))
+            .collect()
     }
 
     fn shown_by_its_mark(&self, kind: ObjectKind, at: u64, shown: Result<bool, InputError>) {
         match shown {
-            Ok(true) => self.left_unopened.borrow_mut().push((kind, at)),
+            Ok(true) => self.mark_left_unopened(kind, at),
             Ok(false) => {}
             Err(error) => self.cut_short_by(extra_content_left_out_by(ScanFailure::Input(error))),
         }
+    }
+
+    fn mark_left_unopened(&self, kind: ObjectKind, at: u64) {
+        if kind == ObjectKind::UuencodedDataInAText
+            && let Some(places) = &mut *self.places_of_uuencoded_data.borrow_mut()
+            && places.len() < MOST_PLACES_KEPT
+        {
+            places.push(at);
+        } else {
+            self.kinds_left_unopened.borrow_mut().push(kind);
+        }
+    }
+
+    fn is_named(&self, kind: ObjectKind) -> bool {
+        self.kinds_left_unopened.borrow().contains(&kind)
     }
 
     fn failed(&self) -> bool {
@@ -175,7 +214,6 @@ pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
     image: &'a Image<'m>,
     host_kind: ObjectKind,
     mut named_in_the_object: MarksNamedIn<'a>,
-    each_may_be_decoded: bool,
     search: &'a EndingArchiveSearch,
 ) -> Box<AdmitsBeyondTheReference<'a>> {
     Box::new(move |kind, offset| {
@@ -183,13 +221,7 @@ pub(crate) fn admitting_only_kinds_acting_in<'a, 'm: 'a>(
             return false;
         }
         if let Some(mark) = MarkNaming::of(kind) {
-            let is_named_once = !each_may_be_decoded || kind != ObjectKind::UuencodedDataInAText;
-            let is_named = search
-                .left_unopened
-                .borrow()
-                .iter()
-                .any(|(named, _)| *named == kind);
-            if !(is_named_once && is_named) {
+            if !search.is_named(kind) {
                 search.shown_by_its_mark(kind, offset, named_in_the_object.shows(mark, offset));
             }
             return false;

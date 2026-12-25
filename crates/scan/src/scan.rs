@@ -44,7 +44,7 @@ use debar_platform::input::{FileChange, InputError};
 
 use crate::account_of_an_object::{AccountOfAnObject, PartInTheAccount, ROOM_FOR_THE_ACCOUNTS};
 use crate::archives_ending_the_object::{
-    EndingArchiveSearch, MarksNamedIn, admitting_only_archives_ending,
+    EndingArchiveSearch, MarkLeftUnopened, MarksNamedIn, admitting_only_archives_ending,
     admitting_only_kinds_acting_in, holds_encoded_data,
 };
 use crate::byte_store::{KeptBytes, KeptBytesSettings, WhenMemoryIsFull};
@@ -62,6 +62,7 @@ use crate::layers::{
     OwnBytesPass, PlaceInTheTree, ProgramExecutable,
 };
 use crate::ledger::{Ledger, RoomOfAModuleRun};
+use crate::names_held_back::{MetIn, Name, NamesHeldBack};
 use crate::not_scanned::{
     ACCOUNT_NOT_CHECKED, ContentNotScanned, LONGEST_START_TESTED, LeftUnscanned, NotScannedCause,
     OBJECT_FOUND_PAST_THE_RECORDED_COUNT, Structure, SwitchedOff, WhatWasNotScanned,
@@ -72,7 +73,7 @@ use crate::object_bytes::{ObjectBytes, digests_of};
 use crate::opened_stretches::{FirstFind, ItsEnd, OpenedStretches};
 use crate::own_bytes::{DigestsWhileRead, OwnBytesEnd, match_own_bytes};
 use crate::program_runs::{ReadByBlocks, RunAllowance, TriggerFactsHeld, run_allowance};
-use crate::readings_of_other_parts::{PlaceInAContainer, ReadingsOfOtherParts};
+use crate::readings_of_other_parts::PlaceInAContainer;
 use crate::report::{
     Completion, FailureOfTheTableExamination, LayerId, LimitEvent, MadeOrder, ObjectFact,
     OmittedContent, Reported, ScanFailure, ScanReport, Verdict,
@@ -85,7 +86,7 @@ use crate::settings::{
     SignaturePrograms, UnsignedPrograms, ValidityMoment,
 };
 use crate::sightings::{AlertClass, EntrySeen, ReadsWatched, Sight, Sighting};
-use crate::texts_read::{Name, TextId, TextsRead, Within};
+use crate::texts_read::{TextId, Within};
 use crate::typing::{
     TypedFromFirstBytes, TypingError, kind_after_full_scan, kind_from_first_bytes_and_structure,
 };
@@ -262,8 +263,7 @@ fn scan_stopped_by(
         ),
     );
     let mut scan = Scan {
-        readings_of_other_parts: ReadingsOfOtherParts::kept_in(&accounts),
-        texts_read: TextsRead::kept_in(&accounts),
+        names_held_back: NamesHeldBack::kept_in(&accounts),
         damage_in_the_lines_at: None,
         accounts,
         image,
@@ -311,7 +311,7 @@ fn scan_stopped_by(
         container_signature_tests: ContainerSignatureTests::of(image),
     };
     let ended = scan.scan_top_level();
-    scan.name_the_damage_no_other_part_was_scanned_for();
+    scan.give_the_names_never_answered();
     let ended = scan.ended_unless_the_scanned_file_changed(ended);
     let completion = completion_of(
         ended.map(|_| ()),
@@ -734,8 +734,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     signature_trust_declined_in_this_run: bool,
     examining_a_certificate_table: bool,
     accounts: Accounts,
-    readings_of_other_parts: ReadingsOfOtherParts,
-    texts_read: TextsRead,
+    names_held_back: NamesHeldBack,
     damage_in_the_lines_at: Option<u64>,
     last_part_scanned: Option<LastPart<'o>>,
     state_held_by_waiting_programs: u64,
@@ -892,10 +891,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return;
         }
         if let Some(place) = read_from {
-            self.readings_of_other_parts.scanned_by_itself(place);
+            self.names_held_back.readings.scanned_by_itself(place);
         }
         if let Some(text) = text {
-            self.texts_read.was_scanned(text);
+            self.names_held_back.texts.was_scanned(text);
         }
     }
 
@@ -911,7 +910,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             return Some(text);
         }
         let text = self
-            .texts_read
+            .names_held_back
+            .texts
             .message_within(within.nearest(), &self.accounts)?;
         self.the_current_is(Some(text));
         Some(text)
@@ -935,9 +935,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             _ => return None,
         };
         let container = self.text_of_the_current()?;
-        let text = self.texts_read.lines_of(container, lines, &self.accounts)?;
+        let text = self
+            .names_held_back
+            .texts
+            .lines_of(container, lines, &self.accounts)?;
         if part.bytes.length() <= LARGEST_OBJECT_LEFT_UNSCANNED {
-            self.texts_read.was_scanned(text);
+            self.names_held_back.texts.was_scanned(text);
         }
         Some(text)
     }
@@ -949,15 +952,20 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             };
             match read {
                 AlreadyRead::LinesScannedInAPart(lines) => {
-                    if let Some(text) = self.texts_read.lines_of(container, lines, &self.accounts) {
-                        self.texts_read.was_scanned(text);
+                    if let Some(text) =
+                        self.names_held_back
+                            .texts
+                            .lines_of(container, lines, &self.accounts)
+                    {
+                        self.names_held_back.texts.was_scanned(text);
                     }
                 }
                 AlreadyRead::TheSameMessage {
                     before,
                     content_from,
                 } => self
-                    .texts_read
+                    .names_held_back
+                    .texts
                     .was_opened_before(container, before, content_from),
             }
         }
@@ -965,7 +973,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
 
     fn named(&mut self, name: Name) {
         match name {
-            Name::Damage(damage) => self.limit_event_pushed(damage),
+            Name::LeftOut(reached) => self.limit_event_pushed(reached),
             Name::NotScanned(left) => {
                 let is_named = self
                     .not_scanned
@@ -978,12 +986,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         }
     }
 
-    fn name_the_damage_no_other_part_was_scanned_for(&mut self) {
-        for name in self.texts_read.names_unanswered() {
+    fn give_the_names_never_answered(&mut self) {
+        for name in self.names_held_back.never_answered() {
             self.named(name);
-        }
-        for damage in self.readings_of_other_parts.damage_to_name() {
-            self.limit_event_pushed(damage);
         }
     }
 
@@ -2648,7 +2653,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             PartRole::ReadingOfOtherParts { .. } => {
                 let inside = self.current().reading_of_other_parts;
-                places.begins.reading_of_other_parts = self.readings_of_other_parts.one_read_from(
+                places.begins.reading_of_other_parts = self.names_held_back.readings.one_read_from(
                     container,
                     windows,
                     inside,
@@ -3420,7 +3425,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let object = self.current().bytes.clone();
         if self.shows_its_structure(unopened.shown_by(), object)? {
             if kind == ObjectKind::Uuencoded {
-                self.record_uuencoded_data(left, 0);
+                self.record_uuencoded_data(left, Some(0));
             } else {
                 self.record_left_unscanned(left);
             }
@@ -3519,8 +3524,8 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause, None);
     }
 
-    fn record_uuencoded_data(&mut self, left: LeftUnscanned, at: u64) {
-        self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause, Some(at));
+    fn record_uuencoded_data(&mut self, left: LeftUnscanned, at: Option<u64>) {
+        self.record_not_scanned(WhatWasNotScanned::Content(left.what), left.cause, at);
     }
 
     fn program_triggered(&mut self, trigger: &ProgramTrigger) -> Result<Flow, ScanFailure> {
@@ -3896,16 +3901,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             what,
             cause,
         });
-        let kept = match (may_be_decoded_at, self.current().within.the_text()) {
-            (Some(_), Some(text)) => {
-                self.texts_read
-                    .held_back(text, may_be_decoded_at, left, &self.accounts)
-            }
-            _ => Err(left),
-        };
-        if let Err(left) = kept {
-            self.named(left);
-        }
+        let met_in = may_be_decoded_at
+            .and(self.current().within.the_text())
+            .map(|text| MetIn::ATextOfAMessage {
+                text,
+                place: may_be_decoded_at,
+            });
+        self.named_unless_held_back(met_in, left);
     }
 
     fn record_fact(&mut self, fact: Fact) {
@@ -4687,7 +4689,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     self.image,
                     host_kind,
                     MarksNamedIn::an_object(kind, text),
-                    self.current().within.the_text().is_some(),
                     search,
                 ))
             }
@@ -4701,7 +4702,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         &mut self,
         search: EndingArchiveSearch,
     ) -> Result<(), ScanFailure> {
-        for (kind, at) in search.marks_left_unopened() {
+        for MarkLeftUnopened { kind, at } in search.marks_left_unopened() {
             if let Some(unopened) = kind_left_unopened(kind) {
                 let cause = self.why_unopened(kind)?;
                 let left = unopened.left_unscanned(cause);
@@ -4744,7 +4745,9 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .flatten()
             .filter(|_| self.current().holds_the_mark_ending_archives.is_none());
         let watched = ReadsWatched::new(&bytes, self.observer.records_sightings(), mark);
-        let ending_archive_search = EndingArchiveSearch::default();
+        let ending_archive_search = EndingArchiveSearch::keeping_each_place_of_uuencoded_data(
+            self.current().within.the_text().is_some(),
+        );
         let admits_beyond_the_reference =
             self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);
         let matched = match_own_bytes(
@@ -5393,28 +5396,27 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn limit_event_kept(&mut self, reached: LimitEvent) {
-        match self.current().reading_of_other_parts {
-            Some(reading) if reached.limit == Limit::DamagedStructure => {
-                self.readings_of_other_parts.hold_back(reading, reached);
+        let current = self.current();
+        let met_in = match (reached.limit, current.reading_of_other_parts) {
+            (Limit::DamagedStructure, Some(reading)) => Some(MetIn::AReadingOfOtherParts(reading)),
+            (Limit::DamagedStructure | Limit::ExtraSize, _) => {
+                current.within.nearest().map(|text| MetIn::ATextOfAMessage {
+                    text,
+                    place: self.damage_in_the_lines_at,
+                })
             }
-            _ => {
-                let kept = match self.current().within.nearest() {
-                    Some(text)
-                        if matches!(reached.limit, Limit::DamagedStructure | Limit::ExtraSize) =>
-                    {
-                        self.texts_read.held_back(
-                            text,
-                            self.damage_in_the_lines_at,
-                            Name::Damage(reached),
-                            &self.accounts,
-                        )
-                    }
-                    _ => Err(Name::Damage(reached)),
-                };
-                if let Err(name) = kept {
-                    self.named(name);
-                }
-            }
+            _ => None,
+        };
+        self.named_unless_held_back(met_in, Name::LeftOut(reached));
+    }
+
+    fn named_unless_held_back(&mut self, met_in: Option<MetIn>, name: Name) {
+        let held_back = match met_in {
+            Some(met_in) => self.names_held_back.hold_back(met_in, name, &self.accounts),
+            None => Err(name),
+        };
+        if let Err(name) = held_back {
+            self.named(name);
         }
     }
 

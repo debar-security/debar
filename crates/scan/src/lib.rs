@@ -10,6 +10,7 @@ mod format_modules;
 mod layers;
 mod ledger;
 mod matched_content;
+mod names_held_back;
 mod not_scanned;
 mod object_bytes;
 mod opened_stretches;

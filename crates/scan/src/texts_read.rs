@@ -2,11 +2,7 @@ use std::collections::BTreeMap;
 
 use debar_formats::{Accounts, Decoded, GrowingRoom, LinesRead, OpenedMessage, ReadBecause};
 
-use crate::not_scanned::ContentNotScanned;
-use crate::report::LimitEvent;
-
 const ROOM_FOR_A_TEXT: u64 = 256;
-const ROOM_FOR_A_CLAIM: u64 = 128;
 const UNITS_FOR_AN_ENTRY: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -64,15 +60,10 @@ struct Covered {
     by: TextId,
 }
 
-pub(crate) enum Name {
-    Damage(LimitEvent),
-    NotScanned(ContentNotScanned),
-}
-
-struct Claim {
-    text: TextId,
-    place: Option<u64>,
-    name: Name,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HeldAgainst {
+    ADecodingStated,
+    ABlockDecoded,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,7 +79,6 @@ pub(crate) struct TextsRead {
     of_lines: BTreeMap<Stretch, TextId>,
     as_stated: BTreeMap<(TextId, u64), Covered>,
     blocks: BTreeMap<(TextId, u64), Covered>,
-    claims: Vec<Claim>,
     room: GrowingRoom,
     all_was_recorded: bool,
 }
@@ -100,7 +90,6 @@ impl TextsRead {
             of_lines: BTreeMap::new(),
             as_stated: BTreeMap::new(),
             blocks: BTreeMap::new(),
-            claims: Vec::new(),
             room: accounts.memory().growing_room(),
             all_was_recorded: true,
         }
@@ -223,45 +212,14 @@ impl TextsRead {
         }
     }
 
-    pub(crate) fn held_back(
-        &mut self,
-        text: TextId,
-        place: Option<u64>,
-        name: Name,
-        accounts: &Accounts,
-    ) -> Result<(), Name> {
-        let nothing_can_answer = place.is_none() && !self.may_be_read_otherwise(Some(text));
-        if nothing_can_answer || !self.admits(ROOM_FOR_A_CLAIM, accounts) {
-            return Err(name);
-        }
-        self.claims.push(Claim { text, place, name });
-        Ok(())
+    pub(crate) fn may_answer(&self, text: TextId, place: Option<u64>) -> bool {
+        place.is_some() || self.may_be_read_otherwise(Some(text))
     }
 
-    pub(crate) fn names_unanswered(&mut self) -> Vec<Name> {
-        let claims = std::mem::take(&mut self.claims);
-        if claims.is_empty() {
-            return Vec::new();
-        }
-        let read_as_stated = self.read_where_nothing_else_is_stated();
-        claims
-            .into_iter()
-            .filter(|claim| !self.all_was_recorded || !self.is_answered(claim, &read_as_stated))
-            .map(|claim| claim.name)
-            .collect()
-    }
-
-    fn is_answered(&self, claim: &Claim, read_as_stated: &[bool]) -> bool {
-        let TextId(at) = claim.text;
-        if !read_as_stated.get(at).copied().unwrap_or(true) {
-            return true;
-        }
-        let Some(place) = claim.place else {
-            return false;
-        };
-        match claim.name {
-            Name::Damage(_) => self.is_covered(&self.as_stated, claim.text, place),
-            Name::NotScanned(_) => self.was_decoded(claim.text, place),
+    pub(crate) fn weighed(&self) -> TextsWeighed<'_> {
+        TextsWeighed {
+            texts: self,
+            read_as_stated: self.read_where_nothing_else_is_stated(),
         }
     }
 
@@ -351,5 +309,28 @@ impl TextsRead {
             );
         }
         reached
+    }
+}
+
+pub(crate) struct TextsWeighed<'t> {
+    texts: &'t TextsRead,
+    read_as_stated: Vec<bool>,
+}
+
+impl TextsWeighed<'_> {
+    pub(crate) fn answer(&self, text: TextId, place: Option<u64>, against: HeldAgainst) -> bool {
+        if !self.texts.all_was_recorded {
+            return false;
+        }
+        let TextId(at) = text;
+        if !self.read_as_stated.get(at).copied().unwrap_or(true) {
+            return true;
+        }
+        place.is_some_and(|place| match against {
+            HeldAgainst::ADecodingStated => {
+                self.texts.is_covered(&self.texts.as_stated, text, place)
+            }
+            HeldAgainst::ABlockDecoded => self.texts.was_decoded(text, place),
+        })
     }
 }
