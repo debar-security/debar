@@ -12,6 +12,15 @@ pub mod cpio_archive;
 pub mod elites;
 pub mod formats;
 pub mod found_stretches;
+#[allow(
+    clippy::arithmetic_side_effects,
+    clippy::indexing_slicing,
+    clippy::panic,
+    clippy::unwrap_used,
+    reason = "a builder the tests share; a file it cannot write is one try left out"
+)]
+#[path = "../../acceptance/tests/builders/lha_archive.rs"]
+pub mod lha_archive;
 pub mod moves;
 pub mod ole2_streams;
 pub mod opened_seeds;
