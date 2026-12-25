@@ -38,4 +38,4 @@ What a scan finds inside a 32-bit Windows executable packed by Upack, one of the
 - Its working image is its three sections' room in memory together for three sections, and the second section's address plus the first and second sections' room for two.
 - Beside the working image it holds the file's prefix or the second section's raw data, whichever is larger: the prefix through the first section's raw data for three sections, and the prefix before the second section's raw data for two.
 - The two are held within what remains of `memory.decoder` beside the decoder memory already held, such as an enclosing MSZIP CAB folder's history; one that does not fit is not unpacked and names `decoder`, and the scan is not wholly scanned.
-- Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.
+- Decoding counts against the scan work limit; a scan whose decoding reaches it stops there and names `scan-work`.

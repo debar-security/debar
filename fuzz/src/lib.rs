@@ -8,6 +8,7 @@ pub mod hangul_document;
 mod hangul_document_from_fuzz_input;
 #[path = "../../acceptance/src/held_bytes_losses.rs"]
 mod held_bytes_losses;
+mod objects_within_the_limits;
 #[path = "../../acceptance/src/ole2_document.rs"]
 pub mod ole2_document;
 mod ole2_workbook_from_fuzz_input;
@@ -22,6 +23,7 @@ mod within_the_allocator_bound;
 
 pub use hangul_document_from_fuzz_input::hangul_document_from;
 pub use hangul3_document_from_fuzz_input::hangul3_document_from;
+pub use objects_within_the_limits::ObjectsWithinTheLimits;
 pub use ole2_workbook_from_fuzz_input::ole2_workbook_from;
 pub use produced_bytes_oracle::seen_alike_however_many_produced_bytes_are_held;
 pub use rar5_archive_from_fuzz_input::{RAR5_SETTINGS_BYTES, rar5_archive_from};

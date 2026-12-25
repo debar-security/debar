@@ -23,6 +23,7 @@ use crate::arj::headers::{
 };
 use crate::arj::members::Members;
 use crate::context::ModuleContext;
+use crate::formats::Format;
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
     PartSource, Stage,
@@ -32,6 +33,13 @@ use crate::object::Object;
 pub struct ArjArchives;
 
 pub static ARJ_ARCHIVES: ArjArchives = ArjArchives;
+
+pub const FORMAT: Format = Format {
+    name: "arj",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[ObjectKind::ArjSelfExtracting],
+    opened_by: &[&ARJ_ARCHIVES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::Arj];
 
@@ -63,7 +71,9 @@ impl FormatModule for ArjArchives {
     ) -> Result<HeaderCheck, ModuleError> {
         Ok(match archive_length_the_reference_measures(from)? {
             Some(length) => HeaderCheck::Holds { length },
-            None => HeaderCheck::Fails,
+            None => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "an ARJ mark with no main header after it that holds",
+            },
         })
     }
 }

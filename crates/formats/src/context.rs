@@ -13,7 +13,9 @@ use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, 
 use crate::held_bytes::{
     BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
+use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
+use crate::module::ToldByItsListing;
 use crate::object::ReadingCharged;
 use crate::scan_room::ScanRoom;
 use crate::solid_blocks::{SolidBlockKept, SolidBlocksKept};
@@ -49,6 +51,7 @@ pub struct ModuleContext<'s> {
     decoder_history_held: DecoderHistoryHeld,
     regenerated_reading: BoundedMemory,
     solid_blocks_kept: Option<&'s SolidBlocksKept>,
+    most_held_for_a_script: Option<u64>,
     auxiliary_content_kept: Option<&'s AuxiliaryContentKept>,
     store: Option<&'s dyn ByteStore>,
     store_beyond_the_reference: Option<&'s dyn ByteStore>,
@@ -62,6 +65,7 @@ pub struct ModuleContext<'s> {
     links_in_mail: LinksInMail,
     unpackers_switched_on: UnpackersSwitchedOn,
     accounts: Option<Accounts>,
+    told_by_its_listing: Option<ToldByItsListing>,
     hook_points: HookPoints,
     content_switches: ContentSwitches,
 }
@@ -99,12 +103,6 @@ pub enum NormalisedText {
 pub enum LzwStreams {
     Decoded,
     LeftEncoded,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct PageReading {
-    pub most_decoded_script_bytes: Option<u64>,
-    pub character_references: CharacterReferences,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -306,6 +304,7 @@ pub enum PartOutcome {
     Refused(Limit),
     Queued,
     FailedOnItsOwn,
+    StoppedByWhatIsSetAside,
     StoppedByAProgram,
 }
 
@@ -347,6 +346,7 @@ impl<'s> ModuleContext<'s> {
             decoder_history_held: decoder_history_held.clone(),
             regenerated_reading: regenerated_reading.clone(),
             solid_blocks_kept: None,
+            most_held_for_a_script: None,
             auxiliary_content_kept: None,
             store: None,
             store_beyond_the_reference: None,
@@ -360,6 +360,7 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            told_by_its_listing: None,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
         }
@@ -369,6 +370,17 @@ impl<'s> ModuleContext<'s> {
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
         self.accounts = accounts;
         self
+    }
+
+    #[must_use]
+    pub const fn read_as_told_by(mut self, listing: Option<ToldByItsListing>) -> Self {
+        self.told_by_its_listing = listing;
+        self
+    }
+
+    #[must_use]
+    pub const fn told_by_its_listing(&self) -> Option<ToldByItsListing> {
+        self.told_by_its_listing
     }
 
     #[must_use]
@@ -413,14 +425,6 @@ impl<'s> ModuleContext<'s> {
     #[must_use]
     pub const fn content_switches(&self) -> ContentSwitches {
         self.content_switches
-    }
-
-    #[must_use]
-    pub const fn page_reading(&self) -> PageReading {
-        PageReading {
-            most_decoded_script_bytes: self.most_decoded_script_bytes,
-            character_references: self.content_switches.character_references,
-        }
     }
 
     #[must_use]
@@ -508,6 +512,12 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
+    pub const fn holding_a_script_within(mut self, most_held: Option<u64>) -> Self {
+        self.most_held_for_a_script = most_held;
+        self
+    }
+
+    #[must_use]
     pub const fn keeping_solid_blocks_within(
         mut self,
         solid_blocks_kept: &'s SolidBlocksKept,
@@ -585,6 +595,7 @@ impl<'s> ModuleContext<'s> {
             match reached {
                 Reached::Alerting(limit)
                 | Reached::Silently(limit)
+                | Reached::CuttingShort(limit)
                 | Reached::BeyondTheReference(limit) => {
                     self.reached_beyond_the_reference(match limit {
                         Limit::RegeneratedReadingMemory => Limit::ExtraSize,
@@ -644,8 +655,11 @@ impl<'s> ModuleContext<'s> {
     }
 
     #[must_use]
-    pub const fn most_decoded_script_bytes(&self) -> Option<u64> {
-        self.most_decoded_script_bytes
+    pub(crate) const fn script_bounds(&self) -> ScriptBounds {
+        ScriptBounds {
+            decoding_allowance: self.most_decoded_script_bytes,
+            most_held: self.most_held_for_a_script,
+        }
     }
 
     pub fn admit_a_view_bounded_by(
@@ -690,6 +704,10 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::Silently(limit));
     }
 
+    pub fn cut_short_by(&mut self, limit: Limit) {
+        self.record(Reached::CuttingShort(limit));
+    }
+
     pub fn reached_beyond_the_reference(&mut self, limit: Limit) {
         self.record(Reached::BeyondTheReference(limit));
     }
@@ -709,6 +727,7 @@ impl<'s> ModuleContext<'s> {
         self.refusals.iter().any(|reached| match reached {
             Reached::Alerting(recorded)
             | Reached::Silently(recorded)
+            | Reached::CuttingShort(recorded)
             | Reached::BeyondTheReference(recorded) => *recorded == limit,
             Reached::DecliningTrust(_) => false,
         })
@@ -957,6 +976,18 @@ impl<'s> ModuleContext<'s> {
                     .saturating_sub(self.held_without_a_live_room)
                     .saturating_sub(self.kept_beyond_without_a_live_room)
             }),
+        }
+    }
+
+    pub fn set_aside_for_later_views(&self, units: u64) {
+        if let Some(live) = self.live_room {
+            live.set_aside_for_later_views(units);
+        }
+    }
+
+    pub fn take_up_what_was_set_aside(&self) {
+        if let Some(live) = self.live_room {
+            live.take_up_what_was_set_aside();
         }
     }
 

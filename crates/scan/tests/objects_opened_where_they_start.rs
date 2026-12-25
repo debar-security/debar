@@ -60,7 +60,9 @@ impl FormatModule for Sets {
         let mut after_the_mark = [0];
         from.read_at(MARK.length(), &mut after_the_mark)?;
         Ok(if after_the_mark == [DAMAGED] {
-            HeaderCheck::Fails
+            HeaderCheck::HoldsNothingOfItsFormat {
+                because: "a mark with no header behind it",
+            }
         } else {
             HeaderCheck::NotNeeded
         })

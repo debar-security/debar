@@ -21,6 +21,7 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 - `verdict` is `clean`, `detected` or `incomplete`.
 - `detections` lists each detection's `name`.
 - `findings` lists each part not scanned as `not-scanned`: a part a limit left names the `limit` reached and, where one bounds it, the `setting`; content Debar does not open names `what` it is and its `cause`.
+- The `limit` is the name of the setting that bounds it without its scope, such as `scan-work` for `limits.scan-work`; but `memory.picture-or-script` bounds two, `picture` and `script`, and `spill.space` is named `spill-space`. The comparison report keeps names of its own, so a comparison reads the same whatever Debar's settings are called.
 - `image` is the digest the compiler wrote into the image's header, over that header and the digest of each section: it names the image as compiled, and is the same for the same image and different for a different one.
 - `settings` is a digest of the effective settings that can change a result: `walk.depth` changes it, and output and thread settings leave it unchanged.
 
@@ -152,5 +153,6 @@ What `debar scan --image IMAGE PATH...` writes for each file it scans, and how i
 
 ## debar scan Gives Each File The Same Result At Any threads.scans
 
-- The set of results for the same paths is the same with `threads.scans` at 1 and at 4.
+- The set of results for the same paths, their settings digest included, is the same with `threads.scans` at 1, at 4 and at `auto` where `spill.space` is a size.
+- With `spill.space` at `auto`, its size depends on `threads.scans` and on what is free in `spill.directory` as the process starts. The results are then the same but for the settings digest, which differs where that size does, for files whose produced content fits it.
 - `threads.scans` takes `auto`, the cores this process may use, or a count from 1 to 4096; a larger count is refused.

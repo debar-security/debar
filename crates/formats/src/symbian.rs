@@ -11,6 +11,7 @@ use crate::accounts::{
     Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse, everything_in,
 };
 use crate::context::{ContentBeingScanned, ModuleContext};
+use crate::formats::Format;
 use crate::little_endian::{Fields, read_within};
 use crate::module::{
     AfterTheEntry, ContainerEntry, FormatModule, HeaderCheck, ModuleError, ObjectWindow,
@@ -24,6 +25,13 @@ use crate::symbian::packages_of_fields::PackageOfFields;
 pub struct SymbianPackages;
 
 pub static SYMBIAN_PACKAGES: SymbianPackages = SymbianPackages;
+
+pub const FORMAT: Format = Format {
+    name: "symbian",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&SYMBIAN_PACKAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 2] = [
     ObjectKind::SymbianInstaller,
@@ -80,7 +88,9 @@ impl FormatModule for SymbianPackages {
     ) -> Result<HeaderCheck, ModuleError> {
         Ok(match form_of(from)? {
             Form::Old | Form::OfFields => HeaderCheck::NotNeeded,
-            Form::Neither => HeaderCheck::Fails,
+            Form::Neither => HeaderCheck::HoldsNothingOfItsFormat {
+                because: "a mark of a Symbian package with no identifier of either form",
+            },
         })
     }
 

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use acceptance::workspace_root;
 
-const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 11] = [
+const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 14] = [
     (
         "apple_disk_image.rs",
         "a block table the property list holds as well",
@@ -33,6 +33,8 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 11] = [
         "ole2/stream_decoding.rs",
         "a dir stream that is no compressed container",
     ),
+    ("rar/entries.rs", "a directory or a link"),
+    ("rar/entries.rs", "a file of no bytes"),
     ("symbian/carried_files.rs", "a file of a few bytes"),
     (
         "symbian/carried_files.rs",
@@ -42,9 +44,31 @@ const SAID_NEVER_TO_BE_OF_ITS_FORMAT: [(&str, &str); 11] = [
         "symbian/old_package_as_the_reference_reads.rs",
         "a file read again with the whole package",
     ),
+    ("zip/members.rs", "a ZIP entry said to hold no data"),
+];
+const FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING: [(&str, &str); 7] = [
+    (
+        "arj.rs",
+        "an ARJ mark with no main header after it that holds",
+    ),
+    (
+        "cabinet.rs",
+        "four letters with no cabinet header after them",
+    ),
+    (
+        "symbian.rs",
+        "a mark of a Symbian package with no identifier of either form",
+    ),
+    (
+        "windows_executable_sections.rs",
+        "two letters with no Windows program header where they point",
+    ),
+    ("zip.rs", "a header whose entry ended the scan"),
+    ("zip.rs", "a ZIP entry that holds nothing"),
+    ("zip.rs", "a ZIP mark with no local header after it"),
 ];
 const FREED_IN_A_DECODED_RUN: [(&str, &str); 0] = [];
-const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
+const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 17] = [
     ("bzip2.rs", "bzip2"),
     ("cabinet.rs", "cabinet"),
     ("cpio.rs", "cpio"),
@@ -57,7 +81,6 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
     ("pdf.rs", "PDF"),
     ("plain_text.rs", "plain text"),
     ("plain_text.rs", "script"),
-    ("rar.rs", "RAR"),
     ("rtf.rs", "RTF"),
     ("tar.rs", "tar"),
     (
@@ -69,10 +92,10 @@ const NOT_YET_ON_THE_ACCOUNTS: [(&str, &str); 19] = [
         "Windows executable signatures",
     ),
     ("xz.rs", "xz"),
-    ("zip.rs", "ZIP"),
 ];
 const WHERE_THE_ACCOUNTS_ARE_KEPT: &str = "accounts.rs";
 const NEVER_OF_THIS_FORMAT: &str = ".was_never_of_this_format(";
+const HOLDS_NOTHING_OF_ITS_FORMAT: &str = "HeaderCheck::HoldsNothingOfItsFormat {";
 const FREE_IN_A_RUN: &str = ".is_free(";
 const NOT_YET: &str = "AccountsForItself::NotYet {";
 const SETTLED_BY_THE_SCAN: &str = ".settled_by_the_scan(";
@@ -127,6 +150,15 @@ fn each_place_that_says_content_was_never_of_its_format_is_listed_with_its_reaso
     assert_eq!(
         reasons_given_after(&sources, NEVER_OF_THIS_FORMAT),
         SAID_NEVER_TO_BE_OF_ITS_FORMAT
+    );
+}
+
+#[test]
+fn each_reason_to_say_nothing_of_a_find_refused_is_listed() {
+    let sources = sources_of_the_format_modules();
+    assert_eq!(
+        reasons_given_after(&sources, HOLDS_NOTHING_OF_ITS_FORMAT),
+        FOUND_BY_ITS_MARK_AND_HOLDING_NOTHING
     );
 }
 

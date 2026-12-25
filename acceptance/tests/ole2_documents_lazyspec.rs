@@ -1224,14 +1224,14 @@ fn writing_a_source_out_is_charged_for_converting_and_for_normalising_it(
         assert_eq!(
             found,
             [MAX_SCAN_TIME],
-            "{requirement}: {WINDOWS_CONVERTED} windows {what} pass the scan time limit before the file size limit refuses their text"
+            "{requirement}: {WINDOWS_CONVERTED} windows {what} pass the scan work limit before the file size limit refuses their text"
         );
     }
 }
 
 #[test]
-fn decompressing_a_vba_project_counts_against_the_scan_time_limit() {
-    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Time Limit";
+fn decompressing_a_vba_project_counts_against_the_scan_work_limit() {
+    const REQUIREMENT: &str = "Decompressing A VBA Project Counts Against The Scan Work Limit";
     let (directory, compiled) =
         databases_with("ole2-vba-scan-time", &[("module.ndb", MODULE_PATTERNS)]);
     let matched = |document: &[u8], options: &[&str]| {
@@ -2222,11 +2222,14 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
     let unmatched = native_scan(&clean.image, &input, &[]);
     assert_eq!(unmatched["verdict"], "clean", "{REQUIREMENT}: {unmatched}");
 
-    let left_out = native_scan(&clean.image, &input, &["--limits.extra-files=0"]);
+    let left_out = native_scan(&clean.image, &input, &["--limits.extra-content-objects=0"]);
     assert_eq!(left_out["verdict"], "incomplete", "{REQUIREMENT}");
     assert_eq!(
         limits_leaving_content_out(&left_out),
-        [("extra-not-scanned".to_owned(), "extra-files".to_owned())],
+        [(
+            "extra-not-scanned".to_owned(),
+            "extra-content-objects".to_owned()
+        )],
         "{REQUIREMENT}"
     );
 
@@ -2240,7 +2243,7 @@ fn every_stream_of_an_excel_workbook_is_scanned_in_native_mode_whatever_else_it_
     );
     assert_eq!(
         limits_leaving_content_out(&inside),
-        [("extra-not-scanned".to_owned(), "extra-size".to_owned())],
+        [("extra-not-scanned".to_owned(), "extra-content".to_owned())],
         "{REQUIREMENT}: a stream not read from the scanned file is held to be scanned"
     );
 
@@ -2345,7 +2348,7 @@ fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &s
     };
 
     assert_eq!(
-        detected(&["--memory.regenerated-reading=64KiB"]),
+        detected(&["--memory.container-reading=64KiB"]),
         (true, Vec::new()),
         "{requirement}: {} streams wait",
         waiting.streams
@@ -2354,15 +2357,15 @@ fn assert_waiting_streams_take_nothing_from_the_rest_of_the_file(requirement: &s
     let (mut too_little, mut enough) = (0u32, 2_000u32);
     while enough - too_little > 1 {
         let tried = too_little.midpoint(enough);
-        let scan_time = format!("--limits.scan-time={tried}ms");
-        if detected(&[&scan_time, "--limits.extra-files=0"]).0 {
+        let scan_time = format!("--limits.scan-work={tried}ms");
+        if detected(&[&scan_time, "--limits.extra-content-objects=0"]).0 {
             enough = tried;
         } else {
             too_little = tried;
         }
     }
     assert!(
-        detected(&[&format!("--limits.scan-time={enough}ms")]).0,
+        detected(&[&format!("--limits.scan-work={enough}ms")]).0,
         "{requirement}: found in {enough}ms when no stream waits"
     );
 }
@@ -2500,7 +2503,11 @@ fn assert_streams_the_reference_scans_are_no_extra_content(requirement: &str) {
             Node::stream("Stream", &stream),
         ]);
         write_file(&input, &document).unwrap();
-        let result = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
+        let result = native_scan(
+            &compiled.image,
+            &input,
+            &["--limits.extra-content-objects=0"],
+        );
         assert_eq!(
             sorted_native_detections(&result),
             ["Test.Stream.UNOFFICIAL"],
@@ -2764,7 +2771,7 @@ fn assert_streams_sharing_sectors_are_each_read_whole(requirement: &str) {
 fn assert_what_sharing_leaves_out_is_named(requirement: &str) {
     const STREAMS: usize = 40;
     const LENGTH: usize = 20_000;
-    let small = "--limits.extra-size=256KiB";
+    let small = "--memory.extra-content=256KiB";
     let (directory, compiled) = databases("ole2-streams-sharing-everything");
     let shared = text_holding(b"nothing", "a stream many entries name", LENGTH);
     let sharing = |further: u32| {
@@ -2809,12 +2816,12 @@ fn assert_what_sharing_leaves_out_is_named(requirement: &str) {
 
     let findings = limits_named_under(&directory, &compiled.image, &sharing(1), small);
     assert!(
-        limits_named(&findings).contains(&"extra-size"),
+        limits_named(&findings).contains(&"extra-content"),
         "{requirement}: more shared than may be read again: {findings}"
     );
-    let nothing_held = "--limits.extra-size=64B";
+    let nothing_held = "--memory.extra-content=64B";
     let findings = limits_named_under(&directory, &compiled.image, &sharing(0), nothing_held);
-    assert_eq!(limits_named(&findings), ["extra-size"], "{requirement}");
+    assert_eq!(limits_named(&findings), ["extra-content"], "{requirement}");
 }
 
 fn assert_what_the_documents_end_cuts_is_named(requirement: &str) {
@@ -3017,8 +3024,12 @@ fn storages_that_are_damaged_or_left_out_are_named(
         );
     }
     let whole = presentation(&[slides.clone(), whole]);
-    let left_out = limits_named_under(directory, image, &whole, "--limits.extra-files=0");
-    assert_eq!(limits_named(&left_out), ["extra-files"], "{requirement}");
+    let left_out = limits_named_under(directory, image, &whole, "--limits.extra-content-objects=0");
+    assert_eq!(
+        limits_named(&left_out),
+        ["extra-content-objects"],
+        "{requirement}"
+    );
     let whole = presentation(&[compressed_storage(&contents)]);
     assert_eq!(
         times_scanned(directory, image, &whole, &contents),
@@ -3052,7 +3063,7 @@ fn storages_that_are_damaged_or_left_out_are_named(
     let document = ole2_document(&presentation_listing(&each_reaching_the_end, &places));
     let (_, findings) = detected_natively(directory, image, &document);
     assert!(
-        limits_named(&findings).contains(&"extra-size"),
+        limits_named(&findings).contains(&"extra-content"),
         "{requirement}: storages each holding the next: {findings}"
     );
 }
@@ -3466,10 +3477,16 @@ fn no_compressed_ole2_stream_goes_unscanned_in_native_mode() {
             ["Test.Member.UNOFFICIAL"],
             "{REQUIREMENT}: {holding}: {result}"
         );
-        let left_out = native_scan(&compiled.image, &input, &["--limits.extra-files=0"]);
+        let left_out = native_scan(
+            &compiled.image,
+            &input,
+            &["--limits.extra-content-objects=0"],
+        );
         assert!(
-            limits_leaving_content_out(&left_out)
-                .contains(&("extra-not-scanned".to_owned(), "extra-files".to_owned())),
+            limits_leaving_content_out(&left_out).contains(&(
+                "extra-not-scanned".to_owned(),
+                "extra-content-objects".to_owned()
+            )),
             "{REQUIREMENT}: {holding}: {left_out}"
         );
 
@@ -3796,12 +3813,12 @@ fn assert_a_project_is_read_whatever_else_links_to_its_streams(requirement: &str
     );
 
     for most_extra in [1u32, 2, 4, 6, 8, 12, 16, 24, 32, 64, 128] {
-        let setting = format!("--limits.extra-size={most_extra}KiB");
+        let setting = format!("--memory.extra-content={most_extra}KiB");
         let document = &linked_by_nothing;
         let findings = limits_named_under(&directory, &compiled.image, document, &setting);
         let found = native_scan(&compiled.image, &input, &[&setting])["verdict"] == "detected";
         assert!(
-            found || limits_named(&findings).contains(&"extra-size"),
+            found || limits_named(&findings).contains(&"extra-content"),
             "{requirement}: the project neither read nor named within {most_extra} KiB"
         );
     }
@@ -3956,12 +3973,12 @@ fn assert_a_stream_a_limit_leaves_undecoded_names_it(requirement: &str) {
     ] {
         let input = directory.join("document");
         write_file(&input, &ole2_document(&nodes)).unwrap();
-        let settings = format!("--limits.extra-size={MOST_EXTRA_BYTES}B");
+        let settings = format!("--memory.extra-content={MOST_EXTRA_BYTES}B");
         let result = native_scan(&compiled.image, &input, &[&settings]);
         assert_eq!(result["verdict"], "incomplete", "{requirement}: {case}");
         assert_eq!(
             limits_leaving_content_out(&result),
-            [("extra-not-scanned".to_owned(), "extra-size".to_owned())],
+            [("extra-not-scanned".to_owned(), "extra-content".to_owned())],
             "{requirement}: {case}: {result}"
         );
     }

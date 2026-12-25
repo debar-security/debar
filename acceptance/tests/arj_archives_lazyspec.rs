@@ -824,12 +824,12 @@ fn an_arj_behind_a_program_the_databases_or_a_limit_leave_out_is_named() {
         &marks_close_together(1_000_000),
         &file_without_a_finding().bytes(),
     ]);
-    let seen = fixture.seen_with(&hostile, &[], &["--limits.added-scan-time=1ms"]);
+    let seen = fixture.seen_with(&hostile, &[], &["--limits.extra-content-work=1ms"]);
     assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
     assert!(
         seen.native["findings"]
             .to_string()
-            .contains("added-scan-time"),
+            .contains("extra-content-work"),
         "{REQUIREMENT}"
     );
 }
@@ -1128,14 +1128,14 @@ fn an_arj_file_a_limit_refuses_is_named() {
         ]
         .concat()
     };
-    let briefly = ["--limits.added-scan-time=1ms"];
+    let briefly = ["--limits.extra-content-work=1ms"];
     let nothing_in_it = many_behind_the_end(&unremarkable(300));
     let seen = fixture.seen_with(&nothing_in_it, &[], &briefly);
     assert_eq!(seen.verdict(), "incomplete", "{REQUIREMENT}");
     assert!(
         seen.native["findings"]
             .to_string()
-            .contains("added-scan-time"),
+            .contains("extra-content-work"),
         "{REQUIREMENT}"
     );
     let first_detected = many_behind_the_end(&first());

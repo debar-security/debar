@@ -23,13 +23,12 @@ const STEP: u64 = 16_842_752;
 const READY_PROCESS: u64 = 64 * MEBIBYTE;
 const SPILL_DIRECTORY: &str = "/function/tmp";
 const CRAFTED_FILES_HEADING: &str = "## What a crafted file reaches first";
-const SERVERLESS_PROFILE: [&str; 7] = [
+const SERVERLESS_PROFILE: [&str; 6] = [
     "limits.scan-size=100MiB",
     "limits.file-size=50MiB",
-    "limits.files=1000",
-    "limits.extra-files=1000",
-    "limits.solid-blocks-kept=128MiB",
-    "memory.picture=64MiB",
+    "limits.objects=1000",
+    "limits.decoded-solid-archive-size=128MiB",
+    "memory.picture-or-script=64MiB",
     "memory.type-finds=16384",
 ];
 
@@ -245,10 +244,13 @@ fn the_sizing_page_quotes_the_figures_debar_settings_describe_prints() {
     page.quotes("the defaults' kept content", defaults.kept);
     page.quotes("the defaults' temporary space", defaults.temporary);
 
-    let picture_lowered = room(&["memory.picture=64MiB"]);
-    page.quotes("peak at memory.picture=64MiB", picture_lowered.peak);
+    let picture_lowered = room(&["memory.picture-or-script=64MiB"]);
     page.quotes(
-        "what memory.picture=64MiB lowers the peak by",
+        "peak at memory.picture-or-script=64MiB",
+        picture_lowered.peak,
+    );
+    page.quotes(
+        "what memory.picture-or-script=64MiB lowers the peak by",
         defaults.peak - picture_lowered.peak,
     );
     assert_eq!(
@@ -260,8 +262,8 @@ fn the_sizing_page_quotes_the_figures_debar_settings_describe_prints() {
     let uploads_of_10_mib = [
         "limits.scan-size=100MiB",
         "limits.file-size=10MiB",
-        "limits.solid-blocks-kept=100MiB",
-        "memory.picture=64MiB",
+        "limits.decoded-solid-archive-size=100MiB",
+        "memory.picture-or-script=64MiB",
     ];
     let depth_16 = room(&uploads_of_10_mib);
     let depth_8 = room(&[&uploads_of_10_mib[..], &["limits.depth=8"]].concat());
@@ -284,30 +286,33 @@ fn the_sizing_page_quotes_the_figures_debar_settings_describe_prints() {
         let all_three = room(&[
             &format!("limits.scan-size={decoded}"),
             &format!("limits.file-size={decoded}"),
-            &format!("limits.solid-blocks-kept={decoded}"),
+            &format!("limits.decoded-solid-archive-size={decoded}"),
         ]);
         let with_picture = room(&[
             &format!("limits.scan-size={decoded}"),
             &format!("limits.file-size={decoded}"),
-            &format!("limits.solid-blocks-kept={decoded}"),
-            "memory.picture=64MiB",
+            &format!("limits.decoded-solid-archive-size={decoded}"),
+            "memory.picture-or-script=64MiB",
         ]);
         let file_size_at_the_upload = room(&[
             &format!("limits.scan-size={decoded}"),
             &format!("limits.file-size={upload}"),
-            &format!("limits.solid-blocks-kept={decoded}"),
-            "memory.picture=64MiB",
+            &format!("limits.decoded-solid-archive-size={decoded}"),
+            "memory.picture-or-script=64MiB",
         ]);
         page.quotes_the_room(
             &format!("an upload cap of {upload}, all three limits at {decoded}"),
             all_three,
         );
         page.quotes_the_room(
-            &format!("an upload cap of {upload}, with memory.picture=64MiB"),
+            &format!("an upload cap of {upload}, with memory.picture-or-script=64MiB"),
             file_size_at_the_upload,
         );
         if upload_mebibytes == 10 {
-            page.quotes_the_room("the 10 MiB site with memory.picture=64MiB", with_picture);
+            page.quotes_the_room(
+                "the 10 MiB site with memory.picture-or-script=64MiB",
+                with_picture,
+            );
             page.says(&format!(
                 "need about {:.1} GB of memory and {:.1} GB of temporary space",
                 gigabytes(with_picture.peak),
