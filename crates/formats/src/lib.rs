@@ -22,7 +22,7 @@ mod bzip2;
 mod bzip2_stream;
 mod cabinet;
 mod charged_list;
-pub use charged_list::ChargedItems;
+pub use charged_list::{ChargedItems, ChargedList};
 mod compressed_bits;
 mod compressed_input;
 mod context;
