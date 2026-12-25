@@ -53,6 +53,11 @@ enum SecondLine {
     StartsAt(u64),
 }
 
+enum NextLine {
+    StartsAt(usize),
+    NotReached { after_a_line_end: bool },
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Phase {
     Start,
@@ -131,20 +136,52 @@ impl<I: Inflater> FirstAttempt<I> {
         if self.produced > 0 {
             return;
         }
-        for (at, byte) in (read_from..).zip(first_attempt_read) {
-            match (self.second_line, matches!(byte, b'\n' | b'\r')) {
-                (SecondLine::StartsAt(_), _) => return,
-                (SecondLine::NoLineEndYet | SecondLine::AfterALineEnd, true) => {
-                    self.second_line = SecondLine::AfterALineEnd;
-                }
-                (SecondLine::AfterALineEnd, false) => {
-                    self.second_line = SecondLine::StartsAt(at);
-                }
-                (SecondLine::NoLineEndYet, false) => {
-                    self.first_line_blank &= is_white_space(*byte);
-                }
-            }
-        }
+        let after_a_line_end = match self.second_line {
+            SecondLine::StartsAt(_) => return,
+            SecondLine::NoLineEndYet => false,
+            SecondLine::AfterALineEnd => true,
+        };
+        self.second_line = match self.next_line_in(first_attempt_read, after_a_line_end) {
+            NextLine::StartsAt(at) => SecondLine::StartsAt(
+                read_from.saturating_add(u64::try_from(at).unwrap_or(u64::MAX)),
+            ),
+            NextLine::NotReached {
+                after_a_line_end: true,
+            } => SecondLine::AfterALineEnd,
+            NextLine::NotReached {
+                after_a_line_end: false,
+            } => SecondLine::NoLineEndYet,
+        };
+    }
+
+    fn next_line_in(&mut self, bytes: &[u8], after_a_line_end: bool) -> NextLine {
+        let first_line_ends_at = if after_a_line_end {
+            0
+        } else {
+            let line_end = memchr::memchr2(b'\n', b'\r', bytes);
+            let first_line = bytes.get(..line_end.unwrap_or(bytes.len()));
+            self.first_line_blank = self.first_line_blank
+                && first_line
+                    .unwrap_or_default()
+                    .iter()
+                    .copied()
+                    .all(is_white_space);
+            let Some(line_end) = line_end else {
+                return NextLine::NotReached { after_a_line_end };
+            };
+            line_end
+        };
+        bytes
+            .iter()
+            .enumerate()
+            .skip(first_line_ends_at)
+            .find(|(_, byte)| !matches!(byte, b'\n' | b'\r'))
+            .map_or(
+                NextLine::NotReached {
+                    after_a_line_end: true,
+                },
+                |(at, _)| NextLine::StartsAt(at),
+            )
     }
 
     fn ended(&mut self, attempt: Attempt, ending: Ending) {
@@ -196,19 +233,17 @@ impl<I: Inflater> FirstAttempt<I> {
         }
     }
 
-    fn find_the_next_line(&mut self, input: &[u8], mut after_a_line_end: bool) -> usize {
-        for (at, byte) in input.iter().enumerate() {
-            if matches!(byte, b'\n' | b'\r') {
-                after_a_line_end = true;
-            } else if after_a_line_end {
+    fn find_the_next_line(&mut self, input: &[u8], after_a_line_end: bool) -> usize {
+        match self.next_line_in(input, after_a_line_end) {
+            NextLine::StartsAt(at) => {
                 self.phase = Phase::Decoding(Attempt::Second);
-                return at;
-            } else {
-                self.first_line_blank &= is_white_space(*byte);
+                at
+            }
+            NextLine::NotReached { after_a_line_end } => {
+                self.phase = Phase::FindingTheNextLine { after_a_line_end };
+                input.len()
             }
         }
-        self.phase = Phase::FindingTheNextLine { after_a_line_end };
-        input.len()
     }
 }
 

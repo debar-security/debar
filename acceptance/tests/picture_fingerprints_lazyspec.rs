@@ -33,11 +33,12 @@ use bmps::{
     bmp_of_runs_past_a_full_row, tall_bmp,
 };
 use jpegs::{
-    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, SegmentsPlace, colour, grey,
-    jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures, jpeg_of_empty_scans,
-    jpeg_of_progressive_scans, jpeg_of_restarted_scans, jpeg_restarting_after_every_block,
-    repeated_to, segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads,
-    with_segments,
+    Expected, JPEG_REFERENCE, STUDY_JPEG, STUDY_JPEG_FINGERPRINT, ScanSymbols, SegmentsPlace,
+    colour, grey, jpeg_declaring_a_large_picture, jpeg_expected_fingerprints, jpeg_fixtures,
+    jpeg_of_empty_scans, jpeg_of_progressive_scans,
+    jpeg_of_refining_scans_skipping_zeros_for_the_whole_picture_decoder, jpeg_of_restarted_scans,
+    jpeg_of_scans_of_symbols, jpeg_restarting_after_every_block, repeated_to,
+    segments_of_every_kind, with_a_progressive_mark_only_the_header_walk_reads, with_segments,
 };
 use pictures::{
     REFERENCE, Rows, STUDY_GIF, STUDY_GIF_FINGERPRINT, STUDY_PNG, STUDY_PNG_FINGERPRINT,
@@ -725,11 +726,11 @@ fn a_jpeg_charged_past_the_scan_time_names_it(directory: &Path, image: &Path, re
         Vec::<Value>::new(),
         "{requirement}: {within}"
     );
-    let cut = native(image, directory, &picture, &["--limits.scan-time=100ms"]);
+    let cut = native(image, directory, &picture, &["--limits.scan-work=100ms"]);
     assert_eq!(cut["verdict"], "incomplete", "{requirement}: {cut}");
     assert!(
         not_scanned(&cut).iter().any(|finding| {
-            finding["limit"] == "scan-time" && finding["setting"] == "limits.scan-time"
+            finding["limit"] == "scan-work" && finding["setting"] == "limits.scan-work"
         }),
         "{requirement}: a JPEG charged past the scan time names it: {cut}"
     );
@@ -756,19 +757,18 @@ fn a_picture_is_decoded_only_when_a_loaded_signature_tests_its_fingerprint() {
 
 #[test]
 fn a_picture_larger_than_memory_picture_allows_is_not_decoded_and_the_setting_is_named() {
-    const REQUIREMENT: &str =
-        "A Picture Larger Than memory.picture Allows Is Not Decoded, And The Setting Is Named";
+    const REQUIREMENT: &str = "A Picture Larger Than memory.picture-or-script Allows Is Not Decoded, And The Setting Is Named";
     let (directory, compiled) = databases("picture-fingerprint-memory");
     let record = native(
         &compiled.image,
         &directory,
         &study_fixture(STUDY_PNG),
-        &["--memory.picture=1KiB"],
+        &["--memory.picture-or-script=1KiB"],
     );
     assert_eq!(record["verdict"], "incomplete", "{REQUIREMENT}: {record}");
     assert_eq!(
         not_scanned(&record),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: {record}"
     );
 }
@@ -781,7 +781,7 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_grey_png(false),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(streamed["verdict"], "clean", "{REQUIREMENT}: {streamed}");
     assert_eq!(
@@ -793,18 +793,18 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_grey_png(true),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(
         not_scanned(&held),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: interlaced: {held}"
     );
     let streamed = native(
         &compiled.image,
         &directory,
         &tall_bmp(false),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(
         not_scanned(&streamed),
@@ -815,18 +815,18 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_bmp(true),
-        &["--memory.picture=256KiB"],
+        &["--memory.picture-or-script=256KiB"],
     );
     assert_eq!(
         not_scanned(&held),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: coded in runs: {held}"
     );
     let streamed = native(
         &compiled.image,
         &directory,
         &tall_tiff(false),
-        &["--memory.picture=1MiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(
         not_scanned(&streamed),
@@ -837,11 +837,11 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
         &compiled.image,
         &directory,
         &tall_tiff(true),
-        &["--memory.picture=1MiB"],
+        &["--memory.picture-or-script=1MiB"],
     );
     assert_eq!(
         not_scanned(&held),
-        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+        [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})],
         "{REQUIREMENT}: in one strip: {held}"
     );
 }
@@ -850,7 +850,7 @@ fn a_streamed_picture_holds_memory_for_its_width_not_its_height() {
 fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_picture() {
     const REQUIREMENT: &str =
         "A Baseline JPEG Of One Scan Holds Memory For A Row Of Its Blocks, Not Its Picture";
-    const MEMORY: &str = "--memory.picture=12MiB";
+    const MEMORY: &str = "--memory.picture-or-script=12MiB";
     const MEMORY_BYTES: usize = 12 << 20;
     let grey = jpegs::grey(4096, 4096);
     let colour = jpegs::colour(2560, 2048, (2, 2));
@@ -896,7 +896,9 @@ fn a_baseline_jpeg_of_one_scan_holds_memory_for_a_row_of_its_blocks_not_its_pict
         let refused = native(&compiled.image, &directory, &held, &[MEMORY]);
         assert_eq!(
             not_scanned(&refused),
-            [json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture"})],
+            [
+                json!({"kind": "not-scanned", "limit": "picture", "setting": "memory.picture-or-script"})
+            ],
             "{REQUIREMENT}: {name}: {refused}"
         );
     }
@@ -964,6 +966,10 @@ fn tiff_cost_cases() -> Vec<(&'static str, Vec<u8>)> {
         (
             "tiff declaring a large picture",
             tiffs::tiff_declaring_a_large_picture(),
+        ),
+        (
+            "tiff of a progressive jpeg strip making up symbols of the longest code",
+            tiffs::tiff_of_a_progressive_jpeg_strip_making_up_symbols(98),
         ),
         (
             "tiff of one-row strips",
@@ -1062,6 +1068,45 @@ fn cost_cases() -> Vec<(&'static str, Vec<u8>)> {
         (
             "jpeg of restarted scans behind a progressive mark the decoder skips",
             with_a_progressive_mark_only_the_header_walk_reads(&jpeg_of_restarted_scans(1_000, 1)),
+        ),
+        (
+            "jpeg of progressive scans without coded bytes",
+            jpeg_of_scans_of_symbols(98, ScanSymbols::InFirstScans),
+        ),
+        (
+            "jpeg of refining scans without coded bytes",
+            jpeg_of_scans_of_symbols(98, ScanSymbols::InRefiningScans),
+        ),
+        (
+            "jpeg of progressive scans without coded bytes, left to the whole-picture decoder",
+            jpeg_of_scans_of_symbols(98, ScanSymbols::InScansOfTheWholePictureDecoder),
+        ),
+        (
+            "jpeg of progressive scans making up symbols of the longest code",
+            jpeg_of_scans_of_symbols(98, ScanSymbols::OfTheLongestCodeInFirstScans),
+        ),
+        (
+            "jpeg of progressive scans making up symbols of the longest code, left to the whole-picture decoder",
+            jpeg_of_scans_of_symbols(
+                98,
+                ScanSymbols::OfTheLongestCodeInScansOfTheWholePictureDecoder,
+            ),
+        ),
+        (
+            "jpeg of progressive scans full of two-bit values",
+            jpeg_of_scans_of_symbols(20, ScanSymbols::EveryOneWritten),
+        ),
+        (
+            "jpeg of progressive scans full of two-bit values, left to the whole-picture decoder",
+            jpeg_of_scans_of_symbols(20, ScanSymbols::EveryOneWrittenForTheWholePictureDecoder),
+        ),
+        (
+            "jpeg of refining scans skipping zeros, left to the whole-picture decoder",
+            jpeg_of_refining_scans_skipping_zeros_for_the_whole_picture_decoder(98),
+        ),
+        (
+            "jpeg of progressive scans restarting after every three blocks",
+            jpeg_of_scans_of_symbols(12, ScanSymbols::AroundRestarts),
         ),
         ("study bmp", bmps[STUDY_BMP].clone()),
         (

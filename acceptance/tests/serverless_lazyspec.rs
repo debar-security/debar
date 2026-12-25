@@ -5,6 +5,7 @@
     clippy::arithmetic_side_effects
 )]
 
+use std::fmt::Write as _;
 use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
@@ -40,7 +41,9 @@ const FUNCTION_MEMORY_HOLDING_ITS_TEMPORARY_SPACE_BYTES: u64 = 1536 * 1024 * 102
 const MORE_THAN_ANY_DISK: &str = "--spill.space=1048576TiB";
 const MORE_THAN_ANY_DISK_IN_BYTES: &str = "1152921504606846976";
 const MORE_THAN_ANY_MACHINE: &str = "--memory.produced-bytes=1048576TiB";
+const TYPED_AS_A_WEB_PAGE: &str = "0:0:3c68746d6c3e:HTML data:CL_TYPE_ANY:CL_TYPE_HTML\n";
 const DETECTED_CONTENTS: &[u8] = b"an object a serverless function was handed to scan";
+const SCRIPT_OF_AN_APPLICATION: usize = 10 * 1024 * 1024;
 const SIGNATURE_NAME: &str = "Serverless.Test.Detected";
 const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     CHECK_AT_START,
@@ -48,10 +51,9 @@ const SIZED_FOR_ANY_TEST_MACHINE: &[&str] = &[
     "--spill.space=64MiB",
     "--limits.scan-size=100MiB",
     "--limits.file-size=50MiB",
-    "--limits.files=1000",
-    "--limits.extra-files=1000",
-    "--limits.solid-blocks-kept=128MiB",
-    "--memory.picture=64MiB",
+    "--limits.objects=1000",
+    "--limits.decoded-solid-archive-size=128MiB",
+    "--memory.picture-or-script=64MiB",
     "--memory.type-finds=16384",
 ];
 
@@ -64,20 +66,27 @@ struct Function {
 
 impl Function {
     fn in_scratch(name: &str) -> Self {
+        let hash = format!(
+            "{}:{}:{SIGNATURE_NAME}\n",
+            lowercase_hex(&Md5::digest(DETECTED_CONTENTS)),
+            DETECTED_CONTENTS.len()
+        );
+        Self::with_the_databases(
+            name,
+            &[
+                ("serverless.hdb", hash.as_str()),
+                ("types.ftm", GZIP_FILE_TYPE),
+            ],
+        )
+    }
+
+    fn with_the_databases(name: &str, files: &[(&str, &str)]) -> Self {
         let directory = scratch_directory(name).unwrap();
         let databases = directory.join("databases");
         std::fs::create_dir(&databases).unwrap();
-        write_file(
-            &databases.join("serverless.hdb"),
-            format!(
-                "{}:{}:{SIGNATURE_NAME}\n",
-                lowercase_hex(&Md5::digest(DETECTED_CONTENTS)),
-                DETECTED_CONTENTS.len()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-        write_file(&databases.join("types.ftm"), GZIP_FILE_TYPE.as_bytes()).unwrap();
+        for (file, contents) in files {
+            write_file(&databases.join(file), contents.as_bytes()).unwrap();
+        }
         let image = compile(&databases, &directory, "serverless").unwrap();
         let object = directory.join("object");
         write_file(&object, DETECTED_CONTENTS).unwrap();
@@ -303,8 +312,13 @@ fn path_text(path: &Path) -> &str {
 }
 
 const SPILL_STEP: u64 = 16_842_752;
-const MOST_SCANS_AT_ONCE: u64 = 4096;
-const SMALL_MEMORY_FILESYSTEM: &str = "/dev/shm";
+const MOST_SCANS_SURE_TO_FIT_IN_MEMORY: u64 = 6;
+const SMALL_PEAK: [&str; 3] = [
+    "--limits.objects=1000",
+    "--memory.picture-or-script=64MiB",
+    "--memory.type-finds=16384",
+];
+const SMALL_MEMORY_FILESYSTEM: &str = "/dev";
 
 fn free_bytes_for_this_user(directory: &Path) -> u64 {
     let output = Command::new("df")
@@ -332,9 +346,9 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
     std::fs::create_dir(&small).unwrap();
     std::fs::set_permissions(&small, std::fs::Permissions::from_mode(0o700)).unwrap();
     let steps_the_whole_share_holds = free_bytes_for_this_user(&small) / 8 * 7 / SPILL_STEP;
-    let scans_at_once = steps_the_whole_share_holds + 16;
+    let scans_at_once = steps_the_whole_share_holds + 1;
     assert!(
-        scans_at_once <= MOST_SCANS_AT_ONCE,
+        scans_at_once <= MOST_SCANS_SURE_TO_FIT_IN_MEMORY,
         "{REQUIREMENT}: {SMALL_MEMORY_FILESYSTEM} is too large to share below one step"
     );
     let spill_directory = format!("--spill.directory={}", small.display());
@@ -347,6 +361,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
         .arg(&function.image.image)
         .args(["--confinement.required=false", CHECK_AT_START])
         .args([&spill_directory, &threads])
+        .args(SMALL_PEAK)
         .arg(&function.object)
         .output()
         .unwrap();
@@ -365,6 +380,7 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
     let listed = Command::new(&release_binaries().unwrap().debar)
         .env_clear()
         .args(["settings", &spill_directory, &threads])
+        .args(SMALL_PEAK)
         .output()
         .unwrap();
     let listing = String::from_utf8_lossy(&listed.stdout);
@@ -373,6 +389,46 @@ fn with_spill_check_at_start_debar_scan_refuses_to_start_when_spill_space_at_aut
         "{REQUIREMENT}: off: {listing}"
     );
     std::fs::remove_dir_all(&small).unwrap();
+}
+
+fn page_with_a_large_script_declaring(value: &str) -> String {
+    let mut script = String::new();
+    let mut number = 0;
+    while script.len() < SCRIPT_OF_AN_APPLICATION {
+        write!(
+            script,
+            "function f{number}(a,b){{var c=a.items[{number}]||\"key{number}\";\
+             if(c&&b!==null){{return c.map(function(d){{return d+{number}}})}}return b}}"
+        )
+        .unwrap();
+        number += 1;
+    }
+    format!("<html><p>text</p><script>var One={value};{script}</script></html>")
+}
+
+#[test]
+fn the_recipes_settings_match_a_web_page_with_a_script_of_10_mebibytes_through_every_view() {
+    const REQUIREMENT: &str =
+        "The Recipe's Settings Match A Web Page With A Script Of 10 MiB Through Every View";
+    let in_the_script = lowercase_hex(b"var n000=\"ab\"");
+    let signature = format!("{SIGNATURE_NAME}:7:*:{in_the_script}\n");
+    let function = Function::with_the_databases(
+        "serverless-large-script",
+        &[
+            ("types.ftm", TYPED_AS_A_WEB_PAGE),
+            ("local.ndb", signature.as_str()),
+        ],
+    );
+
+    let detected = page_with_a_large_script_declaring("'ab'");
+    write_file(&function.object, detected.as_bytes()).unwrap();
+    assert_detected(REQUIREMENT, &function.scan(SIZED_FOR_ANY_TEST_MACHINE));
+
+    let clean = page_with_a_large_script_declaring("'cd'");
+    write_file(&function.object, clean.as_bytes()).unwrap();
+    let scanned = function.scan(SIZED_FOR_ANY_TEST_MACHINE);
+    let result: Value = serde_json::from_slice(&scanned.stdout).unwrap();
+    assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
 }
 
 fn gzip_bomb() -> Vec<u8> {

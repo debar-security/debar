@@ -41,4 +41,4 @@ What a scan finds inside a compiled Windows help file (CHM), as a user of the su
 ## A Help File's Page Over A Size Limit Is Cut To Fit
 
 - A file larger than `limits.file-size`, or than what is left of `limits.scan-size`, is scanned up to that size, and the limit is named among the limits reached.
-- Once `limits.scan-files` or `limits.scan-size` is spent, no later file is tested or scanned.
+- Once `limits.objects` or `limits.scan-size` is spent, no later file is tested or scanned.

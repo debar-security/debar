@@ -176,6 +176,16 @@ impl DecoderHistory {
         true
     }
 
+    #[must_use]
+    pub fn run_made_at(&mut self, at: usize, run: &[u8], tally: &mut DecodingTally) -> bool {
+        tally.bytes_made(u64::try_from(run.len()).unwrap_or(u64::MAX));
+        let Some(slots) = self.bytes_mut(at..at.saturating_add(run.len())) else {
+            return false;
+        };
+        slots.copy_from_slice(run);
+        true
+    }
+
     pub fn zeros_made_at(&mut self, range: std::ops::Range<usize>, tally: &mut DecodingTally) {
         if let Some(lost) = self.bytes_mut(range) {
             tally.bytes_made(u64::try_from(lost.len()).unwrap_or(u64::MAX));
