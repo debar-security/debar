@@ -341,6 +341,14 @@ impl ObjectWindow {
     pub const fn end(&self) -> u64 {
         self.offset.saturating_add(self.length)
     }
+
+    #[must_use]
+    pub fn up_to(&self, end: u64) -> Self {
+        Self {
+            offset: self.offset,
+            length: end.min(self.end()).saturating_sub(self.offset),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

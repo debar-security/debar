@@ -15,8 +15,10 @@ use crate::model::{
     WithItsOptionsSwitchedOff,
 };
 use crate::pattern_group::{placement_fields, placement_of};
+use crate::required_run::RequiredRun;
+use crate::required_text::{Alternative, required_text};
 
-const PART_COUNT: usize = 7;
+const PART_COUNT: usize = 8;
 const ANCHORED_AT_SUBJECT_START: u8 = 1;
 const EVERY_MATCH: u8 = 2;
 const SEARCHING_FROM_PLACEMENT: u8 = 4;
@@ -25,6 +27,7 @@ const UNCONDITIONAL: u8 = 16;
 const TRIGGER_HOLDS_WITHOUT_MATCHES: u8 = 32;
 const AUTOMATA_IN_IMAGE: u8 = 64;
 const BACKTRACKING: u8 = 128;
+const LONGER_THAN_ANY_OBJECT: u32 = u32::MAX;
 const ENCODING_BINARY: u8 = 1;
 const ENCODING_HEXADECIMAL_TEXT: u8 = 2;
 const ENCODING_DECIMAL_TEXT: u8 = 3;
@@ -44,6 +47,7 @@ enum Part {
     Values,
     ImageHashes,
     Text,
+    RequiredText,
     Automata,
 }
 
@@ -54,6 +58,7 @@ const PARTS_IN_ORDER: [Part; PART_COUNT] = [
     Part::Values,
     Part::ImageHashes,
     Part::Text,
+    Part::RequiredText,
     Part::Automata,
 ];
 
@@ -91,6 +96,12 @@ struct ExpressionEntry {
     section: U32,
     first_step: U32,
     step_count: U32,
+    states: U32,
+    first_alternative: U32,
+    alternative_count: U32,
+    shortest_match: U32,
+    longest_match: U32,
+    required_run: RequiredRun,
     text: Extent,
     forward: Extent,
     reverse: Extent,
@@ -236,6 +247,7 @@ struct Parts {
     values: Vec<ValueEntry>,
     image_hashes: Vec<ImageHashEntry>,
     text: Vec<u8>,
+    required_text: Vec<Alternative>,
     automata: Vec<u8>,
 }
 
@@ -269,6 +281,7 @@ fn assemble(parts: Parts) -> Result<Vec<u8>, PlugInsNotBuilt> {
         parts.values.as_bytes().to_vec(),
         parts.image_hashes.as_bytes().to_vec(),
         parts.text,
+        parts.required_text.as_bytes().to_vec(),
         parts.automata,
     ];
     let mut bytes = vec![0u8; std::mem::size_of::<Header>()];
@@ -339,10 +352,20 @@ impl Parts {
             flags |= BOUNDED_BY_SHIFT;
         }
         let empty = extent(0, 0)?;
+        let first_alternative = self.required_text.len();
+        let mut states = 0;
+        let mut shortest_match = 0;
+        let mut longest_match = None;
+        let mut required_run = RequiredRun::default();
         let (text, forward, reverse) = match &expression.expression {
             ExpressionForm::Linear(hir) => {
+                self.required_text.extend(required_text(hir));
+                shortest_match = hir.properties().minimum_len().unwrap_or(0);
+                longest_match = hir.properties().maximum_len();
+                required_run = RequiredRun::of(hir);
                 let built =
                     crate::expression_automata::build(hir).map_err(PlugInsNotBuilt::Expression)?;
+                states = built.states;
                 let text = self.add_text(&built.text)?;
                 match built.compiled {
                     CompiledExpression::InImage { forward, reverse } => {
@@ -353,7 +376,13 @@ impl Parts {
                             self.add_automaton(&reverse)?,
                         )
                     }
-                    CompiledExpression::FromText => (text, empty, empty),
+                    CompiledExpression::FromText { wider } => {
+                        let wider = match wider {
+                            Some(wider) => self.add_automaton(&wider)?,
+                            None => empty,
+                        };
+                        (text, wider, empty)
+                    }
                 }
             }
             ExpressionForm::Backtracking(tree) => {
@@ -373,6 +402,19 @@ impl Parts {
             section: U32::new(placement.section),
             first_step: U32::new(first_step),
             step_count: U32::new(step_count),
+            states: U32::new(u32::try_from(states).map_err(too_large)?),
+            first_alternative: U32::new(u32::try_from(first_alternative).map_err(too_large)?),
+            alternative_count: U32::new(
+                u32::try_from(self.required_text.len().saturating_sub(first_alternative))
+                    .map_err(too_large)?,
+            ),
+            shortest_match: U32::new(u32::try_from(shortest_match).unwrap_or(u32::MAX)),
+            longest_match: U32::new(
+                longest_match
+                    .and_then(|longest| u32::try_from(longest).ok())
+                    .unwrap_or(LONGER_THAN_ANY_OBJECT),
+            ),
+            required_run,
             text,
             forward,
             reverse,
@@ -437,7 +479,9 @@ pub enum RecordedForm<'m> {
         forward: &'m [u8],
         reverse: &'m [u8],
     },
-    Text,
+    Text {
+        wider: Option<&'m [u8]>,
+    },
     Backtracking(&'m [u8]),
 }
 
@@ -452,6 +496,11 @@ pub struct ExpressionRecord<'m> {
     pub unconditional: bool,
     pub trigger_holds_without_matches: bool,
     pub form: RecordedForm<'m>,
+    pub states: u32,
+    pub required_text: &'m [Alternative],
+    pub shortest_match: u32,
+    pub longest_match: u32,
+    pub required_run: RequiredRun,
     text: &'m [u8],
     first_step: u32,
     step_count: u32,
@@ -477,6 +526,7 @@ pub struct PlugInSubsignatures<'m> {
     values: &'m [ValueEntry],
     image_hashes: &'m [ImageHashEntry],
     text: &'m [u8],
+    required_text: &'m [Alternative],
     automata: &'m [u8],
 }
 
@@ -510,6 +560,8 @@ impl<'m> PlugInSubsignatures<'m> {
             image_hashes: <[ImageHashEntry]>::ref_from_bytes(part(Part::ImageHashes)?)
                 .map_err(layout)?,
             text: part(Part::Text)?,
+            required_text: <[Alternative]>::ref_from_bytes(part(Part::RequiredText)?)
+                .map_err(layout)?,
             automata: part(Part::Automata)?,
         })
     }
@@ -537,11 +589,10 @@ impl<'m> PlugInSubsignatures<'m> {
     pub fn expressions(
         &self,
     ) -> impl Iterator<Item = Result<ExpressionRecord<'m>, PlugInsMalformed>> + 'm {
-        let text = self.text;
-        let automata = self.automata;
+        let expressions = *self;
         self.expressions
             .iter()
-            .map(move |entry| expression_record(entry, text, automata))
+            .map(move |entry| expression_record(entry, &expressions))
     }
 
     pub fn expression_triggers(&self) -> impl Iterator<Item = ExpressionTrigger> + 'm {
@@ -564,7 +615,7 @@ impl<'m> PlugInSubsignatures<'m> {
             .expressions
             .get(index)
             .ok_or(PlugInsMalformed::Expression)?;
-        expression_record(entry, self.text, self.automata)
+        expression_record(entry, self)
     }
 
     pub fn trigger_holds(
@@ -629,12 +680,19 @@ pub struct ComparisonRecord {
 
 fn expression_record<'m>(
     entry: &ExpressionEntry,
-    text: &'m [u8],
-    automata: &'m [u8],
+    parts: &PlugInSubsignatures<'m>,
 ) -> Result<ExpressionRecord<'m>, PlugInsMalformed> {
     let flags = entry.flags;
     let has = |flag: u8| flags & flag != 0;
-    let text = slice_of(text, entry.text).ok_or(PlugInsMalformed::Expression)?;
+    let automata = parts.automata;
+    let first_alternative = usize::try_from(entry.first_alternative.get()).map_err(layout)?;
+    let alternatives = usize::try_from(entry.alternative_count.get()).map_err(layout)?;
+    let required_text = parts
+        .required_text
+        .get(first_alternative..)
+        .and_then(|from| from.get(..alternatives))
+        .ok_or(PlugInsMalformed::Expression)?;
+    let text = slice_of(parts.text, entry.text).ok_or(PlugInsMalformed::Expression)?;
     let form = if has(BACKTRACKING) {
         RecordedForm::Backtracking(
             slice_of(automata, entry.forward).ok_or(PlugInsMalformed::Expression)?,
@@ -645,7 +703,10 @@ fn expression_record<'m>(
             reverse: slice_of(automata, entry.reverse).ok_or(PlugInsMalformed::Expression)?,
         }
     } else {
-        RecordedForm::Text
+        RecordedForm::Text {
+            wider: Some(slice_of(automata, entry.forward).ok_or(PlugInsMalformed::Expression)?)
+                .filter(|wider| !wider.is_empty()),
+        }
     };
     Ok(ExpressionRecord {
         signature: LogicalSignatureId(entry.signature.get()),
@@ -672,6 +733,11 @@ fn expression_record<'m>(
         bounded_by_shift: has(BOUNDED_BY_SHIFT),
         unconditional: has(UNCONDITIONAL),
         trigger_holds_without_matches: has(TRIGGER_HOLDS_WITHOUT_MATCHES),
+        states: entry.states.get(),
+        required_text,
+        shortest_match: entry.shortest_match.get(),
+        longest_match: entry.longest_match.get(),
+        required_run: entry.required_run,
         text,
         form,
         first_step: entry.first_step.get(),

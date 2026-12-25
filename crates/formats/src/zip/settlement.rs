@@ -114,7 +114,7 @@ struct Statement {
 enum LeadsTo {
     NoDirectory,
     OneDirectory { directory: Directory, ends_at: u64 },
-    Several(Vec<Directory>),
+    Several,
 }
 
 impl Statement {
@@ -190,7 +190,7 @@ impl Statement {
                     ends_at,
                 }
             }
-            _ => LeadsTo::Several(directories),
+            _ => LeadsTo::Several,
         };
         Ok(Self {
             end_record,
@@ -212,14 +212,6 @@ impl Statement {
         !self.zip64.found.is_empty()
             || u64::from(self.end_record.directory_length) <= self.end_record.at
     }
-
-    fn directories(&self) -> &[Directory] {
-        match &self.leads_to {
-            LeadsTo::NoDirectory => &[],
-            LeadsTo::OneDirectory { directory, .. } => std::slice::from_ref(directory),
-            LeadsTo::Several(several) => several,
-        }
-    }
 }
 
 pub struct EndOfTheArchive {
@@ -233,7 +225,7 @@ pub fn end_of_the_archive(archive: &Object<'_>) -> Result<Option<EndOfTheArchive
     };
     let directory = match Statement::of(archive, end_record)?.leads_to {
         LeadsTo::OneDirectory { directory, .. } => Some(directory),
-        LeadsTo::NoDirectory | LeadsTo::Several(_) => None,
+        LeadsTo::NoDirectory | LeadsTo::Several => None,
     };
     Ok(Some(EndOfTheArchive {
         at: end_record.at,
@@ -290,7 +282,7 @@ enum Followed {
 enum Standing {
     AsListed,
     NotRead { data_at: u64, length: u64 },
-    ToldOtherwise { data_at: u64, length: u64 },
+    ToldOtherwise,
     NothingLiesThere,
 }
 
@@ -317,7 +309,7 @@ impl Settling<'_, '_> {
             let statement = Statement::of(self.archive, end_record)?;
             match &statement.leads_to {
                 LeadsTo::NoDirectory => {}
-                LeadsTo::Several(_) => return self.contradicted(&statement),
+                LeadsTo::Several => return Ok(Self::contradicted(&statement)),
                 LeadsTo::OneDirectory { directory, ends_at } => {
                     match self.followed(directory, *ends_at)? {
                         Followed::ToItsEnd {
@@ -329,7 +321,7 @@ impl Settling<'_, '_> {
                             }
                         }
                         Followed::ToItsEnd { .. } | Followed::Contradicted => {
-                            return self.contradicted(&statement);
+                            return Ok(Self::contradicted(&statement));
                         }
                     }
                 }
@@ -340,7 +332,7 @@ impl Settling<'_, '_> {
         if let Some(last) = &last
             && self.leaves_its_archive_untold(last)?
         {
-            return self.contradicted(last);
+            return Ok(Self::contradicted(last));
         }
         if let Some(at) = lists_bytes_twice {
             return Ok(Settled::BytesAreListedTwice { at });
@@ -362,36 +354,10 @@ impl Settling<'_, '_> {
         Ok(EndRecord::at_the_start_of(&fixed, at))
     }
 
-    fn contradicted(&mut self, statement: &Statement) -> Result<Settled, InputError> {
-        self.each_way_it_tells_of_handed_on(statement)?;
-        Ok(Settled::Contradicted {
+    const fn contradicted(statement: &Statement) -> Settled {
+        Settled::Contradicted {
             at: statement.end_record.at,
-        })
-    }
-
-    fn each_way_it_tells_of_handed_on(&mut self, statement: &Statement) -> Result<(), InputError> {
-        for directory in statement.directories() {
-            self.what_one_way_tells_of_handed_on(directory)?;
         }
-        Ok(())
-    }
-
-    fn what_one_way_tells_of_handed_on(&mut self, directory: &Directory) -> Result<(), InputError> {
-        let mut at = directory.starts_at;
-        while let Some(record) = self.central_record_at(at)? {
-            at = at.saturating_add(record.length);
-            let Some(place) = record.local_header_at.and_then(|at| directory.place_of(at)) else {
-                continue;
-            };
-            match self.standing_of(&record, place)? {
-                Standing::AsListed | Standing::NothingLiesThere => {}
-                Standing::NotRead { data_at, length }
-                | Standing::ToldOtherwise { data_at, length } => {
-                    self.handed_on(&record, place, data_at, length);
-                }
-            }
-        }
-        Ok(())
     }
 
     fn handed_on(&mut self, record: &CentralRecord, starts_at: u64, data_at: u64, length: u64) {
@@ -438,7 +404,7 @@ impl Settling<'_, '_> {
                     handed_on = data_at..place.saturating_add(length);
                     found_after = place.saturating_add(1);
                 }
-                Standing::ToldOtherwise { .. } => return Ok(Followed::Contradicted),
+                Standing::ToldOtherwise => return Ok(Followed::Contradicted),
                 Standing::NothingLiesThere => {
                     let another_program_finds_one = !directory.is_where_it_is_said_to_be()
                         && holds_the_magic(self.archive, told_at, &LOCAL_HEADER_MAGIC)?;
@@ -524,7 +490,7 @@ impl Settling<'_, '_> {
             && read.is_none_or(|read| read_as_listed(read, &local, record))
             && self.names_agree(record, place, &local)?;
         if !agree {
-            return Ok(Standing::ToldOtherwise { data_at, length });
+            return Ok(Standing::ToldOtherwise);
         }
         if read.is_some() {
             return Ok(Standing::AsListed);
@@ -532,7 +498,7 @@ impl Settling<'_, '_> {
         if !self.holds_nothing(record, data_at)?
             && record.sizes.is_none_or(DeclaredSizes::either_is_nothing)
         {
-            return Ok(Standing::ToldOtherwise { data_at, length });
+            return Ok(Standing::ToldOtherwise);
         }
         Ok(Standing::NotRead { data_at, length })
     }
@@ -561,9 +527,7 @@ impl Settling<'_, '_> {
         };
         Ok(match self.standing_of(record, found_at)? {
             Standing::AsListed => Some(found_at),
-            Standing::NotRead { .. }
-            | Standing::ToldOtherwise { .. }
-            | Standing::NothingLiesThere => None,
+            Standing::NotRead { .. } | Standing::ToldOtherwise | Standing::NothingLiesThere => None,
         })
     }
 

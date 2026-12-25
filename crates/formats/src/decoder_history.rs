@@ -59,6 +59,10 @@ impl DecoderMemory {
         Self::within(DecoderHistoryHeld::default(), largest)
     }
 
+    pub(crate) const fn held_at_most(&self) -> u64 {
+        self.largest
+    }
+
     pub(crate) fn room_left(&self) -> u64 {
         self.largest.saturating_sub(self.held.bytes())
     }

@@ -573,8 +573,7 @@ impl<'a, 'o> EveryReading<'a, 'o> {
     fn noted_as_made(&mut self, place: u64, data_at: u64, local: &Fields<'_>) -> bool {
         let read = self.read.first_from(place);
         let (method, packed) = match read.filter(|(at, _)| *at == place) {
-            None => return true,
-            Some((_, HowRead::NamedAsLeftOut)) => return false,
+            None | Some((_, HowRead::NamedAsLeftOut)) => return true,
             Some((_, HowRead::As { sizes, method })) => (method, sizes.compressed),
             Some((_, HowRead::AsItsLocalHeaderTells)) => {
                 (local.u16_at(8), u64::from(local.u32_at(18)))

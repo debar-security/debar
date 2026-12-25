@@ -320,7 +320,6 @@ impl Catalogue {
             }
             if start > end {
                 self.leave_every_member_out(context);
-                self.phase = Phase::Finished;
                 return Ok(());
             }
             start
@@ -387,6 +386,7 @@ impl Catalogue {
     fn leave_every_member_out(&mut self, context: &mut ModuleContext) {
         context.reached_silently(Limit::DamagedStructure);
         self.records.clear();
+        self.phase = Phase::HoldingWhatWasReadAgainstTheDirectories;
     }
 
     fn merge_found_records(&mut self, context: &mut ModuleContext) {
@@ -403,7 +403,6 @@ impl Catalogue {
             self.pending
                 .push_back(Indexed::Fact(Fact::OverlappingParts));
             self.leave_every_member_out(context);
-            self.phase = Phase::Finished;
             return;
         }
         self.phase = Phase::HoldingWhatWasReadAgainstTheDirectories;

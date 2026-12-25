@@ -139,6 +139,7 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 ## Testing An Archive's Entries Against Container Signatures Never Costs More Than Twice What It Is Charged
 
 - Twice as many entries add at most twice the instructions that the work units they add to `limits.scan-work` stand for.
+- Reading 2,000 container signatures, once a scan, costs at most twice the instructions it is charged.
 - This holds for the entries of ZIP, TAR, cpio, CAB, 7z, RAR 4 and RAR 5 archives, and of ZIPs found inside another file.
 - This holds for entries with names of 4,000 bytes, for names that keep little and names that keep most of a signature's regular expression in play, for names that match a container signature and names that nearly do, and for 2,000 container signatures of an operator's own.
 
@@ -147,6 +148,12 @@ What a scan leaves unscanned because of a size, and what it reports for it.
 - Each place a signature's pattern may start that matching finds, and each byte it compares or searches while checking that place, counts against the scan work limit, however many signatures share the bytes there.
 - A file of 1 MiB whose every byte starts a candidate for each of 400 signatures stops at the default scan work limit and names `scan-work`.
 - With a scan work limit of 1 second, scanning a file of 16 KiB of the same kind runs between 24 and 42 instructions for each unit of that limit's work more than scanning a small clean file.
+
+## Searching For A Signature's Regular Expression Never Costs More Than Twice What It Is Charged
+
+- A file twice as long, or twice as many signatures with a regular expression, adds at most twice the instructions that the work units it adds to `limits.scan-work` stand for.
+- This holds where the expression's trigger is met, for expressions with text every match holds and without any, for that text absent from the file, throughout it, and beside matches, for expressions reported at every match, and for expressions whose repeats are too large to be compiled ahead of the scan.
+- This holds for expressions with look-around and with backreferences too, and for expressions with too many ways to match for an automaton to serve.
 
 ## An Ordinary Windows Program Of 15 MB Is Scanned To Its End Within A Fifth Of The Default Scan Work Limit
 

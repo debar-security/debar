@@ -1,13 +1,15 @@
 use debar_image::FoundBy;
 use debar_platform::input::ObjectBytes;
 
+use crate::after_an_archives_end::{HandedOn, HandedOnAfterTheEnd};
 use crate::context::{ModuleContext, PartOutcome};
+use crate::cpio::after_the_end::after_the_end;
 use crate::cpio::header::{LARGEST_HEADER_BYTES, Layout};
 use crate::cpio::name::{LONGEST_NAME_READ, cleaned, is_the_trailer};
 use crate::facts::Fact;
 use crate::limits::Limit;
 use crate::module::{
-    ContainerEntry, ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource,
+    ContainerEntry, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
 };
 use crate::object::Object;
 
@@ -20,22 +22,26 @@ pub struct Entries<'o> {
     trailer_seen: bool,
     damage_at: Option<u64>,
     entry_after_the_damage: Option<ContainerEntry>,
-    member: Option<PartBytes<'o>>,
+    member: Option<(FoundBy, PartBytes<'o>)>,
+    after_the_end: HandedOn,
     awaiting_the_member: bool,
     finished: bool,
 }
 
 enum Step<'o> {
     Ended,
+    EndedByZeros {
+        at: u64,
+    },
     Skipped,
     Entry {
         entry: ContainerEntry,
-        member: Option<PartBytes<'o>>,
+        member: Option<(FoundBy, PartBytes<'o>)>,
     },
 }
 
 impl<'o> Entries<'o> {
-    pub const fn new(object: Object<'o>, layout: Layout) -> Self {
+    pub fn new(object: Object<'o>, layout: Layout) -> Self {
         Self {
             object,
             layout,
@@ -46,6 +52,7 @@ impl<'o> Entries<'o> {
             damage_at: None,
             entry_after_the_damage: None,
             member: None,
+            after_the_end: HandedOn::default(),
             awaiting_the_member: false,
             finished: false,
         }
@@ -60,15 +67,9 @@ impl<'o> PartSource<'o> for Entries<'o> {
         if let Some(entry) = self.entry_after_the_damage.take() {
             return Ok(Some(ModuleOutput::Entry(entry)));
         }
-        if let Some(bytes) = self.member.take() {
-            self.awaiting_the_member = true;
-            return Ok(Some(ModuleOutput::Part(Part {
-                bytes,
-                role: PartRole::Child {
-                    kind: None,
-                    found_by: FoundBy::TheReference,
-                },
-            })));
+        if let Some((found_by, bytes)) = self.member.take() {
+            self.awaiting_the_member = found_by == FoundBy::TheReference;
+            return Ok(Some(child_found_by(found_by, bytes)));
         }
         if std::mem::take(&mut self.awaiting_the_member)
             && matches!(context.last_part(), Some(PartOutcome::Refused(_)))
@@ -76,9 +77,16 @@ impl<'o> PartSource<'o> for Entries<'o> {
             self.finished = true;
         }
         while !self.finished {
-            match self.step() {
+            match self.step(context) {
                 Ok(Step::Skipped) => {}
                 Ok(Step::Ended) => self.finished = true,
+                Ok(Step::EndedByZeros { at }) => {
+                    self.finished = true;
+                    if let Some(accounts) = context.accounts() {
+                        self.after_the_end =
+                            after_the_end(&self.object, self.layout, at, accounts)?;
+                    }
+                }
                 Ok(Step::Entry { entry, member }) => {
                     self.member = member;
                     if let Some(found) = self.damage_found(context) {
@@ -96,7 +104,16 @@ impl<'o> PartSource<'o> for Entries<'o> {
                 }
             }
         }
-        Ok(self.damage_found(context))
+        if let Some(found) = self.damage_found(context) {
+            return Ok(Some(found));
+        }
+        Ok(self
+            .after_the_end
+            .next()
+            .map(|HandedOnAfterTheEnd { window, .. }| {
+                let ObjectWindow { offset, length } = window;
+                child_found_by(FoundBy::DebarAlone, PartBytes::Window { offset, length })
+            }))
     }
 }
 
@@ -107,7 +124,7 @@ impl<'o> Entries<'o> {
         Some(ModuleOutput::Fact(Fact::BrokenStructure { at }))
     }
 
-    fn step(&mut self) -> Result<Step<'o>, ModuleError> {
+    fn step(&mut self, context: &ModuleContext) -> Result<Step<'o>, ModuleError> {
         let header_at = self.at;
         let header_bytes = self.layout.header_bytes();
         let length = self.object.length();
@@ -123,7 +140,7 @@ impl<'o> Entries<'o> {
         self.object.read_at(header_at, held)?;
         self.at = header_at.saturating_add(u64::try_from(header_bytes).unwrap_or(0));
         if self.trailer_seen && self.layout.magic_is_zero(held) {
-            return Ok(Step::Ended);
+            return Ok(Step::EndedByZeros { at: header_at });
         }
         let header = self
             .layout
@@ -140,10 +157,15 @@ impl<'o> Entries<'o> {
         if data_end > length {
             self.damage_at = Some(length);
         }
-        let member = header
-            .data_is_scanned
-            .then(|| self.member_bytes(header.file_size))
-            .flatten();
+        let found_by = if header.data_is_scanned {
+            FoundBy::TheReference
+        } else {
+            FoundBy::DebarAlone
+        };
+        let member = self
+            .member_bytes(header.file_size)
+            .filter(|_| header.data_is_scanned || context.accounts().is_some())
+            .map(|bytes| (found_by, bytes));
         self.at = self
             .at
             .saturating_add(u64::from(self.layout.data_with_padding(header.file_size)));
@@ -210,4 +232,14 @@ impl<'o> Entries<'o> {
             length: u64::from(declared).min(available),
         })
     }
+}
+
+const fn child_found_by(found_by: FoundBy, bytes: PartBytes<'_>) -> ModuleOutput<'_> {
+    ModuleOutput::Part(Part {
+        bytes,
+        role: PartRole::Child {
+            kind: None,
+            found_by,
+        },
+    })
 }

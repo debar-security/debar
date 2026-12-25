@@ -43,18 +43,15 @@ fn scanned(field: &[u8], radix: Radix) -> Option<u32> {
     {
         rest = rest.get(2..)?;
     }
-    let digits = rest
+    rest.first().and_then(|byte| radix.digit(*byte))?;
+    let value = rest
         .iter()
         .map_while(|byte| radix.digit(*byte))
-        .collect::<Vec<u64>>();
-    if digits.is_empty() {
-        return None;
-    }
-    let value = digits.iter().fold(0u64, |value, digit| {
-        value
-            .wrapping_mul(u64::from(radix.base()))
-            .wrapping_add(*digit)
-    });
+        .fold(0u64, |value, digit| {
+            value
+                .wrapping_mul(u64::from(radix.base()))
+                .wrapping_add(digit)
+        });
     let signed = if negative {
         value.wrapping_neg()
     } else {
