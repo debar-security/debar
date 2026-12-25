@@ -26,7 +26,9 @@ use debar_platform::filesystem::{
     identity_of, on_the_same_filesystem, real_path_of, sync_folder,
 };
 
-pub use debar_clamav_update_rules::{DatabaseValidityMoment, ExpiredCertificates};
+pub use debar_clamav_update_rules::{
+    DatabaseValidityMoment, ExpiredCertificates, mirrored_databases as publishers_databases,
+};
 
 pub use compiler_child::{CompileConfinement, CompileFailure};
 pub use database_set::{DatabaseRecord, SignedTime};
@@ -51,6 +53,7 @@ pub struct UpdateSettings {
     pub directory: PathBuf,
     pub own_databases: Option<PathBuf>,
     pub minimum_versions: Vec<(String, u32)>,
+    pub optional_databases: Vec<String>,
     pub max_age: Option<Duration>,
     pub compile_memory: u64,
     pub compile_time: Duration,

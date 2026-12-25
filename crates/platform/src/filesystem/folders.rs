@@ -16,7 +16,7 @@ use crate::directory_descriptor::DirectoryDescriptor;
 use crate::effective_user::EffectiveUser;
 use crate::threads::{ThreadsError, start_thread};
 
-const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
+pub(super) const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const OPEN_DESCRIPTORS: &str = "/proc/self/fd";
 const ROOT: &str = "/";
 const MOST_LINKS_FOLLOWED: usize = 40;
