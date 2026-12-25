@@ -4,6 +4,7 @@ mod accounts;
 mod arj_main_header;
 mod aspack_packed_executables;
 mod authenticode;
+mod autoit;
 mod auxiliary_content;
 mod beyond_the_reference;
 mod branch_checkpoints;
@@ -23,6 +24,7 @@ mod decoded_window;
 mod decoder_history;
 mod decoding;
 mod deflate_decoder;
+mod encoded_text;
 mod executable_layout;
 mod facts;
 mod file_system_volume;
@@ -40,6 +42,7 @@ mod installer_payloads;
 mod instruction_decoding;
 mod iso_9660;
 mod kept_window;
+mod lha;
 mod limits;
 mod little_endian;
 mod lzma2_decoder;
@@ -77,12 +80,15 @@ mod strided_bytes;
 mod szdd;
 mod tar;
 mod udf;
+mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
+mod utf_16;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
 mod wwpack_packed_executables;
+mod xml_document;
 mod xz;
 mod yc_packed_executables;
 mod zip;
@@ -105,6 +111,7 @@ pub use debar_image_decoding::PictureFormat;
 pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
+pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
 };
@@ -138,6 +145,7 @@ pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 pub use udf::{UDF_IMAGES, UdfImages};
 
+pub use autoit::{AUTOIT_SCRIPTS, AutoItScripts};
 pub use auxiliary_content::AuxiliaryContentKept;
 pub use bzip2::{BZIP2_FILES, Bzip2Files};
 pub use cabinet::{CABINET_ARCHIVES, CabinetArchives};
@@ -147,6 +155,7 @@ pub use gzip::{GZIP_FILES, GzipFiles};
 pub use html::{HTML_PAGES, HtmlPages, links_in};
 pub use installer_payloads::{INSTALLER_PAYLOADS, InstallerPayloads};
 pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instruction_record};
+pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};
 pub use packed_executables::{PACKED_EXECUTABLES, PackedExecutables};
@@ -169,11 +178,13 @@ pub use signature_program::{
 pub use solid_blocks::SolidBlocksKept;
 pub use szdd::{SZDD_FILES, SzddFiles};
 pub use tar::{TAR_ARCHIVES, TarArchives};
+pub use unopened_format::{UnopenedFormat, unopened_format};
 pub use walk_state::WALK_STATE_HELD_PER_LEVEL_BYTES;
 pub use windows_executable_sections::{WINDOWS_EXECUTABLE_SECTIONS, WindowsExecutableSections};
 pub use windows_executable_signatures::{
     WINDOWS_EXECUTABLE_SIGNATURES, WindowsExecutableSignatures,
 };
+pub use xml_document::{XmlDocument, office_document_in_xml};
 pub use xz::{XZ_FILES, XzFiles};
 pub use zip::{ZIP_ARCHIVES, ZipArchives};
 
@@ -190,6 +201,8 @@ pub const BUILT_IN_MODULES: &[&dyn FormatModule] = &[
     &CPIO_ARCHIVES,
     &ISO_9660_IMAGES,
     &UDF_IMAGES,
+    &AUTOIT_SCRIPTS,
+    &LHA_ARCHIVES,
     &MACH_O_UNIVERSAL_BINARIES,
     &OLE2_DOCUMENTS,
     &PDF_DOCUMENTS,
