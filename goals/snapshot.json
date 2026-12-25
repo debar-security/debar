@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T09:55:50Z",
+ "generatedAt": "2026-12-25T10:10:41Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -226,7 +226,7 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -354,7 +354,7 @@
       "draft": true,
       "conflicts": true,
       "gates": {
-       "ci": "pending",
+       "ci": "none",
        "review": "pending",
        "harness": "pending"
       }
@@ -525,7 +525,7 @@
       "title": "Scan the files of ISO 9660 disk images",
       "url": "https://github.com/debar-security/debar/pull/905",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pass-merges",
@@ -586,7 +586,7 @@
       "title": "Scan the files InstallShield installers and cabinets carry",
       "url": "https://github.com/debar-security/debar/pull/959",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -607,7 +607,7 @@
       "title": "Scan the forks a BinHex file carries",
       "url": "https://github.com/debar-security/debar/pull/964",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -628,7 +628,7 @@
       "title": "Scan the files a Symbian installation package holds",
       "url": "https://github.com/debar-security/debar/pull/965",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -669,7 +669,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -816,7 +816,7 @@
      "title": "Open HFS+ volumes in disk images",
      "url": "https://github.com/debar-security/debar/pull/926",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "stale",
@@ -828,7 +828,7 @@
      "title": "Open disk images by their MBR, GPT or Apple partition map",
      "url": "https://github.com/debar-security/debar/pull/954",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
@@ -1051,7 +1051,7 @@
       "title": "Fingerprint a progressive or multi-scan JPEG a row of its blocks at a time",
       "url": "https://github.com/debar-security/debar/pull/744",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -1303,7 +1303,7 @@
       "title": "Read web pages in UTF-16 and UTF-32",
       "url": "https://github.com/debar-security/debar/pull/868",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pending",
@@ -1474,7 +1474,7 @@
    "counts": {
     "open": 35,
     "closed14d": 30,
-    "active": 9,
+    "active": 8,
     "waiting": 0
    },
    "measurement": null,
@@ -1714,7 +1714,7 @@
       "title": "Judge every end record of a ZIP by what it tells of, wherever it lies",
       "url": "https://github.com/debar-security/debar/pull/985",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -1785,7 +1785,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1806,7 +1806,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1857,13 +1857,23 @@
       "title": "Every format is tested beside every other",
       "url": "https://github.com/debar-security/debar/pull/1004",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "pass",
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 1020,
+     "title": "A mailbox is not read as one message, and nothing says so",
+     "url": "https://github.com/debar-security/debar/issues/1020",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 92,
@@ -2168,18 +2178,6 @@
    ],
    "pullRequests": [
     {
-     "number": 925,
-     "title": "Account for all a CAB archive holds",
-     "url": "https://github.com/debar-security/debar/pull/925",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "fail",
-      "review": "pass",
-      "harness": "pending"
-     }
-    },
-    {
      "number": 972,
      "title": "Scan what a disk image's structures keep for the program that wrote them",
      "url": "https://github.com/debar-security/debar/pull/972",
@@ -2199,7 +2197,7 @@
      "conflicts": false,
      "gates": {
       "ci": "pending",
-      "review": "pending",
+      "review": "pass",
       "harness": "pending"
      }
     }
@@ -2490,7 +2488,7 @@
       "title": "Charge LZMA, PPMd and BCJ2 content for what decoding it costs",
       "url": "https://github.com/debar-security/debar/pull/999",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "none",
        "review": "pending",
@@ -3102,7 +3100,7 @@
       "title": "Hold the speed of pictures, ZIP, RAR and Office documents",
       "url": "https://github.com/debar-security/debar/pull/917",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pending",
@@ -3382,7 +3380,7 @@
       "title": "Hold type finds and CAB and 7z walk state once per scan, cutting the default peak to 2.51 GB",
       "url": "https://github.com/debar-security/debar/pull/718",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "none",
@@ -3661,7 +3659,7 @@
       "title": "Generate the settings, exit-code and result-line reference from the program, so it cannot drift",
       "url": "https://github.com/debar-security/debar/pull/740",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "fail",
        "review": "pass",
@@ -3798,9 +3796,9 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 19,
+    "open": 18,
     "closed14d": 10,
-    "active": 6,
+    "active": 5,
     "waiting": 1
    },
    "measurement": null,
@@ -3918,7 +3916,7 @@
       "title": "Branches that open formats no longer conflict in the release goals",
       "url": "https://github.com/debar-security/debar/pull/1009",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pass",
        "review": "stale",
@@ -3952,7 +3950,7 @@
       "title": "Branches that open formats no longer conflict in the bounds and reasons",
       "url": "https://github.com/debar-security/debar/pull/1016",
       "draft": true,
-      "conflicts": false,
+      "conflicts": true,
       "gates": {
        "ci": "pending",
        "review": "pass",
@@ -4112,23 +4110,11 @@
      }
     },
     {
-     "number": 1018,
-     "title": "Leave Miri and fuzzing out of a change to nothing they read",
-     "url": "https://github.com/debar-security/debar/pull/1018",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "none",
-      "harness": "none"
-     }
-    },
-    {
      "number": 1019,
      "title": "Build what the tests measure once, before any test waits for it",
      "url": "https://github.com/debar-security/debar/pull/1019",
      "draft": true,
-     "conflicts": false,
+     "conflicts": true,
      "gates": {
       "ci": "pending",
       "review": "none",
