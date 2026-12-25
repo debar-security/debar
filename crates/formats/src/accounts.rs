@@ -243,6 +243,11 @@ impl Accounts {
     }
 
     #[must_use]
+    pub fn scanned_around(&self, offset: u64) -> Option<ObjectWindow> {
+        self.0.scanned.borrow_mut().around(offset, &self.0.work)
+    }
+
+    #[must_use]
     pub fn everything_scanned_was_kept(&self) -> bool {
         self.0.scanned.borrow().kept_whole
     }
@@ -504,6 +509,15 @@ impl Covered {
         });
         self.in_order = true;
         Ok(())
+    }
+
+    fn around(&mut self, offset: u64, work: &WorkMeter) -> Option<ObjectWindow> {
+        self.put_in_order(work).ok()?;
+        work.charge_within_the_budget(UNITS_FOR_A_WINDOW).ok()?;
+        let kept = self.windows.as_slice();
+        kept.get(kept.partition_point(|window| window.end() <= offset))
+            .copied()
+            .filter(|window| window.offset <= offset)
     }
 
     fn each_gap_in(

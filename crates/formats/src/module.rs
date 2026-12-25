@@ -1,4 +1,5 @@
 use std::fmt;
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_image::{EngineFeature, FoundBy, ObjectKind, ProgramKind};
@@ -144,6 +145,8 @@ pub enum HeaderCheck {
 pub enum Settled {
     EveryListedMemberIsAccountedFor,
     BytesAreListedTwice { at: u64 },
+    ContradictedFromCarriedData { at: u64 },
+    ItsFirstHeaderMayBePassedOver { at: u64 },
     Contradicted { at: u64 },
 }
 
@@ -156,8 +159,8 @@ pub enum ToldInSeveralWays {
 pub struct MembersReadInside<'a> {
     pub opened_at: &'a [u64],
     pub left_out_by_name_at: &'a [u64],
-    pub scanned_apart: &'a dyn Fn(u64) -> bool,
-    pub part_waiting_with: &'a dyn Fn(u64) -> Option<ObjectWindow>,
+    pub scanned_apart_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
+    pub part_waiting_around: &'a dyn Fn(u64) -> Option<Range<u64>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

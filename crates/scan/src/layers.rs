@@ -1,9 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::rc::Rc;
 
 use debar_formats::{
-    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, ObjectWindow, Regenerable,
-    ReleasedLater, TablesRead, ToldByItsListing,
+    Accounts, ChargedRoom, ExecutableFacts, LeftOutOfAFind, Object, Regenerable, ReleasedLater,
+    TablesRead, ToldByItsListing,
 };
 use debar_image::{ObjectKind, SignatureProgramId};
 use debar_matching::{DigestNeed, ObjectDigests, SetupWork, WorkMeter};
@@ -251,12 +252,40 @@ impl<'o> Layer<'o> {
         Ok(self.digests)
     }
 
-    pub(crate) fn part_waiting_with(&self, at: u64) -> Option<ObjectWindow> {
-        let (starts_at, ends_at) = self.windows_of_parts_waiting.range(..=at).next_back()?;
-        (at < *ends_at).then(|| ObjectWindow {
-            offset: *starts_at,
-            length: ends_at.saturating_sub(*starts_at),
-        })
+    pub(crate) fn objects_its_search_opened_as(&self, kind: ObjectKind) -> Vec<u64> {
+        let mut opened_at: Vec<u64> = self
+            .objects_its_search_found
+            .iter()
+            .filter(|found| found.scanned_as == kind)
+            .map(|found| found.starts_at)
+            .collect();
+        opened_at.sort_unstable();
+        opened_at
+    }
+
+    pub(crate) fn its_search_opened_any_as(&self, kind: ObjectKind) -> bool {
+        self.objects_its_search_found
+            .iter()
+            .any(|found| found.scanned_as == kind)
+    }
+
+    pub(crate) fn members_left_out_by_name_at(&self) -> Vec<u64> {
+        let mut left_out_at: Vec<u64> = self
+            .members_left_out
+            .iter()
+            .filter(|(_, left_out)| matches!(left_out, LeftOutOfAFind::NamedBy(_)))
+            .map(|(starts_at, _)| *starts_at)
+            .collect();
+        left_out_at.sort_unstable();
+        left_out_at
+    }
+
+    pub(crate) fn the_part_waiting_around(&self, at: u64) -> Option<Range<u64>> {
+        self.windows_of_parts_waiting
+            .range(..=at)
+            .next_back()
+            .filter(|(_, ends_at)| at < **ends_at)
+            .map(|(starts_at, ends_at)| *starts_at..*ends_at)
     }
 
     fn trust(&mut self) {
