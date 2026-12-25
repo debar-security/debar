@@ -4415,7 +4415,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         } = self.description(kind)?.own_bytes
         else {
             self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
-            if self.found_where_an_unmatched_object_starts(kind)? == Flow::Abort {
+            if self.found_where_an_object_no_types_are_sought_in_starts(kind)? == Flow::Abort {
                 return Ok(OwnBytesPassed::Aborted);
             }
             return Ok(OwnBytesPassed::Finished {
@@ -4476,6 +4476,11 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                 waiting,
             });
         }
+        if self.current().arrival == Arrival::Embedded(Embedding::WhatStandsBehindAnEnd)
+            && self.found_where_an_object_no_types_are_sought_in_starts(kind)? == Flow::Abort
+        {
+            return Ok(OwnBytesPassed::Aborted);
+        }
         let taken_from = self.layers.kind_the_current_was_taken_from();
         let found_kind = kind_after_full_scan(self.image, kind, taken_from, &types_found)?;
         if found_kind != kind
@@ -4490,11 +4495,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         })
     }
 
-    fn found_where_an_unmatched_object_starts(
+    fn found_where_an_object_no_types_are_sought_in_starts(
         &mut self,
         found_in: ObjectKind,
     ) -> Result<Flow, ScanFailure> {
-        if matches!(self.current().arrival, Arrival::Embedded(_))
+        let is_another_reading_of_bytes_searched_already = matches!(
+            self.current().arrival,
+            Arrival::Embedded(embedding) if embedding != Embedding::WhatStandsBehindAnEnd
+        );
+        if is_another_reading_of_bytes_searched_already
             || !self
                 .scanned_for
                 .content_the_reference_passes_over_is_scanned()
@@ -4541,18 +4550,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .bytes
             .clone()
             .read_again_and_metered_by(self.work_beyond_the_reference());
-        match self
-            .modules
-            .open_the_whole_object_beyond_the_reference(scanned_as, &read_apart)
-        {
-            Ok(starts) => Ok(starts),
-            Err(
-                ModuleError::Damaged { .. }
-                | ModuleError::Input(_)
-                | ModuleError::Store(StoreError::Refused(_)),
-            ) => Ok(false),
-            Err(ModuleError::Store(StoreError::Fault(fault))) => Err(ScanFailure::Store(fault)),
-        }
+        self.modules.starts_as(scanned_as, &read_apart)
     }
 
     fn finds_waiting_for_the_parts(

@@ -283,7 +283,24 @@ impl Recognised<'_, '_, '_, '_> {
         } else {
             kind
         };
+        let kind = if kind == ObjectKind::BinaryData {
+            self.kind_no_first_bytes_tell(rest)?.unwrap_or(kind)
+        } else {
+            kind
+        };
         Ok((kind, first_bytes))
+    }
+
+    fn kind_no_first_bytes_tell(
+        &self,
+        rest: &Object<'_>,
+    ) -> Result<Option<ObjectKind>, ScanFailure> {
+        for kind in ObjectKind::all_that_may_start_the_object_they_are_found_in() {
+            if self.modules.starts_as(kind, rest)? {
+                return Ok(Some(kind));
+            }
+        }
+        Ok(None)
     }
 
     fn shown_at(
