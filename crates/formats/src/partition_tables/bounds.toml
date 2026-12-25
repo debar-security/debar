@@ -2,3 +2,8 @@
 path = "crates/formats/src/partition_tables/walk.rs"
 name = "MOST_PARTITIONS"
 observed = "knowledge/format-modules-partition-tables.md"
+
+[[bound]]
+path = "crates/formats/src/partition_tables/linux_kernel.rs"
+name = "MOST_BYTES_BEHIND_A_KERNEL"
+security = "a disk whose boot code states a kernel's header can hold a partition behind what that header states, so a setting past what kernels carry there would let the disk be taken for a kernel and its partitions go without a name"

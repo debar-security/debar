@@ -47,3 +47,18 @@ observed = "knowledge/format-modules-zip.md"
 path = "crates/formats/src/zip/bytes_in_use.rs"
 name = "LONGEST_DESCRIPTOR"
 format = "a ZIP data descriptor is at most its four-byte mark, a four-byte checksum and two eight-byte sizes, 24 bytes"
+
+[[bound]]
+path = "crates/formats/src/zip/copied_out.rs"
+name = "LONGEST_STORED_BLOCK"
+format = "Deflate states the length of a stored block in 16 bits, so at most 65,535 bytes"
+
+[[bound]]
+path = "crates/formats/src/zip/passed_over.rs"
+name = "LONGEST_BESIDE_A_DAMAGED_EXTRA_FIELD"
+security = "a member whose header is damaged by more than this is one no program lists, so a setting below it would let a member a program extracts be passed over and the archive be reported clean"
+
+[[bound]]
+path = "crates/formats/src/zip/settlement.rs"
+name = "MOST_TOLD_OUTRIGHT"
+security = "each end record a scanned archive carries can tell of another place, and all are held at once, so a setting would let the archive set how much memory they take; past it the end record is not passed over"

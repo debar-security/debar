@@ -117,3 +117,8 @@ format = "of the names and values a property list is read for, the longest is `W
 path = "crates/formats/src/apple_disk_image/property_list.rs"
 name = "MOST_PREFIXES_KEPT"
 security = "each element's prefix is looked for among those declared, so a setting would let a scanned file set the work of every tag in it; while so many are declared every prefix counts as declared, so no element is passed over"
+
+[[bound]]
+path = "crates/formats/src/apple_disk_image/partition_recognised.rs"
+name = "BYTES_A_MAP_LIES_WITHIN"
+security = "a larger partition that starts as a partition map can hold a volume behind it, so a setting past it would let that volume go without a name; it is also all that is read into memory to tell a map"
