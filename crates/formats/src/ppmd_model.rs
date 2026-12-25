@@ -25,8 +25,7 @@ const STEPS_FOR_A_CONTEXT_VISITED: u32 = 10;
 const STEPS_FOR_A_CONTEXT_WIDENED: u32 = 30;
 const STEPS_FOR_A_CONTEXT_CREATED: u32 = 20;
 const STEPS_FOR_A_SEARCH: u32 = 10;
-const RESTART_STEPS: u32 = 40_000;
-const INITIAL_BINARY_ESCAPE_COLUMNS: usize = 7;
+const RESTART_STEPS: u32 = 15_000;
 const SUMMED_FREQUENCY_FIELD: u32 = 2;
 const STATS_FIELD: u32 = 4;
 const SUFFIX_FIELD: u32 = 8;
@@ -34,6 +33,7 @@ const ONE_STATE_FIELD: u32 = 2;
 const FREQUENCY_FIELD: u32 = 1;
 const SUCCESSOR_FIELD: u32 = 2;
 const STATE_SIZE: usize = 6;
+const WORD_BYTES: usize = 4;
 const UNIT_SIZE: usize = 12;
 const STATES_WALKED_TOGETHER: usize = 4;
 const EVERY_SYMBOL_UNMASKED: Mask = [u8::MAX; 256];
@@ -77,20 +77,32 @@ struct Context {
     summed: u32,
     first_state: u32,
     suffix: u32,
-    only_state: StateRecord,
 }
 
 impl Context {
     #[inline]
     fn read(heap: &[u8], at: u32) -> Result<Self, Stop> {
-        let [c0, c1, f0, f1, s0, s1, s2, s3, u0, u1, u2, u3] = *record::<UNIT_SIZE>(heap, at)?;
+        let bytes = record::<UNIT_SIZE>(heap, at)?;
+        let words = bytes.as_chunks::<WORD_BYTES>().0;
+        let [counts, first_state, suffix] =
+            *<&[[u8; WORD_BYTES]; 3]>::try_from(words).map_err(|_| Stop::Broken)?;
+        let counts = u32::from_le_bytes(counts);
         Ok(Self {
-            count: u32::from(u16::from_le_bytes([c0, c1])),
-            summed: u32::from(u16::from_le_bytes([f0, f1])),
-            first_state: u32::from_le_bytes([s0, s1, s2, s3]),
-            suffix: u32::from_le_bytes([u0, u1, u2, u3]),
-            only_state: [f0, f1, s0, s1, s2, s3],
+            count: counts & u32::from(u16::MAX),
+            summed: counts >> u16::BITS,
+            first_state: u32::from_le_bytes(first_state),
+            suffix: u32::from_le_bytes(suffix),
         })
+    }
+
+    #[inline]
+    fn only_state(self) -> State {
+        let [symbol, frequency] = low_16(self.summed).to_le_bytes();
+        State {
+            symbol,
+            frequency: u32::from(frequency),
+            successor: self.first_state,
+        }
     }
 }
 
@@ -316,7 +328,7 @@ impl PpmdModel {
         coding: &mut C,
     ) -> Result<Option<State>, Stop> {
         let at = one_state(self.min_context);
-        let state = State::of(context.only_state);
+        let state = context.only_state();
         self.high_bits_flag = high_bits_flag_3(self.found_symbol);
         let suffix_count = num_stats(heap, context.suffix)?;
         let slot = self.binary_index(state, suffix_count)?;
@@ -358,7 +370,7 @@ impl PpmdModel {
     ) -> Result<Option<u8>, Stop> {
         let mut mask = EVERY_SYMBOL_UNMASKED;
         if escaped.count == 1 {
-            masked_out(&mut mask, &[escaped.only_state]);
+            masked_out(&mut mask, &[escaped.only_state().bytes()]);
         } else {
             masked_out(&mut mask, states(heap, escaped.first_state, escaped.count)?);
         }
@@ -519,19 +531,13 @@ impl PpmdModel {
             }
             .bytes();
         }
-        for (at, probability) in self.binary.iter_mut().enumerate() {
-            let row = u32::try_from(at / BINARY_COLUMNS).unwrap_or(0);
-            let escape = INITIAL_BINARY_ESCAPES
-                .get(at & INITIAL_BINARY_ESCAPE_COLUMNS)
-                .copied()
-                .unwrap_or(0);
-            *probability = low_16(
-                BINARY_SCALE.wrapping_sub(
-                    u32::from(escape)
-                        .checked_div(row.wrapping_add(2))
-                        .unwrap_or(0),
-                ),
-            );
+        for (row, probabilities) in (2u32..).zip(self.binary.as_chunks_mut::<BINARY_COLUMNS>().0) {
+            let first_columns = INITIAL_BINARY_ESCAPES.map(|escape| {
+                low_16(BINARY_SCALE.wrapping_sub(u32::from(escape).checked_div(row).unwrap_or(0)))
+            });
+            for columns in probabilities.as_chunks_mut().0 {
+                *columns = first_columns;
+            }
         }
         for (at, see) in self.see.iter_mut().enumerate() {
             let row = u32::try_from(at / SEE_COLUMNS).unwrap_or(0);
@@ -714,7 +720,7 @@ impl PpmdModel {
         let Some(first_state) = self.units.allocated(heap, 0, steps)? else {
             return Ok(None);
         };
-        let only = State::of(context.only_state);
+        let only = context.only_state();
         let frequency = if only.frequency < LARGEST_FREQUENCY / 4 - 1 {
             only.frequency.wrapping_mul(2)
         } else {
@@ -1023,7 +1029,7 @@ fn suffix_raised<S: Steps>(
     let context = Context::read(heap, at)?;
     if context.count == 1 {
         let only = one_state(at);
-        let frequency = State::of(context.only_state).frequency;
+        let frequency = context.only_state().frequency;
         if frequency < 32 {
             set_frequency(heap, only, frequency.wrapping_add(1))?;
         }
@@ -1060,7 +1066,7 @@ fn frequency_in_a_new_context<S: Steps>(
 ) -> Result<u32, Stop> {
     let context = Context::read(heap, at)?;
     if context.count == 1 {
-        return Ok(State::of(context.only_state).frequency);
+        return Ok(context.only_state().frequency);
     }
     let state = state_of(heap, context, symbol, steps)?;
     let share = State::read(heap, state)?.frequency.wrapping_sub(1);

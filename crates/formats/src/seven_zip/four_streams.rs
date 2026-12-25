@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 
+use debar_matching::{DecodingWork, FourStreamsJoined};
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::decoder_history::{DecoderMemory, HistoryCharged};
@@ -108,6 +109,7 @@ struct Conversion<'o> {
     overwritten_from: u64,
     decoder_memory: DecoderMemory,
     overwritten_charged: HistoryCharged,
+    joined: FourStreamsJoined,
 }
 
 enum Settled<'o> {
@@ -233,9 +235,9 @@ impl<'o> FourStreamBytes<'o> {
             return Ok(self.failed_to_start());
         }
         let mut conversion = Box::new(Conversion {
-            main: self.sub_stream_bytes(self.source.main, self.reading)?,
-            calls: self.sub_stream_bytes(self.source.calls, self.reading)?,
-            jumps: self.sub_stream_bytes(self.source.jumps, self.reading)?,
+            main: self.sub_stream_bytes(self.source.main, self.reading),
+            calls: self.sub_stream_bytes(self.source.calls, self.reading),
+            jumps: self.sub_stream_bytes(self.source.jumps, self.reading),
             range_coded: SubStreamBytes::new(
                 SubStreamSource::Packed(Box::new(WindowSource::new(
                     self.archive.clone(),
@@ -258,6 +260,7 @@ impl<'o> FourStreamBytes<'o> {
             overwritten_from: 0,
             overwritten_charged: self.decoder_memory.nothing_charged(),
             decoder_memory: self.decoder_memory.clone(),
+            joined: FourStreamsJoined::default(),
         });
         for _ in 0..RANGE_CODER_START_BYTES {
             let Some(byte) = conversion.range_coded.next_byte()? else {
@@ -353,7 +356,7 @@ impl<'o> FourStreamBytes<'o> {
             FourStreamSource::coder_source(sub_stream),
             Reading::Again,
             self.decoder_memory.clone(),
-        )?
+        )
         .accounting_for_its_end_through(self.read_apart.clone());
         let mut fresh = Vec::new();
         while bytes.pull(&mut fresh)? {
@@ -367,20 +370,16 @@ impl<'o> FourStreamBytes<'o> {
         Ok(bytes.ending())
     }
 
-    fn sub_stream_bytes(
-        &self,
-        sub_stream: SubStream,
-        reading: Reading,
-    ) -> Result<SubStreamBytes<'o>, InputError> {
-        Ok(SubStreamBytes::new(
+    fn sub_stream_bytes(&self, sub_stream: SubStream, reading: Reading) -> SubStreamBytes<'o> {
+        SubStreamBytes::new(
             SubStreamSource::Decoded(Box::new(CoderBytes::new(
                 self.archive.clone(),
                 FourStreamSource::coder_source(sub_stream),
                 reading,
                 self.decoder_memory.clone(),
-            )?)),
+            ))),
             sub_stream.length,
-        ))
+        )
     }
 
     fn after_the_conversion(&self, failed_at: u64) -> Result<Stage<'o>, InputError> {
@@ -394,7 +393,7 @@ impl<'o> FourStreamBytes<'o> {
         failed_at: u64,
     ) -> Result<AfterTheConversion<'o>, InputError> {
         let tail_start = self.tail_start();
-        let mut main = self.sub_stream_bytes(self.source.main, Reading::Again)?;
+        let mut main = self.sub_stream_bytes(self.source.main, Reading::Again);
         main.skip(failed_at.saturating_sub(tail_start))?;
         Ok(AfterTheConversion { tail_start, main })
     }
@@ -408,6 +407,11 @@ impl<'o> FourStreamBytes<'o> {
                 return Ok(());
             }
             Stage::AfterTheConversion(after) => {
+                self.archive
+                    .charge_decoding(DecodingWork::JoinedFromFourStreams(FourStreamsJoined {
+                        bytes_passed: wanted,
+                        ..FourStreamsJoined::default()
+                    }))?;
                 if after.fill(piece, at, wanted)? == Filled::MainOutgrown {
                     self.failed_then_cut_by_the_history = true;
                     self.stage = Stage::Ended;
@@ -415,7 +419,14 @@ impl<'o> FourStreamBytes<'o> {
                 return Ok(());
             }
             Stage::FailedToStart => Converted::Failed,
-            Stage::Converting(conversion) => conversion.convert(piece, at, wanted)?,
+            Stage::Converting(conversion) => {
+                let converted = conversion.convert(piece, at, wanted)?;
+                self.archive
+                    .charge_decoding(DecodingWork::JoinedFromFourStreams(std::mem::take(
+                        &mut conversion.joined,
+                    )))?;
+                converted
+            }
         };
         if converted == Converted::Going {
             return Ok(());
@@ -540,6 +551,10 @@ impl Conversion<'_> {
     ) -> Result<Converted, InputError> {
         let mut out_at = at;
         while piece.as_slice().length() < wanted {
+            self.pass_bytes_up_to_the_next_branch(piece, &mut out_at, wanted);
+            if piece.as_slice().length() >= wanted {
+                break;
+            }
             let converted = self.next_byte_of_main(piece, &mut out_at)?;
             if !matches!(converted, Converted::Going) {
                 return Ok(converted);
@@ -550,6 +565,40 @@ impl Conversion<'_> {
         } else {
             Converted::Going
         })
+    }
+
+    fn pass_bytes_up_to_the_next_branch(
+        &mut self,
+        piece: &mut Vec<u8>,
+        out_at: &mut u64,
+        wanted: u64,
+    ) {
+        if self.main_ahead.is_some() || *out_at > self.tail_start.saturating_add(self.main_at) {
+            return;
+        }
+        let room = wanted
+            .saturating_sub(piece.as_slice().length())
+            .min(self.length.saturating_sub(*out_at))
+            .min(self.main_length.saturating_sub(self.main_at));
+        let ahead = self.main.held_ahead(room);
+        let mut previous = self.previous;
+        let mut passed = 0usize;
+        for byte in ahead {
+            if branches(previous, *byte) {
+                break;
+            }
+            previous = *byte;
+            passed = passed.wrapping_add(1);
+        }
+        let run = ahead.get(..passed).unwrap_or_default();
+        piece.extend_from_slice(run);
+        let run = run.length();
+        self.previous = previous;
+        self.main.taken = self.main.taken.saturating_add(passed);
+        self.main.left = self.main.left.saturating_sub(run);
+        self.main_at = self.main_at.saturating_add(run);
+        *out_at = out_at.saturating_add(run);
+        self.joined.bytes_passed = self.joined.bytes_passed.saturating_add(run);
     }
 
     fn next_byte_of_main(
@@ -572,6 +621,7 @@ impl Conversion<'_> {
             });
         };
         self.advance_main();
+        self.joined.bytes_weighed = self.joined.bytes_weighed.saturating_add(1);
         if self.outgrows_the_history(*out_at) {
             return Ok(Converted::HistoryOutgrown);
         }
@@ -604,6 +654,7 @@ impl Conversion<'_> {
         let Some(target) = targets.next_target()? else {
             return Ok(Converted::Failed);
         };
+        self.joined.targets = self.joined.targets.saturating_add(1);
         let relative = u32::from_be_bytes(target).wrapping_sub(
             u32::try_from(*out_at & u64::from(u32::MAX))
                 .unwrap_or(0)
@@ -748,6 +799,12 @@ impl<'o> SubStreamBytes<'o> {
             left: length,
             outgrown: false,
         }
+    }
+
+    fn held_ahead(&self, most: u64) -> &[u8] {
+        let ahead = self.held.get(self.taken..).unwrap_or_default();
+        let most = usize::try_from(most.min(self.left)).unwrap_or(usize::MAX);
+        ahead.get(..most).unwrap_or(ahead)
     }
 
     fn next_byte(&mut self) -> Result<Option<u8>, InputError> {

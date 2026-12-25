@@ -63,7 +63,6 @@ pub struct Unpacked<'o> {
     follows_a_whole_stream: bool,
     decoded: Vec<u8>,
     handed_out: u64,
-    entropy_coded: u64,
     work: WorkMeter,
 }
 
@@ -136,7 +135,6 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             follows_a_whole_stream: false,
             decoded: Vec::new(),
             handed_out: 0,
-            entropy_coded: 0,
             work: source.work(),
         }
     }
@@ -233,10 +231,6 @@ impl<'o> Unpacked<'o> {
         }
     }
 
-    pub const fn entropy_coded_bytes_taken(&self) -> u64 {
-        self.entropy_coded
-    }
-
     pub fn bytes_taken(&self) -> u64 {
         self.input.taken()
     }
@@ -307,6 +301,7 @@ impl Unpacked<'_> {
                     self.history_kept,
                     &self.decoder_memory,
                     self.handed_out,
+                    &self.work,
                 ) {
                     Ok(block) => {
                         self.last_block_ended_in_call = None;
@@ -356,7 +351,6 @@ impl Unpacked<'_> {
             return Ok((Made::Nothing, self.input_ended(at)));
         }
         self.decoded.clear();
-        let plain_before = block.decoder.plain_bytes();
         let step = match &block.history {
             BlockHistory::ReadBackFromTheKeptContent(filter) => block.decoder.decode_reading_back(
                 input,
@@ -372,18 +366,9 @@ impl Unpacked<'_> {
                 },
             )?,
             BlockHistory::HeldInMemory => {
-                block.decoder.decode(input, &mut self.decoded, into.len())
+                block.decoder.decode(input, &mut self.decoded, into.len())?
             }
         };
-        let plain = block.decoder.plain_bytes().saturating_sub(plain_before);
-        self.entropy_coded = self
-            .entropy_coded
-            .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX))
-            .saturating_sub(plain);
-        for _ in 0..step.chunks_begun {
-            self.work
-                .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
-        }
         let damaged = match step.stop {
             Lzma2Stop::Corrupt => true,
             Lzma2Stop::OutputFull | Lzma2Stop::InputShort => {
@@ -398,6 +383,15 @@ impl Unpacked<'_> {
         block.compressed = block
             .compressed
             .saturating_add(u64::try_from(step.consumed).unwrap_or(u64::MAX));
+        for work in [
+            Some(block.filters.work_to_undo_in(self.decoded.len())),
+            block.check.work_to_check(self.decoded.as_slice().length()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            self.work.charge_decoding_within_the_budget(work)?;
+        }
         let mut observed = block.filter(&self.decoded);
         if step.stop == Lzma2Stop::Ended {
             observed = observed.saturating_add(block.finish_filtering());
@@ -572,6 +566,7 @@ fn block(
     history_kept: HistoryKept,
     decoder_memory: &DecoderMemory,
     starts_at: u64,
+    work: &WorkMeter,
 ) -> Result<Block, BlockRefused> {
     let (dictionary, filters, read_back) =
         block_settings(header).ok_or(BlockRefused::Unreadable)?;
@@ -589,7 +584,7 @@ fn block(
         header_length: header.length,
         starts_at,
         history,
-        decoder: Lzma2Decoder::new(dictionary, history_held)
+        decoder: Lzma2Decoder::new(dictionary, history_held, work.clone())
             .map_err(|_| BlockRefused::HistoryNotAllocated)?,
         compressed: 0,
         filters: FilterChain::decoding_in_order(filters),

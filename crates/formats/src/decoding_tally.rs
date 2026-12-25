@@ -54,6 +54,19 @@ impl DecodingTally {
         self.uncharged.bytes_made = self.uncharged.bytes_made.saturating_add(bytes);
     }
 
+    pub fn steps_taken(&mut self, steps: Decoded) -> Result<(), InputError> {
+        let held_back = steps
+            .symbols
+            .saturating_add(steps.matches)
+            .saturating_add(steps.audio_bytes_predicted)
+            .saturating_mul(BYTES_A_STEP_COUNTS_AS)
+            .saturating_add(steps.bytes_taken)
+            .saturating_add(steps.bytes_made)
+            .saturating_add(steps.bytes_searched_for_calls);
+        self.uncharged = self.uncharged.and(steps);
+        self.held_back_by(held_back)
+    }
+
     pub fn audio_byte_predicted(&mut self) -> Result<(), InputError> {
         self.uncharged.audio_bytes_predicted =
             self.uncharged.audio_bytes_predicted.saturating_add(1);
@@ -108,6 +121,18 @@ mod tests {
 
     const MANY: u64 = 64 * 64 * 100;
 
+    const COUNTED_ELSEWHERE: Decoded = Decoded {
+        bytes_taken: 1,
+        symbols: 2,
+        code_bits_walked: 3,
+        matches: 4,
+        copying_runs: 5,
+        bytes_made: 6,
+        audio_bytes_predicted: 7,
+        bytes_searched_for_calls: 8,
+        calls_translated: 9,
+    };
+
     type Step = fn(&mut DecodingTally) -> Result<(), InputError>;
 
     fn price(decoded: Decoded) -> u64 {
@@ -121,7 +146,7 @@ mod tests {
 
     #[test]
     fn each_step_is_tallied_in_every_count_it_adds_to() {
-        let steps: [(&str, Step, Decoded); 6] = [
+        let steps: [(&str, Step, Decoded); 7] = [
             (
                 "bytes taken",
                 |tally| tally.bytes_taken(7),
@@ -177,6 +202,11 @@ mod tests {
                     ..Decoded::default()
                 },
             ),
+            (
+                "steps counted elsewhere",
+                |tally| tally.steps_taken(COUNTED_ELSEWHERE),
+                COUNTED_ELSEWHERE,
+            ),
         ];
         for (name, step, added) in steps {
             let mut tally = DecodingTally::new(WorkMeter::unlimited(), Codec::Rar);
@@ -185,7 +215,7 @@ mod tests {
         }
     }
 
-    const STEPS_HOLDING_A_BATCH_BACK: [(&str, u64, Step); 7] = [
+    const STEPS_HOLDING_A_BATCH_BACK: [(&str, u64, Step); 9] = [
         ("bytes taken one by one", 4096, |tally| tally.bytes_taken(1)),
         ("bytes taken", 1, |tally| tally.bytes_taken(MANY)),
         ("symbols", 64, |tally| tally.symbol_read(20)),
@@ -193,6 +223,18 @@ mod tests {
         ("matches of no bytes", 64, |tally| tally.match_copied(0, 0)),
         ("audio bytes", 64, DecodingTally::audio_byte_predicted),
         ("calls", 1, |tally| tally.calls_translated(100, MANY)),
+        ("bytes searched, counted elsewhere", 1, |tally| {
+            tally.steps_taken(Decoded {
+                bytes_searched_for_calls: MANY,
+                ..Decoded::default()
+            })
+        }),
+        ("symbols counted elsewhere", 1, |tally| {
+            tally.steps_taken(Decoded {
+                symbols: 64,
+                ..Decoded::default()
+            })
+        }),
     ];
 
     #[test]

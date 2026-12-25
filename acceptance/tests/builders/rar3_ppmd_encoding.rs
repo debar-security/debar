@@ -1,11 +1,11 @@
 #![allow(dead_code)]
 
 #[allow(dead_code)]
-#[path = "../../../crates/formats/src/rar/ppmd_units.rs"]
+#[path = "../../../crates/formats/src/ppmd_units.rs"]
 mod ppmd_units;
 
 #[allow(dead_code)]
-#[path = "../../../crates/formats/src/rar/ppmd_model.rs"]
+#[path = "../../../crates/formats/src/ppmd_model.rs"]
 mod ppmd_model;
 
 use ppmd_model::{BINARY_SCALE, Choice, PpmdModel, StateRecord, SymbolCoding, UnmaskedStates};

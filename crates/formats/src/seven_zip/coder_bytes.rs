@@ -1,4 +1,4 @@
-use debar_matching::{ByteWork, SetupWork};
+use debar_matching::{ByteWork, WorkMeter};
 use debar_platform::input::{InputError, ObjectBytes};
 use lzma_rust2::FilterConfig;
 use lzma_rust2::filter::StreamFilter;
@@ -21,8 +21,6 @@ use crate::seven_zip::ppmd_stream::{PpmdStart, PpmdStep, PpmdStream};
 pub const PIECE_BYTES: usize = 64 * 1024;
 const MOST_END_MARKER_BYTES: u64 = 21;
 const SMALLEST_HISTORY: u64 = 4096;
-const LZMA_LITERAL_CONTEXT_VALUES: u8 = 9;
-const LZMA_LITERAL_POSITION_VALUES: u8 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CoderSource {
@@ -73,10 +71,7 @@ enum Coder<'o> {
         order: u8,
         memory: u32,
     },
-    Ppmd {
-        stream: Box<PpmdStream<'o>>,
-        _model_charged: HistoryCharged,
-    },
+    Ppmd(Box<PpmdStream<'o>>),
     Done,
 }
 
@@ -130,17 +125,14 @@ impl<'o> CoderBytes<'o> {
         source: CoderSource,
         reading: Reading,
         decoder_memory: DecoderMemory,
-    ) -> Result<Self, InputError> {
-        if let Some(setup) = setup_of(&source) {
-            archive.work().charge_setup_within_the_budget(setup)?;
-        }
+    ) -> Self {
         let packed_start = source.packed.offset.min(archive.length());
         let packed_end = source
             .packed
             .offset
             .saturating_add(source.packed.length)
             .min(archive.length());
-        let (ending, coder) = match main_coder(&source, &decoder_memory) {
+        let (ending, coder) = match main_coder(&source, &decoder_memory, &archive.work()) {
             Ok(coder) => (Ending::Going, coder),
             Err(ending) => (ending, Coder::Done),
         };
@@ -151,7 +143,7 @@ impl<'o> CoderBytes<'o> {
             };
             FilterChain::decoding_in_order(StreamFilter::new(&config).into_iter().collect())
         });
-        Ok(Self {
+        Self {
             archive,
             source,
             decoder_memory,
@@ -172,7 +164,7 @@ impl<'o> CoderBytes<'o> {
             failed_at: None,
             read_apart: None,
             end_marker_bytes: 0,
-        })
+        }
     }
 
     #[must_use]
@@ -187,7 +179,7 @@ impl<'o> CoderBytes<'o> {
 
     pub fn packed_read(&self) -> ObjectWindow {
         let read_to = match (&self.coder, self.ending) {
-            (Coder::Ppmd { .. }, Ending::Whole) => self.packed_end,
+            (Coder::Ppmd(_), Ending::Whole) => self.packed_end,
             _ => self
                 .packed_end
                 .saturating_sub(self.packed_left())
@@ -232,7 +224,7 @@ impl<'o> CoderBytes<'o> {
         match self.coder {
             Coder::Copy => self.copied(piece, wanted)?,
             Coder::Lzma { .. } | Coder::Lzma2(_) => self.decompressed(piece, wanted, kept)?,
-            Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. } => self.ppmd_decoded(piece, wanted)?,
+            Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) => self.ppmd_decoded(piece, wanted)?,
             Coder::Done => self.ending = Ending::Failed,
         }
         if self.ending == Ending::Failed {
@@ -283,23 +275,18 @@ impl<'o> CoderBytes<'o> {
             Coder::Lzma { decoder, .. } => {
                 let step = match &mut earlier {
                     Some(earlier) => decoder.decode_reading_back(input, piece, room, earlier)?,
-                    None => decoder.decode(input, piece, room),
+                    None => decoder.decode(input, piece, room)?,
                 };
                 (step.consumed, lzma_step(step.stop))
             }
             Coder::Lzma2(decoder) => {
                 let step = match &mut earlier {
                     Some(earlier) => decoder.decode_reading_back(input, piece, room, earlier)?,
-                    None => decoder.decode(input, piece, room),
+                    None => decoder.decode(input, piece, room)?,
                 };
-                for _ in 0..step.chunks_begun {
-                    self.archive
-                        .work()
-                        .charge_setup_within_the_budget(SetupWork::Lzma2Chunk)?;
-                }
                 (step.consumed, lzma2_step(step.stop))
             }
-            Coder::Copy | Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. } | Coder::Done => {
+            Coder::Copy | Coder::PpmdUnstarted { .. } | Coder::Ppmd(_) | Coder::Done => {
                 return Ok(());
             }
         };
@@ -333,27 +320,25 @@ impl<'o> CoderBytes<'o> {
 
     fn ppmd_decoded(&mut self, piece: &mut Vec<u8>, wanted: usize) -> Result<(), InputError> {
         if let Coder::PpmdUnstarted { order, memory } = self.coder {
-            let Ok(model) = self.decoder_memory.charged(u64::from(memory)) else {
-                self.coder = Coder::Done;
-                self.ending = Ending::HistoryOutgrown;
-                return Ok(());
-            };
             let started = PpmdStream::start(
                 &self.archive,
                 self.source.packed,
                 order,
                 memory,
                 self.reading,
+                &self.decoder_memory,
             )?;
             self.coder = match started {
-                PpmdStart::Started(stream) => Coder::Ppmd {
-                    stream,
-                    _model_charged: model,
-                },
+                PpmdStart::Started(stream) => Coder::Ppmd(stream),
                 PpmdStart::Failed => Coder::Done,
+                PpmdStart::HistoryOutgrown => {
+                    self.coder = Coder::Done;
+                    self.ending = Ending::HistoryOutgrown;
+                    return Ok(());
+                }
             };
         }
-        let Coder::Ppmd { stream, .. } = &mut self.coder else {
+        let Coder::Ppmd(stream) = &mut self.coder else {
             self.ending = Ending::Failed;
             return Ok(());
         };
@@ -400,7 +385,7 @@ impl<'o> CoderBytes<'o> {
             Err(InputError::WorkSpent) => return Ok(()),
             Err(error) => return Err(error),
         }
-        let step = decoder.decode(&rest, &mut Vec::new(), 1);
+        let step = decoder.decode(&rest, &mut Vec::new(), 1)?;
         if step.stop == LzmaStop::EndMarker {
             self.end_marker_bytes = u64::try_from(step.consumed).unwrap_or(0);
         }
@@ -445,7 +430,7 @@ impl CoderBytes<'_> {
             let mut beyond_the_length = Vec::new();
             return self.decompressed(&mut beyond_the_length, 0, None);
         }
-        if matches!(self.coder, Coder::PpmdUnstarted { .. } | Coder::Ppmd { .. }) {
+        if matches!(self.coder, Coder::PpmdUnstarted { .. } | Coder::Ppmd(_)) {
             let mut beyond_the_length = Vec::new();
             return self.ppmd_decoded(&mut beyond_the_length, 0);
         }
@@ -454,26 +439,10 @@ impl CoderBytes<'_> {
     }
 }
 
-fn setup_of(source: &CoderSource) -> Option<SetupWork> {
-    match source.main {
-        Some(MainCoder::Lzma { properties, .. }) => {
-            let literal_bits = u32::from(properties % LZMA_LITERAL_CONTEXT_VALUES);
-            let position_bits =
-                u32::from(properties / LZMA_LITERAL_CONTEXT_VALUES % LZMA_LITERAL_POSITION_VALUES);
-            Some(SetupWork::LzmaModel {
-                literal_coders: 1u64
-                    .checked_shl(literal_bits.saturating_add(position_bits))
-                    .unwrap_or(u64::MAX),
-            })
-        }
-        Some(MainCoder::Lzma2 { .. }) => Some(SetupWork::Lzma2Decoder),
-        Some(MainCoder::Copy | MainCoder::Ppmd { .. }) | None => None,
-    }
-}
-
 fn main_coder<'o>(
     source: &CoderSource,
     decoder_memory: &DecoderMemory,
+    work: &WorkMeter,
 ) -> Result<Coder<'o>, Ending> {
     let window = source.history_window(decoder_memory);
     let history = match source.history {
@@ -495,16 +464,18 @@ fn main_coder<'o>(
                 most_output: window,
                 history,
             };
-            LzmaDecoder::new(properties, bounds)
+            LzmaDecoder::new(properties, bounds, work.clone())
                 .map(|decoder| Coder::Lzma {
                     decoder: Box::new(decoder),
                     _tables_charged: tables_charged,
                 })
                 .map_err(|_| Ending::HistoryOutgrown)
         }
-        Some(MainCoder::Lzma2 { dictionary }) => Lzma2Decoder::new(dictionary, history)
-            .map(|decoder| Coder::Lzma2(Box::new(decoder)))
-            .map_err(|_| Ending::HistoryOutgrown),
+        Some(MainCoder::Lzma2 { dictionary }) => {
+            Lzma2Decoder::new(dictionary, history, work.clone())
+                .map(|decoder| Coder::Lzma2(Box::new(decoder)))
+                .map_err(|_| Ending::HistoryOutgrown)
+        }
         Some(MainCoder::Ppmd { order, memory }) => Ok(Coder::PpmdUnstarted { order, memory }),
     }
 }
@@ -555,7 +526,11 @@ impl CoderBytes<'_> {
         }
         let before = into.len();
         match &mut self.branches {
-            Some(branches) => branches.push(&piece, into),
+            Some(branches) => {
+                self.archive
+                    .charge_decoding(branches.work_to_undo_in(piece.len()))?;
+                branches.push(&piece, into);
+            }
             None => into.append(&mut piece),
         }
         let decoding_ended = self.decoded >= self.length || self.ending == Ending::HistoryOutgrown;

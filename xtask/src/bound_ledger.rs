@@ -1209,28 +1209,28 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/ppmd_model.rs",
+        path: "crates/formats/src/ppmd_model.rs",
         name: "LARGEST_FREQUENCY",
         basis: Basis::Format {
             fact: "PPMd variant H rescales a context once a symbol's frequency passes 124",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/ppmd_model.rs",
+        path: "crates/formats/src/ppmd_model.rs",
         name: "LONGEST_SUFFIX_CHAIN",
         basis: Basis::Format {
             fact: "PPMd variant H models orders up to 64, so a context has at most 64 suffixes above the root",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/ppmd_units.rs",
+        path: "crates/formats/src/ppmd_units.rs",
         name: "LARGEST_BLOCK_UNITS",
         basis: Basis::Format {
             fact: "PPMd variant H's memory allocator hands out blocks of 1 to 128 units of 12 bytes",
         },
     },
     RecordedBound {
-        path: "crates/formats/src/rar/ppmd_units.rs",
+        path: "crates/formats/src/ppmd_units.rs",
         name: "LARGEST_INDEX",
         basis: Basis::Format {
             fact: "PPMd variant H's memory allocator keeps 38 sizes of free block",

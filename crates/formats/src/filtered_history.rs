@@ -22,8 +22,6 @@ pub struct FilteredOutputKept<'p, K: OutputSoFar + ?Sized> {
 }
 
 impl<K: OutputSoFar + ?Sized> EarlierOutput for FilteredOutputKept<'_, K> {
-    type Error = InputError;
-
     fn read(&mut self, position: u64, into: &mut [u8]) -> Result<EarlierRead, InputError> {
         match self.filter {
             FilterUndone::NoFilter => self.kept.read(position, into),
