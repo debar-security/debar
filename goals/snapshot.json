@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T09:07:44Z",
+ "generatedAt": "2026-12-25T09:20:55Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -142,10 +142,10 @@
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 8,
+    "open": 9,
     "closed14d": 3,
     "active": 3,
-    "waiting": 0
+    "waiting": 1
    },
    "measurement": null,
    "issues": [
@@ -239,16 +239,16 @@
      "url": "https://github.com/debar-security/debar/issues/939",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 945,
-      "title": "Scan the files a OneNote section holds",
-      "url": "https://github.com/debar-security/debar/pull/945",
-      "draft": true,
-      "conflicts": true,
+      "number": 995,
+      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
+      "url": "https://github.com/debar-security/debar/pull/995",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
+       "ci": "pending",
        "review": "pass",
        "harness": "pending"
       }
@@ -285,7 +285,20 @@
      "pr": null
     }
    ],
-   "pullRequests": []
+   "pullRequests": [
+    {
+     "number": 945,
+     "title": "Scan the files a OneNote section holds",
+     "url": "https://github.com/debar-security/debar/pull/945",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "pass",
+      "review": "pass",
+      "harness": "pending"
+     }
+    }
+   ]
   },
   {
    "id": "detect-pdf",
@@ -442,10 +455,10 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 28,
+    "open": 30,
     "closed14d": 6,
     "active": 11,
-    "waiting": 0
+    "waiting": 2
    },
    "measurement": null,
    "issues": [
@@ -525,17 +538,17 @@
      "url": "https://github.com/debar-security/debar/issues/891",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 924,
-      "title": "Scan the files inside EGG and ALZ archives",
-      "url": "https://github.com/debar-security/debar/pull/924",
-      "draft": true,
-      "conflicts": true,
+      "number": 995,
+      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
+      "url": "https://github.com/debar-security/debar/pull/995",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "stale",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -546,17 +559,17 @@
      "url": "https://github.com/debar-security/debar/issues/892",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 924,
-      "title": "Scan the files inside EGG and ALZ archives",
-      "url": "https://github.com/debar-security/debar/pull/924",
-      "draft": true,
-      "conflicts": true,
+      "number": 995,
+      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
+      "url": "https://github.com/debar-security/debar/pull/995",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "pass",
-       "review": "stale",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -841,6 +854,18 @@
      }
     },
     {
+     "number": 924,
+     "title": "Scan the files inside EGG and ALZ archives",
+     "url": "https://github.com/debar-security/debar/pull/924",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "pass",
+      "review": "stale",
+      "harness": "pending"
+     }
+    },
+    {
      "number": 926,
      "title": "Open HFS+ volumes in disk images",
      "url": "https://github.com/debar-security/debar/pull/926",
@@ -868,6 +893,18 @@
      "number": 963,
      "title": "Scan the files inside XAR archives",
      "url": "https://github.com/debar-security/debar/pull/963",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "pending",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 1017,
+     "title": "Let a whole HFS+ volume in a disk image be clean",
+     "url": "https://github.com/debar-security/debar/pull/1017",
      "draft": true,
      "conflicts": false,
      "gates": {
@@ -1489,10 +1526,10 @@
    "label": "goal: Nothing unscanned reported clean",
    "state": "active",
    "counts": {
-    "open": 38,
+    "open": 40,
     "closed14d": 27,
-    "active": 11,
-    "waiting": 1
+    "active": 10,
+    "waiting": 4
    },
    "measurement": null,
    "issues": [
@@ -1654,17 +1691,17 @@
      "url": "https://github.com/debar-security/debar/issues/821",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 914,
-      "title": "Scan the pages and files inside Windows help files (CHM)",
-      "url": "https://github.com/debar-security/debar/pull/914",
-      "draft": true,
-      "conflicts": true,
+      "number": 995,
+      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
+      "url": "https://github.com/debar-security/debar/pull/995",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
-       "review": "stale",
+       "ci": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -1695,16 +1732,16 @@
      "url": "https://github.com/debar-security/debar/issues/900",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
-      "number": 921,
-      "title": "Account for all a tar or CPIO archive holds",
-      "url": "https://github.com/debar-security/debar/pull/921",
-      "draft": true,
-      "conflicts": true,
+      "number": 995,
+      "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
+      "url": "https://github.com/debar-security/debar/pull/995",
+      "draft": false,
+      "conflicts": false,
       "gates": {
-       "ci": "fail",
+       "ci": "pending",
        "review": "pass",
        "harness": "pending"
       }
@@ -1726,17 +1763,17 @@
      "url": "https://github.com/debar-security/debar/issues/922",
      "state": "open",
      "closedAt": null,
-     "progress": "In Progress",
+     "progress": "In Review",
      "claim": null,
      "pr": {
       "number": 995,
       "title": "Scan inside help files, EGG, ALZ and OneNote, and name what tar, CPIO and CAB archives leave unscanned",
       "url": "https://github.com/debar-security/debar/pull/995",
-      "draft": true,
+      "draft": false,
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "none",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -2217,6 +2254,30 @@
     }
    ],
    "pullRequests": [
+    {
+     "number": 914,
+     "title": "Scan the pages and files inside Windows help files (CHM)",
+     "url": "https://github.com/debar-security/debar/pull/914",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "fail",
+      "review": "stale",
+      "harness": "pending"
+     }
+    },
+    {
+     "number": 921,
+     "title": "Account for all a tar or CPIO archive holds",
+     "url": "https://github.com/debar-security/debar/pull/921",
+     "draft": true,
+     "conflicts": true,
+     "gates": {
+      "ci": "fail",
+      "review": "pass",
+      "harness": "pending"
+     }
+    },
     {
      "number": 925,
      "title": "Account for all a CAB archive holds",
@@ -3848,9 +3909,9 @@
    "label": "goal: Tooling and process",
    "state": "active",
    "counts": {
-    "open": 17,
+    "open": 18,
     "closed14d": 10,
-    "active": 3,
+    "active": 4,
     "waiting": 2
    },
    "measurement": null,
@@ -3970,7 +4031,7 @@
       "draft": false,
       "conflicts": false,
       "gates": {
-       "ci": "pending",
+       "ci": "pass",
        "review": "stale",
        "harness": "none"
       }
@@ -4153,6 +4214,18 @@
      "number": 1013,
      "title": "Check the files of a merge once, and all of main every night",
      "url": "https://github.com/debar-security/debar/pull/1013",
+     "draft": true,
+     "conflicts": false,
+     "gates": {
+      "ci": "pending",
+      "review": "none",
+      "harness": "none"
+     }
+    },
+    {
+     "number": 1018,
+     "title": "Leave Miri and fuzzing out of a change to nothing they read",
+     "url": "https://github.com/debar-security/debar/pull/1018",
      "draft": true,
      "conflicts": false,
      "gates": {
