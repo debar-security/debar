@@ -116,7 +116,7 @@ fn scanned_without_extra_content(image: &Path, input: &Path) -> (Vec<String>, Ve
         .arg("--image")
         .arg(image)
         .arg("--matching.every-match=true")
-        .arg("--limits.extra-files=0")
+        .arg("--limits.extra-content-objects=0")
         .arg(input)
         .output()
         .unwrap();
@@ -284,7 +284,7 @@ fn tried_after_a_upx_image_only_debar_unpacks(requirement: &str) {
         scanned_without_extra_content(&compiled.image, &directory.join("input")),
         (
             vec![REPORTED_IN_THE_UNPACKED_IMAGE.to_owned()],
-            vec!["extra-files".to_owned()]
+            vec!["extra-content-objects".to_owned()]
         ),
         "{requirement}: UPX's image is extra content, NsPack's is not"
     );

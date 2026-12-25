@@ -1,8 +1,13 @@
+use debar_matching::PageStep;
+
+use crate::html::view_work::ViewWork;
+
 const CAPACITY_KEPT_BETWEEN_CHUNKS: usize = 64 * 1024;
 
 pub struct Output {
     bytes: Vec<u8>,
     let_go: u64,
+    work: ViewWork,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -12,10 +17,11 @@ pub enum Ready {
 }
 
 impl Output {
-    pub const fn new() -> Self {
+    pub const fn new(work: ViewWork) -> Self {
         Self {
             bytes: Vec::new(),
             let_go: 0,
+            work,
         }
     }
 
@@ -58,6 +64,7 @@ impl Output {
 
     pub fn let_go_of(&mut self, ready: Ready) {
         let let_go = self.ready(ready).len();
+        self.work.take(PageStep::ViewByteWritten, let_go);
         self.bytes.drain(..let_go);
         if self.bytes.capacity() > CAPACITY_KEPT_BETWEEN_CHUNKS {
             self.bytes.shrink_to(CAPACITY_KEPT_BETWEEN_CHUNKS);
@@ -70,11 +77,14 @@ impl Output {
 
 #[cfg(test)]
 mod tests {
+    use debar_matching::WorkMeter;
+
     use super::{CAPACITY_KEPT_BETWEEN_CHUNKS, Output, Ready};
+    use crate::html::view_work::ViewWork;
 
     #[test]
     fn a_large_output_let_go_of_keeps_no_more_than_a_chunks_capacity() {
-        let mut output = Output::new();
+        let mut output = Output::new(ViewWork::charged_to(WorkMeter::unlimited()));
         output.write_all(&vec![b'a'; 4 * 1024 * 1024]);
         output.write(b'z');
 

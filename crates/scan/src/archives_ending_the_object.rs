@@ -113,12 +113,12 @@ pub(crate) fn admitting_only_archives_ending<'a, 'm: 'a>(
 }
 
 #[derive(Clone, Copy)]
-enum MarkNaming {
+pub(crate) enum MarkNaming {
     EncodedData(EncodedText),
     AVolume,
 }
 
-const MARKS_NAMING_WHAT_IS_LEFT_UNOPENED: [(ObjectKind, MarkNaming); 4] = [
+pub(crate) const MARKS_NAMING_WHAT_IS_LEFT_UNOPENED: [(ObjectKind, MarkNaming); 4] = [
     (
         ObjectKind::UuencodedDataInAText,
         MarkNaming::EncodedData(EncodedText::Uuencoded),

@@ -589,7 +589,7 @@ fn only_what_a_method_writes_for_nothing_is_taken_for_nothing() {
 }
 
 #[test]
-fn many_folders_of_nothing_in_long_chains_stop_at_the_scan_time_limit() {
+fn many_folders_of_nothing_in_long_chains_stop_at_the_scan_work_limit() {
     const FOLDERS: usize = 2_000;
     const TWO_THOUSAND: [u8; 2] = [0x87, 0xd0];
     const CODERS: u8 = 32;

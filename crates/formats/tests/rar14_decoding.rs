@@ -156,6 +156,7 @@ fn refusals(context: ModuleContext<'_>) -> Vec<Limit> {
         .map(|reached| match reached {
             Reached::Alerting(limit)
             | Reached::Silently(limit)
+            | Reached::CuttingShort(limit)
             | Reached::BeyondTheReference(limit)
             | Reached::DecliningTrust(limit) => limit,
         })
@@ -168,7 +169,7 @@ fn bytes_of(archive: &Object<'_>, bytes: PartBytes<'_>) -> Vec<u8> {
         all
     };
     match bytes {
-        PartBytes::Kept(kept) => read(kept.as_ref()),
+        PartBytes::Decoded { kept, .. } => read(kept.as_ref()),
         PartBytes::Produced(produced) => produced,
         PartBytes::Window { offset, length } => read(&archive.window(offset, length).unwrap()),
         _ => panic!("a RAR part is kept, produced or a window"),

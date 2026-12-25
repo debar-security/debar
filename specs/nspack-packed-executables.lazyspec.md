@@ -38,4 +38,4 @@ What a scan finds inside a 32-bit Windows executable packed by NsPack, one of th
 
 - An executable whose declared unpacked length, or declared source length with its low byte set to 0xFF, is larger than the file-size limit or what remains of the scan-size limit is not unpacked and names that limit, whether UPX's checks or NsPack's own come to it first.
 - One whose unpacked length, LZMA probability table and stream held together are larger than what remains of `memory.decoder` beside the decoder memory already held is not unpacked and names `decoder`, and the scan is not wholly scanned.
-- Decoding counts against the scan time limit; a scan whose decoding reaches it stops there and names `scan-time`.
+- Decoding counts against the scan work limit; a scan whose decoding reaches it stops there and names `scan-work`.

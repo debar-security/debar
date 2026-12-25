@@ -11,6 +11,7 @@ const INSTRUCTIONS_FOR_A_BYTE_PASSED_OVER_AFTER_A_QUANTUM_FRAME: u64 = 80;
 const INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED: u64 = 10;
 const INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED: u64 = 10;
 const INSTRUCTIONS_FOR_A_RAR_BLOCK: u64 = INSTRUCTIONS_FOR_A_DEFLATE_BLOCK;
+const INSTRUCTIONS_FOR_A_RAR_COMMENT: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH: u64 = 140;
 const INSTRUCTIONS_FOR_A_DEFLATE_SYMBOL: u64 = 160;
 const INSTRUCTIONS_FOR_A_DEFLATE_HEADER_BIT_READ: u64 = 44;
@@ -25,8 +26,6 @@ const INSTRUCTIONS_FOR_A_CONTENT_OUTPUT: u64 = 4_000;
 const INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP: u64 = 280_000;
 const INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP: u64 = 70_000;
 const INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED: u64 = 8_000;
-const INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED: u64 = 1_000;
-const INSTRUCTIONS_FOR_A_COMPILED_BYTE: u64 = 14;
 const INSTRUCTIONS_FOR_A_DOCUMENT_OBJECT_READ: u64 = 1_500;
 const INSTRUCTIONS_FOR_A_DOCUMENT_BYTE_EXAMINED: u64 = 50;
 const INSTRUCTIONS_FOR_A_DOCUMENT_SEARCH: u64 = 600;
@@ -42,14 +41,13 @@ const INSTRUCTIONS_FOR_A_PPMD_MODEL: u64 = 70_000;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
 const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
-const INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS: u64 = 170;
-const INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS: u64 = 1_800;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
-const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 10;
+const INSTRUCTIONS_FOR_A_LINK_BYTE_SEARCHED: u64 = 14;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_DIGESTED: u64 = 30;
 const INSTRUCTIONS_FOR_A_LINK_RULE_READ: u64 = 1_400;
+const INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED: u64 = 24;
 const INSTRUCTIONS_FOR_A_TEXT_CONVERTED: u64 = 1_500;
 const INSTRUCTIONS_FOR_AN_ASCII_BYTE_CONVERTED: u64 = 2;
 const INSTRUCTIONS_FOR_ANOTHER_BYTE_CONVERTED: u64 = 160;
@@ -70,6 +68,7 @@ pub enum SetupWork {
         sorted: bool,
     },
     RarBlock,
+    RarComment,
     DeflateLookupTables {
         lengths: usize,
     },
@@ -96,10 +95,6 @@ pub enum SetupWork {
     ObjectTakenUp,
     ViewTakenUp,
     EmbeddedFindChecked,
-    ExpressionCompiled {
-        text: usize,
-        compiled_bytes: usize,
-    },
     DocumentWalk {
         objects_read: u64,
         bytes_examined: u64,
@@ -125,9 +120,11 @@ pub enum SetupWork {
     EncodedTextRead {
         characters: u64,
     },
-    LinksRead {
+    TextNormalised {
         bytes: u64,
-        tags: u64,
+    },
+    PageSteps {
+        instructions: u64,
     },
     TextConverted {
         ascii: usize,
@@ -168,6 +165,7 @@ impl SetupWork {
                 instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
+            Self::RarComment => INSTRUCTIONS_FOR_A_RAR_COMMENT,
             Self::DeflateLookupTables { lengths } => {
                 each(lengths, INSTRUCTIONS_FOR_A_DEFLATE_LOOKUP_LENGTH)
             }
@@ -198,11 +196,6 @@ impl SetupWork {
             Self::ObjectTakenUp => INSTRUCTIONS_FOR_AN_OBJECT_TAKEN_UP,
             Self::ViewTakenUp => INSTRUCTIONS_FOR_A_VIEW_TAKEN_UP,
             Self::EmbeddedFindChecked => INSTRUCTIONS_FOR_AN_EMBEDDED_FIND_CHECKED,
-            Self::ExpressionCompiled {
-                text,
-                compiled_bytes,
-            } => each(text, INSTRUCTIONS_FOR_AN_EXPRESSION_CHARACTER_COMPILED)
-                .saturating_add(each(compiled_bytes, INSTRUCTIONS_FOR_A_COMPILED_BYTE)),
             Self::DocumentWalk {
                 objects_read,
                 bytes_examined,
@@ -229,9 +222,10 @@ impl SetupWork {
             Self::EncodedTextRead { characters } => {
                 characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
             }
-            Self::LinksRead { bytes, tags } => bytes
-                .saturating_mul(INSTRUCTIONS_FOR_A_BYTE_READ_FOR_ITS_LINKS)
-                .saturating_add(tags.saturating_mul(INSTRUCTIONS_FOR_A_TAG_READ_FOR_ITS_LINKS)),
+            Self::TextNormalised { bytes } => {
+                bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
+            }
+            Self::PageSteps { instructions } => instructions,
             Self::LinkRulesRead { rules } => {
                 rules.saturating_mul(INSTRUCTIONS_FOR_A_LINK_RULE_READ)
             }

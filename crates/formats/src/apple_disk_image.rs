@@ -44,6 +44,7 @@ use crate::byte_store::{StoreError, released_unfinished};
 use crate::charged_list::ChargedList;
 use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
+use crate::formats::Format;
 use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes,
@@ -55,6 +56,13 @@ use crate::resource_fork::{NextResource, ResourceFork};
 pub struct AppleDiskImages;
 
 pub static APPLE_DISK_IMAGES: AppleDiskImages = AppleDiskImages;
+
+pub const FORMAT: Format = Format {
+    name: "apple_disk_image",
+    kinds: &CLAIMED_KINDS,
+    found_inside: &[],
+    opened_by: &[&APPLE_DISK_IMAGES],
+};
 
 const CLAIMED_KINDS: [ObjectKind; 1] = [ObjectKind::AppleDiskImage];
 const BLOCK_TABLES: [u8; 4] = *b"blkx";

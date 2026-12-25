@@ -94,6 +94,12 @@ impl<'o> LowBitsFirst<'o> {
         }
     }
 
+    pub fn bytes_taken(&self) -> u64 {
+        self.bytes
+            .taken()
+            .saturating_sub(u64::from(self.held_count / 8))
+    }
+
     pub fn bits(&mut self, count: u32) -> Result<Option<u32>, InputError> {
         if !self.hold(count)? {
             return Ok(None);

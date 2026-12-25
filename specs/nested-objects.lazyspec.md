@@ -21,7 +21,7 @@ Which objects a scan finds inside a file, or makes of it again as another kind, 
 - In a file that starts `MZ`, or an OLE2 file, a Windows executable the file-type database's mark finds after the start is an object one level deeper, typed as a Windows executable, from there to the end of the file holding it.
 - When the mark completes, every `MZ` start it holds, up to nine, is a candidate in the order held; a candidate is taken only when it lies after every candidate before it.
 - A candidate whose headers do not give the offset facts of a Windows executable is not an object; the candidates after it still are.
-- The mark's candidates are recorded only while the file holds fewer than `limits.files` recorded finds of any kind in an executable, or fewer than 10 in an OLE2 file, checked once each time the mark completes.
+- The mark's candidates are recorded only while the file holds fewer than `limits.objects` recorded finds of any kind in an executable, or fewer than 10 in an OLE2 file, checked once each time the mark completes.
 - A ZIP, any other kind of file, and an object found this way are not searched for executables inside them.
 - The object is scanned as any Windows executable is: its own detections and section hashes are reported on it.
 

@@ -385,7 +385,7 @@ fn candidates_are_counted_with_every_recorded_find(requirement: &str) {
     assert_eq!(
         offsets_found("e11_max_files_two"),
         [1024],
-        "{requirement}: at most limits.files candidates in an executable"
+        "{requirement}: at most limits.objects candidates in an executable"
     );
     assert_eq!(
         offsets_found("x01_zip_mark_then_pe"),
@@ -394,7 +394,7 @@ fn candidates_are_counted_with_every_recorded_find(requirement: &str) {
     );
     assert!(
         offsets_found("x02_zip_marks_two_then_pe").is_empty(),
-        "{requirement}: recorded finds of any kind fill limits.files"
+        "{requirement}: recorded finds of any kind fill limits.objects"
     );
     let mixed_in_ole2: Vec<u64> = executables_found(&generated("x03_ole2_zips_then_pes"))
         .iter()

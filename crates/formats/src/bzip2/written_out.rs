@@ -121,6 +121,10 @@ impl<'o> DecodedStream<'o> for WrittenOut<'o> {
             ..first
         }
     }
+
+    fn read_to(&self) -> u64 {
+        self.taken()
+    }
 }
 
 impl WrittenOut<'_> {

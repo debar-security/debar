@@ -11,7 +11,9 @@ use crate::decoder_history::DecoderMemory;
 use crate::disk_layouts::holds_at;
 use crate::facts::Fact;
 use crate::limits::Limit;
-use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole, PartSource};
+use crate::module::{
+    ModuleError, ModuleOutput, ObjectWindow, Part, PartBytes, PartRole, PartSource,
+};
 use crate::object::Object;
 
 const DECODED_WINDOW_BYTES: usize = 64 * 1024;
@@ -27,6 +29,8 @@ pub trait DecodedStream<'o>: ByteStream<'o> {
     const LIMITS_CHECKED_EVERY: u64;
 
     fn damaged_at(&self) -> Option<u64>;
+
+    fn read_to(&self) -> u64;
 
     fn damaged_content(&self) -> DamagedContent {
         DamagedContent::ScannedUpToTheDamage
@@ -161,6 +165,12 @@ impl<'o, S: DecodedStream<'o> + 'o> DecodedChild<'o, S> {
             return Ok(left_without_a_part(production));
         }
         self.step = damaged;
+        if let Some(accounts) = context.accounts() {
+            accounts.scanned_window(ObjectWindow {
+                offset: 0,
+                length: damaged_at.map_or(stream.read_to(), |at| at.min(stream.read_to())),
+            });
+        }
         Ok(Some(PartBytes::Kept(production.finished())))
     }
 
