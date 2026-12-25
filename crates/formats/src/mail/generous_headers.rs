@@ -1,7 +1,9 @@
 use crate::facts::{EncryptedContent, Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::mail::encodings_known::{KnownEncoding, encoding_a_mail_reader_knows};
+use crate::mail::encodings_known::{
+    KnownEncoding, SEPARATORS_AFTER_A_NAME, encoding_a_mail_reader_knows,
+};
 use crate::mail::header_text::{
     starts_with_ignoring_case, with_encoded_words_decoded, without_comments_or_as_is,
 };
@@ -35,6 +37,26 @@ const HEADERS_OF_MAIL: [&[u8]; 8] = [
     b"subject",
     b"to",
 ];
+const PARAMETERS_OF_CONTENT: [&[u8]; 17] = [
+    b"access-type",
+    b"boundary",
+    b"charset",
+    b"creation-date",
+    b"delsp",
+    b"filename",
+    b"format",
+    b"method",
+    b"micalg",
+    b"modification-date",
+    b"name",
+    b"protocol",
+    b"report-type",
+    b"size",
+    b"start",
+    b"start-info",
+    b"type",
+];
+const START_OF_A_PRIVATE_NAME: &[u8] = b"x-";
 const KNOWN_PLAIN_ENCODINGS: [&[u8]; 3] = [b"7bit", b"8bit", b"binary"];
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -131,8 +153,14 @@ impl HeadersRead {
         }
     }
 
-    pub fn is_left_open(&self) -> bool {
+    pub fn goes_on_with_a_parameter(&self, line: &[u8]) -> bool {
         self.pending.trim_ascii_end().ends_with(b";")
+            && is_a_parameter(line)
+            && !states_an_encoding(&self.pending)
+    }
+
+    pub fn stated_an_encoding_above(&self) -> bool {
+        self.stated.readings().is_encoded()
     }
 
     pub const fn boundaries(&self) -> &Boundaries {
@@ -400,12 +428,17 @@ pub fn is_a_header(line: &[u8]) -> bool {
         || name_and_value(line).is_some()
 }
 
-pub fn is_a_parameter(line: &[u8]) -> bool {
-    line.first().is_some_and(u8::is_ascii_alphabetic)
-        && line
-            .iter()
-            .position(|byte| !byte.is_ascii_alphanumeric() && !matches!(byte, b'-' | b'*' | b'_'))
-            .is_some_and(|name_ends| line.get(name_ends) == Some(&b'='))
+fn is_a_parameter(line: &[u8]) -> bool {
+    let Some(equals_sign) = line.iter().position(|byte| *byte == b'=') else {
+        return false;
+    };
+    let named = line.get(..equals_sign).unwrap_or_default();
+    let name = named.split(|byte| *byte == b'*').next().unwrap_or_default();
+    PARAMETERS_OF_CONTENT
+        .into_iter()
+        .any(|known| known.eq_ignore_ascii_case(name))
+        || starts_with_ignoring_case(name, START_OF_A_PRIVATE_NAME)
+            && !name.iter().any(u8::is_ascii_whitespace)
 }
 
 fn names_a_header_of_mail(line: &[u8]) -> bool {
@@ -525,7 +558,10 @@ enum Value {
 
 fn add_values(value: Value, boundaries: &mut Boundaries) {
     match value {
-        Value::Quoted(text) => boundaries.add(text.trim_ascii_end().to_vec()),
+        Value::Quoted(text) => {
+            boundaries.add(text.trim_ascii_end().to_vec());
+            boundaries.add(without_what_is_not_seen_after_it(&text).to_vec());
+        }
         Value::Bare(text) => {
             let first_word = text
                 .split(u8::is_ascii_whitespace)
@@ -533,8 +569,27 @@ fn add_values(value: Value, boundaries: &mut Boundaries) {
                 .unwrap_or_default();
             boundaries.add(first_word.to_vec());
             boundaries.add(text.trim_ascii_end().to_vec());
+            let up_to_a_separator = up_to_a_separator(&text);
+            if up_to_a_separator.iter().any(|byte| *byte != b'-') {
+                boundaries.add(up_to_a_separator.to_vec());
+            }
         }
     }
+}
+
+fn without_what_is_not_seen_after_it(text: &[u8]) -> &[u8] {
+    let seen = text.iter().rposition(u8::is_ascii_graphic);
+    text.get(..seen.map_or(0, |last| last.saturating_add(1)))
+        .unwrap_or_default()
+}
+
+fn up_to_a_separator(text: &[u8]) -> &[u8] {
+    let separates = |byte: &u8| {
+        !byte.is_ascii_graphic() || *byte == b'\'' || SEPARATORS_AFTER_A_NAME.contains(byte)
+    };
+    let from = text.iter().position(|byte| !separates(byte));
+    let named = from.and_then(|from| text.get(from..)).unwrap_or_default();
+    named.split(separates).next().unwrap_or_default()
 }
 
 fn parameter_value(stated: &[u8]) -> (Value, &[u8]) {
@@ -629,6 +684,56 @@ mod tests {
         assert_eq!(boundaries_in("x; boundary*=us-ascii''a%62"), ["ab"]);
         assert_eq!(boundaries_in("x; boundary=\"q"), ["q"]);
         assert_eq!(boundaries_in("x; boundary=a b; c=d"), ["a", "a b"]);
+    }
+
+    #[test]
+    fn a_boundary_is_also_taken_up_to_what_ends_a_word_unless_only_dashes_are_left() {
+        for (stated, taken) in [
+            ("ab\"", ["ab\"", "ab"].as_slice()),
+            ("ab\\", &["ab\\", "ab"]),
+            ("ab,", &["ab,", "ab"]),
+            ("ab\u{b}", &["ab\u{b}", "ab"]),
+            ("ab\u{a0}", &["ab\u{a0}", "ab"]),
+            ("'ab'", &["'ab'", "ab"]),
+            ("\"ab\u{b}\"", &["ab\u{b}", "ab"]),
+            ("----=_Part_1", &["----=_Part_1"]),
+        ] {
+            assert_eq!(boundaries_in(&format!("x; boundary={stated}")), taken);
+        }
+    }
+
+    #[test]
+    fn only_a_parameter_of_content_goes_on_with_a_field_left_open() {
+        let goes_on = |field: &str, line: &str| {
+            let mut read = HeadersRead::within(
+                &BoundedMemory::bounded_by(None),
+                EncodingNames::WhereverTheyStand,
+            );
+            read.starts(field.as_bytes());
+            read.goes_on_with_a_parameter(line.as_bytes())
+        };
+        for line in [
+            "name=a",
+            "BOUNDARY*0=a",
+            "x-unix-mode=0644",
+            "charset=\"a\"",
+        ] {
+            assert!(goes_on("Content-Type: a/b;", line), "{line}");
+            assert!(!goes_on("Content-Type: a/b", line), "{line}");
+            assert!(
+                !goes_on("Content-Transfer-Encoding: base64;", line),
+                "{line}"
+            );
+        }
+        for line in [
+            "IyEvYmluL3No=",
+            "IyEvYmluL3NoCg==",
+            "PL=41",
+            "x-a b=c",
+            "name",
+        ] {
+            assert!(!goes_on("Content-Type: a/b;", line), "{line}");
+        }
     }
 
     #[test]

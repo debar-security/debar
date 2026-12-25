@@ -9,6 +9,7 @@ use crate::object::Object;
 const FIRST_READ: u64 = 128;
 const BYTES_READ_AT_ONCE: u64 = 64 * 1024;
 const LINE_START_BYTES_KEPT: usize = 1024;
+const TWO_RETURNS_BEFORE_A_LINE_FEED: &[u8] = b"\r\r\n";
 const LINES_A_CONTENT_LINE_COSTS: u64 = 5;
 const BYTE_ORDER_MARK: &[u8] = b"\xef\xbb\xbf";
 const MAILBOX_SEPARATOR: &[u8] = b"From ";
@@ -95,7 +96,8 @@ fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputE
     let starts_at = lines.next_starts_at();
     let mut is_the_first_line = true;
     while let Some(line) = lines.next()? {
-        if std::mem::take(&mut is_the_first_line) && line.starts_with(MAILBOX_SEPARATOR) {
+        let is_the_first = std::mem::take(&mut is_the_first_line);
+        if is_the_first && line.starts_with(MAILBOX_SEPARATOR) {
             continue;
         }
         if line.is_empty() {
@@ -109,6 +111,7 @@ fn header_read_in(lines: &mut LineStarts<'_, '_>) -> Result<MessageStart, InputE
             HeaderStep::Going if header.unfinished.is_some() => lines.ahead.count_a_content_line(),
             HeaderStep::Going => {}
             HeaderStep::StatesWhatItHolds => return Ok(MessageStart::Found { starts_at }),
+            HeaderStep::NotAHeader if !is_the_first && has_a_name_only_some_readers_take(line) => {}
             HeaderStep::NotAHeader => return Ok(MessageStart::Nowhere),
         }
     }
@@ -225,6 +228,12 @@ pub fn field_of(line: &[u8]) -> Option<(&[u8], &[u8])> {
     is_a_name.then_some((name, value))
 }
 
+fn has_a_name_only_some_readers_take(line: &[u8]) -> bool {
+    memchr(b':', line)
+        .and_then(|colon| line.get(..colon))
+        .is_some_and(|name| name.trim_ascii_end().iter().all(u8::is_ascii_graphic))
+}
+
 impl ContentStated {
     fn go_on_with(&mut self, value: &[u8]) {
         keep_the_start(&mut self.value, value);
@@ -259,6 +268,7 @@ fn holds_parts(media: &[u8]) -> bool {
 
 struct LineStarts<'a, 'o> {
     ahead: BytesAhead<'a, 'o>,
+    a_blank_line_is_next: bool,
     line: Vec<u8>,
 }
 
@@ -278,6 +288,7 @@ impl<'a, 'o> LineStarts<'a, 'o> {
         ahead.go_past_blank_lines()?;
         Ok(Self {
             ahead,
+            a_blank_line_is_next: false,
             line: Vec::new(),
         })
     }
@@ -288,6 +299,9 @@ impl<'a, 'o> LineStarts<'a, 'o> {
 
     fn next(&mut self) -> Result<Option<&[u8]>, InputError> {
         self.line.clear();
+        if std::mem::take(&mut self.a_blank_line_is_next) {
+            return Ok(Some(&self.line));
+        }
         let mut anything_read = false;
         loop {
             let bytes = self.ahead.bytes()?;
@@ -302,15 +316,17 @@ impl<'a, 'o> LineStarts<'a, 'o> {
                 continue;
             };
             let text = bytes.get(..end).unwrap_or_default();
-            if anything_read || end.saturating_add(2) > bytes.len() {
+            if anything_read
+                || end.saturating_add(TWO_RETURNS_BEFORE_A_LINE_FEED.len()) > bytes.len()
+            {
                 keep_the_start(&mut self.line, text);
                 self.ahead.go_past(end);
-                self.ahead.go_past_a_line_end()?;
+                self.a_blank_line_is_next = self.ahead.go_past_a_line_end()?;
                 return Ok(Some(&self.line));
             }
             let starts_at = self.ahead.at;
             self.ahead.go_past(end);
-            self.ahead.go_past_a_line_end()?;
+            self.a_blank_line_is_next = self.ahead.go_past_a_line_end()?;
             return Ok(Some(self.ahead.held_from(starts_at, end)));
         }
     }
@@ -368,15 +384,24 @@ impl BytesAhead<'_, '_> {
         }
     }
 
-    fn go_past_a_line_end(&mut self) -> Result<(), InputError> {
+    fn go_past_a_line_end(&mut self) -> Result<bool, InputError> {
         self.lines_uncharged = self.lines_uncharged.saturating_add(1);
         let ended_by = self.bytes()?.first().copied();
         self.go_past(1);
         let next = self.bytes()?.first().copied();
         if next.is_some_and(ends_a_line) && next != ended_by {
             self.go_past(1);
+            return Ok(false);
         }
-        Ok(())
+        if next != Some(b'\r') || ended_by != next {
+            return Ok(false);
+        }
+        self.go_past(1);
+        let ends_one_line = self.bytes()?.first() == Some(&b'\n');
+        if ends_one_line {
+            self.go_past(1);
+        }
+        Ok(!ends_one_line)
     }
 
     fn held_from(&self, start: u64, length: usize) -> &[u8] {
@@ -568,7 +593,13 @@ mod tests {
                 "{of_mail}"
             );
         }
-        assert_eq!(opened_from(format!(": a\n{encoded}").as_bytes()), None);
+        for first in [": a", "X\"-Odd: 1", "{\"a\": 1,"] {
+            assert_eq!(opened_from(format!("{first}\n{encoded}").as_bytes()), None);
+        }
+        for second in [": a", "X\"-Two: a"] {
+            let message = format!("X-Odd: 1\n{second}\n{encoded}");
+            assert_eq!(opened_from(message.as_bytes()), Some(0), "{second}");
+        }
     }
 
     #[test]
@@ -631,6 +662,21 @@ mod tests {
         ] {
             let message = format!("X-Odd: 1\n{content}X-Odd: 2\nContent-Type: text/plain\n\n");
             assert_eq!(opened_from(message.as_bytes()), Some(0), "{message:?}");
+        }
+    }
+
+    #[test]
+    fn two_returns_before_a_line_feed_end_one_line_and_two_alone_end_two() {
+        for padding in 0..140 {
+            let first = format!("X-Odd: {}", "w".repeat(padding));
+            let message = |line_end: &str| {
+                format!("{first}\nContent-Transfer-Encoding: base64\n\nQUJD\n")
+                    .replace('\n', line_end)
+            };
+            assert_eq!(opened_from(message("\r\r\n").as_bytes()), Some(0));
+            assert_eq!(opened_from(message("\r").as_bytes()), Some(0));
+            let ended = format!("{first}\r\rContent-Transfer-Encoding: base64\r\rQUJD");
+            assert_eq!(opened_from(ended.as_bytes()), None, "{padding}");
         }
     }
 

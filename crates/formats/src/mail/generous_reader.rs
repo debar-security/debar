@@ -23,7 +23,7 @@ use crate::mail::encoded_blocks::{
 use crate::mail::generous_headers::{
     AS_WRITTEN, BINHEX_FILE, ENCRYPTED_PART, EncodingNames, Encodings, HeadersRead, Stated,
     StatedType, changes_how_what_follows_is_read, has_blanks_before_its_colon, is_a_content_header,
-    is_a_header, is_a_parameter, states_a_type_or_an_encoding, states_an_encoding,
+    is_a_header, states_a_type_or_an_encoding, states_an_encoding,
 };
 use crate::mail::handed_on::{HandedOn, Reading};
 use crate::mail::line_work::{charge_a_header_line, charge_a_part};
@@ -845,8 +845,11 @@ impl<'o> GenerousReader<'o> {
         if line.leaves_bytes_out() {
             self.may_be_read_in_another_way();
         }
-        let continues = matches!(text.first(), Some(b' ' | b'\t'))
-            || headers.read.is_left_open() && is_a_parameter(text);
+        let is_folded = matches!(text.first(), Some(b' ' | b'\t'));
+        let continues = is_folded || headers.read.goes_on_with_a_parameter(text);
+        if continues && !is_folded && headers.read.stated_an_encoding_above() {
+            self.may_be_read_in_another_way();
+        }
         let ended_at = headers.ended_by_blanks_at.take();
         let may_be_a_delimiter =
             continues && headers.read.any_line() && text.trim_ascii_start().starts_with(b"--");

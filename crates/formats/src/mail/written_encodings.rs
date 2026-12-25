@@ -160,7 +160,7 @@ enum LetterKind {
 impl LetterKind {
     const fn of(byte: u8) -> Self {
         match byte {
-            b'a'..=b'z' | 0x80.. => Self::Lower,
+            b'a'..=b'z' => Self::Lower,
             b'A'..=b'Z' => Self::Upper,
             b'0'..=b'9' => Self::Digit,
             b'+' | b'/' => Self::Sign,
@@ -196,6 +196,9 @@ impl LettersOfBase64 {
     }
 
     fn letter_shows_base64(&mut self, byte: u8) -> bool {
+        if !byte.is_ascii() {
+            return false;
+        }
         let kind = LetterKind::of(byte);
         let before = std::mem::replace(&mut self.before, kind);
         let word = &mut self.word;

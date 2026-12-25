@@ -1,6 +1,6 @@
 use crate::mail::header_text::{with_encoded_words_decoded, without_comments_or_as_is};
 
-const SEPARATORS_AFTER_A_NAME: &[u8] = b"()<>@,;:\\\"/[]?=";
+pub const SEPARATORS_AFTER_A_NAME: &[u8] = b"()<>@,;:\\\"/[]?=";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KnownEncoding {
@@ -33,14 +33,16 @@ impl KnownEncoding {
 pub fn encoding_a_mail_reader_knows(value: &[u8]) -> Option<KnownEncoding> {
     let decoded = with_encoded_words_decoded(value);
     let value = without_comments_or_as_is(decoded.as_deref().unwrap_or(value));
-    let name = value
-        .trim_ascii()
-        .trim_prefix(b"\"")
-        .trim_ascii_start()
+    let name = from_what_is_seen(from_what_is_seen(&value).trim_prefix(b"\""))
         .split(|byte| !byte.is_ascii_graphic() || SEPARATORS_AFTER_A_NAME.contains(byte))
         .next()?;
     NAMES_MAIL_READERS_KNOW
         .into_iter()
         .find(|(known, _)| known.eq_ignore_ascii_case(name))
         .map(|(_, encoding)| encoding)
+}
+
+fn from_what_is_seen(text: &[u8]) -> &[u8] {
+    let seen = text.iter().position(u8::is_ascii_graphic);
+    seen.and_then(|from| text.get(from..)).unwrap_or_default()
 }
