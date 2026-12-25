@@ -716,7 +716,7 @@ fn content_owed_is_settled_only_by_what_reached_the_scan() {
         ),
         (
             Shape::OwedAndNamedByAFact,
-            naming("Content(\"hwp-ole2-document\")"),
+            naming("Content(\"vba-project-code-page\")"),
         ),
         (
             Shape::OwedAndLeftOutUnderALimit,

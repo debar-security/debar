@@ -5657,7 +5657,8 @@ impl ProgramContent for ContentOfARun<'_, '_, '_, '_, '_, '_, '_> {
             Some(written) => written,
             None => self.written.insert(self.scan.store().produce()?),
         };
-        written.write(bytes)
+        self.scan_work
+            .charging_itself_while(|| written.write(bytes))
     }
 
     fn hand_back(&mut self, state_held: u64) -> Result<HandedBack, ScanEnded> {

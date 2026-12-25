@@ -66,7 +66,7 @@ use tnef_file::{
 
 const END_OF_CHAIN: u32 = 0xffff_fffe;
 
-const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 8;
+const PARTS_OF_THE_HANGUL_DOCUMENT: usize = 9;
 const PARTS_OF_THE_HANGUL_3_DOCUMENT: usize = 12;
 const THE_HISTORY_AS_STORED: usize = 4;
 
