@@ -165,10 +165,12 @@ fn own_bytes_are_matched(kind: ObjectKind, enabled: &[EngineFeature]) -> bool {
             !(enabled.contains(&EngineFeature::DocumentHtml)
                 && enabled.contains(&EngineFeature::DocumentHtmlSkipRaw))
         }
-        ObjectKind::Ignored => false,
         _ => true,
     }
 }
+
+const MATCHED_BY_DEBAR_ALONE: [(ObjectKind, ObjectKind); 1] =
+    [(ObjectKind::Ignored, ObjectKind::Other)];
 
 const NOT_RECOGNISING_TYPES_IN_FULL_SCAN: [ObjectKind; 12] = [
     ObjectKind::Gzip,
@@ -649,7 +651,13 @@ fn description(
         .iter()
         .find(|(targeted, _)| *targeted == kind)
         .map(|(_, group)| *group);
-    let own_bytes = if own_bytes_are_matched(kind, enabled) {
+    let matched_by_debar_alone_as = MATCHED_BY_DEBAR_ALONE
+        .iter()
+        .find(|(matched, _)| *matched == kind)
+        .map(|(_, as_kind)| *as_kind);
+    let own_bytes = if let Some(as_kind) = matched_by_debar_alone_as {
+        OwnBytes::MatchedByDebarAlone { as_kind }
+    } else if own_bytes_are_matched(kind, enabled) {
         OwnBytes::Matched {
             as_kind: MATCHED_AS
                 .iter()

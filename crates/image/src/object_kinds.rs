@@ -14,6 +14,7 @@ const EXECUTABLE: u8 = 8;
 const OWN_BYTES_MATCHED: u8 = 16;
 const RECOGNISES_TYPES_IN_FULL_SCAN: u8 = 32;
 const FOUND_BY_DEBAR_ALONE: u8 = 64;
+const OWN_BYTES_MATCHED_BY_DEBAR_ALONE: u8 = 128;
 const NO_KIND: u16 = 0;
 const NOT_NORMALISED: u32 = 0;
 
@@ -130,6 +131,9 @@ impl RecognitionRank {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnBytes {
     NotMatched,
+    MatchedByDebarAlone {
+        as_kind: ObjectKind,
+    },
     Matched {
         as_kind: Option<ObjectKind>,
         recognising_types: bool,
@@ -245,16 +249,19 @@ fn flags_of(description: &KindDescription) -> u8 {
             flags |= flag;
         }
     }
-    if let OwnBytes::Matched {
-        recognising_types, ..
-    } = description.own_bytes
-    {
-        flags |= OWN_BYTES_MATCHED;
-        if recognising_types {
-            flags |= RECOGNISES_TYPES_IN_FULL_SCAN;
-        }
-    }
     flags
+        | match description.own_bytes {
+            OwnBytes::NotMatched => 0,
+            OwnBytes::MatchedByDebarAlone { .. } => OWN_BYTES_MATCHED_BY_DEBAR_ALONE,
+            OwnBytes::Matched {
+                recognising_types: false,
+                ..
+            } => OWN_BYTES_MATCHED,
+            OwnBytes::Matched {
+                recognising_types: true,
+                ..
+            } => OWN_BYTES_MATCHED | RECOGNISES_TYPES_IN_FULL_SCAN,
+        }
 }
 
 struct EncodedOffsetFinding<'d> {
@@ -307,6 +314,7 @@ pub fn build(
         let offset = EncodedOffsetFinding::of(description.found_at_an_offset.as_ref());
         let matched_as = match description.own_bytes {
             OwnBytes::Matched { as_kind, .. } => code_or_none(as_kind),
+            OwnBytes::MatchedByDebarAlone { as_kind } => as_kind.code(),
             OwnBytes::NotMatched => NO_KIND,
         };
         entries.push(KindEntry {
@@ -614,13 +622,19 @@ impl<'m> ObjectKinds<'m> {
         if !acts_as_found_by(found_by, offset_action.map(OffsetAction::kind)) {
             return Err(KindsMalformed::FoundByDebarAloneButRetypingItsHost);
         }
-        let own_bytes = if flag(OWN_BYTES_MATCHED) {
-            OwnBytes::Matched {
-                as_kind: kind_or_none(entry.matched_as.get())?,
+        let as_kind = kind_or_none(entry.matched_as.get())?;
+        let own_bytes = match (
+            flag(OWN_BYTES_MATCHED),
+            flag(OWN_BYTES_MATCHED_BY_DEBAR_ALONE),
+            as_kind,
+        ) {
+            (false, false, _) => OwnBytes::NotMatched,
+            (true, false, as_kind) => OwnBytes::Matched {
+                as_kind,
                 recognising_types: flag(RECOGNISES_TYPES_IN_FULL_SCAN),
-            }
-        } else {
-            OwnBytes::NotMatched
+            },
+            (false, true, Some(as_kind)) => OwnBytes::MatchedByDebarAlone { as_kind },
+            (false, true, None) | (true, true, _) => return Err(KindsMalformed::Layout),
         };
         Ok(Some(KindView {
             format_name,
@@ -700,7 +714,8 @@ mod tests {
 
     use super::{
         FOUND_BY_DEBAR_ALONE, FoundAtAnOffset, FoundBy, Hosts, KindDescription, KindsHeader,
-        KindsMalformed, KindsNotBuilt, ObjectKind, ObjectKinds, OwnBytes, RecognitionRank, build,
+        KindsMalformed, KindsNotBuilt, OWN_BYTES_MATCHED, ObjectKind, ObjectKinds, OwnBytes,
+        RecognitionRank, build,
     };
 
     const FLAGS_IN_AN_ENTRY_AT: usize = 6;
@@ -722,6 +737,43 @@ mod tests {
                 executable: false,
             },
         )])
+    }
+
+    fn kind_only_debar_matches_as(as_kind: ObjectKind) -> Vec<u8> {
+        let mut kinds = retyping_kind(FoundBy::TheReference);
+        for description in kinds.values_mut() {
+            description.own_bytes = OwnBytes::MatchedByDebarAlone { as_kind };
+        }
+        build(&kinds, None, None, &BTreeMap::new()).unwrap()
+    }
+
+    #[test]
+    fn a_kind_only_debar_matches_is_read_back_with_the_kind_it_is_matched_as() {
+        let bytes = kind_only_debar_matches_as(ObjectKind::Other);
+
+        let kinds = ObjectKinds::read(&bytes).unwrap();
+        let described = kinds.describe(ObjectKind::AppleDiskImage).unwrap().unwrap();
+
+        assert_eq!(
+            described.own_bytes,
+            OwnBytes::MatchedByDebarAlone {
+                as_kind: ObjectKind::Other
+            }
+        );
+    }
+
+    #[test]
+    fn a_kind_matched_by_debar_alone_and_by_the_reference_too_is_refused_when_read() {
+        let mut bytes = kind_only_debar_matches_as(ObjectKind::Other);
+        let flags_at = std::mem::size_of::<KindsHeader>() + FLAGS_IN_AN_ENTRY_AT;
+        bytes[flags_at] |= OWN_BYTES_MATCHED;
+
+        let kinds = ObjectKinds::read(&bytes).unwrap();
+
+        assert!(matches!(
+            kinds.describe(ObjectKind::AppleDiskImage),
+            Err(KindsMalformed::Layout)
+        ));
     }
 
     #[test]

@@ -55,7 +55,8 @@ use crate::carried_bytes::{
     ScannedInAPart, stretches_of, where_the_carrier_holds,
 };
 use crate::evidence::{
-    Alert, AlertPosition, Alerting, AlertsHeldUntilTheNextPass, HeldAlert, Repeats,
+    Alert, AlertPosition, Alerting, AlertsHeldUntilTheNextPass, AlertsWaitingForRequiredContent,
+    HeldAlert, Repeats,
 };
 use crate::extra_work::ExtraWork;
 use crate::format_modules::FormatModules;
@@ -279,6 +280,7 @@ fn scan_stopped_by(
         hash_trust_granted: Vec::new(),
         reported: Vec::new(),
         alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass::default(),
+        alerts_waiting_for_required_content: AlertsWaitingForRequiredContent::default(),
         detections_made: 0,
         limits: Vec::new(),
         limit_alerted: false,
@@ -699,6 +701,7 @@ struct Scan<'i, 'm, 's, 'r, 'o, 'b> {
     hash_trust_granted: Vec<HashTrustGranted<'o>>,
     reported: Vec<Reported>,
     alerts_held_until_the_next_pass: AlertsHeldUntilTheNextPass,
+    alerts_waiting_for_required_content: AlertsWaitingForRequiredContent,
     detections_made: usize,
     limits: Vec<LimitEvent>,
     limit_alerted: bool,
@@ -732,6 +735,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     fn scan_top_level(&mut self) -> Result<Flow, ScanFailure> {
         let flow = self.top_level_steps();
         let flow = self.stopped_if_the_work_was_spent(flow);
+        self.waiting_alerts_made_known();
         let flow = match flow {
             Ok(Flow::Abort) => Ok(Flow::Abort),
             Ok(required) if self.required_content_answers_the_first_match() => Ok(required),
@@ -758,6 +762,16 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         flow
     }
 
+    fn waiting_alerts_made_known(&mut self) {
+        if self.required_content_answers_the_first_match() || self.layers.top_level().trusted {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.alerts_waiting_for_required_content);
+        let (evidence, reported) = waiting.made_known();
+        self.current_mut().evidence.merge(evidence);
+        self.reported.extend(reported);
+    }
+
     fn required_content_answers_the_first_match(&self) -> bool {
         self.settings.matching == Matching::FirstMatch
             && (!self.reported.is_empty()
@@ -782,6 +796,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if self.waiting.is_empty() {
             return Ok(Flow::Continue);
         }
+        let flow = self.as_extra_content(Self::each_waiting_object_scanned);
+        self.waiting.clear();
+        flow
+    }
+
+    fn as_extra_content<T>(&mut self, scanning: impl FnOnce(&mut Self) -> T) -> T {
         let ledger = &self.ledger;
         let extra_work = self.extra_work;
         let extra_ledger = self
@@ -789,13 +809,12 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .get_or_insert_with(|| ledger.for_extra_content(extra_work.meter()));
         std::mem::swap(&mut self.ledger, extra_ledger);
         self.content = Content::Extra;
-        let flow = self.each_waiting_object_scanned();
+        let scanned = scanning(self);
         self.content = Content::Required;
         if let Some(extra_ledger) = self.extra_ledger.as_mut() {
             std::mem::swap(&mut self.ledger, extra_ledger);
         }
-        self.waiting.clear();
-        flow
+        scanned
     }
 
     fn each_waiting_object_scanned(&mut self) -> Result<Flow, ScanFailure> {
@@ -989,6 +1008,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         let of = self.current().id;
         let hooks_the_owner_reaches = self.current().hooks_reached_as;
         self.layers.push(Arrival::View, bytes, self.ledger.work());
+        self.pushed_view_matched(matched_as, of, hooks_the_owner_reaches)
+    }
+
+    fn pushed_view_matched(
+        &mut self,
+        matched_as: ObjectKind,
+        of: LayerId,
+        hooks_the_owner_reaches: Option<ObjectKind>,
+    ) -> Result<Child, ScanFailure> {
         self.current_mut().kind = Some(matched_as);
         self.current_mut().hooks_reached_as = hooks_the_owner_reaches;
         self.observer.view_pushed(self.current().id, of);
@@ -3949,21 +3977,15 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
     }
 
     fn own_bytes(&mut self, kind: ObjectKind) -> Result<OwnBytesPassed, ScanFailure> {
-        let OwnBytes::Matched {
-            as_kind,
-            recognising_types,
-        } = self.description(kind)?.own_bytes
-        else {
-            self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
-            return Ok(OwnBytesPassed::Finished {
-                matched_groups: MatchedGroups::default(),
-                waiting: FindsWaitingForTheParts {
-                    passed_as: kind,
-                    sought: TypesSought::NotAny,
-                    finds: Vec::new(),
-                    opened: OpenedStretches::default(),
-                },
-            });
+        let (as_kind, recognising_types) = match self.description(kind)?.own_bytes {
+            OwnBytes::Matched {
+                as_kind,
+                recognising_types,
+            } => (as_kind, recognising_types),
+            OwnBytes::MatchedByDebarAlone { as_kind } => {
+                return self.own_bytes_only_debar_matches(kind, as_kind);
+            }
+            OwnBytes::NotMatched => return Ok(self.own_bytes_not_matched(kind)),
         };
         let matched_as = as_kind.unwrap_or(kind);
         let sought = match TypesSought::of(recognising_types, self.current().arrival) {
@@ -4025,6 +4047,108 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             matched_groups,
             waiting,
         })
+    }
+
+    fn own_bytes_not_matched(&mut self, kind: ObjectKind) -> OwnBytesPassed {
+        self.current_mut().own_bytes_pass = OwnBytesPass::NotRunForThisKind;
+        OwnBytesPassed::Finished {
+            matched_groups: MatchedGroups::default(),
+            waiting: FindsWaitingForTheParts {
+                passed_as: kind,
+                sought: TypesSought::NotAny,
+                finds: Vec::new(),
+                opened: OpenedStretches::default(),
+            },
+        }
+    }
+
+    fn own_bytes_only_debar_matches(
+        &mut self,
+        kind: ObjectKind,
+        as_kind: ObjectKind,
+    ) -> Result<OwnBytesPassed, ScanFailure> {
+        match self.content {
+            Content::Required if self.ledger.charges_signature_trust() => {}
+            Content::Required => self.own_bytes_matched_with_alerts_waiting(as_kind)?,
+            Content::Extra => {
+                if let PassEnd::Aborted =
+                    self.pass(GroupSelection::ForKind(as_kind), &MatchedGroups::default())?
+                {
+                    return Ok(OwnBytesPassed::Aborted);
+                }
+            }
+        }
+        Ok(self.own_bytes_not_matched(kind))
+    }
+
+    fn own_bytes_matched_with_alerts_waiting(
+        &mut self,
+        as_kind: ObjectKind,
+    ) -> Result<(), ScanFailure> {
+        if self.settings.matching == Matching::FirstMatch
+            && self.alerts_waiting_for_required_content.hold_a_detection()
+        {
+            return Ok(());
+        }
+        let object = self.current().id;
+        let work = self.work_beyond_the_reference();
+        match self.trusted_above_without_charge_to_required_content(&work) {
+            Ok(false) => {}
+            Ok(true) => return Ok(()),
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, object);
+                return Ok(());
+            }
+        }
+        self.layers.mark_each_from_the_current_up_not_to_be_cached();
+        let evidence_before = std::mem::take(&mut self.current_mut().evidence);
+        let reported_before = std::mem::take(&mut self.reported);
+        let matched = self.as_extra_content(|scan| scan.own_bytes_matched_apart(as_kind));
+        let evidence = std::mem::replace(&mut self.current_mut().evidence, evidence_before);
+        let reported = std::mem::replace(&mut self.reported, reported_before);
+        self.alerts_waiting_for_required_content
+            .add(evidence, reported);
+        match matched {
+            Ok(_) => Ok(()),
+            Err(failure) => {
+                self.left_out_of_the_queue(extra_content_left_out_by(failure)?, object);
+                Ok(())
+            }
+        }
+    }
+
+    fn own_bytes_matched_apart(&mut self, as_kind: ObjectKind) -> Result<Flow, ScanFailure> {
+        if self.ledger.scan_time_spent() {
+            return self.limit_reached(Limit::ScanTime);
+        }
+        if let Err(limit) = self.ledger.count(self.current().bytes.length()) {
+            return self.limit_reached(limit);
+        }
+        let owner = self.current();
+        let of = owner.id;
+        let hooks_the_owner_reaches = owner.hooks_reached_as;
+        let bytes = owner
+            .bytes
+            .clone()
+            .read_again_and_metered_by(self.ledger.shared_work());
+        let place = Rc::new(self.layers.place_of_a_child());
+        self.layers.push_in_its_place(
+            Arrival::OwnBytesOnlyDebarMatches,
+            bytes,
+            place,
+            self.ledger.work(),
+        );
+        Ok(
+            match self.pushed_view_matched(as_kind, of, hooks_the_owner_reaches)? {
+                Child::Aborted => Flow::Abort,
+                Child::Scanned
+                | Child::Trusted
+                | Child::Refused(_)
+                | Child::Queued
+                | Child::LeftOutOfTheQueue
+                | Child::FailedOnItsOwn => Flow::Continue,
+            },
+        )
     }
 
     fn finds_waiting_for_the_parts(
