@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:48:40Z",
+ "generatedAt": "2026-12-25T11:54:48Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -39,7 +39,7 @@
    "label": "goal: Detection: text and web pages",
    "state": "not-started",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -50,6 +50,16 @@
      "number": 881,
      "title": "Seven rare things in web pages are read differently from ClamAV",
      "url": "https://github.com/debar-security/debar/issues/881",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1037,
+     "title": "Scripts encoded with Microsoft's Script Encoder are not decoded",
+     "url": "https://github.com/debar-security/debar/issues/1037",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -133,7 +143,7 @@
    "label": "goal: Detection: office documents",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 4,
     "closed14d": 5,
     "active": 1,
     "waiting": 0
@@ -160,6 +170,36 @@
        "harness": "pending"
       }
      }
+    },
+    {
+     "number": 1034,
+     "title": "Office documents encrypted with the program's default password are not decrypted",
+     "url": "https://github.com/debar-security/debar/issues/1034",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1035,
+     "title": "VBA modules the reference reads through the project's compiled stream are not matched",
+     "url": "https://github.com/debar-security/debar/issues/1035",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1036,
+     "title": "The macros of Word 6 and Word 95 documents are not read",
+     "url": "https://github.com/debar-security/debar/issues/1036",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 750,
@@ -229,13 +269,23 @@
    "label": "goal: Detection: PDF",
    "state": "active",
    "counts": {
-    "open": 3,
+    "open": 4,
     "closed14d": 1,
     "active": 3,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 756,
+     "title": "A /Crypt stream filter in a decryptable PDF is not applied as the reference applies it",
+     "url": "https://github.com/debar-security/debar/issues/756",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
     {
      "number": 826,
      "title": "Some PDF attachments are not decoded",
@@ -332,7 +382,7 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 17,
+    "open": 20,
     "closed14d": 8,
     "active": 10,
     "waiting": 0
@@ -508,9 +558,39 @@
      }
     },
     {
+     "number": 991,
+     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
+     "url": "https://github.com/debar-security/debar/issues/991",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 1005,
      "title": "A sound HFS+ volume in a disk image is never clean",
      "url": "https://github.com/debar-security/debar/issues/1005",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1038,
+     "title": "Uuencoded files outside mail, and CryptFF files, are not opened",
+     "url": "https://github.com/debar-security/debar/issues/1038",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1039,
+     "title": "ZIP members are not opened with the passwords an operator lists",
+     "url": "https://github.com/debar-security/debar/issues/1039",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -677,7 +757,7 @@
    "label": "goal: Detection: executables",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 3,
     "closed14d": 1,
     "active": 1,
     "waiting": 0
@@ -716,6 +796,16 @@
      "pr": null
     },
     {
+     "number": 1040,
+     "title": "Alerts the reference makes by default are missing",
+     "url": "https://github.com/debar-security/debar/issues/1040",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
      "number": 628,
      "title": "64-bit packed Windows executables are not unpacked",
      "url": "https://github.com/debar-security/debar/issues/628",
@@ -741,7 +831,7 @@
    "label": "goal: Detection: pictures",
    "state": "active",
    "counts": {
-    "open": 1,
+    "open": 2,
     "closed14d": 2,
     "active": 1,
     "waiting": 0
@@ -768,6 +858,16 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 879,
+     "title": "Some small undamaged GIFs get no fingerprint",
+     "url": "https://github.com/debar-security/debar/issues/879",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 707,
@@ -807,13 +907,23 @@
    "label": "goal: Detection: signature programs",
    "state": "not-started",
    "counts": {
-    "open": 0,
+    "open": 1,
     "closed14d": 2,
     "active": 0,
     "waiting": 0
    },
    "measurement": null,
    "issues": [
+    {
+     "number": 1044,
+     "title": "One official signature program and many calls programs may make are not supported",
+     "url": "https://github.com/debar-security/debar/issues/1044",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
     {
      "number": 413,
      "title": "Hook programs are named only where the reference reaches their hook point, and fold their debug answers as the reference does",
@@ -853,7 +963,7 @@
    "label": "goal: Same detections proven by the harness",
    "state": "active",
    "counts": {
-    "open": 2,
+    "open": 5,
     "closed14d": 11,
     "active": 2,
     "waiting": 0
@@ -901,6 +1011,36 @@
        "harness": "none"
       }
      }
+    },
+    {
+     "number": 1041,
+     "title": "YARA rule files do not load",
+     "url": "https://github.com/debar-security/debar/issues/1041",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1042,
+     "title": "Some database kinds the reference loads are refused",
+     "url": "https://github.com/debar-security/debar/issues/1042",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1043,
+     "title": "Some forms of body and logical signatures are refused",
+     "url": "https://github.com/debar-security/debar/issues/1043",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
     },
     {
      "number": 18,
@@ -2252,9 +2392,9 @@
     ],
     "missingRequirements": [],
     "commit": {
-     "sha": "b5dbefcb25e1dc3cac7edcf9a69bd4cea15a4957",
-     "committedAt": "2026-12-25T11:25:32Z",
-     "commitsBehindMain": 0,
+     "sha": "7ed8d55aa132b5a215edc74f02634e8541409f76",
+     "committedAt": "2026-12-25T10:25:17Z",
+     "commitsBehindMain": 1,
      "mainHead": "b5dbefcb25e1dc3cac7edcf9a69bd4cea15a4957"
     },
     "checks": {
@@ -2997,7 +3137,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 125,
+    "open": 122,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -3825,16 +3965,6 @@
      "pr": null
     },
     {
-     "number": 756,
-     "title": "A /Crypt stream filter in a decryptable PDF is not applied as the reference applies it",
-     "url": "https://github.com/debar-security/debar/issues/756",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 765,
      "title": "One scan's stated peak does not say where the matcher's resting parts are counted",
      "url": "https://github.com/debar-security/debar/issues/765",
@@ -3978,16 +4108,6 @@
      "number": 875,
      "title": "spill.space at auto does not count the image's copy in the same temporary space, so a start that could fit is refused",
      "url": "https://github.com/debar-security/debar/issues/875",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 879,
-     "title": "Some small undamaged GIFs get no fingerprint",
-     "url": "https://github.com/debar-security/debar/issues/879",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
@@ -4158,16 +4278,6 @@
      "number": 982,
      "title": "The digest of the settings follows the free disk space",
      "url": "https://github.com/debar-security/debar/issues/982",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
-     "number": 991,
-     "title": "A bzip2 file with randomised blocks keeps the detections of its content",
-     "url": "https://github.com/debar-security/debar/issues/991",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
