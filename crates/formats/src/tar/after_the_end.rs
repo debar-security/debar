@@ -4,14 +4,14 @@ use debar_matching::ByteWork;
 use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::accounts::Accounts;
-use crate::after_an_archives_end::{EntryTheEndCuts, HandedOn, what_follows_the_end};
+use crate::after_an_archives_end::{EntryTheEndCuts, FirstHeader, HandedOn, what_follows_the_end};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::tar::header::{
     BLOCK_BYTES, BLOCK_LENGTH, Block, a_reader_finds_its_checksum, blocks_for, checksum_holds,
     size_of_the_data_after,
 };
-use crate::tar::where_readers_differ::WhereReadersDiffer;
+use crate::tar::known_entries::KnownEntries;
 
 const UNITS_FOR_A_BLOCK: u64 = 64;
 const BLOCKS_READ_AT_ONCE: u64 = 128 * BLOCK_LENGTH;
@@ -19,7 +19,7 @@ const BLOCKS_READ_AT_ONCE: u64 = 128 * BLOCK_LENGTH;
 #[derive(Debug, Default)]
 pub struct AfterTheEnd {
     pub handed_on: HandedOn,
-    pub readers_differ_from: Option<u64>,
+    pub unknown_from: Option<u64>,
 }
 
 pub fn after_the_end(
@@ -34,31 +34,31 @@ pub fn after_the_end(
     match archives_in(&archive, rest) {
         Err(InputError::WorkSpent) => Ok(AfterTheEnd {
             handed_on: HandedOn::only(rest),
-            readers_differ_from: None,
+            unknown_from: None,
         }),
         found => found,
     }
 }
 
 fn archives_in(archive: &Object<'_>, rest: ObjectWindow) -> Result<AfterTheEnd, InputError> {
-    let differ = RefCell::new(WhereReadersDiffer::default());
+    let known = RefCell::new(KnownEntries::default());
     let handed_on = HandedOn::archives_in(
         rest,
-        |from| first_header_from(archive, from, &mut differ.borrow_mut()),
+        |from| first_header_from(archive, from, &mut known.borrow_mut()),
         |from| {
-            let mut in_this_archive = WhereReadersDiffer::default();
+            let mut in_this_archive = KnownEntries::default();
             let cut = entry_the_end_cuts(archive, from, |at, block| {
                 in_this_archive.header(archive, at, block).map(drop)
             })?;
-            if let (Some(_), Some(from)) = (cut, in_this_archive.from()) {
-                differ.borrow_mut().differ_from(from);
+            if let (Some(_), Some(from)) = (cut, in_this_archive.unknown_from()) {
+                known.borrow_mut().is_unknown_from(from);
             }
             Ok(cut)
         },
     )?;
     Ok(AfterTheEnd {
         handed_on,
-        readers_differ_from: differ.into_inner().from(),
+        unknown_from: known.into_inner().unknown_from(),
     })
 }
 
@@ -98,8 +98,8 @@ pub fn entry_the_end_cuts(
 fn first_header_from(
     archive: &Object<'_>,
     from: u64,
-    differ: &mut WhereReadersDiffer,
-) -> Result<Option<u64>, InputError> {
+    known: &mut KnownEntries,
+) -> Result<Option<FirstHeader>, InputError> {
     let mut at = from;
     let mut blocks = Vec::new();
     while at < archive.length() {
@@ -112,11 +112,13 @@ fn first_header_from(
         let (whole, _) = blocks.as_chunks::<BLOCK_BYTES>();
         for (block, at) in whole.iter().zip((at..).step_by(BLOCK_BYTES)) {
             if checksum_holds(block) {
-                differ.archive_after_the_end(at, block);
-                return Ok(Some(at));
+                return Ok(Some(FirstHeader {
+                    at,
+                    opened_as: known.kind_of_the_archive_after_the_end(at, block),
+                }));
             }
             if a_reader_finds_its_checksum(block) {
-                differ.differ_from(at);
+                known.is_unknown_from(at);
             }
         }
         at = at.saturating_add(taken);
@@ -145,7 +147,7 @@ mod tests {
         digested.charge_bytes(ByteWork::Digested, bytes.try_into().unwrap());
         let searched = units_for(vec![b'x'; bytes], |archive| {
             assert_eq!(
-                first_header_from(archive, 0, &mut WhereReadersDiffer::default()).unwrap(),
+                first_header_from(archive, 0, &mut KnownEntries::default()).unwrap(),
                 None
             );
         });

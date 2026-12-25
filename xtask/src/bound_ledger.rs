@@ -407,7 +407,7 @@ pub const LEDGER: &[RecordedBound] = &[
         path: "crates/formats/src/tar/extended_records.rs",
         name: "LONGEST_KEY",
         basis: Basis::Format {
-            fact: "the longest key read in an extended record is SCHILY.realsize with its equals sign, 16 bytes",
+            fact: "the longest key looked for in the blocks of an extended header is SCHILY.realsize, 15 bytes",
         },
     },
     RecordedBound {

@@ -28,6 +28,8 @@ const INSTRUCTIONS_A_UNIT_STANDS_FOR: u64 = 35;
 const MOST_WORK_DONE_FOR_THE_WORK_CHARGED: u64 = 2;
 const ARCHIVE_BYTES: usize = 512 * 1024;
 const BLOCK: usize = 512;
+const CHECKSUM: std::ops::Range<usize> = 148..156;
+const TYPE_END: usize = 157;
 
 fn image() -> (ScratchDirectory, CompiledImage) {
     let directory = scratch_directory("tar-and-cpio-walk-cost").unwrap();
@@ -45,6 +47,20 @@ fn repeated(record: &[u8]) -> Vec<u8> {
 
 fn ended(archive: Vec<u8>) -> Vec<u8> {
     [archive, vec![0; 2 * BLOCK]].concat()
+}
+
+fn long_name_without_a_zero() -> Vec<u8> {
+    let name = "a".repeat(100);
+    let mut header = Entry::of_type(&name, b'L', b"").declaring(1 << 30).header();
+    for byte in &mut header[TYPE_END..] {
+        if *byte == 0 {
+            *byte = b' ';
+        }
+    }
+    header[CHECKSUM].fill(b' ');
+    let sum: u32 = header.iter().map(|byte| u32::from(*byte)).sum();
+    header[CHECKSUM].copy_from_slice(format!("{sum:06o}  ").as_bytes());
+    header
 }
 
 fn walks() -> Vec<(&'static str, Vec<u8>)> {
@@ -130,6 +146,57 @@ fn walks() -> Vec<(&'static str, Vec<u8>)> {
     ]
 }
 
+fn walks_of_known_headers() -> Vec<(&'static str, Vec<u8>)> {
+    let file = Entry::file("f", b"abcdefgh");
+    vec![
+        (
+            "hard links that declare a size, one after another",
+            ended(repeated(
+                &Entry::of_type("l", b'1', b"").declaring(1 << 30).header(),
+            )),
+        ),
+        (
+            "one extended header of many known records",
+            tar_archive(&[
+                Entry::of_type(
+                    "PaxHeader",
+                    b'x',
+                    &b"11 mtime=1\n".repeat(ARCHIVE_BYTES / 11),
+                ),
+                file.clone(),
+            ]),
+        ),
+        (
+            "extended headers of known records",
+            ended(repeated(
+                &[
+                    Entry::of_type("PaxHeader", b'x', b"11 mtime=1\n").record(),
+                    Entry::file("f", b"").header(),
+                ]
+                .concat(),
+            )),
+        ),
+        (
+            "long names before files",
+            ended(repeated(
+                &[
+                    Entry::of_type("././@LongLink", b'L', &b"a/".repeat(250)).record(),
+                    Entry::file("f", b"").header(),
+                ]
+                .concat(),
+            )),
+        ),
+        (
+            "long names the end cuts, one after another",
+            [
+                tar_archive(std::slice::from_ref(&file)),
+                repeated(&long_name_without_a_zero()),
+            ]
+            .concat(),
+        ),
+    ]
+}
+
 fn work_units_to_scan(image: &Path, input: &Path) -> u64 {
     let measured = run(Command::new(&release_binaries().unwrap().debar)
         .arg("measure-scan")
@@ -169,7 +236,7 @@ fn walking_a_tar_or_a_cpio_never_costs_more_than_twice_what_it_is_charged() {
     write_file(&input, &tar_archive(&[Entry::file("f", b"abcdefgh")])).unwrap();
     let started = instructions_to_scan(&compiled.image, &input, &directory);
     let mut too_costly = Vec::new();
-    for (named, archive) in walks() {
+    for (named, archive) in walks().into_iter().chain(walks_of_known_headers()) {
         write_file(&input, &archive).unwrap();
         let spent =
             instructions_to_scan(&compiled.image, &input, &directory).saturating_sub(started);

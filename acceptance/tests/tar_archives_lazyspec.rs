@@ -355,6 +355,15 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
             &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"][..],
         ),
         (
+            "an archive whose first file is named as a program begins",
+            [
+                archive.as_slice(),
+                &tar_archive(&[Entry::file("MZ", &marked("ONESTART"))]),
+            ]
+            .concat(),
+            &["Test.StartsOne.UNOFFICIAL"],
+        ),
+        (
             "an archive further on",
             [archive.as_slice(), &rubbish, &appended].concat(),
             &["Test.StartsOne.UNOFFICIAL", "Test.StartsTwo.UNOFFICIAL"],
@@ -412,7 +421,14 @@ fn what_follows_a_tars_end_is_scanned_as_extra_content() {
     ] {
         let native = native_scan(&directory, &compiled.image, &contents);
         assert_eq!(native.0, found, "{REQUIREMENT}: {what}");
-        assert_eq!(native.1, Vec::<String>::new(), "{REQUIREMENT}: {what}");
+        let named: &[&str] = if what.starts_with("an entry of no name") {
+            &["damaged-structure"]
+        } else {
+            &[]
+        };
+        let mut every = native.1;
+        every.dedup();
+        assert_eq!(every, named, "{REQUIREMENT}: {what}");
         let reported = objects(&directory, &compiled.image, &contents, &[]);
         assert_eq!(members(&reported).len(), 1, "{REQUIREMENT}: {what}");
         assert!(
@@ -435,17 +451,10 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
         Entry::of_type("././@LongLink", b'L', path),
         Entry::of_type("PaxHeader", b'x', record),
         file.clone(),
-        Entry::of_type("link", b'2', b"").declaring(4_000),
+        Entry::of_type("link", b'1', b"").declaring(4_000),
         file.clone(),
     ]);
-    let mut in_base_256 = file.record();
-    in_base_256[124..136].copy_from_slice(b"\x80\0\0\0\0\0\0\0\0\0\x02\0");
-    in_base_256[148..156].copy_from_slice(b"        ");
-    let sum: u32 = in_base_256[..BLOCK]
-        .iter()
-        .map(|byte| u32::from(*byte))
-        .sum();
-    in_base_256[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let in_base_256 = with_bytes(&file, 124, b"\x80\0\0\0\0\0\0\0\0\0\x02\0");
     let mut cases = vec![
         ("an intact archive", whole.clone(), None),
         (
@@ -468,7 +477,7 @@ fn a_tar_holding_data_no_file_was_read_from_is_incomplete_naming_it() {
                 Entry::of_type("metadata", *of_type, &lines),
                 file.clone(),
             ]),
-            Some("bytes-in-use"),
+            Some("damaged-structure"),
         ));
     }
     for (what, archive, named) in cases {
@@ -500,10 +509,20 @@ fn extended(type_flag: u8, name: &str, value: &str) -> Entry {
     Entry::of_type("PaxHeader", type_flag, &extended_record(name, value))
 }
 
+fn with_bytes(entry: &Entry, at: usize, bytes: &[u8]) -> Vec<u8> {
+    let mut record = entry.record();
+    let data = record.split_off(BLOCK);
+    record[at..at + bytes.len()].copy_from_slice(bytes);
+    record[148..156].fill(b' ');
+    let sum: u32 = record.iter().map(|byte| u32::from(*byte)).sum();
+    record[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    [record, data].concat()
+}
+
 #[test]
-fn a_tar_that_readers_could_take_differently_is_named_and_its_other_files_are_scanned() {
+fn a_tar_with_a_header_in_no_known_form_is_named_and_its_other_files_are_scanned() {
     const REQUIREMENT: &str =
-        "A TAR That Readers Could Take Differently Is Named And Its Other Files Are Scanned";
+        "A TAR With A Header In No Known Form Is Named And Its Other Files Are Scanned";
     let (directory, compiled) = databases("tar-sizes-disagree", "");
     let marked = |mark: &str| {
         let mut contents = mark.as_bytes().to_vec();
@@ -540,10 +559,22 @@ fn a_tar_that_readers_could_take_differently_is_named_and_its_other_files_are_sc
         (
             "a size a link declares, over data that reads as headers",
             [
-                Entry::of_type("link", b'2', b"")
+                Entry::of_type("link", b'1', b"")
                     .declaring(2 * BLOCK)
                     .header(),
                 swallowing.record(),
+                ended.clone(),
+            ]
+            .concat(),
+            found,
+        ),
+        (
+            "a header without a mark in what a link's size covers",
+            [
+                Entry::of_type("link", b'1', b"")
+                    .declaring(2 * BLOCK)
+                    .header(),
+                with_bytes(&swallowing, 400, b"\x01"),
                 ended.clone(),
             ]
             .concat(),
@@ -565,7 +596,9 @@ fn a_tar_that_readers_could_take_differently_is_named_and_its_other_files_are_sc
         let names_damage = native.1.contains(&"damaged-structure".to_owned());
         assert_eq!(
             names_damage,
-            what.ends_with("than its header's") || what.ends_with("than a header's"),
+            what.ends_with("than its header's")
+                || what.ends_with("than a header's")
+                || what.starts_with("a header"),
             "{REQUIREMENT}: {what}"
         );
         let reported = objects(&directory, &compiled.image, &archive, &[]);
@@ -610,7 +643,12 @@ fn a_sparse_file_in_a_tar_is_named_as_not_built() {
         ("a map of holes", sparse_with("SUN.holesdata", " 0 512")),
         (
             "an entry of its own type",
-            tar_archive(&[Entry::of_type("a", b'S', &file.data), file.clone()]),
+            [
+                with_bytes(&Entry::of_type("a", b'S', &file.data), 257, b"ustar  \0"),
+                file.record(),
+                vec![0; 2 * BLOCK],
+            ]
+            .concat(),
         ),
     ] {
         let (found, named, verdict) = native_scan(&directory, &compiled.image, &archive);

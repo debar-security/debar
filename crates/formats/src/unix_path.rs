@@ -12,7 +12,12 @@ pub fn names_a_path(object: &Object<'_>, window: ObjectWindow) -> Result<bool, I
     }
     let mut path = vec![0; usize::try_from(window.length).unwrap_or(0)];
     object.read_at(window.offset, &mut path)?;
-    Ok(path
-        .split(|byte| *byte == b'/')
-        .all(|name| name.len() <= LONGEST_NAME_IN_A_PATH && !name.iter().any(u8::is_ascii_control)))
+    Ok(is_a_path_a_reader_can_open(&path))
+}
+
+pub fn is_a_path_a_reader_can_open(path: &[u8]) -> bool {
+    u64::try_from(path.len()).is_ok_and(|length| length <= LONGEST_PATH)
+        && path.split(|byte| *byte == b'/').all(|name| {
+            name.len() <= LONGEST_NAME_IN_A_PATH && !name.iter().any(u8::is_ascii_control)
+        })
 }

@@ -5,7 +5,9 @@ mod entries;
 mod extended_records;
 mod header;
 mod headers_passed_over;
-mod where_readers_differ;
+mod known_entries;
+mod known_header;
+mod known_records;
 
 use debar_image::ObjectKind;
 use debar_platform::input::InputError;
