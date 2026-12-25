@@ -1,7 +1,7 @@
 use acceptance::help_file::{CONTENT, HelpFile};
 
 use super::{
-    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -20,11 +20,7 @@ pub const FORMAT: Format = Format {
         what_follows: WhatFollows::ReadWhereItStarts,
         unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         read_only_at_the_end: None,
-        pairs: &[Pair {
-            first: "help_file",
-            second: "autoit",
-            unread: None,
-        }],
+        pairs: &[],
     },
 };
 

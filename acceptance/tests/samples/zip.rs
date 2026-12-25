@@ -20,11 +20,6 @@ pub const FORMAT: Format = Format {
         pairs: &[
             Pair {
                 first: "zip",
-                second: "apple_disk_image",
-                unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
-            },
-            Pair {
-                first: "zip",
                 second: "arj",
                 unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
             },

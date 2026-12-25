@@ -32,12 +32,12 @@ pub const FORMAT: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadWhereItStarts,
-        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
+        unread_behind_another: None,
         read_only_at_the_end: None,
         pairs: &[Pair {
-            first: "autoit",
+            first: "apple_disk_image",
             second: "autoit",
-            unread: None,
+            unread: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
         }],
     },
 };

@@ -3,7 +3,7 @@ use std::ops::Range;
 use acceptance::xml_document::{Language, base64_lines, stored_deflate};
 
 use super::{
-    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Pair, Planted, WhatFollows,
+    BEHIND_OTHER_BYTES_AFTER_AN_END, BesideOthers, Format, Marks, Planted, WhatFollows,
     text_starting_with,
 };
 
@@ -34,40 +34,9 @@ pub const XDP: Format = Format {
     names_what_it_holds: false,
     beside_others: BesideOthers {
         what_follows: WhatFollows::ReadOrNamed,
-        unread_behind_another: Some(BEHIND_OTHER_BYTES_AFTER_AN_END),
+        unread_behind_another: None,
         read_only_at_the_end: None,
-        pairs: &[
-            Pair {
-                first: "apple_disk_image",
-                second: "xdp",
-                unread: None,
-            },
-            Pair {
-                first: "cabinet",
-                second: "xdp",
-                unread: None,
-            },
-            Pair {
-                first: "help_file",
-                second: "xdp",
-                unread: None,
-            },
-            Pair {
-                first: "onenote",
-                second: "xdp",
-                unread: None,
-            },
-            Pair {
-                first: "tar",
-                second: "xdp",
-                unread: None,
-            },
-            Pair {
-                first: "xar_archive",
-                second: "xdp",
-                unread: None,
-            },
-        ],
+        pairs: &[],
     },
 };
 

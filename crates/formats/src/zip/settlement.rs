@@ -266,13 +266,12 @@ pub struct EndOfTheArchive {
 }
 
 pub fn end_of_an_archive(archive: &Object<'_>, _: &BoundedMemory) -> Result<Vec<u64>, InputError> {
-    Ok(last_end_record(archive)?
-        .map(|end_record| {
-            let comment_at = end_record.at.saturating_add(END_RECORD_LENGTH);
-            let behind_the_comment = comment_at.saturating_add(end_record.comment_length);
-            vec![comment_at, behind_the_comment]
-        })
-        .unwrap_or_default())
+    let Some(end_record) = last_end_record(archive)? else {
+        return Ok(Vec::new());
+    };
+    let comment_at = end_record.at.saturating_add(END_RECORD_LENGTH);
+    let behind_the_comment = comment_at.saturating_add(end_record.comment_length);
+    Ok(vec![comment_at, behind_the_comment])
 }
 
 pub fn end_of_the_archive(archive: &Object<'_>) -> Result<Option<EndOfTheArchive>, InputError> {

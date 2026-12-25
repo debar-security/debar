@@ -35,3 +35,35 @@ fn end_of_the_zlib_body(file: &Object<'_>) -> Result<Option<u64>, InputError> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write as _;
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn end_of(file: &[u8]) -> Vec<u64> {
+        let object = Object::held(file.to_vec(), WorkMeter::unlimited());
+        end_of_a_file(&object, &BoundedMemory::bounded_by(Some(1 << 20))).unwrap()
+    }
+
+    #[test]
+    fn a_file_ends_where_its_length_or_its_compressed_body_does() {
+        let tail = b"what stands behind";
+        let plain = [&b"FWS\x08\x30\0\0\0"[..], &[7; 40]].concat();
+        assert_eq!(end_of(&[&plain[..], tail].concat()), [48]);
+        assert!(end_of(&plain[..40]).is_empty());
+        let mut packed = flate2::write::ZlibEncoder::new(
+            b"CWS\x08\x30\0\0\0".to_vec(),
+            flate2::Compression::best(),
+        );
+        packed.write_all(&[7; 40]).unwrap();
+        let packed = packed.finish().unwrap();
+        assert_eq!(end_of(&[&packed[..], tail].concat()), [packed.length()]);
+        assert!(end_of(&packed[..packed.len() - 6]).is_empty());
+        let lzma = [&b"ZWS\x0d\x30\0\0\0\x09\0\0\0"[..], &[0; 14], tail].concat();
+        assert_eq!(end_of(&lzma), [26]);
+    }
+}

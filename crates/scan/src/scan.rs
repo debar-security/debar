@@ -1549,6 +1549,32 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             not_read.clear();
             more_were_not_read = false;
         }
+        self.name_what_settling_shows(settled, named)?;
+        if !unread_is_scanned {
+            if !not_read.iter().all(ListedMember::holds_nothing) {
+                self.damage_named_where_it_matters();
+            }
+            return Ok(());
+        }
+        if more_were_not_read {
+            let parent = self.current().id;
+            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
+        }
+        let handed_on: BTreeSet<u64> = not_read.iter().map(|member| member.starts_at).collect();
+        self.current_mut()
+            .members_left_out
+            .retain(|(starts_at, _)| !handed_on.contains(starts_at));
+        for member in not_read {
+            self.listed_member_scanned(member)?;
+        }
+        Ok(())
+    }
+
+    fn name_what_settling_shows(
+        &mut self,
+        settled: Result<Settled, ModuleError>,
+        named: bool,
+    ) -> Result<(), ScanFailure> {
         match settled {
             Ok(Settled::EveryListedMemberIsAccountedFor) => {}
             Ok(
@@ -1569,23 +1595,6 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             Err(ModuleError::Store(StoreError::Fault(fault))) => {
                 return Err(ScanFailure::Store(fault));
             }
-        }
-        if !unread_is_scanned {
-            if !not_read.iter().all(ListedMember::holds_nothing) {
-                self.damage_named_where_it_matters();
-            }
-            return Ok(());
-        }
-        if more_were_not_read {
-            let parent = self.current().id;
-            self.left_out_of_the_queue(Limit::ExtraFiles, parent);
-        }
-        let handed_on: BTreeSet<u64> = not_read.iter().map(|member| member.starts_at).collect();
-        self.current_mut()
-            .members_left_out
-            .retain(|(starts_at, _)| !handed_on.contains(starts_at));
-        for member in not_read {
-            self.listed_member_scanned(member)?;
         }
         Ok(())
     }

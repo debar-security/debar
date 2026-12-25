@@ -88,3 +88,49 @@ fn length_passed_over_by(word: &[u8]) -> u64 {
         .filter_map(|bytes| u64::try_from(bytes).ok())
         .fold(length, u64::saturating_add)
 }
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn end_of(document: &[u8]) -> Vec<u64> {
+        let object = Object::held(document.to_vec(), WorkMeter::unlimited());
+        end_of_a_document(&object, &BoundedMemory::bounded_by(Some(1 << 20))).unwrap()
+    }
+
+    fn ends_with_its_last_byte(document: &[u8]) {
+        let length = document.length();
+        assert_eq!(end_of(document), [length]);
+        assert_eq!(end_of(&[document, b"{more} }"].concat()), [length]);
+    }
+
+    #[test]
+    fn a_document_ends_with_the_brace_that_closes_its_first_group() {
+        ends_with_its_last_byte(b"{\\rtf1 words}");
+        ends_with_its_last_byte(b"{\\rtf1 {\\b words} {{}} here}");
+        ends_with_its_last_byte(b"{\\rtf1 \\} \\{ \\\\}");
+        assert!(end_of(b"{\\rtf1 {words}").is_empty());
+        assert!(end_of(b"{\\rtf1 words\\}").is_empty());
+        assert!(end_of(b"").is_empty());
+    }
+
+    #[test]
+    fn a_brace_in_binary_data_closes_nothing() {
+        ends_with_its_last_byte(b"{\\rtf1 {\\bin4 }}}}} here}");
+        ends_with_its_last_byte(b"{\\rtf1 {\\binary}}");
+        assert!(end_of(b"{\\rtf1 {\\bin99 }}}}}").is_empty());
+    }
+
+    #[test]
+    fn a_control_word_cut_by_the_end_of_a_piece_is_read_whole() {
+        let piece = usize::try_from(SEARCHED_AT_ONCE).unwrap();
+        for before in piece.saturating_sub(24)..piece.saturating_add(4) {
+            let mut document = b"{\\rtf1 ".to_vec();
+            document.resize(before, b'a');
+            document.extend_from_slice(b"\\bin00003 }}}\\}}");
+            ends_with_its_last_byte(&document);
+        }
+    }
+}
