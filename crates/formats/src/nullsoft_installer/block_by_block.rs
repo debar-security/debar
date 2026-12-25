@@ -25,7 +25,7 @@ use crate::nullsoft_installer::parts::{
 };
 use crate::nullsoft_installer::script::{
     AfterAnUninstaller, FileNamed, Left, LeftByTheWalk, NamedByTheScript, ReadAtNamedPlaces,
-    UninstallerNamed, read_on_from, taken_up_to,
+    UninstallerNamed, lists_a_script, read_on_from, taken_up_to,
 };
 use crate::nullsoft_installer::uninstaller::{WholeUninstaller, WrittenBy, is_a_list_of_patches};
 use crate::object::Object;
@@ -123,6 +123,10 @@ impl BlockByBlock {
             the_references: None,
             ..Self::as_both_read(Coding::Bzip2, header)
         }
+    }
+
+    pub const fn is_as_written(&self) -> bool {
+        self.own.is_some()
     }
 
     pub fn goes_on<'o>(
@@ -790,6 +794,44 @@ impl Reading {
             is_damaged: made.ended.is_damage(),
             packed_bytes_used: made.read.length,
         }
+    }
+}
+
+pub fn first_block_holds_a_script(
+    installer: &Object<'_>,
+    header: &FirstHeader,
+    context: &mut ModuleContext,
+) -> Result<bool, ModuleError> {
+    let Some(beyond) = context.beyond_the_reference() else {
+        return Ok(false);
+    };
+    let installer = read_beyond_the_reference(installer, &beyond);
+    let mut walk = BlockByBlock::as_written(*header);
+    let Some(block) = walk.block_at(FIRST_HEADER_BYTES, &installer)? else {
+        return Ok(false);
+    };
+    let holds_one = |bytes: Object<'_>| {
+        Ok(bytes.length() >= u64::from(header.header_length) && lists_a_script(&bytes)?)
+    };
+    if !block.is_packed {
+        let bytes = installer.window(block.window.offset, block.window.length);
+        return bytes.map_or(Ok(false), holds_one);
+    }
+    let coding = coding_at(&installer, block.window)?;
+    let window_left = WindowLeft::default();
+    let when = WhenItDoesNotFit::IsRefused;
+    let made = decode(
+        &installer,
+        block.window,
+        coding,
+        &window_left,
+        when,
+        &beyond,
+    )?;
+    match (made.ended, made.kept) {
+        (BlockEnd::OfTheStream(_), Some(kept)) => holds_one(Object::kept(kept, installer.work())),
+        (BlockEnd::OfTheStream(_), None) => Ok(false),
+        (BlockEnd::Refused(_) | BlockEnd::PastTheMostWritten, _) => Ok(true),
     }
 }
 

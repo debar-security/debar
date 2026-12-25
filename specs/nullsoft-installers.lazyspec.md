@@ -29,6 +29,7 @@ What a scan finds inside an installer made with NSIS, the Nullsoft Scriptable In
 
 - The script gives the place of each file it installs. Where none of the files taken one after another starts at such a place, the file there is an object of its own, once, however often the script names it.
 - That finds a file inside another one, behind a length that leads astray, or, where each file is compressed by itself, behind the end the installer states.
+- An installer that reads both as files compressed by themselves and as files compressed as one is scanned as both.
 - Files laid over one another are scanned until they come to four times the bytes there are. The rest is left out, and the installer names `extra-content`.
 
 ## The Uninstaller An NSIS Installer Writes Is Scanned Whole In Native Mode As Extra Content

@@ -577,3 +577,40 @@ fn an_uninstaller_no_block_of_the_walk_holds_is_found_whole() {
         );
     }
 }
+
+#[test]
+fn an_installer_that_reads_both_as_blocks_and_as_one_stream_is_read_both_ways() {
+    const HEADER_LENGTH: usize = 128;
+    const FIRST_BLOCK: usize = 1024;
+    let mut script = script(&[Entry::Extracts { file_at: 0 }], Pointers::Of32Bits);
+    script.resize(HEADER_LENGTH, 0);
+    let run = [script.as_slice(), &block(TEXT, Method::Stored).unwrap()].concat();
+    let mut blocks = vec![0, 4, 0, 0x80, 0, 0, 0];
+    blocks.extend(Method::Deflate.packed(&run).unwrap());
+    blocks.resize(4 + FIRST_BLOCK, 0);
+    blocks.extend(block(PROGRAM, Method::Deflate).unwrap());
+    blocks.extend(0x7fff_ffff_u32.to_le_bytes());
+    let read = read(&installer_around(&blocks, HEADER_LENGTH, 0, CHECKSUM));
+    for file in [TEXT, PROGRAM] {
+        assert!(read.found.iter().any(|found| found.bytes == file));
+    }
+}
+
+#[test]
+fn a_header_stored_as_it_is_that_also_starts_one_stream_is_read_both_ways() {
+    const HEADER_LENGTH: usize = 1024;
+    let file = block(TEXT, Method::Stored).unwrap();
+    let in_one_stored_block = u16::try_from(HEADER_LENGTH + file.len()).unwrap();
+    let mut blocks = vec![0; HEADER_LENGTH + 10];
+    blocks[..4].copy_from_slice(&u32::try_from(HEADER_LENGTH).unwrap().to_le_bytes());
+    blocks[4] = 4;
+    blocks[8..10].copy_from_slice(&in_one_stored_block.to_le_bytes());
+    blocks.extend(&file);
+    let length = length_of(&blocks[HEADER_LENGTH + 8..]);
+    blocks[HEADER_LENGTH + 4..HEADER_LENGTH + 8].copy_from_slice(&length.to_le_bytes());
+    blocks.extend(block(PROGRAM, Method::Stored).unwrap());
+    let read = read(&installer_around(&blocks, HEADER_LENGTH, 0, CHECKSUM));
+    for file in [TEXT, PROGRAM] {
+        assert!(read.found.iter().any(|found| found.bytes == file));
+    }
+}

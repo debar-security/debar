@@ -16,10 +16,11 @@ mod uninstaller;
 
 use std::collections::VecDeque;
 
-use debar_image::{EngineFeature, ObjectKind};
+use debar_image::{EngineFeature, FoundBy, ObjectKind};
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
+use crate::beyond_the_reference::contained_beyond_the_reference;
 use crate::context::ModuleContext;
 use crate::facts::LeftByASwitch;
 use crate::formats::Format;
@@ -27,7 +28,9 @@ use crate::limits::Limit;
 use crate::module::{
     FeatureSwitch, FormatModule, ModuleError, ModuleOutput, ObjectWindow, PartSource, Stage,
 };
-use crate::nullsoft_installer::block_by_block::{BlockByBlock, coding_at};
+use crate::nullsoft_installer::block_by_block::{
+    BlockByBlock, coding_at, first_block_holds_a_script,
+};
 use crate::nullsoft_installer::compression::{
     COMPRESSED, Coding, Layout, guessed_as_the_reference_does,
 };
@@ -217,7 +220,37 @@ fn chosen<'o>(
             }
         }
     }
+    walks.extend(as_the_other_layout(installer, header, &walks, context)?);
     Ok(walks)
+}
+
+fn as_the_other_layout<'o>(
+    installer: &Object<'o>,
+    header: FirstHeader,
+    walks: &VecDeque<Walk<'o>>,
+    context: &mut ModuleContext,
+) -> Result<Option<Walk<'o>>, ModuleError> {
+    let is_read_in_blocks = walks
+        .iter()
+        .any(|walk| matches!(walk, Walk::BlockByBlock(walk) if walk.is_as_written()));
+    if !is_read_in_blocks {
+        let holds_a_script = first_block_holds_a_script(installer, &header, context);
+        let alone = FoundBy::DebarAlone;
+        let is_one = contained_beyond_the_reference(alone, holds_a_script, context)?;
+        return Ok((is_one == Some(true))
+            .then(|| Walk::BlockByBlock(Box::new(BlockByBlock::as_written(header)))));
+    }
+    if first_word(installer, &header)? != Some(header.header_length) {
+        return Ok(None);
+    }
+    let coding = coding_at(installer, header.blocks())?;
+    let read_by = ReadBy::DebarAlone;
+    let stream = OneStream::starting(installer, &header, coding, read_by, context)?;
+    let Some(mut stream) = stream else {
+        return Ok(None);
+    };
+    let starts_as_one = stream.starts_with(installer, &header, context)?;
+    Ok(starts_as_one.then(|| Walk::OneStream(Box::new(stream))))
 }
 
 fn as_guessed<'o>(

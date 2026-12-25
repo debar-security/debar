@@ -242,6 +242,20 @@ fn behind_a_script(entries: &[Entry], blocks: &[u8], method: Method, is_solid: b
     installer_around(&blocks, script.len(), 0, CHECKSUM)
 }
 
+fn read_both_ways(in_one_stream: &[u8], in_a_block: &[u8]) -> Vec<u8> {
+    const HEADER_LENGTH: usize = 128;
+    const FIRST_BLOCK: usize = 1024;
+    let mut script = script(&[Entry::Extracts { file_at: 0 }], Pointers::Of32Bits);
+    script.resize(HEADER_LENGTH, 0);
+    let file = block(in_one_stream, Method::Stored).unwrap();
+    let mut blocks = vec![0, 4, 0, 0x80, 0, 0, 0];
+    blocks.extend(Method::Deflate.packed(&[script, file].concat()).unwrap());
+    blocks.resize(4 + FIRST_BLOCK, 0);
+    blocks.extend(block(in_a_block, Method::Deflate).unwrap());
+    blocks.extend(0x7fff_ffff_u32.to_le_bytes());
+    installer_around(&blocks, HEADER_LENGTH, 0, CHECKSUM)
+}
+
 #[test]
 fn a_file_only_the_script_of_an_nsis_installer_leads_to_is_scanned_in_native_mode_as_extra_content()
 {
@@ -278,6 +292,11 @@ fn a_file_only_the_script_of_an_nsis_installer_leads_to_is_scanned_in_native_mod
         file.extend(block(HOLDING, method).unwrap());
         let scan = scanned(&directory, &compiled.image, &file);
         assert_eq!(scan.verdict, "detected", "{REQUIREMENT}: behind its end");
+    }
+    let file = read_both_ways(FIRST, HOLDING);
+    let every = files_reported(&objects(&directory, &compiled.image, &file, &[UNPROVED]));
+    for digest in digests(&[FIRST, HOLDING]) {
+        assert!(every.contains(&digest), "{REQUIREMENT}: read both ways");
     }
     let places: Vec<Entry> = (0..20_000)
         .map(|file_at| Entry::Extracts { file_at })

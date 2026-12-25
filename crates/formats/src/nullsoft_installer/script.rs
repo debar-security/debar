@@ -94,6 +94,11 @@ struct Entries {
     end_as_stated: u64,
 }
 
+pub fn lists_a_script(header: &Object<'_>) -> Result<bool, InputError> {
+    Ok(Pointers::Of32Bits.entries_in(header)?.is_some()
+        || Pointers::Of64Bits.entries_in(header)?.is_some())
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct UninstallerNamed {
     pub patches_at: u64,
