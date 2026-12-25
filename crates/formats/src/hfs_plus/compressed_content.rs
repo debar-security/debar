@@ -15,10 +15,12 @@ use crate::little_endian::Fields;
 use crate::lzfse::Lzfse;
 use crate::module::ObjectWindow;
 use crate::object::{Object, Regenerable};
-use crate::resource_fork::{NextResource, ResourceFork};
+use crate::resource_fork::{NextResource, Resource, ResourceFork};
 use crate::zlib_stream::ZlibStream;
 
 const CHUNK_BYTES: u64 = 65536;
+const CHUNK_OF_NOTHING: u64 = 1;
+const MARK_OF_A_STORED_CHUNK_BYTES: u64 = 1;
 const PIECE_BYTES: usize = 16 * 1024;
 const TABLE_OF_THE_ZLIB_BLOCKS: [u8; 4] = *b"cmpf";
 const LZFSE_STATE_BYTES: u64 = 1024 * 1024;
@@ -31,7 +33,6 @@ const UNITS_FOR_A_CHUNK: u64 = 8;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Method {
     Stored,
-    StoredPerhapsBehindAMark,
     Zlib,
     Lzvn,
     Lzfse,
@@ -49,12 +50,8 @@ const METHODS: [(u32, Method, HeldIn); 9] = [
     (4, Method::Zlib, HeldIn::TheResourceFork),
     (7, Method::Lzvn, HeldIn::TheAttribute),
     (8, Method::Lzvn, HeldIn::TheResourceFork),
-    (9, Method::StoredPerhapsBehindAMark, HeldIn::TheAttribute),
-    (
-        10,
-        Method::StoredPerhapsBehindAMark,
-        HeldIn::TheResourceFork,
-    ),
+    (9, Method::Stored, HeldIn::TheAttribute),
+    (10, Method::Stored, HeldIn::TheResourceFork),
     (11, Method::Lzfse, HeldIn::TheAttribute),
     (12, Method::Lzfse, HeldIn::TheResourceFork),
 ];
@@ -127,19 +124,12 @@ pub fn compressed_content<'o>(
         return Ok(ContentRead::LeftOut(limit));
     }
     let mut chunks = ChargedList::within(beyond.regenerated_reading());
-    if header.size == 0 {
-        let holds_something = match held_in {
-            HeldIn::TheAttribute => attribute.is_some_and(|packed| packed.length() > 1),
-            HeldIn::TheResourceFork => {
-                fork.length() > 0
-                    && listed_chunks(&fork, method, 0, &mut chunks)? != WasRead::ToTheEnd
-            }
-        };
-        return Ok(if holds_something {
-            ContentRead::Damaged(WasRead::Damaged)
-        } else {
-            ContentRead::Empty
-        });
+    let packed_bytes = match held_in {
+        HeldIn::TheAttribute => attribute.as_ref().map_or(0, Object::length),
+        HeldIn::TheResourceFork => fork.length(),
+    };
+    if header.size == 0 && packed_bytes <= MARK_OF_A_STORED_CHUNK_BYTES {
+        return Ok(ContentRead::Empty);
     }
     let (held, chunk_bytes, listed) = match held_in {
         HeldIn::TheAttribute => {
@@ -155,7 +145,11 @@ pub fn compressed_content<'o>(
         }
         HeldIn::TheResourceFork => {
             let wanted = header.size.div_ceil(CHUNK_BYTES);
-            let listed = listed_chunks(&fork, method, wanted, &mut chunks)?;
+            let mut listed = listed_chunks(&fork, method, wanted, &mut chunks)?;
+            if header.size == 0 && listed == WasRead::Damaged {
+                chunks.clear();
+                listed = listed_chunks(&fork, method, CHUNK_OF_NOTHING, &mut chunks)?;
+            }
             (fork, CHUNK_BYTES, listed)
         }
     };
@@ -172,7 +166,9 @@ pub fn compressed_content<'o>(
         lies: Cell::new(Some(Box::new(WhereItLies::noted_in(accounts)))),
     };
     let read = listed.or(all_or_damaged(content.measured()?));
-    Ok(if content.length == 0 {
+    Ok(if header.size == 0 && read == WasRead::ToTheEnd {
+        ContentRead::Empty
+    } else if content.length == 0 {
         ContentRead::Damaged(read)
     } else {
         ContentRead::Content {
@@ -217,11 +213,12 @@ fn chunks_in_the_resource(
     chunks: &mut ChargedList<ObjectWindow>,
 ) -> Result<WasRead, InputError> {
     let mut resources = ResourceFork::of(fork.clone())?;
-    let Some(table) = next_table_of_blocks(&mut resources)? else {
+    let NextResource::Found(Resource { data: table, .. }) = next_table_of_blocks(&mut resources)?
+    else {
         return Ok(WasRead::Damaged);
     };
     let is_the_only_one = table.offset == resources.first_in_its_data_at()
-        && next_table_of_blocks(&mut resources)?.is_none();
+        && next_table_of_blocks(&mut resources)? == NextResource::NoMore;
     let Some([count]) = words_at::<1>(fork, table.offset)? else {
         return Ok(WasRead::Damaged);
     };
@@ -247,16 +244,11 @@ fn chunks_in_the_resource(
     Ok(all_or_damaged(every_one_lies_within))
 }
 
-fn next_table_of_blocks(
-    resources: &mut ResourceFork<'_>,
-) -> Result<Option<ObjectWindow>, InputError> {
+fn next_table_of_blocks(resources: &mut ResourceFork<'_>) -> Result<NextResource, InputError> {
     loop {
         match resources.next()? {
-            NextResource::Found(resource) if resource.kind == TABLE_OF_THE_ZLIB_BLOCKS => {
-                return Ok(Some(resource.data));
-            }
-            NextResource::Found(_) => {}
-            NextResource::Damaged | NextResource::NoMore => return Ok(None),
+            NextResource::Found(resource) if resource.kind != TABLE_OF_THE_ZLIB_BLOCKS => {}
+            next => return Ok(next),
         }
     }
 }
@@ -308,7 +300,7 @@ fn words_at<const WORDS: usize>(
 
 impl<'o> CompressedContent<'o> {
     pub fn is_stored_behind_marks(&self) -> bool {
-        self.method == Method::StoredPerhapsBehindAMark
+        self.method == Method::Stored
             && (0..self.chunks.len()).any(|chunk| self.has_one_byte_more_than_declared(chunk))
     }
 
@@ -345,8 +337,7 @@ impl<'o> CompressedContent<'o> {
         packed.read_at(0, &mut first)?;
         let [first] = first;
         let is_stored_behind_a_mark = match self.method {
-            Method::Stored => false,
-            Method::StoredPerhapsBehindAMark => {
+            Method::Stored => {
                 self.a_mark_of_a_stored_chunk == MarkOfAStoredChunk::IsAMark
                     && self.has_one_byte_more_than_declared(chunk)
             }
@@ -361,7 +352,7 @@ impl<'o> CompressedContent<'o> {
         }
         let memory = DecoderMemory::of_its_own(self.most_reading_state_bytes());
         Ok(match self.method {
-            Method::Stored | Method::StoredPerhapsBehindAMark => Some(ChunkDecoder::Stored {
+            Method::Stored => Some(ChunkDecoder::Stored {
                 stored: packed,
                 at: 0,
             }),
@@ -564,7 +555,7 @@ impl Regenerable for CompressedContent<'_> {
 
     fn most_reading_state_bytes(&self) -> u64 {
         match self.method {
-            Method::Stored | Method::StoredPerhapsBehindAMark | Method::Zlib => 0,
+            Method::Stored | Method::Zlib => 0,
             Method::Lzvn => LZVN_STATE_BYTES,
             Method::Lzfse => LZFSE_STATE_BYTES,
         }

@@ -2710,6 +2710,13 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if !self.content_left_unscanned_matters() {
             return Ok(());
         }
+        if kind == ObjectKind::HfsPlusPartition
+            && !self.modules.claim(ObjectKind::MasterBootRecord)
+            && let Some(table) = kind_left_unopened(ObjectKind::MasterBootRecord)
+            && shows_its_structure(table.shown_by(), &self.current().bytes)?
+        {
+            self.record_left_unscanned(table.left_unscanned());
+        }
         if KINDS_A_VOLUME_IS_TYPED_AS.contains(&kind)
             && let Some(volume) = file_system_volume(&self.current().bytes)?
         {

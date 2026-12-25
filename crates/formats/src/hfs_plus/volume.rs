@@ -98,16 +98,25 @@ impl Volume {
         let Some(volume) = Self::of_any_version_in(&header) else {
             return Ok(None);
         };
-        let is_one = volume.is_of_a_known_version() || volume.has_its_catalog_in(object)?;
+        let is_one = volume.is_one_macos_opens() || volume.is_laid_out_within(object.length());
         Ok(is_one.then_some(volume))
     }
 
     pub fn described_by(header: &[u8]) -> Option<Self> {
-        Self::of_any_version_in(header).filter(Self::is_of_a_known_version)
+        Self::of_any_version_in(header).filter(Self::is_one_macos_opens)
     }
 
-    fn is_of_a_known_version(&self) -> bool {
+    fn is_one_macos_opens(&self) -> bool {
         VERSIONS.contains(&big_endian_u16(&self.mark, VERSION_AT))
+            && self.block_size.is_power_of_two()
+    }
+
+    fn is_laid_out_within(&self, length: u64) -> bool {
+        let [first, ..] = self.catalog.extents;
+        self.length() <= length
+            && self.catalog.length > 0
+            && first.blocks > 0
+            && self.window_of(first).end() <= self.length()
     }
 
     fn has_its_catalog_in(&self, object: &Object<'_>) -> Result<bool, InputError> {
@@ -127,7 +136,7 @@ impl Volume {
     fn of_any_version_in(header: &[u8]) -> Option<Self> {
         let block_size = big_endian_u32(header, BLOCK_SIZE_AT);
         let is_marked = MARKS.iter().any(|mark| header.starts_with(mark));
-        if !is_marked || !block_size.is_power_of_two() || block_size < SMALLEST_BLOCK {
+        if !is_marked || block_size == 0 || !block_size.is_multiple_of(SMALLEST_BLOCK) {
             return None;
         }
         let has_a_journal =
@@ -147,6 +156,7 @@ impl Volume {
 
     pub fn is_marked_as_the_reference_reads(&self) -> bool {
         MARKS_AS_THE_REFERENCE_READS_THEM.contains(&self.mark.as_slice())
+            && self.block_size.is_power_of_two()
     }
 
     pub fn fills(&self, length: u64) -> bool {

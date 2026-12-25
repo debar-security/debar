@@ -39,6 +39,7 @@ What a scan finds inside an HFS+ volume that a disk image holds, as a user of th
 
 - `undecoded-compression` is named for a file compressed by a method Debar does not know, and `damaged-structure` for a volume, a file or an attribute that is damaged or not all there.
 - `damaged-structure` is named too where a volume contradicts itself: its two headers name different files, its catalog's index leads to a leaf that the row of leaves passes by, its map of further pieces names one place twice, its resource fork holds a list of compressed blocks before the one it names, a compressed file declared empty is not, or bytes follow the end of a compressed attribute.
+- `mbr-partition-table` is named where an MBR lists partitions beside the volume.
 - `not-built` is named for a volume whose journal holds changes not yet made to it.
 - `bytes-in-use` is named, with the cause `not-accounted-for`, for a block the volume says is in use and no file holds, unless it is one byte repeated.
 - The HFS volume around a wrapped HFS+ one is not opened itself, and is named `hfs-volume`.

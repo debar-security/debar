@@ -95,12 +95,45 @@ fn a_header_at_the_end_of_an_object_the_volume_does_not_start_is_not_followed() 
 #[test]
 fn a_volume_of_a_version_nobody_wrote_is_read_where_its_catalog_is() {
     let contents = text("of another version", 900);
-    let mut volume = written(vec![File::holding("f", &contents)]).bytes;
-    let spare_at = volume.len() - SPARE_FROM_THE_END;
-    for header in [HEADER_AT, spare_at] {
-        put_half(&mut volume, header + 2, 6);
-    }
-    assert_eq!(VOLUMES.scanned(&volume).times_holding(&contents), 1);
+    let changed = |change: &dyn Fn(&mut [u8], usize)| {
+        let mut volume = written(vec![File::holding("f", &contents)]).bytes;
+        let spare_at = volume.len() - SPARE_FROM_THE_END;
+        for header in [HEADER_AT, spare_at] {
+            put_half(&mut volume, header + 2, 6);
+            change(&mut volume, header);
+        }
+        VOLUMES.scanned(&volume)
+    };
+    assert_eq!(changed(&|_, _| {}).times_holding(&contents), 1);
+    let catalog = written(vec![File::holding("f", &contents)]).catalog.start;
+    let seen = changed(&|volume, _| volume[catalog + 8] = 0);
+    assert_named(&seen, &[DAMAGED], "a catalog that starts with another node");
+}
+
+#[test]
+fn a_volume_whose_blocks_are_of_whole_sectors_is_read() {
+    let contents = text("in blocks of three sectors", 900);
+    let mut volume = written(vec![File::holding("f", &contents)]);
+    let blocks = u32::try_from(volume.bytes.len() / 1536).unwrap();
+    put_word(&mut volume.bytes, HEADER_AT + 40, 1536);
+    put_word(&mut volume.bytes, HEADER_AT + 44, blocks);
+    let seen = VOLUMES.scanned(&volume.bytes);
+    assert_named(&seen, &[DAMAGED], "its files lie elsewhere");
+    assert_ne!(seen.objects.len(), 0);
+}
+
+#[test]
+fn a_boot_record_beside_a_volume_is_named() {
+    let mut volume = HfsPlusVolume::of(vec![File::holding("f", b"contents")]);
+    volume.boot_blocks = vec![0; HEADER_AT];
+    volume.boot_blocks[..MARK.len()].copy_from_slice(&MARK);
+    volume.boot_blocks[446 + 4] = 0x83;
+    volume.boot_blocks[446 + 8] = 9;
+    volume.boot_blocks[446 + 12] = 2;
+    volume.boot_blocks[510..512].copy_from_slice(&[0x55, 0xaa]);
+    let seen = VOLUMES.scanned(&hfs_plus_volume(&volume).bytes);
+    let named = format!("{:?}", seen.report.not_scanned);
+    assert!(named.contains("mbr-partition-table"), "{named}");
 }
 
 #[test]
@@ -144,6 +177,22 @@ fn a_size_of_nothing_over_nothing_is_an_empty_file() {
         ),
         ("no bytes", 3, Packed::InTheAttribute(Vec::new())),
         ("a mark alone", 3, Packed::InTheAttribute(vec![0xff])),
+        ("an empty stream", 3, Packed::InTheAttribute(zlib(b""))),
+        (
+            "a block of nothing",
+            4,
+            Packed::InTheResourceFork(chunks_in_a_resource(&[zlib(b"")])),
+        ),
+        (
+            "an end alone",
+            7,
+            Packed::InTheAttribute(vec![6, 0, 0, 0, 0, 0, 0, 0]),
+        ),
+        (
+            "the end of a stream",
+            11,
+            Packed::InTheAttribute(b"bvx$".to_vec()),
+        ),
     ] {
         let seen = VOLUMES.scanned(&written(vec![packed(method, 0, held)]).bytes);
         assert_named(&seen, &[], case);
@@ -188,6 +237,7 @@ fn a_stored_byte_more_than_declared_is_read_as_a_mark_and_as_content() {
     let contents = text("stored", 900);
     let marked = [&[0xcc], &contents[..]].concat();
     for (method, held) in [
+        (1, Packed::InTheAttribute(marked.clone())),
         (9, Packed::InTheAttribute(marked.clone())),
         (
             10,
@@ -199,10 +249,6 @@ fn a_stored_byte_more_than_declared_is_read_as_a_mark_and_as_content() {
         assert_eq!(seen.times_holding(&marked[..900]), 1, "{method}");
         assert_named(&seen, &[], "either way is read");
     }
-    let held = Packed::InTheAttribute(marked.clone());
-    let seen = VOLUMES.scanned(&written(vec![packed(1, 900, held)]).bytes);
-    assert_eq!(seen.times_holding(&marked[..900]), 1);
-    assert_named(&seen, &[DAMAGED], "a method that knows no mark");
 }
 
 #[test]
@@ -270,6 +316,36 @@ fn two_records_for_one_place_of_a_fork_are_named() {
         &[],
         "once each",
     );
+}
+
+#[test]
+fn a_second_table_of_blocks_behind_the_first_is_a_contradiction() {
+    let contents = text("first", 900);
+    let mut fork = chunks_in_a_resource(&[zlib(&contents)]);
+    let references = fork.len() - 12;
+    let reference = fork[references..].to_vec();
+    fork[references - 4..references - 2].copy_from_slice(&[0, 1]);
+    fork.extend(reference);
+    let file = packed(4, contents.len(), Packed::InTheResourceFork(fork));
+    let seen = VOLUMES.scanned(&written(vec![file]).bytes);
+    assert_eq!(seen.times_holding(&contents), 1);
+    assert_named(&seen, &[DAMAGED], "two tables of blocks");
+}
+
+#[test]
+fn only_sixteen_zeros_or_more_are_passed_over_before_content() {
+    let kept = text("behind", 90);
+    for (value, count, is_an_object) in [(0, 16, true), (0, 15, false), (7, 40, false)] {
+        let mut volume = HfsPlusVolume::of(vec![File::holding("f", b"contents")]);
+        volume.boot_blocks = vec![MARK[0]; HEADER_AT];
+        volume.behind_the_volume = [vec![value; count], kept.clone()].concat();
+        let seen = VOLUMES.scanned(&hfs_plus_volume(&volume).bytes);
+        assert_eq!(
+            seen.times_holding(&kept) == 1,
+            is_an_object,
+            "{value} {count}"
+        );
+    }
 }
 
 #[test]
