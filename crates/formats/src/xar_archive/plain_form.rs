@@ -2,7 +2,11 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 use crate::xml::bytes::XmlBytes;
-use crate::xml::characters::MOST_BYTES_IN_A_CHARACTER;
+use crate::xml::characters::{MOST_BYTES_IN_A_CHARACTER, is_space};
+
+use different_names::DifferentNames;
+
+mod different_names;
 
 const DECLARATION: &[u8] = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>";
 const DECLARES_THE_NAMESPACE_OF_KEYS: &[u8] =
@@ -15,6 +19,8 @@ const LONGEST_PLAIN_NAME: usize = 64;
 const MOST_PLAIN_ATTRIBUTES: usize = 8;
 const DEEPEST_PLAIN_ELEMENT: usize = 200;
 const MOST_DIGITS_OF_A_PLAIN_NUMBER: usize = 18;
+const MOST_HEXADECIMAL_DIGITS_OF_A_CHARACTER: usize = 6;
+const LONGEST_RUN_OF_SPACES_KEPT_AS_A_NAME: usize = 59;
 const UNITS_FOR_A_TAG: u64 = 3;
 const UNITS_FOR_A_STRETCH_OF_TEXT: u64 = 2;
 
@@ -35,12 +41,14 @@ struct Open {
 struct Elements {
     open: Vec<Open>,
     names: Vec<u8>,
+    different_names: DifferentNames,
     the_archive_was_read: bool,
     the_table_was_read: bool,
 }
 
 struct Tag<'t> {
     name: &'t [u8],
+    attributes: [&'t [u8]; MOST_PLAIN_ATTRIBUTES],
     is_empty: bool,
 }
 
@@ -75,7 +83,10 @@ fn a_tag(bytes: &mut XmlBytes<'_>, elements: &mut Elements) -> Result<bool, Inpu
     let Some(ends_at) = memchr::memchr(b'>', starts) else {
         return Ok(false);
     };
-    let inside = starts.get(1..ends_at).unwrap_or_default();
+    let quotes = memchr::memchr_iter(b'"', starts.get(..ends_at).unwrap_or_default()).count();
+    let names = u64::try_from(quotes.div_euclid(2).saturating_add(1)).unwrap_or(u64::MAX);
+    bytes.charge(names.saturating_mul(elements.different_names.units_to_look_one_up()))?;
+    let inside = bytes.rest()?.get(1..ends_at).unwrap_or_default();
     let is_plain = match inside.strip_prefix(b"/") {
         Some(name) => elements.ended(name),
         None => Tag::of(inside).is_some_and(|tag| elements.started(&tag)),
@@ -91,8 +102,16 @@ impl<'t> Tag<'t> {
             None => (inside, false),
         };
         let (name, attributes) = a_plain_name(inside)?;
-        let keys_are_named = inside == DECLARES_THE_NAMESPACE_OF_KEYS;
-        (keys_are_named || are_plain_attributes(attributes)).then_some(Self { name, is_empty })
+        let attributes = if inside == DECLARES_THE_NAMESPACE_OF_KEYS {
+            [&[][..]; MOST_PLAIN_ATTRIBUTES]
+        } else {
+            names_of_plain_attributes(attributes)?
+        };
+        Some(Self {
+            name,
+            attributes,
+            is_empty,
+        })
     }
 }
 
@@ -109,34 +128,24 @@ fn a_plain_name(from: &[u8]) -> Option<(&[u8], &[u8])> {
     (starts_well && length <= LONGEST_PLAIN_NAME).then_some((name, after))
 }
 
-fn are_plain_attributes(mut attributes: &[u8]) -> bool {
+fn names_of_plain_attributes(mut attributes: &[u8]) -> Option<[&[u8]; MOST_PLAIN_ATTRIBUTES]> {
     let mut names: [&[u8]; MOST_PLAIN_ATTRIBUTES] = [&[]; MOST_PLAIN_ATTRIBUTES];
     for at in 0..=MOST_PLAIN_ATTRIBUTES {
         if attributes.is_empty() {
-            return true;
+            return Some(names);
         }
-        let Some((name, after)) = attributes.strip_prefix(b" ").and_then(a_plain_name) else {
-            return false;
-        };
-        let Some(value) = after.strip_prefix(b"=\"") else {
-            return false;
-        };
-        let Some((value, after)) =
-            memchr::memchr(b'"', value).and_then(|length| value.split_at_checked(length))
-        else {
-            return false;
-        };
-        let Some(kept) = names.get_mut(at) else {
-            return false;
-        };
-        *kept = name;
+        let (name, after) = attributes.strip_prefix(b" ").and_then(a_plain_name)?;
+        let value = after.strip_prefix(b"=\"")?;
+        let (value, after) =
+            memchr::memchr(b'"', value).and_then(|length| value.split_at_checked(length))?;
+        *names.get_mut(at)? = name;
         let is_said_twice = names.iter().take(at).any(|said| *said == name);
         if is_said_twice || name == DECLARES || !is_a_plain_value(value) {
-            return false;
+            return None;
         }
         attributes = after.get(1..).unwrap_or_default();
     }
-    false
+    None
 }
 
 fn is_a_plain_value(mut value: &[u8]) -> bool {
@@ -173,14 +182,23 @@ fn after_a_plain_reference_in_a_value(from: &[u8]) -> Option<&[u8]> {
     let number = from.strip_prefix(b"&#x")?;
     let length = memchr::memchr(b';', number)?;
     let (digits, after) = number.split_at_checked(length)?;
-    let digits = std::str::from_utf8(digits).ok()?;
-    let character = u32::from_str_radix(digits, 16)
-        .ok()
-        .and_then(char::from_u32)?;
-    let is_as_written = format!("{:X}", u32::from(character)) == digits;
-    (is_as_written && !character.is_ascii() && !is_no_character_of_xml(character))
-        .then(|| after.get(1..))
-        .flatten()
+    let starts_well = digits.first().is_some_and(|digit| *digit != b'0');
+    if !starts_well || digits.len() > MOST_HEXADECIMAL_DIGITS_OF_A_CHARACTER {
+        return None;
+    }
+    let number = digits.iter().try_fold(0_u32, |number, digit| {
+        let digit = match digit {
+            b'0'..=b'9' => digit.wrapping_sub(b'0'),
+            b'A'..=b'F' => digit.wrapping_sub(b'A').wrapping_add(10),
+            _ => return None,
+        };
+        Some(number.wrapping_shl(4) | u32::from(digit))
+    })?;
+    let character = char::from_u32(number)?;
+    if character.is_ascii() || is_no_character_of_xml(character) {
+        return None;
+    }
+    after.get(1..)
 }
 
 fn plain_reference_in_text(from: &[u8]) -> Option<usize> {
@@ -207,12 +225,33 @@ fn some_text(bytes: &mut XmlBytes<'_>, elements: &mut Elements) -> Result<bool, 
             next
         };
         let length = memchr::memchr2(b'<', b'&', next).unwrap_or(next.len());
-        whole_characters_in(next.get(..length).unwrap_or_default())
+        let run = next.get(..length).unwrap_or_default();
+        if is_kept_as_a_name(run) {
+            return some_spaces(bytes, length, elements);
+        }
+        whole_characters_in(run)
             .filter(|text| elements.may_hold(text))
             .map(str::len)
     };
     bytes.pass(passed.unwrap_or_default());
     Ok(passed.is_some())
+}
+
+fn some_spaces(
+    bytes: &mut XmlBytes<'_>,
+    length: usize,
+    elements: &mut Elements,
+) -> Result<bool, InputError> {
+    bytes.charge(elements.different_names.units_to_look_one_up())?;
+    let run = bytes.rest()?.get(..length).unwrap_or_default();
+    let is_plain = std::str::from_utf8(run).is_ok_and(|spaces| elements.may_hold(spaces))
+        && elements.different_names.have_room_for(run);
+    bytes.pass(length);
+    Ok(is_plain)
+}
+
+fn is_kept_as_a_name(run: &[u8]) -> bool {
+    run.len() <= LONGEST_RUN_OF_SPACES_KEPT_AS_A_NAME && run.iter().all(|byte| is_space(*byte))
 }
 
 fn whole_characters_in(run: &[u8]) -> Option<&str> {
@@ -239,6 +278,9 @@ fn is_plain_text(text: &str) -> bool {
 
 impl Elements {
     fn started(&mut self, tag: &Tag<'_>) -> bool {
+        if self.open.len() >= DEEPEST_PLAIN_ELEMENT || !self.know_the_names_of(tag) {
+            return false;
+        }
         let is_of_the_archive = matches!(tag.name, b"xar" | b"toc" | b"subdoc");
         let holds = match self.open.last().map(|open| open.holds) {
             None if tag.name == b"xar" && !self.the_archive_was_read => {
@@ -263,15 +305,18 @@ impl Elements {
         if tag.is_empty {
             return true;
         }
-        if self.open.len() >= DEEPEST_PLAIN_ELEMENT {
-            return false;
-        }
         self.open.push(Open {
             name_from: self.names.len(),
             holds,
         });
         self.names.extend_from_slice(tag.name);
         true
+    }
+
+    fn know_the_names_of(&mut self, tag: &Tag<'_>) -> bool {
+        std::iter::once(&tag.name)
+            .chain(tag.attributes.iter().take_while(|name| !name.is_empty()))
+            .all(|name| self.different_names.have_room_for(name))
     }
 
     fn ended(&mut self, name: &[u8]) -> bool {

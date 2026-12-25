@@ -32,11 +32,12 @@ What a scan finds inside a XAR archive, the form of macOS installer packages (`.
 - The plain form is what macOS's `xar`, `pkgbuild` and `productsign` and libarchive's `bsdtar` write, and nothing else:
   - The table starts with `<?xml version="1.0" encoding="UTF-8"?>`, to the byte.
   - After it come tags and text in UTF-8 alone: no comment, no character data section, no processing instruction and no document type.
-  - The names of elements and attributes are at most 64 ASCII letters, digits, `-`, `_` and `.`, without a prefix. A tag has at most 1,024 bytes and 8 attributes, each after one space, written `name="value"` with a value of printable ASCII, and none twice.
+  - The names of elements and attributes are at most 64 ASCII letters, digits, `-`, `_` and `.`, without a prefix. A tag has at most 1,024 bytes and 8 attributes, each after one space, written `name="value"` with a value of printable ASCII without `<` and `>`, and none twice.
   - The only namespace is `http://www.w3.org/2000/09/xmldsig#`, declared as the default by `KeyInfo`.
   - The only references are `&lt;`, `&gt;`, `&amp;`, `&quot;` and `&#13;`, and in the value of an attribute `&#9;`, `&#10;` and, for a character that is not ASCII, its number as `&#xE9;` has it. A `>` in a text is written `&gt;`.
   - The element `xar` holds any number of `subdoc` elements and then one `toc`, which stand nowhere else. A `subdoc` holds text alone, without a carriage return of its own. An `offset`, a `length` and a `size` hold 1 to 18 digits and nothing else.
   - Every element is closed by its own name, and at most 200 are open at once.
+  - The table has at most 256 different names of elements and attributes, where each different run of fewer than 60 spaces and line ends between two tags or references counts as one.
 - A table in any other form is read as far as it can be, and what it describes is scanned: a detection there is reported. With nothing detected the archive is not wholly scanned, and names `damaged-structure`: Debar's reading of such a table may differ from the reference's.
 
 ## A XAR Archive That Is Cut Short Or Damaged Is Scanned As Far As It Is Read, And Named

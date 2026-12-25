@@ -5,6 +5,12 @@ use crate::xml::bytes::HELD_AT_ONCE;
 
 const TABLE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xar>\n <subdoc subdoc_name=\"n &#xE9;&amp;&#10;\">&lt;a b=&quot;1&quot;&gt;é&#13;&amp;&lt;/a&gt;</subdoc>\n <toc>\n  <checksum style=\"sha1\"><offset>0</offset><size>20</size></checksum>\n  <signature style=\"RSA\"><offset>20</offset><size>256</size><KeyInfo xmlns=\"http://www.w3.org/2000/09/xmldsig#\"><X509Data><X509Certificate>AAAA\r\nBBBB</X509Certificate></X509Data></KeyInfo></signature>\n  <file id=\"1\"><name>a &amp; é</name><name enctype=\"base64\">4oKs</name><link type=\"broken\">b</link><data><length>10</length><offset>276</offset><size>12</size><encoding style=\"application/x-gzip\"/><archived-checksum style=\"sha1\">00</archived-checksum></data><ea id=\"0\"><name>com.apple.k</name><offset>286</offset></ea></file>\n </toc>\n</xar>\n";
 
+fn differing(part: &str, instead: &str) -> String {
+    let table = TABLE.replacen(part, instead, 1);
+    assert_ne!(table, TABLE, "{part}");
+    table
+}
+
 fn is_plain(table: &[u8]) -> bool {
     is_in_plain_form(&Object::held(table.to_vec(), WorkMeter::unlimited())).unwrap()
 }
@@ -65,6 +71,13 @@ fn a_table_that_departs_from_the_plain_form_in_one_place_is_not_in_it() {
         ("<file id=\"1\"", "<file id=\"<\""),
         ("<file id=\"1\"", "<file id=\">\""),
         ("<file id=\"1\"", "<file id=\"\n\""),
+        ("<file id=\"1\"", "<file id=\"\t\""),
+        ("<file id=\"1\"", "<file id=\"\u{7f}\""),
+        ("<file id=\"1\"", "<file id=\"&#xG9;\""),
+        ("<file id=\"1\"", "<file id=\"&#x;\""),
+        ("<file id=\"1\"", "<file id=\"&#x100000E9;\""),
+        ("<file id=\"1\"", "<file id=\"&#x110000;\""),
+        ("<file id=\"1\"", "<file id=\"&#xE9\""),
         ("<file id=\"1\"", "<file id=\"&a;\""),
         ("<file id=\"1\"", "<file id=\"&#x31;\""),
         ("<file id=\"1\"", "<file id=\"&#49;\""),
@@ -101,9 +114,12 @@ fn a_table_that_departs_from_the_plain_form_in_one_place_is_not_in_it() {
         ("<offset>276", "<offset>1234567890123456789"),
         ("<offset>276", "<offset><a/>276"),
         ("<offset>276</offset>", "<offset/>"),
+        ("<offset>276", "<offset>\n"),
+        ("<length>10", "<length>ten"),
+        ("<size>12", "<size>1 2"),
+        ("&lt;a b", "\r"),
     ] {
-        let table = TABLE.replacen(part, instead, 1);
-        assert_ne!(table, TABLE, "{part}");
+        let table = differing(part, instead);
         assert!(!is_plain(table.as_bytes()), "{instead:?} for {part:?}");
     }
 }
@@ -135,10 +151,84 @@ fn a_table_past_a_bound_of_the_plain_form_is_not_in_it() {
     assert!(!is_plain(
         with_attributes(MOST_PLAIN_ATTRIBUTES.saturating_add(1)).as_bytes()
     ));
-    let valued =
-        |length: usize| TABLE.replacen("id=\"1\"", &format!("id=\"{}\"", "1".repeat(length)), 1);
-    assert!(is_plain(valued(1_000).as_bytes()));
-    assert!(!is_plain(valued(LONGEST_PLAIN_TAG).as_bytes()));
+    let tag_of = |length: usize| {
+        let value = "1".repeat(length.saturating_sub("<file id=\"\">".len()));
+        differing("id=\"1\"", &format!("id=\"{value}\""))
+    };
+    assert!(is_plain(tag_of(LONGEST_PLAIN_TAG).as_bytes()));
+    assert!(!is_plain(
+        tag_of(LONGEST_PLAIN_TAG.saturating_add(1)).as_bytes()
+    ));
+}
+
+#[test]
+fn the_references_the_known_programs_write_in_a_value_are_in_the_plain_form() {
+    for value in ["&#9;", "&#10;", "&#13;", "&quot;", "&#x80;", "&#x10FFFF;"] {
+        let table = differing("id=\"1\"", &format!("id=\"{value}\""));
+        assert!(is_plain(table.as_bytes()), "{value}");
+    }
+}
+
+#[test]
+fn a_table_whose_outermost_element_is_no_xar_is_not_in_the_plain_form() {
+    let table = TABLE
+        .replacen("<xar>", "<rax>", 1)
+        .replacen("</xar>", "</rax>", 1);
+    assert!(!is_plain(table.as_bytes()));
+}
+
+#[test]
+fn the_digits_of_a_number_are_counted_over_the_pieces_it_is_read_in() {
+    let digits = MOST_DIGITS_OF_A_PLAIN_NUMBER;
+    for before in 0..digits.saturating_mul(2) {
+        let with = |digits: usize| {
+            let number = format!("<offset>{}", "1".repeat(digits));
+            let table = differing("<offset>276", &number);
+            let starts = table.find(&number).unwrap();
+            let spaces = HELD_AT_ONCE.saturating_sub(starts).saturating_sub(before);
+            table.replacen("?>\n<xar>", &format!("?>{}<xar>", " ".repeat(spaces)), 1)
+        };
+        assert!(is_plain(with(digits).as_bytes()), "{before}");
+        assert!(
+            !is_plain(with(digits.saturating_add(1)).as_bytes()),
+            "{before}"
+        );
+    }
+}
+
+#[test]
+fn a_table_with_more_different_names_than_the_known_programs_write_is_not_in_the_plain_form() {
+    let elements = |count: usize| (0..count).map(|at| format!("<e{at}/>")).collect::<Vec<_>>();
+    let attributes = |count: usize| {
+        (0..count)
+            .map(|at| format!("<e a{at}=\"\"/>"))
+            .collect::<Vec<_>>()
+    };
+    let spaces = |count: usize| {
+        (0..count)
+            .map(|at| {
+                let bits = (0..10).map(|bit| {
+                    let is_set = at.checked_shr(bit).unwrap_or_default() & 1 == 1;
+                    if is_set { '\t' } else { ' ' }
+                });
+                format!("<e/>{}", bits.collect::<String>())
+            })
+            .collect::<Vec<_>>()
+    };
+    let holding = |parts: Vec<String>| {
+        let parts = parts.concat();
+        differing("<name>a", &format!("<name>{parts}a"))
+    };
+    let (few, many) = (150, 260);
+    for (kind, few, many) in [
+        ("elements", elements(few), elements(many)),
+        ("attributes", attributes(few), attributes(many)),
+        ("spaces", spaces(few), spaces(many)),
+    ] {
+        let again = [few.clone(), few.clone()].concat();
+        assert!(is_plain(holding(again).as_bytes()), "{kind}");
+        assert!(!is_plain(holding(many).as_bytes()), "{kind}");
+    }
 }
 
 #[test]

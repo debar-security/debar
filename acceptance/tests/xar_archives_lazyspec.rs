@@ -532,6 +532,10 @@ fn a_xar_archive_whose_table_of_contents_is_not_in_the_plain_form_is_read_all_th
         scanned(&directory, &compiled.image, &archive(table, heap).unwrap())
     };
     let harmless = HOLDING.to_ascii_lowercase();
+    let many_names = (0..260)
+        .map(|at| format!("<e{at}/>"))
+        .collect::<Vec<_>>()
+        .concat();
     let seen = scanned_with(plain.as_bytes(), &harmless);
     assert_eq!(seen.verdict, "clean", "{REQUIREMENT}: {:?}", seen.left_out);
     for (named, part, instead) in [
@@ -561,6 +565,7 @@ fn a_xar_archive_whose_table_of_contents_is_not_in_the_plain_form_is_read_all_th
         ("a line end in a document", "&lt;a&gt;b", "\r\nb"),
         ("a space around a number", "<offset>0", "<offset> 0"),
         ("an element beside the table", " <toc>", "<a/><toc>"),
+        ("more names than a table has", "4oKs", &many_names),
         ("a space in a tag's end", "</toc>", "</toc >"),
         ("more after the table", "</xar>\n", "</xar><!---->"),
     ] {

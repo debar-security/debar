@@ -72,6 +72,14 @@ fn tables(bytes: usize) -> Vec<(&'static str, String)> {
     let nested = format!("{}{}", "<file>".repeat(100), "</file>".repeat(100));
     let unfinished = "<data><length>4</length><offset>0</offset></data>";
     let whole = data("data", place(0, 1), Method::Stored.style());
+    let many_names = (0..120)
+        .map(|at| format!("<e{at} a{at}=\"\"/>"))
+        .collect::<Vec<_>>()
+        .concat();
+    let many_runs_of_spaces = (1..60)
+        .map(|spaces| format!("<a/>{}", " ".repeat(spaces)))
+        .collect::<Vec<_>>()
+        .concat();
     vec![
         ("plain text", repeated("words and words, ", bytes)),
         ("references", repeated("&amp;", bytes)),
@@ -91,6 +99,15 @@ fn tables(bytes: usize) -> Vec<(&'static str, String)> {
                 "<a b=\"&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;&#xE9;\"/>",
                 bytes,
             ),
+        ),
+        ("many names in the plain form", repeated(&many_names, bytes)),
+        (
+            "runs of spaces in the plain form",
+            repeated(&many_runs_of_spaces, bytes),
+        ),
+        (
+            "large characters by their numbers in the plain form",
+            repeated(&format!("<a b=\"{}\"/>", "&#x1F600;".repeat(100)), bytes),
         ),
         ("letters between references", repeated("a&amp;", bytes)),
         ("characters of three bytes", repeated("\u{f900}", bytes)),

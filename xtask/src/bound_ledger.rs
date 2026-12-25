@@ -1489,6 +1489,27 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "MOST_HEXADECIMAL_DIGITS_OF_A_CHARACTER",
+        basis: Basis::Format {
+            fact: "the last character of Unicode, U+10FFFF, has 6 hexadecimal digits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form.rs",
+        name: "LONGEST_RUN_OF_SPACES_KEPT_AS_A_NAME",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-archives.md",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/xar_archive/plain_form/different_names.rs",
+        name: "MOST_DIFFERENT_NAMES",
+        basis: Basis::Security {
+            risk: "the reference's XML library stops at a table once its dictionary of names is full, and a table with too many would pass without a name",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/xar_archive/unpacked.rs",
         name: "LARGEST_LZMA_DICTIONARY",
         basis: Basis::Observed {
