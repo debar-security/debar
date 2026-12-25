@@ -78,16 +78,19 @@ impl ArchiveDecoder {
                     return Ok(DecodedComment::left_out_under(limits));
                 }
             };
-        let mut check = wanted.listed_check.map(CheckBeingMade::against);
         let mut text = CommentTextOfAStream::new(wanted.characters);
         let mut extent = ContentExtent::new();
         let mut whole = WholeCommentBeingKept::started(context)?;
         let work = packed.work();
+        let mut check = wanted
+            .listed_check
+            .map(|listed| CheckBeingMade::against(listed, &work))
+            .transpose()?;
         let mut sink = |bytes: &[u8]| -> Result<(), ModuleError> {
             if let Some(check) = &mut check {
                 check.take(bytes, &work)?;
             }
-            text.take(bytes);
+            text.take(bytes, &work)?;
             extent.take(bytes);
             whole.take(bytes)
         };

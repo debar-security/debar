@@ -5,6 +5,8 @@ use crate::object::Object;
 use crate::rar::blake2sp::{Blake2sp, Blake2spDigest};
 use crate::rar::present::each_piece_present;
 
+const BYTES_ENDING_A_BLAKE2SP_HASH_COSTS: u64 = 1_024;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ListedCheck {
     Crc32(u32),
@@ -21,18 +23,32 @@ pub enum CheckBeingMade {
 }
 
 impl CheckBeingMade {
-    pub fn against(listed: ListedCheck) -> Self {
-        match listed {
+    pub fn against(listed: ListedCheck, work: &WorkMeter) -> Result<Self, InputError> {
+        let check = match listed {
             ListedCheck::Crc32(listed) => Self::Crc32(listed, flate2::Crc::new()),
             ListedCheck::LowCrc16(listed) => Self::LowCrc16(listed, flate2::Crc::new()),
             ListedCheck::Blake2sp(listed) => Self::Blake2sp(listed, Box::new(Blake2sp::new())),
             ListedCheck::Rar14Checksum(listed) => Self::Rar14Checksum(listed, 0),
+        };
+        if let Self::Blake2sp(..) = check {
+            work.charge_bytes_within_the_budget(
+                ByteWork::HashedByBlake2sp,
+                BYTES_ENDING_A_BLAKE2SP_HASH_COSTS,
+            )?;
+        }
+        Ok(check)
+    }
+
+    const fn work_of_a_byte(&self) -> ByteWork {
+        match self {
+            Self::Blake2sp(..) => ByteWork::HashedByBlake2sp,
+            Self::Crc32(..) | Self::LowCrc16(..) | Self::Rar14Checksum(..) => ByteWork::Digested,
         }
     }
 
     pub fn take(&mut self, bytes: &[u8], work: &WorkMeter) -> Result<(), InputError> {
         work.charge_bytes_within_the_budget(
-            ByteWork::Digested,
+            self.work_of_a_byte(),
             u64::try_from(bytes.len()).unwrap_or(u64::MAX),
         )?;
         match self {
@@ -64,7 +80,26 @@ pub fn holds_for_the_bytes_present(
     wanted: u64,
 ) -> Result<bool, InputError> {
     let work = object.work();
-    let mut check = CheckBeingMade::against(listed);
+    let mut check = CheckBeingMade::against(listed, &work)?;
     each_piece_present(object, at, wanted, &mut |piece| check.take(piece, &work))?;
     Ok(check.holds())
+}
+
+#[cfg(test)]
+mod tests {
+    use debar_matching::{INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS, WorkMeter};
+
+    use super::{CheckBeingMade, ListedCheck};
+
+    const INSTRUCTIONS_ENDING_A_BLAKE2SP_HASH: u64 = 27_000;
+
+    #[test]
+    fn a_blake2sp_hash_of_few_bytes_is_charged_for_the_blocks_that_end_it() {
+        let work = WorkMeter::unlimited();
+        assert!(CheckBeingMade::against(ListedCheck::Blake2sp([0; 32]), &work).is_ok());
+        assert!(
+            work.spent()
+                >= INSTRUCTIONS_ENDING_A_BLAKE2SP_HASH / INSTRUCTIONS_FOR_A_UNIT_ON_THE_CORPUS
+        );
+    }
 }
