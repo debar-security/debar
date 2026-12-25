@@ -108,4 +108,14 @@ mod tests {
         assert!(ignored.ignores(b"Test.Name", b"three"));
         assert!(!ignored.ignores(b"Test.Other", b"one"));
     }
+
+    #[test]
+    fn an_entry_whose_second_field_is_no_digest_or_that_names_its_database_ignores_every_line() {
+        let mut ignored = IgnoreList::default();
+        ignored.add_entries_from(b"Test.NoDigest:not-a-digest\ndatabase.ndb:12:Test.Third:rest\n");
+        assert!(ignored.ignores(b"Test.NoDigest", b"one"));
+        assert!(ignored.ignores(b"Test.Third", b"one"));
+        assert!(!ignored.ignores(b"database.ndb", b"one"));
+        assert!(!ignored.ignores(b"rest", b"one"));
+    }
 }
