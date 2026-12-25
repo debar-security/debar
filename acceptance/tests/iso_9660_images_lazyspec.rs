@@ -18,7 +18,7 @@ use acceptance::{
 };
 use iso_9660_image::{
     Contents, FIRST_DESCRIPTOR_AT, Fields, GOES_ON, Node, SECTOR_BYTES, in_raw_sectors,
-    iso_9660_image,
+    iso_9660_image, shared_out_between_a_plain_and_a_raw_volume,
 };
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -579,4 +579,12 @@ fn what_nothing_in_an_iso_9660_image_leads_to_is_named() {
         first_body,
         "{REQUIREMENT}"
     );
+
+    let fields = [&b"zz\x48\x01FIRSTBODY"[..], &[b'k'; 59]]
+        .concat()
+        .repeat(20);
+    let shared_out =
+        |whose| shared_out_between_a_plain_and_a_raw_volume(&fields, fields.len() / 20, whose);
+    assert_eq!(found_in(&shared_out(|_| 0)), nothing, "{REQUIREMENT}");
+    assert_eq!(found_in(&shared_out(|nth| nth % 2)), named, "{REQUIREMENT}");
 }

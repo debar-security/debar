@@ -1,3 +1,6 @@
+use std::cmp::Reverse;
+use std::ops::Range;
+
 use debar_platform::input::{InputError, ObjectBytes as _};
 
 use crate::charged_list::ChargedList;
@@ -10,6 +13,7 @@ use crate::udf::extents::is_one_byte_repeated;
 
 const UNITS_TO_JOIN_A_STRETCH: u64 = 24;
 const UNITS_TO_READ_BETWEEN_TWO: u64 = 12;
+const UNITS_TO_PLACE_A_STRETCH: u64 = 48;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct SectorsRead {
@@ -44,6 +48,12 @@ impl Stretch {
             block_bytes: BYTES_OF_A_BLOCK_AS_LONG_AS_A_SECTOR,
             object_length: object.length(),
         }
+    }
+
+    fn in_the_object(&self, object: &Object<'_>) -> Range<u64> {
+        let volume = self.volume(object);
+        let last = self.end().saturating_sub(1);
+        volume.place_of(self.address)..volume.place_of(last).saturating_add(1)
     }
 
     fn is_content_nobody_took(&self) -> bool {
@@ -167,6 +177,102 @@ impl LeftBesideStructures {
         let every = self.stretches.len();
         self.stretches.remove_range(kept, every);
         Ok(())
+    }
+
+    pub fn content_lies_across_two_layouts(
+        &mut self,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        let stretches = self.stretches.as_slice();
+        let layouts_are_one = stretches
+            .iter()
+            .zip(stretches.iter().skip(1))
+            .all(|(one, next)| one.sectors == next.sectors);
+        if layouts_are_one {
+            return Ok(false);
+        }
+        let count = u64::try_from(self.stretches.len()).unwrap_or(u64::MAX);
+        object
+            .work()
+            .charge_within_the_budget(count.saturating_mul(UNITS_TO_PLACE_A_STRETCH))?;
+        self.some_are_new = true;
+        self.stretches.sort_by_key(|stretch| {
+            let place = stretch.in_the_object(object);
+            (place.start, Reverse(place.end), !stretch.is_handed_on)
+        });
+        let mut before: Option<StretchesTogether> = None;
+        for stretch in self.stretches.as_slice() {
+            let next = StretchesTogether::of(stretch, object);
+            let together = match before {
+                Some(before) if before.reaches(&next) => before.and(&next),
+                _ => next,
+            };
+            if together.are_content_across_two_layouts() {
+                return Ok(true);
+            }
+            before = Some(together);
+        }
+        Ok(false)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StretchesTogether {
+    lie_in: Range<u64>,
+    sectors: SectorsRead,
+    are_in_two_layouts: bool,
+    scanned_to: u64,
+    some_was_not_scanned: bool,
+    repeats: Option<u8>,
+}
+
+impl StretchesTogether {
+    fn of(stretch: &Stretch, object: &Object<'_>) -> Self {
+        let lie_in = stretch.in_the_object(object);
+        let is_unbroken = lie_in.end.saturating_sub(lie_in.start) == u64::from(stretch.length);
+        Self {
+            scanned_to: if stretch.is_handed_on && is_unbroken {
+                lie_in.end
+            } else {
+                lie_in.start
+            },
+            some_was_not_scanned: !stretch.is_handed_on,
+            sectors: stretch.sectors,
+            are_in_two_layouts: false,
+            repeats: stretch.repeats,
+            lie_in,
+        }
+    }
+
+    fn reaches(&self, next: &Self) -> bool {
+        let frame = u64::from(self.sectors.sector_bytes.max(next.sectors.sector_bytes))
+            .saturating_sub(SECTOR_DATA_BYTES);
+        let farthest = u64::try_from(LONGEST_LEFT_IN_A_STRUCTURE)
+            .unwrap_or(u64::MAX)
+            .saturating_add(frame);
+        next.lie_in.start.saturating_sub(self.lie_in.end) <= farthest
+    }
+
+    fn and(self, next: &Self) -> Self {
+        if next.lie_in.end <= self.scanned_to {
+            return self;
+        }
+        Self {
+            lie_in: self.lie_in.start..self.lie_in.end.max(next.lie_in.end),
+            sectors: next.sectors,
+            are_in_two_layouts: self.are_in_two_layouts || self.sectors != next.sectors,
+            scanned_to: self.scanned_to.max(next.scanned_to),
+            some_was_not_scanned: self.some_was_not_scanned || next.some_was_not_scanned,
+            repeats: self.repeats.filter(|byte| next.repeats == Some(*byte)),
+        }
+    }
+
+    fn are_content_across_two_layouts(&self) -> bool {
+        let length = self.lie_in.end.saturating_sub(self.lie_in.start);
+        self.are_in_two_layouts
+            && self.some_was_not_scanned
+            && self.repeats.is_none()
+            && usize::try_from(length).is_ok_and(|length| length > LONGEST_LEFT_IN_A_STRUCTURE)
     }
 }
 
@@ -368,6 +474,81 @@ mod tests {
 
         assert!(spent >= 10 * 24, "{spent}");
         assert_eq!(object.work().spent(), spent);
+    }
+
+    #[test]
+    fn content_across_two_layouts_is_told_unless_one_reader_handed_on_all_of_it() {
+        let long: Vec<u8> = (1..=100).collect();
+        let (plain, raw) = (a_volume(0, 2_048), a_volume(16, RAW_SECTOR_BYTES));
+        let raw_beside = 4_060 - RAW_SECTOR_BYTES - 16 + 2_048;
+        let told = |notes: &[(u64, &[u8], &Volume, bool)]| {
+            let object = an_object(None);
+            let mut left = LeftBesideStructures::within(&BoundedMemory::bounded_by(None));
+            for (address, bytes, volume, is_handed_on) in notes {
+                left.note(bytes, *address, volume, *is_handed_on);
+            }
+            left.join_neighbours(&object, &mut |_| {}).unwrap();
+            let is_told = left.content_lies_across_two_layouts(&object).unwrap();
+            (is_told, object.work().spent())
+        };
+        let short = (4_000, &long[..60], &plain, false);
+        let earlier = (3_960, &long[..60], &plain, false);
+
+        let (is_told, spent) = told(&[short, (raw_beside, &long[60..], &raw, false)]);
+        assert!(is_told);
+        assert!(spent >= 2 * 48);
+        for (case, notes) in [
+            (
+                "one layout",
+                vec![short, (4_200, &long[..60], &plain, false)],
+            ),
+            (
+                "far away",
+                vec![earlier, (raw_beside + 337, &long[..10], &raw, false)],
+            ),
+            (
+                "the same bytes",
+                vec![short, (raw_beside - 60, &long[..60], &raw, false)],
+            ),
+            (
+                "one byte repeated",
+                vec![
+                    (4_000, &[b' '; 60][..], &plain, false),
+                    (raw_beside, &[b' '; 60][..], &raw, false),
+                ],
+            ),
+            (
+                "inside what was handed on",
+                vec![
+                    (4_000, &long[..], &plain, true),
+                    (raw_beside, &long[60..], &raw, false),
+                ],
+            ),
+            (
+                "both handed on",
+                vec![
+                    (4_000, &long[..], &plain, true),
+                    (raw_beside, &long[..], &raw, true),
+                ],
+            ),
+        ] {
+            assert!(!told(&notes).0, "{case}");
+        }
+        for (case, notes) in [
+            (
+                "across a frame",
+                vec![earlier, (raw_beside + 336, &long[..10], &raw, false)],
+            ),
+            (
+                "beside what was handed on",
+                vec![
+                    (4_000, &long[..], &plain, true),
+                    (raw_beside + 40, &long[..5], &raw, false),
+                ],
+            ),
+        ] {
+            assert!(told(&notes).0, "{case}");
+        }
     }
 
     #[test]

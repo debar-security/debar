@@ -168,6 +168,9 @@ pub(crate) fn left_beside_every_run(
     });
     looked?;
     Ok(match left? {
+        Gap::Padding if accounts.structures_left_content_across_two_layouts(&apart)? => {
+            Some(BYTES_IN_USE)
+        }
         Gap::Padding => None,
         Gap::Content if accounts.everything_scanned_was_kept() => Some(BYTES_IN_USE),
         Gap::Content => Some(ACCOUNT_NOT_CHECKED),

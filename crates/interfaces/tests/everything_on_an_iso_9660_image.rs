@@ -23,7 +23,9 @@ use iso_9660_discs::{
     first, header_of_boot_entries, holds, listing, listing_of_a_root, low, record, second,
     terminator, text, text_of,
 };
-use iso_9660_image::{Fields, in_raw_sectors, stored_twice};
+use iso_9660_image::{
+    Fields, in_raw_sectors, shared_out_between_a_plain_and_a_raw_volume, stored_twice,
+};
 use optical_image_scans::{Scanned, scanned_by, scanned_within};
 
 const VOLUME_BLOCKS_AT: usize = 80;
@@ -654,6 +656,31 @@ fn what_records_share_out_among_themselves_is_scanned_as_one_stretch() {
 
         assert!(is_a_part(&names_nothing(&disc), &content), "{of_each}");
         assert!(is_a_part(&names_nothing(&raw), &content), "raw {of_each}");
+    }
+}
+
+#[test]
+fn what_volumes_in_sectors_of_two_lengths_share_out_is_named() {
+    for of_each in [72, 60, 36] {
+        let content = text_of("kept", 20 * of_each)
+            .chunks(of_each)
+            .flat_map(|some| field(*b"zz", &some[4..]))
+            .collect::<Vec<u8>>();
+        let shared_out = |whose| {
+            scanned(&shared_out_between_a_plain_and_a_raw_volume(
+                &content, of_each, whose,
+            ))
+        };
+
+        for of_one_volume in [shared_out(|_| 0), shared_out(|_| 1)] {
+            assert!(is_a_part(&of_one_volume, &content), "{of_each}");
+            assert_eq!(of_one_volume.left(), Vec::<String>::new(), "{of_each}");
+        }
+        assert_eq!(
+            shared_out(|nth| nth % 2).left(),
+            [NOT_ACCOUNTED_FOR],
+            "{of_each}"
+        );
     }
 }
 

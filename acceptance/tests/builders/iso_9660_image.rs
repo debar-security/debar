@@ -353,3 +353,72 @@ pub fn in_raw_sectors(image: &[u8], sector_bytes: usize, header_bytes: usize) ->
         })
         .collect()
 }
+
+pub fn shared_out_between_a_plain_and_a_raw_volume(
+    content: &[u8],
+    of_each: usize,
+    whose: fn(usize) -> usize,
+) -> Vec<u8> {
+    const ROOT: usize = 24;
+    const FILE: usize = 40;
+    const RAW_SECTOR_BYTES: usize = 2_352;
+    const RAW_STARTS_AT: usize = 100 * SECTOR_BYTES - DESCRIPTOR_BLOCK * RAW_SECTOR_BYTES;
+    const CONTENT_AT: usize = RAW_STARTS_AT + 60 * RAW_SECTOR_BYTES;
+    let mut image = vec![0; 400 * SECTOR_BYTES];
+    image[CONTENT_AT..CONTENT_AT + content.len()].copy_from_slice(content);
+    for (volume, (starts_at, sector_bytes)) in
+        [(0, SECTOR_BYTES), (RAW_STARTS_AT, RAW_SECTOR_BYTES)]
+            .into_iter()
+            .enumerate()
+    {
+        let directory = |name: &[u8]| {
+            let fields = Fields {
+                flags: DIRECTORY,
+                ..Fields::default()
+            };
+            record(
+                name,
+                u32::try_from(ROOT).unwrap(),
+                u32::try_from(SECTOR_BYTES).unwrap(),
+                fields,
+            )
+        };
+        let file = b"a file".repeat(10);
+        let named = |name: &str| {
+            record(
+                name.as_bytes(),
+                u32::try_from(FILE).unwrap(),
+                u32::try_from(file.len()).unwrap(),
+                Fields::default(),
+            )
+        };
+        let mut listed = [directory(&[0]), directory(&[1]), named("F.TXT;1")].concat();
+        for nth in (0..content.len() / of_each).filter(|nth| whose(*nth) == volume) {
+            let into_the_volume = CONTENT_AT + nth * of_each - starts_at;
+            let mut going_on = b"CE\x1c\x01".to_vec();
+            for value in [
+                into_the_volume / sector_bytes,
+                into_the_volume % sector_bytes,
+                of_each,
+            ] {
+                going_on.extend(stored_twice(u32::try_from(value).unwrap()));
+            }
+            let mut listed_file = named(&format!("F{nth:03}.TXT;1"));
+            listed_file.extend(going_on);
+            listed_file.resize(listed_file.len().next_multiple_of(2), 0);
+            listed_file[0] = u8::try_from(listed_file.len()).unwrap();
+            listed.extend(listed_file);
+        }
+        assert!(listed.len() <= SECTOR_BYTES);
+        for (sector, bytes) in [
+            (DESCRIPTOR_BLOCK, descriptor(PRIMARY, b"", &directory(&[0]))),
+            (DESCRIPTOR_BLOCK + 1, descriptor(TERMINATOR, b"", b"")),
+            (ROOT, listed),
+            (FILE, file),
+        ] {
+            let at = starts_at + sector * sector_bytes;
+            image[at..at + bytes.len()].copy_from_slice(&bytes);
+        }
+    }
+    image
+}

@@ -137,6 +137,16 @@ impl Accounts {
         Rc::clone(&self.0.left_beside_structures)
     }
 
+    pub fn structures_left_content_across_two_layouts(
+        &self,
+        object: &Object<'_>,
+    ) -> Result<bool, InputError> {
+        self.0
+            .left_beside_structures
+            .borrow_mut()
+            .content_lies_across_two_layouts(object)
+    }
+
     pub fn read_as_structure(&self, window: ObjectWindow) {
         self.scanned_window(window);
     }
