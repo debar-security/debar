@@ -18,7 +18,7 @@ use debar_image::ObjectKind;
 use debar_platform::input::InputError;
 
 use crate::accounts::{Accounts, AccountsForItself, AfterTheWindow, BytesInUse, StatesBytesInUse};
-use crate::cabinet::catalogue::{Damage, catalogue, starts_as_a_cabinet};
+use crate::cabinet::catalogue::{HeaderAndTables, header_and_tables};
 use crate::cabinet::files::CabinetFiles;
 use crate::context::ModuleContext;
 use crate::formats::Format;
@@ -67,15 +67,12 @@ impl FormatModule for CabinetArchives {
         from: &Object<'_>,
         _entries: &mut dyn FnMut(ContainerEntry) -> AfterTheEntry,
     ) -> Result<HeaderCheck, ModuleError> {
-        Ok(match catalogue(from, Damage::Refused)? {
-            Some(catalogue) if catalogue.declares_room_for_its_header() => HeaderCheck::Holds {
-                length: u64::from(catalogue.declared_length),
+        Ok(match header_and_tables(from)? {
+            HeaderAndTables::Whole { declared_length } => HeaderCheck::Holds {
+                length: u64::from(declared_length),
             },
-            Some(_) => HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage),
-            None if starts_as_a_cabinet(from)? => {
-                HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage)
-            }
-            None => HeaderCheck::HoldsNothingOfItsFormat {
+            HeaderAndTables::Damaged => HeaderCheck::LeavesOut(LeftOutOfAFind::ForItsDamage),
+            HeaderAndTables::NoneOfACabinet => HeaderCheck::HoldsNothingOfItsFormat {
                 because: "four letters with no cabinet header after them",
             },
         })
@@ -86,14 +83,9 @@ impl StatesBytesInUse for CabinetArchives {
     fn bytes_in_use(
         &self,
         object: &Object<'_>,
-        _accounts: &Accounts,
+        accounts: &Accounts,
         each: &mut dyn FnMut(ObjectWindow) -> AfterTheWindow,
     ) -> Result<BytesInUse, InputError> {
-        bytes_in_use::bytes_in_use(object, each)
+        bytes_in_use::bytes_in_use(object, accounts, each)
     }
 }
-
-const DECODER_STATE_HELD_BYTES: usize = 64 * 1024;
-
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    catalogue::CATALOGUE_HELD_BYTES + DECODER_STATE_HELD_BYTES;

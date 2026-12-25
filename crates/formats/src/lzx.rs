@@ -15,7 +15,7 @@ use crate::lzx::calls::{CALL_BYTE, calls_translated_back};
 use crate::lzx::codes::{LONGEST_CODE_BITS, LzxCode};
 use crate::object::Object;
 
-pub use crate::lzx::folder::{FileKept, LzxFolder, StartsAnLzxFolder};
+pub use crate::lzx::folder::{FileKept, LZX_DECODER_HELD_BYTES, LzxFolder, StartsAnLzxFolder};
 pub use crate::lzx::standing::LzxStanding;
 pub use crate::lzx::window::LzxWindow;
 

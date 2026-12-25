@@ -1,5 +1,6 @@
 use debar_matching::{DecodingWork, SetupWork};
 
+use crate::held_bytes::ChargedRoom;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::headers::Rar5Distances;
@@ -29,6 +30,7 @@ const DELTA: u32 = 0;
 const X86_CALLS: u32 = 1;
 const X86_CALLS_AND_JUMPS: u32 = 2;
 const ARM_CALLS: u32 = 3;
+pub const DECODER_HELD_BYTES: u64 = 32 * 1024;
 pub const LARGEST_FILTER_BLOCK: u32 = 0x40_0000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub struct Rar5Decoder {
     distances: Rar5Distances,
     old_distances: [u64; OLD_DISTANCES],
     last_length: u32,
+    _state_charged: ChargedRoom,
 }
 
 enum Step {
@@ -58,7 +61,7 @@ enum Step {
 }
 
 impl Rar5Decoder {
-    pub const fn new(window: RarWindow) -> Self {
+    pub const fn new(window: RarWindow, state_charged: ChargedRoom) -> Self {
         Self {
             window,
             position: 0,
@@ -69,6 +72,7 @@ impl Rar5Decoder {
             distances: Rar5Distances::Base,
             old_distances: [0; OLD_DISTANCES],
             last_length: 0,
+            _state_charged: state_charged,
         }
     }
 
@@ -181,6 +185,7 @@ impl Rar5Decoder {
         let passed_over_or_replaced = self.releases.decoded_bytes_lost_since_last_asked();
         let held_back = self.releases.unreleased(self.reached()) > 0
             || self.releases.left_out_block_passed_over(self.reached());
+        self.releases.entry_ended();
         let filtered_bytes_lost =
             output.filtered_bytes_lost() || passed_over_or_replaced || held_back;
         let read_otherwise_than_declared = std::mem::take(&mut self.read_otherwise_than_declared);
@@ -201,7 +206,6 @@ impl Rar5Decoder {
             self.decoded_in_the_stream = 0;
             self.releases.start_a_stream(&self.window);
         }
-        self.releases.start_an_entry();
     }
 
     fn block(

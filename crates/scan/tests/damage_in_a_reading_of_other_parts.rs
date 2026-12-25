@@ -12,9 +12,9 @@ mod test_container;
 use std::rc::Rc;
 
 use debar_formats::{
-    AccountsForItself, DecodingEnd, FeatureSwitch, FormatModule, Limit, ModuleContext, ModuleError,
-    ModuleOutput, Object, ObjectWindow, Part, PartBytes, PartRole, PartSource, ReadFrom, Stage,
-    WhereItLies,
+    AccountsForItself, BoundedMemory, DecodingEnd, FeatureSwitch, FormatModule, Limit,
+    ModuleContext, ModuleError, ModuleOutput, Object, ObjectWindow, ObjectWindows, Part, PartBytes,
+    PartRole, PartSource, ReadFrom, Stage, WhereItLies,
 };
 use debar_image::{
     Category, Digest, FoundBy, HashPurpose, HashSignature, HashedSize, Image, ImageBuilder,
@@ -198,7 +198,8 @@ impl Joining {
             bytes: if self.as_a_kept_copy {
                 PartBytes::KeptCopy {
                     kept: Rc::new(self.reading),
-                    of: windows.clone(),
+                    of: ObjectWindows::held_within(&BoundedMemory::default(), windows.clone())
+                        .unwrap(),
                 }
             } else {
                 decoded(self.reading.to_vec(), &windows, context)

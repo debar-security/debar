@@ -122,9 +122,3 @@ fn each_unused_space_of_the_directory(
     }
     Ok(Directory::Read { chunks: read })
 }
-
-const DECODER_STATE_HELD_BYTES: usize = 64 * 1024;
-const DECODERS_HELD: usize = 2;
-
-pub(crate) const WALK_STATE_HELD_BYTES: usize =
-    header::LARGEST_CHUNK_BYTES + DECODERS_HELD * DECODER_STATE_HELD_BYTES;

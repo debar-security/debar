@@ -26,6 +26,23 @@ use std::path::{Path, PathBuf};
 #[allow(dead_code, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 mod encrypted_pdf;
 
+#[path = "builders/nested_archives.rs"]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod nested_archives;
+
+#[path = "builders/rar3_compression.rs"]
+#[allow(clippy::indexing_slicing, clippy::arithmetic_side_effects)]
+mod rar3_compression;
+
+#[path = "builders/rar_archive.rs"]
+#[allow(
+    dead_code,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::arithmetic_side_effects
+)]
+mod rar_archive;
+
 use acceptance::image_swap_cost::{
     ImagePlacement, memory_held, memory_held_writing_a_reservation, swap_cost,
 };
@@ -39,6 +56,9 @@ use acceptance::{
 };
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
+use nested_archives::{
+    cabinet_of_records_holding, nested, rar_filling_its_filter_list_holding, seven_zip_holding,
+};
 
 const READY_BUDGET_INSTRUCTIONS: u64 = 50_000_000;
 const IMAGE_RESIDENT_ONCE_READY_BYTES: u64 = 512 * 1024;
@@ -952,7 +972,7 @@ fn object_stream_databases(directory: &Path) -> CompiledImage {
     std::fs::create_dir_all(&databases).unwrap();
     write_file(
         &databases.join("types.ftm"),
-        b"0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n",
+        b"0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF document:CL_TYPE_ANY:CL_TYPE_PDF\n",
     )
     .unwrap();
     let mut signatures = String::new();
@@ -1301,12 +1321,12 @@ fn files_measured_against_their_peak() -> Vec<MeasuredFile> {
     ]
 }
 
-const PEAK_AT_THE_DEFAULTS: u64 = 2_819_186_820;
+const PEAK_AT_THE_DEFAULTS: u64 = 2_738_065_540;
 
 #[test]
 fn one_scans_peak_memory_at_the_default_settings_is_at_most_its_stated_figure() {
     const REQUIREMENT: &str =
-        "One Scan's Peak Memory At The Default Settings Is At Most 2,819,186,820 Bytes";
+        "One Scan's Peak Memory At The Default Settings Is At Most 2,738,065,540 Bytes";
     let peak = computed_peak(&[], REQUIREMENT);
     assert!(
         peak <= PEAK_AT_THE_DEFAULTS,
@@ -1378,6 +1398,65 @@ fn one_scans_peak_heap_never_passes_the_peak_its_settings_give() {
         "{REQUIREMENT}: {passed_the_peak:#?}"
     );
     matching_state_is_held_once_per_scan(REQUIREMENT);
+    a_level_holds_no_more_than_its_place(REQUIREMENT);
+}
+
+const HELD_FOR_A_LEVEL_BYTES: u64 = 16 * 1024;
+const FEW_LEVELS: u64 = 3;
+const LEVELS_MORE: u64 = 10;
+
+type ArchiveHolding<'a> = dyn Fn(&[u8]) -> Vec<u8> + 'a;
+
+fn a_level_holds_no_more_than_its_place(requirement: &str) {
+    use rar_archive::{Entry as RarEntry, Format, rar_archive};
+    let directory = scratch_directory("peak-from-settings-levels").unwrap();
+    let image = worst_case_databases(&directory);
+    let in_a_rar = |inner: &[u8]| {
+        rar_archive(
+            Format::Rar4,
+            &[
+                RarEntry::file("inner", inner),
+                RarEntry::file("after", b"after"),
+            ],
+        )
+    };
+    let in_a_zip = |inner: &[u8]| {
+        zip_archive(&[
+            Member::stored("inner", inner),
+            Member::stored("after", b"after"),
+        ])
+    };
+    let in_a_cabinet = |inner: &[u8]| {
+        use acceptance::cabinet::{Compression, File, Folder, cabinet};
+        cabinet(&[Folder::of(
+            Compression::Stored,
+            vec![File::new("inner", inner), File::new("after", b"after")],
+        )])
+        .unwrap()
+    };
+    let archives: [(&str, &ArchiveHolding<'_>); 3] = [
+        ("RAR", &in_a_rar),
+        ("ZIP", &in_a_zip),
+        ("CAB", &in_a_cabinet),
+    ];
+    for (name, holding) in archives {
+        let peak_nested = |levels: u64| {
+            let input = directory.join(format!("{name}-{levels}"));
+            let nested = (0..levels).fold(b"innermost".to_vec(), |inner, _| holding(&inner));
+            write_file(&input, &nested).unwrap();
+            native_scan_under_massif(&image, &[], &input, &directory)
+                .unwrap()
+                .peak_heap_bytes
+        };
+        let for_each_level = peak_nested(FEW_LEVELS.saturating_add(LEVELS_MORE))
+            .saturating_sub(peak_nested(FEW_LEVELS))
+            .div_ceil(LEVELS_MORE);
+        println!("a stored {name} nested in another holds {for_each_level} bytes of peak heap");
+        assert!(
+            for_each_level <= HELD_FOR_A_LEVEL_BYTES,
+            "{requirement}: a level of {name} holds {for_each_level} bytes"
+        );
+    }
 }
 
 const COUNTED_SIGNATURES: usize = 20_000;
@@ -1471,7 +1550,7 @@ fn worst_case_databases(directory: &Path) -> PathBuf {
     write_file(
         &databases.join("types.ftm"),
         format!(
-            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
+            "0:0:504b0304:ZIP:CL_TYPE_ANY:CL_TYPE_ZIP\n0:0:4d534346:CAB:CL_TYPE_ANY:CL_TYPE_MSCAB\n0:0:377abcaf271c:7Zip:CL_TYPE_ANY:CL_TYPE_7Z\n0:0:526172211a07:RAR:CL_TYPE_ANY:CL_TYPE_RAR\n0:0:255044462d:PDF:CL_TYPE_ANY:CL_TYPE_PDF\n0:0:d0cf11e0a1b11ae1:OLE2:CL_TYPE_ANY:CL_TYPE_MSOLE2\n0:0:46726f6d3a20:Mail:CL_TYPE_ANY:CL_TYPE_MAIL\n0:0:46726f6d20:MBox:CL_TYPE_ANY:CL_TYPE_MAIL\n1:*:{}:CAB-SFX:CL_TYPE_ANY:CL_TYPE_CABSFX\n",
             lowercase_hex(CABINET_SELF_EXTRACTING_MARK)
         )
         .as_bytes(),
@@ -1713,6 +1792,21 @@ fn worst_cases_measured_against_their_peak() -> Vec<MeasuredFile> {
             "a CAB of 65,535 folders and files",
             "catalogue.cab",
             cabinet_of_records(u16::MAX),
+        ),
+        (
+            "a CAB of 60,001 folders holding another, 6 deep",
+            "nested.cab",
+            nested(cabinet_of_records_holding),
+        ),
+        (
+            "a 7z whose folder is still decoding holding another, 6 deep",
+            "nested.7z",
+            nested(seven_zip_holding),
+        ),
+        (
+            "a RAR whose 8,000 filters wait holding another, 6 deep",
+            "nested.rar",
+            nested(rar_filling_its_filter_list_holding),
         ),
         (
             "a 7z header listing 200,000 named files",

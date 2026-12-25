@@ -103,10 +103,10 @@ impl DataBlocks {
         &mut self,
         cabinet: &Object<'_>,
         wanted: u64,
-        pieces: &mut Vec<Piece>,
+        mut each: impl FnMut(Piece),
     ) -> Result<bool, InputError> {
         self.taken(cabinet, wanted, |_, _, piece| {
-            joined(pieces, piece);
+            each(piece);
             Ok(())
         })
     }
@@ -288,14 +288,5 @@ impl DataBlocks {
             decodes_to: u64::from(header.u16_at(UNCOMPRESSED_SIZE_AT)),
             is_whole: available == compressed,
         }))
-    }
-}
-
-pub fn joined(pieces: &mut Vec<Piece>, piece: Piece) {
-    match pieces.last_mut() {
-        Some(last) if last.offset.saturating_add(last.length) == piece.offset => {
-            last.length = last.length.saturating_add(piece.length);
-        }
-        _ => pieces.push(piece),
     }
 }

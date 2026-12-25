@@ -6,7 +6,7 @@ use crate::decoder_history::{DecoderMemory, HistoryCharged};
 use crate::module::ObjectWindow;
 use crate::object::Object;
 use crate::pulled::{Pull, Reading, WindowSource};
-use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource};
+use crate::seven_zip::coder_bytes::{CoderBytes, CoderHistory, CoderSource, held_for_pieces_of};
 use crate::seven_zip::folder::MainCoder;
 use crate::seven_zip::folder_bytes::{Ending, PackedStream};
 use crate::seven_zip::opening::LARGEST_ALLOCATION;
@@ -45,6 +45,17 @@ pub struct FourStreamSource {
 }
 
 impl FourStreamSource {
+    pub fn held_outside_the_decoder_memory(self) -> u64 {
+        [self.jumps, self.calls, self.main]
+            .into_iter()
+            .map(|sub_stream| {
+                held_for_pieces_of(sub_stream.length).saturating_add(
+                    Self::coder_source(sub_stream).held_outside_the_decoder_memory(),
+                )
+            })
+            .fold(held_for_pieces_of(self.range.length), u64::saturating_add)
+    }
+
     const fn coder_source(sub_stream: SubStream) -> CoderSource {
         CoderSource {
             main: Some(sub_stream.coder),

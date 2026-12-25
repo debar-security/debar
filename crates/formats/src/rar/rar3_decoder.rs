@@ -1,10 +1,11 @@
 use crate::decoder_history::{DecoderHistory, DecoderMemory};
+use crate::held_bytes::ChargedRoom;
 use crate::limits::Limit;
 use crate::module::ModuleError;
 use crate::object::Object;
 use crate::rar::rar_bits::PackedBits;
 use crate::rar::rar_window::RarWindow;
-use crate::rar::rar3_filter_records::{FilterPrograms, RecordRead};
+use crate::rar::rar3_filter_records::{FilterPrograms, PROGRAMS_HELD_BYTES, RecordRead};
 use crate::rar::rar3_ppmd::{BlockStart, ESCAPE_AT_THE_START, PpmdCoder, PpmdModelHeld, RunEnd};
 use crate::rar::rar3_releases::EntryOutput;
 use crate::rar::rar3_tables::{ALL_LENGTHS, TableHeader, Tables, table_header};
@@ -65,6 +66,9 @@ pub enum EntryEnd {
     ModelNotHeld(Limit),
 }
 
+const TABLES_AND_MODEL_HELD_BYTES: usize = 128 * 1024;
+pub const DECODER_HELD_BYTES: usize = TABLES_AND_MODEL_HELD_BYTES + PROGRAMS_HELD_BYTES;
+
 pub struct Rar3Decoder {
     lz: Rar4Stream,
     rar15: Option<Box<Rar15State>>,
@@ -79,6 +83,7 @@ pub struct Rar3Decoder {
     programs: FilterPrograms,
     escape: u8,
     coder: PpmdCoder,
+    _state_charged: ChargedRoom,
 }
 
 enum Step {
@@ -117,6 +122,7 @@ impl Rar3Decoder {
     pub fn new(
         window: RarWindow,
         filter_memory: DecoderHistory,
+        state_charged: ChargedRoom,
         packed: &Object<'_>,
     ) -> Result<Self, ModuleError> {
         Ok(Self {
@@ -133,6 +139,7 @@ impl Rar3Decoder {
             programs: FilterPrograms::new(),
             escape: ESCAPE_AT_THE_START,
             coder: PpmdCoder::new(),
+            _state_charged: state_charged,
         })
     }
 
@@ -171,6 +178,11 @@ impl Rar3Decoder {
             .releases
             .release(&self.lz.window, self.lz.position, packed, output)?;
         Ok(end)
+    }
+
+    pub fn entry_ended(&mut self) {
+        self.lz.releases.entry_ended();
+        self.programs.entry_ended();
     }
 
     pub const fn bytes_held_back(&self) -> bool {

@@ -8999,6 +8999,9 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
         "{REQUIREMENT}: an OLE2 document whose walk stops before its first stream scans no stream: {:?}",
         document_without_reading.limits
     );
+    archives_nested_as_deep_as_the_defaults_scan_find_room(&image, REQUIREMENT);
+    a_cabinets_catalogue_is_scanned_as_far_as_it_fits(&image, REQUIREMENT);
+    an_archive_whose_decoder_finds_no_room_is_scanned_without_it(&image, REQUIREMENT);
     for (setting, given) in [
         ("the default", &[][..]),
         ("memory.produced-bytes at 0B", &nothing_produced[..]),
@@ -9018,6 +9021,130 @@ fn memory_container_reading_holds_what_a_container_keeps_to_find_its_parts() {
             );
         }
     }
+}
+
+const CABINET_FILES: usize = 5000;
+
+fn a_cabinets_catalogue_is_scanned_as_far_as_it_fits(image: &Image, requirement: &str) {
+    let mut listed = vec![b"nothing to see here".to_vec(); CABINET_FILES - 1];
+    listed.push(b"the last file MEMBER-END-MARK".to_vec());
+    let cabinet = cabinet_of(CabinetCompression::Mszip, &listed);
+    listed[0] = b"the first file MEMBER-END-MARK".to_vec();
+    listed[CABINET_FILES - 1] = b"nothing to see here".to_vec();
+    let cabinet_marked_first = cabinet_of(CabinetCompression::Mszip, &listed);
+    let part_of_the_catalogue = [("memory.container-reading", "176KiB")];
+    let catalogue_cut = scanned_reading_within(image, &cabinet, &part_of_the_catalogue);
+    let marked_first_cut =
+        scanned_reading_within(image, &cabinet_marked_first, &part_of_the_catalogue);
+    assert!(
+        regenerated_reading_named(&catalogue_cut)
+            && !detected_inside(&catalogue_cut)
+            && regenerated_reading_named(&marked_first_cut)
+            && detected_inside(&marked_first_cut),
+        "{requirement}: a CAB whose catalogue does not fit scans the files that fit and not its later ones: {:?} {:?} {:?}",
+        catalogue_cut.limits,
+        catalogue_cut.reported,
+        marked_first_cut.reported
+    );
+    let whole = scanned_reading_within(image, &cabinet, &[]);
+    assert!(
+        !regenerated_reading_named(&whole) && detected_inside(&whole),
+        "{requirement}: every file of the CAB is scanned at the default: {:?} {:?}",
+        whole.limits,
+        whole.reported
+    );
+}
+
+fn an_archive_whose_decoder_finds_no_room_is_scanned_without_it(image: &Image, requirement: &str) {
+    let marked = b"in an archive MEMBER-END-MARK";
+    let seven_zip = seven_zip_with_one_file(marked, 1);
+    let packed_rar = |marked_entry: &[u8], stored: &[u8]| {
+        rar_archive::rar_archive(
+            rar_archive::Format::Rar5,
+            &[
+                rar_archive::Entry::file("packed", marked_entry)
+                    .packed_as(rar5_compression::compressed(marked_entry)),
+                rar_archive::Entry::file("stored", stored),
+            ],
+        )
+    };
+    let rar = packed_rar(marked, b"nothing to see here");
+    let no_room_to_decode = [("memory.container-reading", "16KiB")];
+    let small_cabinet = cabinet_of(CabinetCompression::Mszip, &[marked.to_vec()]);
+    for (container, file) in [("7z", &seven_zip), ("RAR", &rar), ("CAB", &small_cabinet)] {
+        let undecoded = scanned_reading_within(image, file, &no_room_to_decode);
+        assert!(
+            regenerated_reading_named(&undecoded) && !detected_inside(&undecoded),
+            "{requirement}: a {container} whose decoder's state does not fit: {:?} {:?}",
+            undecoded.limits,
+            undecoded.reported
+        );
+    }
+    let plain = b"nothing to see here";
+    for (container, file) in [
+        ("7z", seven_zip_with_one_file(plain, 1)),
+        ("RAR", packed_rar(plain, plain)),
+        (
+            "CAB",
+            cabinet_of(CabinetCompression::Mszip, &[plain.to_vec()]),
+        ),
+    ] {
+        let undecoded = scanned_reading_within(image, &file, &no_room_to_decode);
+        assert_eq!(
+            undecoded.verdict,
+            Verdict::NotWhollyScanned,
+            "{requirement}: a {container} whose decoder's state does not fit"
+        );
+    }
+    let stored_after = scanned_reading_within(
+        image,
+        &packed_rar(b"nothing to see here", marked),
+        &no_room_to_decode,
+    );
+    assert!(
+        regenerated_reading_named(&stored_after) && detected_inside(&stored_after),
+        "{requirement}: a stored file after one whose decoder does not fit is scanned: {:?} {:?}",
+        stored_after.limits,
+        stored_after.reported
+    );
+    for (container, file) in [("7z", &seven_zip), ("RAR", &rar)] {
+        let whole = scanned_reading_within(image, file, &[]);
+        assert!(
+            !regenerated_reading_named(&whole) && detected_inside(&whole),
+            "{requirement}: every file of the {container} is scanned at the default: {:?} {:?}",
+            whole.limits,
+            whole.reported
+        );
+    }
+}
+
+const ARCHIVES_NESTED_TO_THE_DEFAULT_DEPTH: usize = 16;
+
+fn bytes_that_do_not_compress(length: usize) -> Vec<u8> {
+    let mut state = 7u64;
+    (0..length)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state.to_le_bytes()[3]
+        })
+        .collect()
+}
+
+fn archives_nested_as_deep_as_the_defaults_scan_find_room(image: &Image, requirement: &str) {
+    let mut innermost = bytes_that_do_not_compress(1_200_000);
+    innermost.extend_from_slice(b"MEMBER-END-MARK");
+    let nested = (0..ARCHIVES_NESTED_TO_THE_DEFAULT_DEPTH).fold(innermost, |inner, _| {
+        seven_zip_with_one_x86_filtered_file(&inner)
+    });
+    let report = scanned_reading_within(image, &nested, &[]);
+    assert!(
+        !regenerated_reading_named(&report) && detected_inside(&report),
+        "{requirement}: 7z archives nested as deep as the defaults scan: {:?} {:?}",
+        report.limits,
+        report.reported
+    );
 }
 
 const COUNTED_TWICE: &str = "Test.CountedTwice";

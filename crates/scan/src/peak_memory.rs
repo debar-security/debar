@@ -1,4 +1,4 @@
-use debar_formats::{PDF_STREAM_DECODING_HELD_BYTES, WALK_STATE_HELD_PER_LEVEL_BYTES};
+use debar_formats::PDF_STREAM_DECODING_HELD_BYTES;
 use debar_matching::{
     BYTES_FOR_A_WAITING_CANDIDATE, largest_armed_search_bytes, one_pass_hits_bytes,
 };
@@ -15,7 +15,7 @@ const BUFFER_PAGE_TABLE_BYTES_PER_PAGE: u64 = 32;
 const BUFFER_WORKING_SET_BYTES: u64 = 64 * 1024;
 const LEAST_WHOLE_OBJECT_HOLDING_BYTES: u64 = 128 * 1024;
 const TYPE_FIND_HELD_BYTES: u64 = 96;
-const LEVEL_BOOKKEEPING_BYTES: u64 = 4096;
+const LEVEL_BOOKKEEPING_BYTES: u64 = 16 * 1024;
 const BACKTRACKING_STACK_ENTRY_BYTES: u64 = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,7 +81,6 @@ impl ScanSettings<'_> {
             .checked_add(limits.extra_content.most_files)?;
         let one_level = type_finds
             .checked_mul(TYPE_FIND_HELD_BYTES)?
-            .checked_add(widened(WALK_STATE_HELD_PER_LEVEL_BYTES))?
             .checked_add(LEVEL_BOOKKEEPING_BYTES)?;
         one_level.checked_mul(levels)
     }

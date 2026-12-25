@@ -4,17 +4,17 @@ use debar_formats::{
     ContextOfTheObject, DecoderHistoryHeld, EncodedDataInAText, EncodedText, ExecutableFacts,
     ExtentFound, Fact, FormatModule, HandedBack, HeaderCheck, HookPoints, ItsMember, LeftByASwitch,
     LeftOutOfAFind, Limit, LinksInMail, ListedMember, LzwStreams, MembersReadInside, ModuleContext,
-    ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow, PageScripts, Part, PartBytes,
-    PartOutcome, PartRole, PartSource, PictureFingerprint, PlacesHandedOn, ProducedBytesHeld,
-    Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit, Reached, ReadApart,
-    ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure, SUBSIGNATURE_FACTS, ScanEnded,
-    ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement, SignatureTrust, SolidBlocksKept,
-    Stage, StoreError, TakenByTheScan, ToldInSeveralWays, TriggerFacts, TrustJudged,
-    TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent, WhyNoFingerprint,
-    bytes_held_by, executable_icons, file_system_volume, fingerprint_picture, holds_a_btrfs_volume,
-    holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in, office_document_in_xml,
-    program_executable_facts, recognised_picture, released_unfinished, run_program_charged,
-    stands_unopened, unopened_format,
+    ModuleError, ModuleOutput, NormalisedText, Object, ObjectWindow, ObjectWindows, PageScripts,
+    Part, PartBytes, PartOutcome, PartRole, PartSource, PictureFingerprint, PlacesHandedOn,
+    ProducedBytesHeld, Production, ProgramBounds, ProgramContent, ProgramHost, ProgramLimit,
+    Reached, ReadApart, ReadFrom, ReadingCharged, Regenerable, RunEnd, RunFailure,
+    SUBSIGNATURE_FACTS, ScanEnded, ScanRoom, ScanTimeCharge, ScannedFor, Settled, Settlement,
+    SignatureTrust, SolidBlocksKept, Stage, StoreError, TakenByTheScan, ToldInSeveralWays,
+    TriggerFacts, TrustJudged, TrustJudgement, Unpacker, UnpackersSwitchedOn, UnprovedExtraContent,
+    WhyNoFingerprint, bytes_held_by, executable_icons, file_system_volume, fingerprint_picture,
+    holds_a_btrfs_volume, holds_a_guid_partition_table, holds_an_mbr_partition_table, links_in,
+    office_document_in_xml, program_executable_facts, recognised_picture, released_unfinished,
+    run_program_charged, stands_unopened, unopened_format,
 };
 use debar_image::{
     EngineAlert, EngineFeature, EngineFeatures, FoundBy, IconGroups, Image, ImageError,
@@ -2447,7 +2447,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             }
             PartRole::NormalisedChild | PartRole::View { .. } => &[],
         };
-        let places = self.places_of(&part, &its_own_windows);
+        let places = self.places_of(&part, its_own_windows.as_slice());
         self.last_popped = LastPopped::NotScanned;
         let in_the_account = PartInTheAccount::taken_from(&mut part.bytes);
         self.last_part_scanned = None;
@@ -2460,7 +2460,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
         if child.is_scanned_or_answered_for_by_the_queue()
             && let Some(account) = &mut self.current_mut().account
         {
-            account.add(in_the_account, &its_own_windows);
+            account.add(in_the_account, its_own_windows.as_slice());
         }
         if matches!(child, Child::Scanned | Child::Trusted)
             && let Some(LastPart {
@@ -2655,6 +2655,7 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             let windows = windows_a_part_names(&part.bytes);
             self.current_mut().windows_of_parts_waiting.extend(
                 windows
+                    .as_slice()
                     .iter()
                     .map(|window| (window.offset, window.offset.saturating_add(window.length))),
             );
@@ -6178,18 +6179,18 @@ const fn flow_after_a_part(child: Child) -> Flow {
     }
 }
 
-fn windows_a_part_names(bytes: &PartBytes<'_>) -> Vec<ObjectWindow> {
+fn windows_a_part_names(bytes: &PartBytes<'_>) -> ObjectWindows {
     match bytes {
-        PartBytes::Window { offset, length } => vec![ObjectWindow {
+        PartBytes::Window { offset, length } => ObjectWindows::one(ObjectWindow {
             offset: *offset,
             length: *length,
-        }],
+        }),
         PartBytes::KeptCopy { of, .. } => of.clone(),
         PartBytes::Produced(_)
         | PartBytes::HeldElsewhere { .. }
         | PartBytes::Regenerable(_)
         | PartBytes::Kept(_)
-        | PartBytes::Decoded { .. } => Vec::new(),
+        | PartBytes::Decoded { .. } => ObjectWindows::none(),
     }
 }
 

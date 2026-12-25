@@ -14,13 +14,13 @@ use crate::rar::entry_production::{
 };
 use crate::rar::headers::{EntryData, Rar5Compression};
 use crate::rar::rar_window::{RarWindow, window_bytes_for};
-use crate::rar::rar5_decoder::{EntryEnd, Rar5Decoder};
+use crate::rar::rar5_decoder::{DECODER_HELD_BYTES, EntryEnd, Rar5Decoder};
 use crate::rar::rar5_filters::Emit;
 use crate::rar::rar5_output::EntryOutput;
 
 pub struct ArchiveDecoder {
     decoder: Option<Rar5Decoder>,
-    solid_chain_lost: bool,
+    solid_chain_lost: Option<Limit>,
     decoded_by: FoundBy,
 }
 
@@ -33,7 +33,7 @@ impl ArchiveDecoder {
     pub const fn new(decoded_by: FoundBy) -> Self {
         Self {
             decoder: None,
-            solid_chain_lost: false,
+            solid_chain_lost: None,
             decoded_by,
         }
     }
@@ -125,16 +125,16 @@ impl ArchiveDecoder {
         let packed = archive
             .window(data.at, present)
             .unwrap_or_else(|| Object::held(Vec::new(), archive.work()));
-        if compression.solid && self.solid_chain_lost {
-            limits.push(Limit::LargestDecoderHistory);
+        if let (true, Some(lost)) = (compression.solid, self.solid_chain_lost) {
+            limits.push(lost);
             return Ok(Err(limits));
         }
         if let Err(limit) = self.window_for(compression, &packed, context)? {
-            self.solid_chain_lost = true;
+            self.solid_chain_lost = Some(limit);
             limits.push(limit);
             return Ok(Err(limits));
         }
-        self.solid_chain_lost = false;
+        self.solid_chain_lost = None;
         if self.decoder.is_none() {
             limits.push(Limit::LargestDecoderHistory);
             return Ok(Err(limits));
@@ -192,10 +192,15 @@ impl ArchiveDecoder {
                 }
             };
             let larger = RarWindow::of(history);
-            match self.decoder.as_mut() {
-                Some(decoder) => decoder.grow_the_window(larger, packed)?,
-                None => self.decoder = Some(Rar5Decoder::new(larger)),
+            if let Some(decoder) = self.decoder.as_mut() {
+                decoder.grow_the_window(larger, packed)?;
+                return Ok(Ok(()));
             }
+            let Some(state_charged) = context.regenerated_reading().room_for(DECODER_HELD_BYTES)
+            else {
+                return Ok(Err(Limit::RegeneratedReadingMemory));
+            };
+            self.decoder = Some(Rar5Decoder::new(larger, state_charged));
         }
         Ok(Ok(()))
     }
