@@ -1,7 +1,10 @@
 #![forbid(unsafe_code)]
 #![allow(clippy::unwrap_used)]
 
-use acceptance::speed_records::{AgainstRecord, against_record, lowered_record};
+use acceptance::Failure;
+use acceptance::speed_records::{
+    AgainstRecord, MainsFigure, above_the_ceiling, against_record, lowered_record, mains_figure,
+};
 
 #[test]
 fn a_measurement_below_its_record_passes_and_names_the_figure_to_record() {
@@ -91,4 +94,54 @@ fn a_measured_kind_the_record_lacks_is_refused() {
 #[test]
 fn an_architecture_the_record_lacks_is_refused() {
     assert!(lowered_record(RECORD, "riscv64", &figures(&[("system", 1)])).is_err());
+}
+
+const MAINS_SPEED: &str = r#"{
+  "commit": "c0ffee",
+  "figures": {"acceptance/best-scan-speed.json": {"html": {"measured": 1021, "record": 1000}}}
+}"#;
+
+fn html_on_main(text: &str) -> Result<MainsFigure, Failure> {
+    mains_figure(text, "acceptance/best-scan-speed.json", "html")
+}
+
+#[test]
+fn mains_figure_is_read_with_its_commit_and_the_record_main_had() {
+    assert_eq!(
+        html_on_main(MAINS_SPEED).unwrap(),
+        MainsFigure {
+            commit: "c0ffee".to_owned(),
+            measured: 1021,
+            record: 1000
+        }
+    );
+}
+
+#[test]
+fn a_missing_figure_of_main_says_why_it_is_missing() {
+    let unknown = html_on_main(r#"{"unknown": "no run measured c0ffee"}"#).unwrap_err();
+    assert_eq!(unknown.0, "no run measured c0ffee");
+}
+
+#[test]
+fn no_figure_of_main_is_made_up_from_a_file_that_lacks_one() {
+    for text in [
+        "",
+        "{}",
+        "[]",
+        r#"{"commit": "c0ffee", "figures": {}}"#,
+        &MAINS_SPEED.replace("html", "text"),
+        &MAINS_SPEED.replace("scan-speed", "small-object-cost"),
+        &MAINS_SPEED.replace("1021", "-1021"),
+        &MAINS_SPEED.replace("1021", "\"1021\""),
+        &MAINS_SPEED.replace("record", "recorded"),
+        &MAINS_SPEED.replace("commit", "committed"),
+        &MAINS_SPEED.replace("1000", "0"),
+    ] {
+        let refused = html_on_main(text).unwrap_err();
+        assert!(
+            above_the_ceiling(1021, 1000, Err(refused)).is_err(),
+            "{text}"
+        );
+    }
 }
