@@ -155,8 +155,14 @@ impl FormatModule for XmlDocuments {
 enum Step<'o> {
     Opening,
     Walking,
-    NodesOf { run: Run, text: TextOfAnElement<'o> },
-    TheWholeOf { run: Run, handed_on: HandedOn },
+    NodesOf {
+        run: Run,
+        text: Box<TextOfAnElement<'o>>,
+    },
+    TheWholeOf {
+        run: Run,
+        handed_on: HandedOn,
+    },
     Ended,
 }
 
@@ -278,12 +284,12 @@ impl<'o> EmbeddedContent<'o> {
         context: &mut ModuleContext,
     ) -> Result<Step<'o>, ModuleError> {
         if run.holds_markup && run.content != Content::PdfChunk {
-            let text = TextOfAnElement::new(
+            let text = Box::new(TextOfAnElement::new(
                 self.object.clone(),
                 run.window,
                 Markup::EndsTheText,
                 self.walk.numbers,
-            );
+            ));
             return Ok(Step::NodesOf { run, text });
         }
         let node = Node {
@@ -301,7 +307,7 @@ impl<'o> EmbeddedContent<'o> {
     fn next_node(
         &mut self,
         run: Run,
-        mut text: TextOfAnElement<'o>,
+        mut text: Box<TextOfAnElement<'o>>,
         context: &mut ModuleContext,
     ) -> Result<(), ModuleError> {
         let from = text.position();
