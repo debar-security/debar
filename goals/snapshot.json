@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T12:42:49Z",
+ "generatedAt": "2026-12-25T12:57:39Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -391,9 +391,9 @@
    "label": "goal: Detection: archives",
    "state": "active",
    "counts": {
-    "open": 20,
+    "open": 18,
     "closed14d": 8,
-    "active": 10,
+    "active": 9,
     "waiting": 0
    },
    "measurement": null,
@@ -577,16 +577,6 @@
      "pr": null
     },
     {
-     "number": 1005,
-     "title": "A sound HFS+ volume in a disk image is never clean",
-     "url": "https://github.com/debar-security/debar/issues/1005",
-     "state": "open",
-     "closedAt": null,
-     "progress": "Open",
-     "claim": null,
-     "pr": null
-    },
-    {
      "number": 1038,
      "title": "Uuencoded files outside mail, and CryptFF files, are not opened",
      "url": "https://github.com/debar-security/debar/issues/1038",
@@ -733,18 +723,6 @@
      "gates": {
       "ci": "pending",
       "review": "pass-merges",
-      "harness": "pending"
-     }
-    },
-    {
-     "number": 1017,
-     "title": "Let a whole HFS+ volume in a disk image be clean",
-     "url": "https://github.com/debar-security/debar/pull/1017",
-     "draft": true,
-     "conflicts": false,
-     "gates": {
-      "ci": "pending",
-      "review": "pending",
       "harness": "pending"
      }
     }
@@ -3159,7 +3137,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 123,
+    "open": 124,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4330,6 +4308,16 @@
      "number": 998,
      "title": "Scan the whole members in a piece of a ZIP archive instead of only naming the piece",
      "url": "https://github.com/debar-security/debar/issues/998",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1005,
+     "title": "A sound HFS+ volume in a disk image is never clean",
+     "url": "https://github.com/debar-security/debar/issues/1005",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
