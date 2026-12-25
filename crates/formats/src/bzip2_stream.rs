@@ -8,7 +8,7 @@ use crate::decoding::{Decoding, Filled};
 use crate::object::Object;
 use crate::prefix_codes::{Decoded, PrefixCode};
 
-const STREAM_MAGIC: [u8; 3] = *b"BZh";
+pub const STREAM_MAGIC: [u8; 3] = *b"BZh";
 const SMALLEST_LEVEL: u8 = b'1';
 const LARGEST_LEVEL: u8 = b'9';
 const BLOCK_BYTES_PER_LEVEL: u32 = 100_000;
@@ -171,6 +171,16 @@ impl<'o> Bzip2<'o> {
 
     pub fn bytes_taken(&self) -> u64 {
         self.bits.bytes_taken()
+    }
+
+    pub fn starts_another_stream(&mut self) -> Result<bool, InputError> {
+        if !self.bits.more_than_zeros_follow_the_byte_begun()? {
+            return Ok(false);
+        }
+        self.charge_what_was_taken()?;
+        self.combined_crc = 0;
+        self.state = State::StreamHeader;
+        Ok(true)
     }
 
     fn charge_what_was_taken(&mut self) -> Result<(), InputError> {

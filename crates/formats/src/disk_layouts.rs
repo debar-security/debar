@@ -1,0 +1,221 @@
+use debar_image::ObjectKind;
+use debar_platform::input::{InputError, ObjectBytes};
+
+use crate::file_system_volume::{BOOT_SECTOR_BYTES, FileSystemVolume, file_system_volume};
+use crate::mbr_partition_table::holds_an_mbr_partition_table;
+use crate::object::Object;
+
+const GUID_PARTITION_TABLE_MARK: &[u8] = b"EFI PART";
+const SECOND_SECTOR_BY_SECTOR_SIZE: [u64; 2] = [512, 4096];
+const APPLE_DRIVER_MARK: &[u8] = b"ER";
+const APPLE_BLOCK_SIZES: [u64; 4] = [512, 1024, 2048, 4096];
+const APPLE_PARTITION_MARK: &[u8] = b"PM\0\0";
+const BTRFS_MARK: &[u8] = b"_BHRfS_M";
+const BTRFS_MARK_AT: u64 = 65_600;
+const DISC_DESCRIPTORS_AT: u64 = 32_768;
+const DISC_SECTOR_BYTES: u64 = 2048;
+const PRIMARY_VOLUME: u8 = 1;
+
+pub struct DiskLayouts {
+    pub volume: Option<FileSystemVolume>,
+    pub kinds: Vec<ObjectKind>,
+}
+
+type HeldBy = fn(&Object<'_>) -> Result<bool, InputError>;
+
+const KINDS_MARKED_ANYWHERE_BUT_THE_START: [(ObjectKind, HeldBy); 6] = [
+    (ObjectKind::MasterBootRecord, holds_an_mbr_partition_table),
+    (ObjectKind::GuidPartitionTable, holds_a_guid_partition_table),
+    (ObjectKind::ApplePartitionMap, holds_an_apple_partition_map),
+    (ObjectKind::Iso9660, holds_an_iso_9660_volume),
+    (ObjectKind::Udf, holds_a_udf_volume),
+    (ObjectKind::BtrfsVolume, holds_a_btrfs_volume),
+];
+
+pub fn disk_layouts_of(object: &Object<'_>) -> Result<DiskLayouts, InputError> {
+    let mut layouts = DiskLayouts {
+        volume: None,
+        kinds: Vec::new(),
+    };
+    let mut start = [0u8; BOOT_SECTOR_BYTES];
+    if object.length() <= u64::try_from(start.len()).unwrap_or(u64::MAX) {
+        return Ok(layouts);
+    }
+    object.read_at(0, &mut start)?;
+    layouts.volume = file_system_volume(&start, object)?;
+    for (kind, is_held_by) in KINDS_MARKED_ANYWHERE_BUT_THE_START {
+        if is_held_by(object)? {
+            layouts.kinds.push(kind);
+        }
+    }
+    Ok(layouts)
+}
+
+fn holds_a_guid_partition_table(object: &Object<'_>) -> Result<bool, InputError> {
+    for second_sector in SECOND_SECTOR_BY_SECTOR_SIZE {
+        if holds_at(object, second_sector, GUID_PARTITION_TABLE_MARK)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn holds_an_apple_partition_map(object: &Object<'_>) -> Result<bool, InputError> {
+    if !holds_at(object, 0, APPLE_DRIVER_MARK)? {
+        return Ok(false);
+    }
+    for block_size in APPLE_BLOCK_SIZES {
+        if holds_at(object, block_size, APPLE_PARTITION_MARK)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn holds_a_btrfs_volume(object: &Object<'_>) -> Result<bool, InputError> {
+    holds_at(object, BTRFS_MARK_AT, BTRFS_MARK)
+}
+
+fn holds_an_iso_9660_volume(object: &Object<'_>) -> Result<bool, InputError> {
+    a_disc_descriptor_is(object, |descriptor| match descriptor {
+        DiscDescriptor::Iso9660 { kind } => kind == PRIMARY_VOLUME,
+        DiscDescriptor::Udf | DiscDescriptor::OfEither => false,
+    })
+}
+
+fn holds_a_udf_volume(object: &Object<'_>) -> Result<bool, InputError> {
+    a_disc_descriptor_is(object, |descriptor| match descriptor {
+        DiscDescriptor::Udf => true,
+        DiscDescriptor::Iso9660 { .. } | DiscDescriptor::OfEither => false,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum DiscDescriptor {
+    Iso9660 { kind: u8 },
+    Udf,
+    OfEither,
+}
+
+impl DiscDescriptor {
+    fn read_from([kind, identifier @ ..]: [u8; 6]) -> Option<Self> {
+        match &identifier {
+            b"CD001" => Some(Self::Iso9660 { kind }),
+            b"BEA01" | b"NSR02" | b"NSR03" => Some(Self::Udf),
+            b"BOOT2" | b"CDW02" | b"TEA01" => Some(Self::OfEither),
+            _ => None,
+        }
+    }
+}
+
+fn a_disc_descriptor_is(
+    object: &Object<'_>,
+    wanted: fn(DiscDescriptor) -> bool,
+) -> Result<bool, InputError> {
+    let mut at = DISC_DESCRIPTORS_AT;
+    while let Some(descriptor) = bytes_at(object, at)?.and_then(DiscDescriptor::read_from) {
+        if wanted(descriptor) {
+            return Ok(true);
+        }
+        at = at.saturating_add(DISC_SECTOR_BYTES);
+    }
+    Ok(false)
+}
+
+fn holds_at(object: &Object<'_>, at: u64, mark: &[u8]) -> Result<bool, InputError> {
+    let read: Option<[u8; 8]> = bytes_at(object, at)?;
+    Ok(read.is_some_and(|read| read.starts_with(mark)))
+}
+
+fn bytes_at<const BYTES: usize>(
+    object: &Object<'_>,
+    at: u64,
+) -> Result<Option<[u8; BYTES]>, InputError> {
+    let length = u64::try_from(BYTES).unwrap_or(u64::MAX);
+    if object.length().saturating_sub(at) < length {
+        return Ok(None);
+    }
+    let mut read = [0u8; BYTES];
+    object.read_at(at, &mut read)?;
+    Ok(Some(read))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use debar_matching::WorkMeter;
+
+    use super::*;
+
+    fn kinds_marked(marks: &[(usize, &[u8])]) -> Vec<ObjectKind> {
+        let end = marks.iter().map(|(at, mark)| at + mark.len()).max();
+        let mut bytes = vec![0u8; end.unwrap()];
+        for (at, mark) in marks {
+            bytes[*at..at + mark.len()].copy_from_slice(mark);
+        }
+        disk_layouts_of(&Object::held(bytes, WorkMeter::unlimited()))
+            .unwrap()
+            .kinds
+    }
+
+    #[test]
+    fn a_guid_partition_table_is_marked_in_the_second_sector_of_512_or_4096_bytes() {
+        for (at, held) in [(512, true), (4096, true), (1024, false)] {
+            let found = kinds_marked(&[(at, b"EFI PART")]) == [ObjectKind::GuidPartitionTable];
+            assert_eq!(found, held, "{at}");
+        }
+        assert!(kinds_marked(&[(512, b"EFI PAR.")]).is_empty());
+    }
+
+    #[test]
+    fn a_btrfs_volume_is_marked_65600_bytes_in() {
+        assert_eq!(
+            kinds_marked(&[(65_600, b"_BHRfS_M")]),
+            [ObjectKind::BtrfsVolume]
+        );
+        assert!(kinds_marked(&[(65_600, b"_BHRfS_")]).is_empty());
+        assert!(kinds_marked(&[(65_599, b"_BHRfS_M")]).is_empty());
+    }
+
+    #[test]
+    fn an_apple_partition_map_follows_the_driver_mark_at_the_start_by_one_block() {
+        for (at, held) in [(512, true), (2048, true), (4096, true), (1536, false)] {
+            let found =
+                kinds_marked(&[(0, b"ER"), (at, b"PM\0\0....")]) == [ObjectKind::ApplePartitionMap];
+            assert_eq!(found, held, "{at}");
+        }
+        assert!(kinds_marked(&[(512, b"PM\0\0....")]).is_empty());
+    }
+
+    #[test]
+    fn a_disc_is_known_by_the_descriptors_that_follow_one_another_from_its_seventeenth_sector() {
+        const FIRST: usize = 32_768;
+        const SECOND: usize = FIRST + 2048;
+        const THIRD: usize = SECOND + 2048;
+        for (marks, kinds) in [
+            (
+                &[(FIRST, b"\x01CD001".as_slice())][..],
+                &[ObjectKind::Iso9660][..],
+            ),
+            (
+                &[(FIRST, b"\0CD001"), (SECOND, b"\x01CD001")],
+                &[ObjectKind::Iso9660],
+            ),
+            (&[(FIRST, b"\0BEA01")], &[ObjectKind::Udf]),
+            (
+                &[
+                    (FIRST, b"\x01CD001"),
+                    (SECOND, b"\xffCD001"),
+                    (THIRD, b"\0BEA01"),
+                ],
+                &[ObjectKind::Iso9660, ObjectKind::Udf],
+            ),
+            (&[(FIRST, b"\0CD001")], &[]),
+            (&[(SECOND, b"\x01CD001")], &[]),
+            (&[(FIRST, b"\x01CD002")], &[]),
+        ] {
+            assert_eq!(kinds_marked(marks), kinds, "{marks:?}");
+        }
+    }
+}

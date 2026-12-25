@@ -27,6 +27,7 @@ mod decoder_history;
 mod decoding;
 mod decoding_tally;
 mod deflate_decoder;
+mod disk_layouts;
 mod encoded_text;
 mod executable_layout;
 mod facts;
@@ -90,7 +91,6 @@ mod unopened_format;
 mod upack_packed_executables;
 mod upx_packed_executables;
 mod utf_16;
-mod volume_behind_another_mark;
 mod walk_state;
 mod windows_executable_sections;
 mod windows_executable_signatures;
@@ -117,6 +117,7 @@ pub use decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 pub use decoder_history::{DecoderHistoryHeld, DecoderMemory};
 pub use decoding::{Decoding, Filled};
 pub use deflate_decoder::{DeflateDecoded, DeflateDecoder, DeflateStop};
+pub use disk_layouts::{DiskLayouts, disk_layouts_of};
 pub use encoded_text::{EncodedDataInAText, EncodedText};
 pub use executable_layout::{
     ExecutableIcons, executable_icons, executable_layout, program_executable_facts,
@@ -125,7 +126,7 @@ pub use facts::{
     DocumentAction, EncryptedContent, Fact, LeftByASwitch, MacroLanguage, ScriptLanguage,
     Unsupported,
 };
-pub use file_system_volume::{FileSystemVolume, file_system_volume};
+pub use file_system_volume::FileSystemVolume;
 pub use held_bytes::{
     BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
     bytes_held_by,
@@ -151,7 +152,6 @@ pub use picture_fingerprint::{
 pub use places_handed_on::{PlaceOfAPart, PlacesHandedOn, TakenByTheScan};
 pub use scan_room::ScanRoom;
 pub use stands_unopened::{StandsUnopenedIn, stands_unopened};
-pub use volume_behind_another_mark::{holds_a_btrfs_volume, holds_a_guid_partition_table};
 
 pub use any_partition::{PARTITIONS_OF_ANY_KIND, PartitionsOfAnyKind};
 pub use apple_disk_image::{APPLE_DISK_IMAGES, AppleDiskImages};

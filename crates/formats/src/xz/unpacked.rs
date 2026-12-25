@@ -20,8 +20,9 @@ use crate::lzma2_decoder::{Lzma2Decoder, Lzma2Stop, lzma2_dictionary};
 use crate::object::Object;
 use crate::xz::block_check::{BlockCheck, CheckKind};
 use crate::xz::headers::{
-    BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read, StreamFlags,
-    read_block_header_or_index, read_index, read_stream_footer, read_stream_header,
+    BlockHeader, BlocksSummary, FilterFlags, FoundAt, IndexRecord, NextInStream, Read,
+    STREAM_MAGIC, StreamFlags, read_block_header_or_index, read_index, read_stream_footer,
+    read_stream_header,
 };
 
 const MEBIBYTE: u64 = 1024 * 1024;
@@ -56,11 +57,13 @@ pub struct Unpacked<'o> {
     length: u64,
     decoder_memory: DecoderMemory,
     history_kept: HistoryKept,
+    streams_read: StreamsRead,
     phase: Phase,
     last_block_ended_in_call: Option<u64>,
     ending: Ending,
     a_whole_stream_was_read: bool,
     follows_a_whole_stream: bool,
+    ended_before: Option<u64>,
     decoded: Vec<u8>,
     handed_out: u64,
     entropy_coded: u64,
@@ -71,6 +74,12 @@ pub struct Unpacked<'o> {
 enum HistoryKept {
     WithTheContent,
     InMemory,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamsRead {
+    AsFarAsTheReferenceReads,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,11 +138,13 @@ impl<'o> ByteStream<'o> for Unpacked<'o> {
             length: source.length(),
             decoder_memory,
             history_kept: HistoryKept::WithTheContent,
+            streams_read: StreamsRead::AsFarAsTheReferenceReads,
             phase: Phase::StreamHeader,
             last_block_ended_in_call: None,
             ending: Ending::Going,
             a_whole_stream_was_read: false,
             follows_a_whole_stream: false,
+            ended_before: None,
             decoded: Vec::new(),
             handed_out: 0,
             entropy_coded: 0,
@@ -185,6 +196,21 @@ impl<'o> DecodedStream<'o> for Unpacked<'o> {
     fn history_outgrown(&self) -> bool {
         self.ending == Ending::HistoryOutgrown
     }
+
+    fn ended_before(&self) -> Option<u64> {
+        self.ended_before
+    }
+
+    fn a_later_stream_starts_with() -> Option<&'static [u8]> {
+        Some(&STREAM_MAGIC)
+    }
+
+    fn reading_every_stream(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
+        Self {
+            streams_read: StreamsRead::All,
+            ..Self::from_the_start(source, decoder_memory)
+        }
+    }
 }
 
 struct NothingKept;
@@ -229,6 +255,7 @@ impl<'o> Unpacked<'o> {
     pub fn holding_its_history(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
         Self {
             history_kept: HistoryKept::InMemory,
+            streams_read: StreamsRead::All,
             ..Self::from_the_start(source, decoder_memory)
         }
     }
@@ -467,8 +494,11 @@ impl Unpacked<'_> {
         loop {
             let at = self.input.taken();
             let first = self.input.unused()?.first().copied();
-            if at.is_multiple_of(INPUT_CALL_BYTES) || first.is_none() {
+            let the_reference_stops_here = at.is_multiple_of(INPUT_CALL_BYTES)
+                && self.streams_read == StreamsRead::AsFarAsTheReferenceReads;
+            if first.is_none() || the_reference_stops_here {
                 self.ending = Ending::Whole;
+                self.ended_before = first.map(|_| at);
                 return Ok(Phase::Ended);
             }
             if first != Some(0) {

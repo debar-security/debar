@@ -3,7 +3,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::byte_store::Production;
 use crate::byte_stream::ByteStream;
-use crate::bzip2_stream::{Bzip2, Event};
+use crate::bzip2_stream::{Bzip2, Event, STREAM_MAGIC};
 use crate::decoded_child::DecodedStream;
 use crate::decoder_history::DecoderMemory;
 use crate::object::Object;
@@ -16,6 +16,8 @@ pub struct WrittenOut<'o> {
     decoder: Bzip2<'o>,
     compressed_length: u64,
     given: u64,
+    streams_read: StreamsRead,
+    ended_before: Option<u64>,
     phase: Phase,
     buffer: Vec<u8>,
     filled: usize,
@@ -24,6 +26,12 @@ pub struct WrittenOut<'o> {
     finished: bool,
     damaged_at: Option<u64>,
     work: WorkMeter,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StreamsRead {
+    TheFirst,
+    All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +54,8 @@ impl<'o> ByteStream<'o> for WrittenOut<'o> {
             decoder: Bzip2::new(source.clone()),
             compressed_length: source.length(),
             given: 0,
+            streams_read: StreamsRead::TheFirst,
+            ended_before: None,
             phase: Phase::Decoding { taken: 0 },
             buffer: vec![0u8; OUTPUT_BUFFER_BYTES],
             filled: 0,
@@ -94,6 +104,23 @@ impl<'o> DecodedStream<'o> for WrittenOut<'o> {
     fn damaged_at(&self) -> Option<u64> {
         self.damaged_at
     }
+
+    fn ended_before(&self) -> Option<u64> {
+        self.ended_before
+    }
+
+    fn a_later_stream_starts_with() -> Option<&'static [u8]> {
+        Some(&STREAM_MAGIC)
+    }
+
+    fn reading_every_stream(source: &Object<'o>, decoder_memory: DecoderMemory) -> Self {
+        let first = Self::from_the_start(source, decoder_memory);
+        Self {
+            streams_read: StreamsRead::All,
+            given: first.compressed_length,
+            ..first
+        }
+    }
 }
 
 impl WrittenOut<'_> {
@@ -117,6 +144,9 @@ impl WrittenOut<'_> {
                 break;
             }
             if call == Call::StreamEnded {
+                if self.another_stream_starts()? {
+                    continue;
+                }
                 self.finished = true;
             }
             if call == Call::StreamEnded || self.filled == OUTPUT_BUFFER_BYTES {
@@ -124,7 +154,25 @@ impl WrittenOut<'_> {
                 return Ok(self.filled > 0);
             }
         }
-        Ok(false)
+        self.buffer_written = self.streams_read == StreamsRead::All && self.filled > 0;
+        Ok(self.buffer_written)
+    }
+
+    fn another_stream_starts(&mut self) -> Result<bool, InputError> {
+        let ended_at = self.taken();
+        match self.streams_read {
+            StreamsRead::TheFirst => {
+                self.ended_before = (ended_at < self.compressed_length).then_some(ended_at);
+                Ok(false)
+            }
+            StreamsRead::All => {
+                let starts = self.decoder.starts_another_stream()?;
+                if starts {
+                    self.phase = Phase::Decoding { taken: ended_at };
+                }
+                Ok(starts)
+            }
+        }
     }
 
     fn call(&mut self) -> Result<Call, InputError> {

@@ -2,7 +2,7 @@ use debar_platform::input::{InputError, ObjectBytes};
 
 use crate::object::Object;
 
-const BOOT_SECTOR_BYTES: usize = 512;
+pub const BOOT_SECTOR_BYTES: usize = 512;
 const BOOT_SIGNATURE_AT: usize = 510;
 const BOOT_SIGNATURE: &[u8] = &[0x55, 0xaa];
 const APFS_MARK_AT: usize = 32;
@@ -128,7 +128,7 @@ fn marked_as_ext(header: &[u8]) -> Option<FileSystemVolume> {
     marked.then_some(FileSystemVolume::Ext)
 }
 
-fn marked_by_its_boot_sector(start: &[u8]) -> Option<FileSystemVolume> {
+pub fn marked_by_its_boot_sector(start: &[u8]) -> Option<FileSystemVolume> {
     if !holds(start, BOOT_SIGNATURE_AT, BOOT_SIGNATURE) {
         return None;
     }
