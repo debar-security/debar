@@ -37,6 +37,7 @@ const INSTRUCTIONS_FOR_AN_LZMA_MODEL: u64 = 3_900;
 const INSTRUCTIONS_FOR_AN_LZMA_LITERAL_CODER: u64 = 134;
 const INSTRUCTIONS_FOR_A_CIPHER_KEYED: u64 = 5_000;
 const INSTRUCTIONS_FOR_A_BYTE_CIPHERED: u64 = 20;
+const INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ: u64 = 50;
 const INSTRUCTIONS_FOR_A_LINK_CHECKED: u64 = 22_000;
 const INSTRUCTIONS_FOR_A_LINK_EXPRESSION_TRIED: u64 = 4_500;
 const INSTRUCTIONS_FOR_A_LINK_BYTE_CLEANED: u64 = 20;
@@ -111,6 +112,9 @@ pub enum SetupWork {
     Ciphered {
         bytes: u64,
     },
+    EncodedTextRead {
+        characters: u64,
+    },
     TextNormalised {
         bytes: u64,
     },
@@ -154,15 +158,7 @@ impl SetupWork {
             }
             Self::QuantumSymbol => INSTRUCTIONS_FOR_A_QUANTUM_SYMBOL,
             Self::QuantumModelShrunk { symbols, sorted } => {
-                let symbols = as_count(symbols);
-                if sorted {
-                    symbols
-                        .saturating_mul(symbols)
-                        .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
-                        >> 1
-                } else {
-                    symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
-                }
+                instructions_to_shrink_a_quantum_model(as_count(symbols), sorted)
             }
             Self::RarBlock => INSTRUCTIONS_FOR_A_RAR_BLOCK,
             Self::DeflateLookupTables { lengths } => {
@@ -218,6 +214,9 @@ impl SetupWork {
             Self::PictureFingerprint(counts) => counts.instructions(),
             Self::CipherKeyed => INSTRUCTIONS_FOR_A_CIPHER_KEYED,
             Self::Ciphered { bytes } => bytes.saturating_mul(INSTRUCTIONS_FOR_A_BYTE_CIPHERED),
+            Self::EncodedTextRead { characters } => {
+                characters.saturating_mul(INSTRUCTIONS_FOR_A_CHARACTER_OF_ENCODED_TEXT_READ)
+            }
             Self::TextNormalised { bytes } => {
                 bytes.saturating_mul(INSTRUCTIONS_FOR_A_TEXT_BYTE_NORMALISED)
             }
@@ -238,5 +237,16 @@ impl SetupWork {
                 (1, INSTRUCTIONS_FOR_A_LINK_CHECKED),
             ]),
         }
+    }
+}
+
+const fn instructions_to_shrink_a_quantum_model(symbols: u64, sorted: bool) -> u64 {
+    if sorted {
+        symbols
+            .saturating_mul(symbols)
+            .saturating_mul(INSTRUCTIONS_FOR_TWO_QUANTUM_MODEL_SYMBOLS_ORDERED)
+            >> 1
+    } else {
+        symbols.saturating_mul(INSTRUCTIONS_FOR_A_QUANTUM_MODEL_SYMBOL_HALVED)
     }
 }

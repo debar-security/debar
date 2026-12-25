@@ -530,6 +530,13 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/autoit/members.rs",
+        name: "LONGEST_KIND_READ",
+        basis: Basis::Observed {
+            note: "knowledge/format-modules-autoit.md",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/cpio/header.rs",
         name: "LARGEST_HEADER_BYTES",
         basis: Basis::Format {
@@ -691,6 +698,20 @@ pub const LEDGER: &[RecordedBound] = &[
         },
     },
     RecordedBound {
+        path: "crates/formats/src/file_system_volume.rs",
+        name: "LARGEST_EXT_BLOCK_SIZE_EXPONENT",
+        basis: Basis::Format {
+            fact: "an ext2, ext3 or ext4 volume's block size is 1,024 bytes shifted left by its superblock's field, at most 6, so 64 KiB",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/file_system_volume.rs",
+        name: "LONGEST_HFS_NAME",
+        basis: Basis::Format {
+            fact: "an HFS volume's name is a counted string of 1 to 27 characters in its master directory block",
+        },
+    },
+    RecordedBound {
         path: "crates/formats/src/filtered_history.rs",
         name: "LARGEST_DELTA_DISTANCE",
         basis: Basis::Format {
@@ -835,6 +856,27 @@ pub const LEDGER: &[RecordedBound] = &[
         name: "LARGEST_BASIC_HEADER",
         basis: Basis::Format {
             fact: "an ARJ basic header is at most 2,600 bytes",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lha/code_table.rs",
+        name: "LONGEST_CODE",
+        basis: Basis::Format {
+            fact: "an LHA code table must use every code, so none of its codes is longer than its symbols are many, and no table of an LHA format can state a complete code longer than 19 bits",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lha/headers.rs",
+        name: "MOST_EXTENSIONS_BEHIND_A_MARK",
+        basis: Basis::Security {
+            risk: "an archive can hold a false header every few bytes, all leading into one long chain of extensions; following each through at most 32, five times what archivers write, keeps the work in step with the file, and a header that has more is named as damage",
+        },
+    },
+    RecordedBound {
+        path: "crates/formats/src/lha/headers.rs",
+        name: "LARGEST_NAME",
+        basis: Basis::Format {
+            fact: "a level 2 LHA header, its names and all, is at most 65,535 bytes; a longer name, which only another level could state, is cut there and named as damage",
         },
     },
     RecordedBound {
