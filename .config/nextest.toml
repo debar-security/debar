@@ -21,6 +21,10 @@ filter = "package(acceptance) & binary(start_and_memory_lazyspec) & (test(openin
 success-output = "immediate"
 
 [[profile.default.overrides]]
+filter = "package(debar-platform) & binary(file_ownership_lazyspec)"
+success-output = "immediate"
+
+[[profile.default.overrides]]
 filter = "package(acceptance) & binary(scan_speed_lazyspec)"
 success-output = "immediate"
 

@@ -603,14 +603,25 @@ fn lock_the_name(
     }
     .map_err(failed(ListenerStep::Lock))?;
     let found = lock.metadata().map_err(failed(ListenerStep::Lock))?;
-    let owner = UserShown::owning(&lock).map_err(failed(ListenerStep::Lock))?;
-    if !found.is_file() || !EffectiveUser::of_this_process().is(owner) {
-        return Err(ListenerError::LockNotThisUsers {
-            path: path.with_file_name(&lock_name),
-        });
+    let this_user = EffectiveUser::of_this_process();
+    let owner = || UserShown::owning(&lock).map_err(failed(ListenerStep::Lock));
+    let not_this_users = || ListenerError::LockNotThisUsers {
+        path: path.with_file_name(&lock_name),
+    };
+    if !found.is_file() || !this_user.looks_like(owner()?) {
+        return Err(not_this_users());
     }
     lock.set_permissions(std::fs::Permissions::from_mode(LOCK_MODE))
-        .map_err(failed(ListenerStep::Lock))?;
+        .map_err(|reason| {
+            if reason.raw_os_error() == Some(libc::EPERM) {
+                not_this_users()
+            } else {
+                failed(ListenerStep::Lock)(reason)
+            }
+        })?;
+    if !this_user.is(owner()?) {
+        return Err(not_this_users());
+    }
     match lock.try_lock() {
         Ok(()) => Ok(lock),
         Err(TryLockError::WouldBlock) => Err(ListenerError::SomethingListensAt {

@@ -537,7 +537,6 @@ mod on_linux {
         reading: &[&Path],
         writing: &[&Path],
     ) -> Result<Confinement, ProcessError> {
-        keep_the_numbering_for_a_confined_process();
         recorded(confine(
             |ruleset| {
                 for folder in reading {
@@ -559,7 +558,6 @@ mod on_linux {
 
     pub fn confine_this_scanner(reach: &ScannerReach<'_>) -> Result<Confinement, ProcessError> {
         let _ = crate::threads::cores_available();
-        keep_the_numbering_for_a_confined_process();
         recorded(
             confine(
                 |ruleset| {
@@ -628,6 +626,7 @@ mod on_linux {
         if threads != 1 {
             return Err(ProcessError::ConfinementNeedsOneThread { threads });
         }
+        keep_the_numbering_for_a_confined_process();
         let ruleset = match LandlockRuleset::handling_every_access()
             .map_err(failed("create the filesystem rules"))?
         {

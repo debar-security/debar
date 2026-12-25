@@ -32,7 +32,7 @@ pub const UNSAFE_BLOCKS: [UnsafeModule; 22] = [
     },
     UnsafeModule {
         path: "crates/platform/src/effective_user.rs",
-        blocks: 2,
+        blocks: 3,
     },
     UnsafeModule {
         path: "crates/platform/src/randomness.rs",

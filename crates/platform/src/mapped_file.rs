@@ -14,7 +14,7 @@ use memmap2::{Advice, Mmap};
 use crate::directory_descriptor::{
     DirectoryDescriptor, NOT_WAITING_ON_A_PIPE, PrivateFileFault, reopened_for_reading,
 };
-use crate::effective_user::{EffectiveUser, RefusedOwner, UserShown};
+use crate::effective_user::{EffectiveUser, RefusedOwner, UserShown, WhyNotToldApart};
 use crate::filesystem::{FileIdentity, FilesystemError, Operation};
 use crate::process::{ConfinementInForce, confinement_in_force};
 use crate::randomness::{RandomnessUnavailable, random_name};
@@ -397,8 +397,9 @@ impl fmt::Display for MappingError {
                     image_owner,
                 } if folder_owner == image_owner => write!(
                     formatter,
-                    "the owners of {} and of its folder cannot be told apart ({image_owner} is shown for every user this user namespace has no number for); in a shared folder written only by the updater, the image and its folder must have one owner",
-                    path.display()
+                    "the owners of {} and of its folder cannot be told apart ({}); in a shared folder written only by the updater, the image and its folder must have one owner",
+                    path.display(),
+                    WhyNotToldApart(*image_owner)
                 ),
                 SharedFolderRefusal::OwnedByAnotherUser {
                     folder_owner,
@@ -1005,6 +1006,8 @@ mod tests {
 
     const ANOTHER_USER: u32 = 54_321;
     const IMAGE_TO_COPY: &str = "DEBAR_TEST_IMAGE_TO_COPY";
+    const SWEPT_WITH_A_SHARED_NUMBER: &str =
+        "mapped_file::tests::sweeps_the_directory_it_is_handed_as_a_user_whose_number_is_shared";
     const COPY_DIRECTORY_TO_USE: &str = "DEBAR_TEST_COPY_DIRECTORY";
     const COPIED_AS_ANOTHER_USER: &str =
         "mapped_file::tests::copies_into_the_directory_it_is_handed_as_another_user";
@@ -1099,9 +1102,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
         std::fs::create_dir_all(&base).unwrap();
         std::fs::set_permissions(&base, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let test_binary = base.join("tests");
-        std::fs::copy(std::env::current_exe().unwrap(), &test_binary).unwrap();
-        std::fs::set_permissions(&test_binary, std::fs::Permissions::from_mode(0o755)).unwrap();
         let image = base.join("image");
         std::fs::write(&image, declaring_its_length(4096)).unwrap();
         std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -1110,7 +1110,7 @@ mod tests {
         std::os::unix::fs::chown(&copy_directory, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
         std::fs::set_permissions(&copy_directory, std::fs::Permissions::from_mode(0o333)).unwrap();
 
-        let copied = std::process::Command::new(&test_binary)
+        let copied = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", COPIED_AS_ANOTHER_USER, "--ignored"])
             .env(IMAGE_TO_COPY, &image)
             .env(COPY_DIRECTORY_TO_USE, &copy_directory)
@@ -1327,6 +1327,51 @@ mod tests {
 
         assert_eq!(kept, [false, true, true]);
         assert!(link_kept, "a link is never followed or removed");
+    }
+
+    #[test]
+    #[ignore = "run only by a_copy_only_looking_like_this_user_s_is_not_swept"]
+    fn sweeps_the_directory_it_is_handed_as_a_user_whose_number_is_shared() {
+        let copy_directory = PathBuf::from(std::env::var_os(COPY_DIRECTORY_TO_USE).unwrap());
+        crate::effective_user::share_this_user_s_number();
+        sweep_leftover_copies(&DirectoryDescriptor::open(&copy_directory).unwrap()).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(miri, ignore = "Miri cannot start a process")]
+    fn a_copy_only_looking_like_this_user_s_is_not_swept() {
+        use std::os::unix::fs::{PermissionsExt, chown};
+        use std::os::unix::process::CommandExt;
+
+        let copy_directory =
+            std::env::temp_dir().join(format!("debar-copy-sweep-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&copy_directory);
+        std::fs::create_dir_all(&copy_directory).unwrap();
+        let known = copy_directory.join(format!("{COPY_NAME_PREFIX}known"));
+        let cannot_be_asked = copy_directory.join(format!("{COPY_NAME_PREFIX}cannot-be-asked"));
+        for (left, mode) in [(&known, 0o600), (&cannot_be_asked, 0o000)] {
+            std::fs::write(left, b"").unwrap();
+            std::fs::set_permissions(left, std::fs::Permissions::from_mode(mode)).unwrap();
+            chown(left, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+        }
+        chown(&copy_directory, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
+
+        let swept = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", SWEPT_WITH_A_SHARED_NUMBER, "--ignored"])
+            .env(COPY_DIRECTORY_TO_USE, &copy_directory)
+            .uid(ANOTHER_USER)
+            .gid(ANOTHER_USER)
+            .output()
+            .unwrap();
+        let kept = [&known, &cannot_be_asked].map(|left| left.exists());
+        std::fs::remove_dir_all(&copy_directory).unwrap();
+
+        let report = String::from_utf8_lossy(&swept.stdout);
+        assert!(
+            report.contains("test result: ok. 1 passed;"),
+            "the child ran exactly one test: {report}"
+        );
+        assert_eq!(kept, [false, true]);
     }
 
     #[test]

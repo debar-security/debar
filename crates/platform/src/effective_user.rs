@@ -10,11 +10,10 @@ use crate::directory_descriptor::NOT_WAITING_ON_A_PIPE;
 
 const ADMINISTRATOR: u32 = 0;
 const NUMBER_SHOWN_FOR_USERS_WITHOUT_ONE: &str = "/proc/sys/kernel/overflowuid";
-const THIS_PROCESS: &str = "/proc/self/status";
-const ROOT: &str = "/";
-const EFFECTIVE_CAPABILITIES: &str = "CapEff:";
-const ACTING_AS_ANY_OWNER: u64 = 1 << 3;
-const HEXADECIMAL: u32 = 16;
+const FOLDERS_NO_ONE_USER_OWNS_BOTH_OF: [&str; 2] = ["/", "/proc"];
+const CAPABILITY_SETS_OF_64_BITS: u32 = 0x2008_0522;
+const THIS_THREAD: u32 = 0;
+const ACTING_AS_ANY_OWNER: u32 = 1 << 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct EffectiveUser(u32);
@@ -90,10 +89,29 @@ impl fmt::Display for RefusedOwner {
         if number == EffectiveUser::of_this_process().0 {
             write!(
                 formatter,
-                "a user who cannot be told from this one ({number} is shown for every user this user namespace has no number for)"
+                "a user who cannot be told from this one ({})",
+                WhyNotToldApart(number)
             )
         } else {
             write!(formatter, "user {number}")
+        }
+    }
+}
+
+pub(crate) struct WhyNotToldApart(pub(crate) u32);
+
+impl fmt::Display for WhyNotToldApart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let number = self.0;
+        match Numbering::in_force().shown_for_users_without_one {
+            Some(_) => write!(
+                formatter,
+                "{number} is shown for every user this user namespace has no number for"
+            ),
+            None => write!(
+                formatter,
+                "{NUMBER_SHOWN_FOR_USERS_WITHOUT_ONE} cannot be read, so {number} may be shown for every user this user namespace has no number for"
+            ),
         }
     }
 }
@@ -105,14 +123,23 @@ struct Numbering {
 
 #[derive(Debug, Clone, Copy)]
 struct Asking {
-    this_process_acts_as_any_owner: bool,
     opening_asks_who_owns_a_file: bool,
 }
 
 static KEPT_FOR_A_CONFINED_PROCESS: OnceLock<(Numbering, Asking)> = OnceLock::new();
 
 pub(crate) fn keep_the_numbering_for_a_confined_process() {
-    let _ = KEPT_FOR_A_CONFINED_PROCESS.set((Numbering::read(), Asking::read()));
+    let _ = KEPT_FOR_A_CONFINED_PROCESS.set((Numbering::read(), Asking::found_out()));
+}
+
+#[cfg(test)]
+pub(crate) fn share_this_user_s_number() {
+    let numbering = Numbering {
+        shown_for_users_without_one: Some(EffectiveUser::of_this_process().0),
+    };
+    KEPT_FOR_A_CONFINED_PROCESS
+        .set((numbering, Asking::found_out()))
+        .unwrap_or_default();
 }
 
 impl Numbering {
@@ -144,22 +171,28 @@ impl Asking {
     fn in_force() -> Self {
         KEPT_FOR_A_CONFINED_PROCESS
             .get()
-            .map_or_else(Self::read, |(_, asking)| *asking)
+            .map_or_else(Self::found_out, |(_, asking)| *asking)
     }
 
-    fn read() -> Self {
-        let status = std::fs::read_to_string(THIS_PROCESS).unwrap_or_default();
+    fn found_out() -> Self {
+        Self::found_out_from(&FOLDERS_NO_ONE_USER_OWNS_BOTH_OF.map(Path::new))
+    }
+
+    fn found_out_from(folders: &[&Path]) -> Self {
+        let refused_as_not_the_owner = |folder: &&Path| {
+            opened_leaving_no_time(folder)
+                .is_err_and(|refused| refused.raw_os_error() == Some(libc::EPERM))
+        };
         Self {
-            this_process_acts_as_any_owner: effective_capabilities_in(&status)
-                .is_none_or(|held| held & ACTING_AS_ANY_OWNER != 0),
-            opening_asks_who_owns_a_file: opened_leaving_no_time(Path::new(ROOT))
-                .is_err_and(|refused| refused.raw_os_error() == Some(libc::EPERM)),
+            opening_asks_who_owns_a_file: without_acting_as_any_owner(|| {
+                folders.iter().any(refused_as_not_the_owner)
+            }),
         }
     }
 
     fn proves_the_owner_of(self, file: &File) -> io::Result<bool> {
         let kind = file.metadata()?.file_type();
-        if self.this_process_acts_as_any_owner || !(kind.is_file() || kind.is_dir()) {
+        if !(kind.is_file() || kind.is_dir()) {
             return Ok(false);
         }
         let reached = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
@@ -171,11 +204,69 @@ impl Asking {
     }
 }
 
-fn effective_capabilities_in(status: &str) -> Option<u64> {
-    let held = status
-        .lines()
-        .find_map(|line| line.strip_prefix(EFFECTIVE_CAPABILITIES))?;
-    u64::from_str_radix(held.trim(), HEXADECIMAL).ok()
+fn without_acting_as_any_owner<Answer>(ask: impl FnOnce() -> Answer) -> Answer {
+    let set_down = CapabilitySets::of_this_thread().ok().and_then(|held| {
+        held.acting_as_any_owner_set_down()?.take_effect().ok()?;
+        Some(held)
+    });
+    let answer = ask();
+    if let Some(held) = set_down {
+        let _ = held.take_effect();
+    }
+    answer
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(C)]
+struct CapabilitySets {
+    in_effect_of_the_low_half: u32,
+    the_others: [u32; 5],
+}
+
+#[derive(Clone, Copy)]
+enum Exchange {
+    ReadingWhatIsHeld,
+    PuttingInForce,
+}
+
+impl CapabilitySets {
+    fn of_this_thread() -> io::Result<Self> {
+        let mut held = Self {
+            in_effect_of_the_low_half: 0,
+            the_others: [0; 5],
+        };
+        held.exchanged(Exchange::ReadingWhatIsHeld)?;
+        Ok(held)
+    }
+
+    fn take_effect(mut self) -> io::Result<()> {
+        self.exchanged(Exchange::PuttingInForce)
+    }
+
+    fn acting_as_any_owner_set_down(self) -> Option<Self> {
+        let in_effect = self.in_effect_of_the_low_half;
+        (in_effect & ACTING_AS_ANY_OWNER != 0).then_some(Self {
+            in_effect_of_the_low_half: in_effect & !ACTING_AS_ANY_OWNER,
+            ..self
+        })
+    }
+
+    fn exchanged(&mut self, how: Exchange) -> io::Result<()> {
+        let call = match how {
+            Exchange::ReadingWhatIsHeld => libc::SYS_capget,
+            Exchange::PuttingInForce => libc::SYS_capset,
+        };
+        let mut header = [CAPABILITY_SETS_OF_64_BITS, THIS_THREAD];
+        // SAFETY: call is capget or capset, which read and write a header of two
+        // 32-bit numbers and, for the version named in it, six more laid out as repr(C) lays out
+        // self, borrowed like the header for the whole call, which keeps neither.
+        let outcome = unsafe { libc::syscall(call, header.as_mut_ptr(), &raw mut *self) };
+        if outcome == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
 }
 
 fn opened(path: &Path, flags: libc::c_int) -> io::Result<File> {
@@ -200,8 +291,7 @@ fn may_leave_no_time(file: &File) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use std::os::unix::fs::{PermissionsExt as _, chown};
-    use std::os::unix::process::CommandExt as _;
+    use std::os::unix::fs::chown;
     use std::path::PathBuf;
     use std::process::Command;
 
@@ -226,24 +316,24 @@ mod tests {
                 chown(path, Some(owner), Some(owner)).unwrap();
             }
         }
-        let tests = base.join("tests");
-        std::fs::copy(std::env::current_exe().unwrap(), &tests).unwrap();
-        std::fs::set_permissions(&tests, std::fs::Permissions::from_mode(0o755)).unwrap();
 
-        let judging = Command::new(&tests)
-            .args(["--exact", JUDGING, "--ignored"])
-            .env(FOLDER_JUDGED, &base)
-            .uid(THIS_USER)
-            .gid(THIS_USER)
-            .output()
-            .unwrap();
+        for capabilities in [&[][..], &["--inh-caps=+fowner", "--ambient-caps=+fowner"]] {
+            let judging = Command::new("setpriv")
+                .args(["--reuid", &THIS_USER.to_string()])
+                .args(["--regid", &THIS_USER.to_string(), "--clear-groups"])
+                .args(capabilities)
+                .arg(std::env::current_exe().unwrap())
+                .args(["--exact", JUDGING, "--ignored"])
+                .env(FOLDER_JUDGED, &base)
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&judging.stdout);
+            assert!(
+                judging.status.success() && said.contains("1 passed"),
+                "{capabilities:?}: {said}"
+            );
+        }
         std::fs::remove_dir_all(&base).unwrap();
-
-        let said = String::from_utf8_lossy(&judging.stdout);
-        assert!(
-            judging.status.success() && said.contains("1 passed"),
-            "{said}"
-        );
     }
 
     #[test]
@@ -251,9 +341,19 @@ mod tests {
     fn asks_the_kernel_who_owns_what_it_is_handed() {
         let base = PathBuf::from(std::env::var_os(FOLDER_JUDGED).unwrap());
         assert_eq!(Numbering::read().shown_for_users_without_one, Some(65_534));
-        let read = Asking::read();
-        assert!(!read.this_process_acts_as_any_owner);
-        assert!(read.opening_asks_who_owns_a_file);
+        let held = CapabilitySets::of_this_thread().unwrap();
+        assert!(Asking::found_out().opening_asks_who_owns_a_file);
+        let (own, of_another) = (base.join("own"), base.join("another"));
+        for (folders, asks) in [
+            (&[own.as_path(), &of_another][..], true),
+            (&[own.as_path()], false),
+            (&[&base.join("missing")], false),
+        ] {
+            let found_out = Asking::found_out_from(folders);
+            assert_eq!(found_out.opening_asks_who_owns_a_file, asks, "{folders:?}");
+        }
+        assert_eq!(CapabilitySets::of_this_thread().unwrap(), held);
+        let acts_as_any_owner = held.acting_as_any_owner_set_down().is_some();
         for (name, owner) in [("own", THIS_USER), ("another", ANOTHER_USER)] {
             for path in [base.join(name), base.join(name).join("file")] {
                 for flags in [0, libc::O_PATH] {
@@ -264,27 +364,21 @@ mod tests {
                             };
                             let asking = Asking {
                                 opening_asks_who_owns_a_file,
-                                ..read
                             };
                             let file = opened(&path, flags).unwrap();
                             let looking_like_the_owner = EffectiveUser(owner);
-                            let is_this_user = |asking| {
-                                looking_like_the_owner.is(UserShown::owning_in(
-                                    &file,
-                                    numbering,
-                                    || asking,
-                                    looking_like_the_owner,
-                                )
-                                .unwrap())
-                            };
+                            let is_this_user = looking_like_the_owner.is(UserShown::owning_in(
+                                &file,
+                                numbering,
+                                || asking,
+                                looking_like_the_owner,
+                            )
+                            .unwrap());
                             let case =
                                 format!("{}: {flags:o} {numbering:?} {asking:?}", path.display());
-                            assert_eq!(is_this_user(asking), owner == THIS_USER, "{case}");
-                            assert!(
-                                !is_this_user(Asking {
-                                    this_process_acts_as_any_owner: true,
-                                    ..asking
-                                }),
+                            assert_eq!(
+                                is_this_user,
+                                owner == THIS_USER || acts_as_any_owner,
                                 "{case}"
                             );
                         }
@@ -316,12 +410,43 @@ mod tests {
     }
 
     #[test]
-    fn the_right_to_act_as_any_owner_is_read_from_the_effective_capabilities() {
-        let held =
-            |line: &str| effective_capabilities_in(&format!("CapPrm:\tff\n{line}\nCapBnd:\tff"));
-        assert_eq!(held("CapEff:\t0000000000000008"), Some(ACTING_AS_ANY_OWNER));
-        assert_eq!(held("CapEff:\t0000000000000000"), Some(0));
-        assert_eq!(held("CapEff:\tnot a number"), None);
-        assert_eq!(held("CapInh:\t0000000000000008"), None);
+    fn a_user_not_told_apart_is_trusted_as_no_one_and_is_no_ones_equal() {
+        let told = |number| UserShown {
+            number,
+            told_apart: true,
+        };
+        let untold = |number| UserShown {
+            number,
+            told_apart: false,
+        };
+        let this_user = EffectiveUser(THIS_USER);
+        for number in [THIS_USER, ADMINISTRATOR] {
+            assert!(this_user.trusts_files_owned_by(told(number)), "{number}");
+            assert!(!this_user.trusts_files_owned_by(untold(number)), "{number}");
+            assert!(told(number).is_the_same_as(told(number)), "{number}");
+            for (one, other) in [
+                (told(number), untold(number)),
+                (untold(number), told(number)),
+                (untold(number), untold(number)),
+                (told(number), told(ANOTHER_USER)),
+            ] {
+                assert!(!one.is_the_same_as(other), "{one:?} {other:?}");
+            }
+        }
+        assert!(!this_user.trusts_files_owned_by(told(ANOTHER_USER)));
+    }
+
+    #[test]
+    fn only_the_right_to_act_as_any_owner_is_set_down() {
+        let held = CapabilitySets {
+            in_effect_of_the_low_half: ACTING_AS_ANY_OWNER | 1,
+            the_others: [u32::MAX; 5],
+        };
+        let set_down = CapabilitySets {
+            in_effect_of_the_low_half: 1,
+            ..held
+        };
+        assert_eq!(held.acting_as_any_owner_set_down(), Some(set_down));
+        assert_eq!(set_down.acting_as_any_owner_set_down(), None);
     }
 }

@@ -231,10 +231,17 @@ fn take_the_lock(
         Err(reason) if was_put_in_its_place(&reason) => return Ok(None),
         Err(reason) => return Err(reason),
     };
+    if !EffectiveUser::of_this_process().looks_like(UserShown::owning(place.held())?) {
+        return Ok(None);
+    }
+    match place.set_mode(ONLY_THIS_USER) {
+        Ok(()) => {}
+        Err(reason) if reason.raw_os_error() == Some(libc::EPERM) => return Ok(None),
+        Err(reason) => return Err(reason),
+    }
     if !is_this_users_directory(&place)? {
         return Ok(None);
     }
-    place.set_mode(ONLY_THIS_USER)?;
     let directory = place.opened_for_reading()?;
     let mode = directory.metadata()?.mode() & PERMISSION_BITS;
     if mode != ONLY_THIS_USER {

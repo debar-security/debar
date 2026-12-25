@@ -11,6 +11,7 @@ use std::os::unix::fs::{PermissionsExt as _, chown};
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use debar_platform::filesystem::{read_private_file, refuse_unless_only_this_user_may_write};
 use debar_platform::listener::{Listener, SocketMode};
@@ -31,11 +32,17 @@ const FOLDER_JUDGED: &str = "DEBAR_TEST_FOLDER_JUDGED";
 const JUDGING: &str = "judges_the_folder_it_is_handed";
 const JUDGED: &str = "judged ";
 const UNSHARED: &str = "unshared\n";
-const ONCE_MAPPED: &str = "echo unshared; read -r mapped; exec setpriv \"$@\"";
+const ONCE_MAPPED: &str = "echo unshared; read -r mapped; exec \"$@\"";
+const WITH_THE_SHARED_NUMBER_HIDDEN: &str = "mount -t proc -o subset=pid proc /proc && exec \"$@\"";
+const TAKING_AWAY_EVERY_PERMISSION: &str = "umask 0777; exec \"$@\"";
+const ACTING_AS_ANY_OWNER: [&str; 2] = ["--inh-caps=+fowner", "--ambient-caps=+fowner"];
+const NAMESPACES_NEEDED: [&[&str]; 2] = [&["--user"], &["--mount", "--pid", "--fork"]];
 const TAKEN: &str = "taken";
 const CANNOT_BE_TOLD: &str = "a user who cannot be told from this one (65534 is shown";
 
-const KINDS: [&str; 7] = [
+const LOCKED_BY_ANOTHER: &str = "socket another holds the lock of";
+const WRITABLE_BY_ALL: u32 = 0o666;
+const KINDS: [&str; 8] = [
     "image",
     "spill directory",
     "update folder",
@@ -43,6 +50,7 @@ const KINDS: [&str; 7] = [
     "socket directory",
     "socket answered",
     "shared folder",
+    LOCKED_BY_ANOTHER,
 ];
 
 #[test]
@@ -50,95 +58,145 @@ const KINDS: [&str; 7] = [
 fn a_user_without_a_number_in_the_user_namespace_is_never_taken_for_the_user_debar_runs_as_or_the_administrator()
  {
     the_user_with_the_shared_number_uses_its_own_files_where_every_user_has_a_number();
-    in_a_user_namespace_only_files_truly_this_users_are_taken_for_its_own();
-}
-
-fn in_a_user_namespace_only_files_truly_this_users_are_taken_for_its_own() {
-    if !a_user_namespace_can_be_made() {
+    if namespaces_can_be_made() {
+        in_a_user_namespace_only_files_truly_this_users_are_taken_for_its_own();
+        a_user_whose_number_may_be_the_shared_one_uses_its_own_files();
+    } else {
         eprintln!(
-            "{REQUIREMENT}: skipped, no user namespace can be made here, so an owner without a number cannot be observed; that Debar believes only the kernel about such an owner is proved without one"
-        );
-        return;
-    }
-    let own = Prepared::owned_by("namespace-own", THIS_USER);
-    let of_another = Prepared::owned_by("namespace-another", ANOTHER_USER);
-
-    for (kind, outcome) in own.judged_in_a_user_namespace(&[]) {
-        assert_eq!(outcome, TAKEN, "{REQUIREMENT}: its own {kind}");
-    }
-    for (kind, outcome) in of_another.judged_in_a_user_namespace(&[]) {
-        let expected = if kind == "shared folder" {
-            "OwnedByAnotherUser { folder_owner: 65534, image_owner: 65534 }"
-        } else {
-            CANNOT_BE_TOLD
-        };
-        assert!(
-            outcome.contains(expected),
-            "{REQUIREMENT}: another's {kind}: {outcome}"
-        );
-    }
-    let as_any_owner = ["--inh-caps=+fowner", "--ambient-caps=+fowner"];
-    for (kind, outcome) in own.judged_in_a_user_namespace(&as_any_owner) {
-        assert_ne!(
-            outcome, TAKEN,
-            "{REQUIREMENT}: {kind}, with the right to act as any owner"
+            "{REQUIREMENT}: skipped, no namespaces can be made here, so an owner without a number and a system hiding the shared number cannot be observed; that Debar believes only the kernel about such an owner is proved without them"
         );
     }
 }
 
 fn the_user_with_the_shared_number_uses_its_own_files_where_every_user_has_a_number() {
-    let own = Prepared::owned_by("numbered-own", SHOWN_FOR_USERS_WITHOUT_A_NUMBER);
-    for (kind, outcome) in own.judged_by_the_user_with_the_shared_number() {
-        assert_eq!(outcome, TAKEN, "{REQUIREMENT}: its own {kind}");
+    let this_user = SHOWN_FOR_USERS_WITHOUT_A_NUMBER;
+    for capabilities in [&[][..], &ACTING_AS_ANY_OWNER] {
+        for umask in [&[][..], &["sh", "-c", TAKING_AWAY_EVERY_PERMISSION, "sh"]] {
+            let case = format!("{capabilities:?} {umask:?}");
+            let user = as_user(this_user, capabilities);
+            let run = [umask, &words(&user)].concat();
+            all_taken(&Prepared::owned_by(this_user).judged(&run), &case);
+        }
+        let of_another =
+            Prepared::owned_by(ANOTHER_USER).judged(&words(&as_user(this_user, capabilities)));
+        for (kind, outcome) in of_another {
+            if kind == "shared folder" {
+                assert_eq!(outcome, TAKEN, "{REQUIREMENT}: one owner of both");
+            } else {
+                assert!(
+                    outcome.contains("user 54322"),
+                    "{REQUIREMENT}: another's {kind}, {capabilities:?}: {outcome}"
+                );
+            }
+        }
     }
-    let of_another = Prepared::owned_by("numbered-another", ANOTHER_USER);
-    for (kind, outcome) in of_another.judged_by_the_user_with_the_shared_number() {
-        if kind == "shared folder" {
-            assert_eq!(outcome, TAKEN, "{REQUIREMENT}: one owner of both");
-        } else {
+}
+
+fn in_a_user_namespace_only_files_truly_this_users_are_taken_for_its_own() {
+    for capabilities in [&[][..], &ACTING_AS_ANY_OWNER] {
+        let case = format!("in a user namespace, {capabilities:?}");
+        all_taken(
+            &Prepared::owned_by(THIS_USER).judged_in_a_user_namespace(capabilities),
+            &case,
+        );
+        for (kind, outcome) in
+            Prepared::owned_by(ANOTHER_USER).judged_in_a_user_namespace(capabilities)
+        {
+            let expected = if kind == "shared folder" {
+                "OwnedByAnotherUser { folder_owner: 65534, image_owner: 65534 }"
+            } else {
+                CANNOT_BE_TOLD
+            };
             assert!(
-                outcome.contains("user 54322"),
-                "{REQUIREMENT}: another's {kind}: {outcome}"
+                outcome.contains(expected),
+                "{REQUIREMENT}: another's {kind}, {case}: {outcome}"
             );
         }
     }
 }
 
-fn a_user_namespace_can_be_made() -> bool {
-    Command::new("unshare")
-        .args(["--user", "true"])
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|ended| ended.success())
+fn a_user_whose_number_may_be_the_shared_one_uses_its_own_files() {
+    for capabilities in [&[][..], &ACTING_AS_ANY_OWNER] {
+        let case = format!("the shared number hidden, {capabilities:?}");
+        let user = as_user(THIS_USER, capabilities);
+        let run = [
+            &["unshare", "--mount", "--pid", "--fork"],
+            &["sh", "-c", WITH_THE_SHARED_NUMBER_HIDDEN, "sh"][..],
+            &words(&user),
+        ]
+        .concat();
+        all_taken(&Prepared::owned_by(THIS_USER).judged(&run), &case);
+        let not_readable = Prepared::owned_by(THIS_USER);
+        std::fs::set_permissions(
+            not_readable.folder.join("spill"),
+            Permissions::from_mode(0o311),
+        )
+        .unwrap();
+        let outcomes = not_readable.judged(&run);
+        let outcome = outcomes.get("spill directory").unwrap();
+        assert!(
+            outcome.contains("overflowuid cannot be read, so 54321 may be shown"),
+            "{REQUIREMENT}: a directory that cannot be asked about, {case}: {outcome}"
+        );
+        for (kind, outcome) in Prepared::owned_by(ANOTHER_USER).judged(&run) {
+            assert!(
+                outcome.contains("54322") && !outcome.contains("54322 is shown"),
+                "{REQUIREMENT}: another's {kind}, {case}: {outcome}"
+            );
+        }
+    }
+}
+
+fn all_taken(outcomes: &BTreeMap<String, String>, case: &str) {
+    for (kind, outcome) in outcomes {
+        assert_eq!(outcome, TAKEN, "{REQUIREMENT}: its own {kind}, {case}");
+    }
+}
+
+fn as_user(user: u32, capabilities: &[&str]) -> Vec<String> {
+    let user = [format!("--reuid={user}"), format!("--regid={user}")];
+    ["setpriv", "--clear-groups"]
+        .iter()
+        .chain(capabilities)
+        .map(ToString::to_string)
+        .chain(user)
+        .collect()
+}
+
+fn words(run: &[String]) -> Vec<&str> {
+    run.iter().map(String::as_str).collect()
+}
+
+fn namespaces_can_be_made() -> bool {
+    NAMESPACES_NEEDED.iter().all(|namespaces| {
+        Command::new("unshare")
+            .args(*namespaces)
+            .arg("true")
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|ended| ended.success())
+    })
 }
 
 struct Prepared {
+    owner: u32,
     base: PathBuf,
     folder: PathBuf,
-    tests: PathBuf,
-    confined: PathBuf,
     answering: Child,
 }
 
 impl Prepared {
-    fn owned_by(test: &str, owner: u32) -> Self {
+    fn owned_by(owner: u32) -> Self {
+        static PREPARED: AtomicU32 = AtomicU32::new(0);
         let base = std::env::temp_dir().join(format!(
-            "debar-file-ownership-{}-{test}",
-            std::process::id()
+            "debar-file-ownership-{}-{}",
+            std::process::id(),
+            PREPARED.fetch_add(1, Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&base);
         let folder = base.join("folder");
         std::fs::create_dir_all(folder.join("sockets")).unwrap();
         std::fs::create_dir(folder.join("spill")).unwrap();
-        let tests = copied_program(&std::env::current_exe().unwrap(), &base.join("tests"));
-        let answering = copied_program(
-            Path::new(env!("CARGO_BIN_EXE_listener-gate-probe")),
-            &base.join("answering"),
-        );
-        let confined = copied_program(
-            Path::new(env!("CARGO_BIN_EXE_process-gate-probe")),
-            &base.join("confined"),
-        );
         let image = 16_u64.to_le_bytes().repeat(2);
         for (name, contents, mode) in [
             ("image", image.as_slice(), 0o444),
@@ -159,7 +217,7 @@ impl Prepared {
             }
             chown(&path, Some(owner), Some(owner)).unwrap();
         }
-        let mut answering = Command::new(&answering)
+        let mut answering = Command::new(env!("CARGO_BIN_EXE_listener-gate-probe"))
             .arg("accept-one-on")
             .arg(folder.join("sockets/answered"))
             .uid(owner)
@@ -172,37 +230,39 @@ impl Prepared {
             .read_line(&mut listening)
             .unwrap();
         assert_eq!(listening, "listening\n");
+        let lock = folder.join("sockets/taken.lock");
+        std::fs::write(&lock, b"").unwrap();
+        std::fs::set_permissions(&lock, Permissions::from_mode(WRITABLE_BY_ALL)).unwrap();
+        chown(&lock, Some(ANOTHER_USER), Some(ANOTHER_USER)).unwrap();
         Self {
+            owner,
             base,
             folder,
-            tests,
-            confined,
             answering,
         }
     }
 
-    fn judging(&self) -> Vec<OsString> {
-        let mut words = vec![self.tests.clone().into_os_string()];
+    fn judging() -> Vec<OsString> {
+        let mut words = vec![std::env::current_exe().unwrap().into_os_string()];
         words.extend(["--exact", JUDGING, "--ignored", "--nocapture"].map(OsString::from));
         words
     }
 
     fn opening_the_image_while_confined(&self) -> Vec<OsString> {
         vec![
-            self.confined.clone().into_os_string(),
+            env!("CARGO_BIN_EXE_process-gate-probe").into(),
             "image-opened-while-confined".into(),
             self.folder.clone().into_os_string(),
         ]
     }
 
-    fn judged_by_the_user_with_the_shared_number(&self) -> BTreeMap<String, String> {
+    fn judged(&self, run: &[&str]) -> BTreeMap<String, String> {
         self.judged_in(|words| {
-            let (program, arguments) = words.split_first().unwrap();
+            let (program, arguments) = run.split_first().unwrap();
             Command::new(program)
                 .args(arguments)
+                .args(words)
                 .env(FOLDER_JUDGED, &self.folder)
-                .uid(SHOWN_FOR_USERS_WITHOUT_A_NUMBER)
-                .gid(SHOWN_FOR_USERS_WITHOUT_A_NUMBER)
                 .output()
                 .unwrap()
         })
@@ -212,8 +272,7 @@ impl Prepared {
         self.judged_in(|words| {
             let mut inside = Command::new("unshare")
                 .args(["--user", "--keep-caps", "sh", "-c", ONCE_MAPPED, "sh"])
-                .args(["--reuid=65534", "--regid=65534", "--clear-groups"])
-                .args(capabilities)
+                .args(as_user(SHOWN_FOR_USERS_WITHOUT_A_NUMBER, capabilities))
                 .args(words)
                 .env(FOLDER_JUDGED, &self.folder)
                 .stdin(Stdio::piped())
@@ -241,7 +300,7 @@ impl Prepared {
     }
 
     fn judged_in(&self, run: impl Fn(&[OsString]) -> Output) -> BTreeMap<String, String> {
-        let judged = run(&self.judging());
+        let judged = run(&Self::judging());
         let confined = run(&self.opening_the_image_while_confined());
         for output in [&judged, &confined] {
             assert!(output.status.success(), "{output:?}");
@@ -252,6 +311,19 @@ impl Prepared {
             .map(|(kind, outcome)| (kind.to_owned(), outcome.to_owned()))
             .collect();
         assert_eq!(outcomes.len(), KINDS.len(), "{outcomes:?}");
+        let locked_by_another = outcomes.remove(LOCKED_BY_ANOTHER).unwrap();
+        if self.owner != ANOTHER_USER {
+            assert!(
+                locked_by_another.contains("taken.lock is not a file of this user's"),
+                "{REQUIREMENT}: {locked_by_another}"
+            );
+        }
+        let lock = std::fs::metadata(self.folder.join("sockets/taken.lock")).unwrap();
+        assert_eq!(
+            lock.permissions().mode() & 0o777,
+            WRITABLE_BY_ALL,
+            "{REQUIREMENT}: another's lock was changed"
+        );
         let confined = String::from_utf8_lossy(&confined.stdout);
         let (confinement, outcome) = confined.trim_end().split_once(": ").unwrap();
         outcomes.insert(
@@ -268,12 +340,6 @@ impl Drop for Prepared {
         let _ = self.answering.wait();
         let _ = std::fs::remove_dir_all(&self.base);
     }
-}
-
-fn copied_program(program: &Path, to: &Path) -> PathBuf {
-    std::fs::copy(program, to).unwrap();
-    std::fs::set_permissions(to, Permissions::from_mode(0o755)).unwrap();
-    to.to_path_buf()
 }
 
 #[test]
@@ -309,6 +375,11 @@ fn judges_the_folder_it_is_handed() {
         )
         .unwrap()
         .map_or_else(|| TAKEN.to_owned(), |refusal| format!("{refusal:?}")),
+        outcome(Listener::on_local_path(
+            &sockets.join("taken"),
+            only_its_own,
+            NonZeroU32::MIN,
+        )),
     ];
     for (kind, outcome) in KINDS.iter().zip(judged) {
         println!("{JUDGED}{kind}: {outcome}");
