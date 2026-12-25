@@ -2,14 +2,14 @@ use debar_scan::{
     DEFAULT_DEEPEST_LEVEL, DEFAULT_DEEPEST_RTF_OBJECT_DATA, DEFAULT_LARGEST_DECODER_HISTORY,
     DEFAULT_LARGEST_EMBEDDED_EXECUTABLE, DEFAULT_LARGEST_FILE, DEFAULT_LARGEST_PICTURE,
     DEFAULT_LARGEST_PROGRAM_STATE, DEFAULT_LARGEST_SCAN, DEFAULT_LARGEST_SOLID_BLOCKS,
-    DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME, DEFAULT_LONGEST_SCAN,
-    DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD, DEFAULT_MOST_EXTRA_FILES,
-    DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES, DEFAULT_MOST_PRODUCED_BYTES_HELD,
-    DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
+    DEFAULT_LONGEST_ADDED_SCAN, DEFAULT_LONGEST_CERTIFICATE_TRUST, DEFAULT_LONGEST_PROGRAM_TIME,
+    DEFAULT_LONGEST_SCAN, DEFAULT_MOST_DECODED_SCRIPT_BYTES, DEFAULT_MOST_EXTRA_BYTES_HELD,
+    DEFAULT_MOST_EXTRA_FILES, DEFAULT_MOST_FILES, DEFAULT_MOST_ICON_GROUP_ENTRIES,
+    DEFAULT_MOST_PRODUCED_BYTES_HELD, DEFAULT_MOST_PROGRAM_BUFFER_BYTES, DEFAULT_MOST_PROGRAM_WORK,
     DEFAULT_MOST_REGENERATED_READING_MEMORY, DEFAULT_MOST_SIGNATURE_TRUST_MEMORY,
     DEFAULT_MOST_UNCOUNTED_MODULE_OUTPUTS, DEFAULT_READS_OF_EACH_COUNTED_BYTE,
     DEFAULT_SECTION_HASH_BYTES_PER_OBJECT_BYTE, LARGEST_DECODER_HISTORY_TAKEN,
-    LONGEST_ADDED_SCAN_BESIDE_AN_UNBOUNDED_ONE, MOST_EXTRA_BYTES_HELD_TAKEN, ReadAhead,
+    MOST_EXTRA_BYTES_HELD_TAKEN, ReadAhead,
 };
 
 use debar_matching::{
@@ -929,7 +929,7 @@ pub fn settings_table() -> [Setting; 85] {
             kind: Kind::Follows {
                 followed: SettingId::ScanWork,
                 taken: Taken::Duration {
-                    default: LONGEST_ADDED_SCAN_BESIDE_AN_UNBOUNDED_ONE.milliseconds(),
+                    default: DEFAULT_LONGEST_ADDED_SCAN.milliseconds(),
                 },
             },
             does: "The work one scan may do on extra content (see `memory.extra-content`), measured as `limits.scan-work` measures it and counted apart from it: extra content's reading, decoding, digesting and matching never count against `limits.scan-work`, and required content's never against this, so a scan with extra content can do the work of `limits.scan-work` and `limits.extra-content-work` together. Extra content left when it is spent is not scanned, `extra-content-work` is named among the limits reached and the scan is not wholly scanned. `auto`, the default, is `limits.scan-work`, or 120s where that is `unbounded`. It takes no `unbounded`.",

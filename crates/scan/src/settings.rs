@@ -35,9 +35,7 @@ pub const DEFAULT_READS_OF_EACH_COUNTED_BYTE: u64 = 8;
 pub const DEFAULT_MOST_EXTRA_BYTES_HELD: u64 = 4 * MEBIBYTE;
 pub const MOST_EXTRA_BYTES_HELD_TAKEN: u64 = 1024 * MEBIBYTE;
 pub const DEFAULT_MOST_EXTRA_FILES: u64 = DEFAULT_MOST_FILES;
-pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = DEFAULT_LONGEST_SCAN;
-pub const LONGEST_ADDED_SCAN_BESIDE_AN_UNBOUNDED_ONE: ScanTime =
-    ScanTime::from_milliseconds(120_000);
+pub const DEFAULT_LONGEST_ADDED_SCAN: ScanTime = ScanTime::from_milliseconds(120_000);
 pub const DEFAULT_MOST_PROGRAM_WORK: u64 = 1_200_000_000;
 pub const DEFAULT_LARGEST_PROGRAM_STATE: u64 = MEBIBYTE;
 pub const DEFAULT_MOST_PROGRAM_BUFFER_BYTES: u64 = 128 * MEBIBYTE;
@@ -233,7 +231,7 @@ impl Default for ExtraContentLimits {
         Self {
             most_bytes_held: DEFAULT_MOST_EXTRA_BYTES_HELD,
             most_files: DEFAULT_MOST_EXTRA_FILES,
-            longest_added_scan: DEFAULT_LONGEST_ADDED_SCAN,
+            longest_added_scan: DEFAULT_LONGEST_SCAN,
         }
     }
 }
