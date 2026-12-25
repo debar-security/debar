@@ -200,20 +200,20 @@ enum In {
     ThePadding,
 }
 
-pub fn base64_is_the_same_once_decoded(
+pub fn base64_is_the_same_once_decoded_up_to(
     object: &Object<'_>,
     from: u64,
     to: u64,
-) -> Result<bool, InputError> {
+) -> Result<u64, InputError> {
     let mut lines = LineReader::new(object, from, to, Reading::Again);
     let mut within = In::TheData;
     while let Some(line) = lines.next_line()? {
         match within.after(line.text.trim_ascii_end()) {
             Some(next) => within = next,
-            None => return Ok(false),
+            None => return Ok(line.start),
         }
     }
-    Ok(true)
+    Ok(to)
 }
 
 impl In {
@@ -300,8 +300,8 @@ mod tests {
             ("QUJD=42REVG\n", false),
         ] {
             let length = u64::try_from(text.len()).unwrap();
-            let found = base64_is_the_same_once_decoded(&object(text), 0, length).unwrap();
-            assert_eq!(found, is_the_same, "{text}");
+            let up_to = base64_is_the_same_once_decoded_up_to(&object(text), 0, length).unwrap();
+            assert_eq!(up_to == length, is_the_same, "{text}");
         }
     }
 }

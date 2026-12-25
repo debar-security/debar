@@ -136,6 +136,34 @@ impl Held {
         self.holds(MetIn::ATextOfAMessage(met_in), left_out())
     }
 
+    fn goes_on(&mut self, container: TextId, (from, to): (u64, u64), put_before: u8) -> TextId {
+        let lines = LinesRead {
+            from,
+            to,
+            decoded: Decoded::AsWritten,
+            put_before,
+            because: ReadBecause::ItMayBeReadSoToo,
+        };
+        let mut message = message_open(&self.every_text);
+        let text = self
+            .names
+            .texts
+            .lines_of(container, lines, &mut message, &self.accounts)
+            .unwrap();
+        self.names.texts.was_scanned(text);
+        text
+    }
+
+    fn ends_at_a_delimiter(&mut self, container: TextId, stretch: (u64, u64)) {
+        let mut message = message_open(&self.every_text);
+        self.names.texts.a_part_ends_at_its_delimiter(
+            container,
+            stretch,
+            &mut message,
+            &self.accounts,
+        );
+    }
+
     fn scanned(&mut self, container: TextId, stretch: (u64, u64), decoded: Decoded) -> TextId {
         let text = self.lines(container, stretch, decoded, ReadBecause::ItMayBeReadSoToo);
         self.names.texts.was_scanned(text);
@@ -242,7 +270,7 @@ fn a_decoding_answers_only_for_the_parts_it_read_at_the_same_places() {
         let written = held.as_written(held.message, WHOLE);
         let stated = held.as_stated_and_scanned(held.message, WHOLE);
         let part = held.scanned(written, (10, 50), Decoded::Base64StartedAgainAfterPadding);
-        let the_same = held.lines(stated, (place, 40), decoded, ReadBecause::ItMayBeReadSoToo);
+        let the_same = held.lines(stated, (place, 50), decoded, ReadBecause::ItMayBeReadSoToo);
         if is_scanned {
             held.names.texts.was_scanned(the_same);
         }
@@ -250,6 +278,53 @@ fn a_decoding_answers_only_for_the_parts_it_read_at_the_same_places() {
         assert!(held.damage_in_what_was_made_from(part));
         assert_eq!(held.named(), 2 * named, "{place} {decoded:?} {is_scanned}");
     }
+}
+
+fn a_part_that_ends_later_as_written(ends_at_a_delimiter: Option<(u64, u64)>) -> Held {
+    let mut held = Held::of_a_message();
+    let written = held.as_written(held.message, WHOLE);
+    let stated = held.as_stated_and_scanned(held.message, WHOLE);
+    let part = held.scanned(written, (10, 90), Decoded::QuotedPrintable);
+    held.scanned(stated, (10, 50), Decoded::QuotedPrintable);
+    if let Some(stretch) = ends_at_a_delimiter {
+        held.ends_at_a_delimiter(written, stretch);
+    }
+    assert!(held.damage(part, None));
+    let past_the_end = held.scanned(part, (45, 70), Decoded::Base64);
+    assert!(held.damage(past_the_end, None));
+    held
+}
+
+#[test]
+fn a_part_read_to_another_end_is_answered_only_up_to_a_delimiter_the_text_as_written_knows() {
+    for (ends_at_a_delimiter, named) in [
+        (None, 2),
+        (Some((10, 50)), 0),
+        (Some((5, 50)), 0),
+        (Some((10, 51)), 2),
+        (Some((11, 50)), 2),
+        (Some((10, 10)), 2),
+    ] {
+        let held = a_part_that_ends_later_as_written(ends_at_a_delimiter);
+        assert_eq!(held.named(), named, "{ends_at_a_delimiter:?}");
+    }
+}
+
+#[test]
+fn a_text_that_goes_on_in_another_is_answered_by_the_decoding_of_the_whole() {
+    const PUT_BEFORE: u8 = 24;
+    let mut held = Held::of_a_message();
+    held.as_written(held.message, WHOLE);
+    let stated = held.as_stated_and_scanned(held.message, WHOLE);
+    held.scanned(stated, (60, 80), Decoded::Base64);
+    let going_on = held.goes_on(held.message, (110, WHOLE.1), PUT_BEFORE);
+    let further_on = held.goes_on(going_on, (24 + 10, 24 + 90), PUT_BEFORE);
+    let the_same = held.scanned(further_on, (24 + 40, 24 + 60), Decoded::Base64);
+    let another = held.scanned(further_on, (24 + 41, 24 + 60), Decoded::Base64);
+    for text in [going_on, further_on, the_same, another] {
+        assert!(held.damage(text, None));
+    }
+    assert_eq!(held.named(), 1);
 }
 
 #[test]
@@ -284,7 +359,7 @@ fn a_part_of_a_message_opened_before_answers_as_the_part_of_the_message_itself()
     let written = held.as_written(held.message, WHOLE);
     let stated = held.as_stated_and_scanned(held.message, WHOLE);
     held.opened_as(stated, before, 5);
-    let part = held.scanned(written, (15, 50), Decoded::Base64);
+    let part = held.scanned(written, (15, 55), Decoded::Base64);
     assert!(held.damage(part, None));
     assert_eq!(held.named(), 0);
 }

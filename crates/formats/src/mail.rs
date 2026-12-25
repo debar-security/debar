@@ -96,7 +96,8 @@ impl FormatModule for MailMessages {
 
 pub use messages_opened::MessagesOpened;
 pub use places_once_decoded::{
-    BytesBefore, PlacesOnceDecoded, base64_is_the_same_once_decoded, without_blanks_at_the_end,
+    BytesBefore, PlacesOnceDecoded, base64_is_the_same_once_decoded_up_to,
+    without_blanks_at_the_end,
 };
 
 struct MessageParts<'o> {

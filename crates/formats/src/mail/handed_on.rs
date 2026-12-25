@@ -6,7 +6,6 @@ use crate::mail::output::Output;
 use crate::mail::stored::LinesGiven;
 
 const POSITION_BITS: u32 = 61;
-const POSITIONS: u64 = (1 << POSITION_BITS) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reading {
@@ -75,24 +74,6 @@ impl HandedOn {
         self.whole.then_some(self)
     }
 
-    pub fn read_from_within(
-        &self,
-        reading: Reading,
-        from: u64,
-        end: u64,
-    ) -> impl Iterator<Item = u64> {
-        let stretches = self.stretches.as_slice();
-        let first =
-            stretches.partition_point(|stretch| stretch.reading_and_start < key(reading, from));
-        let after_the_part = key(reading, end);
-        stretches
-            .get(first..)
-            .unwrap_or_default()
-            .iter()
-            .take_while(move |stretch| stretch.reading_and_start < after_the_part)
-            .map(|stretch| position_of(stretch.reading_and_start))
-    }
-
     pub fn reached_from_between(&self, first: u64, last: u64, reading: Reading) -> Option<u64> {
         let stretches = self.stretches.as_slice();
         let from =
@@ -105,10 +86,6 @@ impl HandedOn {
             .map(|stretch| stretch.to)
             .max()
     }
-}
-
-const fn position_of(reading_and_start: u64) -> u64 {
-    reading_and_start & POSITIONS
 }
 
 const fn reading_of(decoding: Decoding) -> Reading {
@@ -128,5 +105,5 @@ const fn key(reading: Reading, start: u64) -> u64 {
         Reading::Uuencoded => 3,
         Reading::YEnc => 4,
     };
-    (reading << POSITION_BITS) | position_of(start)
+    (reading << POSITION_BITS) | (start & ((1 << POSITION_BITS) - 1))
 }

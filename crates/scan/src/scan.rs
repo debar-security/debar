@@ -1015,10 +1015,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
                     .names_held_back
                     .texts
                     .was_opened_before(container, before),
-                AlreadyRead::APartEndsAtItsDelimiter(lines) => {
+                AlreadyRead::APartEndsAtItsDelimiter { from, to } => {
                     self.names_held_back.texts.a_part_ends_at_its_delimiter(
                         container,
-                        lines,
+                        (from, to),
                         &mut message,
                         &self.accounts,
                     );

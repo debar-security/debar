@@ -208,7 +208,7 @@ pub use instruction_decoding::{InstructionRecord, LONGEST_INSTRUCTION, instructi
 pub use lha::{LHA_ARCHIVES, LhaArchives};
 pub use mach_o_universal::{MACH_O_UNIVERSAL_BINARIES, MachOUniversalBinaries};
 pub use mail::{
-    BytesBefore, MessagesOpened, PlacesOnceDecoded, base64_is_the_same_once_decoded,
+    BytesBefore, MessagesOpened, PlacesOnceDecoded, base64_is_the_same_once_decoded_up_to,
     without_blanks_at_the_end,
 };
 pub use ole2::{OLE2_DOCUMENTS, Ole2Documents};

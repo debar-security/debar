@@ -11,7 +11,7 @@ use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::lines_read::{LinesRead, ReadBecause};
+use crate::lines_read::ReadBecause;
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted, reading_of};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
@@ -911,8 +911,8 @@ impl<'o> GenerousReader<'o> {
         let every_reader_ends_it_here = delimiter.certain
             && !ends_text_of_a_later_message
             && self.sections.read_by(delimiter) != ReadBy::SomeReaders;
-        if every_reader_ends_it_here {
-            self.note_where_a_part_ends(content_ends, context);
+        if every_reader_ends_it_here && let At::Content(part) = &self.at {
+            context.a_part_ends_at_its_delimiter(part.from, content_ends);
         }
         self.end_what_is_open(starts, content_ends, context)?;
         let closed = self.sections.reached(delimiter);
@@ -1039,39 +1039,6 @@ impl<'o> GenerousReader<'o> {
             }
         }
         Ok(())
-    }
-
-    fn note_where_a_part_ends(&self, ends: u64, context: &mut ModuleContext) {
-        let At::Content(part) = &self.at else {
-            return;
-        };
-        for (reading, decoded, is_stated) in [
-            (
-                Reading::AsWritten,
-                Decoded::AsWritten,
-                part.encodings.as_written,
-            ),
-            (Reading::Base64, Decoded::Base64, part.encodings.base64),
-            (
-                Reading::QuotedPrintable,
-                Decoded::QuotedPrintable,
-                part.encodings.quoted_printable,
-            ),
-        ] {
-            for from in is_stated
-                .then_some(part.from)
-                .into_iter()
-                .chain(self.handed_on.read_from_within(reading, part.from, ends))
-            {
-                context.a_part_ends_at_its_delimiter(LinesRead {
-                    from,
-                    to: ends,
-                    decoded,
-                    put_before: 0,
-                    because: ReadBecause::ItMayBeReadSoToo,
-                });
-            }
-        }
     }
 
     fn note_what_was_left_out_is_read_in(&mut self, found: &ContentLeft, last_start: u64) {

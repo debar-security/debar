@@ -889,6 +889,7 @@ fn every_part_of_a_mail_message_is_scanned_or_the_message_is_not_clean() {
         uuencoded_files_no_reading_decodes().as_slice(),
         &[data_ended_by_a_delimiter_no_header_declares()],
         &a_part_only_the_text_as_written_shows(),
+        &[data_only_the_text_as_written_goes_on_to_give()],
         &[two_documents_attached_with_a_malformed_escape_before_them()],
     ]
     .concat();
@@ -1239,7 +1240,29 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{}\
     )
 }
 
+fn data_only_the_text_as_written_goes_on_to_give() -> (&'static str, String) {
+    const ENDS_ITS_LAST_GROUP: &str = "AAA";
+    let longer_than_the_extra_content_held = vec![0u8; 20_000_000];
+    let archive = zip_archive(&[Member::deflated(
+        "a.txt",
+        &longer_than_the_extra_content_held,
+    )]);
+    let message = mail(&format!(
+        "Content-Type: application/zip\n\
+X-A: b=0AContent-Type: multipart/mixed; boundary=3Dabcd=0A=0A--abcd=0AX-B: c\n\
+Content-Transfer-Encoding: base64\n\nd29yZHMgd29y\n--abcd\n\
+Content-Transfer-Encoding: base64\n\n{ENDS_ITS_LAST_GROUP}{}\n",
+        Base64::encode_string(&archive)
+    ));
+    let attached = format!(
+        "Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{message}"
+    );
+    ("extra-content", mail(&multipart("mixed", &[&attached])))
+}
+
 fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
+    const LONG_TYPE: &str =
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
     const PADDED_BASE64: &str =
         "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nd29yZHMgd29yZA==\n";
     const LONGER_THAN_THE_EXTRA_CONTENT_HELD: usize = 5_000_000;
@@ -1252,12 +1275,21 @@ fn ordinary_messages_attached_in_quoted_printable() -> Vec<(String, Vec<u8>)> {
         .into_bytes()
     };
     let attached_beside_a_text = |message: &str| {
-        let encoded = message.replace('=', "=3D");
+        let encoded = message
+            .replace('=', "=3D")
+            .replace("wordprocessingml", "wordprocessing=\nml");
         mail(&format!(
             "Content-Type: multipart/mixed; boundary=outer\n\n--outer\n{HARMLESS_TEXT}\n--outer\n\
 Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}\n\n--outer--\n"
         ))
         .into_bytes()
+    };
+    let document = |stated: &str, contents: &[u8]| {
+        format!(
+            "Content-Type: {stated}\nMIME-Version: 1.0\nContent-Transfer-Encoding: base64\n\
+Content-Disposition: attachment; filename=\"a.docx\"\n\n{}\n\n",
+            Base64::encode_string(&a_zip_of(contents))
+        )
     };
     let parts = mail(&multipart(
         "mixed",
@@ -1300,7 +1332,24 @@ Content-Type: message/rfc822\nContent-Transfer-Encoding: quoted-printable\n\n{en
             "a message that states its type first, attached".to_owned(),
             attached_beside_a_text(&format!(
                 "Content-Type: multipart/mixed; boundary=b\nFrom: a@b.c\nSubject: s\n\n\
---b\n{PADDED_BASE64}\n--b\n{PADDED_BASE64}\n--b--\n"
+--b\n{PADDED_BASE64}\n--b\n{PADDED_BASE64}\n--b\n{PADDED_BASE64}\n--b--\n"
+            )),
+        ),
+        (
+            "a message of a text and three documents, attached".to_owned(),
+            attached_beside_a_text(&mail(
+                &multipart(
+                    "mixed",
+                    &[
+                        "Content-Type: text/plain; charset=\"utf-8\"\nMIME-Version: 1.0\n\
+Content-Transfer-Encoding: quoted-printable\n\nwords =C3=A9 and =\nwords\n",
+                        &document("application/pdf", b"words"),
+                        &document(LONG_TYPE, b"word"),
+                        &document(LONG_TYPE, b"words of"),
+                    ],
+                )
+                .replace("boundary=b", "boundary=\"----=_Next_Part\"")
+                .replace("--b", "------=_Next_Part"),
             )),
         ),
         ("a long letter, attached".to_owned(), attached(&letter(""))),

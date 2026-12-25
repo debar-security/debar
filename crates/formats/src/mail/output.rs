@@ -463,6 +463,18 @@ mod tests {
     const LINES: usize = 100;
 
     #[test]
+    fn the_places_in_a_bounce_are_counted_after_its_header() {
+        let bytes = BOUNCE_HEADER
+            .iter()
+            .filter(|byte| !byte.is_ascii_whitespace())
+            .count();
+        assert_eq!(
+            usize::from(BYTES_OF_THE_BOUNCE_HEADER_THAT_ARE_NO_BLANKS),
+            bytes
+        );
+    }
+
+    #[test]
     fn a_part_past_the_room_is_measured_whole_and_written_only_up_to_it() {
         let object = Object::held(
             UUENCODED_45_BYTES.repeat(LINES),
