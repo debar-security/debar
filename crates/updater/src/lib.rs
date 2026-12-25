@@ -22,8 +22,8 @@ use debar_clamav_update_rules::{CertificateDatesRule, TEST_OBJECT};
 use debar_image::{LeftOutBecause, SignaturesLeftOut, SwitchedOffByALine, first_and_how_many_more};
 use debar_platform::clock::time_since_the_epoch;
 use debar_platform::filesystem::{
-    FilesystemError, FolderLock, free_bytes_for_this_user, identity_of, on_the_same_filesystem,
-    real_path_of, refuse_unless_only_this_user_may_write, sync_folder,
+    FilesystemError, FolderLock, free_bytes_for_this_user, hold_folder_only_this_user_may_write,
+    identity_of, on_the_same_filesystem, real_path_of, sync_folder,
 };
 
 pub use debar_clamav_update_rules::{DatabaseValidityMoment, ExpiredCertificates};
@@ -584,7 +584,7 @@ fn refuse_unsafe_folders(settings: &UpdateSettings) -> Result<PathBuf, UpdateErr
     .into_iter()
     .flatten()
     {
-        refuse_unless_only_this_user_may_write(folder).map_err(UpdateError::FolderRefused)?;
+        hold_folder_only_this_user_may_write(folder).map_err(UpdateError::FolderRefused)?;
     }
     if !on_the_same_filesystem(&settings.directory, &image_folder)
         .map_err(UpdateError::Filesystem)?

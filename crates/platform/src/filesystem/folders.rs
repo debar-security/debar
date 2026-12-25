@@ -12,11 +12,14 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
 use super::{BoundedReadError, FilesystemError, Operation, failed};
+use crate::directory_descriptor::DirectoryDescriptor;
 use crate::effective_user::EffectiveUser;
 use crate::threads::{ThreadsError, start_thread};
 
 const WRITABLE_BY_GROUP_OR_OTHERS: u32 = 0o022;
 const OPEN_DESCRIPTORS: &str = "/proc/self/fd";
+const ROOT: &str = "/";
+const MOST_LINKS_FOLLOWED: usize = 40;
 const ONLY_THIS_USER: u32 = 0o700;
 const LOCK_FILE_PERMISSIONS: u32 = 0o600;
 const READ_ONLY_FILE: u32 = 0o444;
@@ -77,18 +80,35 @@ impl FolderLock {
 #[derive(Debug)]
 pub enum FolderRefusal {
     Unreadable(FilesystemError),
-    NotAFolder { folder: PathBuf },
-    OwnedByAnotherUser { folder: PathBuf, owner: u32 },
-    WritableByOthers { folder: PathBuf, mode: u32 },
+    ReachedThroughALinkOfAnotherUser {
+        folder: PathBuf,
+        link: PathBuf,
+        owner: u32,
+    },
+    OwnedByAnotherUser {
+        folder: PathBuf,
+        owner: u32,
+    },
+    WritableByOthers {
+        folder: PathBuf,
+        mode: u32,
+    },
 }
 
 impl fmt::Display for FolderRefusal {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unreadable(error) => write!(formatter, "{error}"),
-            Self::NotAFolder { folder } => {
-                write!(formatter, "{} is not a folder", folder.display())
-            }
+            Self::ReachedThroughALinkOfAnotherUser {
+                folder,
+                link,
+                owner,
+            } => write!(
+                formatter,
+                "{} is reached through {}, a symbolic link of user {owner}, who could lead it to another folder; give the setting the folder itself, or a link made by this user or the administrator",
+                folder.display(),
+                link.display()
+            ),
             Self::OwnedByAnotherUser { folder, owner } => write!(
                 formatter,
                 "{} is owned by user {owner}, not by this user",
@@ -105,14 +125,20 @@ impl fmt::Display for FolderRefusal {
 
 impl std::error::Error for FolderRefusal {}
 
-pub fn refuse_unless_only_this_user_may_write(folder: &Path) -> Result<(), FolderRefusal> {
-    let metadata = std::fs::metadata(folder)
-        .map_err(|reason| FolderRefusal::Unreadable(failed(Operation::Inspect, folder)(reason)))?;
-    if !metadata.is_dir() {
-        return Err(FolderRefusal::NotAFolder {
-            folder: folder.to_path_buf(),
-        });
+pub struct HeldFolder {
+    descriptor: DirectoryDescriptor,
+}
+
+impl HeldFolder {
+    #[must_use]
+    pub fn path_to_what_is_held(&self) -> PathBuf {
+        self.descriptor.through_proc()
     }
+}
+
+pub fn hold_folder_only_this_user_may_write(folder: &Path) -> Result<HeldFolder, FolderRefusal> {
+    let descriptor = open_following_only_trusted_links(folder)?;
+    let metadata = descriptor.metadata().map_err(unreadable(folder))?;
     if !EffectiveUser::of_this_process().is(metadata.uid()) {
         return Err(FolderRefusal::OwnedByAnotherUser {
             folder: folder.to_path_buf(),
@@ -126,7 +152,54 @@ pub fn refuse_unless_only_this_user_may_write(folder: &Path) -> Result<(), Folde
             mode,
         });
     }
-    Ok(())
+    Ok(HeldFolder { descriptor })
+}
+
+fn open_following_only_trusted_links(folder: &Path) -> Result<DirectoryDescriptor, FolderRefusal> {
+    let start = Path::new(if folder.is_absolute() { ROOT } else { "." });
+    let mut directory = DirectoryDescriptor::open(start).map_err(unreadable(folder))?;
+    let mut reached = PathBuf::new();
+    let mut ahead = steps_last_first(folder);
+    let mut links_followed = 0_usize;
+    while let Some(step) = ahead.pop() {
+        let next = match step.as_encoded_bytes() {
+            b"." => continue,
+            b"/" => DirectoryDescriptor::open(Path::new(ROOT)),
+            b".." => directory.open_parent(),
+            _ => directory.open_child_place(&step),
+        };
+        match next {
+            Ok(next) => {
+                directory = next;
+                reached.push(&step);
+            }
+            Err(_) if links_followed < MOST_LINKS_FOLLOWED && directory.is_a_link(&step) => {
+                links_followed = links_followed.saturating_add(1);
+                let link = directory.pin_child(&step).map_err(unreadable(folder))?;
+                let owner = link.metadata().map_err(unreadable(folder))?.uid();
+                if !EffectiveUser::of_this_process().trusts_files_owned_by(owner) {
+                    return Err(FolderRefusal::ReachedThroughALinkOfAnotherUser {
+                        folder: folder.to_path_buf(),
+                        link: reached.join(&step),
+                        owner,
+                    });
+                }
+                let target = link.target_of_this_link().map_err(unreadable(folder))?;
+                ahead.extend(steps_last_first(&target));
+            }
+            Err(reason) => return Err(unreadable(folder)(reason)),
+        }
+    }
+    Ok(directory)
+}
+
+fn steps_last_first(path: &Path) -> Vec<OsString> {
+    let steps = path.components().rev();
+    steps.map(|step| step.as_os_str().to_owned()).collect()
+}
+
+fn unreadable(folder: &Path) -> impl FnOnce(io::Error) -> FolderRefusal {
+    |reason| FolderRefusal::Unreadable(failed(Operation::Inspect, folder)(reason))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -255,23 +328,25 @@ impl std::error::Error for TimedReadError {}
 
 pub fn read_file_or_pipe_within(
     path: &Path,
+    through: &Path,
     most_bytes: u64,
     time: Duration,
 ) -> Result<Vec<u8>, TimedReadError> {
-    let reading = path.to_path_buf();
+    let (reading, through) = (path.to_path_buf(), through.to_path_buf());
     finish_within(path, time, move || {
-        read_file_or_pipe_of_at_most(&reading, most_bytes)
+        read_file_or_pipe_of_at_most(&reading, &through, most_bytes)
     })
 }
 
 pub fn names_in_within(
     folder: &Path,
+    through: &Path,
     most_name_bytes: u64,
     time: Duration,
 ) -> Result<Vec<OsString>, TimedReadError> {
-    let listing = folder.to_path_buf();
+    let (listing, through) = (folder.to_path_buf(), through.to_path_buf());
     finish_within(folder, time, move || {
-        names_of_at_most(&listing, most_name_bytes)
+        names_of_at_most(&listing, &through, most_name_bytes)
     })
 }
 
@@ -300,7 +375,11 @@ fn finish_within<T: Send + 'static>(
     }
 }
 
-fn read_file_or_pipe_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>, TimedReadError> {
+fn read_file_or_pipe_of_at_most(
+    path: &Path,
+    through: &Path,
+    most_bytes: u64,
+) -> Result<Vec<u8>, TimedReadError> {
     let unreadable = |reason| {
         TimedReadError::Read(BoundedReadError::Unreadable(failed(Operation::Read, path)(
             reason,
@@ -312,7 +391,7 @@ fn read_file_or_pipe_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>,
     let located = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(path)
+        .open(through)
         .map_err(unreadable)?;
     let located_as = located.metadata().map_err(unreadable)?;
     if !(located_as.file_type().is_file() || located_as.file_type().is_fifo()) {
@@ -337,12 +416,16 @@ fn read_file_or_pipe_of_at_most(path: &Path, most_bytes: u64) -> Result<Vec<u8>,
     Ok(contents)
 }
 
-fn names_of_at_most(folder: &Path, most_name_bytes: u64) -> Result<Vec<OsString>, TimedReadError> {
+fn names_of_at_most(
+    folder: &Path,
+    through: &Path,
+    most_name_bytes: u64,
+) -> Result<Vec<OsString>, TimedReadError> {
     let unlistable =
         |reason| TimedReadError::Filesystem(failed(Operation::ListDirectory, folder)(reason));
     let mut names = Vec::new();
     let mut name_bytes = 0u64;
-    for entry in std::fs::read_dir(folder).map_err(unlistable)? {
+    for entry in std::fs::read_dir(through).map_err(unlistable)? {
         let name = entry.map_err(unlistable)?.file_name();
         name_bytes = name_bytes
             .saturating_add(u64::try_from(name.len()).unwrap_or(u64::MAX))

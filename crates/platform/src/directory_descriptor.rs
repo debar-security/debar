@@ -2,13 +2,14 @@ use std::ffi::{CStr, CString, OsStr, OsString};
 use std::fs::{File, Metadata, OpenOptions, Permissions};
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use crate::directory_listing::DirectoryListing;
 
 const ONLY_THIS_USER_READS_AND_WRITES: libc::mode_t = 0o600;
+const LONGEST_LINK_TARGET: usize = 4096;
 
 #[cfg(not(miri))]
 pub(crate) const NOT_WAITING_ON_A_PIPE: libc::c_int = libc::O_NONBLOCK;
@@ -67,6 +68,30 @@ impl DirectoryDescriptor {
         Ok(Self {
             opened: File::from(opened),
         })
+    }
+
+    pub(crate) fn open_parent(&self) -> io::Result<Self> {
+        let opened = self.open_relative(c"..", libc::O_PATH | libc::O_DIRECTORY)?;
+        Ok(Self {
+            opened: File::from(opened),
+        })
+    }
+
+    pub(crate) fn target_of_this_link(&self) -> io::Result<PathBuf> {
+        let mut target = vec![0_u8; LONGEST_LINK_TARGET];
+        // SAFETY: the descriptor is open for as long as self, the empty name is
+        // NUL-terminated, and the call writes no more than the length of target,
+        // which outlives it.
+        let length = unsafe {
+            libc::readlinkat(
+                self.opened.as_raw_fd(),
+                c"".as_ptr(),
+                target.as_mut_ptr().cast(),
+                target.len(),
+            )
+        };
+        target.truncate(usize::try_from(length).map_err(|_| io::Error::last_os_error())?);
+        Ok(PathBuf::from(OsString::from_vec(target)))
     }
 
     pub(crate) fn pin_child(&self, name: &OsStr) -> io::Result<Self> {
