@@ -11,7 +11,7 @@ use crate::context::ModuleContext;
 use crate::facts::{Fact, Unsupported};
 use crate::held_bytes::BoundedMemory;
 use crate::limits::Limit;
-use crate::lines_read::{AlreadyRead, ReadBecause};
+use crate::lines_read::ReadBecause;
 use crate::mail::accounts::{Accounts, AlreadyScanned, Unaccounted, reading_of};
 use crate::mail::content_left::{
     ContentLeft, Decoded, Irregular, announces_an_encoded_block, first_line_of,
@@ -37,7 +37,7 @@ use crate::mail::typed_bounces::LineTyping;
 use crate::module::{ModuleError, ModuleOutput, Part, PartBytes, PartRole};
 use crate::object::Object;
 
-const LONGEST_LINE_END: u64 = 2;
+const BYTES_OF_CR_LF: u64 = 2;
 const WORK_OF_READING_A_LINE_AGAIN_IN_BYTES: usize = 12;
 const WORK_OF_READING_WHAT_HEADERS_STATE_IN_BYTES: usize = 384;
 const COMMUNIGATE_PREFIX: &[u8] = b"P I ";
@@ -1040,7 +1040,7 @@ impl<'o> GenerousReader<'o> {
             left_out.is_read_in_the_object_handed_on(found.from, found.to);
         }
         let nothing_lies_before_the_line_that_ends_it =
-            found.to.saturating_add(LONGEST_LINE_END) >= self.previous_ends;
+            found.to.saturating_add(BYTES_OF_CR_LF) >= self.previous_ends;
         let up_to = if nothing_lies_before_the_line_that_ends_it {
             self.read_up_to.max(found.to)
         } else {
@@ -1088,7 +1088,7 @@ impl<'o> GenerousReader<'o> {
         let read_in_more_than_one_way =
             self.line_end == LineEnd::AReturnOutOfPlace || line.leaves_bytes_out();
         if read_in_more_than_one_way && self.blocks.any_block_is_open() {
-            context.reached_in_the_lines_at(line.start, Limit::DamagedStructure);
+            context.damaged_in_the_lines_at(line.start);
         }
         self.blocks_ended(line.start, context)
     }
@@ -1142,7 +1142,7 @@ impl<'o> GenerousReader<'o> {
             Some(scanned) => {
                 left.already_scanned(scanned);
                 if found.because != ReadBecause::ItMayBeReadSoToo {
-                    context.was_already_read(AlreadyRead::LinesScannedInAPart(found.lines_read()));
+                    context.lines_were_scanned_in_a_part(found.lines_read());
                 }
             }
             None => self.left.push_back(left),
@@ -1165,10 +1165,10 @@ impl<'o> GenerousReader<'o> {
             BlockEnded::QuotedTextNotDecoded => self
                 .facts
                 .note(Fact::Unsupported(Unsupported::UuencodedText)),
-            BlockEnded::Damaged => context.reached_in_the_lines_at(place, Limit::DamagedStructure),
+            BlockEnded::Damaged => context.damaged_in_the_lines_at(place),
             BlockEnded::Block { block, damaged } => {
                 if damaged {
-                    context.reached_in_the_lines_at(block.announced_at, Limit::DamagedStructure);
+                    context.damaged_in_the_lines_at(block.announced_at);
                 }
                 return self.block(block, !damaged, context);
             }

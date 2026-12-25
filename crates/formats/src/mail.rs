@@ -37,7 +37,6 @@ use debar_platform::input::InputError;
 use crate::context::{ContentBeingScanned, ModuleContext};
 use crate::formats::Format;
 use crate::limits::Limit;
-use crate::lines_read::AlreadyRead;
 use crate::mail::generous_reader::GenerousReader;
 use crate::mail::handed_on::HandedOn;
 use crate::mail::lines::Reading;
@@ -291,10 +290,7 @@ impl<'o> MessageParts<'o> {
         let stated = stated.map_err(ModuleError::Input)?;
         let before = opened.opened_before_or_now(stated, context.opening());
         if let OpenedBefore::As(Some(before)) = before {
-            context.was_already_read(AlreadyRead::TheSameMessage {
-                before,
-                content_from: stated.from(),
-            });
+            context.is_the_same_message_as(before, stated.from());
         }
         Ok(before != OpenedBefore::Not)
     }

@@ -4762,7 +4762,10 @@ impl<'i, 'm, 's, 'r, 'o, 'b> Scan<'i, 'm, 's, 'r, 'o, 'b> {
             .filter(|_| self.current().holds_the_mark_ending_archives.is_none());
         let watched = ReadsWatched::new(&bytes, self.observer.records_sightings(), mark);
         let ending_archive_search = EndingArchiveSearch::keeping_each_place_of_uuencoded_data(
-            self.current().within.the_text().is_some(),
+            self.current()
+                .within
+                .the_text()
+                .map(|_| self.accounts.memory().growing_room()),
         );
         let admits_beyond_the_reference =
             self.admitting_beyond_the_reference(selection, &bytes, &ending_archive_search);

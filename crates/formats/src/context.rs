@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::fmt;
 use std::rc::Rc;
 
@@ -11,11 +12,11 @@ use crate::byte_store::{ByteStore, Production, StoreError};
 use crate::decoded_child::LARGEST_WRITE_PAST_A_LIMIT;
 use crate::decoder_history::{DecoderHistory, DecoderHistoryHeld, DecoderMemory, HistoryCharged};
 use crate::held_bytes::{
-    BoundedMemory, ChargedRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
+    BoundedMemory, ChargedRoom, GrowingRoom, HeldBytes, HeldPieces, Pieces, ProducedBytesHeld,
 };
 use crate::html::ScriptBounds;
 use crate::limits::{Limit, Reached, Room};
-use crate::lines_read::AlreadyRead;
+use crate::lines_read::{AlreadyRead, LinesRead, OpenedMessage};
 use crate::mail::MessagesOpened;
 use crate::module::ModuleError;
 use crate::module::ToldByItsListing;
@@ -46,6 +47,8 @@ pub struct ModuleContext<'s> {
     last_part: Option<PartOutcome>,
     work: WorkMeter,
     refusals: Vec<Reached>,
+    damaged_in_the_lines_at: Vec<u64>,
+    room_for_the_lines: Option<Rc<RefCell<GrowingRoom>>>,
     already_read: Vec<AlreadyRead>,
     opening: Option<u64>,
     held_without_a_live_room: u64,
@@ -344,6 +347,7 @@ impl<'s> ModuleContext<'s> {
             last_part,
             work,
             refusals: Vec::new(),
+            damaged_in_the_lines_at: Vec::new(),
             already_read: Vec::new(),
             opening: None,
             held_without_a_live_room: 0,
@@ -369,6 +373,7 @@ impl<'s> ModuleContext<'s> {
             links_in_mail: LinksInMail::NotChecked,
             unpackers_switched_on: UnpackersSwitchedOn::EVERY_ONE,
             accounts: None,
+            room_for_the_lines: None,
             told_by_its_listing: None,
             hook_points: HookPoints::Passed,
             content_switches: ContentSwitches::EVERY_ONE_ON,
@@ -377,6 +382,9 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn keeping_accounts(mut self, accounts: Option<Accounts>) -> Self {
+        self.room_for_the_lines = accounts
+            .as_ref()
+            .map(|accounts| Rc::new(RefCell::new(accounts.memory().growing_room())));
         self.accounts = accounts;
         self
     }
@@ -609,6 +617,7 @@ impl<'s> ModuleContext<'s> {
             regenerated_reading: memory,
             store: self.store_beyond_the_reference,
             refusals: Vec::new(),
+            damaged_in_the_lines_at: Vec::new(),
             already_read: Vec::new(),
             opening: None,
             ..self.clone()
@@ -732,12 +741,36 @@ impl<'s> ModuleContext<'s> {
         self.record(Reached::Silently(limit));
     }
 
-    pub fn reached_in_the_lines_at(&mut self, place: u64, limit: Limit) {
-        self.record(Reached::InTheLinesAt { limit, place });
+    pub(crate) fn damaged_in_the_lines_at(&mut self, place: u64) {
+        if self.damaged_in_the_lines_at.last() == Some(&place) {
+            return;
+        }
+        if self.lines_have_room_for::<u64>() {
+            self.damaged_in_the_lines_at.push(place);
+        } else {
+            self.reached_silently(Limit::DamagedStructure);
+        }
     }
 
-    pub fn was_already_read(&mut self, read: AlreadyRead) {
-        self.already_read.push(read);
+    pub(crate) fn lines_were_scanned_in_a_part(&mut self, lines: LinesRead) {
+        if self.lines_have_room_for::<AlreadyRead>() {
+            self.already_read
+                .push(AlreadyRead::LinesScannedInAPart(lines));
+        }
+    }
+
+    pub(crate) fn is_the_same_message_as(&mut self, before: OpenedMessage, content_from: u64) {
+        self.already_read.push(AlreadyRead::TheSameMessage {
+            before,
+            content_from,
+        });
+    }
+
+    fn lines_have_room_for<Entry>(&self) -> bool {
+        self.room_for_the_lines.as_ref().is_none_or(|room| {
+            u64::try_from(size_of::<Entry>())
+                .is_ok_and(|bytes| room.borrow_mut().grown_by(bytes.saturating_mul(2)))
+        })
     }
 
     pub fn take_already_read(&mut self) -> Vec<AlreadyRead> {
@@ -774,16 +807,19 @@ impl<'s> ModuleContext<'s> {
     }
 
     pub(crate) fn has_recorded(&self, limit: Limit) -> bool {
-        self.refusals.iter().any(|reached| match reached {
-            Reached::Alerting(recorded)
-            | Reached::Silently(recorded)
-            | Reached::InTheLinesAt {
-                limit: recorded, ..
-            }
-            | Reached::CuttingShort(recorded)
-            | Reached::BeyondTheReference(recorded) => *recorded == limit,
-            Reached::DecliningTrust(_) => false,
-        })
+        let is_damage_in_the_lines =
+            limit == Limit::DamagedStructure && !self.damaged_in_the_lines_at.is_empty();
+        is_damage_in_the_lines
+            || self.refusals.iter().any(|reached| match reached {
+                Reached::Alerting(recorded)
+                | Reached::Silently(recorded)
+                | Reached::InTheLinesAt {
+                    limit: recorded, ..
+                }
+                | Reached::CuttingShort(recorded)
+                | Reached::BeyondTheReference(recorded) => *recorded == limit,
+                Reached::DecliningTrust(_) => false,
+            })
     }
 
     fn record(&mut self, reached: Reached) {
@@ -1067,6 +1103,13 @@ impl<'s> ModuleContext<'s> {
 
     #[must_use]
     pub fn into_refusals(self) -> Vec<Reached> {
-        self.refusals
+        let damaged = self
+            .damaged_in_the_lines_at
+            .into_iter()
+            .map(|place| Reached::InTheLinesAt {
+                limit: Limit::DamagedStructure,
+                place,
+            });
+        damaged.chain(self.refusals).collect()
     }
 }

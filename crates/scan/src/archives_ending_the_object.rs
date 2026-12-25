@@ -1,7 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use debar_formats::{
-    EncodedDataInAText, EncodedText, ExtentFound, Limit, ModuleError, Object, StoreError,
+    EncodedDataInAText, EncodedText, ExtentFound, GrowingRoom, Limit, ModuleError, Object,
+    StoreError,
 };
 use debar_image::{Image, ObjectKind, OffsetAction};
 use debar_matching::AdmitsBeyondTheReference;
@@ -13,7 +14,7 @@ use crate::scan::{
     KINDS_OF_PLAIN_TEXT, extra_content_left_out_by, kind_described, may_be_a_volume,
 };
 
-const MOST_PLACES_KEPT: usize = 4096;
+const ROOM_FOR_A_PLACE: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct MarkLeftUnopened {
@@ -21,18 +22,26 @@ pub(crate) struct MarkLeftUnopened {
     pub(crate) at: Option<u64>,
 }
 
+struct PlacesFound {
+    at: Vec<u64>,
+    room: GrowingRoom,
+}
+
 #[derive(Default)]
 pub(crate) struct EndingArchiveSearch {
     proved: Cell<bool>,
     cut_short: RefCell<Option<Result<Limit, ScanFailure>>>,
     kinds_left_unopened: RefCell<Vec<ObjectKind>>,
-    places_of_uuencoded_data: RefCell<Option<Vec<u64>>>,
+    places_of_uuencoded_data: RefCell<Option<PlacesFound>>,
 }
 
 impl EndingArchiveSearch {
-    pub(crate) fn keeping_each_place_of_uuencoded_data(keeping: bool) -> Self {
+    pub(crate) fn keeping_each_place_of_uuencoded_data(room: Option<GrowingRoom>) -> Self {
         Self {
-            places_of_uuencoded_data: RefCell::new(keeping.then(Vec::new)),
+            places_of_uuencoded_data: RefCell::new(room.map(|room| PlacesFound {
+                at: Vec::new(),
+                room,
+            })),
             ..Self::default()
         }
     }
@@ -47,7 +56,10 @@ impl EndingArchiveSearch {
 
     pub(crate) fn marks_left_unopened(&self) -> Vec<MarkLeftUnopened> {
         let of_a_kind = self.kinds_left_unopened.take().into_iter();
-        let at_a_place = self.places_of_uuencoded_data.take().unwrap_or_default();
+        let at_a_place = self
+            .places_of_uuencoded_data
+            .take()
+            .map_or_else(Vec::new, |places| places.at);
         of_a_kind
             .map(|kind| MarkLeftUnopened { kind, at: None })
             .chain(at_a_place.into_iter().map(|at| MarkLeftUnopened {
@@ -68,9 +80,9 @@ impl EndingArchiveSearch {
     fn mark_left_unopened(&self, kind: ObjectKind, at: u64) {
         if kind == ObjectKind::UuencodedDataInAText
             && let Some(places) = &mut *self.places_of_uuencoded_data.borrow_mut()
-            && places.len() < MOST_PLACES_KEPT
+            && places.room.grown_by(ROOM_FOR_A_PLACE)
         {
-            places.push(at);
+            places.at.push(at);
         } else {
             self.kinds_left_unopened.borrow_mut().push(kind);
         }
