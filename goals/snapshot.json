@@ -1,5 +1,5 @@
 {
- "generatedAt": "2026-12-25T11:00:44Z",
+ "generatedAt": "2026-12-25T11:18:20Z",
  "repository": "debar-security/debar",
  "requiredChecks": [
   "cargo xtask check (ubuntu-24.04)",
@@ -153,9 +153,9 @@
       "title": "Scan the files inside Word and Excel 2003 XML, HWPML and XDP documents",
       "url": "https://github.com/debar-security/debar/pull/957",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
-       "ci": "none",
+       "ci": "pending",
        "review": "stale",
        "harness": "pending"
       }
@@ -252,7 +252,7 @@
       "conflicts": false,
       "gates": {
        "ci": "pending",
-       "review": "pending",
+       "review": "pass",
        "harness": "pending"
       }
      }
@@ -486,7 +486,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1202,7 +1202,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -1223,7 +1223,7 @@
       "title": "Name a disk behind any format, and scan every stream of a bzip2 or xz file",
       "url": "https://github.com/debar-security/debar/pull/988",
       "draft": true,
-      "conflicts": true,
+      "conflicts": false,
       "gates": {
        "ci": "pending",
        "review": "none",
@@ -2975,7 +2975,7 @@
    "label": "goal: After the first release",
    "state": "not-started",
    "counts": {
-    "open": 123,
+    "open": 124,
     "closed14d": 0,
     "active": 0,
     "waiting": 0
@@ -4206,6 +4206,16 @@
      "number": 1028,
      "title": "Two limits a certificate states are not read when a program is trusted",
      "url": "https://github.com/debar-security/debar/issues/1028",
+     "state": "open",
+     "closedAt": null,
+     "progress": "Open",
+     "claim": null,
+     "pr": null
+    },
+    {
+     "number": 1029,
+     "title": "The RSA checks take a few encodings a strict reader refuses",
+     "url": "https://github.com/debar-security/debar/issues/1029",
      "state": "open",
      "closedAt": null,
      "progress": "Open",
