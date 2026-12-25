@@ -17,6 +17,7 @@ use crate::cpio_archive::{Entry, Variant, cpio_archive};
 use acceptance::coded_streams::{
     ImplodeShape, deflate64_fixed, imploded, imploded_with_a_copy_of_no_length,
 };
+use acceptance::seven_zip_archive::{self, seven_zip_archive};
 use acceptance::zip_archive::{Member, end_record, zip_archive, zip_archive_listing};
 use acceptance::{
     CompiledImage, comparison_report_objects, compile, detections, lowercase_hex, release_binaries,
@@ -1177,6 +1178,56 @@ fn members_only_the_directory_of_a_zip_tells_of_are_scanned_in_native_mode() {
         assert!(
             in_a_report(file, &["--unproved-extra-content"]),
             "{REQUIREMENT}"
+        );
+    }
+}
+
+#[test]
+fn a_member_only_the_directory_tells_of_is_scanned_in_a_zip_held_in_another_archive() {
+    const REQUIREMENT: &str =
+        "Members Only The Directory Of A ZIP Tells Of Are Scanned In Native Mode";
+    const SEVEN_ZIP_TYPE: &str = "0:0:377abcaf271c:7-Zip:CL_TYPE_ANY:CL_TYPE_7Z\n";
+    let directory = scratch_directory("zip-told-of-in-a-member").unwrap();
+    let databases = directory.join("databases");
+    std::fs::create_dir(&databases).unwrap();
+    for (name, contents) in [
+        ("types.ftm", [FILE_TYPES, SEVEN_ZIP_TYPE].concat()),
+        ("local.ndb", BODIES.to_owned()),
+    ] {
+        write_file(&databases.join(name), contents.as_bytes()).unwrap();
+    }
+    let compiled = compile(&databases, &directory, "loose").unwrap();
+    let contents = text_holding(MEMBER_BODY, "a member behind a program").repeat(4);
+    let mut archive = zip_archive(&[Member::deflated("a.bin", &contents)]);
+    archive[FLAGS_AT] = 8;
+    archive[COMPRESSED_SIZE_AT..REAL_SIZE_AT + 4].fill(0);
+    let program = [&b"MZ\x90\0"[..], &[0x90; 600], &archive].concat();
+    let in_seven_zip = seven_zip_archive(&seven_zip_archive::Archive::new(
+        &[seven_zip_archive::Folder::of(
+            seven_zip_archive::Method::Lzma2,
+        )],
+        vec![seven_zip_archive::Entry::file("program.exe", &program, 0)],
+    ))
+    .unwrap()
+    .bytes;
+
+    for (holder, file) in [
+        (
+            "a ZIP",
+            zip_archive(&[Member::deflated("program.exe", &program)]),
+        ),
+        ("a 7z", in_seven_zip),
+    ] {
+        let input = directory.join("input");
+        write_file(&input, &file).unwrap();
+
+        let result = native_scan(&compiled.image, &input, &[]);
+
+        assert_eq!(result["verdict"], "detected", "{REQUIREMENT}: {holder}");
+        assert_eq!(
+            named_limits(&result),
+            Vec::<&str>::new(),
+            "{REQUIREMENT}: {holder}"
         );
     }
 }

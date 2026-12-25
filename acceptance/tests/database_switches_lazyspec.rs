@@ -798,6 +798,66 @@ fn content_a_switch_line_leaves_unopened_is_named_with_the_switch_as_the_cause()
 }
 
 #[test]
+fn a_member_that_cannot_be_opened_behind_other_bytes_is_named_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    const FLAGS_AT: usize = 6;
+    const SIZES: std::ops::Range<usize> = 18..26;
+    let databases = Databases::recognising_every_type(
+        "switched-off-refused-zip",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+    let record = zip_archive::Member::stored("a", MARK).local_record();
+    let mut masked = record.clone();
+    masked[FLAGS_AT..FLAGS_AT + 2].copy_from_slice(&[1, 0x20]);
+    let mut streamed = record.clone();
+    streamed[FLAGS_AT] = 8;
+    streamed[SIZES].fill(0);
+
+    for (shape, member) in [
+        ("a masked header", &masked[..]),
+        ("data cut short", &record[..record.len() - 8]),
+        ("sizes after the data", &streamed[..]),
+    ] {
+        let result = databases.native(&image, &after_other_bytes(member));
+
+        assert_eq!(result["verdict"], "incomplete", "{REQUIREMENT}: {shape}");
+        assert_eq!(
+            result["findings"],
+            json!([finding("zip-archive", "archive-zip")]),
+            "{REQUIREMENT}: {shape}"
+        );
+    }
+}
+
+#[test]
+fn a_zip_mark_with_no_header_after_it_names_nothing_with_zip_switched_off() {
+    const REQUIREMENT: &str =
+        "Content A Switch Line Leaves Unopened Is Named With The Switch As The Cause";
+    let databases = Databases::recognising_every_type(
+        "switched-off-zip-mark",
+        vec![(
+            "own.ndb",
+            format!("In.Member:0:0:{}\n", lowercase_hex(MARK)),
+        )],
+    );
+    let image = databases.image("off", &[("own.cfg", "ARCHIVE:0x3ffffffd")]);
+
+    for mark in [
+        &b"PK\x03\x04 is what a ZIP starts with, and more words follow it here"[..],
+        b"PK\x03\x04",
+    ] {
+        let result = databases.native(&image, &after_other_bytes(mark));
+
+        assert_eq!(result["verdict"], "clean", "{REQUIREMENT}: {result}");
+    }
+}
+
+#[test]
 fn a_view_a_switch_line_leaves_out_is_named_with_the_switch_as_the_cause() {
     const REQUIREMENT: &str =
         "A View A Switch Line Leaves Out Is Named With The Switch As The Cause";
