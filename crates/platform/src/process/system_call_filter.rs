@@ -1,5 +1,7 @@
 use std::io;
 
+use crate::effective_user::FLAGS_THAT_ASK_WHO_OWNS_A_FILE;
+
 const LOAD_WORD_AT: u16 = 0x20;
 const JUMP_IF_EQUAL: u16 = 0x15;
 const JUMP_IF_AT_LEAST: u16 = 0x35;
@@ -474,6 +476,18 @@ fn allowing_only(
     );
     program.push(give(REFUSE_AS_NOT_PERMITTED));
     let descriptor_command_at = program.here();
+    check_the_descriptor_command(&mut program)?;
+    program.ending_with_the_verdicts(Checks {
+        opening: Some(opening_at),
+        the_process: Some(the_process_at),
+        the_process_alone: Some(the_process_alone_at),
+        the_thread: Some(the_thread_at),
+        the_creation: Some(the_creation_at),
+        descriptor_command: Some(descriptor_command_at),
+    })
+}
+
+fn check_the_descriptor_command(program: &mut Program) -> Option<()> {
     program.push(load(SECOND_ARGUMENT_LOW_WORD_OFFSET));
     for command in DESCRIPTOR_COMMANDS_A_SCAN_USES {
         program.jump_to(
@@ -483,15 +497,21 @@ fn allowing_only(
             Branch::IfTrue,
         );
     }
+    program.jump_to(
+        JUMP_IF_EQUAL,
+        u32::try_from(libc::F_SETFL).ok()?,
+        Target::Refuse,
+        Branch::IfFalse,
+    );
+    program.push(load(THIRD_ARGUMENT_LOW_WORD_OFFSET));
+    program.jump_to(
+        JUMP_IF_EQUAL,
+        u32::try_from(FLAGS_THAT_ASK_WHO_OWNS_A_FILE).ok()?,
+        Target::Allow,
+        Branch::IfTrue,
+    );
     program.push(give(REFUSE_AS_NOT_PERMITTED));
-    program.ending_with_the_verdicts(Checks {
-        opening: Some(opening_at),
-        the_process: Some(the_process_at),
-        the_process_alone: Some(the_process_alone_at),
-        the_thread: Some(the_thread_at),
-        the_creation: Some(the_creation_at),
-        descriptor_command: Some(descriptor_command_at),
-    })
+    Some(())
 }
 
 fn refusing(
@@ -953,11 +973,21 @@ mod tests {
         ] {
             assert_eq!(controlling([3, command(allowed), 3]), ALLOW, "{allowed}");
         }
+        let setting = |flags| controlling([3, command(libc::F_SETFL), flags]);
+        let no_access_time = command(libc::O_NOATIME);
+        assert_eq!(setting(no_access_time), ALLOW);
+        for bit in (0..u32::BITS).map(|place| 1 << place) {
+            assert_eq!(
+                setting(no_access_time ^ bit),
+                REFUSE_AS_NOT_PERMITTED,
+                "{bit:#o}"
+            );
+        }
     }
 
     #[test]
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    fn this_machine_s_scan_filter_refuses_every_descriptor_command_but_the_five_a_scan_uses() {
+    fn this_machine_s_scan_filter_refuses_every_descriptor_command_but_those_a_scan_uses() {
         let architecture = THIS_ARCHITECTURE.unwrap();
         let program = installed(&SystemCallFilter::confining_a_scan(std::process::id()).unwrap());
         let used: Vec<u32> = DESCRIPTOR_COMMANDS_A_SCAN_USES
@@ -965,6 +995,8 @@ mod tests {
             .map(|command| u32::try_from(*command).unwrap())
             .collect();
         let fcntl = u32::try_from(libc::SYS_fcntl).unwrap();
+        let set_the_flags = u32::try_from(libc::F_SETFL).unwrap();
+        let no_access_time = u32::try_from(libc::O_NOATIME).unwrap();
         let every_command = (0..=1100_u32).flat_map(|command| {
             [
                 command,
@@ -974,16 +1006,23 @@ mod tests {
             ]
         });
         for command in every_command.chain([u32::MAX]) {
-            let expected = if used.contains(&command) {
-                ALLOW
-            } else {
-                REFUSE_AS_NOT_PERMITTED
-            };
-            assert_eq!(
-                verdict_with(&program, architecture.audit_code, fcntl, [3, command, 0]),
-                expected,
-                "{command:#x}"
-            );
+            for (argument, asking) in [(0, false), (no_access_time, command == set_the_flags)] {
+                let expected = if used.contains(&command) || asking {
+                    ALLOW
+                } else {
+                    REFUSE_AS_NOT_PERMITTED
+                };
+                assert_eq!(
+                    verdict_with(
+                        &program,
+                        architecture.audit_code,
+                        fcntl,
+                        [3, command, argument]
+                    ),
+                    expected,
+                    "{command:#x}, {argument:#o}"
+                );
+            }
         }
     }
 
